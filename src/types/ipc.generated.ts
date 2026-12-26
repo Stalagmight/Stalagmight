@@ -197,6 +197,7 @@ export * from './ipc/CacheStats';
 export * from './ipc/TileFetchStatsResponse';
 export * from './ipc/TileProviderInfo';
 export * from './ipc/AttributionLink';
+export * from './ipc/ImageryPresetInfo';
 export * from './ipc/TileAttribution';
 export * from './ipc/TileProviderTestResult';
 export * from './ipc/SegmentGeometry';

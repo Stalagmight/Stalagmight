@@ -91,6 +91,33 @@ pub(crate) fn is_retryable_error(err: &ureq::Error) -> bool {
     }
 }
 
+/// The HTTP status an ArcGIS error body stands for, `None` for anything else.
+///
+/// ArcGIS services report errors as HTTP 200 with `{"error":{"code":498,...}}`.
+/// Taken at face value, an expired key's answer would reach the map as an image
+/// that does not decode, with nothing saying why. `498` (invalid or expired
+/// token) and `499` (token required) are the service refusing the key: `401`.
+fn arcgis_error_status(body: &[u8]) -> Option<u16> {
+    #[derive(serde::Deserialize)]
+    struct ErrorBody {
+        error: ErrorDetail,
+    }
+    #[derive(serde::Deserialize)]
+    struct ErrorDetail {
+        code: u16,
+    }
+    // No image format starts with a brace, so a tile is never parsed.
+    if body.first() != Some(&b'{') {
+        return None;
+    }
+    let parsed: ErrorBody = serde_json::from_slice(body).ok()?;
+    Some(match parsed.error.code {
+        498 | 499 => 401,
+        code @ 400..=599 => code,
+        _ => 502,
+    })
+}
+
 /// Fetches a tile from the network based on provider.
 ///
 /// If `stats` is provided, records in-flight / success / error metrics.
@@ -151,12 +178,21 @@ pub(crate) fn fetch_tile_from_network(
             std::thread::sleep(delay);
         }
 
+        // TomTom takes its key in a header, which keeps it out of the URL. A
+        // header rides along on a redirect, though, to whatever host it names
+        // (ureq strips only `Authorization` and `Cookie`), so a keyed request
+        // follows none: the 3xx is refused below instead.
+        let key_header = tile_provider.key_header_value();
         let agent = ureq::Agent::config_builder()
             .timeout_global(Some(TILE_FETCH_TIMEOUT))
+            .max_redirects(if key_header.is_some() { 0 } else { 10 })
             .build()
             .new_agent();
 
         let mut request = agent.get(&url);
+        if let Some((header, key)) = key_header {
+            request = request.header(header, key);
+        }
         if let Some(validator) = if_none_match {
             request = request.header("If-None-Match", validator);
         }
@@ -182,6 +218,17 @@ pub(crate) fn fetch_tile_from_network(
                         "Cached tile revalidated (304), no body transferred"
                     );
                     return Ok(TileFetchResponse::NotModified { policy });
+                }
+
+                // Only a keyed request sees one (see `max_redirects` above).
+                if response.status().is_redirection() {
+                    if let Some(s) = stats {
+                        s.record_error();
+                    }
+                    return Err(TileFetchError::status(
+                        response.status().as_u16(),
+                        "Provider redirected a keyed tile request; not following it".to_string(),
+                    ));
                 }
 
                 // Sanitize content type - only allow whitelisted image types
@@ -210,6 +257,17 @@ pub(crate) fn fetch_tile_from_network(
                     // a connection problem rather than a decision by the origin.
                     TileFetchError::transport(format!("Failed to read response body: {e}"))
                 })?;
+
+                if let Some(status) = arcgis_error_status(&body) {
+                    if let Some(s) = stats {
+                        s.record_error();
+                    }
+                    // Logged by code only: the body is the service's text.
+                    return Err(TileFetchError::status(
+                        status,
+                        format!("Provider answered with an ArcGIS error (as HTTP {status})"),
+                    ));
+                }
 
                 if let Some(s) = stats {
                     s.record_success(latency_ms);
@@ -305,4 +363,112 @@ pub(crate) fn fetch_tilemap(
     }
 
     Ok(data)
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use crate::config::imagery_services::{ImageryService, TOMTOM};
+    use crate::test_http::{ok, redirect_to, LoopbackServer};
+
+    /// A TomTom-like provider (key in a header) whose tiles come from `origin`.
+    fn header_keyed_provider(origin: &str) -> tile_providers::TileProvider {
+        let template: &'static str =
+            Box::leak(format!("{origin}/tile/{{z}}/{{x}}/{{y}}").into_boxed_str());
+        let service: &'static ImageryService = Box::leak(Box::new(ImageryService {
+            url_template: template,
+            ..TOMTOM
+        }));
+        let mut provider = tile_providers::from_custom(&crate::config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
+            id: "custom-0a1b2c3d".to_string(),
+            name: "Keyed".to_string(),
+            url_template: template.to_string(),
+            api_key: "<your_api_key_here>".to_string(),
+            attribution: "Test".to_string(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        });
+        provider.service = Some(service);
+        provider
+    }
+
+    /// Esri's answer to an expired key, as the live service sends it.
+    #[test]
+    fn an_arcgis_error_in_a_200_is_a_refusal_not_a_tile() {
+        let body = br#"{"error":{"code":498,"message":"Token Invalid.","details":[]}}"#;
+        let origin = LoopbackServer::start(ok("application/json", body));
+        let provider = header_keyed_provider(&origin.url());
+        let (_, _, contact) = crate::handle_tile_request(
+            &provider,
+            1,
+            0,
+            0,
+            &std::sync::Arc::default(),
+            &std::sync::Arc::default(),
+            &std::sync::Arc::default(),
+            &crate::config::CacheConfig::default(),
+        );
+        assert_eq!(contact, crate::TileContact::Refused);
+        let result = fetch_tile_from_network(&provider, 1, 0, 0, None, None);
+        assert_eq!(result.err().and_then(|e| e.status_code()), Some(401));
+    }
+
+    #[test]
+    fn only_an_arcgis_error_body_reads_as_one() {
+        let status =
+            |code: u32| arcgis_error_status(format!(r#"{{"error":{{"code":{code}}}}}"#).as_bytes());
+        assert_eq!(status(499), Some(401));
+        assert_eq!(status(403), Some(403));
+        assert_eq!(status(500), Some(500));
+        assert_eq!(status(1), Some(502));
+        assert_eq!(arcgis_error_status(b"\x89PNG"), None);
+        assert_eq!(arcgis_error_status(b"{\"data\":[1]}"), None);
+        assert_eq!(arcgis_error_status(b""), None);
+    }
+
+    #[test]
+    fn a_key_in_a_header_does_not_follow_a_redirect_to_another_host() {
+        let elsewhere = LoopbackServer::start(ok("image/png", b"\x89PNG"));
+        let origin = LoopbackServer::start(redirect_to(&format!("{}/stolen", elsewhere.url())));
+        let provider = header_keyed_provider(&origin.url());
+
+        let result = fetch_tile_from_network(&provider, 1, 0, 0, None, None);
+
+        assert_eq!(result.err().and_then(|e| e.status_code()), Some(302));
+        let asked = origin.requests();
+        assert_eq!(asked.len(), 1, "one request, no retry of a redirect");
+        assert!(
+            asked[0].contains("tomtom-api-key: <your_api_key_here>"),
+            "the key goes to its own host"
+        );
+        assert!(
+            elsewhere.requests().is_empty(),
+            "and never on to the one the redirect names"
+        );
+    }
+
+    #[test]
+    fn a_key_in_a_header_goes_only_to_the_services_own_host() {
+        let origin = LoopbackServer::start(ok("image/png", b"\x89PNG"));
+        let mut provider = header_keyed_provider(&origin.url());
+        // An entry pointed somewhere else than its service's endpoint.
+        provider.url_template = format!(
+            "http://localhost:{}/tile/{{z}}/{{x}}/{{y}}",
+            origin.addr.port()
+        );
+        assert!(provider.key_header_value().is_none());
+        let _ = fetch_tile_from_network(&provider, 1, 0, 0, None, None);
+        let asked = origin.requests();
+        assert!(!asked.is_empty());
+        assert!(asked.iter().all(|head| !head.contains("tomtom-api-key")));
+    }
 }

@@ -326,6 +326,11 @@ impl AppState {
         // takes its stored imagery with it. The tiles could not be served any
         // more (the namespace moved on); this only frees the disk. A cache that
         // is off is cleaned when it next opens (`init_tile_cache`).
+        // A provider's retention may have changed (a custom entry's days, a new
+        // preset, caching turned off); a cache that opens below picks it up in
+        // `init_tile_cache`. First, so a tile fetch still in flight is refused
+        // for a provider whose caching is now off before its tiles go below.
+        self.refresh_tile_retention(&config);
         if !retired_providers.is_empty() {
             self.forget_provider_tiles(&retired_providers);
         }
@@ -482,6 +487,7 @@ impl AppState {
             &previous.map.custom_providers,
             &new_config.map.custom_providers,
         );
+        self.refresh_tile_retention(&new_config);
         if !retired.is_empty() {
             self.forget_provider_tiles(&retired);
         }
@@ -967,7 +973,7 @@ mod tile_cleanup_tests {
     fn an_unreadable_config_keeps_custom_provider_tiles_and_a_real_one_drops_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut cache = TileCache::open(dir.path(), 100, 30).unwrap();
-        for provider in ["mapbox", "esri", "custom-a@0badf00d"] {
+        for provider in ["mapbox", "esri", "retired", "custom-a@0badf00d"] {
             let policy = crate::cache::tiles::CachePolicy {
                 max_age_seconds: Some(86_400),
                 ..crate::cache::tiles::CachePolicy::default()
@@ -982,13 +988,14 @@ mod tile_cleanup_tests {
             0
         );
         assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_some());
-        assert!(cache.get("esri", 1, 0, 0).is_some());
+        assert!(cache.get("retired", 1, 0, 0).is_some());
         assert_eq!(
             AppState::drop_unreachable_tiles(&mut cache, &defaults, true),
             2
         );
         assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_none());
-        assert!(cache.get("esri", 1, 0, 0).is_none());
+        assert!(cache.get("retired", 1, 0, 0).is_none());
         assert!(cache.get("mapbox", 1, 0, 0).is_some());
+        assert!(cache.get("esri", 1, 0, 0).is_some());
     }
 }

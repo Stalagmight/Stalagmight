@@ -297,6 +297,22 @@ jobs:
             unset MAPBOX_ACCESS_TOKEN
             echo "::warning::MAPBOX_ACCESS_TOKEN secret not set - building without Mapbox Satellite imagery (see docs/map-providers.md)."
           fi
+          # The Esri API key, the same way: Esri World Imagery, the DEFAULT
+          # imagery, is listed as unavailable without it.
+          if [ -n "${ESRI_API_KEY_SECRET:-}" ]; then
+            export ESRI_API_KEY="$ESRI_API_KEY_SECRET"
+          else
+            unset ESRI_API_KEY
+            echo "::warning::ESRI_API_KEY secret not set - building without Esri World Imagery, the default satellite imagery."
+          fi
+          # The TomTom API key, the same way: TomTom Satellite is listed as
+          # unavailable without it.
+          if [ -n "${TOMTOM_API_KEY_SECRET:-}" ]; then
+            export TOMTOM_API_KEY="$TOMTOM_API_KEY_SECRET"
+          else
+            unset TOMTOM_API_KEY
+            echo "::warning::TOMTOM_API_KEY secret not set - building without TomTom Satellite imagery (see docs/map-providers.md)."
+          fi
           if [ -n "$TELEMETRY_ENDPOINT" ]; then
             pnpm tauri build --config "$CFG" -- --features telemetry
           else
@@ -313,6 +329,11 @@ jobs:
           # A Mapbox PUBLIC token (pk.); a secret sk. token fails the build.
           # Staged like the APPLE_* names: exported only when non-empty.
           MAPBOX_ACCESS_TOKEN_SECRET: ${{ secrets.MAPBOX_ACCESS_TOKEN }}
+          # An ArcGIS Location Platform API key; it expires within a year.
+          # Exported only when non-empty.
+          ESRI_API_KEY_SECRET: ${{ secrets.ESRI_API_KEY }}
+          # A TomTom API key with the Map Display API; exported only when non-empty.
+          TOMTOM_API_KEY_SECRET: ${{ secrets.TOMTOM_API_KEY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           # Apple credentials are optional (empty on a fork, or until they are

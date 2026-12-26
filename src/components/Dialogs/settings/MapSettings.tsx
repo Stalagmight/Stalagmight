@@ -1,16 +1,14 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Toggle } from '../../common/Toggle';
-import { Select, type SelectOption } from '../../common/Select';
 import { SettingsSection } from './SettingsSection';
 import { SettingRow } from './SettingRow';
-import { MapProvidersSection } from './MapProvidersSection';
+import { ImageryProviders } from './ImageryProviders';
 import { getPanelId, getTabId } from '../SettingsSidebar';
 import type { SettingsCategoryProps } from './types';
-import { isFieldChanged, createNumericHandler, createToggleHandler, createSelectHandler, parseIntRadix10 } from './types';
+import { isFieldChanged, createNumericHandler, createToggleHandler, parseIntRadix10 } from './types';
 import { defaultConfig } from '../../../types/config';
 import { useBuiltinTileProviders } from '../../../hooks/useSatelliteImagery';
-import { customProviderProblem } from '../../../utils/mapProviders';
 
 /**
  * Map settings category content.
@@ -28,42 +26,9 @@ export function MapSettings({
   // Validation state
   const hasErrorRef = useRef(false);
 
-  // The built-in providers come from the backend (whether this build has a
-  // Mapbox token); the user's own come from the draft, so one added a moment
-  // ago can be picked before Save.
+  // The built-in providers come from the backend (whether this build has
+  // their keys); the user's own come from the draft.
   const builtins = useBuiltinTileProviders();
-  const customProviders = config.map.custom_providers ?? [];
-  const selectedProvider = config.map.satellite_provider;
-  const providerOptions = useMemo<SelectOption[]>(() => {
-    const options: SelectOption[] = (builtins ?? []).map((p) => ({
-      value: p.name,
-      label: p.available ? p.display_label : t('settings.map.satellite.providerUnavailable', { provider: p.display_label }),
-      // The one in use stays pickable-looking even when unavailable, so the
-      // select never shows a blank value.
-      disabled: !p.available && p.name !== selectedProvider,
-    }));
-    for (const p of customProviders) {
-      const problem = customProviderProblem(p);
-      options.push({
-        value: p.id,
-        label: problem ? t('settings.map.satellite.providerUnavailable', { provider: p.name || p.id }) : p.name,
-        disabled: !!problem && p.id !== selectedProvider,
-      });
-    }
-    return options;
-  }, [builtins, customProviders, selectedProvider, t]);
-  const selectedBuiltin = builtins?.find((p) => p.name === selectedProvider) ?? null;
-  const selectedCustom = customProviders.find((p) => p.id === selectedProvider) ?? null;
-  const selectedProblem = selectedCustom ? customProviderProblem(selectedCustom) : null;
-  const providerHelp =
-    selectedBuiltin && selectedBuiltin.problem === 'no_token'
-      ? t('settings.map.satellite.noToken')
-      : selectedCustom && selectedProblem
-        ? t('settings.map.satellite.providerIncomplete', {
-            provider: selectedCustom.name || selectedCustom.id,
-            reason: t(`settings.map.providers.problems.${selectedProblem}`),
-          })
-        : null;
 
   // Validate on mount and when config changes
   useEffect(() => {
@@ -125,8 +90,6 @@ export function MapSettings({
   }, [config.map, onValidationError, t]);
 
   // --- Satellite settings ---
-  const handleProviderChange = createSelectHandler(onChange,
-    (v) => ({ map: { ...config.map, satellite_provider: v } }));
   const handleSatelliteEnabledChange = createToggleHandler(onChange,
     (v) => ({ map: { ...config.map, satellite_enabled: v } }));
   const handleLatitudeChange = createNumericHandler(onChange,
@@ -205,26 +168,6 @@ export function MapSettings({
 
       <SettingsSection title={t('settings.map.sections.satellite')} data-testid="section-satellite">
         <SettingRow
-          label={t('settings.map.satellite.provider.label')}
-          helpText={t('settings.map.satellite.provider.help')}
-          error={providerHelp ?? undefined}
-          isChanged={isFieldChanged(changedFields, 'map.satellite_provider')}
-          data-testid="setting-satellite-provider"
-          onReset={() => onChange({ map: { ...config.map, satellite_provider: defaultConfig.map.satellite_provider } })}
-          isDefault={config.map.satellite_provider === defaultConfig.map.satellite_provider}
-        >
-          <Select
-            value={config.map.satellite_provider}
-            onChange={handleProviderChange}
-            options={providerOptions}
-            className="w-48"
-            aria-label={t('settings.map.satellite.provider.aria')}
-            data-testid="select-satellite-provider"
-            disabled={builtins === null}
-          />
-        </SettingRow>
-
-        <SettingRow
           label={t('settings.map.satellite.enabled.label')}
           helpText={t('settings.map.satellite.enabled.help')}
           isChanged={isFieldChanged(changedFields, 'map.satellite_enabled')}
@@ -283,7 +226,9 @@ export function MapSettings({
         </SettingRow>
       </SettingsSection>
 
-      <MapProvidersSection config={config} onChange={onChange} changedFields={changedFields} builtins={builtins} />
+      <SettingsSection title={t('settings.map.sections.providers')} data-testid="section-map-providers">
+        <ImageryProviders config={config} onChange={onChange} changedFields={changedFields} builtins={builtins} />
+      </SettingsSection>
 
       <SettingsSection title={t('settings.map.sections.zoom')} data-testid="section-zoom">
         <SettingRow

@@ -485,6 +485,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
       interface MockProviderStats {
         tiles: bigint;
         bytes: bigint;
+        newest_fetched_at: number;
+        recent_lifetime_secs: number | null;
       }
       interface MockCacheStats {
         total_tiles: bigint;
@@ -495,7 +497,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         total_tiles: 150n,
         total_bytes: 25600000n, // ~25MB
         providers: {
-          esri: { tiles: 150n, bytes: 25600000n },
+          esri: { tiles: 150n, bytes: 25600000n, newest_fetched_at: 1_700_000_000, recent_lifetime_secs: 86_400 },
         },
       };
       let mockCacheStats: MockCacheStats = {
@@ -746,14 +748,94 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         savedConfig = null;
       };
 
-      // The built-in Mapbox Satellite credit (mirrors tile_providers.rs), and
+      // The built-in Esri and Mapbox credits (mirror tile_providers.rs), and
       // the tile a provider test answers with: a 1x1 PNG, as the byte array the
       // real command serializes a Vec<u8> to.
+      const MOCK_ESRI_CREDIT = 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community';
       const MOCK_MAPBOX_LINKS = [
         { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
         { label: '© OpenStreetMap', url: 'https://www.openstreetmap.org/copyright' },
         { label: 'Improve this map', url: 'https://www.mapbox.com/contribute/' },
         { label: '© Maxar', url: 'https://www.maxar.com/' },
+      ];
+      // `imagery_presets()` as the backend answers it: each known service's
+      // entry as a save stores it (`imagery_services.rs`), without a key.
+      const presetTemplate = (
+        id: string,
+        name: string,
+        url: string,
+        size: number,
+        attribution: string,
+        extra: Record<string, string | null> = {},
+      ) => ({
+        id: '',
+        name,
+        url_template: url,
+        api_key: '',
+        attribution,
+        tile_size: size,
+        min_zoom: 0,
+        max_zoom: size === 512 ? 22 : 19,
+        attribution_notice: null,
+        attribution_url: null,
+        service_info_url: null,
+        tilemap_url_template: null,
+        preset: id,
+        cache_enabled: true,
+        ...extra,
+      });
+      const MOCK_IMAGERY_PRESETS = [
+        {
+          id: 'tomtom',
+          name: 'TomTom',
+          endpoint: 'https://api.tomtom.com',
+          cache_header_bound: true,
+          cache_limit_days: 365,
+          terms_url: 'https://docs.tomtom.com/legal/terms-and-conditions/',
+          key_url: 'https://developer.tomtom.com/',
+          template: presetTemplate(
+            'tomtom',
+            'TomTom Satellite',
+            'https://api.tomtom.com/maps/orbis/display/satellite/tile/{z}/{x}/{y}?apiVersion=2',
+            256,
+            '© TomTom, © OpenStreetMap, Satellite imagery © Vantor',
+            { attribution_url: 'https://www.tomtom.com/' },
+          ),
+        },
+        {
+          id: 'esri',
+          name: 'Esri',
+          endpoint: 'https://ibasemaps-api.arcgis.com',
+          cache_header_bound: true,
+          cache_limit_days: 365,
+          terms_url: 'https://www.esri.com/en-us/legal/terms/product-specific-scope-of-use',
+          key_url: 'https://location.arcgis.com/',
+          template: presetTemplate(
+            'esri',
+            'Esri World Imagery',
+            'https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}?token={api_key}',
+            256,
+            MOCK_ESRI_CREDIT,
+            { attribution_notice: 'Powered by Esri', attribution_url: 'https://www.esri.com' },
+          ),
+        },
+        {
+          id: 'mapbox',
+          name: 'Mapbox',
+          endpoint: 'https://api.mapbox.com',
+          cache_header_bound: false,
+          cache_limit_days: 30,
+          terms_url: 'https://www.mapbox.com/legal/product-terms',
+          key_url: 'https://account.mapbox.com/access-tokens/',
+          template: presetTemplate(
+            'mapbox',
+            'Mapbox Satellite',
+            'https://api.mapbox.com/styles/v1/mapbox/satellite-v9/tiles/512/{z}/{x}/{y}?access_token={api_key}',
+            512,
+            MOCK_MAPBOX_LINKS.map((l) => l.label).join(' '),
+            { attribution_url: 'https://www.mapbox.com/about/maps' },
+          ),
+        },
       ];
       const MOCK_TEST_TILE_PNG = Array.from(
         atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),
@@ -5677,7 +5759,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
               },
               map: {
-                satellite_provider: 'mapbox',
+                satellite_provider: 'esri',
                 custom_providers: [],
                 satellite_enabled: false,
                 satellite_gps_origin: {
@@ -6191,7 +6273,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 palette: ['#4ecdc4', '#ff6b6b', '#95e1d3', '#f38181', '#aa96da', '#fcbad3', '#a8d8ea', '#ffcb77'],
               },
               map: {
-                satellite_provider: 'mapbox',
+                satellite_provider: 'esri',
                 custom_providers: [],
                 satellite_enabled: false,
                 satellite_gps_origin: {
@@ -7985,13 +8067,34 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'get_tile_providers': {
             // Return TileProviderInfo[] matching the Rust struct shape: the
-            // built-in Mapbox Satellite, then the saved config's own providers.
+            // built-in Esri (the default), Mapbox and TomTom (without a key,
+            // as in a build that has none), then the saved config's own providers.
             console.log('[Mock IPC] get_tile_providers called');
             const customProviders =
               ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
                 | Array<Record<string, unknown>>
                 | undefined) ?? [];
             return [
+              {
+                name: 'esri',
+                display_label: 'Esri World Imagery',
+                attribution: MOCK_ESRI_CREDIT,
+                attribution_links: [],
+                attribution_logo: null,
+                attribution_notice: 'Powered by Esri',
+                attribution_url: 'https://www.esri.com',
+                tile_size: 256,
+                min_zoom: 0,
+                max_zoom: 19,
+                content_type_hint: 'image/jpeg',
+                custom: false,
+                available: true,
+                problem: null,
+                service: 'esri',
+                cache_enabled: true,
+                cache_header_bound: true,
+                cache_limit_days: 365,
+              },
               {
                 name: 'mapbox',
                 display_label: 'Mapbox Satellite',
@@ -8007,6 +8110,30 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 custom: false,
                 available: true,
                 problem: null,
+                service: 'mapbox',
+                cache_enabled: true,
+                cache_header_bound: false,
+                cache_limit_days: 30,
+              },
+              {
+                name: 'tomtom',
+                display_label: 'TomTom Satellite',
+                attribution: '© TomTom, © OpenStreetMap, Satellite imagery © Vantor',
+                attribution_links: [],
+                attribution_logo: null,
+                attribution_notice: null,
+                attribution_url: 'https://www.tomtom.com/',
+                tile_size: 256,
+                min_zoom: 0,
+                max_zoom: 19,
+                content_type_hint: 'image/jpeg',
+                custom: false,
+                available: false,
+                problem: 'no_token',
+                service: 'tomtom',
+                cache_enabled: true,
+                cache_header_bound: true,
+                cache_limit_days: 365,
               },
               ...customProviders.map((p) => ({
                 name: p.id,
@@ -8023,9 +8150,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 custom: true,
                 available: true,
                 problem: null,
+                service: p.preset ?? null,
+                cache_enabled: p.cache_enabled ?? true,
+                cache_header_bound: MOCK_IMAGERY_PRESETS.find((m) => m.id === p.preset)?.cache_header_bound ?? false,
+                cache_limit_days: MOCK_IMAGERY_PRESETS.find((m) => m.id === p.preset)?.cache_limit_days ?? 365,
               })),
             ];
           }
+
+          case 'get_imagery_presets':
+            console.log('[Mock IPC] get_imagery_presets called');
+            return MOCK_IMAGERY_PRESETS;
 
           case 'get_tile_attribution': {
             // Mirrors the offline path of the real command: specs run with no
@@ -8033,7 +8168,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // and live: false. Asserting on THAT is the point - the map must
             // still be attributed when the fetch cannot happen.
             console.log('[Mock IPC] get_tile_attribution called');
-            const provider = (args?.provider as string) ?? 'mapbox';
+            const provider = (args?.provider as string) ?? 'esri';
             const custom = (
               ((savedConfig?.map as Record<string, unknown> | undefined)?.custom_providers as
                 | Array<Record<string, unknown>>
@@ -8045,6 +8180,17 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 text: custom.attribution,
                 notice: custom.attribution_notice ?? null,
                 notice_url: custom.attribution_url ?? null,
+                links: [],
+                logo: null,
+                live: false,
+              };
+            }
+            if (provider === 'esri') {
+              return {
+                provider,
+                text: MOCK_ESRI_CREDIT,
+                notice: 'Powered by Esri',
+                notice_url: 'https://www.esri.com',
                 links: [],
                 logo: null,
                 live: false,

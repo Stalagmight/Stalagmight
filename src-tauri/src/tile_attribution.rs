@@ -26,6 +26,11 @@
 //! The separate "Powered by Esri" notice is carried here too, but only so the
 //! frontend can fetch both in one call - that one is allowed to live behind a
 //! menu or button, and the app credits it in the About dialog.
+//!
+//! TomTom asks the same of its credit (terms cl. 17.3: read it from the
+//! Copyright API), so for TomTom imagery the live text is the caption endpoint's
+//! `copyrightsCaption`, read with the key in its header, plus the imagery
+//! supplier's credit the caption leaves out (`ImageryService::caption_suffix`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -34,7 +39,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::tile_providers::{AttributionLink, TileProvider};
+use crate::tile_providers::{same_origin, AttributionLink, TileProvider};
 
 /// HTTP request timeout for the service-metadata fetch.
 ///
@@ -104,11 +109,14 @@ pub struct TileAttribution {
 }
 
 /// Service-metadata response. ArcGIS returns a large document; the only field
-/// that matters here is the copyright line.
+/// that matters here is the copyright line. A TomTom caption carries it as
+/// `copyrightsCaption`.
 #[derive(Deserialize)]
 struct ServiceInfo {
     #[serde(rename = "copyrightText")]
     copyright_text: Option<String>,
+    #[serde(rename = "copyrightsCaption")]
+    copyrights_caption: Option<String>,
 }
 
 /// What the cache remembers about one provider.
@@ -125,19 +133,33 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Read `copyrightText` from a provider's service-metadata endpoint.
-fn fetch_copyright_text(url: &str) -> Result<String, String> {
+/// Read the credit from a provider's service-metadata or caption endpoint,
+/// sending `key_header` (name, key) with the request when given.
+fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<String, String> {
     tracing::debug!(url = %url, "Fetching tile attribution");
 
+    // A key in a header rides along on a redirect, to whatever host it names
+    // (ureq strips only `Authorization` and `Cookie`), so a keyed request
+    // follows none: the 3xx is refused below instead.
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(ATTRIBUTION_FETCH_TIMEOUT))
+        .max_redirects(if key_header.is_some() { 0 } else { 10 })
         .build()
         .new_agent();
 
-    let response = agent
-        .get(url)
+    let mut request = agent.get(url);
+    if let Some((header, key)) = key_header {
+        request = request.header(header, key);
+    }
+    let response = request
         .call()
         .map_err(|e| format!("Attribution network error: {e}"))?;
+    if response.status().is_redirection() {
+        return Err(format!(
+            "Attribution endpoint redirected ({}); not following it with the key",
+            response.status().as_u16()
+        ));
+    }
 
     let body = response
         .into_body()
@@ -161,6 +183,8 @@ fn parse_copyright_text(body: &[u8]) -> Result<String, String> {
     // `primarySourceName` then puts on the collapsed chip.
     let cleaned: String = info
         .copyright_text
+        .filter(|text| !text.trim().is_empty())
+        .or(info.copyrights_caption)
         .unwrap_or_default()
         .chars()
         .map(|c| if is_display_hostile(c) { ' ' } else { c })
@@ -225,13 +249,37 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
         logo: provider.attribution_logo.clone(),
     };
 
-    let Some(url) = provider.service_info_url.as_ref() else {
+    // A provider that cannot draw imagery needs no credit refreshed, and a
+    // keyed caption request without the key would only be refused.
+    if !provider.available() {
+        return fallback(None);
+    }
+    let caption = provider.service.and_then(|s| s.caption_url);
+    let Some(url) = caption.or(provider.service_info_url.as_deref()) else {
         return fallback(None);
     };
+    // The caption is read with the tile key, and only from the tile endpoint's
+    // own origin: a key given for one host is not handed to another.
+    let key_header = provider
+        .key_header_value()
+        .filter(|_| caption.is_some() && same_origin(url, &provider.url_template));
+    let suffix = caption
+        .and(provider.service.and_then(|s| s.caption_suffix))
+        .unwrap_or_default();
+    let fallback = |live_text: Option<String>| fallback(live_text.map(|text| text + suffix));
 
     // Keyed by provider AND endpoint: a custom provider keeps its id while the
     // user edits it, and the old endpoint's answer must not outlive the edit.
-    let cache_key = format!("{}\n{url}", provider.name);
+    // And by the key a caption is read with, so correcting a wrong one does not
+    // wait out the failure it got (a hash: this map is in memory only, but it
+    // need not hold the key itself).
+    let key_revision = key_header.map_or(0, |(_, key)| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    });
+    let cache_key = format!("{}\n{url}\n{key_revision:016x}", provider.name);
 
     // Cache hit, or a recent failure we agreed not to retry yet.
     {
@@ -255,7 +303,7 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
         }
     }
 
-    match fetch_copyright_text(url) {
+    match fetch_copyright_text(url, key_header) {
         Ok(text) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
@@ -292,6 +340,69 @@ pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
 #[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyed_caption_request_does_not_follow_a_redirect() {
+        use crate::test_http::{ok, redirect_to, LoopbackServer};
+        let elsewhere = LoopbackServer::start(ok(
+            "application/json",
+            br#"{"copyrightsCaption":"(c) Elsewhere"}"#,
+        ));
+        let origin = LoopbackServer::start(redirect_to(&format!("{}/caption", elsewhere.url())));
+        let result = fetch_copyright_text(
+            &format!("{}/caption", origin.url()),
+            Some(("TomTom-Api-Key", "<your_api_key_here>")),
+        );
+        assert!(result.unwrap_err().contains("302"));
+        assert!(origin.requests()[0].contains("tomtom-api-key"));
+        assert!(elsewhere.requests().is_empty());
+
+        // Without a key there is nothing to leak, and a redirect is followed.
+        let followed = fetch_copyright_text(&format!("{}/caption", origin.url()), None);
+        assert_eq!(followed.unwrap(), "(c) Elsewhere");
+        assert!(elsewhere
+            .requests()
+            .iter()
+            .all(|head| !head.contains("tomtom-api-key")));
+    }
+
+    #[test]
+    fn an_empty_copyright_text_does_not_hide_a_caption() {
+        let body = br#"{"copyrightText":" ","copyrightsCaption":"(c) TomTom"}"#;
+        assert_eq!(parse_copyright_text(body).unwrap(), "(c) TomTom");
+    }
+
+    #[test]
+    fn parses_a_tomtom_caption() {
+        let body =
+            br#"{"formatVersion":"0.0.1","copyrightsCaption":"\u00a9TomTom, \u00a9OpenStreetMap"}"#;
+        assert_eq!(
+            parse_copyright_text(body).unwrap(),
+            "\u{a9}TomTom, \u{a9}OpenStreetMap"
+        );
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_and_host_only() {
+        assert!(same_origin(
+            "https://api.tomtom.com/maps/orbis/copyrights/caption?apiVersion=2",
+            "https://API.tomtom.com/maps/orbis/display/satellite/tile/{z}/{x}/{y}"
+        ));
+        assert!(!same_origin(
+            "https://api.tomtom.com/caption",
+            "http://api.tomtom.com/tile"
+        ));
+        assert!(!same_origin(
+            "https://caption.example.com/",
+            "https://api.tomtom.com/tile"
+        ));
+        assert!(!same_origin("not a url", "not a url"));
+        // The host is what follows any `user@`: that cannot pass for another.
+        assert!(!same_origin(
+            "https://api.tomtom.com@evil.example/caption",
+            "https://api.tomtom.com/tile"
+        ));
+    }
 
     #[test]
     fn parses_copyright_text() {
@@ -356,6 +467,9 @@ mod tests {
     fn a_custom_provider_is_credited_with_its_own_text() {
         let provider =
             crate::tile_providers::from_custom(&crate::config::CustomTileProviderConfig {
+                preset: None,
+                cache_enabled: true,
+                cache_ttl_days: None,
                 id: "custom-a".to_string(),
                 name: "Imagery".to_string(),
                 url_template: "https://t.example.com/{z}/{x}/{y}".to_string(),

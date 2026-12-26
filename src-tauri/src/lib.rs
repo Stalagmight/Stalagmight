@@ -34,6 +34,9 @@ pub use stalagmight_telemetry::telemetry;
 // `crate::test_helpers::*` path in the tests keeps resolving.
 #[cfg(test)]
 pub use stalagmight_core::test_helpers;
+#[cfg(test)]
+#[expect(clippy::expect_used)]
+mod test_http;
 pub mod tile_attribution;
 mod tile_network;
 pub use stalagmight_core::tile_providers;
@@ -451,9 +454,9 @@ enum TileFetchOutcome {
         /// terminal would disable the feature. `410 Gone` gets no such
         /// carve-out - nobody uses it to mean "not at this zoom"; it says the
         /// imagery was deliberately removed, which is a statement like `403`
-        /// rather than an absence. (Esri returns none of these - it answers 200
-        /// with a blank tile and lets the tilemap probe decide - so this is for
-        /// the providers the registry is built to take, not the one it ships.)
+        /// rather than an absence. (Esri says "no imagery" with a 200 and a blank
+        /// tile, and lets the tilemap probe decide; it refuses a key with a 200
+        /// and a JSON error, which `arcgis_error_status` turns into a `401`.)
         denied: bool,
     },
 }
@@ -1106,12 +1109,16 @@ pub(crate) fn resolve_tile_provider(
     tile_providers::resolve(name, custom).ok_or_else(|| format!("Unknown provider: {name}"))
 }
 
-/// Handle a tile request - check cache, fetch from network, return response
-/// Returns the tile response plus a per-request flag that is `true` only when THIS
-/// request pulled a fresh tile from the provider over the network (its `fetch_fn`
-/// returned a tile). Unlike diffing the shared `TileFetchStats` counter, this is
-/// accurate under the concurrent tile loads the map issues, so it drives the exact
-/// per-provider consumption telemetry (#31).
+/// The last network attempt for this tile. A provider returning an HTTP
+/// error is reachable, even when the map cannot draw the requested tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileContact {
+    None,
+    Online,
+    Refused,
+    TransportFailure,
+}
+
 fn handle_tile_request(
     provider: &tile_providers::TileProvider,
     z: u32,
@@ -1121,29 +1128,28 @@ fn handle_tile_request(
     tilemap_cache: &Arc<Mutex<TilemapCache>>,
     stats: &Arc<TileFetchStats>,
     cache_config: &config::CacheConfig,
-) -> (http::Response<Vec<u8>>, TileServeSource) {
-    let stats_ref = Arc::clone(stats);
-    // Per-request provenance for the consumption telemetry, recorded by
-    // `fetch_fn` (the real network call) and left at `Cache` when it is never
-    // reached. NOT what drives the offline indicator - that runs off the shared
-    // `TileFetchStats` snapshot diff below, which a 304 does move, because the
-    // network genuinely was reached.
-    let serve_source = Arc::new(AtomicU8::new(TileServeSource::Cache.as_u8()));
-    let source_setter = Arc::clone(&serve_source);
-    let net_provider = provider.clone();
-    let fetch_fn = move |_p: &str,
-                         z: u32,
-                         y: u32,
-                         x: u32,
-                         validator: Option<&str>|
-          -> Result<TileFetchResponse, TileFetchError> {
-        let result = fetch_tile_from_network(&net_provider, z, y, x, Some(&stats_ref), validator);
+) -> (http::Response<Vec<u8>>, TileServeSource, TileContact) {
+    // The overzoom walk calls this closure synchronously. Global error counters
+    // also include other concurrent requests and cannot tell us why this one failed.
+    let serve_source = std::cell::Cell::new(TileServeSource::Cache);
+    let contact = std::cell::Cell::new(TileContact::None);
+    let fetch_fn = |_: &str, z, y, x, validator: Option<&str>| {
+        let result = fetch_tile_from_network(provider, z, y, x, Some(stats), validator);
         if let Some(source) = TileServeSource::from_fetch(&result) {
-            source_setter.store(source.as_u8(), Ordering::Relaxed);
+            serve_source.set(source);
+        }
+        // A missing build key is rejected locally and already has its own UI.
+        if provider.problem.is_none() {
+            contact.set(match &result {
+                Err(e) if e.status.is_none() => TileContact::TransportFailure,
+                Err(e) if matches!(e.status, Some(401 | 403)) => TileContact::Refused,
+                _ => TileContact::Online,
+            });
         }
         result
     };
-    let cache_enabled = cache_config.tile_cache_enabled;
+    // The cache as a whole, and this provider's own setting.
+    let cache_enabled = cache_config.tile_cache_enabled && provider.cache_enabled;
     let response = handle_tile_request_with_fetcher(
         provider,
         z,
@@ -1154,10 +1160,7 @@ fn handle_tile_request(
         fetch_fn,
         cache_enabled,
     );
-    (
-        response,
-        TileServeSource::from_u8(serve_source.load(Ordering::Relaxed)),
-    )
+    (response, serve_source.get(), contact.get())
 }
 
 /// Internal implementation that accepts a fetch function for testability.
@@ -1202,7 +1205,7 @@ pub(crate) fn tile_fetch_impl(
     stats: &Arc<TileFetchStats>,
     cache_config: &config::CacheConfig,
 ) -> Result<(Vec<u8>, TileServeSource), String> {
-    let cache_enabled = cache_config.tile_cache_enabled;
+    let cache_enabled = cache_config.tile_cache_enabled && provider.cache_enabled;
     let stats_ref = Arc::clone(stats);
     // Same provenance recording as the desktop protocol handler. Android does
     // not use that handler at all - MapLibre there calls the `fetch_tile` IPC
@@ -1393,65 +1396,41 @@ pub fn run() {
                     // counted as `custom`: its id is the user's, not ours to send.
                     let provider_for_telemetry = tile_provider.telemetry_name().to_string();
 
-                    // Run the blocking tile fetch in the blocking threadpool. The global
-                    // stats snapshot drives the (concurrency-tolerant) connectivity
-                    // notifications; `network_hit` is the per-request flag used for the
-                    // exact tile-consumption telemetry below.
                     let result = tauri::async_runtime::spawn_blocking(move || {
-                        let snap_before = tile_fetch_stats.snapshot();
-                        let (response, serve_source) = handle_tile_request(
-                            &tile_provider,
-                            z,
-                            y,
-                            x,
-                            &tile_cache,
-                            &tilemap_cache,
-                            &tile_fetch_stats,
-                            &cache_config,
-                        );
-                        let snap_after = tile_fetch_stats.snapshot();
-                        let had_network_success =
-                            snap_after.total_fetched > snap_before.total_fetched;
-                        let had_network_error = snap_after.total_errors > snap_before.total_errors;
-                        (
-                            response,
-                            had_network_success,
-                            had_network_error,
-                            serve_source,
+                        handle_tile_request(
+                            &tile_provider, z, y, x, &tile_cache, &tilemap_cache,
+                            &tile_fetch_stats, &cache_config,
                         )
                     })
                     .await;
 
-                    let (response, had_network_success, had_network_error, serve_source) = result
-                        .unwrap_or_else(|e| {
-                            tracing::error!(
-                                error = %e,
-                                purpose = "render map tiles",
-                                "Tile request task panicked"
-                            );
-                            (
-                                build_error_response(
-                                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                                    "Internal error processing tile request",
-                                ),
-                                false,
-                                false,
-                                TileServeSource::Cache,
-                            )
-                        });
+                    let (response, serve_source, contact) = result.unwrap_or_else(|e| {
+                        tracing::error!(
+                            error = %e,
+                            purpose = "render map tiles",
+                            "Tile request task panicked"
+                        );
+                        (
+                            build_error_response(
+                                http::StatusCode::INTERNAL_SERVER_ERROR,
+                                "Internal error processing tile request",
+                            ),
+                            TileServeSource::Cache,
+                            TileContact::None,
+                        )
+                    });
 
-                    // Notify connectivity changes (debounced - only emits on state
-                    // transitions; the once-per-transition latch lives on
-                    // `TileFetchStats` in the core member, the emission stays here
-                    // with Tauri).
-                    if had_network_success {
-                        // Emit `tile-transport-success` once per offline→online transition.
-                        if tile_fetch_stats_notify.transition_to_online() {
+                    if contact == TileContact::Refused {
+                        let _ = app_handle.emit("tile-access-refused", &provider);
+                    }
+                    match contact {
+                        TileContact::Online | TileContact::Refused if tile_fetch_stats_notify.transition_to_online() => {
                             let _ = app_handle.emit("tile-transport-success", ());
                         }
-                    } else if had_network_error && tile_fetch_stats_notify.transition_to_offline() {
-                        // Emit `tile-transport-error` once per online→offline transition.
-                        let _ = app_handle.emit("tile-transport-error", ());
+                        TileContact::TransportFailure if tile_fetch_stats_notify.transition_to_offline() => {
+                            let _ = app_handle.emit("tile-transport-error", ());
+                        }
+                        _ => {}
                     }
 
                     // Tile-consumption telemetry (#31): one event per SERVED tile, tagged by
@@ -1602,6 +1581,7 @@ pub fn run() {
             commands::cache::get_tile_fetch_stats,
             commands::cache::fetch_tile,
             commands::cache::get_tile_providers,
+            commands::cache::get_imagery_presets,
             commands::cache::get_tile_attribution,
             // Gas planning (#38)
             commands::gas::compute_gas_reach_field,
@@ -2382,9 +2362,9 @@ mod tests {
     // === Provider validation tests ===
 
     #[test]
-    fn test_registry_contains_mapbox_only() {
+    fn test_registry_contains_esri_and_mapbox() {
+        assert!(tile_providers::builtin(tile_providers::ESRI_PROVIDER).is_some());
         assert!(tile_providers::builtin(tile_providers::MAPBOX_PROVIDER).is_some());
-        assert!(tile_providers::builtin("esri").is_none());
     }
 
     #[test]
@@ -2425,6 +2405,9 @@ mod tests {
     /// tilemap host is `.invalid`, so a cold probe fails fast and offline.
     fn arcgis_like() -> tile_providers::TileProvider {
         let mut provider = tile_providers::from_custom(&config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "esri".to_string(),
             name: "ArcGIS-style imagery".to_string(),
             url_template: "https://imagery.example.invalid/tile/{z}/{y}/{x}".to_string(),
@@ -2464,8 +2447,7 @@ mod tests {
         // network work: see the `stalagmight-tiles` registration in `run`.
         let err = resolve_tile_provider("unknown_provider", &[]).unwrap_err();
         assert!(err.contains("Unknown provider"));
-        // Esri is no longer built in: a request still naming it is unknown.
-        assert!(resolve_tile_provider("esri", &[]).is_err());
+        assert!(resolve_tile_provider(tile_providers::ESRI_PROVIDER, &[]).is_ok());
         assert!(resolve_tile_provider(tile_providers::MAPBOX_PROVIDER, &[]).is_ok());
     }
 
@@ -2532,7 +2514,7 @@ mod tests {
                 .unwrap();
         }
 
-        let (response, _) = handle_tile_request(
+        let (response, _, _) = handle_tile_request(
             &arcgis_like(),
             10,
             500,
@@ -2565,7 +2547,7 @@ mod tests {
                 .unwrap();
         }
 
-        let (response, source) = handle_tile_request(
+        let (response, source, _) = handle_tile_request(
             &arcgis_like(),
             10,
             500,
@@ -2848,6 +2830,9 @@ mod tests {
     #[test]
     fn a_custom_provider_resolves_from_the_config_list() {
         let custom = vec![config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-a".to_string(),
             name: "Imagery".to_string(),
             url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
@@ -3354,7 +3339,7 @@ mod tests {
 
         let stats = Arc::new(TileFetchStats::default());
         let before = stats.snapshot();
-        let (response, source) = handle_tile_request(
+        let (response, source, _) = handle_tile_request(
             &arcgis_like(),
             10,
             500,
@@ -3578,6 +3563,9 @@ mod tests {
         // is never sent - and the answer is a denial, so neither a stored copy
         // nor an overzoomed parent is served over it.
         let provider = tile_providers::from_custom(&config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-a".to_string(),
             name: "Imagery".to_string(),
             url_template: "https://imagery.example.invalid/{z}/{x}/{y}?k={api_key}".to_string(),
@@ -3658,7 +3646,7 @@ mod tests {
     // === Config normalization tests ===
 
     #[test]
-    fn test_map_config_normalize_unknown_provider_to_mapbox() {
+    fn test_map_config_normalize_unknown_provider_to_the_default() {
         let mut map_config = config::MapConfig {
             satellite_provider: "nonexistent_provider".to_string(),
             satellite_enabled: true,
@@ -3684,7 +3672,7 @@ mod tests {
             custom_providers: Vec::new(),
         };
         map_config.normalize();
-        assert_eq!(map_config.satellite_provider, "mapbox");
+        assert_eq!(map_config.satellite_provider, "esri");
     }
 
     #[test]
@@ -3925,11 +3913,10 @@ mod tests {
     }
 
     #[test]
-    fn test_get_tile_providers_lists_mapbox_first() {
+    fn test_get_tile_providers_lists_the_default_first() {
         let providers = tile_providers::get_all_provider_info(&[]);
-        assert_eq!(providers[0].name, tile_providers::MAPBOX_PROVIDER);
+        assert_eq!(providers[0].name, tile_providers::ESRI_PROVIDER);
         assert!(!providers[0].custom);
-        assert!(providers.iter().all(|p| p.name != "esri"));
     }
 
     #[test]

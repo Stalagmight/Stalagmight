@@ -10,24 +10,14 @@ import type { SettingsCategoryProps } from './types';
 import { isFieldChanged, createNumericHandler, createToggleHandler, parseIntRadix10 } from './types';
 import type { CacheStats } from '../../../types/cache';
 import { defaultConfig } from '../../../types/config';
-import { formatFixed, formatNumber } from '../../../i18n/format';
+import { formatNumber } from '../../../i18n/format';
+import { formatCacheBytes as formatBytes } from '../../../utils/formatCacheBytes';
 import { clamp } from '../../../utils/clamp';
+import { cacheProviderRows } from '../../../utils/cacheProviderRows';
+import { useBuiltinTileProviders } from '../../../hooks/useSatelliteImagery';
 
 const MIN_CACHE_SIZE_MB = 100;
 const MAX_CACHE_SIZE_MB = 10000;
-
-/**
- * Format bytes to human-readable string (e.g., "12.5 MB")
- */
-function formatBytes(bytes: number | bigint): string {
-  const value = typeof bytes === 'bigint' ? Number(bytes) : bytes;
-  if (value === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(value) / Math.log(k));
-  const scaled = value / Math.pow(k, i);
-  return `${formatFixed(scaled, undefined, 1)} ${sizes[i]}`;
-}
 
 /**
  * Cache settings category content.
@@ -42,6 +32,7 @@ export function CacheSettings({
   panelIdBase,
 }: SettingsCategoryProps) {
   const { t } = useTranslation();
+  const builtins = useBuiltinTileProviders();
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [isLoadingStats, setIsLoadingStats] = useState(false);
   const [isClearing, setIsClearing] = useState(false);
@@ -207,13 +198,18 @@ export function CacheSettings({
               {Object.entries(cacheStats.providers).length > 0 && (
                 <div className="pt-2 border-t border-border">
                   <span className="text-xs text-text-secondary">{t('settings.cache.stats.byProvider')}</span>
-                  {Object.entries(cacheStats.providers).map(([provider, stats]) => (
-                    <div key={provider} className="flex justify-between text-sm mt-1">
-                      <span className="text-text-secondary capitalize">{provider}:</span>
+                  {cacheProviderRows(
+                    cacheStats.providers,
+                    builtins,
+                    config.map.custom_providers ?? [],
+                    t('settings.map.providers.panel.unnamed'),
+                  ).map((row) => (
+                    <div key={row.id} className="flex justify-between text-sm mt-1" data-testid={`cache-provider-${row.id}`}>
+                      <span className="text-text-secondary">{row.label}:</span>
                       <span>
                         {t('settings.cache.stats.providerTiles', {
-                          tiles: formatNumber(Number(stats.tiles)),
-                          size: formatBytes(stats.bytes),
+                          tiles: formatNumber(row.tiles),
+                          size: formatBytes(row.bytes),
                         })}
                       </span>
                     </div>

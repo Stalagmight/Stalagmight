@@ -238,7 +238,7 @@ LATENCY_BUCKETS` and fails until the new kind's eleven names are in `EVENT_NAMES
 ### Map-tile consumption - `tile.<source>.<provider>` (#31)
 
 One event per **served** tile, tagged by provider and by where its bytes came
-from. `<provider>` is `mapbox` for the built-in provider and `custom` for every
+from. `<provider>` is `esri`, `mapbox` or `tomtom` for a built-in provider and `custom` for every
 user-defined one: a custom provider's id, name and host never reach telemetry. Emitted from the custom tile protocol handler in `lib.rs`. Errors (nothing
 served) are not counted, so the three buckets are disjoint and sum to the tiles a
 session used for that provider.

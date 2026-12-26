@@ -2,6 +2,7 @@ mod atomic_write;
 mod column_widths;
 pub mod defaults;
 mod general;
+pub mod imagery_services;
 mod map_palette;
 mod map_providers;
 mod panels;

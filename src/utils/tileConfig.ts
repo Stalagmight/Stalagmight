@@ -12,7 +12,7 @@
  */
 
 import type { TileProviderInfo, AttributionLink } from '../types/tile';
-import { MAPBOX_PROVIDER } from './mapProviders';
+import { DEFAULT_PROVIDER, ESRI_PROVIDER, MAPBOX_PROVIDER, TOMTOM_PROVIDER } from './mapProviders';
 
 export interface TileConfig {
   /** Tile URL templates (MapLibre raster source format) */
@@ -81,8 +81,8 @@ export interface ProviderAttribution {
 /**
  * Mapbox's required credit for Mapbox Satellite: its logo plus these four
  * links (https://docs.mapbox.com/help/dive-deeper/attribution/). Mirrors
- * `mapbox_attribution_links` in `src-tauri/crates/core/src/tile_providers.rs`,
- * which is authoritative; this copy renders before the IPC answers.
+ * `MAPBOX` in `src-tauri/crates/core/src/config/imagery_services.rs`, which is
+ * authoritative; this copy renders before the IPC answers.
  */
 const MAPBOX_LINKS: AttributionLink[] = [
   { label: '© Mapbox', url: 'https://www.mapbox.com/about/maps' },
@@ -99,25 +99,64 @@ const MAPBOX_ATTRIBUTION: ProviderAttribution = {
   noticeUrl: 'https://www.mapbox.com/about/maps',
 };
 
+/**
+ * TomTom Satellite's credit before its live caption arrives. Mirrors `TOMTOM`
+ * in `src-tauri/crates/core/src/config/imagery_services.rs`. No logo: TomTom's
+ * needs its prior written approval.
+ */
+const TOMTOM_ATTRIBUTION: ProviderAttribution = {
+  attribution: '© TomTom, © OpenStreetMap, Satellite imagery © Vantor',
+  links: [],
+  logo: null,
+  notice: null,
+  noticeUrl: 'https://www.tomtom.com/',
+};
+
+/**
+ * Esri World Imagery's credit before its live source names arrive. Mirrors
+ * `ESRI` in `src-tauri/crates/core/src/config/imagery_services.rs`.
+ */
+const ESRI_ATTRIBUTION: ProviderAttribution = {
+  attribution: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
+  links: [],
+  logo: null,
+  notice: 'Powered by Esri',
+  noticeUrl: 'https://www.esri.com',
+};
+
 /** Compiled-in credits for the built-in providers. */
 export const PROVIDER_ATTRIBUTION: Record<string, ProviderAttribution> = {
+  [ESRI_PROVIDER]: ESRI_ATTRIBUTION,
   [MAPBOX_PROVIDER]: MAPBOX_ATTRIBUTION,
+  [TOMTOM_PROVIDER]: TOMTOM_ATTRIBUTION,
 };
 
 /** Default hardcoded values for fallback when no metadata available */
 const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
+  [ESRI_PROVIDER]: {
+    attribution: ESRI_ATTRIBUTION.attribution,
+    tileSize: 256,
+    minZoom: 0,
+    maxZoom: 19,
+  },
   [MAPBOX_PROVIDER]: {
     attribution: MAPBOX_ATTRIBUTION.attribution,
     tileSize: 512,
     minZoom: 0,
     maxZoom: 22,
   },
+  [TOMTOM_PROVIDER]: {
+    attribution: TOMTOM_ATTRIBUTION.attribution,
+    tileSize: 256,
+    minZoom: 0,
+    maxZoom: 19,
+  },
 };
 
 /**
  * Get tile configuration for a map tile provider.
  *
- * @param provider - Provider id (default: 'mapbox')
+ * @param provider - Provider id (default: `DEFAULT_PROVIDER`)
  * @param metadata - Optional provider metadata from backend IPC (get_tile_providers).
  *                   If provided, uses metadata fields (attribution, tile_size, min_zoom, max_zoom).
  * @param revision - Optional fingerprint of a custom provider's definition
@@ -126,7 +165,7 @@ const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
  * @throws Error if provider is unknown and no metadata provided
  */
 export function getTileConfig(
-  provider: string = MAPBOX_PROVIDER,
+  provider: string = DEFAULT_PROVIDER,
   metadata?: TileProviderInfo,
   revision?: string,
 ): TileConfig {

@@ -14,8 +14,8 @@ import type { CustomTileProviderConfig, TileProviderInfo } from '../types/tile';
 
 /**
  * The built-in providers as the backend reports them. Only their availability
- * needs the backend (whether this build carries a Mapbox token); it cannot
- * change while the app runs, so one answer serves the session.
+ * needs the backend (whether this build carries their keys); it cannot change
+ * while the app runs, so one answer serves the session.
  */
 let builtinsRequest: Promise<TileProviderInfo[]> | null = null;
 let builtinsValue: TileProviderInfo[] | null = null;
@@ -56,7 +56,7 @@ function assumedBuiltins(): TileProviderInfo[] {
   const credit = PROVIDER_ATTRIBUTION[DEFAULT_PROVIDER];
   return [{
     name: DEFAULT_PROVIDER,
-    display_label: 'Mapbox Satellite',
+    display_label: 'Esri World Imagery',
     attribution: tiles.attribution,
     attribution_links: credit?.links ?? [],
     attribution_logo: credit?.logo ?? null,
@@ -69,6 +69,10 @@ function assumedBuiltins(): TileProviderInfo[] {
     custom: false,
     available: true,
     problem: null,
+    service: DEFAULT_PROVIDER,
+    cache_enabled: true,
+    cache_header_bound: true,
+    cache_limit_days: 365,
   }];
 }
 

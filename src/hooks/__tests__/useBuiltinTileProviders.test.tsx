@@ -28,6 +28,10 @@ const mapbox: TileProviderInfo = {
   custom: false,
   available: false,
   problem: 'no_token',
+  service: 'mapbox',
+  cache_enabled: true,
+  cache_header_bound: false,
+  cache_limit_days: 30,
 };
 
 describe('useBuiltinTileProviders', () => {
@@ -53,7 +57,7 @@ describe('useBuiltinTileProviders', () => {
   it('assumes the default provider when the backend cannot be asked, and asks again next time', async () => {
     vi.mocked(invokeIpc).mockRejectedValueOnce(new Error('ipc down'));
     const first = renderHook(() => useBuiltinTileProviders());
-    await waitFor(() => expect(first.result.current?.map((p) => p.name)).toEqual(['mapbox']));
+    await waitFor(() => expect(first.result.current?.map((p) => p.name)).toEqual(['esri']));
     expect(first.result.current?.[0]?.available).toBe(true);
 
     vi.mocked(invokeIpc).mockResolvedValue([mapbox]);

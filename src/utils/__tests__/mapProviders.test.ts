@@ -11,13 +11,17 @@ import {
   hasInlineCredential,
   isHttpUrl,
   newCustomProviderId,
-  PROVIDER_TEMPLATES,
+  presetProvider,
+  providerCacheDays,
+  providerCacheLimit,
   providerHost,
   sendsKeyInClear,
   tileRevision,
+  uniqueProviderName,
 } from '../mapProviders';
 import { resolveSatelliteImagery } from '../../hooks/useSatelliteImagery';
-import type { CustomTileProviderConfig, TileProviderInfo } from '../../types/tile';
+import type { CustomTileProviderConfig, ImageryPresetInfo, TileProviderInfo } from '../../types/tile';
+import { esriPresetEntry } from '../../test/esriPresetEntry';
 
 function entry(patch: Partial<CustomTileProviderConfig> = {}): CustomTileProviderConfig {
   return {
@@ -43,7 +47,25 @@ const MAPBOX_INFO: TileProviderInfo = {
   custom: false,
   available: true,
   problem: null,
+  service: 'mapbox',
+  cache_enabled: true,
+  cache_header_bound: false,
+  cache_limit_days: 30,
 };
+
+function preset(id: string, days: number, headerBound: boolean): ImageryPresetInfo {
+  const template = { ...esriPresetEntry(''), preset: id, api_key: '' };
+  return {
+    id,
+    name: id,
+    endpoint: 'https://ibasemaps-api.arcgis.com',
+    cache_header_bound: headerBound,
+    cache_limit_days: days,
+    terms_url: 'https://example.com/terms',
+    key_url: 'https://example.com/key',
+    template,
+  };
+}
 
 describe('customProviderProblem', () => {
   it('accepts a complete entry', () => {
@@ -69,6 +91,16 @@ describe('customProviderProblem', () => {
 });
 
 describe('helpers', () => {
+  it('names a provider apart from the ones already in the dropdown', () => {
+    expect(uniqueProviderName('TomTom Satellite (your key)', ['TomTom Satellite'])).toBe('TomTom Satellite (your key)');
+    expect(uniqueProviderName('TomTom Satellite (your key)', ['tomtom satellite (YOUR KEY) '])).toBe(
+      'TomTom Satellite (your key) 2',
+    );
+    expect(
+      uniqueProviderName('Esri World Imagery (your key)', ['Esri World Imagery (your key)', 'Esri World Imagery (your key) 2']),
+    ).toBe('Esri World Imagery (your key) 3');
+  });
+
   it('shows the host, never the path or query (where keys live)', () => {
     expect(providerHost('https://tiles.example.com/{z}/{x}/{y}?key={api_key}')).toBe('tiles.example.com');
     expect(providerHost('not a url')).toBe('');
@@ -117,24 +149,53 @@ describe('helpers', () => {
     expect(sendsKeyInClear(entry({ url_template: http.replace('http:', 'https:'), api_key: '<your_api_key_here>' }))).toBe(false);
   });
 
-  it('offers the Esri World Imagery template behind a license confirmation', () => {
-    const esri = PROVIDER_TEMPLATES.find((t) => t.id === 'esri-world-imagery');
-    expect(esri?.licensor).toBe('Esri');
-    expect(esri && customProviderProblem({ ...esri.fields, id: 'custom-00000000' })).toBeNull();
-    expect(PROVIDER_TEMPLATES.find((t) => t.id === 'blank')?.licensor).toBeNull();
+  it('needs a key for a preset even when its URL has no placeholder', () => {
+    const tomtom = entry({ preset: 'tomtom', url_template: 'https://api.tomtom.com/maps/{z}/{x}/{y}?apiVersion=2' });
+    expect(customProviderProblem(tomtom)).toBe('missing_key');
+    expect(customProviderProblem({ ...tomtom, api_key: '<your_api_key_here>' })).toBeNull();
+  });
+
+  it("starts a preset entry from the service's template with the minted id", () => {
+    const added = presetProvider(preset('esri', 365, true), 'custom-0a1b2c3d');
+    expect(added.id).toBe('custom-0a1b2c3d');
+    expect(added.preset).toBe('esri');
+    expect(added.api_key).toBe('');
+    expect(customProviderProblem(added)).toBe('missing_key');
+  });
+});
+
+describe('provider cache retention', () => {
+  const presets = [preset('mapbox', 30, false), preset('tomtom', 365, true)];
+
+  it("takes a preset's limit, and the global days for a custom endpoint", () => {
+    const mapbox = entry({ preset: 'mapbox' });
+    const limit = providerCacheLimit(mapbox, presets)!;
+    expect(limit).toEqual({ days: 30, headerBound: false });
+    expect(providerCacheDays(mapbox, limit, 7)).toBe(30);
+    expect(providerCacheDays({ ...mapbox, cache_ttl_days: 5 }, limit, 7)).toBe(5);
+    expect(providerCacheDays({ ...mapbox, cache_ttl_days: 90 }, limit, 7)).toBe(30);
+
+    const endpoint = entry();
+    const open = providerCacheLimit(endpoint, presets)!;
+    expect(open).toEqual({ days: 365, headerBound: false });
+    expect(providerCacheDays(endpoint, open, 7)).toBe(7);
+    expect(providerCacheLimit(entry({ preset: 'tomtom' }), presets)?.headerBound).toBe(true);
+    // Unknown until the presets load, so no days are offered on a guess.
+    expect(providerCacheLimit(mapbox, null)).toBeNull();
+    expect(providerCacheLimit(endpoint, null)).toEqual({ days: 365, headerBound: false });
   });
 });
 
 describe('resolveSatelliteImagery', () => {
   it('terminates on an answer that lists no provider at all', () => {
     expect(resolveSatelliteImagery('mapbox', [], []).tileConfig).not.toBeNull();
-    expect(resolveSatelliteImagery('gone', [], []).providerId).toBe('mapbox');
+    expect(resolveSatelliteImagery('gone', [], []).providerId).toBe('esri');
   });
 
-  it('draws Mapbox from the compiled-in defaults before the backend answers', () => {
-    const imagery = resolveSatelliteImagery('mapbox', [], null);
+  it('draws Esri from the compiled-in defaults before the backend answers', () => {
+    const imagery = resolveSatelliteImagery('esri', [], null);
     expect(imagery.available).toBe(true);
-    expect(imagery.tileConfig?.tileSize).toBe(512);
+    expect(imagery.tileConfig?.tileSize).toBe(256);
   });
 
   it('draws nothing, and says why, when this build has no Mapbox token', () => {
@@ -160,6 +221,6 @@ describe('resolveSatelliteImagery', () => {
   });
 
   it('falls back to the default for a built-in name that no longer exists', () => {
-    expect(resolveSatelliteImagery('esri', [], [MAPBOX_INFO]).providerId).toBe('mapbox');
+    expect(resolveSatelliteImagery('gone', [], [MAPBOX_INFO]).providerId).toBe('esri');
   });
 });

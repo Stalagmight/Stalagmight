@@ -101,8 +101,7 @@ test.describe('GlobalView Map', () => {
     test('attributes the imagery it is drawn on', async ({ page }) => {
       const attribution = page.getByTestId('map-attribution-text');
       await expect(attribution).toBeVisible({ timeout: 5000 });
-      await expect(attribution).toContainText('© Mapbox');
-      await expect(page.getByTestId('map-attribution-logo')).toBeVisible();
+      await expect(attribution).toContainText('Source: Esri');
 
       // The project-count chip owns the bottom-right corner, and the credit must
       // not be obstructed by other UI - so they must not share pixels.

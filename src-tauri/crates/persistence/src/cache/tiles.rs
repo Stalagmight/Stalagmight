@@ -39,7 +39,7 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -340,11 +340,49 @@ pub struct CacheStats {
     pub provider_count: u64,
 }
 
+/// What one `tiles.provider` namespace holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProviderTileStats {
+    /// Tiles stored under the namespace.
+    pub tiles: u64,
+    /// Their total size in bytes.
+    pub bytes: u64,
+    /// When its newest tile was fetched (Unix seconds).
+    pub newest_fetched_at: i64,
+    /// The longest lifetime (`expires_at - fetched_at`) among the tiles fetched
+    /// in the [`RECENT_LIFETIME_WINDOW_SECS`] up to its newest, or `None` when
+    /// none of them had an expiry. For a header-bound provider, about how long
+    /// it lets a tile stay now. Not the newest tile's alone: a copy a CDN held
+    /// for a while arrives with its `Age` taken off, so one tile can understate
+    /// the provider's `max-age` by up to all of it.
+    pub recent_lifetime_secs: Option<i64>,
+}
+
+/// How far back from a namespace's newest tile [`ProviderTileStats`] looks for
+/// the longest lifetime: long enough to take in a map view's worth of tiles,
+/// short enough that a grant the provider has since lowered drops out.
+pub const RECENT_LIFETIME_WINDOW_SECS: i64 = 3_600;
+
 /// The provider id of a `tiles.provider` value: the part before `@`, which a
 /// custom provider's stored revision (`<id>@<revision>`) carries and a built-in
 /// name does not. What a per-provider TTL override is keyed by.
 const PROVIDER_ID_SQL: &str =
     "(CASE WHEN instr(provider, '@') > 0 THEN substr(provider, 1, instr(provider, '@') - 1) ELSE provider END)";
+
+/// `tiles.provider` is provider `?1`: its bare id (a built-in) or any of its
+/// `?1@<revision>` namespaces (a custom provider). The same rows as
+/// `PROVIDER_ID_SQL = ?1`, written as an equality OR a range so both halves can
+/// use `idx_tiles_provider_fetched`; the CASE expression cannot, and a scan reads
+/// each row's `fetched_at` past its BLOB. `'@'` and `'A'` are adjacent bytes, so
+/// `[?1@, ?1A)` is exactly the strings that start with `?1@`.
+const PROVIDER_IS_SQL: &str = "(provider = ?1 OR (provider >= ?1 || '@' AND provider < ?1 || 'A'))";
+
+/// How often a write sweeps the cache for tiles past their retention. The sweep
+/// still scans for the providers with no retention of their own, so it does
+/// not run on every tile: retention is counted in days, and a header-bound
+/// tile past its `max-age` is never served in between (`get` checks
+/// `expires_at`, `get_stale` deletes it).
+const PUT_SWEEP_INTERVAL_SECS: i64 = 60;
 
 /// SQLite-based tile cache with LRU eviction
 pub struct TileCache {
@@ -355,6 +393,17 @@ pub struct TileCache {
     ttl_seconds: i64,
     /// Per-provider TTL overrides, in seconds
     provider_ttl_seconds: HashMap<String, i64>,
+    /// Providers whose terms allow a client to keep a tile only as long as its
+    /// response's `max-age` (TomTom, cl. 11.4.2): for them a tile leaves the
+    /// cache when it expires, so it is never revalidated from, or served when
+    /// the network fails. Keyed by provider id, like the TTL overrides.
+    header_bound: HashSet<String>,
+    /// Providers whose tiles are not to be cached at all (a custom entry with
+    /// caching turned off). The fetch path does not store for them; this also
+    /// refuses a tile a fetch started before the setting changed brings back.
+    uncached: HashSet<String>,
+    /// When `put` last swept for retired tiles (unix seconds; 0: never).
+    last_put_sweep: i64,
 }
 
 impl TileCache {
@@ -391,6 +440,9 @@ impl TileCache {
             max_bytes: u64::from(max_mb) * 1024 * 1024,
             ttl_seconds: i64::from(ttl_days) * 24 * 60 * 60,
             provider_ttl_seconds: HashMap::new(),
+            header_bound: HashSet::new(),
+            uncached: HashSet::new(),
+            last_put_sweep: 0,
         };
 
         cache.init_schema()?;
@@ -406,6 +458,9 @@ impl TileCache {
             max_bytes: u64::from(max_mb) * 1024 * 1024,
             ttl_seconds: i64::from(ttl_days) * 24 * 60 * 60,
             provider_ttl_seconds: HashMap::new(),
+            header_bound: HashSet::new(),
+            uncached: HashSet::new(),
+            last_put_sweep: 0,
         };
         cache.init_schema()?;
         Ok(cache)
@@ -497,6 +552,30 @@ impl TileCache {
             .collect();
     }
 
+    /// Replace the set of providers whose tiles may be kept only while their
+    /// response's `max-age` lasts (see the `header_bound` field).
+    pub fn set_header_bound_providers(&mut self, providers: &HashSet<String>) {
+        self.header_bound.clone_from(providers);
+    }
+
+    /// `true` when `provider`'s tiles leave the cache at their `max-age`.
+    fn is_header_bound(&self, provider: &str) -> bool {
+        let id = provider.split_once('@').map_or(provider, |(id, _)| id);
+        self.header_bound.contains(id)
+    }
+
+    /// Replace the set of providers whose tiles are not cached (see the
+    /// `uncached` field).
+    pub fn set_uncached_providers(&mut self, providers: &HashSet<String>) {
+        self.uncached.clone_from(providers);
+    }
+
+    /// `true` when `provider`'s tiles may not be stored.
+    fn is_uncached(&self, provider: &str) -> bool {
+        let id = provider.split_once('@').map_or(provider, |(id, _)| id);
+        self.uncached.contains(id)
+    }
+
     /// Retention TTL for a provider, in seconds - its override, else the default.
     /// A custom provider's tiles are stored as `<id>@<revision>`, and its
     /// override is keyed by the id alone.
@@ -524,7 +603,7 @@ impl TileCache {
         if freed > 0 {
             tracing::debug!(
                 freed_bytes = freed,
-                "Dropped tiles past their retention TTL at startup"
+                "Dropped tiles past their retention TTL"
             );
         }
         Ok(freed)
@@ -536,8 +615,10 @@ impl TileCache {
     /// One statement per overridden provider plus one for everything else,
     /// rather than a single global cutoff: with per-provider TTLs a single cutoff
     /// would either evict a provider's tiles early or keep another's past its
-    /// configured life. Retention only - `expires_at` is not consulted, so tiles
-    /// past the provider's max-age survive here to serve `get_stale`.
+    /// configured life. For most providers this is retention only - `expires_at`
+    /// is not consulted, so tiles past their max-age survive here to serve
+    /// `get_stale` - but a header-bound provider's tile also goes once its
+    /// `expires_at` passes.
     fn delete_retired(&self, measure: bool) -> Result<u64> {
         let now = Self::now();
         let mut freed_bytes = 0u64;
@@ -552,7 +633,7 @@ impl TileCache {
                 self.conn.query_row(
                     &format!(
                         "SELECT COALESCE(SUM(size_bytes), 0) FROM tiles
-                         WHERE {PROVIDER_ID_SQL} = ?1 AND fetched_at <= ?2"
+                         WHERE {PROVIDER_IS_SQL} AND fetched_at <= ?2"
                     ),
                     params![provider, cutoff],
                     |row| row.get(0),
@@ -561,7 +642,7 @@ impl TileCache {
                 0
             };
             self.conn.execute(
-                &format!("DELETE FROM tiles WHERE {PROVIDER_ID_SQL} = ?1 AND fetched_at <= ?2"),
+                &format!("DELETE FROM tiles WHERE {PROVIDER_IS_SQL} AND fetched_at <= ?2"),
                 params![provider, cutoff],
             )?;
             freed_bytes += bytes as u64;
@@ -605,6 +686,27 @@ impl TileCache {
             self.conn.execute(
                 &format!("DELETE FROM tiles WHERE {where_clause}"),
                 args.as_slice(),
+            )?;
+            freed_bytes += bytes as u64;
+        }
+
+        // A header-bound provider's tile goes when its `max-age` does, however
+        // long the retention TTL would keep it.
+        for provider in &self.header_bound {
+            let predicate =
+                format!("{PROVIDER_IS_SQL} AND (expires_at IS NULL OR expires_at <= ?2)");
+            let bytes: i64 = if measure {
+                self.conn.query_row(
+                    &format!("SELECT COALESCE(SUM(size_bytes), 0) FROM tiles WHERE {predicate}"),
+                    params![provider, now],
+                    |row| row.get(0),
+                )?
+            } else {
+                0
+            };
+            self.conn.execute(
+                &format!("DELETE FROM tiles WHERE {predicate}"),
+                params![provider, now],
             )?;
             freed_bytes += bytes as u64;
         }
@@ -705,6 +807,19 @@ impl TileCache {
     ///
     /// Returns `None` if the tile is not cached at all (fresh or stale).
     pub fn get_stale(&self, provider: &str, z: u32, y: u32, x: u32) -> Option<TileEntry> {
+        // Past its `max-age` a header-bound tile may not be held at all, so
+        // there is no stale copy to revalidate from or fall back on - and the
+        // one asked for goes now rather than at the next sweep.
+        if self.is_header_bound(provider) {
+            if let Err(e) = self.conn.execute(
+                "DELETE FROM tiles WHERE provider = ?1 AND z = ?2 AND y = ?3 AND x = ?4
+                   AND (expires_at IS NULL OR expires_at <= ?5)",
+                params![provider, z, y, x, Self::now()],
+            ) {
+                tracing::warn!(provider, z, y, x, error = %e, "Failed to drop an expired tile");
+            }
+            return None;
+        }
         let now = Self::now();
         let min_fetched_at = now - self.ttl_for(provider);
 
@@ -784,7 +899,13 @@ impl TileCache {
             return Ok(());
         }
 
-        let Some(max_age) = policy.granted_seconds() else {
+        // A header-bound provider's tile is kept only for a period the response
+        // grants: `no-cache` (and a spent `max-age`) grants none, and with no
+        // stale copy ever served there is nothing to keep it for.
+        let grant = policy.granted_seconds().filter(|&seconds| {
+            !self.is_header_bound(provider) || (seconds > 0 && !policy.no_cache)
+        });
+        let Some(max_age) = grant else {
             let dropped = self.conn.execute(
                 "DELETE FROM tiles WHERE provider = ?1 AND z = ?2 AND y = ?3 AND x = ?4",
                 params![provider, z, y, x],
@@ -814,9 +935,20 @@ impl TileCache {
             );
         }
 
-        // First, clear expired tiles to free space before checking existing size
-        // This ensures we don't count an expired tile that's about to be deleted
-        self.delete_retired(false)?;
+        // Not for a provider whose caching is off: a fetch that started before
+        // the setting changed must not store into the namespace it just emptied.
+        if self.is_uncached(provider) {
+            return Ok(());
+        }
+
+        // First, clear expired tiles to free space before checking existing
+        // size, so an expired tile about to be deleted is not counted - at most
+        // once a minute (`PUT_SWEEP_INTERVAL_SECS`). Over the size limit,
+        // `evict_lru` sweeps first regardless.
+        if now - self.last_put_sweep >= PUT_SWEEP_INTERVAL_SECS {
+            self.delete_retired(false)?;
+            self.last_put_sweep = now;
+        }
 
         // Check if we're replacing an existing (non-expired) tile
         let existing_size: i64 = match self.conn.query_row(
@@ -1152,23 +1284,37 @@ impl TileCache {
         }
     }
 
-    /// Get per-provider statistics.
-    ///
-    /// Returns a map of provider name to (tile_count, total_bytes).
-    pub fn get_provider_stats(&self) -> HashMap<String, (u64, u64)> {
+    /// Get per-provider statistics, keyed by `tiles.provider` namespace.
+    pub fn get_provider_stats(&self) -> HashMap<String, ProviderTileStats> {
         let mut result = HashMap::new();
 
         let query_result: Result<(), rusqlite::Error> = (|| {
+            // The lifetime subquery is a range on `idx_tiles_provider_fetched`
+            // (provider = ?, fetched_at >= ?): it reads only the last hour's rows.
             let mut stmt = self.conn.prepare(
-                "SELECT provider, COUNT(*), COALESCE(SUM(size_bytes), 0) FROM tiles GROUP BY provider",
+                "WITH held AS (SELECT provider, COUNT(*) AS tiles, \
+                 COALESCE(SUM(size_bytes), 0) AS bytes, MAX(fetched_at) AS newest \
+                 FROM tiles GROUP BY provider) \
+                 SELECT held.provider, held.tiles, held.bytes, held.newest, \
+                 (SELECT MAX(t.expires_at - t.fetched_at) FROM tiles t \
+                 WHERE t.provider = held.provider AND t.fetched_at >= held.newest - ?1) \
+                 FROM held",
             )?;
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query([RECENT_LIFETIME_WINDOW_SECS])?;
 
             while let Some(row) = rows.next()? {
                 let provider: String = row.get(0)?;
                 let count: i64 = row.get(1)?;
                 let bytes: i64 = row.get(2)?;
-                result.insert(provider, (count as u64, bytes as u64));
+                result.insert(
+                    provider,
+                    ProviderTileStats {
+                        tiles: count as u64,
+                        bytes: bytes as u64,
+                        newest_fetched_at: row.get(3)?,
+                        recent_lifetime_secs: row.get(4)?,
+                    },
+                );
             }
             Ok(())
         })();
@@ -1216,6 +1362,9 @@ impl TileCache {
     ///
     /// Returns `false` on DB errors (logs at warn level).
     pub fn has_stale_tile(&self, provider: &str, z: u32, y: u32, x: u32) -> bool {
+        if self.is_header_bound(provider) {
+            return false;
+        }
         let now = Self::now();
         let min_fetched_at = now - self.ttl_for(provider);
 
@@ -1941,13 +2090,73 @@ mod tests {
 
         // ESRI: 2 tiles, 300 bytes
         let esri = provider_stats.get("esri").unwrap();
-        assert_eq!(esri.0, 2, "ESRI should have 2 tiles");
-        assert_eq!(esri.1, 300, "ESRI should have 300 bytes");
+        assert_eq!(esri.tiles, 2, "ESRI should have 2 tiles");
+        assert_eq!(esri.bytes, 300, "ESRI should have 300 bytes");
 
         // OSM: 1 tile, 150 bytes
         let osm = provider_stats.get("osm").unwrap();
-        assert_eq!(osm.0, 1, "OSM should have 1 tile");
-        assert_eq!(osm.1, 150, "OSM should have 150 bytes");
+        assert_eq!(osm.tiles, 1, "OSM should have 1 tile");
+        assert_eq!(osm.bytes, 150, "OSM should have 150 bytes");
+    }
+
+    /// The lifetime reported is the longest among the last hour's tiles: not
+    /// the newest alone (a CDN copy arrives aged), and not older tiles' grants.
+    #[test]
+    fn provider_stats_report_the_longest_recent_lifetime() {
+        let mut cache = TileCache::in_memory(100, 30).unwrap();
+        let tile = make_tile_data(100);
+        let day = parse_cache_control("max-age=86400");
+        let quarter = parse_cache_control("private,max-age=7776000");
+        cache
+            .put("tomtom", 1, 0, 0, &tile, "image/jpeg", quarter, None)
+            .unwrap();
+        cache
+            .put("tomtom", 1, 0, 1, &tile, "image/jpeg", day, None)
+            .unwrap();
+        cache
+            .put("tomtom", 1, 0, 2, &tile, "image/jpeg", day, None)
+            .unwrap();
+        let now = TileCache::now();
+        // x=0: two hours old, granted 90 days (outside the window).
+        // x=1: the newest, a CDN copy 1400 s old (85000 s left).
+        // x=2: half an hour old, granted the full day.
+        for (x, fetched_shift, expires_shift) in
+            [(0, 7_200, 7_200), (1, 0, 1_400), (2, 1_800, 1_800)]
+        {
+            cache
+                .conn
+                .execute(
+                    "UPDATE tiles SET fetched_at = fetched_at - ?1, expires_at = expires_at - ?2 \
+                     WHERE provider = 'tomtom' AND x = ?3",
+                    params![fetched_shift, expires_shift, x],
+                )
+                .unwrap();
+        }
+
+        let stats = cache.get_provider_stats();
+        let tomtom = stats.get("tomtom").unwrap();
+        assert_eq!(tomtom.tiles, 3);
+        assert_eq!(
+            tomtom.recent_lifetime_secs,
+            Some(86_400),
+            "x=2's full day, not x=1's aged copy or x=0's old grant"
+        );
+        assert!((now - 1..=now + 1).contains(&tomtom.newest_fetched_at));
+    }
+
+    #[test]
+    fn provider_stats_report_no_lifetime_for_a_tile_without_an_expiry() {
+        let mut cache = TileCache::in_memory(100, 30).unwrap();
+        cache
+            .put_granted("osm", 1, 0, 0, &make_tile_data(10), "image/png")
+            .unwrap();
+        cache
+            .conn
+            .execute("UPDATE tiles SET expires_at = NULL", [])
+            .unwrap();
+
+        let stats = cache.get_provider_stats();
+        assert_eq!(stats.get("osm").unwrap().recent_lifetime_secs, None);
     }
 
     // === Test 20: get_provider_stats returns empty for empty cache ===
@@ -2282,6 +2491,146 @@ mod tests {
             .collect::<std::result::Result<_, _>>()
             .unwrap();
         assert_eq!(left, ["custom-ab@0badf00d", "other"]);
+    }
+
+    #[test]
+    fn a_header_bound_providers_tile_leaves_at_its_max_age() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_header_bound_providers(&HashSet::from(["tomtom".to_string()]));
+        for provider in ["tomtom", "mapbox"] {
+            cache
+                .put_granted(provider, 1, 0, 0, b"a", "image/jpeg")
+                .unwrap();
+        }
+        // Both past their max-age, well inside the 30-day retention.
+        let an_hour_ago = TileCache::now() - 60 * 60;
+        cache
+            .conn
+            .execute("UPDATE tiles SET expires_at = ?1", params![an_hour_ago])
+            .unwrap();
+        assert!(
+            cache.get_stale("tomtom", 1, 0, 0).is_none(),
+            "nothing to revalidate from"
+        );
+        let held: i64 = cache
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM tiles WHERE provider = 'tomtom'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0, "and the expired tile asked for is gone now");
+        assert!(
+            !cache.has_stale_tile("tomtom", 1, 0, 0),
+            "nothing to fall back on"
+        );
+        assert!(cache.get_stale("mapbox", 1, 0, 0).is_some());
+
+        cache.purge_retired().unwrap();
+        let mut stmt = cache
+            .conn
+            .prepare("SELECT provider FROM tiles ORDER BY provider")
+            .unwrap();
+        let left: Vec<String> = stmt
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(left, ["mapbox"]);
+    }
+
+    #[test]
+    fn a_provider_with_caching_off_stores_nothing() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_uncached_providers(&HashSet::from(["custom-a".to_string()]));
+        for provider in ["custom-a@0badf00d", "custom-ab@0badf00d"] {
+            cache
+                .put_granted(provider, 1, 0, 0, b"a", "image/jpeg")
+                .unwrap();
+        }
+        assert!(!cache.has_fresh_tile("custom-a@0badf00d", 1, 0, 0));
+        assert!(
+            cache.has_fresh_tile("custom-ab@0badf00d", 1, 0, 0),
+            "an id it merely prefixes is another provider"
+        );
+    }
+
+    #[test]
+    fn a_put_sweeps_at_most_once_a_minute_and_eviction_always() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_provider_ttls(&HashMap::from([("custom-a".to_string(), 1)]));
+        let two_days_ago = TileCache::now() - 2 * 24 * 60 * 60;
+        let age_all = |cache: &TileCache| {
+            cache
+                .conn
+                .execute("UPDATE tiles SET fetched_at = ?1", params![two_days_ago])
+                .unwrap();
+        };
+        let count = |cache: &TileCache| cache.get_stats().tile_count;
+
+        cache
+            .put_granted("custom-a@1", 1, 0, 0, b"a", "image/jpeg")
+            .unwrap();
+        age_all(&cache);
+        // The first put swept (nothing to take then); this one, inside the
+        // minute, does not.
+        cache
+            .put_granted("custom-a@1", 1, 0, 1, b"b", "image/jpeg")
+            .unwrap();
+        assert_eq!(count(&cache), 2);
+        // A sweep the interval allows takes the retired one, and only it.
+        cache.last_put_sweep -= PUT_SWEEP_INTERVAL_SECS;
+        cache
+            .put_granted("custom-a@1", 1, 0, 2, b"c", "image/jpeg")
+            .unwrap();
+        assert_eq!(count(&cache), 2);
+        assert!(!cache.has_fresh_tile("custom-a@1", 1, 0, 0));
+        // `evict_lru` does not wait for it.
+        age_all(&cache);
+        cache.evict_lru().unwrap();
+        assert_eq!(count(&cache), 0);
+    }
+
+    #[test]
+    fn a_header_bound_provider_keeps_nothing_without_a_max_age() {
+        let mut cache = TileCache::in_memory(10, 30).unwrap();
+        cache.set_header_bound_providers(&HashSet::from(["custom-a".to_string()]));
+        let no_cache = parse_cache_control("no-cache");
+        cache
+            .put(
+                "custom-a@0badf00d",
+                1,
+                0,
+                0,
+                b"a",
+                "image/jpeg",
+                no_cache,
+                None,
+            )
+            .unwrap();
+        cache
+            .put("other", 1, 0, 0, b"a", "image/jpeg", no_cache, None)
+            .unwrap();
+        assert_eq!(
+            cache.get_stats().tile_count,
+            1,
+            "only the provider that may keep it"
+        );
+        let fresh = parse_cache_control("max-age=7776000");
+        cache
+            .put(
+                "custom-a@0badf00d",
+                1,
+                0,
+                0,
+                b"a",
+                "image/jpeg",
+                fresh,
+                None,
+            )
+            .unwrap();
+        assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_some());
     }
 
     #[test]

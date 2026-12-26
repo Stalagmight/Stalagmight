@@ -9,13 +9,35 @@
  * before Save, and so a provider still in the Settings draft can be listed.
  */
 
-import type { CustomTileProviderConfig } from '../types/tile';
+import type { CustomTileProviderConfig, ImageryPresetInfo } from '../types/tile';
+
+/** Id of the built-in Esri World Imagery provider. */
+export const ESRI_PROVIDER = 'esri';
 
 /** Id of the built-in Mapbox Satellite provider. */
 export const MAPBOX_PROVIDER = 'mapbox';
 
+/** Id of the built-in TomTom Satellite provider. */
+export const TOMTOM_PROVIDER = 'tomtom';
+
+/**
+ * Known services Settings does not offer, as a built-in or as a preset. TomTom
+ * is hidden until its licence for this app is settled (#915); delete it here to
+ * offer it again. Only the offer goes: the backend still knows the service, and
+ * a config that already uses it keeps working and stays editable.
+ */
+const HIDDEN_SERVICES: ReadonlySet<string> = new Set([TOMTOM_PROVIDER]);
+
+/** `false` for a known service Settings must not offer. */
+export function isServiceOffered(service: string | null | undefined): boolean {
+  return !service || !HIDDEN_SERVICES.has(service);
+}
+
+/** Mirrors `MAX_CACHE_DAYS` in `imagery_services.rs`: the most days any provider's tiles are kept. */
+export const MAX_CACHE_DAYS = 365;
+
 /** The provider a fresh config uses. */
-export const DEFAULT_PROVIDER = MAPBOX_PROVIDER;
+export const DEFAULT_PROVIDER = ESRI_PROVIDER;
 
 /** Prefix of every custom provider id (`custom-...`). */
 export const CUSTOM_PROVIDER_PREFIX = 'custom-';
@@ -28,8 +50,8 @@ export const MAX_CUSTOM_PROVIDERS = 32;
 
 /**
  * Why a provider cannot fetch tiles. The first five mirror
- * `CustomProviderProblem::code` in Rust; `no_token` is the built-in Mapbox
- * provider in a build without an access token.
+ * `CustomProviderProblem::code` in Rust; `no_token` is a built-in provider in
+ * a build without its key.
  */
 export type ProviderProblem =
   | 'missing_name'
@@ -53,7 +75,10 @@ export function customProviderProblem(entry: CustomTileProviderConfig): Provider
   if (!isHttpUrl(url)) return 'bad_scheme';
   const hasY = url.includes('{y}') || url.includes('{-y}');
   if (!(url.includes('{z}') && url.includes('{x}') && hasY)) return 'missing_placeholders';
-  if (url.includes('{api_key}') && entry.api_key.trim() === '') return 'missing_key';
+  // A preset is a keyed service whatever its URL looks like (TomTom's key
+  // travels in a header).
+  const needsKey = url.includes('{api_key}') || !!entry.preset;
+  if (needsKey && entry.api_key.trim() === '') return 'missing_key';
   return null;
 }
 
@@ -115,7 +140,7 @@ export function newCustomProviderId(existing: readonly { id: string }[]): string
   }
 }
 
-/** An empty entry, as the Add form starts. */
+/** An empty custom endpoint, as Add provider > Custom endpoint starts it. */
 export function blankCustomProvider(id: string): CustomTileProviderConfig {
   return {
     id,
@@ -130,68 +155,66 @@ export function blankCustomProvider(id: string): CustomTileProviderConfig {
     attribution_url: null,
     service_info_url: null,
     tilemap_url_template: null,
+    cache_enabled: true,
   };
 }
 
 /**
- * A starting point the Add form offers. `licensor` marks a service the
- * app may not use on the user's behalf: the form then asks the user to confirm
- * they are licensed before the provider can be added.
+ * A new "bring your own key" entry for a known service. The backend hands over
+ * the entry exactly as a save would store it (`ImageryPresetInfo::template`),
+ * so the draft draws, and fingerprints (`tileRevision`), the same before Save
+ * as after.
  */
-export interface ProviderTemplate {
-  id: 'blank' | 'esri-world-imagery';
-  /** i18n key of the template's name in the picker. */
-  labelKey: string;
-  /** Fields the template fills; the form keeps the id it minted. */
-  fields: Omit<CustomTileProviderConfig, 'id'>;
-  /** The licensor whose terms the user must confirm, or `null`. */
-  licensor: string | null;
-  /** i18n key of what the license box says, when `licensor` is set. */
-  licenseKey: string | null;
-  /** Where the user can read those terms. */
-  termsUrl: string | null;
+export function presetProvider(preset: ImageryPresetInfo, id: string): CustomTileProviderConfig {
+  return { ...preset.template, id };
 }
 
 /**
- * Esri World Imagery, as Stalagmight shipped it as a built-in provider before
- * Mapbox. It stays one click away for users licensed to use it, with the live
- * source names (`service_info_url`) and the "no imagery here" map
- * (`tilemap_url_template`) Esri's service offers.
+ * `base`, or `base 2`, `base 3`, ... when a provider in the dropdown already
+ * goes by it: two rows reading "TomTom Satellite" give no way to tell which
+ * one is selected.
  */
-const ESRI_WORLD_IMAGERY: ProviderTemplate = {
-  id: 'esri-world-imagery',
-  labelKey: 'settings.map.providers.templates.esri',
-  fields: {
-    name: 'Esri World Imagery',
-    url_template:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    api_key: '',
-    attribution: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
-    tile_size: 256,
-    min_zoom: 1,
-    max_zoom: 22,
-    attribution_notice: 'Powered by Esri',
-    attribution_url: 'https://www.esri.com',
-    service_info_url:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer?f=json',
-    tilemap_url_template:
-      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tilemap/{z}/{y}/{x}/128/128?f=json',
-  },
-  licensor: 'Esri',
-  licenseKey: 'settings.map.providers.license.esri',
-  termsUrl: 'https://www.esri.com/en-us/legal/terms/full-master-agreement',
-};
+export function uniqueProviderName(base: string, taken: Iterable<string>): string {
+  const names = new Set(Array.from(taken, (name) => name.trim().toLowerCase()));
+  if (!names.has(base.trim().toLowerCase())) return base;
+  for (let n = 2; ; n++) {
+    const name = `${base} ${n}`;
+    if (!names.has(name.toLowerCase())) return name;
+  }
+}
 
-const BLANK: ProviderTemplate = {
-  id: 'blank',
-  labelKey: 'settings.map.providers.templates.blank',
-  fields: (({ id: _id, ...rest }) => rest)(blankCustomProvider('')),
-  licensor: null,
-  licenseKey: null,
-  termsUrl: null,
-};
+/**
+ * The most days `entry`'s tiles may be kept, and whether they go as soon as
+ * their response's `max-age` does. Mirrors `CustomTileProviderConfig::cache_limit`.
+ * `null` for a preset while the presets are not known yet: guessing the
+ * custom endpoint's limit would offer days its terms do not allow.
+ */
+export function providerCacheLimit(
+  entry: CustomTileProviderConfig,
+  presets: readonly ImageryPresetInfo[] | null,
+): { days: number; headerBound: boolean } | null {
+  if (!entry.preset) return { days: MAX_CACHE_DAYS, headerBound: false };
+  if (!presets) return null;
+  const preset = presets.find((p) => p.id === entry.preset);
+  // A preset the backend does not know is dropped on save, leaving an endpoint.
+  return preset
+    ? { days: preset.cache_limit_days, headerBound: preset.cache_header_bound }
+    : { days: MAX_CACHE_DAYS, headerBound: false };
+}
 
-export const PROVIDER_TEMPLATES: readonly ProviderTemplate[] = [BLANK, ESRI_WORLD_IMAGERY];
+/**
+ * Days `entry`'s tiles are kept: its setting within the limit, else the limit
+ * for a preset and `globalDays` (`cache.tile_ttl_days`) for a custom endpoint.
+ * Mirrors `CustomTileProviderConfig::cache_days`.
+ */
+export function providerCacheDays(
+  entry: CustomTileProviderConfig,
+  limit: { days: number },
+  globalDays: number,
+): number {
+  const fallback = entry.preset ? limit.days : globalDays;
+  return Math.min(Math.max(entry.cache_ttl_days ?? fallback, 1), limit.days);
+}
 
 function fnv1a(text: string): string {
   let hash = 0x811c9dc5;

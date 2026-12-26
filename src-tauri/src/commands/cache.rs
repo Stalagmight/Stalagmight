@@ -18,6 +18,13 @@ pub struct ProviderStats {
     pub tiles: u64,
     /// Total size in bytes for this provider
     pub bytes: u64,
+    /// When its newest tile was fetched (Unix seconds)
+    #[ts(type = "number")]
+    pub newest_fetched_at: i64,
+    /// The longest lifetime, in seconds, among the tiles fetched in the hour up
+    /// to its newest; `null` when none of them had an expiry
+    #[ts(type = "number | null")]
+    pub recent_lifetime_secs: Option<i64>,
 }
 
 /// Cache statistics returned by the get_cache_stats command.
@@ -65,8 +72,8 @@ pub(crate) fn get_cache_stats_impl(state: &AppState) -> Result<CacheStats, Strin
     // Derive totals from provider map to ensure internal consistency
     let (total_tiles, total_bytes) = provider_stats
         .values()
-        .fold((0u64, 0u64), |(tiles, bytes), (t, b)| {
-            (tiles + t, bytes + b)
+        .fold((0u64, 0u64), |(tiles, bytes), held| {
+            (tiles + held.tiles, bytes + held.bytes)
         });
 
     Ok(CacheStats {
@@ -74,7 +81,17 @@ pub(crate) fn get_cache_stats_impl(state: &AppState) -> Result<CacheStats, Strin
         total_bytes,
         providers: provider_stats
             .into_iter()
-            .map(|(provider, (tiles, bytes))| (provider, ProviderStats { tiles, bytes }))
+            .map(|(provider, held)| {
+                (
+                    provider,
+                    ProviderStats {
+                        tiles: held.tiles,
+                        bytes: held.bytes,
+                        newest_fetched_at: held.newest_fetched_at,
+                        recent_lifetime_secs: held.recent_lifetime_secs,
+                    },
+                )
+            })
             .collect(),
     })
 }
@@ -201,6 +218,13 @@ pub(crate) async fn fetch_tile_impl(
 #[tauri::command]
 pub fn get_tile_providers(state: State<AppState>) -> Vec<crate::tile_providers::TileProviderInfo> {
     crate::tile_providers::get_all_provider_info(&state.get_config().map.custom_providers)
+}
+
+/// The known imagery services a user can add with their own key (Settings >
+/// Map > Add provider). Never carries a key.
+#[tauri::command]
+pub fn get_imagery_presets() -> Vec<crate::tile_providers::ImageryPresetInfo> {
+    crate::tile_providers::imagery_presets()
 }
 
 /// Get the attribution a tile provider's imagery must be displayed with.
@@ -491,10 +515,14 @@ mod tests {
         let stats = ProviderStats {
             tiles: 100,
             bytes: 1024 * 1024,
+            newest_fetched_at: 1_700_000_000,
+            recent_lifetime_secs: Some(86_400),
         };
         let json = serde_json::to_string(&stats).unwrap();
         assert!(json.contains("\"tiles\":100"));
         assert!(json.contains("\"bytes\":1048576"));
+        assert!(json.contains("\"newest_fetched_at\":1700000000"));
+        assert!(json.contains("\"recent_lifetime_secs\":86400"));
     }
 
     #[test]
@@ -505,6 +533,8 @@ mod tests {
             ProviderStats {
                 tiles: 50,
                 bytes: 512 * 1024,
+                newest_fetched_at: 1_700_000_000,
+                recent_lifetime_secs: None,
             },
         );
 
@@ -527,6 +557,9 @@ mod tests {
     #[test]
     fn the_network_probe_asks_the_selected_providers_host_only() {
         let custom = vec![crate::config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-a".to_string(),
             name: "Imagery".to_string(),
             url_template: "https://tiles.example.com/{z}/{x}/{y}?k={api_key}".to_string(),
@@ -552,9 +585,14 @@ mod tests {
             Err(true)
         };
         assert_eq!(network_probe_origin("mapbox", &custom), mapbox);
-        // An id that does not resolve stands for the default, as on load.
-        assert_eq!(network_probe_origin("esri", &[]), mapbox);
-        assert_eq!(network_probe_origin("custom-gone", &[]), mapbox);
+        // Esri is the default, which an id that does not resolve stands for.
+        let esri = if crate::tile_providers::esri_api_key().is_some() {
+            Ok("https://ibasemaps-api.arcgis.com".to_string())
+        } else {
+            Err(true)
+        };
+        assert_eq!(network_probe_origin("esri", &[]), esri);
+        assert_eq!(network_probe_origin("custom-gone", &[]), esri);
 
         let mut needs_key = custom.clone();
         needs_key[0].api_key = String::new();
@@ -580,6 +618,9 @@ mod tests {
 
     fn test_entry(url: &str) -> crate::config::CustomTileProviderConfig {
         crate::config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
             id: "custom-t".to_string(),
             name: "Test".to_string(),
             url_template: url.to_string(),

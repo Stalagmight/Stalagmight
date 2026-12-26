@@ -73,6 +73,10 @@ describe('getTileConfig', () => {
       custom: true,
       available: true,
       problem: null,
+      service: 'mapbox',
+      cache_enabled: true,
+      cache_header_bound: false,
+      cache_limit_days: 30,
     };
     expect(getTileConfig('custom-0a1b2c3d', meta, 'deadbeef')).toEqual({
       tiles: ['stalagmight-tiles://custom-0a1b2c3d/{z}/{y}/{x}?r=deadbeef'],
@@ -84,15 +88,15 @@ describe('getTileConfig', () => {
   });
 
   it('throws on unknown provider name', () => {
-    // Esri is no longer built in: it is a template the user adds as their own.
-    expect(() => getTileConfig('esri')).toThrow('Unknown tile provider: esri');
     expect(() => getTileConfig('unknown')).toThrow('Unknown tile provider: unknown');
     expect(() => getTileConfig('openstreetmap')).toThrow('Unknown tile provider: openstreetmap');
     expect(() => getTileConfig('')).toThrow('Unknown tile provider: ');
   });
 
-  it('defaults to mapbox when no provider is specified', () => {
-    expect(getTileConfig()).toEqual(getTileConfig('mapbox'));
+  it('defaults to Esri World Imagery when no provider is specified', () => {
+    expect(getTileConfig()).toEqual(getTileConfig('esri'));
+    expect(getTileConfig()).toMatchObject({ tileSize: 256, minZoom: 0, maxZoom: 19 });
+    expect(getTileConfig().attribution).toContain('Esri');
   });
 
   it('returns an object with the expected shape', () => {
