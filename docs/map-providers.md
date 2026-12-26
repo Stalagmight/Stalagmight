@@ -60,7 +60,9 @@ in public apps. Give the key only the basemaps privilege.
 - **An expired key is refused with HTTP 200** and
   `{"error":{"code":498,...}}`, not a 401. `arcgis_error_status` in
   `tile_network.rs` turns that into a 401, so the answer is never taken for a
-  tile, and Test reports it as refused.
+  tile, and Test reports it as refused. On desktop, a 401 or 403 shows an
+  access warning for the selected provider. Only a transport failure can
+  mark the app offline. Cached tiles do not change connectivity status.
 - **Usage** is billed to the account: 2 million basemap tiles a month are free,
   then $0.15 per 1,000 (2026-12-26). Tiles are 256 px and last a day, so Esri
   costs more requests than Mapbox for the same map.

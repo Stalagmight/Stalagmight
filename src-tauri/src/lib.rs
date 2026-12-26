@@ -1109,12 +1109,16 @@ pub(crate) fn resolve_tile_provider(
     tile_providers::resolve(name, custom).ok_or_else(|| format!("Unknown provider: {name}"))
 }
 
-/// Handle a tile request - check cache, fetch from network, return response
-/// Returns the tile response plus a per-request flag that is `true` only when THIS
-/// request pulled a fresh tile from the provider over the network (its `fetch_fn`
-/// returned a tile). Unlike diffing the shared `TileFetchStats` counter, this is
-/// accurate under the concurrent tile loads the map issues, so it drives the exact
-/// per-provider consumption telemetry (#31).
+/// The last network attempt for this tile. A provider returning an HTTP
+/// error is reachable, even when the map cannot draw the requested tile.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileContact {
+    None,
+    Online,
+    Refused,
+    TransportFailure,
+}
+
 fn handle_tile_request(
     provider: &tile_providers::TileProvider,
     z: u32,
@@ -1124,25 +1128,23 @@ fn handle_tile_request(
     tilemap_cache: &Arc<Mutex<TilemapCache>>,
     stats: &Arc<TileFetchStats>,
     cache_config: &config::CacheConfig,
-) -> (http::Response<Vec<u8>>, TileServeSource) {
-    let stats_ref = Arc::clone(stats);
-    // Per-request provenance for the consumption telemetry, recorded by
-    // `fetch_fn` (the real network call) and left at `Cache` when it is never
-    // reached. NOT what drives the offline indicator - that runs off the shared
-    // `TileFetchStats` snapshot diff below, which a 304 does move, because the
-    // network genuinely was reached.
-    let serve_source = Arc::new(AtomicU8::new(TileServeSource::Cache.as_u8()));
-    let source_setter = Arc::clone(&serve_source);
-    let net_provider = provider.clone();
-    let fetch_fn = move |_p: &str,
-                         z: u32,
-                         y: u32,
-                         x: u32,
-                         validator: Option<&str>|
-          -> Result<TileFetchResponse, TileFetchError> {
-        let result = fetch_tile_from_network(&net_provider, z, y, x, Some(&stats_ref), validator);
+) -> (http::Response<Vec<u8>>, TileServeSource, TileContact) {
+    // The overzoom walk calls this closure synchronously. Global error counters
+    // also include other concurrent requests and cannot tell us why this one failed.
+    let serve_source = std::cell::Cell::new(TileServeSource::Cache);
+    let contact = std::cell::Cell::new(TileContact::None);
+    let fetch_fn = |_: &str, z, y, x, validator: Option<&str>| {
+        let result = fetch_tile_from_network(provider, z, y, x, Some(stats), validator);
         if let Some(source) = TileServeSource::from_fetch(&result) {
-            source_setter.store(source.as_u8(), Ordering::Relaxed);
+            serve_source.set(source);
+        }
+        // A missing build key is rejected locally and already has its own UI.
+        if provider.problem.is_none() {
+            contact.set(match &result {
+                Err(e) if e.status.is_none() => TileContact::TransportFailure,
+                Err(e) if matches!(e.status, Some(401 | 403)) => TileContact::Refused,
+                _ => TileContact::Online,
+            });
         }
         result
     };
@@ -1158,10 +1160,7 @@ fn handle_tile_request(
         fetch_fn,
         cache_enabled,
     );
-    (
-        response,
-        TileServeSource::from_u8(serve_source.load(Ordering::Relaxed)),
-    )
+    (response, serve_source.get(), contact.get())
 }
 
 /// Internal implementation that accepts a fetch function for testability.
@@ -1397,65 +1396,41 @@ pub fn run() {
                     // counted as `custom`: its id is the user's, not ours to send.
                     let provider_for_telemetry = tile_provider.telemetry_name().to_string();
 
-                    // Run the blocking tile fetch in the blocking threadpool. The global
-                    // stats snapshot drives the (concurrency-tolerant) connectivity
-                    // notifications; `network_hit` is the per-request flag used for the
-                    // exact tile-consumption telemetry below.
                     let result = tauri::async_runtime::spawn_blocking(move || {
-                        let snap_before = tile_fetch_stats.snapshot();
-                        let (response, serve_source) = handle_tile_request(
-                            &tile_provider,
-                            z,
-                            y,
-                            x,
-                            &tile_cache,
-                            &tilemap_cache,
-                            &tile_fetch_stats,
-                            &cache_config,
-                        );
-                        let snap_after = tile_fetch_stats.snapshot();
-                        let had_network_success =
-                            snap_after.total_fetched > snap_before.total_fetched;
-                        let had_network_error = snap_after.total_errors > snap_before.total_errors;
-                        (
-                            response,
-                            had_network_success,
-                            had_network_error,
-                            serve_source,
+                        handle_tile_request(
+                            &tile_provider, z, y, x, &tile_cache, &tilemap_cache,
+                            &tile_fetch_stats, &cache_config,
                         )
                     })
                     .await;
 
-                    let (response, had_network_success, had_network_error, serve_source) = result
-                        .unwrap_or_else(|e| {
-                            tracing::error!(
-                                error = %e,
-                                purpose = "render map tiles",
-                                "Tile request task panicked"
-                            );
-                            (
-                                build_error_response(
-                                    http::StatusCode::INTERNAL_SERVER_ERROR,
-                                    "Internal error processing tile request",
-                                ),
-                                false,
-                                false,
-                                TileServeSource::Cache,
-                            )
-                        });
+                    let (response, serve_source, contact) = result.unwrap_or_else(|e| {
+                        tracing::error!(
+                            error = %e,
+                            purpose = "render map tiles",
+                            "Tile request task panicked"
+                        );
+                        (
+                            build_error_response(
+                                http::StatusCode::INTERNAL_SERVER_ERROR,
+                                "Internal error processing tile request",
+                            ),
+                            TileServeSource::Cache,
+                            TileContact::None,
+                        )
+                    });
 
-                    // Notify connectivity changes (debounced - only emits on state
-                    // transitions; the once-per-transition latch lives on
-                    // `TileFetchStats` in the core member, the emission stays here
-                    // with Tauri).
-                    if had_network_success {
-                        // Emit `tile-transport-success` once per offline→online transition.
-                        if tile_fetch_stats_notify.transition_to_online() {
+                    if contact == TileContact::Refused {
+                        let _ = app_handle.emit("tile-access-refused", &provider);
+                    }
+                    match contact {
+                        TileContact::Online | TileContact::Refused if tile_fetch_stats_notify.transition_to_online() => {
                             let _ = app_handle.emit("tile-transport-success", ());
                         }
-                    } else if had_network_error && tile_fetch_stats_notify.transition_to_offline() {
-                        // Emit `tile-transport-error` once per online→offline transition.
-                        let _ = app_handle.emit("tile-transport-error", ());
+                        TileContact::TransportFailure if tile_fetch_stats_notify.transition_to_offline() => {
+                            let _ = app_handle.emit("tile-transport-error", ());
+                        }
+                        _ => {}
                     }
 
                     // Tile-consumption telemetry (#31): one event per SERVED tile, tagged by
@@ -2539,7 +2514,7 @@ mod tests {
                 .unwrap();
         }
 
-        let (response, _) = handle_tile_request(
+        let (response, _, _) = handle_tile_request(
             &arcgis_like(),
             10,
             500,
@@ -2572,7 +2547,7 @@ mod tests {
                 .unwrap();
         }
 
-        let (response, source) = handle_tile_request(
+        let (response, source, _) = handle_tile_request(
             &arcgis_like(),
             10,
             500,
@@ -3364,7 +3339,7 @@ mod tests {
 
         let stats = Arc::new(TileFetchStats::default());
         let before = stats.snapshot();
-        let (response, source) = handle_tile_request(
+        let (response, source, _) = handle_tile_request(
             &arcgis_like(),
             10,
             500,

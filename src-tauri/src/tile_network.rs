@@ -407,6 +407,17 @@ mod tests {
         let body = br#"{"error":{"code":498,"message":"Token Invalid.","details":[]}}"#;
         let origin = LoopbackServer::start(ok("application/json", body));
         let provider = header_keyed_provider(&origin.url());
+        let (_, _, contact) = crate::handle_tile_request(
+            &provider,
+            1,
+            0,
+            0,
+            &std::sync::Arc::default(),
+            &std::sync::Arc::default(),
+            &std::sync::Arc::default(),
+            &crate::config::CacheConfig::default(),
+        );
+        assert_eq!(contact, crate::TileContact::Refused);
         let result = fetch_tile_from_network(&provider, 1, 0, 0, None, None);
         assert_eq!(result.err().and_then(|e| e.status_code()), Some(401));
     }

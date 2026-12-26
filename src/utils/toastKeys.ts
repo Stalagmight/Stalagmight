@@ -16,6 +16,7 @@ export const TOAST_KEYS = {
   REDO_FAILED: 'redo-failed',
 
   // Map
+  IMAGERY_REFUSED: 'imagery-refused',
   STATIONS_HIDDEN: 'stations-hidden',
   SHOTS_HIDDEN: 'shots-hidden',
   RENDER_FATAL: 'render-fatal',

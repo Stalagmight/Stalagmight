@@ -3369,6 +3369,7 @@
       "collapsed": "by {{source}}",
       "unavailable": {
         "label": "Satellite imagery unavailable",
+        "refused": "The imagery provider refused access. Check your key or choose another provider in Settings > Map.",
         "openSettings": "Click to open Settings > Map.",
         "laterInSettings": "You can fix this in Settings > Map after closing this dialog.",
         "generic": "The selected imagery provider cannot be used.",

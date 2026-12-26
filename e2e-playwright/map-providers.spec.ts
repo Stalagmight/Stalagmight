@@ -53,6 +53,22 @@ test.describe('Imagery providers', () => {
     await waitForMapReady(page);
   });
 
+  test('reports a refused imagery key once and ignores replies from other providers', async ({ page }) => {
+    const refuse = (provider: string) => page.evaluate((id) => {
+      const mock = (window as unknown as { __tauriEventMock: { emit: (name: string, value: string) => void } }).__tauriEventMock;
+      mock.emit('tile-access-refused', id);
+    }, provider);
+    const warning = page.getByTestId('toast').filter({ hasText: 'imagery provider refused access' });
+    await refuse('mapbox');
+    await expect(warning).toHaveCount(0);
+    await refuse('esri');
+    await expect(warning).toContainText('Settings > Map');
+    await warning.getByRole('button', { name: /Dismiss notification/ }).click();
+    await expect(warning).toHaveCount(0);
+    await refuse('esri');
+    await expect(warning).toHaveCount(0);
+  });
+
   test('shows the built-in Esri World Imagery, the default, with its settings below the dropdown', async ({ page }) => {
     await openMapSettings(page);
     const trigger = page.getByTestId('select-satellite-provider');
