@@ -1,0 +1,347 @@
+[
+ {
+  "t": 4.3,
+  "step": "B00 seeded counts",
+  "result": {
+   "sections": 10,
+   "lines": 50,
+   "shots": 1000,
+   "stations": 1050,
+   "shotsPerLine": [
+    20
+   ],
+   "sharedStationRows": 80,
+   "zeroLengthShots": 2
+  }
+ },
+ {
+  "t": 5.3,
+  "step": "B01 enter Data",
+  "result": {
+   "firstRowsMs": 194,
+   "status": "2,050 rows · 1,050 stations · 1,000 shots · 50 lines",
+   "headerBottom": 123,
+   "activeRow": [
+    156,
+    189
+   ],
+   "gridScrollLeft": 24
+  }
+ },
+ {
+  "t": 9.6,
+  "step": "B02 find comment, line name, section name, junction",
+  "result": {
+   "ctrlFFocus": "data-find-input",
+   "r": {
+    "Flowstone 23": "1 of 2 -> sh:23:2300014",
+    "Passage 23": "31 of 43 -> st:23:15",
+    "Upper gallery": "No results -> st:23:15",
+    "Passage 02:0": "1 of 1 -> st:1:20",
+    "23:11": "1 of 2 -> st:23:11"
+   }
+  }
+ },
+ {
+  "t": 10.3,
+  "step": "B03 filter Length > 50",
+  "result": "Showing 3 of 2,050"
+ },
+ {
+  "t": 12.1,
+  "step": "B04 correct it under the filter, undo",
+  "result": {
+   "screen": "No rows match the current filters. Clear filters",
+   "value": "12/184/4/3.5",
+   "undone": "320/184/4/3.5",
+   "activeAfterClear": "st:23:11"
+  }
+ },
+ {
+  "t": 14.7,
+  "step": "B05 sort by length, descending, with a station row active",
+  "result": {
+   "scrollTopPx": 47955,
+   "shotRowsRendered": 0
+  }
+ },
+ {
+  "t": 15.3,
+  "step": "B06 Ctrl+Home while sorted: is the longest shot visible",
+  "result": {
+   "row": "sh:23:2300010",
+   "headerBottom": 152,
+   "activeRow": [
+    119,
+    152
+   ],
+   "gridScrollLeft": 0
+  }
+ },
+ {
+  "t": 16.5,
+  "step": "B07 back to survey order; arrow up past the top edge",
+  "result": {
+   "headerBottom": 123,
+   "activeRow": [
+    90,
+    123
+   ],
+   "gridScrollLeft": 0
+  }
+ },
+ {
+  "t": 31.6,
+  "step": "B08 Show on map from a closed pane, three rows",
+  "result": [
+   {
+    "row": "23:11",
+    "first": [
+     581,
+     407,
+     false
+    ],
+    "second": [
+     240,
+     391,
+     true
+    ],
+    "pane": [
+     480,
+     782
+    ]
+   },
+   {
+    "row": "10:5",
+    "first": [
+     581,
+     407,
+     false
+    ],
+    "second": [
+     240,
+     391,
+     true
+    ],
+    "pane": [
+     480,
+     782
+    ]
+   },
+   {
+    "row": "40:3",
+    "first": [
+     581,
+     407,
+     false
+    ],
+    "second": [
+     240,
+     391,
+     true
+    ],
+    "pane": [
+     480,
+     782
+    ]
+   }
+  ]
+ },
+ {
+  "t": 34.1,
+  "step": "B09 Survey and back",
+  "result": {
+   "chip": "Back to Data · 40:7 (Passage 40)",
+   "row": "st:40:7",
+   "headerBottom": 123,
+   "activeRow": [
+    273,
+    306
+   ],
+   "gridScrollLeft": 0
+  }
+ },
+ {
+  "t": 35.6,
+  "step": "B10 link chip jumps to the partner",
+  "result": "st:2:0"
+ },
+ {
+  "t": 38.1,
+  "step": "B11 zero-length: filter = 0, cancel, delete",
+  "result": {
+   "filtered": "Showing 6 of 2,050",
+   "dialog": "Delete Shot Shot Passage 08: 5 → 6 Passage 08: 5 → 6 is in the middle of the line. Choose whether to split the line or shift geometry. Cancel Split Line Shift Geometry",
+   "afterCancel": 20,
+   "afterDelete": 19
+  }
+ },
+ {
+  "t": 40.2,
+  "step": "B12 replace all in comments",
+  "result": {
+   "toast": [
+    "Replaced 100"
+   ],
+   "batches": [
+    100
+   ]
+  }
+ },
+ {
+  "t": 42.7,
+  "step": "B13 bulk paste with two bad values",
+  "result": {
+   "before": [
+    "7/47/3/3.5",
+    "11/56/3.5/2.5",
+    "6/65/2.5/2.5",
+    "10/74/2.5/3.5",
+    "14/83/3.5/3"
+   ],
+   "after": [
+    "5/10/1/2",
+    "6/20/2/3",
+    "6/30/3/3",
+    "7/40/3/3.5",
+    "8/50/4/5"
+   ],
+   "toast": [
+    "Replaced 100 Pasted 18 cells · 2 skipped (read-only or invalid)",
+    "Replaced 100",
+    "Pasted 18 cells · 2 skipped (read-only or invalid)"
+   ]
+  }
+ },
+ {
+  "t": 50.4,
+  "step": "B14 paste 4 lengths from the second-last shot of a line",
+  "result": {
+   "before12": [
+    "7/209/2.5/3.5",
+    "11/218/3.5/3"
+   ],
+   "before13": [
+    "12/84/4/3.5",
+    "7/93/3.5/4"
+   ],
+   "after12": [
+    "1.1/209/2.5/3.5",
+    "2.2/218/3.5/3"
+   ],
+   "after13": [
+    "3.3/84/4/3.5",
+    "4.4/93/3.5/4"
+   ],
+   "toast": []
+  }
+ },
+ {
+  "t": 54.7,
+  "step": "B15 insert a shot through Edit Line",
+  "result": {
+   "shots": 21,
+   "around": [
+    "6/30/3/3",
+    "3.5/33/3/3",
+    "7/40/3/3.5"
+   ]
+  }
+ },
+ {
+  "t": 58.3,
+  "step": "B16 add a line; is it shown on return",
+  "result": {
+   "modeAfterPlacing": "survey",
+   "activeRow": "sh:12:1200018",
+   "newLineOnScreen": false
+  }
+ },
+ {
+  "t": 67.3,
+  "step": "B17 merge the new line with a station far away",
+  "result": {
+   "gridSearchKeptMergeToolAndPanned": true,
+   "chips": [
+    "Shared with\nNew lead:0"
+   ]
+  }
+ },
+ {
+  "t": 70.5,
+  "step": "B18 edit the shared station from the new line",
+  "result": {
+   "dialog": "Station Comment 21#1200021 21 belongs to Passage 12 Passage 12 . Change the comment of Passage 12 / 21 on Passage 12 and New lead Detach New lead to get back its own station 0 Cancel",
+   "matches": "1 of 2"
+  }
+ },
+ {
+  "t": 74.7,
+  "step": "B19 detach it again",
+  "result": {
+   "chipsLeft": 0
+  }
+ },
+ {
+  "t": 78.4,
+  "step": "B20 move three lines to another section, undo",
+  "result": {
+   "linesSelectedByShiftClick1to3": 2,
+   "moved": "Entrance:2, Upper gallery:5, Lower gallery:5, North sump:5, South sump:5, Blue room:5, Restriction:5, Far passage:5, Side loops:5, Leads:9",
+   "undone": "Entrance:5, Upper gallery:5, Lower gallery:5, North sump:5, South sump:5, Blue room:5, Restriction:5, Far passage:5, Side loops:5, Leads:6"
+  }
+ },
+ {
+  "t": 82.4,
+  "step": "B21 rename and delete a section, undo",
+  "result": {
+   "renamed": "Entrance zone:5, Upper gallery:5, Lower gallery:5, North sump:5, South sump:5, Blue room:5, Restriction:5, Far passage:5, Side loops:5, Leads:6",
+   "deleted": "Upper gallery:5, Lower gallery:5, North sump:5, South sump:5, Blue room:5, Restriction:5, Far passage:5, Side loops:5, Leads:6",
+   "undone": "Entrance zone:5, Upper gallery:5, Lower gallery:5, North sump:5, South sump:5, Blue room:5, Restriction:5, Far passage:5, Side loops:5, Leads:6"
+  }
+ },
+ {
+  "t": 87,
+  "step": "B22 delete a line: cancel, confirm",
+  "result": {
+   "dialog": "Delete Line Delete the line Passage 05 \"Passage 05\" and its 20 shots (200.0 m)? Cancel Delete",
+   "afterCancel": 51,
+   "afterDelete": 50
+  }
+ },
+ {
+  "t": 92.5,
+  "step": "B23b sidebar position after an edit elsewhere",
+  "result": {
+   "scrollTopBefore": 600,
+   "scrollTopAfterEdit": 600
+  }
+ },
+ {
+  "t": 95.9,
+  "step": "B24 1024x768, table and split view",
+  "result": {
+   "grid": 503,
+   "map": 480,
+   "addLineInside": true
+  }
+ },
+ {
+  "t": 95.9,
+  "step": "B end",
+  "result": {
+   "sections": 10,
+   "lines": 50,
+   "shots": 982,
+   "stations": 1032,
+   "shotsPerLine": [
+    20,
+    19,
+    21,
+    2
+   ],
+   "sharedStationRows": 79,
+   "zeroLengthShots": 1
+  }
+ }
+]

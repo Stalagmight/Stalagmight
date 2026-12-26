@@ -1,0 +1,389 @@
+[
+ {
+  "t": 5.9,
+  "step": "A01 find Data from a new project",
+  "result": "This project has no lines yet. Choose Add line to enter shots."
+ },
+ {
+  "t": 6.3,
+  "step": "A02 create the first section (panel icon button)",
+  "result": "Entrance:0"
+ },
+ {
+  "t": 6.9,
+  "step": "A03 Add line dialog opens; section preselected?",
+  "result": {
+   "sectionDefault": "No section"
+  }
+ },
+ {
+  "t": 7,
+  "step": "A04 type two shots with Tab; where does Enter go",
+  "result": {
+   "activeCellAfterEnterOnLastValue": "sg-cell-1-depth_out"
+  }
+ },
+ {
+  "t": 7.8,
+  "step": "A05 paste 3 shots, one with length 0",
+  "result": {
+   "toast": [
+    "Pasted 11 cells · 1 skipped (read-only or invalid)"
+   ],
+   "blocker": "Row 4 is missing required values. Fill it in or delete the row to continue.",
+   "createEnabled": false
+  }
+ },
+ {
+  "t": 8.4,
+  "step": "A06 type 0 by hand, then 0.001",
+  "result": {
+   "editorStaysOpen": true,
+   "messages": [
+    "Pasted 11 cells · 1 skipped (read-only or invalid)"
+   ],
+   "shownAfter0001": "0.0"
+  }
+ },
+ {
+  "t": 10.2,
+  "step": "A07 Create jumps to Survey for placement; Esc",
+  "result": {
+   "mode": "survey",
+   "hint": "Placement: Click to place line. Esc for more placement options and metadata changes.",
+   "escReturnsToSameDialog": true
+  }
+ },
+ {
+  "t": 11.3,
+  "step": "A08 click the map to place; where am I",
+  "result": {
+   "mode": "survey",
+   "backToDataChip": 0,
+   "line": [
+    "10/90/0/3",
+    "12/100/3/5",
+    "8/110/5/6",
+    "0.001/0/6/6",
+    "9.5/120/6/4"
+   ]
+  }
+ },
+ {
+  "t": 12.2,
+  "step": "A09 return to Data by the mode switch",
+  "result": {
+   "headerBottom": 123,
+   "activeRow": [
+    156,
+    189
+   ],
+   "gridScrollLeft": 24,
+   "note": "gridScrollLeft > 0 means the Length column is cut off"
+  }
+ },
+ {
+  "t": 12.7,
+  "step": "A10 edit a length, Enter, Down, Tab",
+  "result": {
+   "afterEnter": "sg-cell-3-length",
+   "afterDownTab": "sg-cell-4-azimuth",
+   "line": [
+    "11.5/90/0/3",
+    "12/100/3/5",
+    "8/110/5/6",
+    "0.001/0/6/6",
+    "9.5/120/6/4"
+   ]
+  }
+ },
+ {
+  "t": 13.9,
+  "step": "A11 show the Name column and name a station",
+  "result": "1:0 Ent"
+ },
+ {
+  "t": 14.7,
+  "step": "A12 station and shot notes",
+  "result": [
+   "Tie-off on oak root",
+   "Low ceiling"
+  ]
+ },
+ {
+  "t": 15.6,
+  "step": "A13 undo one edit",
+  "result": {
+   "commentAfterUndo": ""
+  }
+ },
+ {
+  "t": 16.7,
+  "step": "A14 look for insert/add shot in the row menu",
+  "result": "Copy row | Ctrl+C | Cut row | Ctrl+X | Paste | Ctrl+V | Delete row | Clear row | Del | Fill down | Ctrl+D | Show on map | Open in Survey | Copy row name | Filter to this line | Collapse line"
+ },
+ {
+  "t": 17.6,
+  "step": "A15 line header menu",
+  "result": "Copy row | Ctrl+C | Cut row | Ctrl+X | Paste | Ctrl+V | Delete row | Clear row | Del | Fill down | Ctrl+D | Show on map | Open in Survey | Copy row name | Filter to this line | Collapse line"
+ },
+ {
+  "t": 20.3,
+  "step": "A16 Clear row on a shot",
+  "result": {
+   "shownLength": "",
+   "projectStillHas": "8/110/5/6",
+   "shownAfterEscAndUndo": "",
+   "shownAfterModeRoundTrip": "8.0",
+   "toasts": []
+  }
+ },
+ {
+  "t": 21.3,
+  "step": "A17 Alt+S handoff; is a table open to add a shot",
+  "result": {
+   "mode": "survey",
+   "chip": "Back to Data · 1:5 (Main)",
+   "dataTableOpen": 0
+  }
+ },
+ {
+  "t": 22.6,
+  "step": "A18 append a shot in the Survey table",
+  "result": [
+   "11.5/90/0/3",
+   "12/100/3/5",
+   "8/110/5/6",
+   "0.001/0/6/6",
+   "9.5/120/6/4",
+   "7.5/130/4/5"
+  ]
+ },
+ {
+  "t": 23.7,
+  "step": "right-click grid-gutter-1 try 1: no menu",
+  "result": {
+   "topBefore": 698,
+   "topAfter": 761,
+   "height": 33
+  }
+ },
+ {
+  "t": 25.8,
+  "step": "A19 insert a shot between two in the Survey table",
+  "result": {
+   "focusAfterInsert": "BODY",
+   "line": [
+    "11.5/90/0/3",
+    "12/100/3/5",
+    "4/95/5/5",
+    "8/110/5/6",
+    "0.001/0/6/6",
+    "9.5/120/6/4",
+    "7.5/130/4/5"
+   ]
+  }
+ },
+ {
+  "t": 26.4,
+  "step": "A20 Back to Data",
+  "result": {
+   "mode": "data",
+   "activeRow": "sh:1:100004"
+  }
+ },
+ {
+  "t": 27.2,
+  "step": "A21 delete an ordinary shot: dialog and Cancel",
+  "result": {
+   "dialog": "Delete Shot Shot Main: 2 → 3 Main: 2 → 3 is in the middle of the line. Choose whether to split the line or shift geometry. Cancel Split Line Shift Geometry",
+   "defaultFocus": "Shift Geometry",
+   "shotsAfterCancel": 7
+  }
+ },
+ {
+  "t": 28.2,
+  "step": "A22 confirm the ordinary delete",
+  "result": {
+   "line": [
+    "11.5/90/0/3",
+    "12/100/3/5",
+    "8/110/5/6",
+    "0.001/0/6/6",
+    "9.5/120/6/4",
+    "7.5/130/4/5"
+   ],
+   "toast": [],
+   "undo": "not judged: the mock records no undo step for delete_shot"
+  }
+ },
+ {
+  "t": 29.1,
+  "step": "A23 delete the 0.001 m shot (nearest thing to zero that can be typed)",
+  "result": {
+   "dialog": "Delete Shot Shot Main: 3 → 4 Main: 3 → 4 is in the middle of the line. Choose whether to split the line or shift geometry. Cancel Split Line Shift Geometry",
+   "line": [
+    "11.5/90/0/3",
+    "12/100/3/5",
+    "8/110/5/6",
+    "9.5/120/6/4",
+    "7.5/130/4/5"
+   ]
+  }
+ },
+ {
+  "t": 29.8,
+  "step": "A24 Delete on a station row and on a range",
+  "result": {
+   "station": [
+    "Select one shot row to delete it. No cells were cleared."
+   ],
+   "range": [
+    "Select one shot row to delete it. No cells were cleared."
+   ],
+   "shots": 5
+  }
+ },
+ {
+  "t": 33,
+  "step": "A25 add a second line, no section",
+  "result": {
+   "side": [
+    "6/0/3/4",
+    "7/10/4/5",
+    "5/20/5/5"
+   ],
+   "sections": "Entrance:1"
+  }
+ },
+ {
+  "t": 34,
+  "step": "A26 create a section from the line header tag",
+  "result": "Entrance:1, Downstream:1"
+ },
+ {
+  "t": 35.1,
+  "step": "A27 move Main across, undo",
+  "result": {
+   "moved": "Entrance:0, Downstream:2",
+   "undone": "Entrance:1, Downstream:1"
+  }
+ },
+ {
+  "t": 38.7,
+  "step": "A28 Show on map from a row, pane closed",
+  "result": {
+   "first": {
+    "x": 1541.0000001300834,
+    "y": 487.99999996097495,
+    "paneX": 581,
+    "paneY": 407,
+    "pane": [
+     480,
+     782
+    ],
+    "inView": false
+   },
+   "secondClick": {
+    "x": 1199.9999999934957,
+    "y": 472,
+    "paneX": 240,
+    "paneY": 391,
+    "pane": [
+     480,
+     782
+    ],
+    "inView": true
+   }
+  }
+ },
+ {
+  "t": 43.1,
+  "step": "A29 merge from the map pane without leaving Data",
+  "result": {
+   "mode": "data",
+   "dialog": "Merge Stations Keep (the station kept is shown on every line): Main: 2 Station ID #100002 Side: 0 Station ID #200000 Side Side will show Main: 2#100002 Main / 2 . Side: 0#200000 Side / 0 is archived. Detach Line from Station brings Side: 0#200000 Side / 0 back. Side Side already has a station 2 (Station ID 200002); it keeps its name, and Side Side shows 2 twice, the junction in Main Main 's colour. Cancel Merge"
+  }
+ },
+ {
+  "t": 44.4,
+  "step": "A30 edit the shared station from the other line",
+  "result": {
+   "dialog": "Station Comment 2#100002 2 belongs to Main Main . Change the comment of Main / 2 on Main and Side Detach Side to get back its own station 0 Cancel",
+   "main": "Junction tee",
+   "side": "Junction tee"
+  }
+ },
+ {
+  "t": 45,
+  "step": "A31 edit it from the owning line",
+  "result": {
+   "dialogShown": 0,
+   "main": "Junction, big tee",
+   "side": "Junction, big tee"
+  }
+ },
+ {
+  "t": 45.9,
+  "step": "A32 is there an unmerge in the grid",
+  "result": false
+ },
+ {
+  "t": 49,
+  "step": "A33 detach from the map: cancel, then confirm",
+  "result": {
+   "dialog": "Detach a Line from This Station Side Side comes off: it gets back 0 (Station ID 200000); Main Main keeps station 2#100002 2 . Side Side keeps its shots, and a datum or loop closure set on it goes with it. Undo puts it back. Cancel Detach",
+   "chipsAfterCancel": 2,
+   "chipsAfterDetach": 0,
+   "main": "Junction, big tee",
+   "side": ""
+  }
+ },
+ {
+  "t": 51.5,
+  "step": "A34 add a shot in Data through Sections > Edit Line",
+  "result": {
+   "mode": "data",
+   "side": [
+    "6/0/3/4",
+    "7/10/4/5",
+    "5/20/5/5",
+    "8/30/5/6"
+   ]
+  }
+ },
+ {
+  "t": 54.9,
+  "step": "A35 delete line: cancel, confirm",
+  "result": {
+   "dialog": "Delete Line Delete the line Side \"Side\" and its 4 shots (26.0 m)? Cancel Delete",
+   "keptOnCancel": true,
+   "goneOnConfirm": true,
+   "undo": "not judged: the mock records no undo step for delete_line"
+  }
+ },
+ {
+  "t": 57.6,
+  "step": "A36 delete a section, undo",
+  "result": {
+   "menu": "Rename | Color... | Apply Color to Lines | Give its line the section color | Hide on Map | Zoom to Section | Delete Section | Its lines stay, ungrouped",
+   "after": "Downstream:0",
+   "undone": "Entrance:1, Downstream:0"
+  }
+ },
+ {
+  "t": 57.7,
+  "step": "A end",
+  "result": {
+   "sections": 2,
+   "lines": 1,
+   "shots": 5,
+   "stations": 6,
+   "shotsPerLine": [
+    5
+   ],
+   "sharedStationRows": 0,
+   "zeroLengthShots": 0
+  }
+ }
+]
