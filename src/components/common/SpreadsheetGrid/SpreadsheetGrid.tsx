@@ -470,6 +470,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     estimateSize: () => ROW_HEIGHT,
     overscan: 8,
     scrollMargin: HEADER_HEIGHT,
+    // The sticky header covers the top of the viewport: a row scrolled to from
+    // below stops under it, not behind it.
+    scrollPaddingStart: HEADER_HEIGHT,
   });
 
   // --- Derived rectangle ----------------------------------------------------

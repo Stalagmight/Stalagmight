@@ -281,7 +281,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       const startKey = viewRows[start.row]!.key;
       lastActive.current = { key: startKey, idx: start.row, colKey: start.colKey ?? '' };
       setActiveRowKey(startKey);
-      setScrollReq({ row: start.row, ...(start.colKey ? { colKey: start.colKey } : {}), align: 'auto', nonce: ++scrollNonce });
+      // 'center' of one of the first rows is the top of the table: its line's
+      // header shows too, however far down the table was before the filter.
+      setScrollReq({ row: start.row, ...(start.colKey ? { colKey: start.colKey } : {}), align: 'center', nonce: ++scrollNonce });
       return;
     }
     if (!key || idx === lastActive.current?.idx) return;

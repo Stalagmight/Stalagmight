@@ -131,6 +131,23 @@ test.describe('Lines picker - Sections', () => {
     await page.keyboard.press('Control+End');
     await expect(inTable(page, line(15))).toBeVisible();
 
+    // Moving up never leaves the active row behind the table's header.
+    for (let i = 0; i < 25; i++) await page.keyboard.press('ArrowUp');
+    await expect
+      .poll(async () => {
+        const cell = await grid(page).locator('[data-active="true"]').first().boundingBox();
+        const header = await grid(page).getByRole('columnheader').first().boundingBox();
+        return cell !== null && header !== null && cell.y >= header.y + header.height - 1;
+      })
+      .toBe(true);
+
+    // From far down the table, another Section starts at its top.
+    await page.keyboard.press('Alt+l');
+    await page.keyboard.type('Section 07');
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId(`data-line-header-${line(31)}`)).toBeInViewport();
+    await expect.poll(() => grid(page).evaluate((el) => el.scrollTop)).toBe(0);
+
     await page.getByTestId('data-chip-lines-remove').click();
     await expect(page.getByTestId('data-chips')).toHaveCount(0);
     await expect(page.getByTestId('data-status-filtered')).toHaveCount(0);
