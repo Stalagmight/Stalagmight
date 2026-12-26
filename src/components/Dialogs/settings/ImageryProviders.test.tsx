@@ -51,6 +51,7 @@ function builtin(name: string, label: string, patch: Partial<TileProviderInfo> =
   };
 }
 
+const ESRI = builtin('esri', 'Esri World Imagery', { cache_header_bound: true, cache_limit_days: 365 });
 const MAPBOX = builtin('mapbox', 'Mapbox Satellite');
 const TOMTOM_NO_KEY = builtin('tomtom', 'TomTom Satellite', {
   available: false,
@@ -118,7 +119,7 @@ function Harness({ initial, builtins }: { initial: Config; builtins: TileProvide
   );
 }
 
-function renderProviders(map: Partial<Config['map']> = {}, builtins: TileProviderInfo[] | null = [MAPBOX, TOMTOM_NO_KEY]) {
+function renderProviders(map: Partial<Config['map']> = {}, builtins: TileProviderInfo[] | null = [ESRI, MAPBOX, TOMTOM_NO_KEY]) {
   const initial = { ...defaultConfig, map: { ...defaultConfig.map, ...map } } as Config;
   return render(<Harness initial={initial} builtins={builtins} />);
 }
@@ -149,7 +150,7 @@ beforeEach(() => {
 
 describe('ImageryProviders', () => {
   it('shows the selected provider with its icon, and its settings below', async () => {
-    renderProviders();
+    renderProviders({ satellite_provider: 'mapbox' });
     const trigger = screen.getByTestId('select-satellite-provider');
     expect(within(trigger).getByTestId('provider-icon-mapbox')).toBeInTheDocument();
     const panel = screen.getByTestId('map-provider-panel-mapbox');
@@ -161,9 +162,9 @@ describe('ImageryProviders', () => {
     renderProviders({ custom_providers: [endpoint()] });
     fireEvent.click(screen.getByTestId('select-satellite-provider'));
     const options = await screen.findAllByRole('option');
-    expect(options.map((o) => o.getAttribute('data-value'))).toEqual(['mapbox', 'custom-0a1b2c3d', ADD_PROVIDER_OPTION]);
-    expect(within(options[0]!).getByTestId('provider-icon-mapbox')).toBeInTheDocument();
-    expect(within(options[1]!).getByTestId('provider-icon-custom')).toBeInTheDocument();
+    expect(options.map((o) => o.getAttribute('data-value'))).toEqual(['esri', 'mapbox', 'custom-0a1b2c3d', ADD_PROVIDER_OPTION]);
+    expect(within(options[0]!).getByTestId('provider-icon-esri')).toBeInTheDocument();
+    expect(within(options[2]!).getByTestId('provider-icon-custom')).toBeInTheDocument();
   });
 
   it('does not offer TomTom, built in or with your own key (#915)', async () => {
@@ -199,7 +200,7 @@ describe('ImageryProviders', () => {
   });
 
   it('offers to add an unavailable built-in with your own key', async () => {
-    renderProviders({}, [{ ...MAPBOX, available: false, problem: 'no_token' }]);
+    renderProviders({ satellite_provider: 'mapbox' }, [{ ...MAPBOX, available: false, problem: 'no_token' }]);
     const panel = screen.getByTestId('map-provider-panel-mapbox');
     // The service's own name arrives with the presets.
     await waitFor(() => expect(within(panel).getByTestId('map-provider-unavailable')).toHaveTextContent('no Mapbox key'));
@@ -405,8 +406,8 @@ describe('ImageryProviders', () => {
     renderProviders({ custom_providers: [endpoint()], satellite_provider: 'custom-0a1b2c3d' });
     fireEvent.click(screen.getByTestId('map-provider-remove'));
     expect(latest.map.custom_providers).toEqual([]);
-    expect(latest.map.satellite_provider).toBe('mapbox');
-    expect(screen.getByTestId('map-provider-panel-mapbox')).toBeInTheDocument();
+    expect(latest.map.satellite_provider).toBe('esri');
+    expect(screen.getByTestId('map-provider-panel-esri')).toBeInTheDocument();
   });
 
   it('says the whole cache is off rather than offering per-provider days', async () => {

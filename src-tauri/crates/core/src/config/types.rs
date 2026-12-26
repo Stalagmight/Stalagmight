@@ -940,8 +940,7 @@ impl MapConfig {
     /// Handles NaN/inf by falling back to defaults
     /// Normalizes an unknown satellite_provider to the default provider with a
     /// logged warning. "Unknown" means neither built in nor one of
-    /// `custom_providers`, which is how a config from a build that shipped Esri
-    /// arrives: `"esri"` is no longer built in, so it moves to Mapbox.
+    /// `custom_providers`.
     pub fn normalize(&mut self) {
         super::normalize_custom_providers(&mut self.custom_providers);
         if !crate::tile_providers::is_known(&self.satellite_provider, &self.custom_providers) {

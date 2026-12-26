@@ -613,6 +613,9 @@ pub const EVENT_NAMES: &[&str] = &[
     // Add all three here when a provider is added to tile_providers.rs. Every
     // user-defined provider (Settings > Map providers) reports as `custom`: its
     // id is the user's data, so it never becomes part of an event name.
+    "tile.fetch.esri",
+    "tile.revalidate.esri",
+    "tile.cache.esri",
     "tile.fetch.mapbox",
     "tile.revalidate.mapbox",
     "tile.cache.mapbox",
@@ -1288,7 +1291,9 @@ mod tests {
         //       tile.{fetch,revalidate,cache}.tomtom, and the Add provider
         //       dialog's list of known services: command.get_imagery_presets
         //       = 773.
-        assert_eq!(EVENT_NAMES.len(), 773);
+        //   + 3 Esri World Imagery is built in again, next to the others:
+        //       tile.{fetch,revalidate,cache}.esri = 776.
+        assert_eq!(EVENT_NAMES.len(), 776);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

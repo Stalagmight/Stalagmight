@@ -1,9 +1,10 @@
 //! Tile provider registry and URL template expansion.
 //!
-//! Two providers are built in, both imagery only, defined in
-//! [`crate::config::imagery_services`]:
-//! - Mapbox Satellite (the default), whose access token is baked in at BUILD
-//!   time from `MAPBOX_ACCESS_TOKEN`;
+//! Three providers are built in, all imagery only, defined in
+//! [`crate::config::imagery_services`], each with a key baked in at BUILD time:
+//! - Esri World Imagery (the default), from `ESRI_API_KEY`;
+//! - Mapbox Satellite, whose access token is baked in from
+//!   `MAPBOX_ACCESS_TOKEN`;
 //! - TomTom Satellite, whose API key is baked in from `TOMTOM_API_KEY`.
 //!
 //! A build without one of them still runs, with that provider listed as
@@ -21,6 +22,9 @@ use ts_rs::TS;
 use crate::config::imagery_services::{self, CacheLimit, ImageryService, MAX_CACHE_DAYS};
 use crate::config::{CacheConfig, CustomTileProviderConfig, CUSTOM_PROVIDER_PREFIX};
 
+/// Id of the built-in Esri World Imagery provider.
+pub const ESRI_PROVIDER: &str = imagery_services::ESRI.id;
+
 /// Id of the built-in Mapbox Satellite provider.
 pub const MAPBOX_PROVIDER: &str = imagery_services::MAPBOX.id;
 
@@ -29,7 +33,7 @@ pub const TOMTOM_PROVIDER: &str = imagery_services::TOMTOM.id;
 
 /// The provider a fresh config uses, and the one an unknown
 /// `map.satellite_provider` falls back to.
-pub const DEFAULT_PROVIDER: &str = MAPBOX_PROVIDER;
+pub const DEFAULT_PROVIDER: &str = ESRI_PROVIDER;
 
 /// Telemetry name every custom provider is counted under. A custom provider's
 /// id is user data and must not leave the machine.
@@ -80,6 +84,19 @@ const TOMTOM_KEY_AT_BUILD: Option<&str> = option_env!("TOMTOM_API_KEY");
 /// The TomTom API key, or `None` when this build has none.
 pub fn tomtom_api_key() -> Option<&'static str> {
     TOMTOM_KEY_AT_BUILD
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+}
+
+/// The Esri API key this build was compiled with, if any (see
+/// [`MAPBOX_TOKEN_AT_BUILD`] for the empty case). An ArcGIS Location Platform
+/// key lives for a year at most, so a build stops drawing Esri imagery when its
+/// key expires.
+const ESRI_KEY_AT_BUILD: Option<&str> = option_env!("ESRI_API_KEY");
+
+/// The Esri API key, or `None` when this build has none.
+pub fn esri_api_key() -> Option<&'static str> {
+    ESRI_KEY_AT_BUILD
         .map(str::trim)
         .filter(|key| !key.is_empty())
 }
@@ -464,6 +481,7 @@ static REGISTRY: OnceLock<HashMap<String, TileProvider>> = OnceLock::new();
 /// Build the built-in provider map (called once).
 fn init_registry() -> HashMap<String, TileProvider> {
     [
+        (&imagery_services::ESRI, esri_api_key()),
         (&imagery_services::MAPBOX, mapbox_access_token()),
         (&imagery_services::TOMTOM, tomtom_api_key()),
     ]
@@ -593,7 +611,7 @@ pub fn tile_retention(cache: &CacheConfig, custom: &[CustomTileProviderConfig]) 
     retention
 }
 
-/// Info for every provider: built-ins first (Mapbox, the default, then the
+/// Info for every provider: built-ins first (Esri, the default, then the
 /// rest by name), then the custom ones in the order the user added them.
 pub fn get_all_provider_info(custom: &[CustomTileProviderConfig]) -> Vec<TileProviderInfo> {
     let mut builtins: Vec<&TileProvider> = registry().values().collect();
@@ -722,11 +740,10 @@ mod tests {
     }
 
     #[test]
-    fn mapbox_and_tomtom_are_built_in_and_mapbox_is_the_default() {
-        assert_eq!(DEFAULT_PROVIDER, MAPBOX_PROVIDER);
+    fn esri_mapbox_and_tomtom_are_built_in_and_esri_is_the_default() {
+        assert_eq!(DEFAULT_PROVIDER, ESRI_PROVIDER);
         let names = known_names(&[]);
-        assert_eq!(names, vec!["mapbox".to_string(), "tomtom".to_string()]);
-        assert!(builtin("esri").is_none(), "Esri is no longer built in");
+        assert_eq!(names, ["esri", "mapbox", "tomtom"]);
         let p = builtin("mapbox").unwrap();
         assert_eq!(p.display_label, "Mapbox Satellite");
         assert_eq!(p.tile_size, 512);
@@ -738,6 +755,36 @@ mod tests {
             .url_template
             .contains("/styles/v1/mapbox/satellite-v9/tiles/512/"));
         assert!(p.url_template.contains("access_token={api_key}"));
+    }
+
+    #[test]
+    fn built_in_esri_uses_the_keyed_basemap_service() {
+        let mut p = builtin("esri").unwrap().clone();
+        assert_eq!(p.display_label, "Esri World Imagery");
+        assert_eq!((p.tile_size, p.min_zoom, p.max_zoom), (256, 0, 19));
+        assert!(!p.custom);
+        assert_eq!(p.telemetry_name(), "esri");
+        assert_eq!(p.cache_namespace(), "esri");
+        assert_eq!(p.attribution_notice.as_deref(), Some("Powered by Esri"));
+        assert!(p.service_info_url.is_some(), "its credit is read live");
+        p.api_key = Some("<your_api_key_here>".to_string());
+        assert!(expand_url(&p, 15, 14003, 8937).starts_with(
+            "https://ibasemaps-api.arcgis.com/arcgis/rest/services/World_Imagery/MapServer/tile/15/14003/8937?token="
+        ));
+        // The public tilemap is on another host, which never gets the key.
+        assert!(!expand_tilemap_url(&p, 15, 0, 0)
+            .unwrap()
+            .contains("your_api_key"));
+    }
+
+    #[test]
+    fn esri_availability_follows_the_build_key() {
+        let p = builtin("esri").unwrap();
+        if esri_api_key().is_some() {
+            assert!(p.available());
+        } else {
+            assert_eq!(p.problem, Some("no_token"));
+        }
     }
 
     #[test]
@@ -791,7 +838,7 @@ mod tests {
         assert_eq!(retention.ttl_days.get("tomtom"), Some(&MAX_CACHE_DAYS));
         assert_eq!(
             retention.header_bound,
-            HashSet::from(["tomtom".to_string()])
+            HashSet::from(["esri".to_string(), "tomtom".to_string()])
         );
     }
 
@@ -890,7 +937,7 @@ mod tests {
         assert!(!TileProviderInfo::from(&from_custom(&entry)).cache_enabled);
         assert_eq!(
             known_cache_namespaces(std::slice::from_ref(&entry)),
-            vec!["mapbox".to_string(), "tomtom".to_string()]
+            ["esri", "mapbox", "tomtom"]
         );
     }
 
@@ -988,7 +1035,7 @@ mod tests {
         assert!(resolve("custom-b", &list).is_none());
         assert!(is_known("custom-a", &list));
         assert!(!is_known("custom-a", &[]));
-        assert!(!is_known("esri", &list));
+        assert!(!is_known("unknown", &list));
         // A custom id cannot shadow a built-in, and a built-in name in the
         // list is never consulted.
         let shadow = vec![custom("mapbox", "https://evil.example.com/{z}/{x}/{y}")];
@@ -1002,9 +1049,10 @@ mod tests {
             "https://t.example.com/{z}/{x}/{y}?k={api_key}",
         )];
         let infos = get_all_provider_info(&list);
-        assert_eq!(infos[0].name, "mapbox");
-        assert_eq!(infos[1].name, "tomtom");
-        let info = &infos[2];
+        assert_eq!(infos[0].name, "esri");
+        assert_eq!(infos[1].name, "mapbox");
+        assert_eq!(infos[2].name, "tomtom");
+        let info = &infos[3];
         assert_eq!(info.name, "custom-a");
         assert!(info.custom);
         assert!(!info.available);
@@ -1069,6 +1117,7 @@ mod tests {
         assert_eq!(
             known_cache_namespaces(std::slice::from_ref(&entry)),
             vec![
+                "esri".to_string(),
                 "mapbox".to_string(),
                 "tomtom".to_string(),
                 entry.tile_namespace()

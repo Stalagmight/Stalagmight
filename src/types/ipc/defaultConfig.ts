@@ -55,7 +55,7 @@ export const defaultConfig: Config = {
     ]
   },
   "map": {
-    "satellite_provider": "mapbox",
+    "satellite_provider": "esri",
     "satellite_enabled": true,
     "satellite_gps_origin": {
       "latitude": 24.55,

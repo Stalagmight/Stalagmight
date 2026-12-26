@@ -189,13 +189,13 @@ describe('provider cache retention', () => {
 describe('resolveSatelliteImagery', () => {
   it('terminates on an answer that lists no provider at all', () => {
     expect(resolveSatelliteImagery('mapbox', [], []).tileConfig).not.toBeNull();
-    expect(resolveSatelliteImagery('gone', [], []).providerId).toBe('mapbox');
+    expect(resolveSatelliteImagery('gone', [], []).providerId).toBe('esri');
   });
 
-  it('draws Mapbox from the compiled-in defaults before the backend answers', () => {
-    const imagery = resolveSatelliteImagery('mapbox', [], null);
+  it('draws Esri from the compiled-in defaults before the backend answers', () => {
+    const imagery = resolveSatelliteImagery('esri', [], null);
     expect(imagery.available).toBe(true);
-    expect(imagery.tileConfig?.tileSize).toBe(512);
+    expect(imagery.tileConfig?.tileSize).toBe(256);
   });
 
   it('draws nothing, and says why, when this build has no Mapbox token', () => {
@@ -221,6 +221,6 @@ describe('resolveSatelliteImagery', () => {
   });
 
   it('falls back to the default for a built-in name that no longer exists', () => {
-    expect(resolveSatelliteImagery('esri', [], [MAPBOX_INFO]).providerId).toBe('mapbox');
+    expect(resolveSatelliteImagery('gone', [], [MAPBOX_INFO]).providerId).toBe('esri');
   });
 });

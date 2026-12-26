@@ -11,6 +11,9 @@
 
 import type { CustomTileProviderConfig, ImageryPresetInfo } from '../types/tile';
 
+/** Id of the built-in Esri World Imagery provider. */
+export const ESRI_PROVIDER = 'esri';
+
 /** Id of the built-in Mapbox Satellite provider. */
 export const MAPBOX_PROVIDER = 'mapbox';
 
@@ -34,7 +37,7 @@ export function isServiceOffered(service: string | null | undefined): boolean {
 export const MAX_CACHE_DAYS = 365;
 
 /** The provider a fresh config uses. */
-export const DEFAULT_PROVIDER = MAPBOX_PROVIDER;
+export const DEFAULT_PROVIDER = ESRI_PROVIDER;
 
 /** Prefix of every custom provider id (`custom-...`). */
 export const CUSTOM_PROVIDER_PREFIX = 'custom-';

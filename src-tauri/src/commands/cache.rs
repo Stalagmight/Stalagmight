@@ -585,9 +585,14 @@ mod tests {
             Err(true)
         };
         assert_eq!(network_probe_origin("mapbox", &custom), mapbox);
-        // An id that does not resolve stands for the default, as on load.
-        assert_eq!(network_probe_origin("esri", &[]), mapbox);
-        assert_eq!(network_probe_origin("custom-gone", &[]), mapbox);
+        // Esri is the default, which an id that does not resolve stands for.
+        let esri = if crate::tile_providers::esri_api_key().is_some() {
+            Ok("https://ibasemaps-api.arcgis.com".to_string())
+        } else {
+            Err(true)
+        };
+        assert_eq!(network_probe_origin("esri", &[]), esri);
+        assert_eq!(network_probe_origin("custom-gone", &[]), esri);
 
         let mut needs_key = custom.clone();
         needs_key[0].api_key = String::new();

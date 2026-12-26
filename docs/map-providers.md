@@ -1,8 +1,9 @@
 # Map imagery providers
 
 Satellite imagery under the survey, in Global View and in the Line Preview comes
-from one selected **imagery provider**. Stalagmight ships two built-in
-providers, **Mapbox Satellite** (the default) and **TomTom Satellite**, and lets
+from one selected **imagery provider**. Stalagmight ships three built-in
+providers, **Esri World Imagery** (the default), **Mapbox Satellite** and
+**TomTom Satellite**, and lets
 users add their own in **Settings > Map > Imagery provider**: Mapbox, TomTom or
 Esri with their own key (a *preset*), or any XYZ tile service by its URL (a
 *custom endpoint*).
@@ -31,17 +32,38 @@ does not keep the key out of the binary.
 
 | Provider | Build variable | GitHub secret | Kind of key |
 |----------|----------------|---------------|-------------|
+| Esri World Imagery (default) | `ESRI_API_KEY` | `ESRI_API_KEY` | an ArcGIS Location Platform API key with the basemaps privilege only |
 | Mapbox Satellite | `MAPBOX_ACCESS_TOKEN` | `MAPBOX_ACCESS_TOKEN` | a public `pk.` token (an `sk.` token fails the build) |
 | TomTom Satellite | `TOMTOM_API_KEY` | `TOMTOM_API_KEY` | an API key with the Map Display API enabled |
 
-Both are compiled in with `option_env!` and work the same way: `release.yml`
+All are compiled in with `option_env!` and work the same way: `release.yml`
 exports each only when its secret is non-empty, a build without one still runs
 with that provider listed as unavailable, and nothing is ever sent for it.
 Locally, set the variable in the build's environment, e.g.
 `TOMTOM_API_KEY="$(cat <file outside the repo>)" ./scripts/dev.sh`. Never
-commit either. Domain or URL restrictions are for websites and do not protect a
+commit any. Domain or URL restrictions are for websites and do not protect a
 key inside a desktop app, so watch each account's usage and rotate the key like
 any public credential.
+
+## The Esri API key
+
+Esri World Imagery needs an API key from an ArcGIS Location Platform account
+(<https://location.arcgis.com/>). Esri documents API keys as embedded directly
+in public apps. Give the key only the basemaps privilege.
+
+- **The key expires, after a year at most.** Every build that carries it stops
+  showing Esri imagery on that day, including versions already installed. Set
+  the longest expiry, put a fresh key in the `ESRI_API_KEY` secret before it
+  runs out, and release a version with it early enough for users to update. A
+  credential holds two keys, so the new one can ship while the old still works.
+  Changing the credential's privileges or expiry invalidates its keys at once.
+- **An expired key is refused with HTTP 200** and
+  `{"error":{"code":498,...}}`, not a 401. `arcgis_error_status` in
+  `tile_network.rs` turns that into a 401, so the answer is never taken for a
+  tile, and Test reports it as refused.
+- **Usage** is billed to the account: 2 million basemap tiles a month are free,
+  then $0.15 per 1,000 (2026-12-26). Tiles are 256 px and last a day, so Esri
+  costs more requests than Mapbox for the same map.
 
 ## The Mapbox access token
 
@@ -189,7 +211,7 @@ table in `config.toml`:
 
 ```toml
 [map]
-satellite_provider = "custom-0a1b2c3d"   # the selected provider: "mapbox" or a custom id
+satellite_provider = "custom-0a1b2c3d"   # the selected provider: a built-in or custom id
 
 [[map.custom_providers]]
 id = "custom-0a1b2c3d"                   # minted by the app; "custom-" + 8 hex digits
@@ -275,12 +297,12 @@ unreachable, not an image.
 
 ### Esri World Imagery
 
-Esri World Imagery was the built-in provider before Mapbox. It is no longer
-built in, and the keyless `services.arcgisonline.com` tile endpoint is not
-offered: Esri's basemap terms want an ArcGIS account behind the requests. The
-Esri preset uses the keyed ArcGIS basemap service instead, with the live
-`copyrightText`, the `Powered by Esri` notice in About, and the tilemap. An
-existing config that selected `esri` switches to Mapbox on upgrade.
+Esri World Imagery is the default, as it was in releases up to v0.5.6, so a
+config that selected `esri` keeps it on upgrade. Those releases used the keyless
+tile endpoint; Esri's basemap terms want an ArcGIS account behind the requests,
+so the built-in and the preset both use the keyed ArcGIS basemap service, with
+the live `copyrightText`, the `Powered by Esri` notice in About, and the
+tilemap.
 
 ### Licensing notes
 

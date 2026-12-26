@@ -2314,13 +2314,13 @@ theme = "neon"
 // ========================================================================
 
 #[test]
-fn test_map_config_normalize_unknown_provider_to_mapbox() {
+fn test_map_config_normalize_unknown_provider_to_the_default() {
     let mut config = MapConfig {
         satellite_provider: "unknown_provider".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "mapbox");
+    assert_eq!(config.satellite_provider, "esri");
 }
 
 #[test]
@@ -2334,27 +2334,24 @@ fn test_map_config_normalize_valid_provider_unchanged() {
 }
 
 #[test]
-fn test_map_config_normalize_empty_provider_to_mapbox() {
+fn test_map_config_normalize_empty_provider_to_the_default() {
     let mut config = MapConfig {
         satellite_provider: String::new(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "mapbox");
+    assert_eq!(config.satellite_provider, "esri");
 }
 
-/// A config written by a build that shipped Esri World Imagery as the built-in
-/// provider: Esri is no longer built in, so it moves to Mapbox. Re-adding Esri
-/// is a deliberate act (Settings > Map providers), not something an upgrade
-/// does on the user's behalf.
+/// A config from a released build has Esri selected: it stays on Esri.
 #[test]
-fn test_map_config_normalize_moves_a_built_in_esri_selection_to_mapbox() {
+fn test_map_config_normalize_keeps_a_built_in_esri_selection() {
     let mut config = MapConfig {
         satellite_provider: "esri".to_string(),
         ..Default::default()
     };
     config.normalize();
-    assert_eq!(config.satellite_provider, "mapbox");
+    assert_eq!(config.satellite_provider, "esri");
 }
 
 #[test]
@@ -2385,7 +2382,7 @@ fn test_map_config_normalize_keeps_a_selected_custom_provider() {
     // Removing the provider while it is selected falls back to the default.
     config.custom_providers.clear();
     config.normalize();
-    assert_eq!(config.satellite_provider, "mapbox");
+    assert_eq!(config.satellite_provider, "esri");
 }
 
 /// `[[map.custom_providers]]` survives a save and load through `config.toml`.

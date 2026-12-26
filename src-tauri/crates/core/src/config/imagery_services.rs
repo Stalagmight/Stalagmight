@@ -1,7 +1,7 @@
 //! The imagery services Stalagmight knows by name: Mapbox, TomTom and Esri.
 //!
-//! A service here is used two ways. Mapbox and TomTom are BUILT IN, with keys
-//! baked into the build (`crate::tile_providers`). All three are also PRESETS
+//! A service here is used two ways. All three are BUILT IN, with keys
+//! baked into the build (`crate::tile_providers`). They are also PRESETS
 //! for an entry in `map.custom_providers`: "bring your own key". A preset entry
 //! (`CustomTileProviderConfig::preset`) takes the service's endpoint, tile size,
 //! zoom range and credit from here, and normalisation rewrites them on every
@@ -173,7 +173,7 @@ pub const TOMTOM: ImageryService = ImageryService {
 };
 
 /// Esri World Imagery through the ArcGIS basemap service, for a key from an
-/// ArcGIS Location Platform account. The source names are read live from the
+/// ArcGIS Location Platform account (its keys expire within a year). The source names are read live from the
 /// public service metadata (Esri asks for them to stay current), and the
 /// public tilemap says where there is imagery; neither is sent the key.
 pub const ESRI: ImageryService = ImageryService {

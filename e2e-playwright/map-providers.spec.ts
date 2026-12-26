@@ -12,7 +12,7 @@ import {
  * the user's own, and Add provider...), the selected provider's settings below
  * it, the Add dialog's presets, and each provider's own cache settings.
  *
- * The mocked backend lists Mapbox (with a key) and TomTom (without one, as in
+ * The mocked backend lists Esri and Mapbox (with keys) and TomTom (without one, as in
  * a build that has none, and not offered: #915), answers `test_tile_provider` with a 1x1 PNG and
  * serves every `stalagmight-tiles` URL, so these cover the frontend's half:
  * the draft-until-Save contract, and that the map then asks for the selected
@@ -53,8 +53,20 @@ test.describe('Imagery providers', () => {
     await waitForMapReady(page);
   });
 
+  test('shows the built-in Esri World Imagery, the default, with its settings below the dropdown', async ({ page }) => {
+    await openMapSettings(page);
+    const trigger = page.getByTestId('select-satellite-provider');
+    await expect(trigger).toContainText('Esri World Imagery');
+    await expect(trigger.getByTestId('provider-icon-esri')).toBeVisible();
+    const panel = page.getByTestId('map-provider-panel-esri');
+    await expect(panel).toContainText('Included with Stalagmight');
+    await expect(panel.getByTestId('map-provider-cache-policy')).toContainText('as long as Esri allows');
+    await expect(panel.getByTestId('map-provider-key')).toHaveCount(0);
+  });
+
   test('shows the built-in Mapbox Satellite with its settings below the dropdown', async ({ page }) => {
     await openMapSettings(page);
+    await selectDropdownOption(page, 'select-satellite-provider', 'mapbox');
     const trigger = page.getByTestId('select-satellite-provider');
     await expect(trigger).toContainText('Mapbox Satellite');
     await expect(trigger.getByTestId('provider-icon-mapbox')).toBeVisible();
@@ -121,13 +133,13 @@ test.describe('Imagery providers', () => {
     await expect(page.getByTestId('settings-dialog')).toBeHidden();
 
     // The map now asks for the new provider's tiles under its own id, with a
-    // revision so an edit gives MapLibre a new URL; its credit replaces Mapbox's.
+    // revision so an edit gives MapLibre a new URL; its credit replaces Esri's.
     await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toMatch(/custom-[0-9a-f]{8}\/\{z\}\/\{y\}\/\{x\}\?r=[0-9a-f]{8}$/);
     await expect(page.getByTestId('map-attribution-text')).toHaveText('© Agency');
     await expect(page.getByTestId('map-attribution-logo')).toBeHidden();
   });
 
-  test('switches back to Mapbox from the dropdown', async ({ page }) => {
+  test('switches to Mapbox from the dropdown, with its logo on the map', async ({ page }) => {
     await openMapSettings(page);
     await addProvider(page, 'custom');
     await page.getByTestId('map-provider-name').fill('Agency orthophotos');
@@ -161,19 +173,19 @@ test.describe('Imagery providers', () => {
     await expect(days).toHaveCount(0);
   });
 
-  test('removing the provider in use falls back to Mapbox, and Cancel keeps nothing', async ({ page }) => {
+  test('removing the provider in use falls back to Esri, and Cancel keeps nothing', async ({ page }) => {
     await openMapSettings(page);
     await addProvider(page, 'esri');
     await expect(page.locator('[data-testid^="map-provider-panel-custom-"]')).toContainText('Esri, with your own key');
 
     await page.getByTestId('map-provider-remove').click();
-    await expect(page.getByTestId('map-provider-panel-mapbox')).toBeVisible();
-    await expect(page.getByTestId('select-satellite-provider')).toContainText('Mapbox Satellite');
+    await expect(page.getByTestId('map-provider-panel-esri')).toBeVisible();
+    await expect(page.getByTestId('select-satellite-provider')).not.toContainText('your key');
 
     // Nothing was saved: the draft goes with the dialog.
     await page.getByTestId('settings-cancel-button').click();
     const discard = page.getByTestId('dialog-discard-confirm');
     if (await discard.isVisible().catch(() => false)) await discard.click();
-    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('mapbox/');
+    await expect.poll(() => satelliteTileUrl(page), { timeout: 5000 }).toContain('esri/');
   });
 });

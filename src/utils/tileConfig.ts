@@ -12,7 +12,7 @@
  */
 
 import type { TileProviderInfo, AttributionLink } from '../types/tile';
-import { MAPBOX_PROVIDER, TOMTOM_PROVIDER } from './mapProviders';
+import { DEFAULT_PROVIDER, ESRI_PROVIDER, MAPBOX_PROVIDER, TOMTOM_PROVIDER } from './mapProviders';
 
 export interface TileConfig {
   /** Tile URL templates (MapLibre raster source format) */
@@ -112,14 +112,33 @@ const TOMTOM_ATTRIBUTION: ProviderAttribution = {
   noticeUrl: 'https://www.tomtom.com/',
 };
 
+/**
+ * Esri World Imagery's credit before its live source names arrive. Mirrors
+ * `ESRI` in `src-tauri/crates/core/src/config/imagery_services.rs`.
+ */
+const ESRI_ATTRIBUTION: ProviderAttribution = {
+  attribution: 'Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community',
+  links: [],
+  logo: null,
+  notice: 'Powered by Esri',
+  noticeUrl: 'https://www.esri.com',
+};
+
 /** Compiled-in credits for the built-in providers. */
 export const PROVIDER_ATTRIBUTION: Record<string, ProviderAttribution> = {
+  [ESRI_PROVIDER]: ESRI_ATTRIBUTION,
   [MAPBOX_PROVIDER]: MAPBOX_ATTRIBUTION,
   [TOMTOM_PROVIDER]: TOMTOM_ATTRIBUTION,
 };
 
 /** Default hardcoded values for fallback when no metadata available */
 const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
+  [ESRI_PROVIDER]: {
+    attribution: ESRI_ATTRIBUTION.attribution,
+    tileSize: 256,
+    minZoom: 0,
+    maxZoom: 19,
+  },
   [MAPBOX_PROVIDER]: {
     attribution: MAPBOX_ATTRIBUTION.attribution,
     tileSize: 512,
@@ -137,7 +156,7 @@ const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
 /**
  * Get tile configuration for a map tile provider.
  *
- * @param provider - Provider id (default: 'mapbox')
+ * @param provider - Provider id (default: `DEFAULT_PROVIDER`)
  * @param metadata - Optional provider metadata from backend IPC (get_tile_providers).
  *                   If provided, uses metadata fields (attribution, tile_size, min_zoom, max_zoom).
  * @param revision - Optional fingerprint of a custom provider's definition
@@ -146,7 +165,7 @@ const DEFAULT_PROVIDER_METADATA: Record<string, Omit<TileConfig, 'tiles'>> = {
  * @throws Error if provider is unknown and no metadata provided
  */
 export function getTileConfig(
-  provider: string = MAPBOX_PROVIDER,
+  provider: string = DEFAULT_PROVIDER,
   metadata?: TileProviderInfo,
   revision?: string,
 ): TileConfig {

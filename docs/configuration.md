@@ -161,7 +161,7 @@ max_reference_shots = 5             # Maximum reference shots to try from each l
 # max_depth_error, max_length_error_*) are in `src-tauri/crates/models/src/config/mod.rs`.
 
 [map]
-satellite_provider = "mapbox"       # Imagery provider: "mapbox" or "tomtom" (built in), or a custom provider's id
+satellite_provider = "esri"         # Imagery provider: "esri", "mapbox" or "tomtom" (built in), or a custom provider's id
 satellite_enabled = true            # Show satellite imagery
 # GPS origin for coordinate alignment (required for satellite tiles)
 satellite_gps_origin = { latitude = 24.55, longitude = -81.78 }
@@ -209,7 +209,7 @@ tile_cache_enabled = true           # The one on/off switch for tile caching
 tile_cache_max_mb = 500             # Maximum cache size in MB
 tile_ttl_days = 30                  # Retention for a custom endpoint without its own cache_ttl_days
 # Built-in providers keep tiles as long as their terms allow (Mapbox 30 days;
-# TomTom only while each response's max-age lasts). This can only lower that:
+# Esri and TomTom only while each response's max-age lasts). This can only lower that:
 # [cache.providers.mapbox]
 # ttl_days = 7
 #
@@ -231,7 +231,7 @@ tile_ttl_days = 30                  # Retention for a custom endpoint without it
 # it is cached. Raising ttl_days therefore only lengthens how long a stored copy
 # remains available to answer a request the network could not; it can never make
 # the app show stale imagery as though it were fresh. A header-bound provider
-# (TomTom, the Esri preset) has no such stale copy: its tiles are deleted when
+# (Esri, TomTom) has no such stale copy: its tiles are deleted when
 # their max-age runs out.
 #
 # Past max-age the tile is REVALIDATED, not re-downloaded: the request carries

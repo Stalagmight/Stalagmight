@@ -973,7 +973,7 @@ mod tile_cleanup_tests {
     fn an_unreadable_config_keeps_custom_provider_tiles_and_a_real_one_drops_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut cache = TileCache::open(dir.path(), 100, 30).unwrap();
-        for provider in ["mapbox", "esri", "custom-a@0badf00d"] {
+        for provider in ["mapbox", "esri", "retired", "custom-a@0badf00d"] {
             let policy = crate::cache::tiles::CachePolicy {
                 max_age_seconds: Some(86_400),
                 ..crate::cache::tiles::CachePolicy::default()
@@ -988,13 +988,14 @@ mod tile_cleanup_tests {
             0
         );
         assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_some());
-        assert!(cache.get("esri", 1, 0, 0).is_some());
+        assert!(cache.get("retired", 1, 0, 0).is_some());
         assert_eq!(
             AppState::drop_unreachable_tiles(&mut cache, &defaults, true),
             2
         );
         assert!(cache.get("custom-a@0badf00d", 1, 0, 0).is_none());
-        assert!(cache.get("esri", 1, 0, 0).is_none());
+        assert!(cache.get("retired", 1, 0, 0).is_none());
         assert!(cache.get("mapbox", 1, 0, 0).is_some());
+        assert!(cache.get("esri", 1, 0, 0).is_some());
     }
 }

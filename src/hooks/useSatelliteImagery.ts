@@ -56,7 +56,7 @@ function assumedBuiltins(): TileProviderInfo[] {
   const credit = PROVIDER_ATTRIBUTION[DEFAULT_PROVIDER];
   return [{
     name: DEFAULT_PROVIDER,
-    display_label: 'Mapbox Satellite',
+    display_label: 'Esri World Imagery',
     attribution: tiles.attribution,
     attribution_links: credit?.links ?? [],
     attribution_logo: credit?.logo ?? null,
@@ -71,8 +71,8 @@ function assumedBuiltins(): TileProviderInfo[] {
     problem: null,
     service: DEFAULT_PROVIDER,
     cache_enabled: true,
-    cache_header_bound: false,
-    cache_limit_days: 30,
+    cache_header_bound: true,
+    cache_limit_days: 365,
   }];
 }
 

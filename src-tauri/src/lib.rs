@@ -454,9 +454,9 @@ enum TileFetchOutcome {
         /// terminal would disable the feature. `410 Gone` gets no such
         /// carve-out - nobody uses it to mean "not at this zoom"; it says the
         /// imagery was deliberately removed, which is a statement like `403`
-        /// rather than an absence. (Esri returns none of these - it answers 200
-        /// with a blank tile and lets the tilemap probe decide - so this is for
-        /// the providers the registry is built to take, not the one it ships.)
+        /// rather than an absence. (Esri says "no imagery" with a 200 and a blank
+        /// tile, and lets the tilemap probe decide; it refuses a key with a 200
+        /// and a JSON error, which `arcgis_error_status` turns into a `401`.)
         denied: bool,
     },
 }
@@ -2386,9 +2386,9 @@ mod tests {
     // === Provider validation tests ===
 
     #[test]
-    fn test_registry_contains_mapbox_only() {
+    fn test_registry_contains_esri_and_mapbox() {
+        assert!(tile_providers::builtin(tile_providers::ESRI_PROVIDER).is_some());
         assert!(tile_providers::builtin(tile_providers::MAPBOX_PROVIDER).is_some());
-        assert!(tile_providers::builtin("esri").is_none());
     }
 
     #[test]
@@ -2471,8 +2471,7 @@ mod tests {
         // network work: see the `stalagmight-tiles` registration in `run`.
         let err = resolve_tile_provider("unknown_provider", &[]).unwrap_err();
         assert!(err.contains("Unknown provider"));
-        // Esri is no longer built in: a request still naming it is unknown.
-        assert!(resolve_tile_provider("esri", &[]).is_err());
+        assert!(resolve_tile_provider(tile_providers::ESRI_PROVIDER, &[]).is_ok());
         assert!(resolve_tile_provider(tile_providers::MAPBOX_PROVIDER, &[]).is_ok());
     }
 
@@ -3671,7 +3670,7 @@ mod tests {
     // === Config normalization tests ===
 
     #[test]
-    fn test_map_config_normalize_unknown_provider_to_mapbox() {
+    fn test_map_config_normalize_unknown_provider_to_the_default() {
         let mut map_config = config::MapConfig {
             satellite_provider: "nonexistent_provider".to_string(),
             satellite_enabled: true,
@@ -3697,7 +3696,7 @@ mod tests {
             custom_providers: Vec::new(),
         };
         map_config.normalize();
-        assert_eq!(map_config.satellite_provider, "mapbox");
+        assert_eq!(map_config.satellite_provider, "esri");
     }
 
     #[test]
@@ -3938,11 +3937,10 @@ mod tests {
     }
 
     #[test]
-    fn test_get_tile_providers_lists_mapbox_first() {
+    fn test_get_tile_providers_lists_the_default_first() {
         let providers = tile_providers::get_all_provider_info(&[]);
-        assert_eq!(providers[0].name, tile_providers::MAPBOX_PROVIDER);
+        assert_eq!(providers[0].name, tile_providers::ESRI_PROVIDER);
         assert!(!providers[0].custom);
-        assert!(providers.iter().all(|p| p.name != "esri"));
     }
 
     #[test]
