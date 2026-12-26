@@ -486,7 +486,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         tiles: bigint;
         bytes: bigint;
         newest_fetched_at: number;
-        newest_lifetime_secs: number | null;
+        recent_lifetime_secs: number | null;
       }
       interface MockCacheStats {
         total_tiles: bigint;
@@ -497,7 +497,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         total_tiles: 150n,
         total_bytes: 25600000n, // ~25MB
         providers: {
-          esri: { tiles: 150n, bytes: 25600000n, newest_fetched_at: 1_700_000_000, newest_lifetime_secs: 86_400 },
+          esri: { tiles: 150n, bytes: 25600000n, newest_fetched_at: 1_700_000_000, recent_lifetime_secs: 86_400 },
         },
       };
       let mockCacheStats: MockCacheStats = {

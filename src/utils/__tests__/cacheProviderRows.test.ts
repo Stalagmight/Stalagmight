@@ -16,12 +16,12 @@ describe('cacheProviderRows', () => {
     ];
     const rows = cacheProviderRows(
       {
-        mapbox: { tiles: 28n, bytes: 1000n, newest_fetched_at: 0, newest_lifetime_secs: null },
-        'custom-0a1b2c3d@00000001': { tiles: 2n, bytes: 20n, newest_fetched_at: 0, newest_lifetime_secs: null },
-        tomtom: { tiles: 12n, bytes: 300n, newest_fetched_at: 0, newest_lifetime_secs: null },
-        'custom-0a1b2c3d@00000002': { tiles: 3n, bytes: 30n, newest_fetched_at: 0, newest_lifetime_secs: null },
-        'custom-4e5f6a7b@00000001': { tiles: 1n, bytes: 5n, newest_fetched_at: 0, newest_lifetime_secs: null },
-        'custom-99999999@00000001': { tiles: 4n, bytes: 40n, newest_fetched_at: 0, newest_lifetime_secs: null },
+        mapbox: { tiles: 28n, bytes: 1000n, newest_fetched_at: 0, recent_lifetime_secs: null },
+        'custom-0a1b2c3d@00000001': { tiles: 2n, bytes: 20n, newest_fetched_at: 0, recent_lifetime_secs: null },
+        tomtom: { tiles: 12n, bytes: 300n, newest_fetched_at: 0, recent_lifetime_secs: null },
+        'custom-0a1b2c3d@00000002': { tiles: 3n, bytes: 30n, newest_fetched_at: 0, recent_lifetime_secs: null },
+        'custom-4e5f6a7b@00000001': { tiles: 1n, bytes: 5n, newest_fetched_at: 0, recent_lifetime_secs: null },
+        'custom-99999999@00000001': { tiles: 4n, bytes: 40n, newest_fetched_at: 0, recent_lifetime_secs: null },
       },
       builtins,
       custom,
@@ -38,7 +38,7 @@ describe('cacheProviderRows', () => {
   });
 
   it('keeps the ids while the built-ins are still loading', () => {
-    expect(cacheProviderRows({ mapbox: { tiles: 1n, bytes: 1n, newest_fetched_at: 0, newest_lifetime_secs: null } }, null, [], 'Unnamed provider')).toEqual([
+    expect(cacheProviderRows({ mapbox: { tiles: 1n, bytes: 1n, newest_fetched_at: 0, recent_lifetime_secs: null } }, null, [], 'Unnamed provider')).toEqual([
       { id: 'mapbox', label: 'mapbox', tiles: 1, bytes: 1 },
     ]);
   });

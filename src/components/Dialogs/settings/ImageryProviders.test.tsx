@@ -82,9 +82,9 @@ const PRESETS = [preset('tomtom', 'TomTom', 365, true), preset('esri', 'Esri', 3
 
 let stats: CacheStats;
 
-/** One namespace's stats; `lifetime` is its newest tile's, in seconds. */
+/** One namespace's stats; `lifetime` is its recent tiles' longest, in seconds. */
 function held(tiles: bigint, bytes: bigint, lifetime: number | null = null, fetchedAt = 0): ProviderStats {
-  return { tiles, bytes, newest_fetched_at: fetchedAt, newest_lifetime_secs: lifetime };
+  return { tiles, bytes, newest_fetched_at: fetchedAt, recent_lifetime_secs: lifetime };
 }
 
 function mockBackend() {
@@ -332,7 +332,7 @@ describe('ImageryProviders', () => {
     stats = { total_tiles: 91n, total_bytes: 9n, providers: { 'custom-0a1b2c3d@1234abcd': held(91n, 9n, 86_400, 10) } };
     renderProviders({ custom_providers: [esri], satellite_provider: esri.id });
     expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
-      'Right now Esri lets each tile stay 1 day.',
+      'Right now Esri lets each tile stay up to 1 day.',
     );
   });
 
@@ -341,7 +341,7 @@ describe('ImageryProviders', () => {
     stats = { total_tiles: 6n, total_bytes: 6n, providers: { 'custom-0a1b2c3d@1234abcd': held(6n, 6n, 7_776_000, 10) } };
     renderProviders({ custom_providers: [tomtom], satellite_provider: tomtom.id });
     expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
-      'Right now TomTom lets each tile stay 90 days. The days below are sooner, so tiles stay that long.',
+      'Right now TomTom lets each tile stay up to 90 days. The days below are sooner, so tiles stay that long.',
     );
   });
 
@@ -349,7 +349,7 @@ describe('ImageryProviders', () => {
     stats = { total_tiles: 2n, total_bytes: 2n, providers: { tomtom: held(1n, 1n, 7_776_000, 10), mapbox: held(1n, 1n, 3_600, 10) } };
     renderProviders({ satellite_provider: 'tomtom' });
     expect(await screen.findByTestId('map-provider-cache-lifetime')).toHaveTextContent(
-      'Right now TomTom lets each tile stay 90 days.',
+      'Right now TomTom lets each tile stay up to 90 days.',
     );
     await choose('mapbox');
     expect(await screen.findByTestId('map-provider-cache-held')).toHaveTextContent('Holds 1 tile');

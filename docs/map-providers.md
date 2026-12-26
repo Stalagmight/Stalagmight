@@ -147,10 +147,13 @@ Retention is applied when the cache opens and again on every settings save or
 reload (`AppState::refresh_tile_retention`), so a change takes effect at once.
 Each provider's panel shows what it holds (`get_cache_stats`, summing `<id>`
 and `<id>@<revision>`) with its own Clear. For a header-bound provider it also
-says how long the provider lets each tile stay right now: the lifetime
-(`expires_at - fetched_at`) of its newest stored tile, rounded down ("Right now
-Esri lets each tile stay 1 day"), and that the days setting decides when it is
-sooner. Nothing is said until a tile is stored, since only a response tells.
+says how long the provider lets each tile stay right now: the longest lifetime
+(`expires_at - fetched_at`) among its tiles fetched in the hour up to the
+newest (`RECENT_LIFETIME_WINDOW_SECS`), rounded down ("Right now Esri lets each
+tile stay up to 1 day"), and that the days setting decides when it is sooner.
+Not the newest tile alone: Esri's tiles come through CloudFront, and a cached
+copy arrives with its `Age` (20 minutes, say) taken off the day. Nothing is
+said until a tile is stored, since only a response tells.
 
 ## User-defined providers
 

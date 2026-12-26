@@ -21,10 +21,10 @@ pub struct ProviderStats {
     /// When its newest tile was fetched (Unix seconds)
     #[ts(type = "number")]
     pub newest_fetched_at: i64,
-    /// How long its newest tile's response let it be kept, in seconds; `null`
-    /// when that response set no expiry
+    /// The longest lifetime, in seconds, among the tiles fetched in the hour up
+    /// to its newest; `null` when none of them had an expiry
     #[ts(type = "number | null")]
-    pub newest_lifetime_secs: Option<i64>,
+    pub recent_lifetime_secs: Option<i64>,
 }
 
 /// Cache statistics returned by the get_cache_stats command.
@@ -88,7 +88,7 @@ pub(crate) fn get_cache_stats_impl(state: &AppState) -> Result<CacheStats, Strin
                         tiles: held.tiles,
                         bytes: held.bytes,
                         newest_fetched_at: held.newest_fetched_at,
-                        newest_lifetime_secs: held.newest_lifetime_secs,
+                        recent_lifetime_secs: held.recent_lifetime_secs,
                     },
                 )
             })
@@ -516,13 +516,13 @@ mod tests {
             tiles: 100,
             bytes: 1024 * 1024,
             newest_fetched_at: 1_700_000_000,
-            newest_lifetime_secs: Some(86_400),
+            recent_lifetime_secs: Some(86_400),
         };
         let json = serde_json::to_string(&stats).unwrap();
         assert!(json.contains("\"tiles\":100"));
         assert!(json.contains("\"bytes\":1048576"));
         assert!(json.contains("\"newest_fetched_at\":1700000000"));
-        assert!(json.contains("\"newest_lifetime_secs\":86400"));
+        assert!(json.contains("\"recent_lifetime_secs\":86400"));
     }
 
     #[test]
@@ -534,7 +534,7 @@ mod tests {
                 tiles: 50,
                 bytes: 512 * 1024,
                 newest_fetched_at: 1_700_000_000,
-                newest_lifetime_secs: None,
+                recent_lifetime_secs: None,
             },
         );
 

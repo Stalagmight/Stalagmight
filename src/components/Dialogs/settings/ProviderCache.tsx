@@ -16,9 +16,9 @@ interface HeldTiles {
   tiles: number;
   bytes: number;
   /**
-   * How long the provider let its newest tile stay, in seconds: for a
-   * header-bound provider, how long a tile fetched now stays. `null` when
-   * nothing is held or that tile's response set no expiry.
+   * About how long the provider lets a tile stay now, in seconds: the longest
+   * lifetime among its last hour of stored tiles. `null` when nothing is held
+   * or none of them had an expiry.
    */
   lifetimeSecs: number | null;
 }
@@ -26,7 +26,7 @@ interface HeldTiles {
 /**
  * Sum the cache namespaces that belong to `providerId`: a built-in provider's
  * own name, or a custom one's `<id>@<revision>` namespaces. The lifetime is
- * the newest tile's across them.
+ * the namespace's with the newest tile.
  */
 export function heldBy(stats: CacheStats, providerId: string): HeldTiles {
   let tiles = 0;
@@ -39,7 +39,7 @@ export function heldBy(stats: CacheStats, providerId: string): HeldTiles {
       bytes += Number(held.bytes);
       if (held.newest_fetched_at > newest) {
         newest = held.newest_fetched_at;
-        lifetimeSecs = held.newest_lifetime_secs ?? null;
+        lifetimeSecs = held.recent_lifetime_secs ?? null;
       }
     }
   }
@@ -144,8 +144,9 @@ export function ProviderCache({
   })();
 
   // A header-bound provider's tiles stay as long as each response says, which
-  // the policy can only describe. What its newest tile was given says how long
-  // that is now: Esri gives a day, far less than the days a preset offers.
+  // the policy can only describe. What its recent tiles were given says how
+  // long that is now: Esri gives a day, far less than the days a preset offers.
+  // "Up to": a copy a CDN held for a while arrives with less.
   const lifetime = (() => {
     if (!limit?.headerBound || !held || held.tiles === 0 || held.lifetimeSecs === null) return null;
     const duration = formatTileLifetime(held.lifetimeSecs);

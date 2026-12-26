@@ -349,11 +349,19 @@ pub struct ProviderTileStats {
     pub bytes: u64,
     /// When its newest tile was fetched (Unix seconds).
     pub newest_fetched_at: i64,
-    /// How long its newest tile's response let it be kept (`expires_at -
-    /// fetched_at`), or `None` when that response set no expiry. For a
-    /// header-bound provider this is how long the provider lets a tile stay.
-    pub newest_lifetime_secs: Option<i64>,
+    /// The longest lifetime (`expires_at - fetched_at`) among the tiles fetched
+    /// in the [`RECENT_LIFETIME_WINDOW_SECS`] up to its newest, or `None` when
+    /// none of them had an expiry. For a header-bound provider, about how long
+    /// it lets a tile stay now. Not the newest tile's alone: a copy a CDN held
+    /// for a while arrives with its `Age` taken off, so one tile can understate
+    /// the provider's `max-age` by up to all of it.
+    pub recent_lifetime_secs: Option<i64>,
 }
+
+/// How far back from a namespace's newest tile [`ProviderTileStats`] looks for
+/// the longest lifetime: long enough to take in a map view's worth of tiles,
+/// short enough that a grant the provider has since lowered drops out.
+pub const RECENT_LIFETIME_WINDOW_SECS: i64 = 3_600;
 
 /// The provider id of a `tiles.provider` value: the part before `@`, which a
 /// custom provider's stored revision (`<id>@<revision>`) carries and a built-in
@@ -1281,14 +1289,18 @@ impl TileCache {
         let mut result = HashMap::new();
 
         let query_result: Result<(), rusqlite::Error> = (|| {
-            // The bare `expires_at - fetched_at` comes from the row that holds
-            // `MAX(fetched_at)`: SQLite takes a bare column from the min/max row
-            // when the query has exactly one min() or max() aggregate.
+            // The lifetime subquery is a range on `idx_tiles_provider_fetched`
+            // (provider = ?, fetched_at >= ?): it reads only the last hour's rows.
             let mut stmt = self.conn.prepare(
-                "SELECT provider, COUNT(*), COALESCE(SUM(size_bytes), 0), MAX(fetched_at), \
-                 expires_at - fetched_at FROM tiles GROUP BY provider",
+                "WITH held AS (SELECT provider, COUNT(*) AS tiles, \
+                 COALESCE(SUM(size_bytes), 0) AS bytes, MAX(fetched_at) AS newest \
+                 FROM tiles GROUP BY provider) \
+                 SELECT held.provider, held.tiles, held.bytes, held.newest, \
+                 (SELECT MAX(t.expires_at - t.fetched_at) FROM tiles t \
+                 WHERE t.provider = held.provider AND t.fetched_at >= held.newest - ?1) \
+                 FROM held",
             )?;
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query([RECENT_LIFETIME_WINDOW_SECS])?;
 
             while let Some(row) = rows.next()? {
                 let provider: String = row.get(0)?;
@@ -1300,7 +1312,7 @@ impl TileCache {
                         tiles: count as u64,
                         bytes: bytes as u64,
                         newest_fetched_at: row.get(3)?,
-                        newest_lifetime_secs: row.get(4)?,
+                        recent_lifetime_secs: row.get(4)?,
                     },
                 );
             }
@@ -2087,10 +2099,10 @@ mod tests {
         assert_eq!(osm.bytes, 150, "OSM should have 150 bytes");
     }
 
-    /// The lifetime reported is the newest tile's, whatever older tiles were
-    /// granted: what the provider says now is what a tile fetched now gets.
+    /// The lifetime reported is the longest among the last hour's tiles: not
+    /// the newest alone (a CDN copy arrives aged), and not older tiles' grants.
     #[test]
-    fn provider_stats_report_the_newest_tiles_lifetime() {
+    fn provider_stats_report_the_longest_recent_lifetime() {
         let mut cache = TileCache::in_memory(100, 30).unwrap();
         let tile = make_tile_data(100);
         let day = parse_cache_control("max-age=86400");
@@ -2102,17 +2114,21 @@ mod tests {
             .put("tomtom", 1, 0, 1, &tile, "image/jpeg", day, None)
             .unwrap();
         cache
-            .put("tomtom", 1, 0, 2, &tile, "image/jpeg", quarter, None)
+            .put("tomtom", 1, 0, 2, &tile, "image/jpeg", day, None)
             .unwrap();
         let now = TileCache::now();
-        // fetched_at moves with expires_at, so each row keeps its own lifetime.
-        for (x, age) in [(0, 300), (1, 100), (2, 200)] {
+        // x=0: two hours old, granted 90 days (outside the window).
+        // x=1: the newest, a CDN copy 1400 s old (85000 s left).
+        // x=2: half an hour old, granted the full day.
+        for (x, fetched_shift, expires_shift) in
+            [(0, 7_200, 7_200), (1, 0, 1_400), (2, 1_800, 1_800)]
+        {
             cache
                 .conn
                 .execute(
-                    "UPDATE tiles SET fetched_at = fetched_at - ?1, expires_at = expires_at - ?1 \
-                     WHERE provider = 'tomtom' AND x = ?2",
-                    params![age, x],
+                    "UPDATE tiles SET fetched_at = fetched_at - ?1, expires_at = expires_at - ?2 \
+                     WHERE provider = 'tomtom' AND x = ?3",
+                    params![fetched_shift, expires_shift, x],
                 )
                 .unwrap();
         }
@@ -2121,11 +2137,11 @@ mod tests {
         let tomtom = stats.get("tomtom").unwrap();
         assert_eq!(tomtom.tiles, 3);
         assert_eq!(
-            tomtom.newest_lifetime_secs,
+            tomtom.recent_lifetime_secs,
             Some(86_400),
-            "x=1 is the newest tile"
+            "x=2's full day, not x=1's aged copy or x=0's old grant"
         );
-        assert!((now - 101..=now - 99).contains(&tomtom.newest_fetched_at));
+        assert!((now - 1..=now + 1).contains(&tomtom.newest_fetched_at));
     }
 
     #[test]
@@ -2140,7 +2156,7 @@ mod tests {
             .unwrap();
 
         let stats = cache.get_provider_stats();
-        assert_eq!(stats.get("osm").unwrap().newest_lifetime_secs, None);
+        assert_eq!(stats.get("osm").unwrap().recent_lifetime_secs, None);
     }
 
     // === Test 20: get_provider_stats returns empty for empty cache ===
