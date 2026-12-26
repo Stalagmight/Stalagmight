@@ -209,25 +209,37 @@ export function rowNameSearchText(ctx: DataModelCtx, row: DataEntityRow): string
   return rowNameParts(ctx, row).join('\n');
 }
 
+/** Where the parts of `rowNameSearchText` start: the Station ID, the name with
+ *  its line, and, inside that one, the name itself. */
+export function rowNameOffsets(ctx: DataModelCtx, row: DataEntityRow): { id: number; full: number; nameInFull: number } {
+  const [name, stationId, full] = rowNameParts(ctx, row);
+  const id = name.length + 1;
+  const fullAt = id + stationId.length + 1;
+  return { id, full: fullAt, nameInFull: fullAt + full.length - name.length };
+}
+
 /**
  * The match of a row's name, or null: the first one in the name the gutter
  * shows, else in its Station ID, else in the name with its line (offsets into
  * `rowNameSearchText`). One per row, so next / previous never step twice
  * through the same gutter name.
  *
- * The table does not show the separators of the last part (the "/" of
- * `Main Line / 5`), so a search for one alone finds no row name.
+ * The table does not show the separator between line and name (the "/" of
+ * `Main Line / 5`), so a search for it alone finds nothing there; one inside
+ * the line's own name ("A/B") is found.
  */
 export function rowNameMatch(ctx: DataModelCtx, row: DataEntityRow, compiled: CompiledSearch): [number, number] | null {
   const [name, stationId, full] = rowNameParts(ctx, row);
+  const at = rowNameOffsets(ctx, row);
   const spans: number[] = [];
   if (findInText(name, compiled, spans, 1) > 0) return [spans[0]!, spans[1]!];
-  let offset = name.length + 1;
-  if (findInText(stationId, compiled, spans, 1) > 0) return [offset + spans[0]!, offset + spans[1]!];
-  offset += stationId.length + 1;
+  if (findInText(stationId, compiled, spans, 1) > 0) return [at.id + spans[0]!, at.id + spans[1]!];
   if (findInText(full, compiled, spans, 1) === 0) return null;
   const [start, end] = [spans[0]!, spans[1]!];
-  return SEPARATORS_ONLY.test(full.slice(start, end)) ? null : [offset + start, offset + end];
+  const lineLength = full.slice(0, at.nameInFull - at.full).replace(LINE_SEPARATOR, '').length;
+  if (start >= lineLength && end <= at.nameInFull - at.full) return null;
+  return [at.full + start, at.full + end];
 }
 
-const SEPARATORS_ONLY = /^[\s/:]+$/;
+/** What stands between the line and the name: `Main Line / 5`, `Main Line: 4 → 5`. */
+const LINE_SEPARATOR = /(?: \/|:) $/;

@@ -4,7 +4,7 @@
  * a chip clipped mid-word.
  *
  * Chips are measured once at their natural width (all of them rendered, each
- * `shrink-0`), per set of chip labels; the row width is tracked with a
+ * `shrink-0`), per set of chip labels and highlighting level; the row width is tracked with a
  * ResizeObserver, so resizing or hiding columns re-fits without re-measuring.
  * The first chip always shows - truncating inside - so a narrow span never
  * shows a bare "+N".
@@ -12,6 +12,7 @@
 import { cloneElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Tooltip } from '../common/Tooltip';
+import { useUIStore } from '../../store/uiStore';
 
 /** `gap-1` between chips. */
 export const CHIP_GAP = 4;
@@ -48,7 +49,9 @@ export interface LinkChip {
 export function LinkChipRow({ chips, testId, moreTestId }: { chips: readonly LinkChip[]; testId: string; moreTestId: string }) {
   const { t } = useTranslation();
   const rowRef = useRef<HTMLSpanElement>(null);
-  const sig = chips.map((c) => c.label).join('\u0000');
+  // Chips are pills at the Full highlighting level and plain text below it.
+  const level = useUIStore((s) => s.syntacticLevel);
+  const sig = [level, ...chips.map((c) => c.label)].join('\u0000');
   const [measured, setMeasured] = useState<{ sig: string; widths: number[] } | null>(null);
   const [avail, setAvail] = useState(0);
   const widths = measured && measured.sig === sig ? measured.widths : null;

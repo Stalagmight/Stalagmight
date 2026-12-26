@@ -28,6 +28,8 @@ export interface LinkPartner {
   name: string;
   /** A station's Station ID; null for a line. */
   stationId: number | null;
+  /** The line the station belongs to, when the pill names another one. */
+  homeLineId?: number | null;
 }
 
 function linePartner(ctx: DataModelCtx, lineId: number): LinkPartner {
@@ -41,10 +43,18 @@ function stationPartner(ctx: DataModelCtx, lineId: number, rawName: string, stat
   return { text: formatStationLabel(name, context), lineId, context, name, stationId };
 }
 
-/** The station `ref` as its own line shows it (where a branch line starts). */
+/**
+ * The station `ref` on its own line, for a sentence that is about that line
+ * (where a branch line starts). A station that belongs to a third line says so
+ * by its home dot and in words, as a slot's pill does (`StationBlob` `bySlot`).
+ */
 export function slotPartner(ctx: DataModelCtx, ref: StationRef): LinkPartner {
   const labels = labelsOf(ctx);
-  return stationPartner(ctx, ref.line_id, labels.stationName(ref), labels.shownStationId(ref));
+  return {
+    ...stationPartner(ctx, ref.line_id, labels.stationName(ref), labels.shownStationId(ref)),
+    text: labels.station(ref, true),
+    homeLineId: labels.ownerLine(ref),
+  };
 }
 
 /**

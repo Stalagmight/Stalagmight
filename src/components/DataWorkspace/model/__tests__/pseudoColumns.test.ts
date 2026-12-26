@@ -7,7 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { buildDataRows } from '../rows';
 import { buildDataView, linksColumnPosition } from '../view';
-import { itemsHit, linkItemLabel, linksSearchText, stationLinkItems, type LinkItem } from '../linkItems';
+import { itemsHit, linkItemLabel, linksSearchText, slotPartner, stationLinkItems, type LinkItem } from '../linkItems';
 import { planReplace } from '../replace';
 import { EMPTY_SEARCH } from '../../store';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataRow, type SearchState, type StationRow } from '../../types';
@@ -55,6 +55,19 @@ describe('stationLinkItems', () => {
     });
     const [toKept] = stationLinkItems(ctx, station('st:3:3'));
     expect(toKept!.partner).toEqual({ text: 'Main / 4', lineId: 1, context: 'Main', name: '4', stationId: 14 });
+  });
+
+  it('a branch start names its parent line, and whose station it is when that is a third line', () => {
+    expect(slotPartner(ctx, { line_id: 1, station_index: 2 })).toMatchObject({ text: 'Main / 2', lineId: 1, homeLineId: null });
+    const third = makeCtx();
+    third.data.stationShown.set(station('st:1:2').g, { id: 30, home_line: 3, foreign: true, loop_end: false });
+    expect(slotPartner(third, { line_id: 1, station_index: 2 })).toMatchObject({
+      text: 'Main / 2 (Downstream sump 1A)',
+      lineId: 1,
+      context: 'Main',
+      stationId: 30,
+      homeLineId: 3,
+    });
   });
 
   it('lists a closure once when its other station is on several lines', () => {

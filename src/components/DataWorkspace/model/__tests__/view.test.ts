@@ -162,6 +162,13 @@ describe('buildDataView - row name search', () => {
     }
   });
 
+  it('a separator inside the name of the line is a match', () => {
+    const { rows, ctx, columns } = setup();
+    ctx.data.lines[1]!.name = 'A/B';
+    const v = buildDataView(rows, columns, ctx, viewState({ search: search('/'), hiddenColumns: ['line'] }));
+    expect(nameMatches(v).map(([k]) => k)).toEqual(['st:2:0', 'sh:2:200001', 'st:2:1', 'sh:2:200002', 'st:2:2']);
+  });
+
   it('comes first in its row, before the cell matches', () => {
     const { rows, ctx, columns } = setup();
     const v = buildDataView(rows, columns, ctx, viewState({ search: search('side') }));

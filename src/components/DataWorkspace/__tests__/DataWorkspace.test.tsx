@@ -142,7 +142,7 @@ describe('DataWorkspace rows and gutter', () => {
     try {
       render(<DataWorkspace />);
       expect(document.querySelector('.sh-lpill')).toBeNull();
-      expect(rowNameEl('st-2-0')).toHaveTextContent('2 (Main)');
+      expect(rowNameEl('st-2-0')).toHaveTextContent('2 (Main)Station ID #12');
       expect(rowNameEl('sh-3-3')).toHaveTextContent('2 → 4 (loop end on Downstream sump 1A)');
       expect(screen.getByTestId('data-chip-branch-st-2-0-1-2')).toHaveTextContent('Shared withMain');
     } finally {
@@ -232,6 +232,29 @@ describe('Find in row names', () => {
     expect(marksIn('st-3-1')).toEqual(['#31']);
     act(() => find('1 → 2'));
     expect(marksIn('sh-3-2')).toEqual(['1', '→', '2']);
+  });
+
+  it('marks the rows of a station of another line below the Full highlighting level too', () => {
+    useUIStore.setState({ syntacticLevel: 'icons' });
+    try {
+      find('#12');
+      render(<DataWorkspace />);
+      expect([marksIn('st-1-2'), marksIn('st-2-0')]).toEqual([['#12'], ['#12']]);
+      act(() => find('(main)'));
+      expect([marksIn('st-2-0'), marksIn('sh-2-1')]).toEqual([['(Main)'], ['(Main)']]);
+    } finally {
+      useUIStore.setState({ syntacticLevel: 'full' });
+    }
+  });
+
+  it('marks the line where the row spells it out, not the name after it', () => {
+    find('main');
+    useDataWorkspaceStore.setState({ sort: { colKey: 'length', dir: 'asc' } });
+    render(<DataWorkspace />);
+    const row = nameOf('sh-1-2');
+    expect(row.querySelector('.dw-name-match')).toHaveTextContent('Main:');
+    act(() => find('main: a1'));
+    expect([...row.querySelectorAll('.dw-name-match')].map((e) => e.textContent)).toEqual(['Main:', 'A1 → 2']);
   });
 
   it('highlights the whole name when the match is in the name of the line', () => {

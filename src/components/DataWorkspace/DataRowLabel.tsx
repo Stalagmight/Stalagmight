@@ -22,11 +22,14 @@ import type { CellMarks } from '../common/SpreadsheetGrid/types';
 import { MarkedText } from '../common/SpreadsheetGrid/gridMarks';
 import { EntityBlob, StationBlob } from '../common/EntityBlob';
 import { shotEndMarks } from '../common/shotEndMarks';
+import { useUIStore } from '../../store/uiStore';
+import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { SHOT_ARROW } from '../../utils/formatters';
 import type { DataEntityRow, DataModelCtx, DataRow, ShotRow } from './types';
 import type { RailCell } from './model/links';
 import { linkedRowKeys, stationLinks } from './model/links';
 import { labelsOf, rowName, rowStationId, stationIdText } from './model/rowNames';
+import { rowNameOffsets } from './model/search';
 import { graphemes, splitForEllipsis } from './model/elideMiddle';
 import { DataRail, GUTTER_STRIPE, RAIL_LANE, RAIL_WIDTH } from './DataRail';
 import { DataHoverCard } from './DataHoverCard';
@@ -90,26 +93,35 @@ function Marked({ text, marks }: { text: string; marks: CellMarks | undefined })
 
 /**
  * The row's name with its find highlight. A match in the shown name or the
- * Station ID is marked like a cell's (`sg-mark`); one in the line's name,
- * which the row does not spell out, highlights the whole name
- * (`dw-name-match`); a pill is outlined.
+ * Station ID is marked like a cell's (`sg-mark`); one in the line's name
+ * highlights the whole name (`dw-name-match`) unless the row spells the line
+ * out before it (`withLine`: `LinePrefix` is highlighted then); a pill is
+ * outlined.
  */
-function RowName({ row, ctx, marks }: { row: DataEntityRow; ctx: DataModelCtx; marks: CellMarks | undefined }) {
+function RowName({ row, ctx, marks, withLine }: { row: DataEntityRow; ctx: DataModelCtx; marks: CellMarks | undefined; withLine: boolean }) {
   const { t } = useTranslation();
+  // Pills are drawn at the Full highlighting level only. Below it these rows
+  // are plain text like the others, whose name says it in words: "12 (Main)".
+  const pills = syntacticLevelAtLeast(useUIStore((s) => s.syntacticLevel), 'full');
   const labels = labelsOf(ctx);
   const name = rowName(ctx, row);
-  const pillClass = `min-w-0 max-w-full${matchClass(marks !== undefined, marks?.current !== undefined)}`;
+  const id = stationIdText(rowStationId(ctx, row));
+  const at = rowNameOffsets(ctx, row);
+  const nameMarks = marksWithin(marks, 0, name.length);
+  const idMarks = marksWithin(marks, at.id, id.length);
+  const lineMarks = withLine
+    ? marksWithin(marks, at.nameInFull, name.length)
+    : marksWithin(marks, at.full, at.nameInFull - at.full + name.length);
+  const hit = nameMarks ?? idMarks ?? lineMarks;
+  const pillClass = `min-w-0 max-w-full${matchClass(hit !== undefined, hit?.current !== undefined)}`;
 
   if (row.kind === 'station') {
     const ref = { line_id: row.lineId, station_index: row.stationIndex };
     // The slot shows another line's station, or a loop end.
-    if (labels.shown(ref)) return <StationBlob station={ref} className={pillClass} title="" />;
-    const id = stationIdText(rowStationId(ctx, row));
-    const nameMarks = marksWithin(marks, 0, name.length);
-    const idMarks = marksWithin(marks, name.length + 1, id.length);
+    if (pills && labels.shown(ref)) return <StationBlob station={ref} className={pillClass} title="" />;
     return (
       <>
-        <span className={`truncate${nameMarks || idMarks ? '' : lineMatchClass(marks)}`}>
+        <span className={`truncate${lineMatchClass(lineMarks)}`}>
           <Marked text={name} marks={nameMarks} />
         </span>
         {id !== '' && (
@@ -122,20 +134,19 @@ function RowName({ row, ctx, marks }: { row: DataEntityRow; ctx: DataModelCtx; m
     );
   }
 
-  const ends = shotEndMarks(labels, row.lineId, row.shotIndex);
+  const ends = pills ? shotEndMarks(labels, row.lineId, row.shotIndex) : null;
   if (ends) {
     return (
-      <EntityBlob entity="shot" lineId={row.lineId} shotEnds={ends} plain={name} className={pillClass}>
+      <EntityBlob entity="shot" lineId={row.lineId} shotEnds={ends} className={pillClass}>
         {name}
       </EntityBlob>
     );
   }
   const from = labels.station({ line_id: row.lineId, station_index: row.shotIndex });
   const to = labels.station({ line_id: row.lineId, station_index: row.shotIndex + 1 });
-  const nameMarks = marksWithin(marks, 0, name.length);
   // The line pill's shot layout: two long names share the room evenly.
   return (
-    <span className={`sh-lpill-shot${nameMarks ? '' : lineMatchClass(marks)}`}>
+    <span className={`sh-lpill-shot${lineMatchClass(lineMarks)}`}>
       <span className="sh-lpill-main sh-lpill-shot-end">
         <Marked text={from} marks={marksWithin(nameMarks, 0, from.length)} />
       </span>{' '}
@@ -151,12 +162,12 @@ function RowName({ row, ctx, marks }: { row: DataEntityRow; ctx: DataModelCtx; m
 
 /** The line before a row's name. Long names often differ only at their end
  *  ("... Passage A", "... Passage B"), so it is their middle that gives way. */
-function LinePrefix({ name }: { name: string }) {
+function LinePrefix({ name, marks }: { name: string; marks: CellMarks | undefined }) {
   const { head, tail } = splitForEllipsis(name);
   // Never less than a few letters, the kept end and the colon: a bare ":" says nothing.
   const minWidth = `${Math.min(tail ? 2 : 4, graphemes(head).length) + graphemes(tail).length + 1}ch`;
   return (
-    <span className="dw-line-prefix" style={{ minWidth }}>
+    <span className={`dw-line-prefix${lineMatchClass(marks)}`} style={{ minWidth }}>
       <span className="truncate">{head}</span>
       <span className="shrink-0 whitespace-pre">{`${tail}:`}</span>
     </span>
@@ -247,10 +258,16 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
   }
   // Sorted rows are a flat list: no rail, and no shots between their stations.
   const sorted = withLine && !rail;
+  const nameAt = rowNameOffsets(ctx, row);
   const name = (
     <span className={`dw-row-name flex min-w-0 items-baseline gap-1.5 truncate${row.kind === 'shot' && !sorted ? ' pl-3' : ''}`} data-testid={`data-row-name-${part}`}>
-      {withLine && <LinePrefix name={labelsOf(ctx).lineName(row.lineId)} />}
-      <RowName row={row} ctx={ctx} marks={nameMarks} />
+      {withLine && (
+        <LinePrefix
+          name={labelsOf(ctx).lineName(row.lineId)}
+          marks={marksWithin(nameMarks, nameAt.full, nameAt.nameInFull - nameAt.full)}
+        />
+      )}
+      <RowName row={row} ctx={ctx} marks={nameMarks} withLine={withLine} />
     </span>
   );
 
