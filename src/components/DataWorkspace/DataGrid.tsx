@@ -1,6 +1,5 @@
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
-import { rowIdLabel } from './model/rowIds';
-import { lineLabelOf } from './model/ctx';
+import { currentProse } from '../../hooks/useProse';
 /**
  * The Data workspace's SpreadsheetGrid, wired: column defs -> grid columns,
  * visibility (+ columns revealed by search), order / widths / sort from the
@@ -98,6 +97,14 @@ export function focusTargetKey(
   return rows.find((r) => r.lineId === parsed.lineId)?.key ?? null;
 }
 
+/** A row named in a toast's sentence, with its line. */
+function rowProse(row: DataRow): string {
+  const prose = currentProse();
+  if (row.kind === 'line') return prose.line(row.lineId);
+  if (row.kind === 'shot') return prose.shotAt(row.lineId, row.shotIndex, true);
+  return prose.station({ line_id: row.lineId, station_index: row.stationIndex }, true);
+}
+
 let scrollNonce = 0;
 /** The last store focus request acted on. Module-level, not per mount: the
  *  request stays in the store, and a remount (leaving and re-entering Data)
@@ -130,6 +137,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     collapsedLines,
     currentMatch,
     revealRowKeys,
+    showLineHeaders,
     setColumnOrder,
     setColumnWidths,
     setSort,
@@ -144,6 +152,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       collapsedLines: s.collapsedLines,
       currentMatch: s.currentMatch,
       revealRowKeys: s.revealRowKeys,
+      showLineHeaders: s.showLineHeaders,
       setColumnOrder: s.setColumnOrder,
       setColumnWidths: s.setColumnWidths,
       setSort: s.setSort,
@@ -344,6 +353,13 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [shotSpan, ctx, nav, cellMarks],
   );
 
+  // A name is unique within its line only. Without header rows the row itself
+  // says its line: each row while sorted (the lines are mixed), the first row
+  // of each line in survey order.
+  const namesItsLine = useCallback(
+    (row: DataRow, i: number) => !view.surveyOrder || (!showLineHeaders && viewRows[i - 1]?.lineId !== row.lineId),
+    [view.surveyOrder, showLineHeaders, viewRows],
+  );
   const rowLabel = useCallback(
     (row: DataRow, i: number) => (
       <DataRowLabel
@@ -359,9 +375,10 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         linkMarks={cellMarks(row, i, ROW_LINKS_KEY)}
         issueMarks={cellMarks(row, i, ROW_ISSUES_KEY)}
         onResolveWarning={onResolveWarning}
+        withLine={namesItsLine(row, i)}
       />
     ),
-    [ctx, rail, tint, revealReason, nav, cellMarks, shotSpan, onResolveWarning],
+    [ctx, rail, tint, revealReason, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
   );
   // The line the top rows belong to, in the header corner, once its header
   // row has scrolled away (or with headers off). Nothing while sorted: the
@@ -469,19 +486,18 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     return {
       group: (row: DataRow) => row.lineId,
       overflow: (row: DataRow, count: number) => warn(t(count ? 'dataWorkspace.overflow' : 'dataWorkspace.tooWide', {
-        line: lineLabelOf(ctx, row.lineId), count,
+        line: currentProse().line(row.lineId), count,
       })),
       required: () => warn(t('dataWorkspace.required')),
       invalid: (row: DataRow, key: string, reason: string | null, locked: boolean) => {
-        const line = lineLabelOf(ctx, row.lineId);
         warn(t('dataWorkspace.rejected', {
-          row: isEntityRow(row) ? `${line} ${rowIdLabel(row)}` : line,
+          row: t(`dataWorkspace.rejectedRow.${row.kind}`, { name: rowProse(row) }),
           column: t(`dataWorkspace.headers.${key}`),
           reason: reason ?? t(locked ? 'dataWorkspace.lockedTarget' : 'dataWorkspace.invalidValue'),
         }));
       },
     };
-  }, [ctx, t]);
+  }, [t]);
 
   return (
     <div ref={containerRef} className="h-full w-full" onKeyDownCapture={editing.onKeyDownCapture}>
@@ -508,7 +524,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
           const total = ctx.data.lines[row.lineOrder]!.shotCount;
           const { dialog, data } = getDeleteShotDialog(
             row.lineId, row.shotId, row.shotIndex === 0, row.shotIndex === total - 1,
-            total, ctx.lineNames.get(row.lineId) ?? lineLabelOf(ctx, row.lineId),
+            total, ctx.lineNames.get(row.lineId) ?? '',
           );
           ui.openDialog(dialog, data);
           return false;

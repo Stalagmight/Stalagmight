@@ -103,11 +103,11 @@ describe('line header rows start in the gutter', () => {
     expect(gutter.contains(content)).toBe(true);
     expect((gutter.textContent ?? '').replace(content.textContent ?? '', '')).toBe('');
     const band = renderPart(grid().groupRowContent!(grid().rows[i]!, i)).getByTestId('data-line-header-2');
-    // Chevron, dot, full name, #id, counts and the "continues from" chip.
-    expect(band).toHaveTextContent('Branch B#2');
+    // Chevron, dot, name, counts and the "continues from" pill.
+    expect(band).toHaveTextContent(/^Branch B3 stations/);
     expect(within(band).getByTestId('data-line-toggle-2')).toBeInTheDocument();
     expect(within(band).getByTestId('data-line-counts-2')).toHaveTextContent('3 stations · 2 shots');
-    expect(within(band).getByTestId('data-line-continues-2')).toHaveTextContent('Main:2');
+    expect(within(band).getByTestId('data-line-continues-2')).toHaveTextContent(/^Main: 2 Station ID #12$/);
   });
 });
 
@@ -118,10 +118,10 @@ describe('header corner', () => {
     // The header row itself is on top: nothing to repeat.
     expect(corner(rowIndex('sec:1'))).toBeNull();
     expect(corner(rowIndex('sec:2'))).toBeNull();
-    // Scrolled into line 3: its dot, full name and #id.
+    // Scrolled into line 3: its dot and name.
     const el = renderPart(corner(rowIndex('sh:3:302'))).getByTestId('data-line-corner-3');
-    expect(el).toHaveTextContent('Downstream sump 1A#3');
-    expect(el).toHaveAttribute('title', 'Downstream sump 1A #3');
+    expect(el).toHaveTextContent(/^Downstream sump 1A$/);
+    expect(el).toHaveAttribute('title', 'Downstream sump 1A');
     expect(corner(rowIndex('st:1:0'))).not.toBeNull();
   });
 
@@ -138,7 +138,7 @@ describe('header corner', () => {
   it('with line headers off, names the line of the top row', () => {
     useDataWorkspaceStore.setState({ showLineHeaders: false });
     render(<DataWorkspace />);
-    expect(renderPart(grid().headerCorner!(0)).getByTestId('data-line-corner-1')).toHaveTextContent('Main#1');
+    expect(renderPart(grid().headerCorner!(0)).getByTestId('data-line-corner-1')).toHaveTextContent(/^Main$/);
   });
 });
 
@@ -153,19 +153,19 @@ describe("station link chips span the shot-only columns", () => {
     expect(span('st:1:3')).toBeUndefined();
   });
 
-  it('renders the chips with the station name bold and the misclosure inside', () => {
+  it('draws where a link goes as a line pill, the misclosure after it', () => {
     render(<DataWorkspace />);
     const part = renderSpan('st:1:4');
     const closure = part.getByTestId('data-chip-closure-st-1-4-7-3-3');
-    expect(closure).toHaveTextContent('Closes to Downstre…sump 1A:3·Δ 0.7 m · 1.3 %');
-    expect(within(closure).getByText('Downstre…sump 1A:3')).toHaveClass('font-semibold');
-    expect(within(closure).getByText(/^Closes to/).closest('.font-semibold')).toBeNull();
+    // The loop end by its own name: the row already says "4", which it shows.
+    expect(closure).toHaveTextContent('Closes to Downstream sump 1A: 3 Station ID #33 Δ 0.7 m · 1.3 %'.replace(/ (?=Down|Δ)/g, ''));
+    expect(closure.querySelector('.sh-lpill')).toHaveTextContent('Downstream sump 1A: 3 Station ID #33');
     expect(part.getByTestId('data-chip-misclosure-st-1-4-7')).toHaveTextContent('Δ 0.7 m · 1.3 %');
     expect(renderSpan('st:1:0').getByTestId('data-chip-zero-st-1-0')).toHaveTextContent('Zero datum');
+    // One station on two lines: only the other line is named.
     const branch = renderSpan('st:2:0').getByTestId('data-chip-branch-st-2-0-1-2');
-    expect(branch).toHaveTextContent('Shared with Main:2');
-    expect(branch.style.getPropertyValue('--o')).toBe(makeData().lines.find((l) => l.id === 1)?.color);
-    expect(within(branch).getByText('Main:2')).toHaveClass('font-semibold');
+    expect(branch.querySelector('.sh-lpill')).toHaveTextContent(/^Main$/);
+    expect(branch).toHaveAttribute('title', expect.stringContaining('on Main too'));
   });
 
   it('a chip jumps to the partner row, revealing it when the filters hide it', () => {
@@ -180,11 +180,11 @@ describe("station link chips span the shot-only columns", () => {
   });
 
   it('a find match in the links outlines the chip it falls in', () => {
-    useDataWorkspaceStore.setState({ search: { ...useDataWorkspaceStore.getState().search, open: true, query: 'branch b:0' } });
+    useDataWorkspaceStore.setState({ search: { ...useDataWorkspaceStore.getState().search, open: true, query: 'with branch b' } });
     render(<DataWorkspace />);
     const chip = renderSpan('st:1:2').getByTestId('data-chip-merge-st-1-2-2-0');
-    expect(chip.querySelector('.sh-pill')).toHaveClass('dw-match-outline', 'dw-match-outline-current');
-    expect(renderSpan('st:1:4').getByTestId('data-chip-closure-st-1-4-7-3-3')).not.toHaveClass('dw-match-outline');
+    expect(chip.querySelector('.sh-lpill')).toHaveClass('dw-match-outline', 'dw-match-outline-current');
+    expect(renderSpan('st:1:4').getByTestId('data-chip-closure-st-1-4-7-3-3').querySelector('.dw-match-outline')).toBeNull();
   });
 
   it('with no shot-only column shown, the gutter counts the links instead', () => {
@@ -195,7 +195,7 @@ describe("station link chips span the shot-only columns", () => {
     const linksOf = (part: string) => screen.getByTestId(['data', 'row', 'links', part].join('-'));
     const closure = linksOf('st-1-4');
     expect(closure).toHaveTextContent('1');
-    expect(closure).toHaveAttribute('title', 'Closes to Downstre…sump 1A:3 · Δ 0.7 m · 1.3 %');
+    expect(closure).toHaveAttribute('title', 'Closes to Downstream sump 1A / 3 · Δ 0.7 m · 1.3 %');
     closure.click();
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'st:3:3' });
     // A zero datum alone goes nowhere: no button.

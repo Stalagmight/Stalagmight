@@ -386,7 +386,7 @@ describe('filters, chips and menus', () => {
     expect(store().filters.lineIds).toBeNull();
   });
 
-  it('lines picker: long names keep both ends, the full name in the tooltip, and the id', () => {
+  it('lines picker: long names keep both ends, the full name in the tooltip, and no line number', () => {
     const long = (end: string) => ({ id: 0, name: `Downstream Sump Passage Number One ${end}`, shots: [{ length: 5 }] });
     render(<Harness model={makeModel({}, [...LINES, { ...long('Alpha'), id: 3 }, { ...long('Bravo'), id: 4 }])} />);
     fireEvent.click(screen.getByTestId('data-lines-button'));
@@ -396,7 +396,9 @@ describe('filters, chips and menus', () => {
     expect(a.textContent).toMatch(/^Downstream.*….*Alpha$/);
     expect(a).toHaveAttribute('title', 'Downstream Sump Passage Number One Alpha');
     expect(screen.getByTestId('data-lines-name-1')).toHaveTextContent(/^Main$/);
-    expect(screen.getByTestId('data-lines-item-3').closest('label')).toHaveTextContent('#3');
+    expect(screen.getByTestId('data-lines-menu')).not.toHaveTextContent('#');
+    fireEvent.change(screen.getByTestId('data-lines-search'), { target: { value: '3' } });
+    expect(screen.queryByTestId('data-lines-item-3')).toBeNull();
   });
 
   it('filter menu: quick filters and the condition builder (with validation)', () => {

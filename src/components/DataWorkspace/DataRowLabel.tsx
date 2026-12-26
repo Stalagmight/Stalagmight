@@ -1,13 +1,18 @@
 /**
  * The row-name gutter of the Data workspace grid: a 3px tint stripe, the link
- * rail, the row ID (`rowIdLabel`: stations bold "0:5" with their name muted;
- * shots indented "0:6" with a muted "5→6"), a revealed-row marker, a
+ * rail, the row's name (a station's bold with its Station ID; a shot's two
+ * stations, `4 → 5`, indented), a revealed-row marker, a
  * station's link count (only when no shot-only column is shown), the "Show on
  * map" button (on row hover / the active row) and, right-aligned at the end,
  * the row's issue icon. Hovering the name opens the hover card
  * after a short delay, beside the gutter so it never covers the rows being
  * read; it closes on scroll, on any mouse press outside it and when a context
  * menu opens. Hovering a linked station highlights its partner rows.
+ *
+ * Names are plain text, except where a row shows a station that belongs to
+ * another line, or a loop end: that one is a line pill in the other line's
+ * colour, as everywhere in the app, so the unusual rows stand out. Where no
+ * header row names the line (sorted, or the headers off) the row does.
  */
 import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -15,14 +20,17 @@ import { Tooltip } from '../common/Tooltip';
 import { EyeIcon, PinIcon } from '../common/icons';
 import type { CellMarks } from '../common/SpreadsheetGrid/types';
 import { MarkedText } from '../common/SpreadsheetGrid/gridMarks';
+import { EntityBlob, StationBlob } from '../common/EntityBlob';
+import { shotEndMarks } from '../common/shotEndMarks';
+import { SHOT_ARROW } from '../../utils/formatters';
 import type { DataEntityRow, DataModelCtx, DataRow, ShotRow } from './types';
 import type { RailCell } from './model/links';
 import { linkedRowKeys, stationLinks } from './model/links';
-import { rowIdLabel } from './model/rowIds';
-import { stationDisplayName } from './model/columns';
-import { DataRail, GUTTER_STRIPE, RAIL_WIDTH } from './DataRail';
+import { labelsOf, rowName, rowStationId, stationIdText } from './model/rowNames';
+import { splitForEllipsis } from './model/elideMiddle';
+import { DataRail, GUTTER_STRIPE, RAIL_LANE, RAIL_WIDTH } from './DataRail';
 import { DataHoverCard } from './DataHoverCard';
-import { GutterLinks } from './StationLinkChips';
+import { GutterLinks, matchClass } from './StationLinkChips';
 import { RowIssueIcon } from './RowIssueIcon';
 import type { LinkItem } from './model/linkItems';
 import { dataRowPart } from './dataTestIds';
@@ -33,6 +41,8 @@ export const DATA_GUTTER_WIDTH = 232;
  *  content starts right after it (the grid's `groupContentInset`). */
 export const GUTTER_RAIL_LANE = GUTTER_STRIPE + RAIL_WIDTH;
 const NAME_LEFT = GUTTER_RAIL_LANE + 4;
+/** Left inset of a line's colour dot centred over the rail's lane. */
+export const LINE_DOT_LEFT = GUTTER_STRIPE + RAIL_LANE - 5;
 
 export type RevealReason = 'search' | 'nav' | null;
 
@@ -44,8 +54,8 @@ interface Props {
   revealed: RevealReason;
   nav: DataNav;
   /** Find matches on the row name (ROW_NAME_KEY): offsets into
-   *  `rowNameSearchText`, i.e. the shown ID, a line break, the line's
-   *  full name. */
+   *  `rowNameSearchText`: the shown name, the Station ID, the name with its
+   *  line. */
   nameMarks?: CellMarks | undefined;
   /** A station's links when no shot-only column is shown (their chips have
    *  nowhere to go): counted at the gutter's right. null otherwise. */
@@ -56,21 +66,103 @@ interface Props {
   issueMarks?: CellMarks | undefined;
   /** A click on a shot's issue icon. */
   onResolveWarning: (row: ShotRow) => void;
+  /** No header row says which line this row is on: the row does. */
+  withLine?: boolean;
+}
+
+/** The marks that fall in `[start, start + length)`, as offsets into that part. */
+export function marksWithin(marks: CellMarks | undefined, start: number, length: number): CellMarks | undefined {
+  if (!marks) return undefined;
+  const clip = ([from, to]: readonly [number, number]): readonly [number, number] => [
+    Math.max(0, from - start),
+    Math.min(length, to - start),
+  ];
+  const inside = ([from, to]: readonly [number, number]) => from < to;
+  const ranges = marks.ranges.map(clip).filter(inside);
+  const current = marks.current ? clip(marks.current) : undefined;
+  if (current && inside(current)) return { ranges, current };
+  return ranges.length > 0 ? { ranges } : undefined;
+}
+
+function Marked({ text, marks }: { text: string; marks: CellMarks | undefined }) {
+  return marks ? <MarkedText text={text} marks={marks} /> : <>{text}</>;
 }
 
 /**
- * The gutter ID with its find highlight: a match inside the shown ID is
- * marked like a cell's (`sg-mark`); a match in the line's full name (not
- * shown in the gutter) highlights the whole ID (`dw-name-match`).
+ * The row's name with its find highlight. A match in the shown name or the
+ * Station ID is marked like a cell's (`sg-mark`); one in the line's name,
+ * which the row does not spell out, highlights the whole name
+ * (`dw-name-match`); a pill is outlined.
  */
-function NameText({ text, marks }: { text: string; marks: CellMarks | undefined }) {
-  if (!marks) return <>{text}</>;
-  const inName = (r: readonly [number, number]) => r[0] < text.length;
-  const ranges = marks.ranges.filter(inName);
-  const current = marks.current && inName(marks.current) ? marks.current : undefined;
-  if (ranges.length > 0 || current) return <MarkedText text={text} marks={current ? { ranges, current } : { ranges }} />;
-  return <span className={marks.current ? 'dw-name-match dw-name-match-current' : 'dw-name-match'}>{text}</span>;
+function RowName({ row, ctx, marks }: { row: DataEntityRow; ctx: DataModelCtx; marks: CellMarks | undefined }) {
+  const { t } = useTranslation();
+  const labels = labelsOf(ctx);
+  const name = rowName(ctx, row);
+  const pillClass = `min-w-0 max-w-full${matchClass(marks !== undefined, marks?.current !== undefined)}`;
+
+  if (row.kind === 'station') {
+    const ref = { line_id: row.lineId, station_index: row.stationIndex };
+    // The slot shows another line's station, or a loop end.
+    if (labels.shown(ref)) return <StationBlob station={ref} className={pillClass} title="" />;
+    const id = stationIdText(rowStationId(ctx, row));
+    const nameMarks = marksWithin(marks, 0, name.length);
+    const idMarks = marksWithin(marks, name.length + 1, id.length);
+    return (
+      <>
+        <span className={`truncate${nameMarks || idMarks ? '' : lineMatchClass(marks)}`}>
+          <Marked text={name} marks={nameMarks} />
+        </span>
+        {id !== '' && (
+          <span className="dw-station-id">
+            <span className="sr-only">{`${t('identity.stationId')} `}</span>
+            <Marked text={id} marks={idMarks} />
+          </span>
+        )}
+      </>
+    );
+  }
+
+  const ends = shotEndMarks(labels, row.lineId, row.shotIndex);
+  if (ends) {
+    return (
+      <EntityBlob entity="shot" lineId={row.lineId} shotEnds={ends} plain={name} className={pillClass}>
+        {name}
+      </EntityBlob>
+    );
+  }
+  const from = labels.station({ line_id: row.lineId, station_index: row.shotIndex });
+  const to = labels.station({ line_id: row.lineId, station_index: row.shotIndex + 1 });
+  const nameMarks = marksWithin(marks, 0, name.length);
+  // The line pill's shot layout: two long names share the room evenly.
+  return (
+    <span className={`sh-lpill-shot${nameMarks ? '' : lineMatchClass(marks)}`}>
+      <span className="sh-lpill-main sh-lpill-shot-end">
+        <Marked text={from} marks={marksWithin(nameMarks, 0, from.length)} />
+      </span>{' '}
+      <span className="sh-lpill-shot-arrow">
+        <Marked text={SHOT_ARROW} marks={marksWithin(nameMarks, from.length + 1, SHOT_ARROW.length)} />
+      </span>{' '}
+      <span className="sh-lpill-main sh-lpill-shot-end">
+        <Marked text={to} marks={marksWithin(nameMarks, name.length - to.length, to.length)} />
+      </span>
+    </span>
+  );
 }
+
+/** The line before a row's name. Long names often differ only at their end
+ *  ("... Passage A", "... Passage B"), so it is their middle that gives way. */
+function LinePrefix({ name }: { name: string }) {
+  const { head, tail } = splitForEllipsis(name);
+  return (
+    <span className="dw-line-prefix">
+      <span className="truncate">{head}</span>
+      <span className="shrink-0 whitespace-pre">{`${tail}:`}</span>
+    </span>
+  );
+}
+
+const lineMatchClass = (marks: CellMarks | undefined): string =>
+  marks ? (marks.current ? ' dw-name-match dw-name-match-current' : ' dw-name-match') : '';
 
 /** Hover card trigger. The card closes (until the pointer leaves the name)
  *  when anything scrolls, on a mouse press anywhere but in the card itself,
@@ -136,7 +228,7 @@ function HoverName({
   );
 }
 
-function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutterLinks, linkMarks, issueMarks, onResolveWarning }: Props) {
+function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutterLinks, linkMarks, issueMarks, onResolveWarning, withLine = false }: Props) {
   const { t } = useTranslation();
   const gutterRef = useRef<HTMLDivElement>(null);
   const part = dataRowPart(row);
@@ -151,32 +243,24 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
       </div>
     );
   }
-  let name: ReactNode;
-  if (row.kind === 'station') {
-    const stationName = stationDisplayName(ctx, row.g);
-    name = (
-      <span className="dw-row-name flex min-w-0 items-baseline gap-1.5 truncate" data-testid={`data-row-name-${part}`}>
-        <span className="truncate">
-          <NameText text={rowIdLabel(row)} marks={nameMarks} />
-        </span>
-        {stationName && <span className="truncate text-[11px] font-normal text-text-secondary">{stationName}</span>}
-      </span>
-    );
-  } else {
-    name = (
-      <span className="dw-row-name flex min-w-0 items-baseline gap-1.5 truncate pl-3" data-testid={`data-row-name-${part}`}>
-        <span className="truncate">
-          <NameText text={rowIdLabel(row)} marks={nameMarks} />
-        </span>
-        <span className="shrink-0 text-[11px] opacity-70">{`${row.shotIndex}→${row.shotIndex + 1}`}</span>
-      </span>
-    );
-  }
+  const name = (
+    <span className={`dw-row-name flex min-w-0 items-baseline gap-1.5 truncate${row.kind === 'shot' ? ' pl-3' : ''}`} data-testid={`data-row-name-${part}`}>
+      {withLine && <LinePrefix name={labelsOf(ctx).lineName(row.lineId)} />}
+      <RowName row={row} ctx={ctx} marks={nameMarks} />
+    </span>
+  );
 
   return (
     <div ref={gutterRef} className="relative flex h-full w-full min-w-0 items-center text-left text-xs">
       {tint && <span className="absolute inset-y-0 left-0 w-[3px]" style={{ backgroundColor: tint }} aria-hidden="true" />}
       {rail && <DataRail cell={rail} />}
+      {withLine && !rail && (
+        <span
+          className="absolute h-2.5 w-2.5 rounded-full"
+          style={{ left: LINE_DOT_LEFT, backgroundColor: ctx.linesById.get(row.lineId)?.color }}
+          aria-hidden="true"
+        />
+      )}
       <div className="flex min-w-0 flex-1 items-center" style={{ paddingLeft: NAME_LEFT }}>
         <HoverName row={row} ctx={ctx} nav={nav}>
           {name}

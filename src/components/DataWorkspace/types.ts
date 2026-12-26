@@ -47,7 +47,7 @@ export interface ShotRow extends DataRowBase {
   kind: 'shot';
   /** 0-based index of the shot within its line (from station shotIndex to shotIndex+1). */
   shotIndex: number;
-  /** 1-based position shown to users, as `formatShotId(lineId, position)`. */
+  /** 1-based position in the line: part of the row's test id, never shown. */
   position: number;
   shotId: number;
   /** Global shot index into the SurveyData shot arrays. */
@@ -63,6 +63,7 @@ export type DataColumnKey =
   | 'type'
   | 'line'
   | 'name'
+  | 'stationId'
   | 'fromTo'
   | 'length'
   | 'azimuth'
@@ -147,9 +148,7 @@ export interface DataModelCtx {
   data: SurveyData;
   project: Project;
   linesById: Map<number, LineMetadata>;
-  /** Unique, <= 16 char line labels used in row names. */
-  lineLabels: Map<number, string>;
-  /** Full display name per line (`name` or "Line <id>"). */
+  /** Display name per line (`lineDisplayName`). */
   lineNames: Map<number, string>;
   /** Unresolved + resolved warnings keyed `${lineId}:${shotId}`. */
   warningsByShot: Map<string, ProjectWarning[]>;
@@ -253,11 +252,12 @@ export interface SearchState {
 }
 
 /**
- * The find's row-name pseudo-column: the row ID the gutter shows
- * ("0:5", `rowIdLabel`) followed by the line's full name, so a search for a
- * line's name finds its rows although no column holds it. Searched under the
- * 'visible' and 'all' column scopes (the gutter is always shown), not under
- * 'custom'; read-only (`lockReason: 'computed'`); never a grid column - a match
+ * The find's row-name pseudo-column (`rowNameSearchText`): the name the gutter
+ * shows (`5`, `4 → 5`), the Station ID beside it (`#512`), then the name with
+ * its line (`Main Line / 5`), so a search for a line's name finds its rows and
+ * a copied row name finds the row it came from. Searched under the 'visible'
+ * and 'all' column scopes (the gutter is always shown), not under 'custom';
+ * read-only (`lockReason: 'computed'`); never a grid column - a match
  * highlights the row name in the gutter. At most one match per row.
  */
 export const ROW_NAME_KEY = 'row-name' as const;

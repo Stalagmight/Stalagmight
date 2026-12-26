@@ -102,7 +102,7 @@ describe('useDataWorkspaceViewPersistence', () => {
       viewLoaded: true,
       // Completed and kept in shape: Length joins the shot-only block, after
       // the columns before it.
-      columnOrder: ['comment', 'type', 'line', 'name', 'length', ...defaultOrderWithout('comment', 'type', 'line', 'name', 'length')],
+      columnOrder: ['comment', 'type', 'line', 'name', 'stationId', 'length', ...defaultOrderWithout('comment', 'type', 'line', 'name', 'stationId', 'length')],
       hiddenColumns: ['x'],
       columnWidths: { comment: 300 },
       tintMode: 'depth',
@@ -143,7 +143,7 @@ describe('useDataWorkspaceViewPersistence', () => {
     expect(view().mapPaneWidth).toBe(MAP_PANE_MAX_WIDTH);
     // Unknown keys and repeats dropped, then completed and constrained: a
     // shot-only Length dragged before the identity columns rejoins its block.
-    expect(view().columnOrder).toEqual(['type', 'line', 'name', 'length', ...defaultOrderWithout('type', 'line', 'name', 'length')]);
+    expect(view().columnOrder).toEqual(['type', 'line', 'name', 'stationId', 'length', ...defaultOrderWithout('type', 'line', 'name', 'stationId', 'length')]);
     expect(view().columnWidths).toEqual({ comment: 250, runaway: 2000, sliver: 40 });
     expect(view().hiddenColumns).toEqual([...DATA_DEFAULT_HIDDEN]);
   });
@@ -162,7 +162,7 @@ describe('useDataWorkspaceViewPersistence', () => {
     expect(order).not.toContain('issues');
   });
 
-  it('loads an order saved with the old default (Issues, Links, station depth inside the block) as the new default', () => {
+  it('loads an order saved with the old default (Issues, Links, station depth inside the block) in the default shape', () => {
     // What the grid saved before: every column, Issues first, the station
     // Depth between Depth out and Left, Links before Comment, the credit last.
     const old = [
@@ -172,8 +172,9 @@ describe('useDataWorkspaceViewPersistence', () => {
     ];
     useProjectStore.setState({ config: configWith({ data_workspace_column_order: old }) });
     renderHook(() => useDataWorkspaceViewPersistence());
-    // The shot-only columns in one block, Depth after it: the default, kept as [].
-    expect(view().columnOrder).toEqual([]);
+    // The shot-only columns in one block, Depth after it: the default, with a
+    // column added since then at the end.
+    expect(view().columnOrder).toEqual([...defaultOrderWithout('stationId'), 'stationId']);
     expect(normalizeDataWorkspaceView({ columnOrder: DATA_COLUMNS.map((c) => c.key) }).columnOrder).toEqual([]);
   });
 
@@ -182,7 +183,7 @@ describe('useDataWorkspaceViewPersistence', () => {
     useProjectStore.setState({ config: configWith({ data_workspace_column_order: order }) });
     renderHook(() => useDataWorkspaceViewPersistence());
     // Two shot columns before it, many after: it snaps to the near edge, before the block.
-    expect(view().columnOrder).toEqual(['type', 'line', 'name', 'comment', 'fromTo', 'length', ...defaultOrderWithout('type', 'line', 'name', 'comment', 'fromTo', 'length')]);
+    expect(view().columnOrder).toEqual(['type', 'line', 'name', 'comment', 'stationId', 'fromTo', 'length', ...defaultOrderWithout('type', 'line', 'name', 'comment', 'stationId', 'fromTo', 'length')]);
   });
 
   it('keeps an empty hidden list as "show all"', () => {

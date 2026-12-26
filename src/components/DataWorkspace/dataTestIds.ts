@@ -1,8 +1,9 @@
 /**
- * Semantic test ids for the Data workspace grid. A row is named by what it is,
- * never by its position in the (filtered, sorted) view:
- *   station  `st-<lineId>-<stationIndex>`  (0-based, as formatStationId)
- *   shot     `sh-<lineId>-<position>`      (1-based, as formatShotId)
+ * Semantic test ids for the Data workspace grid, by the positional handles the
+ * user never sees. A row is keyed by what it is, not by its place in the
+ * (filtered, sorted) view:
+ *   station  `st-<lineId>-<stationIndex>`  (0-based)
+ *   shot     `sh-<lineId>-<position>`      (1-based)
  *   header   `sec-<lineId>`
  */
 import type { DataRow } from './types';

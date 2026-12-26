@@ -21,8 +21,8 @@
  *   offset. Hidden columns holding a match under the 'all' / 'custom' column
  *   scopes are listed in `revealedColumns` and sit at their place in the
  *   column order.
- * - The row name (`ROW_NAME_KEY`: the gutter's row ID + the line's
- *   full name) is searched like an always-shown first column under the
+ * - The row name (`ROW_NAME_KEY`: the gutter's name and Station ID + the name
+ *   with its line) is searched like an always-shown first column under the
  *   'visible' and 'all' column scopes (not 'custom', which lists real
  *   columns): at most one read-only match per row, before its cell matches.
  * - A row's issues (`ROW_ISSUES_KEY`: its unresolved warnings, the gutter's
@@ -128,7 +128,6 @@ export function buildDataView(
     // (no column to hide): searched like shown columns, but not under the
     // 'custom' scope, which lists real columns.
     const searchPseudo = search.columnScope !== 'custom';
-    const lineHit = new Map<number, [number, number] | null>();
     // A station's links sit where the shot-only block starts (the chips span
     // it): before the first column at or after it in display order.
     const linksAt = linksColumnPosition(ordered);
@@ -151,7 +150,7 @@ export function buildDataView(
       if (row.kind === 'line') continue;
       if (search.rowScope === 'visible' && !shown[i] && !navReveal[i]) continue;
       if (searchPseudo) {
-        const hit = rowNameMatch(ctx, row, compiled, lineHit);
+        const hit = rowNameMatch(ctx, row, compiled);
         if (hit) {
           rowMatches[i] = [{ rowKey: row.key, colKey: ROW_NAME_KEY, start: hit[0], end: hit[1], lockReason: 'computed' }];
           if (++matchTotal >= MAX_SEARCH_MATCHES) {

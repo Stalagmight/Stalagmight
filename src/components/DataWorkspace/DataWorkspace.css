@@ -19,12 +19,34 @@
   color: var(--cc-text-primary);
 }
 .dw-row-shot .dw-row-name {
+  color: var(--cc-text-primary);
+}
+
+/* The Station ID after a station's name, as a line pill writes it: muted and
+   raised. It keeps its room; a long name gives way first. */
+.dw-station-id {
+  flex: none;
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--cc-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* The line before a row's name, where no header row says it (sorted, or the
+   headers off). Gives way long before the name does. */
+.dw-line-prefix {
+  display: flex;
+  flex: 0 100000 auto;
+  min-width: 0;
+  font-weight: 400;
   color: var(--cc-text-secondary);
 }
 
-/* A find match on the row name that lies in the line's full name (the
-   gutter shows a shortened label): the whole name takes the mark colours of
-   `sg-mark` / `sg-mark-current`. */
+/* A find match on the row name that the gutter does not spell out (it lies in
+   the line's name): the whole name takes the mark colours of `sg-mark` /
+   `sg-mark-current`. */
 .dw-name-match {
   background: var(--cc-warning-20);
   border-radius: 2px;
@@ -61,16 +83,25 @@
   font-style: italic;
 }
 
-/* A station's link chips (spanning its shot-only cells): the EntityBlob pill
-   look (.sh-pill), as buttons. --o is the chip colour. */
+/* A station's links (spanning its shot-only cells): the zero datum is a chip
+   (.sh-pill, --o its colour), a link to a line or station is a button around
+   the app's line pill. */
 .dw-chip {
   max-width: 100%;
-  cursor: pointer;
   white-space: nowrap;
 }
-.dw-chip:focus-visible {
+.dw-link {
+  max-width: 100%;
+  cursor: pointer;
+  border-radius: 9999px;
+}
+.dw-link:focus-visible {
   outline: 2px solid var(--cc-accent);
   outline-offset: 1px;
+}
+.dw-partner-pill {
+  max-width: 18rem;
+  font-weight: 600;
 }
 
 /* Hover card: the shared Tooltip bubble, made interactive and opaque (the
@@ -142,7 +173,7 @@
 
 /* Use both halves of a station row for the note and its destination when
    the name column leaves little room for links. Keep the whole button live. */
-[data-narrow] .dw-shared-link {
+[data-narrow] .dw-row .dw-link {
   flex-direction: column;
   align-items: flex-start;
   gap: 0;

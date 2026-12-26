@@ -1,13 +1,13 @@
 /**
  * Scale sanity: a synthetic 50k-shot survey (500 lines x 100 shots, merges
- * and closures sprinkled in) builds its rows, labels, every column's text and
- * the rail within a generous budget, without materializing a Shot.
+ * and closures sprinkled in) builds its rows, row names, every column's text
+ * and the rail within a generous budget, without materializing a Shot.
  */
 import { describe, expect, it } from 'vitest';
 import { emptySurveyData, shotMaterialization, type SurveyData } from '../../../../types/survey-data';
 import type { Project, StationRef } from '../../../../types/project';
 import { buildDataRows } from '../rows';
-import { buildLineLabels } from '../lineLabels';
+import { rowNameSearchText } from '../search';
 import { buildColumnDefs } from '../columns';
 import { buildRail } from '../links';
 import type { DataModelCtx } from '../../types';
@@ -89,17 +89,15 @@ function bigData(): SurveyData {
 }
 
 describe('Data workspace model at scale', () => {
-  it('builds rows, labels, every cell text and the rail for 50k shots quickly', () => {
+  it('builds rows, row names, every cell text and the rail for 50k shots quickly', () => {
     const data = bigData();
     const before = shotMaterialization.count;
     const t0 = performance.now();
     const rows = buildDataRows(data, { showLineHeaders: true });
-    const labels = buildLineLabels(data.lines, (id) => `Line ${id}`);
     const ctx: DataModelCtx = {
       data,
       project: { lines: [], loop_closures: [], zero_datums: [] } as unknown as Project,
       linesById: new Map(data.lines.map((s) => [s.id, s])),
-      lineLabels: labels,
       lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? ''])),
       warningsByShot: new Map(),
       frozenShots: new Set(),
@@ -111,6 +109,7 @@ describe('Data workspace model at scale', () => {
     let chars = 0;
     for (const row of rows) {
       if (row.kind === 'line') continue;
+      chars += rowNameSearchText(ctx, row).length;
       for (const c of columns) {
         chars += c.text(row, ctx).length;
         c.value(row, ctx);
@@ -120,7 +119,6 @@ describe('Data workspace model at scale', () => {
     const elapsed = performance.now() - t0;
 
     expect(rows).toHaveLength(LINES * (2 * SHOTS_PER + 2));
-    expect(new Set(labels.values()).size).toBe(LINES);
     expect(rail).toHaveLength(rows.length);
     expect(chars).toBeGreaterThan(0);
     expect(shotMaterialization.count).toBe(before);

@@ -1,9 +1,9 @@
 /**
- * Lines filter: a searchable checklist of every line (colour dot, name,
- * id) with "All lines" and a per-row "Only". `filters.lineIds` is null
+ * Lines filter: a searchable checklist of every line (colour dot, name)
+ * with "All lines" and a per-row "Only". `filters.lineIds` is null
  * while every line is shown. A name too long for the row is elided in the
  * middle (two long names differing at the end stay apart), the full name in
- * its tooltip; the id always shows.
+ * its tooltip.
  */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -11,7 +11,7 @@ import { useDataWorkspaceStore } from '../store';
 import type { DataModelCtx } from '../types';
 import { LinesIcon } from '../../common/icons';
 import { testIdPart } from '../../../utils/testId';
-import { elideMiddle } from '../model/lineLabels';
+import { elideMiddle } from '../model/elideMiddle';
 import { MenuDivider, ToolbarMenu } from './ToolbarMenu';
 
 interface LineEntry {
@@ -23,13 +23,13 @@ interface LineEntry {
 export function lineEntries(ctx: DataModelCtx): LineEntry[] {
   return ctx.data.lines.map((s) => ({
     id: s.id,
-    name: ctx.lineNames.get(s.id) ?? s.name ?? String(s.id),
+    name: ctx.lineNames.get(s.id) ?? '',
     color: ctx.linesById.get(s.id)?.color ?? s.color,
   }));
 }
 
 /** Graphemes of a line name the picker row shows before eliding its middle
- *  (what fits beside the checkbox, dot, id and "Only" at the menu width). */
+ *  (what fits beside the checkbox, dot and "Only" at the menu width). */
 export const PICKER_NAME_MAX = 30;
 export const LINES_MENU_WIDTH = 340;
 
@@ -66,7 +66,7 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
   const selected = useMemo(() => (lineIds === null ? null : new Set(lineIds)), [lineIds]);
   const shownCount = selected === null ? entries.length : entries.filter((e) => selected.has(e.id)).length;
   const q = query.trim().toLowerCase();
-  const visible = q === '' ? entries : entries.filter((e) => e.name.toLowerCase().includes(q) || String(e.id).includes(q));
+  const visible = q === '' ? entries : entries.filter((e) => e.name.toLowerCase().includes(q));
   const active = lineIds !== null;
 
   const allBox = (el: HTMLInputElement | null) => {
@@ -133,7 +133,6 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
             <span className="truncate" title={e.name} data-testid={`data-lines-name-${testIdPart(e.id)}`}>
               {elideMiddle(e.name, PICKER_NAME_MAX)}
             </span>
-            <span className="shrink-0 text-text-secondary tabular-nums">#{e.id}</span>
           </label>
           <button
             type="button"

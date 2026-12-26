@@ -17,13 +17,13 @@ import { getNumberFormatLocale } from '../../i18n/format';
 import type { ProjectWarning } from '../../types/commands';
 import type { SurveyData } from '../../types/survey-data';
 import { countsTowardLength } from '../../utils/shotKind';
+import { lineDisplayName } from '../../utils/stationIdentity';
 import { shotKindFromFlags } from '../../types/survey-data';
 import { useDataWorkspaceStore } from './store';
 import type { DataModel } from './DataModelContext';
 import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow } from './types';
 import { buildColumnDefs } from './model/columns';
 import { buildDataRows } from './model/rows';
-import { buildLineLabels, cleanLineName } from './model/lineLabels';
 
 /** Column logic is static: build it once. */
 const COLUMN_DEFS: DataColumnDef[] = buildColumnDefs();
@@ -72,14 +72,12 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
 
   const lineInfo = useMemo(() => {
     if (!data) return null;
-    const defaultName = (id: number) => t('lines.defaultName', { id });
     return {
       linesById: new Map(data.lines.map((s) => [s.id, s])),
-      lineLabels: buildLineLabels(data.lines, defaultName),
-      lineNames: new Map(data.lines.map((s) => [s.id, cleanLineName(s.name) || defaultName(s.id)])),
+      lineNames: new Map(data.lines.map((s) => [s.id, lineDisplayName(s.name)])),
       lineStats: lineStatsOf(data),
     };
-  }, [data, t]);
+  }, [data]);
 
   const rows = useMemo<DataRow[]>(() => (data ? buildDataRows(data, { showLineHeaders }) : []), [data, showLineHeaders]);
   const rowByKey = useMemo(() => new Map(rows.map((r) => [r.key, r])), [rows]);
@@ -103,7 +101,6 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
       data,
       project,
       linesById: lineInfo.linesById,
-      lineLabels: lineInfo.lineLabels,
       lineNames: lineInfo.lineNames,
       warningsByShot,
       frozenShots: frozen,

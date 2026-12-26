@@ -1,18 +1,24 @@
 /**
  * Fully synthetic Data-workspace fixture: three lines with a branch merge,
  * a loop closure, a zero datum, a frozen shot, a Jump shot, station names,
- * comments and warnings. No real survey data.
+ * comments and warnings. No real survey data. Stations are written
+ * line:index here, which the workspace must never show.
  *
- *   1 "Main"                (4 shots) - station 0 zero datum; 1:2 is a junction
- *                                       (2:0 starts there); 1:4 closes to 3:3.
- *   2 "Branch B"            (2 shots) - continues from 1:2; shot 2 is a Jump.
- *   3 "Downstream sump 1A"  (3 shots) - shot 1 frozen; shot 2 warns, shot 3 errs.
+ *   1 "Main"                (4 shots) - station 0 zero datum; 1:1 is named
+ *                                       "A1"; 1:2 is a junction (2:0 starts
+ *                                       there); 1:4 closes to 3:3.
+ *   2 "Branch B"            (2 shots) - continues from 1:2, so 2:0 shows
+ *                                       Main's station 2; shot 2 is a Jump.
+ *   3 "Downstream sump 1A"  (3 shots) - shot 1 frozen; shot 2 warns, shot 3
+ *                                       errs; 3:3 is a loop end: it shows
+ *                                       Main's station 4, its own "3" hidden.
+ *
+ * A station's ID is its line and index as one number: 1:2 is 12.
  */
 import type { ProjectWarning } from '../../../types/commands';
 import type { LoopClosure, Project, Line, Shot, Station } from '../../../types/project';
 import { surveyDataFromLegacy, type SurveyData } from '../../../types/survey-data';
 import { buildColumnDefs } from '../model/columns';
-import { buildLineLabels } from '../model/lineLabels';
 import type { DataModelCtx } from '../types';
 
 export const COLORS = { 1: '#22aa66', 2: '#8866dd', 3: '#dd8844' } as const;
@@ -53,7 +59,8 @@ function line(id: number, name: string | null, shots: Shot[]): Line {
 
 function station(lineId: number, index: number, x: number, y: number, z: number, extra: Partial<Station> = {}): Station {
   return {
-    id: index, name: String(index),
+    id: lineId * 10 + index,
+    name: String(index),
     station_ref: { line_id: lineId, station_index: index },
     coordinates: { x, y, z },
     is_zero_datum: false,
@@ -87,6 +94,11 @@ export const CLOSURE: LoopClosure = {
   vertical_misclosure: 0.2,
   strategy: 'Proportional',
   is_aligned: false,
+  archived: {
+    end: 'B',
+    station: { id: 33, name: '3', home_line: 3 },
+    shown_as: { id: 14, name: '4', home_line: 1 },
+  },
 } as unknown as LoopClosure;
 
 const closureRef = (to: { line_id: number; station_index: number }) => ({
@@ -102,13 +114,23 @@ export const STATIONS: Station[] = [
   station(1, 2, 10, 8, 1.5, { merged_with: [ref(2, 0)], comment: 'Junction' }),
   station(1, 3, 20, 8, 2),
   station(1, 4, 20, 1, 2, { closures_with: [closureRef(ref(3, 3))] }),
-  station(2, 0, 10, 8, 1.5, { merged_with: [ref(1, 2)] }),
+  station(2, 0, 10, 8, 1.5, {
+    id: 12,
+    name: '2',
+    comment: 'Junction',
+    merged_with: [ref(1, 2)],
+    shown: { id: 12, home_line: 1, foreign: true, loop_end: false },
+  }),
   station(2, 1, 11, 12, 2),
   station(2, 2, 10, 18, 2.5),
   station(3, 0, 30, 0, 3),
   station(3, 1, 35, 0, 3.5),
   station(3, 2, 38, 0, 4),
-  station(3, 3, 47, 0, 4.5, { closures_with: [closureRef(ref(1, 4))] }),
+  station(3, 3, 47, 0, 4.5, {
+    name: '4',
+    closures_with: [closureRef(ref(1, 4))],
+    shown: { id: 14, home_line: 1, foreign: true, loop_end: true, loop_closure: 7 as unknown as bigint },
+  }),
 ];
 
 export const WARNINGS: ProjectWarning[] = [
@@ -160,8 +182,7 @@ export function makeCtx(overrides: Partial<DataModelCtx> = {}): DataModelCtx {
     data,
     project,
     linesById: new Map(data.lines.map((s) => [s.id, s])),
-    lineLabels: buildLineLabels(data.lines, (id) => `Line ${id}`),
-    lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? `Line ${s.id}`])),
+    lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? ''])),
     warningsByShot: warningsByShot(WARNINGS),
     frozenShots: new Set(['3:0']),
     precision: 1,

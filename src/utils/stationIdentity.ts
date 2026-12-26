@@ -18,6 +18,7 @@ import i18n from '../i18n';
 import type { Station, StationRef } from '../types/project';
 import type { ShownSlot } from '../types/ipc/ShownSlot';
 import type { ClosureArchive } from '../types/ipc/ClosureArchive';
+import type { StationIdentity } from '../types/ipc/StationIdentity';
 import type { SurveyData } from '../types/survey-data';
 import {
   findLineById,
@@ -428,14 +429,22 @@ function findClosureById(
   return cached.byKey.get(closureIdKey(closureId));
 }
 
+/**
+ * A loop end's own station: the one its closure archived while the slot shows
+ * the closure's kept end (RS 5). Undefined for any other slot, and for a loop
+ * end whose closure carries no archive (an older backend).
+ */
+export function loopEndOwnStationOf(src: IdentitySource, ref: StationRef): StationIdentity | undefined {
+  const shown = shownSlotOf(src, ref);
+  if (!shown?.loop_end || shown.loop_closure === undefined) return undefined;
+  return findClosureById(src.closures, shown.loop_closure)?.archived?.station;
+}
+
 export function planStationLabelOf(src: IdentitySource, ref: StationRef): string {
   const shown = shownSlotOf(src, ref);
   if (!shown?.loop_end) return stationLabelOf(src, ref, true);
   const station = formatStationLabel(stationNameOf(src, ref), lineNameOf(src, shown.home_line ?? ref.line_id));
-  const own =
-    shown.loop_closure === undefined
-      ? undefined
-      : findClosureById(src.closures, shown.loop_closure)?.archived?.station;
+  const own = loopEndOwnStationOf(src, ref);
   if (!own) return i18n.t('identity.loopEndPinLabelLine', { line: lineNameOf(src, ref.line_id), station });
   return i18n.t('identity.loopEndPinLabel', {
     own: formatStationLabel(own.name, lineNameOf(src, own.home_line ?? ref.line_id)),
@@ -516,6 +525,8 @@ export interface IdentityLabels {
   stationPill: (ref: StationRef) => string;
   /** A Plan pin's label (see {@link planStationLabelOf}). */
   planStation: (ref: StationRef) => string;
+  /** A loop end's own station, hidden by its closure (see {@link loopEndOwnStationOf}). */
+  loopEndOwnStation: (ref: StationRef) => StationIdentity | undefined;
   /** A shot's plain-text label, each end qualified (see {@link shotLabelAt}). */
   shotAt: (lineId: number, shotIndex: number, withLine?: boolean) => string;
   /** A shot pill's bare main part (see {@link shotPillLabelAt}). */
@@ -541,6 +552,7 @@ export function identityLabels(src: IdentitySource): IdentityLabels {
     station: (ref, withLine) => stationLabelOf(src, ref, withLine),
     stationPill: (ref) => stationPillLabelOf(src, ref),
     planStation: (ref) => planStationLabelOf(src, ref),
+    loopEndOwnStation: (ref) => loopEndOwnStationOf(src, ref),
     shotAt: (lineId, shotIndex, withLine) => shotLabelAt(src, lineId, shotIndex, withLine),
     shotPillAt: (lineId, shotIndex) => shotPillLabelAt(src, lineId, shotIndex),
     shot: (lineId, shotId, withLine) => shotLabelOf(src, lineId, shotId, withLine),

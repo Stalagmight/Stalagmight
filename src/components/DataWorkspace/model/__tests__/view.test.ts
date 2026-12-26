@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { buildDataView } from '../view';
 import { sortRows } from '../sort';
 import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS, EMPTY_SEARCH } from '../../store';
-import { ROW_NAME_KEY, type DataColumnDef, type DataEntityRow, type SearchState } from '../../types';
+import { ROW_NAME_KEY, type DataColumnDef, type DataEntityRow, type SearchState, type StationRow } from '../../types';
 import { rowNameSearchText } from '../search';
-import { ROW_ID_MODE, rowIdLabel } from '../rowIds';
-import { rowName } from '../ctx';
+import { rowFullName } from '../rowNames';
 import { keys, makeColumns, makeCtx, makeData, makeRows, viewState, type LineSeed } from './fixtures';
 
 const LINES: LineSeed[] = [
@@ -121,53 +120,46 @@ describe('buildDataView - row name search', () => {
   it('finds a line by name through its rows, read-only, with the Line column hidden', () => {
     const { rows, ctx, columns } = setup();
     const v = buildDataView(rows, columns, ctx, viewState({ search: search('side'), hiddenColumns: ['line'] }));
-    // The gutter shows only the ID ("2:0"): the hit is in the full name after it.
-    expect(nameMatches(v)).toEqual([
-      ['st:2:0', 4, 8],
-      ['sh:2:200001', 4, 8],
-      ['st:2:1', 4, 8],
-      ['sh:2:200002', 4, 8],
-      ['st:2:2', 4, 8],
-    ]);
+    // The gutter shows only the name ("0"): the hit is in the name with its line after it.
+    const at = (key: string) => rowNameSearchText(ctx, rows.find((r) => r.key === key) as DataEntityRow).indexOf('Side');
+    expect(nameMatches(v)).toEqual(
+      ['st:2:0', 'sh:2:200001', 'st:2:1', 'sh:2:200002', 'st:2:2'].map((key) => [key, at(key), at(key) + 4]),
+    );
     expect(v.matches.every((m) => m.colKey !== ROW_NAME_KEY || m.lockReason === 'computed')).toBe(true);
     expect(v.matchIndex.get('st:2:1')!.get(ROW_NAME_KEY)).toHaveLength(1);
     // Never a revealed column: the gutter is always shown.
     expect(v.revealedColumns.size).toBe(0);
   });
 
-  it('matches the row ID, else the full line name, once per row', () => {
+  it('matches the name, else the Station ID, else the name with its line, once per row', () => {
     const { rows, ctx, columns } = setup();
-    ctx.lineLabels.set(2, 'Si…ge');
-    ctx.lineNames.set(2, 'Side passage 2');
-    const row = rows.find((r) => r.key === 'st:2:1') as DataEntityRow;
-    // The canonical ID, a line break, the full name; the short label is gone.
-    expect(rowNameSearchText(ctx, row)).toBe('2:1\nSide passage 2');
-    const v = buildDataView(rows, columns, ctx, viewState({ search: search('passage'), hiddenColumns: ['line'] }));
-    expect(nameMatches(v).find(([k]) => k === 'st:2:1')).toEqual(['st:2:1', 9, 16]);
-    // "2" is in both the ID and the full name: one match, in the ID.
-    const both = buildDataView(rows, columns, ctx, viewState({ search: search('2'), hiddenColumns: ['line'] }));
-    expect(nameMatches(both).filter(([k]) => k === 'st:2:1')).toEqual([['st:2:1', 0, 1]]);
-    // The short label is not searched any more.
-    const label = buildDataView(rows, columns, ctx, viewState({ search: search('Si…'), hiddenColumns: ['line'] }));
-    expect(nameMatches(label)).toEqual([]);
+    const row = (key: string) => rows.find((r) => r.key === key) as DataEntityRow;
+    const id = ctx.data.stationIds[(row('st:2:1') as StationRow).g]!;
+    expect(rowNameSearchText(ctx, row('st:2:1'))).toBe(`1\n#${id}\nSide / 1`);
+    // A shot has no Station ID: its part is empty.
+    expect(rowNameSearchText(ctx, row('sh:2:200002'))).toBe('1 → 2\n\nSide: 1 → 2');
+    const find = (query: string) =>
+      nameMatches(buildDataView(rows, columns, ctx, viewState({ search: search(query), hiddenColumns: ['line'] })));
+    expect(find(`#${id}`)).toEqual([['st:2:1', 2, 2 + `#${id}`.length]]);
+    // "1" is in all three parts: one match, in the shown name.
+    expect(find('1').filter(([key]) => key === 'st:2:1')).toEqual([['st:2:1', 0, 1]]);
   });
 
-  it('follows ROW_ID_MODE: the canonical ID by default, the bare index on request', () => {
-    const { rows } = setup();
-    const st = rows.find((r) => r.key === 'st:2:1') as DataEntityRow;
-    const sh = rows.find((r) => r.key === 'sh:2:200002') as DataEntityRow;
-    expect(ROW_ID_MODE).toBe('canonical');
-    expect([rowIdLabel(st), rowIdLabel(sh)]).toEqual(['2:1', '2:2']);
-    expect([rowIdLabel(st, 'index'), rowIdLabel(sh, 'index')]).toEqual(['1', '2']);
+  it('a copied row name finds its row', () => {
+    const { rows, ctx, columns } = setup();
+    for (const key of ['st:2:1', 'sh:2:200002']) {
+      const copied = rowFullName(ctx, rows.find((r) => r.key === key)!);
+      const v = buildDataView(rows, columns, ctx, viewState({ search: search(copied), hiddenColumns: ['line'] }));
+      expect(nameMatches(v).map(([k]) => k)).toEqual([key]);
+    }
   });
 
-  it('"Copy row name" copies the canonical ID; a header row its line name', () => {
-    const { rows, ctx } = setup();
-    ctx.lineNames.set(2, 'Side passage');
-    const st = rows.find((r) => r.key === 'st:2:1')!;
-    const header = rows.find((r) => r.key === 'sec:2')!;
-    expect(rowName(ctx, st)).toBe('2:1');
-    expect(rowName(ctx, header)).toBe('Side passage');
+  it('a separator alone is no match: the table does not show it', () => {
+    const { rows, ctx, columns } = setup();
+    for (const query of ['/', ':', ' ']) {
+      const v = buildDataView(rows, columns, ctx, viewState({ search: search(query), hiddenColumns: ['line'] }));
+      expect(nameMatches(v).filter(([k]) => String(k).startsWith('st:')), `"${query}"`).toEqual([]);
+    }
   });
 
   it('comes first in its row, before the cell matches', () => {
@@ -224,6 +216,8 @@ describe('buildDataView - search', () => {
       v.matches.filter((m) => m.rowKey === rowKey).map((m) => [m.colKey, m.start]);
     const byOffset = buildDataView(rows, columns, ctx, viewState({ search: search('e') }));
     expect(cells(byOffset, 'sh:1:100001')).toEqual([
+      // The shot's name says its stations, "ENT → 1".
+      [ROW_NAME_KEY, 0],
       ['comment', 5],
       ['comment', 12],
     ]);

@@ -52,6 +52,7 @@ export function makeData(lines: LineSeed[]): SurveyData {
   data.stationCount = stationTotal;
   data.stationLineIds = new Uint32Array(stationTotal);
   data.stationIndices = new Uint32Array(stationTotal);
+  data.stationIds = new Uint32Array(stationTotal);
   data.stationCoords = new Float64Array(stationTotal * 3);
   let g = 0;
   let sg = 0;
@@ -78,6 +79,7 @@ export function makeData(lines: LineSeed[]): SurveyData {
     for (let i = 0; i <= sec.shots.length; i++) {
       data.stationLineIds[sg] = sec.id;
       data.stationIndices[sg] = i;
+      data.stationIds[sg] = 900 + sg;
       data.stationCoords[sg * 3 + 2] = sec.z?.[i] ?? i;
       const c = sec.stationComments?.[i];
       if (c) data.stationComments.set(sg, c);
@@ -144,8 +146,7 @@ export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
     data,
     project: {} as Project,
     linesById: new Map(data.lines.map((s) => [s.id, s])),
-    lineLabels: new Map(data.lines.map((s) => [s.id, s.name ?? `S${s.id}`])),
-    lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? `Line ${s.id}`])),
+    lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? ''])),
     warningsByShot,
     frozenShots: new Set(opts.frozen ?? []),
     precision: opts.precision ?? 1,
