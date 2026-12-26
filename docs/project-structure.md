@@ -45,6 +45,9 @@ stalagmight/
 │   │   └── stalx-reader/         # Standalone read-only .stalx reader (v2 JSON + legacy SQLite)
 │   ├── vendor/                   # Workspace-excluded vendored crates (compass_data, igrf)
 │   ├── capabilities/             # Tauri 2.x permissions
+│   ├── gen/
+│   │   ├── android/              # Android project (tracked)
+│   │   └── schemas/              # Permission schemas for editors, written by the app's build script (gitignored)
 │   └── icons/                    # App icons
 │
 ├── src/                          # TypeScript frontend

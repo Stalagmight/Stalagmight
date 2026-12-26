@@ -77,6 +77,11 @@ e2e/agent/os/helper/target/
 # macOS remote build artifacts
 build/
 
+# Tauri permission schemas: the app's build script regenerates them, and their
+# content depends on the OS and the cargo features (#802). Only editors and the
+# tauri CLI read them. src-tauri/gen/android/ is source and stays tracked.
+src-tauri/gen/schemas/
+
 # Android build artifacts
 src-tauri/gen/android/.gradle/
 src-tauri/gen/android/app/build/
