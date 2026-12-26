@@ -83,6 +83,13 @@ describe('fitMeasurements', () => {
     expect(fit(2000, false).has('comment')).toBe(false);
     expect(fit(922, false, { comment: 280 }).has('comment')).toBe(false);
   });
+
+  it('never makes Comment wider than the table, so it scrolls into view whole', () => {
+    expect(fit(243, true).get('comment')).toBe(243);
+    expect(fit(280, true).has('comment')).toBe(false);
+    expect(fit(150, true).get('comment')).toBe(COMMENT_LEAST);
+    expect(fit(243, true, { comment: 280 }).has('comment')).toBe(false);
+  });
 });
 
 describe('leastWidths', () => {

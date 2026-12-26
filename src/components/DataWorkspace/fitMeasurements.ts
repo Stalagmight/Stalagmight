@@ -7,7 +7,8 @@
  * space its own heading, sort button and readings leave over, so they all fit.
  * A heading or a reading is never cut for it: with no such space left, the
  * widths stay as they are and the table scrolls. Comment, which takes whatever
- * room is left over, also gives some back when that saves the scroll.
+ * room is left over, also gives some back when that saves the scroll, and is
+ * never wider than the table.
  *
  * A width the user dragged is never touched, nor is any other column; the
  * columns shown before a measurement count against the room.
@@ -20,7 +21,7 @@ export const CELL_CHROME = 8 + 8 + 1;
 /** The sort button after a header's label, with its margin. */
 export const SORT_BUTTON = 18 + 2;
 
-/** The least of its default width Comment keeps to spare the table a scroll. */
+/** The least of its default width Comment keeps. */
 export const COMMENT_LEAST = 200;
 
 export type FitColumn = Pick<DataColumnMeta, 'key' | 'width' | 'compactWidth'>;
@@ -64,7 +65,10 @@ export function fitMeasurements(
   if (comment && dragged.comment === undefined) {
     const others = shown.reduce((sum, c) => sum + (c === comment ? 0 : (dragged[c.key] ?? trimmed.get(c.key) ?? c.width)), 0);
     const left = room - others;
-    if (left >= COMMENT_LEAST && left < comment.width) trimmed.set('comment', left);
+    // What the others leave it; failing that, no wider than the table itself,
+    // so the last column scrolls into view whole.
+    const width = left >= COMMENT_LEAST ? left : Math.max(COMMENT_LEAST, room);
+    if (width < comment.width) trimmed.set('comment', width);
   }
   return trimmed;
 }
