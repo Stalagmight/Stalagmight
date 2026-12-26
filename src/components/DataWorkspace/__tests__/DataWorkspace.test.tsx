@@ -145,6 +145,7 @@ describe('DataWorkspace rows and gutter', () => {
       expect(rowNameEl('st-2-0')).toHaveTextContent('2 (Main)Station ID #12');
       expect(rowNameEl('sh-3-3')).toHaveTextContent('2 → 4 (loop end on Downstream sump 1A)');
       expect(screen.getByTestId('data-chip-branch-st-2-0-1-2')).toHaveTextContent('Shared withMain');
+      expect(screen.getByTestId('data-chip-closure-st-1-4-7-3-3')).toHaveTextContent('Downstream sump 1A / 3#33');
     } finally {
       useUIStore.setState({ syntacticLevel: 'full' });
     }
