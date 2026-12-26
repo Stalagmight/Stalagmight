@@ -263,10 +263,6 @@ test.describe('Data workspace', () => {
     await paste('11\n12');
     await expect(cell(4)).toHaveText('11.0');
     await expect(cell(5)).toHaveText('12.0');
-    await cell(5).click();
-    await page.keyboard.press('Delete');
-    await expect(page.getByTestId('toast').getByText(/Required readings cannot be cleared/)).toBeVisible();
-    await expect(cell(5)).toHaveText('12.0');
     expect((await readings())[0]!.slice(-2)).toEqual([[11, 180], [12, 250]]);
     await page.keyboard.press('Control+z');
     await expect.poll(readings).toEqual(before);

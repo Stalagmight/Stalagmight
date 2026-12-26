@@ -82,6 +82,6 @@ export const DEFAULT_GRID_LABELS: GridLabels = {
       : `${field} is required. Type a new value, or <k>Enter</k> / <k>Esc</k> keeps <b>${value}</b>.`,
   editorInvalid: (reason, value) =>
     value === '' ? `${reason}.` : `${reason}. <k>Esc</k> keeps <b>${value}</b>.`,
-  editorReplaces: (value) => `was <b>${value}</b> <k>Enter</k> replaces it <k>Esc</k> keeps ${value}`,
+  editorReplaces: (value) => `was <b>${value}</b> · <k>Enter</k> replaces it · <k>Esc</k> keeps ${value}`,
   editorUnreadable: (numeric) => (numeric ? 'This is not a number' : 'This is not a valid value'),
 };

@@ -2621,15 +2621,15 @@
       "requiredUnset": "{{field}} is required. Type a value.",
       "invalid": "{{reason}}. <k>Esc</k> keeps <b>{{value}}</b>.",
       "invalidUnset": "{{reason}}.",
-      "replaces": "was <b>{{value}}</b> <k>Enter</k> replaces it <k>Esc</k> keeps {{value}}",
+      "replaces": "was <b>{{value}}</b> · <k>Enter</k> replaces it · <k>Esc</k> keeps {{value}}",
       "notANumber": "This is not a number",
       "notAValue": "This is not a valid value"
     },
     "requiredKept": {
-      "cleared_one": "Cleared {{countFormatted}} cell. Required readings kept: {{fields}}.",
-      "cleared_other": "Cleared {{countFormatted}} cells. Required readings kept: {{fields}}.",
-      "nothing": "Nothing cleared. Required readings kept: {{fields}}.",
-      "copied": "Copied, not moved: {{fields}}. A required reading keeps its value."
+      "cleared_one": "Cleared {{countFormatted}} cell. Kept required {{fields}}.",
+      "cleared_other": "Cleared {{countFormatted}} cells. Kept required {{fields}}.",
+      "nothing": "Nothing cleared. Kept required {{fields}}.",
+      "copied": "Copied, not moved: required {{fields}}."
     },
     "sort": {
       "ascending": "Sort by {{column}}, ascending",

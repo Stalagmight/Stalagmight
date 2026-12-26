@@ -1248,11 +1248,13 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         cancelEdit(); // ...and the arrow moves on, as from any cell
       } else if (editing) {
         // Editing mode: most keys belong to the editor; handle commit/cancel.
-        if (emptied && editing.replacing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
-          // Undo takes back the Delete that emptied the cell, never the edit
-          // before it. A typed draft is the text field's own to undo first.
+        if (editing.replacing && (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z') {
+          // Undo goes back the way the user came: first what was typed, then the
+          // Delete that emptied the cell, and never the edit before it. Done here
+          // because WebKitGTK gives text fields no Ctrl+Z of their own.
           e.preventDefault();
           e.stopPropagation();
+          if (editing.draft !== '') return setEditing({ ...editing, draft: '', refused: false });
           undoClosedEditor.current = true;
           cancelEdit();
         } else if (e.key === 'Enter') {
