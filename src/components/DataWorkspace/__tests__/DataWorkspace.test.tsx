@@ -597,6 +597,27 @@ describe('DataWorkspace editing', () => {
     ]);
   });
 
+  it('clearing a range says that the readings stayed, also when it cleared a comment', () => {
+    render(<DataWorkspace />);
+    // The first shot, Length through its comment.
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-length'));
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'End', shiftKey: true });
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
+    expect(actions.executeBatch).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('data-notice')).toHaveTextContent('Required readings cannot be cleared');
+  });
+
+  it('an edit that goes through ends the refusal before it', () => {
+    render(<DataWorkspace />);
+    act(() => useUIStore.getState().showToast('Refused', 'data-record-warning', 'warning'));
+    expect(screen.getByTestId('data-notice')).toHaveTextContent('Refused');
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-comment'));
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
+    expect(screen.queryByTestId('data-notice')).toBeNull();
+  });
+
   it('never edits while blocked, and says why', () => {
     blocked.value = true;
     render(<DataWorkspace />);

@@ -28,7 +28,8 @@ drag-to-reorder + `constrainColumnOrder`).
   PageUp/PageDown.
 - **Type-to-edit** (printable key seeds the editor), **F2** / double-click to
   edit in place, **Esc** cancels, **Enter** commits + advances. A cell the user
-  has scrolled away from is brought back into view before its editor opens.
+  has scrolled away from is brought back into view when an editor opens on it,
+  the host's popover (`openEditor`) included, or its `activate` runs.
 - **Rectangular selection**: click, Shift+click, Shift+Arrow, mouse drag,
   Ctrl/Cmd+A. The selection rectangle is drawn as a single **overlay** computed
   from row height + column-width offsets, so it survives row virtualization

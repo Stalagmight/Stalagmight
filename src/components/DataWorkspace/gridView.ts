@@ -3,8 +3,9 @@
  * first cell may start in, whether the active cell was in view when Data was
  * left, and where to put the grid back on return (#926).
  *
- * The rule behind all of it: the cell the keyboard writes into is on screen,
- * and the grid never scrolls sideways on its own to a distant column.
+ * The rule behind all of it: the table opens on a cell that shows, and never
+ * scrolls sideways on its own to a distant column. Once the user has scrolled
+ * away from the active cell, the grid brings it back when an edit opens on it.
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
 import { HEADER_HEIGHT, ROW_HEIGHT } from '../common/SpreadsheetGrid/types';
@@ -74,7 +75,7 @@ function positionShowing(el: HTMLElement, cell: ActiveCell, gutterWidth: number)
 
 function isInView(el: HTMLElement, cell: ActiveCell, gutterWidth: number): boolean {
   const at = positionShowing(el, cell, gutterWidth);
-  // Half a pixel: a scaled display scrolls in fractions.
+  // Within a pixel: a scaled display scrolls in fractions.
   return Math.abs(at.left - el.scrollLeft) < 1 && Math.abs(at.top - el.scrollTop) < 1;
 }
 
@@ -103,6 +104,11 @@ export function useActiveCellInView(
     const el = gridScroller(containerRef.current);
     if (!el || !active.current || !inView.current) return;
     const at = positionShowing(el, active.current, gutter.current);
+    // Not past the last column: its selection handle hangs over the edge, and
+    // columns that have just narrowed would leave the table scrolled out to it.
+    const content = el.firstElementChild;
+    const end = content instanceof HTMLElement ? Math.max(0, content.offsetWidth - el.clientWidth) : at.left;
+    at.left = Math.min(at.left, end);
     if (at.left !== el.scrollLeft) el.scrollLeft = at.left;
     if (at.top !== el.scrollTop) el.scrollTop = at.top;
   }, [containerRef, active]);

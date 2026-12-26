@@ -101,10 +101,12 @@ regions). Read the comment blocks in those two files plus
   the table and its counts while Data is mounted, so it covers neither the counts,
   the selection statistics nor the footer. It is still a toast in every other way:
   same call, same dwell, paused by hover and focus, announced by `ToastStack`'s live
-  region. It has one place per key, and the next message under that key takes it. A
-  new warning about working in the table gets its key into that list; a success, or
-  anything the table did not cause, stays a toast. Ongoing conditions (read-only, a
-  sort) keep their banners.
+  region. A refusal (`DATA_REFUSAL_KEYS`) is replaced by the next outcome under its
+  key; a report of something that happened (stations renamed, a closure removed, a
+  failed command) stays beside the next one. While a dialog covers the row, its
+  messages float like any toast. A new warning about working in the table gets its
+  key into those lists; a success, or anything the table did not cause, stays a
+  toast. Ongoing conditions (read-only, a sort) keep their banners.
 - **An area at the bottom of the window that must stay readable registers its
   height** with `useToastClearance`, and the stack floats above it.
 - Keyboard-shortcut confirmation toasts are additionally gated by the

@@ -17,7 +17,7 @@ export type MeasurementKey = (typeof MEASUREMENT_KEYS)[number];
 interface Extent {
   min: number;
   max: number;
-  /** Lengths under a metre, which may take the extra-digits form. */
+  /** Lengths that may round to zero, and then show extra digits. */
   small: number[];
 }
 

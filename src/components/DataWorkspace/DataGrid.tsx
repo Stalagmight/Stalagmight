@@ -215,6 +215,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const [scrollReq, setScrollReq] = useState<GridScrollRequest | null>(null);
   // The columns whole on screen with the grid scrolled to `left`, for picking
   // an active cell that is seen.
+  const laidOut = Number.isFinite(room);
   const inViewRef = useRef<(left: number) => DataColumnDef[]>(() => []);
   inViewRef.current = (left) =>
     columnsInView(shownColumns, (c) => columnWidths[c.key] ?? fittedWidths.get(c.key) ?? c.width, room, left);
@@ -222,8 +223,17 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   // One effect, so a pending focus request always beats the re-anchoring of the
   // previous active row (entering Data from "Open in Data" / "Back to Data").
   useEffect(() => {
+    // The first commit's effects run before its measured widths are applied.
+    // What is in view is not known yet: wait for them (never without a layout).
+    if (!laidOut && gridScroller(containerRef.current)?.clientWidth) return;
     const sortChanged = previousSort.current !== sort;
     previousSort.current = sort;
+    const activeKey = useDataWorkspaceStore.getState().activeRowKey;
+    const back = lastActive.current ? null : useDataWorkspaceStore.getState().gridReturn;
+    // "Back to Data" at the cell that was in view: a plain return, below.
+    if (back?.cellInView && focusRequest && !focusRequest.colKey && focusRequest.rowKey === activeKey && rowIndexByKey.has(activeKey)) {
+      handledFocusNonce = focusRequest.nonce;
+    }
     if (focusRequest && handledFocusNonce !== focusRequest.nonce) {
       const targetKey = focusTargetKey(focusRequest.rowKey, viewRows, rowIndexByKey);
       // A line with nothing on screen: drop the request (see focusTargetKey).
@@ -258,7 +268,6 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       if (!colKey && !lastActive.current) {
         // Entering Data on a row, no column asked for: sideways the grid is
         // where it was left, in the column used last if that shows.
-        const back = useDataWorkspaceStore.getState().gridReturn;
         left = back?.left ?? 0;
         const seen = inViewRef.current(left);
         const used = seen.find((c) => c.key === back?.colKey);
@@ -280,7 +289,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       return;
     }
     // Keep the active row across rebuilds (filters, sort, data refresh) by key.
-    const key = useDataWorkspaceStore.getState().activeRowKey;
+    const key = activeKey;
     const idx = key ? rowIndexByKey.get(key) : undefined;
     const active = idx === undefined ? undefined : viewRows[idx];
     const appliesTo = sort && model.columnByKey.get(sort.colKey)?.appliesTo;
@@ -293,7 +302,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       const fresh = !key;
       const seen = inViewRef.current(fresh ? 0 : (gridScroller(containerRef.current)?.scrollLeft ?? 0));
       const lead = sortChanged
-        ? sort && model.columnByKey.get(sort.colKey)
+        ? shownColumns.find((c) => c.key === sort?.colKey)
         : !fresh && seen.find((c) => c.key === lastActive.current?.colKey);
       const page = rowsPerPage(gridScroller(containerRef.current));
       const start = initialActiveCell(viewRows, lead ? [lead, ...seen] : seen, page);
@@ -311,7 +320,6 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       return;
     }
     if (!key || idx === lastActive.current?.idx) return;
-    const back = lastActive.current ? null : useDataWorkspaceStore.getState().gridReturn;
     const el = gridScroller(containerRef.current);
     if (back && el) {
       // Back in Data: the same cell, and the grid where it was left. A cell that
@@ -331,7 +339,8 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     const align = lastActive.current ? 'auto' : 'center';
     lastActive.current = { key, idx, colKey: colKey ?? '' };
     setScrollReq({ row: idx, ...(colKey ? { colKey } : {}), align, nonce: ++scrollNonce });
-  }, [sort, model.columnByKey, focusRequest, viewRows, rowIndexByKey, rowsVersion, setActiveRowKey, model.rowByKey]);
+    // `shownColumns` is read for a new sort only; its change alone re-anchors nothing.
+  }, [laidOut, sort, model.columnByKey, focusRequest, viewRows, rowIndexByKey, rowsVersion, setActiveRowKey, model.rowByKey]);
 
   const activeInView = useActiveCellInView(containerRef, lastActive, gutterWidth, room);
   useEffect(() => void activeInView(), [scrollReq, activeInView]);

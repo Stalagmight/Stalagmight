@@ -175,16 +175,26 @@ export const TOAST_KEYS = {
 } as const;
 
 /**
- * What the Data workspace's notice row shows instead of a toast: the outcome of
- * working in the table, when it is a warning or an error. A key for another
- * such outcome belongs here too.
+ * What the table refused, or could not take. Only the last one matters: the
+ * next outcome under the same key, good or bad, replaces it in the Data
+ * workspace's notice row.
  */
-export const DATA_NOTICE_KEYS: readonly string[] = [
+export const DATA_REFUSAL_KEYS: readonly string[] = [
   TOAST_KEYS.DATA_RECORD_WARNING,
   TOAST_KEYS.DATA_TABLE_PASTE,
   TOAST_KEYS.DATA_WORKSPACE_REPLACE,
   TOAST_KEYS.DATA_WORKSPACE_VIEW_SAVE,
   TOAST_KEYS.EDIT_DISABLED,
+];
+
+/**
+ * What the Data workspace's notice row shows instead of a toast: the outcome of
+ * working in the table, when it is a warning or an error. A key for another
+ * such outcome belongs here too, and in `DATA_REFUSAL_KEYS` when it is one. The
+ * others report something that happened, so each stays until its own time is up.
+ */
+export const DATA_NOTICE_KEYS: readonly string[] = [
+  ...DATA_REFUSAL_KEYS,
   TOAST_KEYS.COMMAND_FAILED,
   TOAST_KEYS.UNDO_FAILED,
   TOAST_KEYS.REDO_FAILED,

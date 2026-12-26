@@ -18,7 +18,7 @@ const floating = () => screen.queryAllByTestId('toast').map((el) => el.textConte
 
 beforeEach(() => {
   vi.useFakeTimers();
-  act(() => useUIStore.setState({ toasts: [], inlineToastKeys: [] }));
+  act(() => useUIStore.setState({ toasts: [], inlineToastKeys: [], activeDialog: null, toastCapacity: 5 }));
 });
 afterEach(() => vi.useRealTimers());
 
@@ -90,18 +90,59 @@ describe('DataNotices', () => {
     expect(screen.getByTestId('grid')).toHaveFocus();
   });
 
-  it('one place per kind of message: the next one replaces the last, and a success clears it', () => {
+  it('a refusal gives way to the next outcome of its kind, good or bad', () => {
     renderBoth();
     show('1 skipped', TOAST_KEYS.DATA_TABLE_PASTE, 'warning');
     pass(3000);
     show('2 skipped', TOAST_KEYS.DATA_TABLE_PASTE, 'warning');
     expect(notices()).toEqual(['2 skipped']);
     show('Undo failed', TOAST_KEYS.UNDO_FAILED, 'error');
-    expect(notices()).toEqual(['2 skipped', 'Undo failed']);
+    // The latest first.
+    expect(notices()).toEqual(['Undo failed', '2 skipped']);
     pass(3000);
     show('Pasted 4 cells', TOAST_KEYS.DATA_TABLE_PASTE, 'success');
     expect(notices()).toEqual(['Undo failed']);
     expect(floating()).toEqual(['Pasted 4 cells']);
+  });
+
+  it('a report of what happened stays beside the next one, unless it says the same', () => {
+    renderBoth();
+    show('5 is now 5a', TOAST_KEYS.STATION_IDENTITIES, 'warning');
+    pass(2000);
+    show('7 is now 7a', TOAST_KEYS.STATION_IDENTITIES, 'warning');
+    expect(notices()).toEqual(['7 is now 7a', '5 is now 5a']);
+    pass(2000);
+    show('7 is now 7a', TOAST_KEYS.STATION_IDENTITIES, 'warning');
+    expect(notices()).toEqual(['7 is now 7a', '5 is now 5a']);
+  });
+
+  it('takes over what is still running when Data is entered, two of a kind included', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { unmount } = render(<ToastStack />);
+    show('First failure', TOAST_KEYS.COMMAND_FAILED, 'error');
+    pass(1500);
+    show('Second failure', TOAST_KEYS.COMMAND_FAILED, 'error');
+    expect(floating()).toHaveLength(2);
+    unmount();
+    renderBoth();
+    expect(notices()).toEqual(['Second failure', 'First failure']);
+    expect(floating()).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: /First failure/ }));
+    expect(notices()).toEqual(['Second failure']);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
+  it('floats over a dialog, which would cover the row; not for the context menu', () => {
+    renderBoth();
+    show('Read-only', TOAST_KEYS.EDIT_DISABLED, 'warning');
+    act(() => useUIStore.setState({ activeDialog: 'new-line' as never }));
+    expect(notices()).toEqual([]);
+    expect(floating()).toEqual(['Read-only']);
+    act(() => useUIStore.setState({ activeDialog: 'context-menu' as never }));
+    expect(notices()).toEqual(['Read-only']);
+    act(() => useUIStore.setState({ activeDialog: null }));
+    expect(notices()).toEqual(['Read-only']);
   });
 
   it('takes no slot of the stack: toasts that follow do not push it out', () => {
@@ -126,5 +167,16 @@ describe('DataNotices', () => {
     expect(floating()).toEqual(['Nothing pasted.']);
     pass(8600);
     expect(floating()).toEqual([]);
+  });
+
+  it("stays within the stack's cap when its messages move there", () => {
+    // No stack here: it would measure a capacity of its own.
+    const { rerender } = render(<DataNotices />);
+    act(() => useUIStore.setState({ toastCapacity: 2 }));
+    show('one', 'a', 'info');
+    show('two', 'b', 'info');
+    show('Undo failed', TOAST_KEYS.UNDO_FAILED, 'error');
+    rerender(<div data-testid="data-workspace" />);
+    expect(useUIStore.getState().toasts.filter((t) => !t.leaving).map((t) => t.message)).toEqual(['two', 'Undo failed']);
   });
 });

@@ -34,7 +34,7 @@ import {
 import { DEFAULT_GRID_LABELS, type GridLabels } from './gridLabels';
 import { GridContextMenu } from './GridContextMenu';
 import { GridHeaderRow } from './GridHeaderRow';
-import { activateCellIn, directTypedValue, openEditorIn } from './gridActivate';
+import { activateCellIn, directTypedValue, openEditorIn, whenDrawn } from './gridActivate';
 import { measureColumnWidth, fillExtent } from './gridAutoFit';
 import { planClear } from './gridClear';
 import { NOT_APPLICABLE, columnApplies, groupFlagCache } from './gridApplicable';
@@ -719,22 +719,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [rowCount, colCount, colAt, rows, cellApplicable],
   );
 
-  const activateCell = useCallback(
-    (rowIdx: number, colIdx: number, dir: 1 | -1): boolean => {
-      const col = colAt(colIdx);
-      return activateCellIn(col, rows[rowIdx], rowIdx, dir, col ? cellEditable(rowIdx, col) : false);
-    },
-    [colAt, rows, cellEditable],
-  );
-  const openCellEditor = useCallback(
-    (rowIdx: number, colIdx: number, seed: string): boolean => {
-      const col = colAt(colIdx);
-      return openEditorIn(col, rows[rowIdx], rowIdx, seed, col ? cellEditable(rowIdx, col) : false);
-    },
-    [colAt, rows, cellEditable],
-  );
-
-  // --- Editing --------------------------------------------------------------
   // An edit never starts out of sight: the active cell stays behind when the
   // user scrolls away, and the next key would write into it unseen.
   const revealCell = useCallback(
@@ -744,6 +728,28 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     },
     [virtualizer, scrollColIntoView],
   );
+  const activateCell = useCallback(
+    (rowIdx: number, colIdx: number, dir: 1 | -1): boolean => {
+      const col = colAt(colIdx);
+      const done = activateCellIn(col, rows[rowIdx], rowIdx, dir, col ? cellEditable(rowIdx, col) : false);
+      if (done) revealCell(rowIdx, colIdx);
+      return done;
+    },
+    [colAt, rows, cellEditable, revealCell],
+  );
+  const openCellEditor = useCallback(
+    (rowIdx: number, colIdx: number, seed: string): boolean => {
+      const col = colAt(colIdx);
+      if (!col?.openEditor || !cellEditable(rowIdx, col)) return false;
+      revealCell(rowIdx, colIdx);
+      const open = () => openEditorIn(col, rows[rowIdx], rowIdx, seed, true);
+      whenDrawn(scrollRef.current, `[data-testid="${testIdPrefix}-cell-${rowIdx}-${col.key}"]`, open);
+      return true;
+    },
+    [colAt, rows, cellEditable, revealCell, testIdPrefix],
+  );
+
+  // --- Editing --------------------------------------------------------------
   const beginEdit = useCallback(
     (rowIdx: number, colIdx: number, seed: string | null) => {
       const col = colAt(colIdx);
@@ -1240,8 +1246,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       rect, colAt, cellEditable, parseForColumn, missKey, missingCells,
       valueAt: (r, col) => { const data = rows[r]; return data === undefined ? undefined : col.getValue(data, r); },
     });
-    if (recordPolicy && missing.length) recordPolicy.required();
-    else if (missing.length || restored.length) {
+    if (!recordPolicy && (missing.length || restored.length)) {
       setMissingCells((prev) => {
         const next = new Set(prev);
         for (const k of missing) next.add(k);
@@ -1251,6 +1256,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }
     if (onClearMissing) for (const c of cleared) onClearMissing(c.row, c.colKey);
     applyEdits(edits);
+    // Last, so what was cleared does not read as having put it right.
+    if (recordPolicy && missing.length) recordPolicy.required();
   }, [recordPolicy, rect, colAt, cellEditable, parseForColumn, rows, applyEdits, missKey, missingCells, onClearMissing]);
 
   // --- Keyboard -------------------------------------------------------------

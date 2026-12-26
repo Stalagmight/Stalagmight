@@ -17,8 +17,10 @@ export function useToastClearance(ref: RefObject<HTMLElement | null>, owner: str
     };
     const ro = new ResizeObserver(report);
     ro.observe(el);
-    // What is below it can change height too (the UI scale, a wrapped footer).
+    // What is below it can change height too: the UI scale, or a footer that
+    // wraps, which moves this area without resizing it but shrinks its parent.
     ro.observe(document.documentElement);
+    if (el.parentElement) ro.observe(el.parentElement);
     window.addEventListener('resize', report);
     report();
     return () => {

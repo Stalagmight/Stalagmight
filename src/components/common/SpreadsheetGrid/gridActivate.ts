@@ -64,3 +64,17 @@ export function directTypedValue<Row>(
   if (col?.noInlineEdit !== true || col.openEditor || row === undefined) return undefined;
   return col.parse?.(key, row);
 }
+
+/** Frames to wait for a row to be drawn after a scroll; it takes one or two. */
+const DRAW_FRAMES = 30;
+
+/**
+ * Run `then` once the cell exists: now, or a few frames later when the grid has
+ * just scrolled to a row that was not drawn. A popover editor hangs on its
+ * cell, so opening it before that has nowhere to go. Gives up quietly when the
+ * row never comes (the rows changed meanwhile).
+ */
+export function whenDrawn(root: HTMLElement | null, selector: string, then: () => void, frames = DRAW_FRAMES): void {
+  if (!root || root.querySelector(selector)) then();
+  else if (frames > 0 && root.isConnected) requestAnimationFrame(() => whenDrawn(root, selector, then, frames - 1));
+}

@@ -9,12 +9,12 @@
  * Ongoing conditions are not notices: read-only is `DataReadOnlyBanner` and a
  * sort is `DataSortBar`, both there until the condition ends.
  */
-import { useEffect } from 'react';
+import { useLayoutEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore, type ToastItem } from '../../store/uiStore';
 import { isInlineToast } from '../../utils/inlineToasts';
 import { proseToPlain } from '../../utils/prose';
-import { DATA_NOTICE_KEYS } from '../../utils/toastKeys';
+import { DATA_NOTICE_KEYS, DATA_REFUSAL_KEYS } from '../../utils/toastKeys';
 import { Prose } from '../common/Prose';
 import { AlertCircleIcon, AlertTriangleIcon, CloseIcon } from '../common/icons';
 import { gridScroller } from './gridView';
@@ -59,20 +59,37 @@ function Notice({ item }: { item: ToastItem }) {
   );
 }
 
+/** A later toast says it again, or says how it went the next time. */
+function isSuperseded(item: ToastItem, toasts: readonly ToastItem[]): boolean {
+  return toasts.some(
+    (t) => t.key === item.key && t.id > item.id && !t.leaving && (DATA_REFUSAL_KEYS.includes(t.key) || t.message === item.message),
+  );
+}
+
 export function DataNotices() {
   const toasts = useUIStore((s) => s.toasts);
-  useEffect(() => {
+  // A dialog covers the row: what comes up while one is open floats over it, as
+  // a toast does. The map's context menu covers nothing.
+  const covered = useUIStore((s) => s.activeDialog !== null && s.activeDialog !== 'context-menu');
+  useLayoutEffect(() => {
     const { setInlineToastKeys } = useUIStore.getState();
-    setInlineToastKeys(DATA_NOTICE_KEYS);
+    setInlineToastKeys(covered ? [] : DATA_NOTICE_KEYS);
     return () => setInlineToastKeys([]);
-  }, []);
-  const notices = toasts.filter((item) => !item.leaving && isInlineToast(item, DATA_NOTICE_KEYS));
+  }, [covered]);
+
+  const live = covered ? [] : toasts.filter((item) => !item.leaving && isInlineToast(item, DATA_NOTICE_KEYS));
+  const superseded = live.filter((item) => isSuperseded(item, toasts));
+  useLayoutEffect(() => {
+    for (const item of superseded) useUIStore.getState().dismissToast(item.id);
+  });
+  // The latest first: it is the one just caused, and the row scrolls when full.
+  const notices = live.filter((item) => !superseded.includes(item)).reverse();
   if (notices.length === 0) return null;
   return (
     // Capped, so a long list of renamed stations never takes the table's place.
     <div className="flex max-h-28 shrink-0 flex-col overflow-y-auto border-t border-border bg-panel" data-inline-toasts data-testid="data-notices">
       {notices.map((item) => (
-        <Notice key={item.key} item={item} />
+        <Notice key={item.id} item={item} />
       ))}
     </div>
   );

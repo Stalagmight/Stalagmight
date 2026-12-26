@@ -10,7 +10,7 @@
  * toasts float above those two. Workspace-local shortcuts: Alt+M shows the
  * active row on the map, Alt+S opens it in Survey.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
@@ -139,7 +139,9 @@ export function DataWorkspace() {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [height, setHeight] = useState(400);
-  useEffect(() => {
+  // Before paint, with the grid's own first measurement: it picks its first
+  // cell from what fits, so the narrow layout has to be known by then.
+  useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return undefined;
     const measure = () => {

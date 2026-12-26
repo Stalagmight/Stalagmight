@@ -23,7 +23,12 @@ type Stores = {
         mergeStations: (a: StationRef, b: StationRef) => Promise<unknown>;
       };
     };
-    uiStore: { getState: () => { showToast: (message: string, key: string, kind: string) => void } };
+    uiStore: {
+      getState: () => {
+        showToast: (message: string, key: string, kind: string) => void;
+        setSelection: (selection: unknown) => void;
+      };
+    };
     dataWorkspaceStore: {
       getState: () => {
         setMapPaneOpen: (open: boolean) => void;
@@ -248,6 +253,61 @@ test.describe('Data workspace readability', () => {
     await expect.poll(async () => (await layout(page)).whole.slice(0, 4)).toEqual(FOUR);
     expect((await at())[0]).toBe(0);
     expect(await activeCell(page)).toBe(cell);
+  });
+
+  test('every way in stays on the readings: Open in Data, and Back to Data', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const { main } = await openData(page);
+    const left = () => grid(page).evaluate((el) => Math.round(el.scrollLeft));
+    await freshEntry(page, true);
+
+    // Open in Data on a line lands on a station, whose only value is the
+    // comment at the far right: the table must not go there by itself.
+    await page.getByTestId('mode-survey').click();
+    await inStore(page, (s) => s.resetForProject());
+    await page.evaluate((id) => {
+      (window as unknown as Stores).__E2E_TEST__.uiStore.getState().setSelection({ type: 'station', stationRef: { line_id: id, station_index: 1 } });
+    }, main);
+    await page.keyboard.press('Control+3');
+    await page.getByTestId('data-table-open-in-data').click();
+    await expect(page.getByTestId('data-workspace')).toBeVisible();
+    await expect.poll(() => activeCell(page)).toBe('sg-cell-3-length');
+    await expect.poll(async () => (await layout(page)).whole.slice(0, 4)).toEqual(FOUR);
+    expect(await left()).toBe(0);
+
+    // Left on a comment but scrolled back to the readings, and back by the chip.
+    await grid(page).focus();
+    await page.keyboard.press('End');
+    await expect.poll(left).toBeGreaterThan(0);
+    await grid(page).evaluate((el) => { el.scrollLeft = 0; });
+    await page.getByTestId('data-map-pane-open-in-survey').click();
+    await page.getByTestId('back-to-data').click();
+    await expect(page.getByTestId('data-workspace')).toBeVisible();
+    await expect.poll(async () => (await layout(page)).whole.slice(0, 4)).toEqual(FOUR);
+    expect(await left()).toBe(0);
+
+    // Left with the comment in view: it is in view again.
+    await grid(page).focus();
+    await page.keyboard.press('End');
+    await expect.poll(left).toBeGreaterThan(0);
+    const at = await left();
+    await page.getByTestId('data-map-pane-open-in-survey').click();
+    await page.getByTestId('back-to-data').click();
+    await expect.poll(left).toBe(at);
+  });
+
+  test('a popover editor opens on its cell from far away, with the letter typed', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 768 });
+    const { main } = await openData(page);
+    await inStore(page, (s) => s.setHiddenColumns(s.hiddenColumns.filter((k) => k !== 'surveyors')));
+    await page.getByTestId(`data-cell-sh-${main}-1-surveyors`).click();
+    await grid(page).evaluate((el) => { el.scrollTop = el.scrollHeight; el.scrollLeft = 0; });
+    await expect(page.getByTestId(`data-cell-sh-${main}-1-surveyors`)).toHaveCount(0);
+    await grid(page).focus();
+    await page.keyboard.type('A');
+    await expect(page.getByTestId('credit-cell-editor')).toBeInViewport();
+    await expect(page.getByTestId('credit-cell-editor').locator('input, textarea').first()).toHaveValue('A');
+    await expect(page.getByTestId(`data-cell-sh-${main}-1-surveyors`)).toBeInViewport();
   });
 
   for (const [width, height, map] of [[1440, 900, false], [1024, 768, true], [800, 600, true]] as const) {

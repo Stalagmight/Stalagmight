@@ -346,9 +346,8 @@ const MAX_TOTAL_TOASTS = MAX_VISIBLE_TOASTS + 4;
  * Apply the live-toast cap: mark the oldest overflow `leaving` (so it animates
  * away rather than blinking out), then trim the array to its hard ceiling.
  */
-function capToasts(next: ToastItem[], capacity: number): ToastItem[] {
+function capToasts(next: ToastItem[], capacity: number, inlineToastKeys: readonly string[]): ToastItem[] {
   // A toast drawn in a view's own layout takes no slot of the stack.
-  const { inlineToastKeys } = useUIStore.getState();
   const live = next.filter((t) => !t.leaving && !isInlineToast(t, inlineToastKeys));
   const overflow = live.length - capacity;
   const evicted = overflow > 0 ? new Set(live.slice(0, overflow).map((t) => t.id)) : null;
@@ -2231,15 +2230,10 @@ export const useUIStore = create<UIStore>((set) => ({
     // `performance.now()`, not `Date.now()`: a wall clock that steps backwards
     // makes the age negative, which passes this test and collapses unrelated
     // repeats for as long as the skew lasts (see `ToastItem.refreshedAt`).
-    // A message in a view's own layout has one place per key: the next one under
-    // it, whatever its kind, takes that place however long ago the last one came.
     const now = performance.now();
-    const { inlineToastKeys } = useUIStore.getState();
+    const { toastCapacity, inlineToastKeys } = useUIStore.getState();
     const existing = prev.find(
-      (t) =>
-        t.key === key &&
-        !t.leaving &&
-        (now - t.refreshedAt < TOAST_DEDUP_WINDOW_MS || isInlineToast(t, inlineToastKeys)),
+      (t) => t.key === key && !t.leaving && now - t.refreshedAt < TOAST_DEDUP_WINDOW_MS,
     );
     if (existing) {
       const refreshed: ToastItem = {
@@ -2250,7 +2244,8 @@ export const useUIStore = create<UIStore>((set) => ({
         revision: existing.revision + 1,
       };
       // Move to the newest slot (end of the array = nearest the bottom edge).
-      set({ toasts: [...prev.filter((t) => t.id !== existing.id), refreshed] });
+      // Capped too: a refresh can turn a view's own warning into a floating success.
+      set({ toasts: capToasts([...prev.filter((t) => t.id !== existing.id), refreshed], toastCapacity, inlineToastKeys) });
       return;
     }
 
@@ -2263,7 +2258,7 @@ export const useUIStore = create<UIStore>((set) => ({
       revision: 0,
       leaving: false,
     };
-    set({ toasts: capToasts([...prev, pushed], useUIStore.getState().toastCapacity) });
+    set({ toasts: capToasts([...prev, pushed], toastCapacity, inlineToastKeys) });
   },
   setToastCapacity: (capacity) => {
     const clamped = clampToastCapacity(capacity);
@@ -2271,7 +2266,7 @@ export const useUIStore = create<UIStore>((set) => ({
     if (state.toastCapacity === clamped) return;
     // Evict on the way down as well as on push: a toast the window no longer has
     // room for must not linger invisibly with its timer still running.
-    set({ toastCapacity: clamped, toasts: capToasts(state.toasts, clamped) });
+    set({ toastCapacity: clamped, toasts: capToasts(state.toasts, clamped, state.inlineToastKeys) });
   },
   dismissToast: (id) =>
     set((s) => ({ toasts: s.toasts.map((t) => (t.id === id ? { ...t, leaving: true } : t)) })),
@@ -2294,7 +2289,9 @@ export const useUIStore = create<UIStore>((set) => ({
       return { toastBottomOffsets: next };
     }),
   inlineToastKeys: [],
-  setInlineToastKeys: (inlineToastKeys) => set({ inlineToastKeys }),
+  // Leaving the view hands its warnings to the stack, within the stack's cap.
+  setInlineToastKeys: (inlineToastKeys) =>
+    set((s) => ({ inlineToastKeys, toasts: capToasts(s.toasts, s.toastCapacity, inlineToastKeys) })),
 
   // Snap state
   snappedStation: null,
