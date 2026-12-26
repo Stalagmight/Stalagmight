@@ -1880,7 +1880,11 @@ and Data.
 - Every way is ONE command and one undo step, the Section included.
 - Escape (or right-click) in the map step reopens the form with everything typed,
   over the workspace it was opened from. So does a refusal, with the reason.
-- `Ctrl+Enter` creates from anywhere in the form.
+- `Ctrl+Enter` creates from anywhere in the form. What is still being typed (an open
+  shot cell, a person, a station) is taken in first; a value the column refuses keeps
+  its cell open and creates nothing. `Alt+Enter` is the line break in a comment here.
+- A station answer holds only for the copy of the project it was given in: after the
+  survey was reloaded (Take the SpeleoDB version) the form asks again.
 
 **Where the user ends up** (`showNewLine`). Started in Data: back in Data, with
 station 0 of the new line as the active row and the keyboard in the table, its row

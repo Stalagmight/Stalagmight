@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
+import { useState, useRef, useCallback, useMemo, useEffect, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
@@ -92,6 +92,8 @@ interface SavedFormState {
   caveSectionId?: number | null;
   /** Where the line starts; absent or null while unanswered. */
   start?: LineStart | null;
+  /** The opening of the project `start` was answered in (`projectOpenGeneration`). */
+  startGeneration?: number;
 }
 
 /** The `import` dialog's data: what the caller chose, or a form coming back. */
@@ -117,8 +119,8 @@ export default function ImportDialog() {
         setLastUsedCredit: s.setLastUsedCredit,
       })),
     );
-  const { project, surveyData } = useProjectStore(
-    useShallow((s) => ({ project: s.project, surveyData: s.surveyData })),
+  const { project, surveyData, openGeneration } = useProjectStore(
+    useShallow((s) => ({ project: s.project, surveyData: s.surveyData, openGeneration: s.projectOpenGeneration })),
   );
   // Data gets its new line back in Data; Survey stays in Survey (#920).
   const fromData = useUIStore((s) => s.appMode === 'data');
@@ -163,11 +165,20 @@ export default function ImportDialog() {
     () => (surveyData && surveyData.stationCount > 0 ? stationIndexOf(surveyData, project?.lines) : null),
     [surveyData, project?.lines]
   );
-  const [chosenStart, setStart] = useState<LineStart | null>(
-    () => restored?.start ?? (!stations ? { kind: 'center' } : fromData ? null : { kind: 'map' })
-  );
-  // A station that went while the form was away (an undo) is no answer.
-  const start = chosenStart?.kind === 'station' && !stations?.byId.has(chosenStart.stationId) ? null : chosenStart;
+  const [chosen, setChosen] = useState<{ start: LineStart | null; generation: number }>(() => ({
+    start: restored?.start ?? (!stations ? { kind: 'center' } : fromData ? null : { kind: 'map' }),
+    generation: restored?.startGeneration ?? openGeneration,
+  }));
+  const setStart = (next: LineStart | null) => setChosen({ start: next, generation: openGeneration });
+  // A station is an answer only while it is the one that was picked: not when
+  // it went while the form was away (an undo), and not once another copy of the
+  // project was loaded (Take the SpeleoDB version), where its Station ID can be
+  // a different station.
+  const start =
+    chosen.start?.kind === 'station' &&
+    (chosen.generation !== openGeneration || !stations?.byId.has(chosen.start.stationId))
+      ? null
+      : chosen.start;
   // The Section picker shares its row, once the project has Sections.
   const wideStart = !project?.cave_sections?.length;
   const [busy, setBusy] = useState(false);
@@ -470,7 +481,8 @@ export default function ImportDialog() {
   );
 
   const submit = useMemo(() => summarizeSubmit(drafts), [drafts]);
-  const firstDepthIn = drafts[0]?.data.depth_in ?? undefined;
+  // The first shot that will be created: blank rows are not (collectShots).
+  const firstDepthIn = drafts.find((d) => !isBlankDraft(d))?.data.depth_in ?? undefined;
   const submitAllowed = canSubmit(submit) && !editingBlocked && nameError === null && start !== null && !busy;
   const refusal = submitError && !isLineNameRefusal(submitError) ? submitError : null;
   const blocker = editingBlocked
@@ -515,17 +527,21 @@ export default function ImportDialog() {
       nextKey: keyCounterRef.current,
       caveSectionId,
       start,
+      startGeneration: openGeneration,
     };
     // The placement step is on Survey's map: the way back goes to where the
     // form was opened, its shots with it.
     const reopen = (submitError?: string) => {
+      if (!useProjectStore.getState().project) return;
       if (fromData) useUIStore.getState().setAppMode('data');
       openDialog('import', { savedFormState: formState, ...(submitError ? { submitError } : {}) });
     };
-    /** Null when nothing was created: the form is back, or stays, with why. */
-    const create = async (spot: NewLineSpot, refuse: (why: string) => void): Promise<LineId | null> => {
+    /** 'refused' when nothing was created: the form is back, or stays, with why.
+     *  Null when it was created in a project that is no longer open. */
+    const create = async (spot: NewLineSpot, refuse: (why: string) => void): Promise<LineId | 'refused' | null> => {
       const outcome = await createNewLine(lineData, caveSectionId, spot);
       if ('lineId' in outcome) return outcome.lineId;
+      if ('projectChanged' in outcome) return null;
       if (outcome.lockLost) {
         // The write lock is gone: SpeleoDB's prompt first, then this form.
         if (fromData) useUIStore.getState().setAppMode('data');
@@ -538,7 +554,7 @@ export default function ImportDialog() {
       } else {
         refuse(outcome.refused);
       }
-      return null;
+      return 'refused';
     };
 
     if (start.kind === 'map') {
@@ -550,7 +566,7 @@ export default function ImportDialog() {
         async ({ snappedToStation, position }) => {
           const lineId = await create(snappedToStation ? { join: snappedToStation } : { at: position }, reopen);
           // In Survey the line is already where the user clicked.
-          if (lineId !== null && fromData) showNewLine(lineId, 'data');
+          if (typeof lineId === 'number' && fromData) showNewLine(lineId, 'data');
         },
         () => reopen(),
         undefined,
@@ -565,22 +581,49 @@ export default function ImportDialog() {
       : { at: unjoinedStart(useUIStore.getState().getMapViewportCenter(), surveyData) };
     setBusy(true);
     setSubmitError(null);
-    void create(spot, setSubmitError).then((lineId) => {
+    // Another dialog may take the slot meanwhile (a quit prompt): then there is
+    // no form to say why in, or to close.
+    const refuse = (why: string) => {
+      if (mounted.current) setSubmitError(why);
+      else showToast(why, TOAST_KEYS.COMMAND_FAILED, 'error');
+    };
+    void create(spot, refuse).then((lineId) => {
       setBusy(false);
-      if (lineId === null) return;
-      // Another dialog may have taken the slot meanwhile (a quit prompt).
+      if (lineId === 'refused') return;
       if (mounted.current) {
         trackDialogComplete('import');
         closeDialog();
       }
-      showNewLine(lineId, fromData ? 'data' : 'survey');
+      if (lineId !== null) showNewLine(lineId, fromData ? 'data' : 'survey');
     });
   };
   // Ctrl+Enter creates from anywhere in the form: Tab moves between cells in
   // the shots table, so the keyboard has no other way out of it to the button.
-  // A frame later, so a cell still being typed in has been taken in.
+  // What is still being typed is taken in first, as clicking the button would:
+  // a cell as plain Enter commits it, which keeps the editor open on a value
+  // the column refuses (then nothing is created); any other field by leaving it.
   const submitRef = useRef(handleSubmit);
   submitRef.current = handleSubmit;
+  const submitFromKeyboard = (e: ReactKeyboardEvent) => {
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    // Not the grid's too: there Ctrl+Enter is a line break (Alt+Enter still is).
+    e.stopPropagation();
+    if (e.repeat) return;
+    const field = document.activeElement;
+    const cellOpen = () => gridBoxRef.current?.querySelector('textarea') ?? null;
+    const cell = cellOpen();
+    if (cell && cell === field) {
+      cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    } else if (field instanceof HTMLInputElement) {
+      field.blur();
+      field.focus({ preventScroll: true });
+    }
+    // A frame later, once what was taken in has rendered.
+    requestAnimationFrame(() => {
+      if (cellOpen() === null) submitRef.current();
+    });
+  };
 
   // Track if form has been modified. Any row carrying data counts, including an
   // incomplete one - discarding it still loses typing. Judged by value, the same
@@ -603,17 +646,13 @@ export default function ImportDialog() {
       title={t('newSection.title')}
       // Not while the line is being created: it could no longer be stopped.
       onClose={() => { if (!busy) closeDialog(); }}
-      onKeyDown={(e) => {
-        if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.repeat) return;
-        e.preventDefault();
-        requestAnimationFrame(() => submitRef.current());
-      }}
+      onKeyDown={submitFromKeyboard}
       size={expanded ? 'fullscreen' : '2xl'}
       overflow={expanded ? 'hidden' : 'auto'}
       isDirty={isDirty}
       data-testid="import-line-dialog"
     >
-      <div className={`flex flex-col gap-4 ${expanded ? 'h-full' : ''}`}>
+      <div className={`flex flex-col gap-4 ${expanded ? 'h-full' : ''}`} onKeyDownCapture={submitFromKeyboard}>
         {/* Metadata */}
         <div className="shrink-0 space-y-3">
           <div className="grid grid-cols-2 gap-4">

@@ -291,6 +291,7 @@ describe('ImportDialog line name (required, unique in the project)', () => {
       }) as never,
     });
     const createLine = vi.fn(async () => ({ success: false, error: refusal }));
+    withLines('Main');
     useProjectStore.setState({ createLine: createLine as never });
     renderWithDrafts([draft(1, complete)]);
     fireEvent.click(byTestId('import-line-create'));
@@ -311,6 +312,7 @@ describe('ImportDialog line name (required, unique in the project)', () => {
         complete_ = onComplete;
       }) as never,
     });
+    withLines('Main');
     useProjectStore.setState({ createLine: vi.fn(async () => { throw new Error('backend gone'); }) as never });
     renderWithDrafts([draft(1, complete)]);
     fireEvent.click(byTestId('import-line-create'));

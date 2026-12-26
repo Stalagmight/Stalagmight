@@ -71,6 +71,14 @@ describe('searchStations', () => {
     expect(searchStations(own, 'main / a/7', 5).exact?.name).toBe('A/7');
   });
 
+  it('takes a pasted block for no name, without ranking every way to read it', () => {
+    expect(find(Array.from({ length: 25 }, () => '23').join(' ')).total).toBe(0);
+    expect(find(`23${':'.repeat(500)}`).total).toBe(0);
+    // A long line name with its station is still read.
+    const own = stationIndexOf(makeData([{ id: 1, name: 'a b c d e f g h i j', shots: [{ length: 5 }] }]));
+    expect(searchStations(own, 'a b c d e f g h i j / 1', 5).exact?.name).toBe('1');
+  });
+
   it('counts what the limit leaves out', () => {
     const found = find('23:1', 2);
     expect(found.entries).toHaveLength(2);

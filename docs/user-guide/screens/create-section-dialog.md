@@ -96,6 +96,8 @@ the table says which filter; **Hide** lets the filter apply.
   [Edit Station dialog](edit-station-dialog.md). See
   [Names and Station IDs](../concepts/sections-shots-stations.md#names-and-station-ids).
 - Creating a line is one step to undo, wherever it starts.
+- **Ctrl+Enter** also takes in the cell you are still typing in. For a line break in
+  a comment, use **Alt+Enter**.
 - Shift+click on a **J/R** cell steps backwards.
 - People and date are optional. Color starts as the next unused line color.
 - Surveyors and explorers start with the people of the last line you

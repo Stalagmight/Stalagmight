@@ -317,7 +317,9 @@ export function DialogWrapper({
         return;
       }
 
-      onKeyDown?.(e);
+      // The dialog's own shortcuts wait while the discard question is up: its
+      // buttons are inside this element, and Ctrl+Enter on one must press it.
+      if (!showConfirm) onKeyDown?.(e);
     },
     [requestClose, showConfirm, handleCancelDiscard, onKeyDown],
   );

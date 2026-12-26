@@ -64,7 +64,7 @@ pub enum Command {
         cave_section_id: Option<SectionId>,
         /// Where station 0 goes in the plan (x, y in metres, as a drop on open
         /// map space gives it), in the same undo step. Absent: the local
-        /// origin, as on every entry written before it existed.
+        /// origin.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         placement: Option<[f64; 2]>,
     },

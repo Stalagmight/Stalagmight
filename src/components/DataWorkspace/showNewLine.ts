@@ -17,7 +17,8 @@ import { useDataWorkspaceStore } from './store';
 import { PANE_OPEN_SETTLE_MS } from './useDataNavigation';
 
 export function showNewLine(lineId: LineId, where: 'data' | 'survey'): void {
-  // The project was closed or switched while the line was being added.
+  // Undone, or the project closed, before we got here (a switch to another
+  // project is `createNewLine`'s to notice).
   if (!useProjectStore.getState().project?.lines.some((l) => l.id === lineId)) return;
   const ui = useUIStore.getState();
   const wasInData = ui.appMode === 'data';

@@ -49,6 +49,11 @@ export interface StationIndex {
 /** What separates a line from a station in typed text: `23:12`, `Main / 12`, `Main 12`. */
 const SEPARATORS = /[\s/:;>,]+/;
 
+/** Longer text is no name (a spreadsheet block pasted into the wrong field),
+ *  and every separator in it is one more way to read it. */
+const MAX_TEXT = 400;
+const MAX_WORDS = 24;
+
 const fold = (text: string): string => text.trim().toLocaleLowerCase();
 const wordsOf = (text: string): string[] => fold(text).split(SEPARATORS).filter(Boolean);
 
@@ -151,6 +156,7 @@ const NOTHING: StationMatches = { entries: [], total: 0, exact: null };
  */
 export function searchStations(index: StationIndex, text: string, limit: number): StationMatches {
   const trimmed = text.trim();
+  if (trimmed.length > MAX_TEXT) return NOTHING;
   if (trimmed.startsWith('#')) {
     const typed = trimmed.slice(1).trim();
     if (!/^\d+$/.test(typed)) return NOTHING;
@@ -161,7 +167,7 @@ export function searchStations(index: StationIndex, text: string, limit: number)
   }
 
   const words = wordsOf(trimmed);
-  if (words.length === 0) return NOTHING;
+  if (words.length === 0 || words.length > MAX_WORDS) return NOTHING;
   const asStation = { line: [], station: words.join(' ') };
   // "23:12" and "Main / 12" say which part is the line (the whole may still be
   // a station named "A/7"); "Main 12" could be the line "Main 12" as well as

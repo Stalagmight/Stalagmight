@@ -264,6 +264,121 @@ describe('a later line, from Data', () => {
     await waitFor(() => expect(createLineAndMerge).toHaveBeenCalledTimes(1));
   });
 
+  describe('Ctrl+Enter takes in what is still being typed', () => {
+    const station = { start: { kind: 'station', stationId: 13 } };
+    const editor = () => screen.getByTestId('new-line-cell-editor') as HTMLTextAreaElement;
+    const openCell = (id: string) => fireEvent.doubleClick(screen.getByTestId(id));
+    const frames = () => act(async () => {
+      for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r));
+    });
+    const sent = () => createLineAndMerge.mock.calls[0]![0] as { shots: ShotData[] };
+
+    it('a value in an open cell', async () => {
+      open({ form: station });
+      openCell('new-line-cell-0-length');
+      expect(document.activeElement).toBe(editor());
+      fireEvent.change(editor(), { target: { value: '15' } });
+      fireEvent.keyDown(editor(), { key: 'Enter', ctrlKey: true });
+      await waitFor(() => expect(createLineAndMerge).toHaveBeenCalledTimes(1));
+      expect(sent().shots.map((s) => s.length)).toEqual([15]);
+    });
+
+    it('a comment, with no line break added', async () => {
+      open({ form: station });
+      openCell('new-line-cell-0-comment');
+      fireEvent.change(editor(), { target: { value: 'low arch' } });
+      fireEvent.keyDown(editor(), { key: 'Enter', ctrlKey: true });
+      await waitFor(() => expect(createLineAndMerge).toHaveBeenCalledTimes(1));
+      expect(sent().shots[0]!.comment).toBe('low arch');
+    });
+
+    it('but creates nothing on a value the column refuses, and leaves it open to fix', async () => {
+      open({ form: station });
+      openCell('new-line-cell-0-length');
+      fireEvent.change(editor(), { target: { value: '1o5' } });
+      fireEvent.keyDown(editor(), { key: 'Enter', ctrlKey: true });
+      await frames();
+      expect(createLineAndMerge).not.toHaveBeenCalled();
+      expect(editor()).toHaveValue('1o5');
+    });
+
+    it('a surveyor', async () => {
+      open({ form: station });
+      const field = screen.getByTestId('import-line-surveyors-input');
+      act(() => field.focus());
+      fireEvent.change(field, { target: { value: 'Ann Diver' } });
+      fireEvent.keyDown(field, { key: 'Enter', ctrlKey: true });
+      await waitFor(() => expect(createLineAndMerge).toHaveBeenCalledTimes(1));
+      expect(sent().shots[0]!.credit?.surveyors).toEqual([{ name: 'Ann Diver' }]);
+    });
+
+    it('a station named outright, and not one that could be several', async () => {
+      open();
+      act(() => input().focus());
+      type('1');
+      key('Enter', { ctrlKey: true });
+      await frames();
+      expect(createLineAndMerge).not.toHaveBeenCalled();
+      type('main:3');
+      key('Enter', { ctrlKey: true });
+      await waitFor(() => expect(createLineAndMerge).toHaveBeenCalledTimes(1));
+      expect(createLineAndMerge.mock.calls[0]![2]).toEqual({ line_id: 1, station_index: 3 });
+    });
+
+    it('is not for the "Unsaved Changes" question', async () => {
+      open({ form: station });
+      fireEvent.click(screen.getByTestId('import-line-dialog-close'));
+      const discard = screen.getByTestId('dirty-dialog-discard');
+      fireEvent.keyDown(discard, { key: 'Enter', ctrlKey: true });
+      await frames();
+      expect(createLineAndMerge).not.toHaveBeenCalled();
+    });
+  });
+
+  it('reads the first Depth In past a blank first row, which is not created', () => {
+    open({ form: { start: { kind: 'station', stationId: 13 }, drafts: [draft(1, {}), draft(2, shot(2)), draft(3, {})], nextKey: 4 } });
+    expect(screen.getByTestId('line-start-depths')).toHaveTextContent('Depths agree: 2.0 m and 2.0 m.');
+  });
+
+  it('asks again once another copy of the project was loaded, where the ID can be another station', () => {
+    useProjectStore.setState({ projectOpenGeneration: 7 });
+    open({ form: { start: { kind: 'station', stationId: 13 }, startGeneration: 7 } });
+    expect(input()).toHaveValue('Main / 3');
+    act(() => useProjectStore.setState({ projectOpenGeneration: 8 }));
+    expect(input()).toHaveValue('');
+    expect(create()).toBeDisabled();
+    // The shots stay.
+    expect(screen.getByTestId('new-line-cell-0-length')).toHaveTextContent('10');
+  });
+
+  it('shows nothing when the project was switched while the line was being created', async () => {
+    createLineAndMerge.mockImplementation(async () => {
+      // The next project has a line with the same id.
+      useProjectStore.setState((s) => ({
+        projectOpenGeneration: s.projectOpenGeneration + 1,
+        project: { ...project([{ ...LINES[0]!, id: NEW_ID }]) as object, created_at: 'other' } as never,
+      }));
+      return { success: true, line_id: NEW_ID, line_ids: [], warnings: [], error: null };
+    });
+    open({ form: { start: { kind: 'station', stationId: 13 } } });
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBeNull());
+    expect(ui().selection).toBeNull();
+    expect(useDataWorkspaceStore.getState().addedLineId).toBeNull();
+  });
+
+  it('says a refusal in a toast when another dialog has taken the form away', async () => {
+    let settle!: (v: unknown) => void;
+    createLineAndMerge.mockImplementation(() => new Promise((r) => { settle = r; }));
+    const view = open({ form: { start: { kind: 'station', stationId: 13 } } });
+    fireEvent.click(create());
+    view.unmount();
+    act(() => useUIStore.setState({ activeDialog: 'unsaved-changes', toasts: [] }));
+    await act(async () => settle({ success: false, error: 'The station is gone', line_ids: [], warnings: [] }));
+    expect(ui().toasts.map((x) => x.message)).toEqual(['The station is gone']);
+    expect(ui().activeDialog).toBe('unsaved-changes');
+  });
+
   it('Ctrl+Enter does nothing while the form is not ready', async () => {
     open();
     fireEvent.keyDown(screen.getByTestId('line-name-input'), { key: 'Enter', ctrlKey: true });

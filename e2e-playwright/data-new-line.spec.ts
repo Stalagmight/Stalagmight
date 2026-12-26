@@ -15,7 +15,7 @@ import { setupMockedPage, createProject, seedProjectWithLines, type LineSeed } f
 import { AZIMUTH_AVG_KEY } from '../src/components/SingleSystemView/dataTableEdits';
 
 type StationRef = { line_id: number; station_index: number };
-type CreateCall = { command: string; args: { name: string; targetStation?: StationRef; placement?: [number, number] | null; caveSectionId: number | null } };
+type CreateCall = { command: string; args: { name: string; shots: Array<{ length: number }>; targetStation?: StationRef; placement?: [number, number] | null; caveSectionId: number | null } };
 type E2E = {
   __MOCK_CREATE_LINE_CALLS__?: CreateCall[];
   __MOCK_MOVE_CALLS__?: unknown[];
@@ -156,12 +156,15 @@ test.describe('Adding a line from Data', () => {
     await page.getByTestId('data-empty-add-line').click();
     await expect(page.getByTestId('line-start-input')).toHaveValue('Map center');
     await typeLine(page, 'Main');
-    await page.getByTestId('import-line-create').click();
+    // Ctrl+Enter out of a cell still open: its value counts.
+    await page.getByTestId('new-line-cell-0-length').dblclick();
+    await page.getByTestId('new-line-cell-editor').fill('9.5');
+    await page.keyboard.press('Control+Enter');
 
     await expectArrivedInData(page, 'Main');
     const calls = await createCalls(page);
     expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ command: 'create_line', args: { name: 'Main', caveSectionId: null } });
+    expect(calls[0]).toMatchObject({ command: 'create_line', args: { name: 'Main', caveSectionId: null, shots: [{ length: 9.5 }] } });
     expect(calls[0]!.args.placement).toHaveLength(2);
   });
 
