@@ -7,9 +7,8 @@ feature: import-export
 
 # Exporting
 
-1. Click **Export** in the top bar (next to **Survey** and **Plan**) to switch
-   to Export mode. Or open **Menu** > **Export** (`Ctrl+E`, `Cmd+E` on a Mac)
-   to get the same options in a dialog.
+1. Open **Menu** > **Export** (`Ctrl+E`, `Cmd+E` on a Mac). Export mode puts
+   its options in the right panel and the preview in the map area.
 2. Under **Export Type**, pick **Map Image** or **Survey Data**.
 3. Pick the **Format** and the options, click **Export** and choose where to
    save the file.

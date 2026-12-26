@@ -531,6 +531,9 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
         DATA_TABLE_MAX_HEIGHT,
       ),
     );
+    // Line focus needs the Survey map and bottom table.
+    const ui = useUIStore.getState();
+    if (ui.appMode === 'data') ui.setAppMode('survey');
     enterLineFocus(line.id, focusHeight);
   }, [enterLineFocus]);
 
@@ -646,6 +649,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     if (!row.section) return;
     setSource('sections-panel');
     openDialog('context-menu', {
+      source: 'sections-panel',
       target: { type: 'cave-section', sectionId: row.section.id },
       position: { x, y },
       scrollScope: '[data-testid="sections-list"]',
@@ -676,6 +680,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   const openLineContextMenu = useCallback((lineId: number, x: number, y: number) => {
     setSource('sections-panel');
     openDialog('context-menu', {
+      source: 'sections-panel',
       target: { type: 'line', lineId },
       position: { x, y },
       // The menu is pinned to these coordinates and rendered from the dialog

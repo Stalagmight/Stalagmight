@@ -66,10 +66,7 @@ mod linux {
     use std::io;
 
     /// Walk /proc, return our process + all WebKit children/grandchildren that
-    /// claim us as ancestor. Reparented WebKit processes are matched by their
-    /// `Name:` field combined with environ/cwd checks where possible; the
-    /// fallback for sandboxed setups is "any process whose name starts with
-    /// `WebKit` and shares our euid".
+    /// claim us as ancestor. A shared UID alone also matches unrelated apps.
     pub(super) fn collect() -> io::Result<MemoryStats> {
         let our_pid = std::process::id();
         let backend = read_process(our_pid, "backend")?;
@@ -105,7 +102,7 @@ mod linux {
                 if proc_uid != our_uid {
                     continue;
                 }
-                if descendants.contains(&ppid) || name.starts_with("WebKit") {
+                if descendants.contains(&ppid) {
                     descendants.insert(pid);
                     if pid == our_pid {
                         continue;

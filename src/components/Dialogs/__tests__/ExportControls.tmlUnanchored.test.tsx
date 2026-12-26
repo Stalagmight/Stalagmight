@@ -36,7 +36,6 @@ describe('ExportControls TML unanchored-lines notice', () => {
     } as never);
     render(
       <ExportControls
-        variant="panel"
         exportType="data"
         onExportTypeChange={() => undefined}
         dataFormat="tml"
@@ -68,7 +67,6 @@ describe('ExportControls TML unanchored-lines notice', () => {
     } as never);
     render(
       <ExportControls
-        variant="panel"
         exportType="data"
         onExportTypeChange={() => undefined}
         dataFormat="tml"

@@ -523,7 +523,7 @@ dropped or capped.
 | Export command | `src-tauri/src/commands/export.rs` | `export_tml` IPC handler |
 | SpeleoDB sidecar | `export_tml_for_speleodb` | The sidecar profile; nothing in a push calls it today (see above) |
 | Store method | `src/store/projectStore.ts` | `exportTml()` frontend binding |
-| Export dialog | `src/components/Dialogs/ExportDialog.tsx` | UI with TML format option |
+| Export workspace | `src/components/SingleSystemView/ExportPanel.tsx`, `src/components/Dialogs/ExportControls.tsx` | UI with the TML format option (Survey Data -> TML) and the unanchored-sections notice |
 
 ## Export notes
 

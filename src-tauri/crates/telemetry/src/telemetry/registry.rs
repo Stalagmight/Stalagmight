@@ -563,6 +563,8 @@ pub const EVENT_NAMES: &[&str] = &[
     // Same again for the edit-line dialog's shot grid.
     "command.update_edit_line_view",
     "command.update_import_shots_view",
+    // Same for the Data workspace (columns, tint, map pane, section headers).
+    "command.update_data_workspace_view",
     "command.update_gas_config",
     // Depth / distance colour palette + pins, written from the map legend cog
     // and the export panel (partial `[map_palette]` write).
@@ -1280,7 +1282,8 @@ mod tests {
         //       from an unsaved definition: command.test_tile_provider = 768.
         //   + 1 the clean-up after a conversion to an unmanaged file:
         //     command.speleodb_remove_detached_copy = 769.
-        assert_eq!(EVENT_NAMES.len(), 769);
+        //   + 1 the Data workspace view preferences = 770.
+        assert_eq!(EVENT_NAMES.len(), 770);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

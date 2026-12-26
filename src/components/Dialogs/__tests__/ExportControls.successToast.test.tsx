@@ -30,7 +30,6 @@ import { TOAST_KEYS } from '../../../utils/toastKeys';
 function renderExport(exportType: ExportType, dataFormat: DataFormat) {
   render(
     <ExportControls
-      variant="panel"
       exportType={exportType}
       onExportTypeChange={() => undefined}
       dataFormat={dataFormat}
