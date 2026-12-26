@@ -13,7 +13,7 @@
  *
  * Parallel-safe: all state is per-page (mocked IPC + `window.__E2E_TEST__` stores).
  */
-import { test, expect, type Page } from './fixtures/coverage';
+import { test, expect, type Page, type Locator } from './fixtures/coverage';
 import { setupMockedPage, createProject, seedProjectWithLines, type LineSeed } from './helpers/app';
 
 type StationRef = { line_id: number; station_index: number };
@@ -82,6 +82,15 @@ async function enterData(page: Page): Promise<void> {
 const activeRowKey = (page: Page) =>
   page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.dataWorkspaceStore.getState().activeRowKey);
 const appMode = (page: Page) => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.uiStore.getState().appMode);
+
+async function pasteInto(cell: Locator, text: string) {
+  await cell.click();
+  await cell.evaluate((el, data) => {
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', data);
+    el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+  }, text);
+}
 
 async function editCell(page: Page, testId: string, value: string): Promise<void> {
   await page.getByTestId(testId).dblclick();
@@ -215,6 +224,22 @@ test.describe('Data workspace', () => {
     await expect(row).toBeVisible();
   });
 
+  test('sorting lengths from a station focuses the first shot and respects sorted line boundaries', async ({ page }) => {
+    const [main, , sump] = await seed(page);
+    await enterData(page);
+    await page.getByTestId(`data-cell-st-${main}-1-comment`).click();
+    await page.getByTestId('data-grid-header-length').hover();
+    await page.getByTestId('data-grid-sort-length').click();
+    const firstId = await page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore
+      .getState().project!.lines[2]!.shots[1]!.id);
+    await expect.poll(() => activeRowKey(page)).toBe(`sh:${sump}:${firstId}`);
+    await page.getByTestId('data-rowtype-shots').click();
+    const first = page.getByTestId(`data-cell-sh-${sump}-2-length`);
+    await pasteInto(first, '10\n11');
+    await expect(page.getByTestId('toast')).toContainText('One row falls outside Sump');
+    await expect(first).toHaveText('3.0');
+  });
+
   test('paste stays within one line and rejects a bad measurement before writing', async ({ page }) => {
     await page.addInitScript(() => {
       (window as unknown as Record<string, unknown>).__E2E_MOCK_UNDO_EDITS__ = true;
@@ -225,14 +250,7 @@ test.describe('Data workspace', () => {
     const readings = () => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.projectStore
       .getState().project!.lines.map(line => line.shots.map(s => [s.length, s.azimuth_in])));
     const before = await readings();
-    const paste = async (text: string) => {
-      await cell(4).click();
-      await cell(4).evaluate((el, data) => {
-        const clipboardData = new DataTransfer();
-        clipboardData.setData('text/plain', data);
-        el.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
-      }, text);
-    };
+    const paste = (text: string) => pasteInto(cell(4), text);
     await paste('1.1\n2.2\n3.3\n4.4');
     await expect(page.getByTestId('toast').getByText(/2 rows fall outside Main/)).toBeVisible();
     expect(await readings()).toEqual(before);

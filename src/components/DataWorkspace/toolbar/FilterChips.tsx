@@ -195,6 +195,8 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
 
   const clearAll = () => {
     const s = store();
+    // Start the full table at the top after leaving a narrow result set.
+    s.setActiveRowKey(null);
     s.clearFilters();
     s.clearRevealed();
     if (s.search.rowScope === 'all' || s.search.columnScope !== 'visible' || s.search.onlyMatchingRows) {

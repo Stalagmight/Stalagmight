@@ -192,11 +192,14 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
 
   // ── Focus requests + keeping the active row across rebuilds ─────────────
   const lastActive = useRef<{ key: string; idx: number; colKey: string } | null>(null);
+  const previousSort = useRef(sort);
   const [scrollReq, setScrollReq] = useState<GridScrollRequest | null>(null);
 
   // One effect, so a pending focus request always beats the re-anchoring of the
   // previous active row (entering Data from "Open in Data" / "Back to Data").
   useEffect(() => {
+    const sortChanged = previousSort.current !== sort;
+    previousSort.current = sort;
     if (focusRequest && handledFocusNonce !== focusRequest.nonce) {
       const targetKey = focusTargetKey(focusRequest.rowKey, viewRows, rowIndexByKey);
       // A line with nothing on screen: drop the request (see focusTargetKey).
@@ -243,9 +246,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     }
     // Keep the active row across rebuilds (filters, sort, data refresh) by key.
     const key = useDataWorkspaceStore.getState().activeRowKey;
-    if (!key) {
-      // First entry (or a new project): start on the first data row, not on the
-      // line header band the grid's own default would pick.
+    const idx = key ? rowIndexByKey.get(key) : undefined;
+    const active = idx === undefined ? undefined : viewRows[idx];
+    const appliesTo = sort && model.columnByKey.get(sort.colKey)?.appliesTo;
+    // A station has no length, for example. Following it on a new length sort
+    // would scroll past every shot to the block of blank cells at the end.
+    if (idx === undefined || (sortChanged && appliesTo && appliesTo !== 'both' && appliesTo !== active?.kind)) {
       const start = initialActiveCell(viewRows, orderColumns(model.columns, columnOrder), gridHidden);
       if (!start) return;
       const startKey = viewRows[start.row]!.key;
@@ -254,14 +260,13 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       setScrollReq({ row: start.row, ...(start.colKey ? { colKey: start.colKey } : {}), align: 'auto', nonce: ++scrollNonce });
       return;
     }
-    const idx = rowIndexByKey.get(key);
-    if (idx === undefined || idx === lastActive.current?.idx) return;
+    if (!key || idx === lastActive.current?.idx) return;
     const colKey = lastActive.current?.colKey || undefined;
     // First mount (entering Data): bring the remembered row to the middle.
     const align = lastActive.current ? 'auto' : 'center';
     lastActive.current = { key, idx, colKey: colKey ?? '' };
     setScrollReq({ row: idx, ...(colKey ? { colKey } : {}), align, nonce: ++scrollNonce });
-  }, [focusRequest, viewRows, rowIndexByKey, setActiveRowKey, model.rowByKey, model.columns, columnOrder, gridHidden]);
+  }, [sort, model.columnByKey, focusRequest, viewRows, rowIndexByKey, setActiveRowKey, model.rowByKey, model.columns, columnOrder, gridHidden]);
 
   const onActiveCellChange = useCallback(
     (rowIndex: number, colKey: string) => {
