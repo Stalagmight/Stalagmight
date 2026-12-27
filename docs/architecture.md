@@ -21,7 +21,7 @@ crates sit under `src-tauri/crates/`:
 | `stalagmight-speleodb` | SpeleoDB client: HTTP surface, auth/token storage, project file transfer, sync, TLS policy, metrics | models, telemetry |
 | `stalagmight-core` | `AppState`, the execute pipeline and the command families, undo/redo, project I/O orchestration, config I/O (`config/`), `tile_providers`; shared test helpers behind the `test-support` feature | export, models, parsers, persistence, speleodb |
 | `stalx-reader` | Read-only `.stalx` reader for external consumers (SpeleoDB server-side maps, #593): both formats, the legacy one through the frozen reader; nothing in the app depends on it | models, persistence, legacy |
-| `stalagmight` (app, at `src-tauri/`) | The thin Tauri layer: `commands/` (IPC handlers), `lib.rs` (the single `generate_handler!`), `main.rs`, `tile_attribution.rs`, `webkit_memory.rs`, `examples/`, `tests/` | all of the above except stalx-reader |
+| `stalagmight` (app, at `src-tauri/`) | The thin Tauri layer: `commands/` (IPC handlers), `lib.rs` (the single `generate_handler!`), `main.rs`, `fault_signals.rs`, `tile_attribution.rs`, `webkit_memory.rs`, `examples/`, `tests/` | all of the above except stalx-reader |
 
 The layering is strict and one-way - models / legacy -> telemetry / parsers /
 persistence -> export / speleodb -> core -> app, where `->` reads "is depended

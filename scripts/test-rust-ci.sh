@@ -25,8 +25,17 @@ case "${1:-}" in
           commands::app_update::tests::the_exit_install_
           commands::app_update::tests::only_self_replaceable_installs_may_check
           commands::mnemo::port::tests::
+          fault_signals::tests::
         )
-        required=(macos_lists_only_the_callout_device_for_each_serial_port)
+        required=(
+          macos_lists_only_the_callout_device_for_each_serial_port
+          a_plain_bad_write_still_ends_in_sigsegv
+          a_fault_the_handler_cannot_run_for_ends_the_process
+          a_main_thread_stack_overflow_is_still_reported
+          a_worker_thread_stack_overflow_is_still_reported
+          a_library_handler_is_left_alone
+          a_handler_that_blocks_other_signals_is_left_alone
+        )
         ;;
       Windows)
         command=(pwsh -NoProfile -File ./scripts/test.ps1)
@@ -52,6 +61,11 @@ case "${1:-}" in
     log=$(mktemp)
     trap 'rm -f "$log"' EXIT
     "${command[@]}" --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
+    if [[ "$RUNNER_OS" == macOS ]]; then
+      # A target of its own: the crash cases need the main thread, which libtest
+      # never runs a test on.
+      "${command[@]}" --test macos_fault_signals | tee -a "$log"
+    fi
     # Cargo succeeds for zero matching tests. Check each group and the named
     # platform cases so renames cannot silently remove coverage.
     for pattern in "${filters[@]}" "${required[@]}"; do

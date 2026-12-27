@@ -91,6 +91,7 @@ in determines how you write it, and picking wrong is the most common rework.
 |-----|----------|
 | [toolchain.md](toolchain.md) | The pnpm/node version pins: the corepack integrity hash, `allowBuilds` build-script approvals, and the lockfile version policy. |
 | [macos-build.md](macos-build.md) | The macOS setup and build scripts, and their known issues. |
+| [macos-fault-signals.md](macos-fault-signals.md) | Why the app re-installs Rust's SIGSEGV/SIGBUS handler on macOS: the endless fault loop it prevents, when it steps aside, and how it is tested. |
 | [releasing.md](releasing.md) | Changelog to tag to release: `scripts/release.sh`, release candidates and the Stable/Beta update tracks, the CI workflows, and where version numbers live. |
 | [debugging-macos-pan-zoom.md](debugging-macos-pan-zoom.md) | Postmortem of the macOS UI lockup, and how to re-enable the pan/zoom debug toolkit if it returns. |
 
