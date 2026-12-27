@@ -214,17 +214,19 @@ serialport = { version = "4.10.1", default-features = false }
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
-# Minimally-patched wry so the Linux WebKit web process returns freed memory to
-# the OS. The patch adds `WebKitMemoryPressureSettings` (read from
-# `STALAGMIGHT_WEBKIT_MEM_*` env vars set in `lib.rs` `run()`) to the WebContext
-# it constructs; `memory-pressure-settings` is a construct-only property so it
-# cannot be set from application code. The fork is one commit on top of the
-# upstream `wry-v0.53.5` tag (only `src/webkitgtk/web_context.rs` changes; see
-# https://github.com/Stalagmight/wry/blob/v0.53.5-stalagmight1/MODIFICATIONS.md).
-# Pinned by rev for a reproducible build; the `v0.53.5-stalagmight1` tag points at
+# Minimally-patched wry carrying two small fixes upstream 0.53.5 lacks:
+# 1. Linux WebKit memory pressure: installs `WebKitMemoryPressureSettings` (from
+#    `STALAGMIGHT_WEBKIT_MEM_*` env vars set in `lib.rs` `run()`) on the
+#    construct-only `WebContext` (`src/webkitgtk/web_context.rs`).
+# 2. Windows WebView2 pinch zoom (#833): allows overriding `IsPinchZoomEnabled`
+#    via `STALAGMIGHT_WEBVIEW2_PINCH_ZOOM` without turning on
+#    `zoom_hotkeys_enabled` (`SetIsZoomControlEnabled`), strictly before
+#    `webview.Navigate()` (`src/webview2/mod.rs`).
+# See https://github.com/Stalagmight/wry/blob/v0.53.5-stalagmight2/MODIFICATIONS.md.
+# Pinned by rev for a reproducible build; the `v0.53.5-stalagmight2` tag points at
 # the same commit. With the env vars unset it behaves exactly like upstream 0.53.5.
 [patch.crates-io]
-wry = { git = "https://github.com/Stalagmight/wry", rev = "ddb89c5e1a8e3a98ddb263d4eae7c4e9af800303" }
+wry = { git = "https://github.com/Stalagmight/wry", rev = "ed13c31dce87dade76551941b3e10b0032d3b839" }
 
 [profile.dev]
 # Backtraces still show file:line; skipping full debug info halves the link step.

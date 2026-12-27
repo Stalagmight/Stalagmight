@@ -43,9 +43,24 @@ export function useUiScale(): void {
       setUiScale(next);
     };
 
+    // Windows WebView2 enables `IsPinchZoomEnabled` (#833) so precision-touchpad
+    // pinch gestures reach MapLibre as synthetic `ctrlKey` wheel events. Any
+    // `ctrlKey` wheel event that reaches `window` unconsumed (e.g. pinching over
+    // sidebars, toolbars, or dialogs) must be prevented here so WebView2 does
+    // not apply native page-scale zoom to the app chrome. Registered in bubble
+    // phase without `stopPropagation` so MapLibre's `.maplibregl-canvas-container`
+    // listener handles map pinches first.
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey) {
+        event.preventDefault();
+      }
+    };
+
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('wheel', onWheel, { passive: false });
     return () => {
       window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('wheel', onWheel);
       window.removeEventListener('resize', onResize);
     };
   }, []);

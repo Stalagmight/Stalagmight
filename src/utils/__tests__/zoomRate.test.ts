@@ -11,11 +11,12 @@
  * round-trip through it is a round-trip through the renderer's arithmetic.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   clampZoomLevelsPerNotch,
   levelsPerNotchForWheelZoomRate,
   wheelZoomRateForLevels,
+  wrapInvertedWheelHandler,
   ZOOM_LEVELS_PER_NOTCH_DEFAULT,
   ZOOM_LEVELS_PER_NOTCH_MAX,
   ZOOM_LEVELS_PER_NOTCH_MIN,
@@ -112,5 +113,57 @@ describe('clampZoomLevelsPerNotch', () => {
   it('falls back to the default for non-finite input', () => {
     expect(clampZoomLevelsPerNotch(NaN)).toBe(ZOOM_LEVELS_PER_NOTCH_DEFAULT);
     expect(clampZoomLevelsPerNotch(-Infinity)).toBe(ZOOM_LEVELS_PER_NOTCH_DEFAULT);
+  });
+});
+
+describe('wrapInvertedWheelHandler', () => {
+  function makeWheelEvent(init: { deltaY: number; clientX?: number; ctrlKey?: boolean }) {
+    let prevented = false;
+    const event = {
+      deltaY: init.deltaY,
+      clientX: init.clientX ?? 0,
+      ctrlKey: init.ctrlKey ?? false,
+      get defaultPrevented() {
+        return prevented;
+      },
+      preventDefault(this: unknown) {
+        // Real DOM WheelEvent.prototype.preventDefault throws Illegal invocation
+        // when `this` is the Proxy instead of the target Event.
+        if (this !== event) throw new TypeError('Illegal invocation');
+        prevented = true;
+      },
+    };
+    return event as unknown as WheelEvent;
+  }
+
+  it('inverts deltaY for ordinary scroll-wheel events while forwarding methods and anchor', () => {
+    const received: Array<{ deltaY: number; clientX: number; ctrlKey: boolean }> = [];
+    const orig = vi.fn((e: WheelEvent) => {
+      e.preventDefault();
+      received.push({ deltaY: e.deltaY, clientX: e.clientX, ctrlKey: e.ctrlKey });
+    });
+    const wrapped = wrapInvertedWheelHandler(orig);
+    const event = makeWheelEvent({ deltaY: 100, clientX: 250, ctrlKey: false });
+
+    wrapped(event);
+
+    expect(orig).toHaveBeenCalledTimes(1);
+    expect(received).toEqual([{ deltaY: -100, clientX: 250, ctrlKey: false }]);
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  it('keeps trackpad pinch-to-zoom (ctrlKey: true) un-inverted', () => {
+    const received: Array<{ deltaY: number; ctrlKey: boolean }> = [];
+    const orig = vi.fn((e: WheelEvent) => {
+      received.push({ deltaY: e.deltaY, ctrlKey: e.ctrlKey });
+    });
+    const wrapped = wrapInvertedWheelHandler(orig);
+    const pinchOut = makeWheelEvent({ deltaY: -12, ctrlKey: true });
+
+    wrapped(pinchOut);
+
+    expect(orig).toHaveBeenCalledTimes(1);
+    expect(orig.mock.calls[0]?.[0]).toBe(pinchOut);
+    expect(received).toEqual([{ deltaY: -12, ctrlKey: true }]);
   });
 });

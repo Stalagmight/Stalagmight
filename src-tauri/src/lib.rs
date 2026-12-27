@@ -1279,6 +1279,17 @@ pub fn run() {
     #[cfg(target_os = "macos")]
     let fault_signals = fault_signals::harden();
 
+    // Windows WebView2 trackpad pinch-to-zoom (#833): enable `IsPinchZoomEnabled`
+    // without enabling `zoom_hotkeys_enabled` (`SetIsZoomControlEnabled`), before
+    // Tauri constructs the main window and navigates. Sound here because the
+    // process is still single-threaded (before `logging::init()` spawns its
+    // writer thread). Leave any pre-existing override intact so callers can
+    // still disable it (`STALAGMIGHT_WEBVIEW2_PINCH_ZOOM=0`).
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("STALAGMIGHT_WEBVIEW2_PINCH_ZOOM").is_none() {
+        std::env::set_var("STALAGMIGHT_WEBVIEW2_PINCH_ZOOM", "1");
+    }
+
     let _guard = logging::init();
     // Route panics through tracing + a crash-marker file so a crash oracle can
     // detect a backend panic even when a thread panic leaves the app alive.
