@@ -342,10 +342,17 @@ export function usePastePreview<Row>(o: Options<Row>) {
 
   const takeOffer = useCallback(() => {
     if (!offered) return;
+    // F9 runs before blur. A reading being corrected by hand takes priority
+    // over the bulk change, even if its original text matched the offer.
+    const draft = ui.current?.editing();
+    const view = draft && at(draft.row, draft.colKey);
+    const list = draft && view && draft.draft !== view.seed
+      ? [...offered.list.filter((item) => item.view !== view), { view, to: { text: draft.draft, typed: true as const } }]
+      : offered.list;
     ui.current?.closeEditor();
     goAfter.current = { from: ui.current?.active() ?? { row: 0, colKey: '' }, dir: 1 };
-    change(offered.list, null);
-  }, [offered, change, ui]);
+    change(list, null);
+  }, [offered, change, ui, at]);
 
   // ── Opening, finishing, dropping ─────────────────────────────────────────
   const start = useCallback(

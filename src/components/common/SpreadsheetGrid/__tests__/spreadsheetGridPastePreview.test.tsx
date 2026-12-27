@@ -300,6 +300,21 @@ describe('the same change for the others', () => {
     expect(active()).toBe('grid-cell-4-len');
   });
 
+  it('F9 keeps the reading being typed and strips units from the others', () => {
+    const onBatch = vi.fn();
+    render(<Host onBatch={onBatch} />);
+    pasteAt(0, 'len', '4.4 m\n5.1 m\n5.8m');
+    type('4.4');
+    fireEvent.change(editor()!, { target: { value: '5.4' } });
+    fireEvent.keyDown(editor()!, { key: 'F9' });
+    fireEvent.click(apply());
+    expect(onBatch.mock.calls[0]![0]).toEqual([
+      { row: 0, colKey: 'len', value: 4.4 },
+      { row: 1, colKey: 'len', value: 5.4 },
+      { row: 3, colKey: 'len', value: 5.8 },
+    ]);
+  });
+
   it('a decimal comma that reads as a grouped number is one of them', () => {
     render(<Host />);
     pasteAt(0, 'len', '7,9\n12,345');
