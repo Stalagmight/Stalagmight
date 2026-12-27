@@ -246,11 +246,11 @@ export interface PlacementModeState {
   additionalLines?: AdditionalPlacementLine[];
   /** The line is dropped and `onComplete` is still adding it to the project. */
   committing?: true;
-  /** Set for a placement that is one step of a longer run (`isDmpImportUnderWay`). */
+  /** What the line is from: the MNemo wizard (`isDmpImportUnderWay`) or New Line's form. */
   purpose?: PlacementPurpose;
 }
 
-export type PlacementPurpose = 'dmp-import';
+export type PlacementPurpose = 'dmp-import' | 'new-line';
 
 export interface Selection {
   type: 'station' | 'shot' | 'line';
@@ -523,6 +523,11 @@ export interface UIStore extends SectionsViewSlice {
   requestPanToShot: { lineId: LineId; shotId: ShotId } | null;
   triggerPanToShot: (lineId: LineId, shotId: ShotId) => void;
   clearPanToShotRequest: () => void;
+  /** Bring a selection onto the map without zooming in: Data's map pane does
+   *  this for the row the table is on. */
+  requestReveal: Selection | null;
+  triggerReveal: (sel: Selection) => void;
+  clearRevealRequest: () => void;
   requestCenterOnStation: StationRef | null;
   triggerCenterOnStation: (ref: StationRef) => void;
   clearCenterOnStationRequest: () => void;
@@ -783,8 +788,8 @@ export interface UIStore extends SectionsViewSlice {
   /** Drop the line at the cursor. Resolves when `onComplete` has added it. */
   confirmPlacement: () => Promise<void>;
 
-  // Map viewport center in project coordinates (x, y in meters)
-  // Used for "Place at center of screen" in import dialog
+  // The middle of the map in project coordinates (x, y in meters), reported by
+  // useReportMapCenter: where New Line's "Map center" puts a line (#920).
   mapViewportCenterProject: { x: number; y: number } | null;
   setMapViewportCenterProject: (center: { x: number; y: number } | null) => void;
   getMapViewportCenter: () => { x: number; y: number };
@@ -1649,6 +1654,14 @@ export const useUIStore = create<UIStore>((set) => ({
     set({ requestPanToShot: { lineId, shotId } });
   },
   clearPanToShotRequest: () => set({ requestPanToShot: null }),
+  requestReveal: null,
+  triggerReveal: (sel: Selection) => {
+    // A line usually does not move the map, so it is not counted as navigation.
+    if (sel.type === 'station') trackNav('center-on-station');
+    else if (sel.type === 'shot') trackNav('pan-to-shot');
+    set({ requestReveal: sel });
+  },
+  clearRevealRequest: () => set({ requestReveal: null }),
   requestCenterOnStation: null,
   triggerCenterOnStation: (ref: StationRef) => {
     trackNav('center-on-station');

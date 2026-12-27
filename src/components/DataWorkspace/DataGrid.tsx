@@ -5,7 +5,7 @@ import { currentProse } from '../../hooks/useProse';
  * visibility (+ columns revealed by search), order / widths / sort from the
  * store, find highlights, row tints, the rail gutter, line header bands,
  * the line named in the header corner once its header scrolls away,
- * focus requests (scrollTo) and keeping the active row across rebuilds,
+ * focus requests (scrollTo) and keeping the active cell across rebuilds,
  * a station's link chips spanning the shown shot-only columns (or counted in
  * the gutter when none is shown), context-menu actions, the header menu, and
  * the selection summary.
@@ -19,7 +19,7 @@ import { useGridLabels } from '../../hooks/useGridLabels';
 import { useUIStore } from '../../store/uiStore';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useDataWorkspaceStore } from './store';
-import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataColumnDef, type DataColumnKey, type DataRow, type DataView, type SearchColKey } from './types';
+import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataColumnDef, type DataColumnKey, type DataRow, type DataView, type FilterState, type SearchColKey, type SortState } from './types';
 import type { DataWorkspaceModel } from './useDataWorkspaceModel';
 import type { DataEditing } from './useDataEditing';
 import type { DataNav } from './useDataNavigation';
@@ -30,6 +30,8 @@ import { stationLinkItems } from './model/linkItems';
 import { constrainDataColumnOrder, shotBlockSpan } from './model/columnGroups';
 import { StationLinkChips } from './StationLinkChips';
 import { orderColumns } from './model/search';
+import { sameFilters } from './model/filter';
+import { columnFits, columnOn, nextListedRow } from './activeCell';
 import { isEntityRow, parseRowKey, lineRowKey } from './model/rows';
 import { DataRowLabel, DATA_GUTTER_WIDTH, GUTTER_RAIL_LANE, type RevealReason } from './DataRowLabel';
 import { DataLineCorner, DataLineHeader } from './DataLineHeader';
@@ -138,11 +140,14 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     collapsedLines,
     currentMatch,
     revealRowKeys,
+    addedLineId,
     showLineHeaders,
     setColumnOrder,
     setColumnWidths,
+    filters,
+    sortRun,
     setSort,
-    setActiveRowKey,
+    setActiveCell,
   } = useDataWorkspaceStore(
     useShallow((s) => ({
       hiddenColumns: s.hiddenColumns,
@@ -153,11 +158,14 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       collapsedLines: s.collapsedLines,
       currentMatch: s.currentMatch,
       revealRowKeys: s.revealRowKeys,
+      addedLineId: s.addedLineId,
       showLineHeaders: s.showLineHeaders,
       setColumnOrder: s.setColumnOrder,
       setColumnWidths: s.setColumnWidths,
+      filters: s.filters,
+      sortRun: s.sortRun,
       setSort: s.setSort,
-      setActiveRowKey: s.setActiveRowKey,
+      setActiveCell: s.setActiveCell,
     })),
   );
 
@@ -211,7 +219,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
 
   // ── Focus requests + keeping the active row across rebuilds ─────────────
   const lastActive = useRef<ActiveCell | null>(null);
-  const previousSort = useRef(sort);
+  const lastList = useRef<{ view: DataView; rowsVersion: string; filters: FilterState; sort: SortState | null; sortRun: number } | null>(null);
   const [scrollReq, setScrollReq] = useState<GridScrollRequest | null>(null);
   // The columns whole on screen with the grid scrolled to `left`, for picking
   // an active cell that is seen.
@@ -221,19 +229,30 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     columnsInView(shownColumns, (c) => columnWidths[c.key] ?? fittedWidths.get(c.key) ?? c.width, room, left);
 
   // One effect, so a pending focus request always beats the re-anchoring of the
-  // previous active row (entering Data from "Open in Data" / "Back to Data").
+  // previous active cell (entering Data from "Open in Data" / "Back to Data").
   useEffect(() => {
     // The first commit's effects run before its measured widths are applied.
     // What is in view is not known yet: wait for them (never without a layout).
     if (!laidOut && gridScroller(containerRef.current)?.clientWidth) return;
-    const sortChanged = previousSort.current !== sort;
-    previousSort.current = sort;
     const activeKey = useDataWorkspaceStore.getState().activeRowKey;
     const back = lastActive.current ? null : useDataWorkspaceStore.getState().gridReturn;
     // "Back to Data" at the cell that was in view: a plain return, below.
     if (back?.cellInView && focusRequest && !focusRequest.colKey && focusRequest.rowKey === activeKey && rowIndexByKey.has(activeKey)) {
       handledFocusNonce = focusRequest.nonce;
     }
+    const last = lastList.current;
+    lastList.current = { view, rowsVersion, filters, sort, sortRun };
+    const store = useDataWorkspaceStore.getState();
+    const ordered = orderColumns(model.columns, columnOrder);
+    const shownCols = ordered.filter((c) => !gridHidden.includes(c.key));
+    const wantedCol = (lastActive.current?.colKey || store.activeColKey || undefined) as DataColumnKey | undefined;
+    const goTo = (idx: number, colKey: DataColumnKey | undefined, request: Pick<GridScrollRequest, 'align' | 'focus' | 'position'>) => {
+      const { key } = viewRows[idx]!;
+      lastActive.current = { key, idx, colKey: colKey ?? '' };
+      setActiveCell(key, colKey ?? null);
+      setScrollReq({ row: idx, ...(colKey ? { colKey } : {}), ...request, nonce: ++scrollNonce });
+    };
+
     if (focusRequest && handledFocusNonce !== focusRequest.nonce) {
       const targetKey = focusTargetKey(focusRequest.rowKey, viewRows, rowIndexByKey);
       // A line with nothing on screen: drop the request (see focusTargetKey).
@@ -250,7 +269,6 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         }
         // Hidden by the filters / collapse: reveal it (once), then this effect
         // runs again with the row in the view. Meanwhile, don't re-anchor.
-        const store = useDataWorkspaceStore.getState();
         if (!store.revealRowKeys.includes(targetKey)) {
           const { colKey, align, takeFocus } = focusRequest;
           store.revealAndFocus({
@@ -263,7 +281,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         return;
       }
       handledFocusNonce = focusRequest.nonce;
-      let colKey = focusRequest.colKey ?? lastActive.current?.colKey;
+      let colKey = focusRequest.colKey ?? (lastActive.current ? columnOn(viewRows[idx]!, wantedCol, shownCols) : undefined);
       let left: number | undefined;
       if (!colKey && !lastActive.current) {
         // Entering Data on a row, no column asked for: sideways the grid is
@@ -273,55 +291,59 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         const used = seen.find((c) => c.key === back?.colKey);
         colKey = used?.key ?? initialActiveCell([viewRows[idx]!], seen)?.colKey ?? seen[0]?.key;
       }
-      lastActive.current = { key: targetKey, idx, colKey: colKey ?? '' };
-      setActiveRowKey(targetKey);
-      setScrollReq({
-        row: idx,
-        ...(colKey ? { colKey } : {}),
+      goTo(idx, colKey, {
         ...(left === undefined ? {} : { position: { left } }),
         align: focusRequest.align ?? 'auto',
         // Find navigation while typing sends takeFocus:false - the find box keeps
         // focus; anything else uses the grid's default (focus only when the grid
         // or the body already has it).
         ...(focusRequest.takeFocus === false ? { focus: false } : focusRequest.takeFocus ? { focus: true } : {}),
-        nonce: ++scrollNonce,
       });
       return;
     }
-    // Keep the active row across rebuilds (filters, sort, data refresh) by key.
-    const key = activeKey;
+
+    const sortSet = last !== null && last.sort !== sort;
+    // A new sort starts at its first row, in the sorted column: that is what it
+    // was asked for, and following the old row can end among the empty cells.
+    if (sortSet && sort) {
+      if (viewRows[0]) goTo(0, columnOn(viewRows[0], sort.colKey, shownCols), { align: 'top' });
+      return;
+    }
+    const key = store.activeRowKey;
     const idx = key ? rowIndexByKey.get(key) : undefined;
-    const active = idx === undefined ? undefined : viewRows[idx];
-    const appliesTo = sort && model.columnByKey.get(sort.colKey)?.appliesTo;
-    // A station has no length, for example. Following it on a new length sort
-    // would scroll past every shot to the block of blank cells at the end.
-    if (idx === undefined || (sortChanged && appliesTo && appliesTo !== 'both' && appliesTo !== active?.kind)) {
-      // A first entry starts at the table's left edge; a later one (the row was
-      // filtered out, or a new sort) keeps the columns the user is looking at,
-      // and prefers the column in use, or the one just sorted by.
-      const fresh = !key;
-      const seen = inViewRef.current(fresh ? 0 : (gridScroller(containerRef.current)?.scrollLeft ?? 0));
-      const lead = sortChanged
-        ? shownColumns.find((c) => c.key === sort?.colKey)
-        : !fresh && seen.find((c) => c.key === lastActive.current?.colKey);
-      const page = rowsPerPage(gridScroller(containerRef.current));
-      const start = initialActiveCell(viewRows, lead ? [lead, ...seen] : seen, page);
-      if (!start) return;
-      const startKey = viewRows[start.row]!.key;
-      lastActive.current = { key: startKey, idx: start.row, colKey: start.colKey ?? '' };
-      setActiveRowKey(startKey);
-      setScrollReq({
-        row: start.row,
-        ...(start.colKey ? { colKey: start.colKey } : {}),
-        ...(fresh ? { position: { left: 0, top: 0 } } : {}),
-        align: 'auto',
-        nonce: ++scrollNonce,
-      });
+    const relisted = last !== null && last.rowsVersion !== rowsVersion &&
+      (!sameFilters(last.filters, filters) || last.view.applied?.find?.key !== view.applied?.find?.key);
+
+    // Reapply moves the rows that were out of place: go on from where they stood.
+    const reapplied = last !== null && !sortSet && last.sortRun !== sortRun;
+    const leaves = (rowKey: string) => reapplied && last.view.editedRows.get(rowKey)?.misplaced === true;
+    if (idx === undefined || leaves(key!)) {
+      const next = !key || !last || relisted ? null : nextListedRow(
+        key, wantedCol, model.columnByKey, last.view.rows,
+        (r) => rowIndexByKey.has(r.key) && !leaves(r.key),
+        collapsed,
+      );
+      if (next !== null) {
+        const at = rowIndexByKey.get(next)!;
+        goTo(at, columnOn(viewRows[at]!, wantedCol, shownCols), { align: 'auto' });
+        return;
+      }
+      // A list the active row is not in starts at its top.
+      const col = shownCols.find((c) => c.key === wantedCol);
+      const row = col ? viewRows.findIndex((r) => columnFits(col, r)) : -1;
+      if (col && row >= 0) {
+        goTo(row, col.key, { align: 'top' });
+        return;
+      }
+      // Prefer a cell that fits without scrolling the first readings behind the
+      // sticky gutter. In a narrow table this starts on Length instead of Comment.
+      const visible = inViewRef.current(0);
+      const start = initialActiveCell(viewRows, visible.length ? visible : shownCols, rowsPerPage(gridScroller(containerRef.current)));
+      if (start) goTo(start.row, start.colKey, { align: 'top', position: { left: 0 } });
       return;
     }
-    if (!key || idx === lastActive.current?.idx) return;
     const el = gridScroller(containerRef.current);
-    if (back && el) {
+    if (key && back && el) {
       // Back in Data: the same cell, and the grid where it was left. A cell that
       // was in view stays in view when the window has shrunk since.
       lastActive.current = { key, idx, colKey: back.colKey };
@@ -334,13 +356,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       });
       return;
     }
-    const colKey = lastActive.current?.colKey || undefined;
-    // First mount (entering Data): bring the remembered row to the middle.
-    const align = lastActive.current ? 'auto' : 'center';
-    lastActive.current = { key, idx, colKey: colKey ?? '' };
-    setScrollReq({ row: idx, ...(colKey ? { colKey } : {}), align, nonce: ++scrollNonce });
-    // `shownColumns` is read for a new sort only; its change alone re-anchors nothing.
-  }, [laidOut, sort, model.columnByKey, focusRequest, viewRows, rowIndexByKey, rowsVersion, setActiveRowKey, model.rowByKey]);
+    // Entering Data, or a list the user set anew: the row with what is around
+    // it, also when it kept its index (the scroll offset is the old list's).
+    const anew = !lastActive.current || relisted || sortSet;
+    if (!anew && idx === lastActive.current?.idx) return;
+    goTo(idx, columnOn(viewRows[idx]!, wantedCol, shownCols), { align: anew ? 'center' : 'auto' });
+  }, [laidOut, view, rowsVersion, filters, sort, sortRun, collapsed, model, focusRequest, viewRows, rowIndexByKey, setActiveCell, columnOrder, columnWidths, gutterWidth, gridHidden]);
 
   const activeInView = useActiveCellInView(containerRef, lastActive, gutterWidth, room);
   useEffect(() => void activeInView(), [scrollReq, activeInView]);
@@ -371,9 +392,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       if (!row) return;
       lastActive.current = { key: row.key, idx: rowIndex, colKey };
       activeInView();
-      setActiveRowKey(row.key);
+      setActiveCell(row.key, colKey as DataColumnKey);
     },
-    [view.rows, setActiveRowKey, activeInView],
+    [view.rows, setActiveCell, activeInView],
   );
 
   // ── Find highlights ────────────────────────────────────────────────────
@@ -397,17 +418,21 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [tint],
   );
   const revealReason = useCallback(
-    (row: DataRow): RevealReason => (navRevealed.has(row.key) ? 'nav' : view.revealedRowKeys.has(row.key) ? 'search' : null),
-    [navRevealed, view.revealedRowKeys],
+    (row: DataRow): RevealReason => {
+      if (navRevealed.has(row.key)) return 'nav';
+      if (!view.revealedRowKeys.has(row.key)) return null;
+      return row.lineId === addedLineId ? 'nav' : 'search';
+    },
+    [navRevealed, view.revealedRowKeys, addedLineId],
   );
   const rowClassName = useCallback(
     (row: DataRow) => {
       let cls = `dw-row dw-row-${row.kind}`;
       if (partners.has(row.key)) cls += ' dw-row-partner';
-      if (revealReason(row)) cls += ' dw-row-revealed';
+      if (revealReason(row) || view.editedRows.has(row.key)) cls += ' dw-row-revealed';
       return cls;
     },
-    [partners, revealReason],
+    [partners, revealReason, view.editedRows],
   );
   // ── Station links: chips spanning the shown shot-only block ────────────
   const shotSpan = useMemo(
@@ -443,6 +468,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         rail={rail?.[i] ?? null}
         tint={tint.colorOf(row)}
         revealed={revealReason(row)}
+        edited={view.editedRows.get(row.key)}
         nav={nav}
         nameMarks={cellMarks(row, i, ROW_NAME_KEY)}
         // No shot-only column shown: the chips have no room, the gutter counts them.
@@ -453,7 +479,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         withLine={namesItsLine(row, i)}
       />
     ),
-    [ctx, rail, tint, revealReason, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
+    [ctx, rail, tint, revealReason, view.editedRows, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
   );
   // The line the top rows belong to, in the header corner, once its header
   // row has scrolled away (or with headers off). Nothing while sorted: the
@@ -500,6 +526,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   );
 
   // ── Context menus ──────────────────────────────────────────────────────
+  const selRef = useRef<GridSelectionInfo | null>(null);
   const extraContextMenuItems = useCallback(
     ({ fromRow, toRow }: { fromRow: number; toRow: number }): GridExtraMenuItem[] => {
       const row = view.rows[fromRow];
@@ -510,13 +537,20 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       // model (model/view.ts); anywhere else the toggle would do nothing now
       // and surprise later, so it is not offered.
       const canCollapse = view.surveyOrder && model.rowByKey.has(lineRowKey(row.lineId));
+      // A right-click moved the grid's cell without saying so: these go on from
+      // that cell, and Back to Data returns to it.
+      const fromHere = (open: (r: DataRow) => void) => () => {
+        const colKey = selRef.current?.activeColKey;
+        if (colKey) onActiveCellChange(fromRow, colKey);
+        open(row);
+      };
       const items: GridExtraMenuItem[] = [
-        { label: t('dataWorkspace.menu.showOnMap'), onClick: () => nav.showOnMap(row), testId: 'data-ctx-show-on-map', separatorBefore: true },
-        { label: t('dataWorkspace.menu.openInSurvey'), onClick: () => nav.openInSurvey(row), testId: 'data-ctx-open-in-survey' },
+        { label: t('dataWorkspace.menu.showOnMap'), onClick: fromHere(nav.showOnMap), testId: 'data-ctx-show-on-map', separatorBefore: true },
+        { label: t('dataWorkspace.menu.openInSurvey'), onClick: fromHere(nav.openInSurvey), testId: 'data-ctx-open-in-survey' },
         { label: t('dataWorkspace.menu.copyRowName'), onClick: () => nav.copyRowNames(range), testId: 'data-ctx-copy-row-name' },
         {
           label: t('dataWorkspace.menu.filterToLine'),
-          onClick: () => nav.filterToLine(row.lineId),
+          onClick: fromHere((r) => nav.filterToLine(r.lineId)),
           testId: 'data-ctx-filter-line',
           separatorBefore: true,
         },
@@ -524,20 +558,19 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       if (canCollapse) {
         items.push({
           label: t(isCollapsed ? 'dataWorkspace.menu.expandLine' : 'dataWorkspace.menu.collapseLine'),
-          onClick: () => useDataWorkspaceStore.getState().toggleLineCollapsed(row.lineId),
+          onClick: fromHere((r) => useDataWorkspaceStore.getState().toggleLineCollapsed(r.lineId)),
           testId: 'data-ctx-toggle-line',
         });
       }
       return items;
     },
-    [view.rows, view.surveyOrder, model.rowByKey, collapsed, nav, t],
+    [view.rows, view.surveyOrder, model.rowByKey, collapsed, nav, t, onActiveCellChange],
   );
 
   const [headerMenu, setHeaderMenu] = useState<HeaderMenuState | null>(null);
   const closeHeaderMenu = useCallback(() => setHeaderMenu(null), []);
 
   // ── Selection summary ─────────────────────────────────────────────────
-  const selRef = useRef<GridSelectionInfo | null>(null);
   const onSelectionChange = useCallback(
     (sel: GridSelectionInfo) => {
       selRef.current = sel;

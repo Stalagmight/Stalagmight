@@ -151,6 +151,7 @@ fn create_line(name: &str, seed: usize, section: Option<SectionId>) -> Command {
         direction: None,
         shots: shots(seed),
         cave_section_id: section,
+        placement: None,
     }
 }
 

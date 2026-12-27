@@ -1,12 +1,12 @@
-import { useState, useRef, useCallback, useMemo, useEffect } from 'react';
+import { useState, useRef, useCallback, useMemo, useEffect, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
-import { useUIStore, type PlacementResult } from '../../store/uiStore';
+import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { Button } from '../common/Button';
 import { ExpandIcon, ShrinkIcon } from '../common/icons';
 import { DialogWrapper } from './DialogWrapper';
-import type { Shot, LineData, ShotData } from '../../types/project';
+import type { Shot, LineData, LineId, ShotData } from '../../types/project';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
 import type { CellEdit } from '../common/SpreadsheetGrid/types';
 import {
@@ -47,13 +47,14 @@ import { useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
 import { getNumberFormatLocale } from '../../i18n/format';
+import { formatShortcut } from '../../utils/shortcuts';
 import { nextShotKind } from '../../utils/shotKind';
 import { trackDialogComplete } from '../../utils/telemetry';
-import { getErrorMessage } from '../../utils/ipc';
-import type { CommandResult } from '../../types/commands';
 import { openDivergencePrompt } from '../../utils/divergencePrompt';
-import { editRefusalNotice, isReverifyDivergedError, LOCK_LOST_NOTICE } from '../../utils/editErrors';
-import { useSpeleoStore } from '../../store/speleoStore';
+import { LOCK_LOST_NOTICE } from '../../utils/editErrors';
+import { unjoinedStart, type LineStart } from '../../utils/newLineStart';
+import { stationIndexOf } from '../../utils/stationSearch';
+import { showNewLine } from '../DataWorkspace/showNewLine';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { CreditPeopleFields } from '../common/CreditFields';
 import { OptionalDateInput } from '../common/OptionalDateInput';
@@ -65,7 +66,9 @@ import {
   lineNameProblemMessage,
   nextFreeLineName,
 } from '../../utils/nameValidation';
-import { liveSectionId, NewLineSectionSelect } from './NewLineSectionSelect';
+import { NewLineSectionSelect } from './NewLineSectionSelect';
+import { LineStartField, LineStartNote } from './LineStartField';
+import { createNewLine, type NewLineSpot } from './newLineCreate';
 
 /** Grid height to assume before the first measurement, and under jsdom (which
  *  has no ResizeObserver). Tall enough that virtualization renders rows. */
@@ -87,6 +90,18 @@ interface SavedFormState {
   nextKey: number;
   /** The Section (#327) the line goes into; null for none. */
   caveSectionId?: number | null;
+  /** Where the line starts; absent or null while unanswered. */
+  start?: LineStart | null;
+  /** The opening of the project `start` was answered in (`projectOpenGeneration`). */
+  startGeneration?: number;
+}
+
+/** The `import` dialog's data: what the caller chose, or a form coming back. */
+interface NewLineDialogData {
+  savedFormState?: SavedFormState;
+  submitError?: string;
+  /** The Section Add line was started from (its menu in the Sections dock). */
+  caveSectionId?: number;
 }
 
 export default function ImportDialog() {
@@ -104,14 +119,11 @@ export default function ImportDialog() {
         setLastUsedCredit: s.setLastUsedCredit,
       })),
     );
-  const { createLine, createLineAndMerge, moveLine, project } = useProjectStore(
-    useShallow((s) => ({
-      createLine: s.createLine,
-      createLineAndMerge: s.createLineAndMerge,
-      moveLine: s.moveLine,
-      project: s.project,
-    })),
+  const { project, surveyData, openGeneration } = useProjectStore(
+    useShallow((s) => ({ project: s.project, surveyData: s.surveyData, openGeneration: s.projectOpenGeneration })),
   );
+  // Data gets its new line back in Data; Survey stays in Survey (#920).
+  const fromData = useUIStore((s) => s.appMode === 'data');
   const precision = useDecimalPrecision();
   const editingBlocked = useEditingBlocked();
   const gridLabels = useGridLabels('dataTable.shotNoun');
@@ -120,7 +132,7 @@ export default function ImportDialog() {
   // Restore form state when reopening after placement cancel, or after the
   // backend refused the line (`submitError`: another window or an undo took
   // the name while the line was being placed).
-  const saved = dialogData as { savedFormState?: SavedFormState; submitError?: string } | undefined;
+  const saved = dialogData as NewLineDialogData | undefined;
   const restored = saved?.savedFormState;
 
   // Form state. A line must have a name, unique in the project: a new one
@@ -141,8 +153,42 @@ export default function ImportDialog() {
   const [people, setPeople] = useState<CreditLists>(initialPeople);
   const [peopleTyping, setPeopleTyping] = useState(false);
   const [date, setDate] = useState<string>(restored?.date ?? '');
-  // The Section the new line goes into (#327), none by default.
-  const [caveSectionId, setCaveSectionId] = useState<number | null>(restored?.caveSectionId ?? null);
+  // The Section the new line goes into (#327): the one Add line was started
+  // from, else none.
+  const [caveSectionId, setCaveSectionId] = useState<number | null>(
+    restored?.caveSectionId ?? saved?.caveSectionId ?? null
+  );
+  // Where it starts. The first line has nothing to join. A later one asks:
+  // Survey offers its map, where the user already is; Data offers nothing, so
+  // no line is ever joined, or left unjoined, without a word.
+  const stations = useMemo(
+    () => (surveyData && surveyData.stationCount > 0 ? stationIndexOf(surveyData, project?.lines) : null),
+    [surveyData, project?.lines]
+  );
+  const [chosen, setChosen] = useState<{ start: LineStart | null; generation: number }>(() => ({
+    start: restored?.start ?? (!stations ? { kind: 'center' } : fromData ? null : { kind: 'map' }),
+    generation: restored?.startGeneration ?? openGeneration,
+  }));
+  const setStart = (next: LineStart | null) => setChosen({ start: next, generation: openGeneration });
+  // A station is an answer only while it is the one that was picked: not when
+  // it went while the form was away (an undo), and not once another copy of the
+  // project was loaded (Take the SpeleoDB version), where its Station ID can be
+  // a different station.
+  const start =
+    chosen.start?.kind === 'station' &&
+    (chosen.generation !== openGeneration || !stations?.byId.has(chosen.start.stationId))
+      ? null
+      : chosen.start;
+  // The Section picker shares its row, once the project has Sections.
+  const wideStart = !project?.cave_sections?.length;
+  const [busy, setBusy] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   // Row keys are handed out from a monotonic counter and NEVER reused: the grid
   // keys per-cell state (missing-cell marks) by row identity, so a recycled key
@@ -205,7 +251,7 @@ export default function ImportDialog() {
 
   // --- Grid height ----------------------------------------------------------
   // Virtualization needs an explicit pixel height, and the box is either a fixed
-  // 300px or (expanded) whatever the window leaves, so it has to be measured.
+  // 300px (less in a short window) or (expanded) whatever the window leaves, so it has to be measured.
   // The box holds nothing but the grid - the chrome row is its sibling.
   const gridBoxRef = useRef<HTMLDivElement | null>(null);
   const [gridHeight, setGridHeight] = useState(FALLBACK_GRID_HEIGHT);
@@ -435,7 +481,9 @@ export default function ImportDialog() {
   );
 
   const submit = useMemo(() => summarizeSubmit(drafts), [drafts]);
-  const submitAllowed = canSubmit(submit) && !editingBlocked && nameError === null;
+  // The first shot that will be created: blank rows are not (collectShots).
+  const firstDepthIn = drafts.find((d) => !isBlankDraft(d))?.data.depth_in ?? undefined;
+  const submitAllowed = canSubmit(submit) && !editingBlocked && nameError === null && start !== null && !busy;
   const refusal = submitError && !isLineNameRefusal(submitError) ? submitError : null;
   const blocker = editingBlocked
     // Reopened over a lost write lock: that is why, not the mode.
@@ -447,7 +495,9 @@ export default function ImportDialog() {
         })
       : submit.completeCount === 0
         ? t('newSection.empty')
-        : refusal ?? '';
+        : start === null
+          ? t('newSection.start.missing')
+          : refusal ?? '';
 
   const handleSubmit = () => {
     if (!submitAllowed) return;
@@ -467,7 +517,7 @@ export default function ImportDialog() {
     };
     setLastUsedCredit(people);
 
-    // Save form state so we can restore on cancel
+    // The whole form, for when it has to come back (Escape on the map, a refusal).
     const formState: SavedFormState = {
       name,
       people,
@@ -476,56 +526,103 @@ export default function ImportDialog() {
       drafts,
       nextKey: keyCounterRef.current,
       caveSectionId,
+      start,
+      startGeneration: openGeneration,
+    };
+    // The placement step is on Survey's map: the way back goes to where the
+    // form was opened, its shots with it.
+    const reopen = (submitError?: string) => {
+      if (!useProjectStore.getState().project) return;
+      if (fromData) useUIStore.getState().setAppMode('data');
+      openDialog('import', { savedFormState: formState, ...(submitError ? { submitError } : {}) });
+    };
+    /** 'refused' when nothing was created: the form is back, or stays, with why.
+     *  Null when it was created in a project that is no longer open. */
+    const create = async (spot: NewLineSpot, refuse: (why: string) => void): Promise<LineId | 'refused' | null> => {
+      const outcome = await createNewLine(lineData, caveSectionId, spot);
+      if ('lineId' in outcome) return outcome.lineId;
+      if ('projectChanged' in outcome) return null;
+      if (outcome.lockLost) {
+        // The write lock is gone: SpeleoDB's prompt first, then this form.
+        if (fromData) useUIStore.getState().setAppMode('data');
+        openDivergencePrompt({
+          dialog: 'import',
+          data: { savedFormState: formState },
+          refusal: { submitError: LOCK_LOST_NOTICE() },
+          survivesReload: true,
+        });
+      } else {
+        refuse(outcome.refused);
+      }
+      return 'refused';
     };
 
-    // Close dialog and enter placement mode
-    trackDialogComplete('import');
-    closeDialog();
-    startPlacementMode(
-      lineData,
-      0, // align station 0 to cursor
-      // onComplete: create line, merge if snapped or move to position
-      async (result: PlacementResult) => {
-        // The Section as it stands now: it may have gone while placing.
-        const section = liveSectionId(caveSectionId);
-        // One undo step either way, the Section included.
-        let cmdResult: CommandResult;
-        try {
-          cmdResult = result.snappedToStation
-            ? await createLineAndMerge(lineData, 0, result.snappedToStation, 'Move', section)
-            : await createLine(lineData, section);
-        } catch (e) {
-          // The form left the screen for the placement: what was typed comes back.
-          openDialog('import', { savedFormState: formState, submitError: getErrorMessage(e, t('editGate.commandFailed')) });
-          return;
-        }
-        if (!cmdResult.success) {
-          // The write lock is gone: SpeleoDB's prompt first, then this form.
-          if (isReverifyDivergedError(cmdResult.error) && useSpeleoStore.getState().divergence !== null) {
-            openDivergencePrompt({
-              dialog: 'import',
-              data: { savedFormState: formState },
-              refusal: { submitError: LOCK_LOST_NOTICE() },
-              survivesReload: true,
-            });
-            return;
-          }
-          // Refused (the name was taken meanwhile): back to the form, with why.
-          openDialog('import', {
-            savedFormState: formState,
-            submitError: editRefusalNotice(cmdResult.error) ?? cmdResult.error ?? t('editGate.commandFailed'),
-          });
-          return;
-        }
-        if (!result.snappedToStation && cmdResult.line_id != null) {
-          await moveLine(cmdResult.line_id, result.position);
-        }
-      },
-      // onCancel: reopen dialog with saved form state
-      () => {
-        openDialog('import', { savedFormState: formState });
-      },
-    );
+    if (start.kind === 'map') {
+      trackDialogComplete('import');
+      closeDialog();
+      startPlacementMode(
+        lineData,
+        0, // align station 0 to cursor
+        async ({ snappedToStation, position }) => {
+          const lineId = await create(snappedToStation ? { join: snappedToStation } : { at: position }, reopen);
+          // In Survey the line is already where the user clicked.
+          if (typeof lineId === 'number' && fromData) showNewLine(lineId, 'data');
+        },
+        () => reopen(),
+        undefined,
+        'new-line',
+      );
+      return;
+    }
+
+    const station = start.kind === 'station' ? stations?.byId.get(start.stationId) : undefined;
+    const spot: NewLineSpot = station
+      ? { join: station.ref }
+      : { at: unjoinedStart(useUIStore.getState().getMapViewportCenter(), surveyData) };
+    setBusy(true);
+    setSubmitError(null);
+    // Another dialog may take the slot meanwhile (a quit prompt): then there is
+    // no form to say why in, or to close.
+    const refuse = (why: string) => {
+      if (mounted.current) setSubmitError(why);
+      else showToast(why, TOAST_KEYS.COMMAND_FAILED, 'error');
+    };
+    void create(spot, refuse).then((lineId) => {
+      setBusy(false);
+      if (lineId === 'refused') return;
+      if (mounted.current) {
+        trackDialogComplete('import');
+        closeDialog();
+      }
+      if (lineId !== null) showNewLine(lineId, fromData ? 'data' : 'survey');
+    });
+  };
+  // Ctrl+Enter creates from anywhere in the form: Tab moves between cells in
+  // the shots table, so the keyboard has no other way out of it to the button.
+  // What is still being typed is taken in first, as clicking the button would:
+  // a cell as plain Enter commits it, which keeps the editor open on a value
+  // the column refuses (then nothing is created); any other field by leaving it.
+  const submitRef = useRef(handleSubmit);
+  submitRef.current = handleSubmit;
+  const submitFromKeyboard = (e: ReactKeyboardEvent) => {
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey) || e.nativeEvent.isComposing) return;
+    e.preventDefault();
+    // Not the grid's too: there Ctrl+Enter is a line break (Alt+Enter still is).
+    e.stopPropagation();
+    if (e.repeat) return;
+    const field = document.activeElement;
+    const cellOpen = () => gridBoxRef.current?.querySelector('textarea') ?? null;
+    const cell = cellOpen();
+    if (cell && cell === field) {
+      cell.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    } else if (field instanceof HTMLInputElement) {
+      field.blur();
+      field.focus({ preventScroll: true });
+    }
+    // A frame later, once what was taken in has rendered.
+    requestAnimationFrame(() => {
+      if (cellOpen() === null) submitRef.current();
+    });
   };
 
   // Track if form has been modified. Any row carrying data counts, including an
@@ -547,13 +644,15 @@ export default function ImportDialog() {
   return (
     <DialogWrapper
       title={t('newSection.title')}
-      onClose={closeDialog}
+      // Not while the line is being created: it could no longer be stopped.
+      onClose={() => { if (!busy) closeDialog(); }}
+      onKeyDown={submitFromKeyboard}
       size={expanded ? 'fullscreen' : '2xl'}
       overflow={expanded ? 'hidden' : 'auto'}
       isDirty={isDirty}
       data-testid="import-line-dialog"
     >
-      <div className={`flex flex-col gap-4 ${expanded ? 'h-full' : ''}`}>
+      <div className={`flex flex-col gap-4 ${expanded ? 'h-full' : ''}`} onKeyDownCapture={submitFromKeyboard}>
         {/* Metadata */}
         <div className="shrink-0 space-y-3">
           <div className="grid grid-cols-2 gap-4">
@@ -609,8 +708,19 @@ export default function ImportDialog() {
               </div>
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-4 empty:hidden">
+          <div className={`grid gap-4 ${wideStart ? '' : 'grid-cols-2'}`}>
             <NewLineSectionSelect value={caveSectionId} onChange={setCaveSectionId} disabled={editingBlocked} />
+            <LineStartField
+              value={start}
+              onChange={(next) => {
+                setStart(next);
+                setSubmitError(null);
+              }}
+              stations={stations}
+              depthIn={firstDepthIn}
+              wide={wideStart}
+              disabled={editingBlocked}
+            />
           </div>
           <CreditPeopleFields
             {...peopleProps}
@@ -662,7 +772,9 @@ export default function ImportDialog() {
           </div>
           <div
             ref={gridBoxRef}
-            className={expanded ? 'min-h-0 flex-1 overflow-hidden' : 'h-[300px] overflow-hidden'}
+            // Shorter in a short window, so the buttons and what they will do
+            // stay on screen under it.
+            className={expanded ? 'min-h-0 flex-1 overflow-hidden' : 'h-[clamp(140px,calc(90vh-420px),300px)] overflow-hidden'}
           >
           <SpreadsheetGrid<Shot>
             columns={columns}
@@ -701,21 +813,24 @@ export default function ImportDialog() {
 
         {/* Actions */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border pt-4">
-          <p className="text-sm text-error" data-testid="import-line-blocker">
-            {blocker}
-          </p>
-          <div className="flex gap-2">
-            <Button onClick={closeDialog} data-testid="import-line-cancel">
+          <div className="min-w-0 space-y-1">
+            <LineStartNote start={start} stations={stations} depthIn={firstDepthIn} wide={wideStart} returnsToData={fromData} />
+            <p className="text-sm text-error empty:hidden" data-testid="import-line-blocker">
+              {blocker}
+            </p>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button onClick={closeDialog} disabled={busy} data-testid="import-line-cancel">
               {t('common.actions.cancel')}
             </Button>
             <Button
               variant="primary"
               onClick={handleSubmit}
               disabled={!submitAllowed}
-              title={nameError ?? (blocker || undefined)}
+              title={nameError ?? (blocker || t('newSection.createShortcut', { shortcut: formatShortcut('Ctrl+Enter') }))}
               data-testid="import-line-create"
             >
-              {t('newSection.create')}
+              {t(busy ? 'newSection.creating' : start?.kind === 'map' ? 'newSection.placeOnMap' : 'newSection.create')}
             </Button>
           </div>
         </div>

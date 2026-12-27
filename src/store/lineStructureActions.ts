@@ -14,12 +14,23 @@ type ExecuteCommand = (
 
 /**
  * Split Line Here (#335) and Combine Lines: the two edits that turn one
- * line into two and two into one; and Create Line and Merge, a new line
- * joined to the survey at a station. Split out of `projectStore.ts` rather
- * than rebaselined (#157), like `projectConfigActions.ts`; both actions are a
- * single undoable backend command run through the store's `executeCommand`.
+ * line into two and two into one; and the two ways to create one, Create Line
+ * (free) and Create Line and Merge (joined to the survey at a station). Split
+ * out of `projectStore.ts` rather than rebaselined (#157), like
+ * `projectConfigActions.ts`; every action is a single undoable backend command
+ * run through the store's `executeCommand`.
  */
 export interface LineStructureActions {
+  /**
+   * Create a free line, as ONE undo step. `caveSectionId` puts it in that
+   * Section (#327); `placement` is where its station 0 goes in the plan
+   * (metres), the local origin without one.
+   */
+  createLine: (
+    data: LineData,
+    caveSectionId?: number | null,
+    placement?: { x: number; y: number } | null
+  ) => Promise<CommandResult>;
   splitLine: (lineId: LineId, at: SplitAt, options: SplitLineOptions) => Promise<CommandResult>;
   /**
    * Combine `other` into `kept`; `kept`'s id, direction and shot ids survive.
@@ -44,6 +55,25 @@ export interface LineStructureActions {
 
 export function createLineStructureActions(executeCommand: ExecuteCommand): LineStructureActions {
   return {
+    createLine: (data, caveSectionId, placement) =>
+      executeCommand(
+        'create_line',
+        {
+          name: data.name,
+          surveyor: data.surveyor,
+          date: data.date,
+          color: data.color,
+          direction: data.direction,
+          quality: data.quality,
+          shots: data.shots,
+          caveSectionId: caveSectionId ?? null, // the New Line dialog's target Section (#327)
+          placement: placement ? [placement.x, placement.y] : null,
+        },
+        {
+          purpose: 'add line to project',
+          fields: { name: data.name ?? 'unnamed', shot_count: data.shots?.length ?? 0 },
+        }
+      ),
     splitLine: (lineId, at, options) =>
       executeCommand('split_line', { lineId, at, options }, { purpose: 'split line', fields: { lineId } }),
     combineLines: async (kept, other, options) =>

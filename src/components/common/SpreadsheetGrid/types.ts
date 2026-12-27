@@ -117,6 +117,8 @@ export interface CellMarks {
   current?: readonly [number, number];
 }
 
+export type GridScrollAlign = 'auto' | 'center' | 'top';
+
 /** Host request to bring a cell into view and make it active. A new `nonce`
  *  re-fires the same target. */
 export interface GridScrollRequest {
@@ -124,7 +126,7 @@ export interface GridScrollRequest {
   colKey?: string;
   /** 'auto' = minimum scroll (default); 'center' = centre the row; 'none' =
    *  leave the scroll position alone (columns too), the cell in view or not. */
-  align?: 'auto' | 'center' | 'none';
+  align?: GridScrollAlign | 'none';
   /** Scroll here first (the browser clamps it), e.g. to where the user left the
    *  grid; `align` then brings the cell into view from there. */
   position?: { left: number; top?: number };

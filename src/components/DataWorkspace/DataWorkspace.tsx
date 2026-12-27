@@ -26,11 +26,14 @@ import { DataNavContext, useDataNavigation } from './useDataNavigation';
 import { useDataEditing } from './useDataEditing';
 import { DataTintContext, useDataTint } from './useDataTint';
 import { DataWorkspaceToolbar } from './DataWorkspaceToolbar';
+import { DataEmptyProject } from './DataEmptyProject';
 import { DataSortBar } from './DataSortBar';
 import { DataReadOnlyBanner } from './DataReadOnlyBanner';
 import { DataNotices } from './DataNotices';
 import { DataStatusBar } from './DataStatusBar';
 import { DataGrid } from './DataGrid';
+import { unmatchedText } from './editedRows';
+import { keepKeyboardInData } from './keepKeyboard';
 import type { SelectionSummary } from './selectionSummary';
 import './DataWorkspace.css';
 import './projectReset';
@@ -51,7 +54,7 @@ interface EmptyAction {
   onClick: () => void;
 }
 
-const EMPTY_ACTION_CLASS = 'rounded border border-border px-2 py-0.5 text-xs text-text-primary hover:bg-accent-10';
+const EMPTY_ACTION_CLASS = 'rounded border border-solid border-border px-2 py-0.5 text-xs text-text-primary hover:bg-accent-10';
 
 /** The keyboard is somewhere the user put it: a field, the toolbar, a menu or
  *  a dialog. Entry focus never takes it from there. */
@@ -116,12 +119,23 @@ export function DataWorkspace() {
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
       revealRowKeys: s.revealRowKeys,
+      addedLineId: s.addedLineId,
+      filterRun: s.filterRun,
+      sortRun: s.sortRun,
     })),
   );
+  // Built on the list shown before, so an edit does not take rows away. That
+  // list is read, not subscribed to: committing the new one changes nothing.
   const view = useMemo(
-    () => (model ? buildDataView(model.rows, model.columns, model.ctx, viewInput) : null),
+    () =>
+      model
+        ? buildDataView(model.rows, model.columns, model.ctx, viewInput, useDataWorkspaceStore.getState().applied)
+        : null,
     [model, viewInput],
   );
+  useLayoutEffect(() => {
+    if (view) useDataWorkspaceStore.getState().setApplied(view.applied);
+  }, [view]);
 
   const [partners, setPartners] = useState<ReadonlySet<string>>(() => new Set());
   const setHoveredPartners = useCallback((keys: readonly string[] | null) => {
@@ -170,21 +184,29 @@ export function DataWorkspace() {
       grid.focus({ preventScroll: true });
     }
   }, [hasRows]);
+  // The grid went away under the keyboard: the message has it now.
+  const hadRows = useRef(hasRows);
+  useEffect(() => {
+    if (hadRows.current && !hasRows) keepKeyboardInData();
+    hadRows.current = hasRows;
+  }, [hasRows]);
 
   const onKeyDown = useCallback(
     (e: KeyboardEvent<HTMLDivElement>) => {
       if (e.defaultPrevented || !e.altKey || e.ctrlKey || e.metaKey || isTypingTarget(e.target)) return;
       const action = e.code === 'KeyM' ? 'map' : e.code === 'KeyS' ? 'survey' : null;
       if (!action || !model) return;
+      // Only a row that is listed: with an empty list, the one remembered from
+      // before is nowhere to be seen.
       const key = useDataWorkspaceStore.getState().activeRowKey;
-      const row = key ? model.rowByKey.get(key) : undefined;
+      const row = view?.rows.find((r) => r.key === key);
       if (!row) return;
       e.preventDefault();
       e.stopPropagation();
       if (action === 'map') nav.showOnMap(row);
       else nav.openInSurvey(row);
     },
-    [model, nav],
+    [model, view, nav],
   );
 
   const viewHasEntities = useMemo(() => view?.rows.some((r) => r.kind !== 'line') ?? false, [view]);
@@ -192,7 +214,7 @@ export function DataWorkspace() {
   if (!project || !model || !view) {
     body = <EmptyState message={t('dataWorkspace.empty.noProject')} />;
   } else if (model.rows.length === 0) {
-    body = <EmptyState message={t('dataWorkspace.empty.noLines')} />;
+    body = <DataEmptyProject />;
   } else if (view.rows.length === 0 || (viewInput.collapsedLines.length === 0 && !viewHasEntities)) {
     const why = emptyViewReason(view, viewInput);
     const query = viewInput.search.query;
@@ -207,12 +229,23 @@ export function DataWorkspace() {
           ? {
               showAllRows: {
                 label: t('dataWorkspace.empty.showAllRows'),
-                onClick: () => useDataWorkspaceStore.getState().setSearch({ onlyMatchingRows: false }),
+                onClick: () => {
+                  useDataWorkspaceStore.getState().setSearch({ onlyMatchingRows: false });
+                  keepKeyboardInData();
+                },
               },
             }
           : {})}
         {...(why.filters
-          ? { clearFilters: { label: t('dataWorkspace.empty.clearFilters'), onClick: () => useDataWorkspaceStore.getState().clearFilters() } }
+          ? {
+              clearFilters: {
+                label: t('dataWorkspace.empty.clearFilters'),
+                onClick: () => {
+                  useDataWorkspaceStore.getState().clearFilters();
+                  keepKeyboardInData();
+                },
+              },
+            }
           : {})}
       />
     );
@@ -245,6 +278,11 @@ export function DataWorkspace() {
               onKeyDown={onKeyDown}
             >
               <DataWorkspaceToolbar />
+              {/* Mounted before its text changes, or it goes unread: the chip that
+                  shows the same comes and goes with an edit in the table. */}
+              <div className="sr-only" role="status" data-testid="data-edited-status">
+                {view && unmatchedText(t, view)}
+              </div>
               <DataSortBar />
               {editingBlocked && project && <DataReadOnlyBanner />}
               <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">

@@ -17,7 +17,7 @@
  * Out-of-range rows are ignored (a `scrollTo` nonce is still consumed).
  */
 import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import { HEADER_HEIGHT, ROW_HEIGHT, type GridScrollRequest, type GridSelection } from './types';
+import { HEADER_HEIGHT, ROW_HEIGHT, type GridScrollAlign, type GridScrollRequest, type GridSelection } from './types';
 import { revealOffset } from './gridGeometry';
 
 export interface GridScrollRequestDeps {
@@ -30,7 +30,7 @@ export interface GridScrollRequestDeps {
   setSelection: Dispatch<SetStateAction<GridSelection>>;
   /** Drop the "selected via the gutter" intent (Delete = clear, not delete rows). */
   clearRowIntent: () => void;
-  scrollRowIntoView: (row: number, align: 'auto' | 'center') => void;
+  scrollRowIntoView: (row: number, align: GridScrollAlign) => void;
   scrollColIntoView: (colIdx: number) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
 }

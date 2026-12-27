@@ -15,9 +15,9 @@ import type { Line, LineId } from '../../types/project';
 import type { Section } from '../../types/ipc/Section';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
-import { trackDialogComplete } from '../../utils/telemetry';
+import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import { ToolGlyph } from './toolIcons';
-import { EyeIcon, EyeOffIcon, LayersIcon, PencilIcon, TrashIcon } from './icons';
+import { EyeIcon, EyeOffIcon, LayersIcon, PencilIcon, PlusIcon, TrashIcon } from './icons';
 
 /** The fields of a ContextMenu row these builders fill. */
 export interface SectionMenuItem {
@@ -150,7 +150,8 @@ export function caveSectionLineMenuItems(
   ];
 }
 
-/** The menu of a Section header: Rename, Colour..., Apply Colour to Lines,
+/** The menu of a Section header: Add Line to Section... (New Line with this
+ *  Section filled in, #920), Rename, Colour..., Apply Colour to Lines,
  *  Hide / Show on Map, Zoom to Section and Delete Section (its lines stay,
  *  ungrouped). Zoom to Section is off while the Section is hidden: there is
  *  nothing drawn to frame. */
@@ -168,6 +169,15 @@ export function caveSectionHeaderMenuItems(
   const store = () => useProjectStore.getState();
   const dot = <span className="inline-block w-3 h-3 rounded-full" style={{ backgroundColor: section.color }} />;
   return [
+    {
+      label: t('caveSections.menu.addLine'),
+      icon: <PlusIcon size={16} />,
+      action: () => {
+        setSource('sections-panel');
+        useUIStore.getState().openDialog('import', { caveSectionId: sectionId });
+      },
+    },
+    { label: '', action: () => {}, separator: true },
     {
       label: t('caveSections.menu.rename'),
       icon: <PencilIcon size={16} />,

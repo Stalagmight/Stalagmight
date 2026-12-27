@@ -57,6 +57,9 @@ export function Harness({ model }: { model: DataModel }) {
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
       revealRowKeys: s.revealRowKeys,
+      addedLineId: s.addedLineId,
+      filterRun: s.filterRun,
+      sortRun: s.sortRun,
     })),
   );
   const view = useMemo(() => buildDataView(model.rows, model.columns, model.ctx, state), [model, state]);
