@@ -55,9 +55,16 @@ Windows has no such signals, and Linux does not loop.
 
   ```bash
   TELEMETRY_ENDPOINT=http://localhost/dummy cargo test --manifest-path src-tauri/Cargo.toml \
-    --features telemetry --test macos_fault_signals
+    --workspace --features telemetry --test macos_fault_signals
   ```
 
+- Run the crash tests from a shell without an `EXIT` trap. On macOS, Bash installs
+  handlers for terminating signals when it sets this trap. Across exec the handlers
+  reset but their masks can survive. Rust std queries each disposition and reuses
+  its mask. On the hosted Mac both masks were `0x63807efb` with the trap and zero
+  without it. The focused script sets its cleanup trap only in the log reader.
+  A launch with any nonempty handler mask still gets `BlocksMore` and no changes,
+  because those bits can explicitly block a second fault despite `SA_NODEFER`.
 - **Never check `SA_RESETHAND` by reading it back.** macOS reports `SA_NODEFER` from
   `sigaction` but leaves `SA_RESETHAND` out, so a correct install looks wrong. Only how a
   process ends is proof.

@@ -244,7 +244,13 @@ mod macos {
             segv: Ok(()),
             bus: Ok(()),
         };
-        assert_eq!(outcome, both, "std's handler must be recognised");
+        assert_eq!(
+            outcome,
+            both,
+            "std's handler must be recognised (sa_mask: SIGSEGV={:#x}, SIGBUS={:#x})",
+            installed(libc::SIGSEGV).sa_mask,
+            installed(libc::SIGBUS).sa_mask,
+        );
     }
 
     #[inline(never)]

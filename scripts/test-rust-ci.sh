@@ -59,22 +59,28 @@ case "${1:-}" in
         ;;
       *) echo "Focused tests require a macOS or Windows runner" >&2; exit 2 ;;
     esac
-    log=$(mktemp)
-    trap 'rm -f "$log"' EXIT
-    "${command[@]}" --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
-    if [[ "$RUNNER_OS" == macOS ]]; then
-      # A target of its own: the crash cases need the main thread, which libtest
-      # never runs a test on.
-      "${command[@]}" --test macos_fault_signals | tee -a "$log"
-    fi
-    # Cargo succeeds for zero matching tests. Check each group and the named
-    # platform cases so renames cannot silently remove coverage.
-    for pattern in "${filters[@]}" "${required[@]}"; do
-      if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
-        echo "No passing $RUNNER_OS test for $pattern" >&2
-        exit 1
+    # On macOS an EXIT trap in the launching shell leaves a nonempty
+    # SIGSEGV/SIGBUS mask across exec. Rust inherits it, so harden() correctly
+    # refuses both handlers. Keep cleanup in the log reader, away from Cargo.
+    {
+      "${command[@]}" --lib "${args[@]}" --color never "${filters[@]}" || exit $?
+      if [[ "$RUNNER_OS" == macOS ]]; then
+        # The crash cases need the main thread, which libtest never runs a test on.
+        "${command[@]}" --test macos_fault_signals
       fi
-    done
+    } | (
+      log=$(mktemp)
+      trap 'rm -f "$log"' EXIT
+      tee "$log"
+      # Cargo succeeds for zero matching tests. Check each group and the named
+      # platform cases so renames cannot silently remove coverage.
+      for pattern in "${filters[@]}" "${required[@]}"; do
+        if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
+          echo "No passing $RUNNER_OS test for $pattern" >&2
+          exit 1
+        fi
+      done
+    )
     exit 0
     ;;
   app|core)
