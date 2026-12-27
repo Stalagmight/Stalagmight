@@ -9,7 +9,7 @@
 use std::path::Path;
 use std::sync::OnceLock;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// Pretends a location in a debug build, on any platform (`read_only_volume` or
@@ -17,7 +17,7 @@ use ts_rs::TS;
 /// image. A release build ignores it.
 pub const RUN_LOCATION_ENV: &str = "STALAGMIGHT_RUN_LOCATION";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]
 pub enum RunLocation {
     /// Anywhere the app can stay. The only answer on Linux and Windows: an

@@ -24,6 +24,7 @@ use ts_rs::TS;
 
 use stalagmight_lib::commands::app_update::{AppUpdateInstallError, AppUpdateStatus};
 use stalagmight_lib::commands::mnemo::MnemoError;
+use stalagmight_lib::commands::run_location::RunLocation;
 use stalagmight_lib::config::{
     AngleUnit, ColorTheme, GasUnits, IssueCombine, LengthUnit, OverlapMode, ReservePreset,
     ShortcutFeedback, SyntacticHighlightLevel, SyntacticHighlightPreset, ThemeMode, UpdateTrack,
@@ -252,6 +253,7 @@ fn checked() -> Vec<Check> {
         UndoMode,
         UpdateResult,
         UpdateTrack,
+        RunLocation,
         VirtualShotMode,
         Visibility,
         WarningSeverity,

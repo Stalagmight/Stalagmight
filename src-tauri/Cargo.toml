@@ -204,7 +204,7 @@ tauri-plugin-single-instance = "~2.3.7"
 [target.'cfg(all(not(target_os = "android"), not(target_os = "ios")))'.dependencies]
 serialport = { version = "4.10.1", default-features = false }
 
-# System calls std has no API for, each behind a small `sys` module.
+# For the macOS system calls std has no API for (the `sys` modules).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
 
