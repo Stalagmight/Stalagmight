@@ -1,8 +1,8 @@
 # Rust Linting & Formatting Policy
 
 This repo runs a deliberately strict Rust lint + format policy whose primary job
-is to **catch AI-generated-code smells** before they land. Both gates run in the
-CI `check` job and must be green to merge.
+is to **catch AI-generated-code smells** before they land. CI runs formatting in `tooling`
+and Clippy in `rust-checks`. Both feed the combined `check` result.
 
 | Gate | Command | Config |
 |------|---------|--------|
@@ -15,8 +15,8 @@ Run `cargo fmt` and `cargo clippy` locally before pushing (they're in the
 ## Formatting: rustfmt scope and adoption
 
 `cargo fmt` is the formatter for the **`src-tauri` workspace** (the
-`stalagmight` app package plus the eight member crates under
-`src-tauri/crates/`), enforced in CI: the `check` job runs
+`stalagmight` app package plus the member crates under
+`src-tauri/crates/`), enforced in CI. The `tooling` job runs
 `cargo fmt --manifest-path src-tauri/Cargo.toml --check` and then the same
 check in a loop over `src-tauri/crates/*/Cargo.toml`, failing on any drift.
 Run `cargo fmt` (root + the same loop, without `--check`) to fix formatting
@@ -26,16 +26,16 @@ pinned; do **not** add nightly-only keys (they'd diverge local vs CI).
 
 **Why a loop and not `--all`:** `cargo fmt --all` formats every *path
 dependency* as well as the workspace members, which would reformat the
-deliberately-unformatted vendored `src-tauri/vendor/compass_data` crate. The
+deliberately-unformatted vendored crates under `src-tauri/vendor/`. The
 per-manifest loop touches exactly the workspace's own packages.
 
 **Scope:** the gate formats the `stalagmight` package and the workspace
 members. The separate first-party `scripts/lib/slice-rs` helper crate and the
-vendored, locally-patched `src-tauri/vendor/compass_data` path-dependency are
-**not** gated (vendored code is left as-is on purpose; `compass_data` is also
-explicitly kept out of the workspace via `[workspace] exclude`, so
-`--workspace` commands never touch it) - don't assume `cargo fmt` touched
-them.
+vendored, locally-patched path-dependencies under `src-tauri/vendor/`
+(`compass_data`, and `igrf` carrying the IGRF-14 model) are **not** gated
+(vendored code is left as-is on purpose; both are also explicitly kept out of
+the workspace via `[workspace] exclude`, so `--workspace` commands never touch
+them) - don't assume `cargo fmt` touched them.
 
 The crate was adopted into rustfmt in one mechanical commit (recorded in
 `.git-blame-ignore-revs`, so `git blame` skips it - wire it locally once with
@@ -91,6 +91,21 @@ exemptions don't go stale. When you add a test that uses a new denied lint
 > Do **not** introduce `clippy.toml` `allow-*-in-tests` - it conflicts with the
 > ~90 existing test-module `#[expect]` attributes (it suppresses the lint,
 > leaving them unfulfilled). Follow the existing idiom.
+
+## The frozen legacy crate
+
+`src-tauri/crates/legacy` (`stalagmight-legacy`) is a frozen copy of the 0.6.0
+model and SQLite reader, kept so old `.stalx` files open exactly as 0.6.0 opened
+them (docs/plans/2026-11-20_station-graph-model.md, section 7.1). It is a
+workspace member, so fmt, clippy (every deny-level lint) and the file-size
+ratchet gate it like any other crate. Its only exception: the two frozen modules
+(`models`, `persistence`) carry
+`#[expect(clippy::pedantic, clippy::style, clippy::complexity)]` on their `mod`
+declarations in `lib.rs`, because the copy keeps the warnings the live crates
+have and is never edited to satisfy a lint. The crate's own API and tests get
+no such exemption. Unlike `vendor/compass_data` it is not excluded from
+anything: the copied files are all under the ratchet's warn line once their
+tests are stripped, and a frozen file cannot grow.
 
 ## Extending the policy: measure, don't vibe
 

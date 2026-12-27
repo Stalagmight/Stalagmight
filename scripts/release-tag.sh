@@ -25,7 +25,7 @@ set -euo pipefail
 #     left under [Unreleased] to ship unannounced
 #
 # It creates a local tag and stops. Pushing is the irreversible step - it starts
-# a paid three-platform build and, for a bare vX.Y.Z, publishes as "Latest" - so
+# a three-platform build and, for a bare vX.Y.Z, publishes as "Latest" - so
 # it stays a deliberate act, printed as the next step rather than done for you.
 #
 # The version files deliberately stay at the plain X.Y.Z for a candidate: the

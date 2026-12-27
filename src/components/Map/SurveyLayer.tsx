@@ -1,6 +1,6 @@
 import type { Map as MaplibreMap, MapMouseEvent, ExpressionSpecification } from 'maplibre-gl';
 import type * as maplibregl from 'maplibre-gl';
-import type { LoopClosure, Section, SectionId, ShotId, Station, StationRef } from '../../types/project';
+import type { LoopClosure, Line, LineId, ShotId, Station, StationRef } from '../../types/project';
 import type { Config, GpsOrigin, DecimalPrecision } from '../../types/config';
 import type { RouteLeg } from '../../types/ipc.generated';
 import { isNonInteractiveTool } from '../../utils/toolUtils';
@@ -8,7 +8,8 @@ import type { ToolType } from '../../store/uiStore';
 import type { StationLabelMode } from '../../store/displaySelectors';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
-import { selectActiveSurveyData } from '../../store/geometrySelectors';
+import { mapHiddenLines, selectMapSurveyView } from '../../store/sectionVisibility';
+import { gasRouteFeatures } from './surveyLayer/gasRouteFeatures';
 import { surveyDataFromLegacy } from '../../types/survey-data';
 import { hasLiveStyle } from './mapUtils';
 import { buildGhostFeatures } from './surveyLayer/ghostFeatures';
@@ -17,8 +18,9 @@ import {
   resolveShotDisplayColor,
   resolveStationDisplayColor,
   type DepthRange,
+  type OverlayColorInput,
   type DisplayColorContext,
-  type GhostSectionData,
+  type GhostLineData,
 } from './surveyLayer/displayColor';
 import {
   SurveyGeometryIndex,
@@ -40,10 +42,15 @@ import { DragGhostController } from './surveyLayer/dragGhostController';
 import type { GhostRenderData } from './surveyLayer/customRender/surveyGhostLayer';
 import { buildGhostRenderData } from './surveyLayer/dragGhostData';
 import { padProbeBox, type ProbeGeometry } from './surveyLayer/hitProbe';
-import { computeIssueSeverity, type IssueSeverity } from './surveyLayer/severity';
+import { resolveIssueRender, withIssueOverride, type IssueRender, type IssueRenderInput } from './surveyLayer/issueScore';
+import { closureLineColor } from './surveyLayer/issueColor';
+import { loopClosureFeatures } from './surveyLayer/loopClosureLines';
+import type { IssueScalePreview } from './colorScale/useIssueScale';
 import { SurveyCustomController, buildCustomDimState, type CustomRenderExclusion } from './surveyLayer/customRender/controller';
+import { activeStationSeverity } from './surveyLayer/customRender/tessellate';
 import { SurveyLabelController } from './surveyLayer/customRender/labelController';
 import { overlayInputFrom } from './surveyLayer/customRender/overlayColor';
+import { sameColorScaleInput, type ColorScaleInput } from '../../utils/palettes/scale';
 import { MeasurePathController } from './surveyLayer/customRender/measurePathController';
 import { isStyleRestoring, onStyleRestored } from './surveyLayer/customRender/styleRestore';
 import type { MeasurePathRenderData } from './surveyLayer/customRender/surveyMeasurePathLayer';
@@ -54,7 +61,6 @@ import {
 } from './surveyLayer/customRender/measurePathTessellate';
 import { packCssColor } from './surveyLayer/customRender/colorPack';
 import type { SurveyData } from '../../types/survey-data';
-import type { ProjectWarning } from '../../types/commands';
 import { getMapThemeColors, type MapThemeColors } from '../../utils/themeColors';
 import {
   distanceColorExpression,
@@ -68,26 +74,26 @@ import {
   GAS_FAR,
   type GasReachFeatureState,
 } from '../../utils/gasReach';
-import { metersToMapCoords } from '../../utils/coordinates';
-import { getErrorColor } from '../../utils/colors';
 import { trackNav } from '../../utils/telemetry';
-import { FEATURE_ID_STRIDE, sectionIdFromKey } from '../../utils/ids';
+import { FEATURE_ID_STRIDE, lineIdFromKey } from '../../utils/ids';
 import { MEASURE_TINT } from '../../utils/measurePath';
 import { watchDevicePixelRatio } from '../../utils/dprWatcher';
 import { attachLongPressTouch } from '../../utils/longPressTouch';
 import { clearFeatureCountsForPrefix } from '../../utils/memoryProbe';
 import { shouldSuppressMapError, type MapErrorEventLike } from './surveyLayer/mapErrors';
-import { diffRemovedSectionIds } from './surveyLayer/sectionDiff';
-import { InteractOverlayHideController, overlayPaintDigest, overlayTouchesRemovedSections } from './surveyLayer/interactOverlayHide';
+import { diffDroppedLineIds } from './surveyLayer/lineDiff';
+import { collectVisibleColocatedDragStations } from './hiddenColocated';
+import { InteractOverlayHideController, overlayPaintDigest, overlayTouchesRemovedLines } from './surveyLayer/interactOverlayHide';
+import { raisedLineOf } from './surveyLayer/raisedLine';
 import type { SemanticMapTarget } from './surveyLayer/semanticTarget';
 import { SemanticTargetPreference } from './surveyLayer/semanticTargetPreference';
 
 export interface SurveyLayerCallbacks {
   onStationClick?: (ref: StationRef, event: MapMouseEvent) => void;
-  onShotClick?: (sectionId: SectionId, shotId: ShotId, event: MapMouseEvent) => void;
+  onShotClick?: (lineId: LineId, shotId: ShotId, event: MapMouseEvent) => void;
   onEmptyClick?: (event: MapMouseEvent) => void;
   onStationHover?: (ref: StationRef | null) => void;
-  onShotHover?: (shot: { sectionId: SectionId; shotId: ShotId } | null) => void;
+  onShotHover?: (shot: { lineId: LineId; shotId: ShotId } | null) => void;
   onFeatureHover?: ((isHovering: boolean) => void) | undefined;
   /** `alongT` is where on the shot the click landed, 0..1 from the from-station.
    *  A shot is a straight 3D segment, so the fraction along its planimetric
@@ -95,7 +101,7 @@ export interface SurveyLayerCallbacks {
    *  straight through by `shot.length`. */
   onContextMenu?: (
     target: { type: 'station'; ref: StationRef }
-      | { type: 'shot'; sectionId: SectionId; shotId: ShotId; alongT: number } | null,
+      | { type: 'shot'; lineId: LineId; shotId: ShotId; alongT: number } | null,
     event: MapMouseEvent
   ) => void;
   /** Called when user clicks near a hidden station (for toast feedback) */
@@ -115,7 +121,7 @@ export interface SurveyLayerCallbacks {
  * For better performance with large datasets, this could be
  * replaced with deck.gl layers.
  */
-export type { GhostSectionData } from './surveyLayer/displayColor';
+export type { GhostLineData } from './surveyLayer/displayColor';
 
 export default class SurveyLayer {
   private map: MaplibreMap;
@@ -140,9 +146,9 @@ export default class SurveyLayer {
   // NOTE: the former dedicated survey-shots-hitbox / survey-stations-hitbox
   // layers were removed (#mem budget). Each was a full unfiltered duplicate
   // vertex bucket of its bulk source (~75k line segments / ~90k points) built
-  // solely to gate hit-testing. The candidate-section gate now queries the
+  // solely to gate hit-testing. The candidate-line gate now queries the
   // VISIBLE shots/stations layers with a padded probe box that reproduces the
-  // old hit tolerance exactly - see hitCandidateSections().
+  // old hit tolerance exactly - see hitCandidateLines().
   // Gas route highlight (#233): the picked penetration route drawn over the survey - one line
   // layer, swum legs at full opacity and jump legs faded via a data-driven line-opacity (#243).
   private gasRouteLayerId = 'survey-gas-route';
@@ -154,6 +160,9 @@ export default class SurveyLayer {
 
   // Config storage with fallback defaults for when config is null (initial load)
   private config: Config | null = null;
+  /** Stroke ring width of a station marker, px (zero-datum: 2x, like the radius). */
+  private static readonly STATION_STROKE_PX = 1;
+
   private static readonly DEFAULTS = {
     station: { radius: 4, hit_area: 10, hover_radius: 6, selection_radius: 5 },
     shot: { width: 2, hit_area: 8, hover_width: 4, selection_width: 3 },
@@ -165,11 +174,12 @@ export default class SurveyLayer {
   private hoveredStationId: string | null = null;
   private hoveredShotId: string | null = null;
   private snappedStationId: string | null = null;
-  private hoveredSectionId: string | null = null;
-  private selectedSectionId: string | null = null;
+  private hoveredLineId: string | null = null;
+  private selectedLineId: string | null = null;
+  private previewLineIds: readonly LineId[] = [];
   private highlightedStationIds: string[] = [];
-  // Multi-section hover for Move Segment tool (highlights all connected sections)
-  private hoveredSegmentSectionIds: string[] = [];
+  // Multi-line hover for Move Segment tool (highlights all connected lines)
+  private hoveredSegmentLineIds: string[] = [];
 
   // Cached reference-shots visibility (custom renderer + labels + measure path
   // read it to hide/show reference legs).
@@ -211,11 +221,11 @@ export default class SurveyLayer {
    */
   private baseCursorForced = false;
 
-  // Anchored section IDs (for fading when Move Segment tool is active)
-  private anchoredSectionIds: Set<number> = new Set();
+  // Anchored line IDs (for fading when Move Segment tool is active)
+  private anchoredLineIds: Set<number> = new Set();
 
   // Immovable feature IDs for Move Station / Move Shot tools
-  // (per-feature granularity, unlike anchoredSectionIds which is per-section)
+  // (per-feature granularity, unlike anchoredLineIds which is per-line)
   private immovableStationFeatureIds: Set<number> = new Set();
   private immovableShotFeatureIds: Set<number> = new Set();
 
@@ -243,15 +253,14 @@ export default class SurveyLayer {
    * guarantee documented on the useLayoutEffect site in MapCanvas.
    */
   private pendingUpdateArgs: {
-    sections: Section[];
+    lines: Line[];
     stations: Station[];
     loopClosures: LoopClosure[] | undefined;
     gpsOrigin: GpsOrigin | null;
     showDepthGradient: boolean;
     depthRange: DepthRange;
     precision: DecimalPrecision | undefined;
-    showIssueSeverity: boolean;
-    warnings: ProjectWarning[];
+    issueInput: IssueRenderInput | null;
   } | null = null;
   private updateScheduled = false;
   /** Coalesced-call counter, surfaced to memory probe for instrumentation. */
@@ -323,24 +332,41 @@ export default class SurveyLayer {
   private showDepthGradient: boolean = false;
   private depthRange: DepthRange = { min: 0, max: 50 };
 
-  // Issue-severity coloring mode (#22). Like showDepthGradient, cached so the
-  // lazy-labels zoom rebuild and theme rebuild re-fire with the same mode.
-  private showIssueSeverity: boolean = false;
-  private cachedWarnings: ProjectWarning[] = [];
+  // Survey Issues colouring + Errors labels (#22). Like showDepthGradient, cached
+  // so the theme rebuild re-fires with the same mode.
+  private issueInput: IssueRenderInput | null = null;
+  // The input update() last passed, and a live cog preview standing in for its
+  // scale / palette (`issueInput` is the two combined).
+  private committedIssueInput: IssueRenderInput | null = null;
+  private issueOverride: IssueScalePreview | null = null;
+  private issueFrame: number | null = null;
 
   // Distance-gradient overlay (#34). feature-state based so re-root needs no
   // feature rebuild; re-applied after source rebuilds because endApplyFeatures
   // clears state before tile IDs can be reused for different merged groups.
   private distanceMode: boolean = false;
   private distanceState: DistanceFeatureState | null = null;
+  // The user's depth / distance palette + Levels range (legend cog). Null = the
+  // theme ramp over the data extent: the pre-palette colours, byte for byte.
+  private depthScale: ColorScaleInput | null = null;
+  private distanceScale: ColorScaleInput | null = null;
+  // Live preview (palette hover / Levels drag): the latest preview scales,
+  // coalesced to one recolour per animation frame, and whether the buffers hold
+  // preview colours that the next setColorScales must replace exactly.
+  private pendingPreview: { depth: ColorScaleInput | null; distance: ColorScaleInput | null } | null = null;
+  private previewFrame: number | null = null;
+  private previewShown = false;
   // Gas reachable-frontier overlay (#38). Same feature-state mechanics as the
   // distance gradient (own `gasReach` key); mutually exclusive with it (both own
   // the shots/stations color paint), enforced upstream in uiStore.
   private gasReachMode: boolean = false;
   private gasReachState: GasReachFeatureState | null = null;
+  // An overlay changed while the style was gone, so the survey still shows the
+  // old overlay colours: the style restore redraws it.
+  private overlayMissedStyle = false;
   // Plan-mode idle tint (#395 revision): true while Plan is active but no gas
   // origin has been chosen yet - the whole survey renders the gas ramp's dim far
-  // color instead of leaking section colors under the gas scheme. Driven by
+  // color instead of leaking line colors under the gas scheme. Driven by
   // MapCanvas (setPlanIdleTint); yields to a real gas field via isPlanIdleActive().
   private planIdleTint: boolean = false;
   // Gas route highlight (#233): the current picked-route legs. Re-applied after every source
@@ -357,7 +383,7 @@ export default class SurveyLayer {
   private themeColors: MapThemeColors = getMapThemeColors();
 
   // Cached input data for the theme rebuild / drag-preview / hit-test paths.
-  private cachedSections: Section[] = [];
+  private cachedLines: Line[] = [];
   private cachedStations: Station[] = [];
   private cachedLoopClosures: LoopClosure[] | undefined;
   private cachedPrecision: DecimalPrecision | undefined;
@@ -384,11 +410,16 @@ export default class SurveyLayer {
 
   // SoA survey data + geometry resolver for the last applied build (#mem).
   // The resolver serves per-item hit-testing over merged features and the
-  // interact overlay's geometry/color lookups. `cachedIssueSeverity` mirrors
-  // the severity arrays the build used so overlay colors match exactly.
+  // interact overlay's geometry/color lookups. `cachedIssueRender` holds the
+  // issue scores the build used so overlay colors match exactly.
   private cachedSurveyData: SurveyData | null = null;
   private geoIndex: SurveyGeometryIndex | null = null;
-  private cachedIssueSeverity: IssueSeverity | undefined;
+  private cachedIssueRender: IssueRender | null = null;
+  private hiddenLines: ReadonlySet<number> = new Set();
+  /** Hidden-line set as of the last completed `flushUpdate`, used to diff
+   *  newly hidden lines even if a synchronous `resyncCustomRenderFromStore`
+   *  updated `hiddenLines` before the coalesced flush microtask ran. */
+  private lastFlushedHiddenLines: ReadonlySet<number> = new Set();
 
   // Flag-gated custom WebGL render prototype (#customRender). No-op unless the
   // `stalagmight_custom_render` gate is on; see surveyLayer/customRender/.
@@ -466,6 +497,15 @@ export default class SurveyLayer {
     update?.();
     // Overlay changes made while the style was gone never reached the rebuilt
     // one (the snapshot predates them); redraw the ones derived from live state.
+    // An overlay switched on or off in the gap redraws the survey too: switching
+    // it off again is a no-op (setDistanceGradient, setGasReach), so nothing else
+    // would until the next survey refresh.
+    this.applyInteractPaint();
+    if (this.overlayMissedStyle) {
+      this.overlayMissedStyle = false;
+      this.resyncCustomRenderFromStore();
+      this.syncCustomDimming();
+    }
     this.lastInteractKey = null;
     this.refreshInteractOverlay();
     this.syncCustomMeasurePath();
@@ -524,11 +564,11 @@ export default class SurveyLayer {
     // Clear hover when in non-interactive tool AND there's stale hover state
     // This is self-healing: handles both transitions (interactive→non-interactive)
     // and missed initial syncs or future refactors
-    if (isNonInteractive && (this.hoveredStationId || this.hoveredShotId || this.hoveredSectionId)) {
+    if (isNonInteractive && (this.hoveredStationId || this.hoveredShotId || this.hoveredLineId)) {
       this.hoveredStationId = null;
       this.hoveredShotId = null;
-      this.hoveredSectionId = null;
-      this.customRender?.setSectionHover([]);
+      this.hoveredLineId = null;
+      this.customRender?.setLineHover([]);
       this.updateVisualState();
 
       // CRITICAL: Also notify callbacks to clear MapCanvas state
@@ -644,7 +684,7 @@ export default class SurveyLayer {
       },
     });
 
-    // Ghost section sources for merge preview
+    // Ghost line sources for merge preview
     this.map.addSource(this.sourceId + '-ghost-shots', {
       type: 'geojson',
       data: {
@@ -687,7 +727,7 @@ export default class SurveyLayer {
     // The dedicated survey-shots-hitbox / survey-stations-hitbox layers were
     // removed (#mem budget): each was a full unfiltered duplicate vertex bucket
     // of its bulk source. Hit-testing now queries the VISIBLE shots/stations
-    // layers with a padded probe box (see hitCandidateSections). The ghost
+    // layers with a padded probe box (see hitCandidateLines). The ghost
     // hitbox layers below stay - they live on the tiny ghost sources and drive
     // the merge-preview debug visualization only.
     //
@@ -726,7 +766,7 @@ export default class SurveyLayer {
 
     // === VISUAL LAYERS ===
 
-    // Ghost section shots layer (dashed, semi-transparent) - rendered first so it's behind everything
+    // Ghost line shots layer (dashed, semi-transparent) - rendered first so it's behind everything
     // Uses config-based line width, updated via updateGhostVisualLayers()
     this.map.addLayer({
       id: this.ghostShotsLayerId,
@@ -740,7 +780,7 @@ export default class SurveyLayer {
       },
     });
 
-    // Ghost section stations layer (semi-transparent)
+    // Ghost line stations layer (semi-transparent)
     // Uses config-based radius, updated via updateGhostVisualLayers()
     this.map.addLayer({
       id: this.ghostStationsLayerId,
@@ -896,17 +936,17 @@ export default class SurveyLayer {
 
     // Process hover update for a given mouse event
     const processHoverUpdate = (e: maplibregl.MapMouseEvent) => {
-      // Padded visible-layer query gates the candidate sections (the layers
+      // Padded visible-layer query gates the candidate lines (the layers
       // already apply visibility + reference filters); the SoA resolver picks
       // the exact shot/station with the same tolerances the old hitbox had (#mem).
-      const { stationSections, shotSections } = this.hitCandidateSections(e.point);
+      const { stationLines, shotLines } = this.hitCandidateLines(e.point);
 
       // Resolve nearest of each type within the hit reach the old hitbox
       // layers gave (station circle radius / shot half line width).
       const stationHitReach = this.getStationHitReach();
       const shotHitReach = this.getShotHitReach();
-      const nearestStation = this.resolveStationAt(e.point.x, e.point.y, stationSections, stationHitReach);
-      const nearestShot = this.resolveShotAt(e.point.x, e.point.y, shotSections, shotHitReach);
+      const nearestStation = this.resolveStationAt(e.point.x, e.point.y, stationLines, stationHitReach);
+      const nearestShot = this.resolveShotAt(e.point.x, e.point.y, shotLines, shotHitReach);
 
       // Determine what to highlight (stations take priority unless suppressed by tool)
       let newHoveredStationId: string | null = null;
@@ -919,11 +959,11 @@ export default class SurveyLayer {
       const suppressShotHover = this.activeTool === 'move_station';
 
       if (nearestStation && !suppressStationHover) {
-        newHoveredStationId = `${nearestStation.ref.section_id}:${nearestStation.ref.station_index}`;
+        newHoveredStationId = `${nearestStation.ref.line_id}:${nearestStation.ref.station_index}`;
       }
       // Show shot hover when no station is hovered (or station was suppressed) and shots not suppressed.
       if (!newHoveredStationId && nearestShot && !suppressShotHover) {
-        newHoveredShotId = `${nearestShot.sectionId}:${nearestShot.shotId}`;
+        newHoveredShotId = `${nearestShot.lineId}:${nearestShot.shotId}`;
       }
 
       // Update state only if changed
@@ -940,8 +980,8 @@ export default class SurveyLayer {
             suppressShotHover,
             stationHitReach,
             shotHitReach,
-            stationCandidateSections: stationSections.size,
-            shotCandidateSections: shotSections.size,
+            stationCandidateLines: stationLines.size,
+            shotCandidateLines: shotLines.size,
           });
         }
         this.hoveredStationId = newHoveredStationId;
@@ -959,7 +999,7 @@ export default class SurveyLayer {
           if (stationChanged) {
             if (newHoveredStationId) {
               const [secId, stIdx] = newHoveredStationId.split(':').map(Number);
-              this.callbacks.onStationHover?.({ section_id: secId!, station_index: stIdx! });
+              this.callbacks.onStationHover?.({ line_id: secId!, station_index: stIdx! });
             } else {
               this.callbacks.onStationHover?.(null);
             }
@@ -968,7 +1008,7 @@ export default class SurveyLayer {
           if (shotChanged) {
             if (newHoveredShotId) {
               const [secId, shId] = newHoveredShotId.split(':').map(Number);
-              this.callbacks.onShotHover?.({ sectionId: secId!, shotId: shId! });
+              this.callbacks.onShotHover?.({ lineId: secId!, shotId: shId! });
             } else {
               this.callbacks.onShotHover?.(null);
             }
@@ -1076,10 +1116,10 @@ export default class SurveyLayer {
    * Both signals are read live rather than pushed in: the ghost is this layer's
    * own (`beginStationDragPreview` / `beginDragPreview` -> `endDragPreview`), and
    * placement mode is uiStore state. Note pointer events precede touch events, so
-   * a placement CONFIRMED by this very touch has already cleared the store by the
-   * time the press is armed; that is what {@link notePlacementConfirmed} bridges,
+   * a placement CONFIRMED by this very touch may have ended by the time the press
+   * is armed; that is what {@link notePlacementConfirmed} bridges,
    * while the store read covers a hold that starts while placement is still armed
-   * (a confirm that bailed, or the next section of a multi-section placement).
+   * (a confirm that bailed, or the next line of a multi-line placement).
    */
   private modalInteractionActive(): boolean {
     return (
@@ -1090,9 +1130,9 @@ export default class SurveyLayer {
   }
 
   /**
-   * Called by MapCanvas when a placement confirms (on `pointerdown`). The store
-   * is already cleared by the time this touch's `touchstart` arms the long-press,
-   * so without this stamp a hold that just placed a station would ALSO open the
+   * Called by MapCanvas when a placement confirms (on `pointerdown`). One with
+   * nothing to wait for is over before this touch's `touchstart` arms the
+   * long-press, so without this stamp a hold that just placed a station would ALSO open the
    * context menu over it. The grace window only needs to outlive the
    * pointerdown->touchstart gap (microseconds plus main-thread jitter); it is kept
    * well under the 500ms hold so it can never eat a deliberate later long-press.
@@ -1110,6 +1150,7 @@ export default class SurveyLayer {
    */
   resetLabelZoomHysteresis(): void {
     if (!hasLiveStyle(this.map)) return;
+    this.customLabels?.resetZoomHysteresis();
     this.resyncCustomRenderFromStore();
   }
 
@@ -1166,9 +1207,9 @@ export default class SurveyLayer {
     const suppressStationClick = this.activeTool === 'move_shot';
     const suppressShotClick = this.activeTool === 'move_station';
 
-    // Padded visible-layer query gates candidate sections; SoA resolver picks
+    // Padded visible-layer query gates candidate lines; SoA resolver picks
     // the exact item (#mem) - same targets/tolerances as the per-feature path.
-    const { stationSections, shotSections } = this.hitCandidateSections(e.point);
+    const { stationLines, shotLines } = this.hitCandidateLines(e.point);
 
     const stationHitReach = this.getStationHitReach();
     const shotHitReach = this.getShotHitReach();
@@ -1177,7 +1218,7 @@ export default class SurveyLayer {
 
     // Stations take priority - resolve nearest station first
     const nearestStation = !suppressStationClick
-      ? this.resolveStationAt(e.point.x, e.point.y, stationSections, stationHitReach)
+      ? this.resolveStationAt(e.point.x, e.point.y, stationLines, stationHitReach)
       : null;
     if (nearestStation) {
       const ref: StationRef = nearestStation.ref;
@@ -1185,9 +1226,9 @@ export default class SurveyLayer {
       if (this.config?.debug?.map?.log_hit_detection) {
         console.log('[HitDetection] Station click', {
           layer: this.stationsLayerId,
-          featureId: `${ref.section_id}:${ref.station_index}`,
+          featureId: `${ref.line_id}:${ref.station_index}`,
           coordinates: e.lngLat,
-          candidateSections: stationSections.size,
+          candidateLines: stationLines.size,
         });
       }
       this.callbacks.onStationClick?.(ref, e);
@@ -1196,19 +1237,19 @@ export default class SurveyLayer {
 
     // Then shots - resolve nearest shot
     const nearestShot = !suppressShotClick
-      ? this.resolveShotAt(e.point.x, e.point.y, shotSections, shotHitReach)
+      ? this.resolveShotAt(e.point.x, e.point.y, shotLines, shotHitReach)
       : null;
     if (nearestShot) {
       // Debug logging - only on click, NOT hover (prevents console spam)
       if (this.config?.debug?.map?.log_hit_detection) {
         console.log('[HitDetection] Shot click', {
           layer: 'survey-shots',
-          featureId: `${nearestShot.sectionId}:${nearestShot.shotId}`,
+          featureId: `${nearestShot.lineId}:${nearestShot.shotId}`,
           coordinates: e.lngLat,
-          candidateSections: shotSections.size,
+          candidateLines: shotLines.size,
         });
       }
-      this.callbacks.onShotClick?.(nearestShot.sectionId, nearestShot.shotId, e);
+      this.callbacks.onShotClick?.(nearestShot.lineId, nearestShot.shotId, e);
       return;
     }
 
@@ -1221,8 +1262,10 @@ export default class SurveyLayer {
    * Same pattern as click handler: stations take priority, uses nearest resolution.
    */
   private handleContextMenu = (e: MapMouseEvent): void => {
-    // Same candidate-section gating + SoA resolution as the click handler.
-    const { stationSections, shotSections } = this.hitCandidateSections(e.point);
+    // A right-click during a placement is MapCanvas's: it cancels it.
+    if (useUIStore.getState().placementMode !== null) return;
+    // Same candidate-line gating + SoA resolution as the click handler.
+    const { stationLines, shotLines } = this.hitCandidateLines(e.point);
 
     const stationHitReach = this.getStationHitReach();
     const shotHitReach = this.getShotHitReach();
@@ -1230,16 +1273,16 @@ export default class SurveyLayer {
     if (this.semanticTargetPreference.handleContextMenu(e, stationHitReach, shotHitReach)) return;
 
     // Stations take priority
-    const nearestStation = this.resolveStationAt(e.point.x, e.point.y, stationSections, stationHitReach);
+    const nearestStation = this.resolveStationAt(e.point.x, e.point.y, stationLines, stationHitReach);
     if (nearestStation) {
       const ref: StationRef = nearestStation.ref;
       // Debug logging - only on contextmenu, NOT hover (prevents console spam)
       if (this.config?.debug?.map?.log_hit_detection) {
         console.log('[HitDetection] Station context menu', {
           layer: this.stationsLayerId,
-          featureId: `${ref.section_id}:${ref.station_index}`,
+          featureId: `${ref.line_id}:${ref.station_index}`,
           coordinates: e.lngLat,
-          candidateSections: stationSections.size,
+          candidateLines: stationLines.size,
         });
       }
       this.callbacks.onContextMenu?.({ type: 'station', ref }, e);
@@ -1247,19 +1290,19 @@ export default class SurveyLayer {
     }
 
     // Then shots
-    const nearestShot = this.resolveShotAt(e.point.x, e.point.y, shotSections, shotHitReach);
+    const nearestShot = this.resolveShotAt(e.point.x, e.point.y, shotLines, shotHitReach);
     if (nearestShot) {
       // Debug logging - only on contextmenu, NOT hover (prevents console spam)
       if (this.config?.debug?.map?.log_hit_detection) {
         console.log('[HitDetection] Shot context menu', {
           layer: 'survey-shots',
-          featureId: `${nearestShot.sectionId}:${nearestShot.shotId}`,
+          featureId: `${nearestShot.lineId}:${nearestShot.shotId}`,
           coordinates: e.lngLat,
-          candidateSections: shotSections.size,
+          candidateLines: shotLines.size,
         });
       }
-      const { sectionId, shotId, t: alongT } = nearestShot;
-      this.callbacks.onContextMenu?.({ type: 'shot', sectionId, shotId, alongT }, e);
+      const { lineId, shotId, t: alongT } = nearestShot;
+      this.callbacks.onContextMenu?.({ type: 'shot', lineId, shotId, alongT }, e);
       return;
     }
 
@@ -1268,20 +1311,20 @@ export default class SurveyLayer {
   };
 
   /**
-   * Candidate sections under a point/box, from the SoA geometry index
+   * Candidate lines under a point/box, from the SoA geometry index
    * (#customRender / #mem). Candidate discovery no longer depends on stock-layer
    * residency: the endgame renders the survey via the custom WebGL layer, which
    * hides the stock shots/stations layers (visibility:none), and MapLibre returns
    * nothing from hidden layers. So instead of `queryRenderedFeatures` we ask the
-   * geometry index for sections whose world-space bounds, projected to screen,
+   * geometry index for lines whose world-space bounds, projected to screen,
    * intersect the probe box padded by the type's hit reach. That padded-box query
-   * is a SUPERSET of the sections whose geometry can be within tolerance; the SoA
+   * is a SUPERSET of the lines whose geometry can be within tolerance; the SoA
    * resolver (`resolveStationAt` / `resolveShotAt`) then trims it to the exact
    * pick. Per-type padding preserves the two old queries' semantics (shot vs
    * station reach differ); the pad is the FULL reach
    * because we test the true geometry, not a thin rendered mark. See
    * `hitProbe.ts` (`padProbeBox`) and `geometryIndex.ts`
-   * (`sectionsIntersectingBox`), both unit tested.
+   * (`linesIntersectingBox`), both unit tested.
    *
    * A type is gated by the USER visibility flags (`stationsVisible` /
    * `shotsVisible`, set by setStationsVisibility / setShotsVisibility): a
@@ -1292,32 +1335,32 @@ export default class SurveyLayer {
    * fully interactive, while a user "hide stations/shots" toggle still suppresses
    * hits.
    */
-  private hitCandidateSections(
+  private hitCandidateLines(
     geometry: maplibregl.PointLike | [maplibregl.PointLike, maplibregl.PointLike],
-  ): { stationSections: Set<number>; shotSections: Set<number> } {
-    let stationSections = new Set<number>();
-    let shotSections = new Set<number>();
-    if (!this.geoIndex || !hasLiveStyle(this.map)) return { stationSections, shotSections };
+  ): { stationLines: Set<number>; shotLines: Set<number> } {
+    let stationLines = new Set<number>();
+    let shotLines = new Set<number>();
+    if (!this.geoIndex || !hasLiveStyle(this.map)) return { stationLines, shotLines };
     const project = this.projector();
     // One camera snapshot for both probes: the geometry index reuses its
-    // projected per-section AABBs across probes of the same camera, so a static
-    // hover reprojects the 14k+ sections once, not once per probe (#customRender).
+    // projected per-line AABBs across probes of the same camera, so a static
+    // hover reprojects the 14k+ lines once, not once per probe (#customRender).
     const camera = this.cameraSnapshot();
     if (this.shotsVisible) {
       const [[minX, minY], [maxX, maxY]] = padProbeBox(
         geometry as ProbeGeometry,
         this.getShotHitReach(),
       );
-      shotSections = this.geoIndex.sectionsIntersectingBox(project, minX, minY, maxX, maxY, camera);
+      shotLines = this.geoIndex.linesIntersectingBox(project, minX, minY, maxX, maxY, camera);
     }
     if (this.stationsVisible) {
       const [[minX, minY], [maxX, maxY]] = padProbeBox(
         geometry as ProbeGeometry,
         this.getStationHitReach(),
       );
-      stationSections = this.geoIndex.sectionsIntersectingBox(project, minX, minY, maxX, maxY, camera);
+      stationLines = this.geoIndex.linesIntersectingBox(project, minX, minY, maxX, maxY, camera);
     }
-    return { stationSections, shotSections };
+    return { stationLines, shotLines };
   }
 
   /** Cheap camera snapshot keying the geometry index's projected-AABB cache.
@@ -1342,29 +1385,54 @@ export default class SurveyLayer {
     return (c) => this.map.project(c);
   }
 
-  /** Nearest visible station among candidate sections, within maxDistance px. */
+  /** Nearest visible station among candidate lines, within maxDistance px;
+   *  on overlapping markers, the one drawn on top - severity in Survey Issues
+   *  mode, then the raised line's, else the real-line one (see
+   *  `SurveyGeometryIndex.nearestStation`). Hover, click, context menu and the
+   *  measure snap all resolve here, so they agree. */
   private resolveStationAt(
     x: number,
     y: number,
-    sections: Set<number>,
+    lines: Set<number>,
     maxDistance: number,
   ): ReturnType<SurveyGeometryIndex['nearestStation']> {
-    if (sections.size === 0 || !this.geoIndex) return null;
-    return this.geoIndex.nearestStation(this.projector(), x, y, sections, maxDistance, {
+    if (lines.size === 0 || !this.geoIndex) return null;
+    const stationSeverity =
+      this.issueInput?.color && this.cachedIssueRender
+        ? activeStationSeverity({
+            showIssueSeverity: true,
+            issueScores: this.cachedIssueRender.scores,
+            overlay: this.distanceMode || this.gasReachMode ? true : null,
+            planIdleTint: this.isPlanIdleActive(),
+            commentTint: this.activeTool === 'move_comment',
+          })
+        : null;
+    return this.geoIndex.nearestStation(this.projector(), x, y, lines, maxDistance, {
       visibleKinds: this.visibleKinds(),
+      stationDiscPx: this.getStationRadius() + SurveyLayer.STATION_STROKE_PX,
+      raisedLineId: this.raisedLineId(),
+      ...(stationSeverity ? { stationSeverity } : {}),
+      ...(this.customRender
+        ? { stationSizeMul: this.customRender.stationSizeMul.bind(this.customRender) }
+        : {}),
     });
   }
 
-  /** Nearest visible shot among candidate sections, within maxDistance px. */
+  /** Nearest visible shot among candidate lines, within maxDistance px; on
+   *  overlapping lines, the one drawn on top - the raised line's, else the
+   *  real-line one (see `SurveyGeometryIndex.nearestShot`). */
   private resolveShotAt(
     x: number,
     y: number,
-    sections: Set<number>,
+    lines: Set<number>,
     maxDistance: number,
   ): ReturnType<SurveyGeometryIndex['nearestShot']> {
-    if (sections.size === 0 || !this.geoIndex) return null;
-    return this.geoIndex.nearestShot(this.projector(), x, y, sections, maxDistance, {
+    if (lines.size === 0 || !this.geoIndex) return null;
+    return this.geoIndex.nearestShot(this.projector(), x, y, lines, maxDistance, {
       visibleKinds: this.visibleKinds(),
+      shotHalfWidthPx: this.getShotWidth() / 2,
+      raisedLineId: this.raisedLineId(),
+      ...(this.customRender ? { shotWidthMul: this.customRender.shotWidthMul.bind(this.customRender) } : {}),
     });
   }
 
@@ -1384,17 +1452,17 @@ export default class SurveyLayer {
     // source query returns nothing and the "clicked near a hidden feature" toast
     // is silently lost. `geoIndex` holds every station/shot regardless of the
     // display toggle. Stations take priority over shots (matches prior behavior).
-    const allSections = this.geoIndex ? new Set(this.cachedSections.map((s) => s.id)) : null;
+    const allLines = this.geoIndex ? new Set(this.cachedLines.map((s) => s.id)) : null;
 
-    if (allSections && !this.stationsVisible && this.callbacks.onHiddenStationClick) {
-      if (this.resolveStationAt(e.point.x, e.point.y, allSections, HIDDEN_CLICK_THRESHOLD_PX)) {
+    if (allLines && !this.stationsVisible && this.callbacks.onHiddenStationClick) {
+      if (this.resolveStationAt(e.point.x, e.point.y, allLines, HIDDEN_CLICK_THRESHOLD_PX)) {
         this.callbacks.onHiddenStationClick();
         return;
       }
     }
 
-    if (allSections && !this.shotsVisible && this.callbacks.onHiddenShotClick) {
-      if (this.resolveShotAt(e.point.x, e.point.y, allSections, HIDDEN_CLICK_THRESHOLD_PX)) {
+    if (allLines && !this.shotsVisible && this.callbacks.onHiddenShotClick) {
+      if (this.resolveShotAt(e.point.x, e.point.y, allLines, HIDDEN_CLICK_THRESHOLD_PX)) {
         this.callbacks.onHiddenShotClick();
         return;
       }
@@ -1404,12 +1472,12 @@ export default class SurveyLayer {
     this.callbacks.onEmptyClick?.(e);
   }
 
-  // Convert "sectionId:index" string ID to the numeric featureId the renderer keys on
+  // Convert "lineId:index" string ID to the numeric featureId the renderer keys on
   private parseFeatureId(id: string | null): number | null {
     if (!id) return null;
-    const [sectionId, index] = id.split(':').map(Number);
-    if (isNaN(sectionId!) || isNaN(index!)) return null;
-    return sectionId! * FEATURE_ID_STRIDE + index!;
+    const [lineId, index] = id.split(':').map(Number);
+    if (isNaN(lineId!) || isNaN(index!)) return null;
+    return lineId! * FEATURE_ID_STRIDE + index!;
   }
 
   /** Point/arrow cursor for whatever is hovered RIGHT NOW, suppressed for anchored
@@ -1434,10 +1502,10 @@ export default class SurveyLayer {
     let suppressReason: string | null = null;
     const hoveredId = this.hoveredStationId || this.hoveredShotId;
     if (showPointer && this.activeTool === 'move_segment' && hoveredId) {
-      // Check if hovered feature belongs to an anchored section
-      if (this.isSectionAnchored(sectionIdFromKey(hoveredId))) {
+      // Check if hovered feature belongs to an anchored line
+      if (this.isLineAnchored(lineIdFromKey(hoveredId))) {
         showPointer = false;
-        suppressReason = 'anchored_section';
+        suppressReason = 'anchored_line';
       }
     }
     // Suppress cursor for immovable features in Move Station / Move Shot tools
@@ -1474,12 +1542,12 @@ export default class SurveyLayer {
     }
   }
 
-  // Check if a section is anchored (suppresses hover/interaction, dims its geometry).
-  // Takes the SECTION id, never a featureId: a shot's featureId is not decodable back
-  // to one (shot.id is itself section-encoded, so floor(fid / STRIDE) yields 2*sectionId
-  // for shots - #301). Every caller already holds the real section id.
-  private isSectionAnchored(sectionId: number): boolean {
-    return this.anchoredSectionIds.size > 0 && this.anchoredSectionIds.has(sectionId);
+  // Check if a line is anchored (suppresses hover/interaction, dims its geometry).
+  // Takes the LINE id, never a featureId: a shot's featureId is not decodable back
+  // to one (shot.id is itself line-encoded, so floor(fid / STRIDE) yields 2*lineId
+  // for shots - #301). Every caller already holds the real line id.
+  private isLineAnchored(lineId: number): boolean {
+    return this.anchoredLineIds.size > 0 && this.anchoredLineIds.has(lineId);
   }
 
   // Check if a station feature is individually immovable (zero-datum or transitively connected)
@@ -1496,12 +1564,19 @@ export default class SurveyLayer {
     return this.config?.debug?.map?.log_hit_detection ?? false;
   }
 
-  // Update visual state. Section-level hover/selection highlights are drawn by the
-  // custom renderer (setSectionHover / setSectionSelect / setHighlight, wired from
-  // the setHoveredSection / setSelectedSection / setHoveredSegment setters);
+  // Update visual state. Line-level hover/selection highlights are drawn by the
+  // custom renderer (setLineHover / setLineSelect / setHighlight, wired from
+  // the setHoveredLine / setSelectedLine / setHoveredSegment setters);
   // individual hover/selection/snap render via the interact overlay (#mem).
+  // The selection's whole line draws above every rank (no-op when unchanged).
   private updateVisualState() {
+    this.customRender?.setRaisedLine(this.raisedLineId());
     this.refreshInteractOverlay();
+  }
+
+  /** The line drawn on top and given the click (see `raisedLineOf`). */
+  private raisedLineId(): number | null {
+    return raisedLineOf(this.selectedLineId, this.selectedStationId, this.selectedShotId);
   }
 
   /**
@@ -1548,7 +1623,7 @@ export default class SurveyLayer {
     if (hoveredShot) {
       const fid = this.parseFeatureId(hoveredShot);
       // Old behavior: no hover feedback for anchored/immovable shots.
-      if (fid === null || (!this.isSectionAnchored(sectionIdFromKey(hoveredShot)) && !this.isShotImmovable(fid))) {
+      if (fid === null || (!this.isLineAnchored(lineIdFromKey(hoveredShot)) && !this.isShotImmovable(fid))) {
         const f = this.shotOverlayFeature(hoveredShot, this.getShotHoverWidth());
         if (f) features.push(f);
       }
@@ -1564,7 +1639,7 @@ export default class SurveyLayer {
       keepStation(this.selectedStationId !== this.hoveredStationId ? this.selectedStationId : null);
     if (hoveredStation) {
       const fid = this.parseFeatureId(hoveredStation);
-      if (fid === null || (!this.isSectionAnchored(sectionIdFromKey(hoveredStation)) && !this.isStationImmovable(fid))) {
+      if (fid === null || (!this.isLineAnchored(lineIdFromKey(hoveredStation)) && !this.isStationImmovable(fid))) {
         const f = this.stationOverlayFeature(hoveredStation, 'hover');
         if (f) features.push(f);
       }
@@ -1580,7 +1655,7 @@ export default class SurveyLayer {
     for (const id of snapIds) {
       const [secStr, idxStr] = id.split(':');
       const coords = this.geoIndex?.stationCoords({
-        section_id: Number(secStr),
+        line_id: Number(secStr),
         station_index: Number(idxStr),
       });
       if (coords) {
@@ -1601,9 +1676,12 @@ export default class SurveyLayer {
     return {
       showDepthGradient: this.showDepthGradient,
       depthRange: this.depthRange,
+      depthScale: this.depthScale,
       themeColors: this.themeColors,
-      showIssueSeverity: this.showIssueSeverity && !!this.cachedIssueSeverity,
-      issueSeverity: this.cachedIssueSeverity,
+      showIssueSeverity: !!this.issueInput?.color && !!this.cachedIssueRender,
+      issueScores: this.cachedIssueRender?.scores,
+      issuePalette: this.issueInput?.palette ?? null,
+      commentTint: this.activeTool === 'move_comment',
       planIdleTint: this.isPlanIdleActive(),
     };
   }
@@ -1618,7 +1696,7 @@ export default class SurveyLayer {
       measuredPathIds: this.measuredPathIds,
       measuredPathStationIds: this.measuredPathStationIds,
       measureTintColor: this.measureTintColor,
-      isSectionAnchored: (sectionId) => this.isSectionAnchored(sectionId),
+      isLineAnchored: (lineId) => this.isLineAnchored(lineId),
       isPlanIdleActive: this.isPlanIdleActive(),
       displayColorContext: this.displayColorContext(),
       themeColors: this.themeColors,
@@ -1646,18 +1724,97 @@ export default class SurveyLayer {
 
   /**
    * Apply the distance-gradient overlay (#34). `enabled` swaps the shots/stations
-   * color paint to the distance ramp (or restores section/depth color); `state`
+   * color paint to the distance ramp (or restores line/depth color); `state`
    * carries per-feature `dist` (feature-id → distance, -1 = unreachable).
    * Re-rooting just calls this again - no feature rebuild.
    */
   setDistanceGradient(enabled: boolean, state: DistanceFeatureState | null): void {
+    // Off and staying off changes nothing. MapCanvas calls this on every survey
+    // refresh (its effect depends on the survey data), and the resync below
+    // rebuilds every label - a second full label build per undo, redo or edit
+    // on a large survey for an overlay that is not shown.
+    if (!enabled && state === null && !this.distanceMode && this.distanceState === null) return;
     this.distanceMode = enabled;
     this.distanceState = state;
-    if (!this.map || !hasLiveStyle(this.map)) return;
+    if (!this.map || !hasLiveStyle(this.map)) {
+      this.overlayMissedStyle = true; // reattachCustomLayers redraws it
+      return;
+    }
     // Interact overlay follows the mode swap; the custom renderer (no feature-state)
     // rebuilds the survey geometry with the new overlay colors.
     this.applyOverlayPaint();
     this.resyncCustomRenderFromStore();
+  }
+
+  /**
+   * Apply the user's depth / distance palette + Levels range (map legend cog).
+   * `null` = the theme ramp over the data extent. A no-op when neither changed;
+   * otherwise a colour-only recolour (no feature rebuild, no flushUpdate) plus
+   * the interact overlay's distance expression.
+   */
+  setColorScales(depth: ColorScaleInput | null, distance: ColorScaleInput | null): void {
+    this.cancelPreviewFrame();
+    const unchanged =
+      sameColorScaleInput(this.depthScale, depth) && sameColorScaleInput(this.distanceScale, distance);
+    // After a preview the buffers hold approximate colours even when the
+    // committed scale is unchanged (hover, then Escape): resync regardless.
+    if (unchanged && !this.previewShown) return;
+    this.previewShown = false;
+    this.depthScale = depth;
+    this.distanceScale = distance;
+    if (!this.map || !hasLiveStyle(this.map)) return;
+    this.applyOverlayPaint();
+    this.resyncCustomRenderFromStore();
+  }
+
+  /**
+   * Live preview of a colour scale while the user hovers palettes or drags a
+   * Levels handle: a LUT recolour of the survey colour buffers only (no labels,
+   * no interact overlay), at most once per animation frame. The committed
+   * scales are untouched; {@link setColorScales} ends the preview exactly.
+   */
+  previewColorScales(depth: ColorScaleInput | null, distance: ColorScaleInput | null): void {
+    this.pendingPreview = { depth, distance };
+    if (this.previewFrame !== null) return;
+    this.previewFrame = requestAnimationFrame(() => {
+      this.previewFrame = null;
+      const pending = this.pendingPreview;
+      this.pendingPreview = null;
+      if (!pending || !this.customRender || !this.map || !hasLiveStyle(this.map)) return;
+      const ctx: DisplayColorContext = {
+        ...this.displayColorContext(),
+        depthScale: pending.depth,
+        overlay: overlayInputFrom(
+          this.distanceMode, this.distanceState, this.gasReachMode, this.gasReachState, pending.distance,
+        ),
+      };
+      if (this.customRender.previewColors(ctx)) this.previewShown = true;
+    });
+  }
+
+  private cancelPreviewFrame(): void {
+    if (this.previewFrame !== null) cancelAnimationFrame(this.previewFrame);
+    this.previewFrame = null;
+    this.pendingPreview = null;
+  }
+
+  /** Teardown: drop both preview frames (the issues one is independent of the
+   *  depth / distance one, which every committed colour-scale change cancels). */
+  private cancelPreviewFrames(): void {
+    this.cancelPreviewFrame();
+    if (this.issueFrame !== null) cancelAnimationFrame(this.issueFrame);
+    this.issueFrame = null;
+  }
+
+  /** The active analytical overlay's colour input (distance carries its scale). */
+  private overlayInput(): OverlayColorInput | null {
+    return overlayInputFrom(
+      this.distanceMode,
+      this.distanceState,
+      this.gasReachMode,
+      this.gasReachState,
+      this.distanceScale,
+    );
   }
 
   /**
@@ -1668,9 +1825,14 @@ export default class SurveyLayer {
    * Re-running on an input change just calls this again - no feature rebuild.
    */
   setGasReach(enabled: boolean, state: GasReachFeatureState | null): void {
+    // Off and staying off changes nothing (see setDistanceGradient).
+    if (!enabled && state === null && !this.gasReachMode && this.gasReachState === null) return;
     this.gasReachMode = enabled;
     this.gasReachState = state;
-    if (!this.map || !hasLiveStyle(this.map)) return;
+    if (!this.map || !hasLiveStyle(this.map)) {
+      this.overlayMissedStyle = true; // reattachCustomLayers redraws it
+      return;
+    }
     // Interact overlay follows the mode swap; the custom renderer rebuilds the
     // survey geometry with the new overlay colors.
     this.applyOverlayPaint();
@@ -1715,36 +1877,14 @@ export default class SurveyLayer {
   }
 
   /** Build one LineString per route leg (with `isJump` flagged) from `cachedStations` and push them
-   *  to the gas-route source. No-op without a live style or the source. */
+   *  to the gas-route source, leaving out legs on hidden lines. No-op without a live style or the source. */
   private applyGasRoute(): void {
     if (!this.map || !hasLiveStyle(this.map)) return;
     const source = this.map.getSource(this.sourceId + '-gas-route');
     if (!source || source.type !== 'geojson') return;
     const geojsonSource = source as maplibregl.GeoJSONSource;
-    // Index the stations once (keyed by section:index) so the per-leg endpoint lookups are O(1) -
-    // the route can be long and this re-runs after every setData() rebuild, so a linear scan per
-    // endpoint would be quadratic on large surveys.
-    const coordByRef = new Map<string, [number, number]>();
-    for (const s of this.cachedStations) {
-      coordByRef.set(
-        `${s.station_ref.section_id}:${s.station_ref.station_index}`,
-        metersToMapCoords(s.coordinates.x, s.coordinates.y, this.gpsOrigin) as [number, number],
-      );
-    }
-    const coordFor = (ref: StationRef): [number, number] | null =>
-      coordByRef.get(`${ref.section_id}:${ref.station_index}`) ?? null;
-    const features = this.gasRouteLegs.flatMap((leg) => {
-      const from = coordFor(leg.from);
-      const to = coordFor(leg.to);
-      if (!from || !to) return [];
-      return [
-        {
-          type: 'Feature' as const,
-          geometry: { type: 'LineString' as const, coordinates: [from, to] },
-          properties: { isJump: leg.is_jump, segmentColor: leg.color },
-        },
-      ];
-    });
+    // A hidden Section's line (#327) is not drawn, so neither are its legs.
+    const features = gasRouteFeatures(this.gasRouteLegs, this.cachedStations, this.hiddenLines, this.gpsOrigin);
     geojsonSource.setData({ type: 'FeatureCollection', features });
   }
 
@@ -1765,6 +1905,7 @@ export default class SurveyLayer {
           this.distanceState?.max ?? 0,
           this.themeColors.grayLine,
           ['get', 'dist'] as ExpressionSpecification,
+          this.distanceScale,
         )
       : this.gasReachMode
         ? gasReachColorExpression(
@@ -1820,7 +1961,7 @@ export default class SurveyLayer {
    * mid-measurement edit keeps the custom tint in sync with moved coords.
    *
    * The measured id sets are the encoded feature ids setMeasuredPath received
-   * (`sectionId * FEATURE_ID_STRIDE + scopedId`); they are decoded back and
+   * (`lineId * FEATURE_ID_STRIDE + scopedId`); they are decoded back and
    * projected via the SoA geometry index (`shotGeometry` / `stationCoords`), the
    * same source the interact overlay uses. Reference-hidden features are skipped
    * to match the stock `measurePathFilter` / interact-overlay guards.
@@ -1847,7 +1988,7 @@ export default class SurveyLayer {
     if (this.measuredPathIds && this.shotsVisible) {
       // Resolve by RE-DERIVING each shot's canonical feature id rather than
       // decoding the fid: the scoped id folded into a shot fid is the GLOBAL shot
-      // id (>= FEATURE_ID_STRIDE for section >= 1), so a floor(fid / STRIDE) split
+      // id (>= FEATURE_ID_STRIDE for line >= 1), so a floor(fid / STRIDE) split
       // mis-attributes every such shot and drops its tint (#26). Hidden reference
       // legs are excluded to match the interact overlay / stock filter.
       for (const { from, to } of this.geoIndex.measuredShotSegments(
@@ -1860,9 +2001,9 @@ export default class SurveyLayer {
     const points: MeasurePoint[] = [];
     if (this.measuredPathStationIds && this.stationsVisible) {
       for (const fid of this.measuredPathStationIds) {
-        const sectionId = Math.floor(fid / FEATURE_ID_STRIDE);
-        const stationIndex = fid - sectionId * FEATURE_ID_STRIDE;
-        const ref = { section_id: sectionId, station_index: stationIndex };
+        const lineId = Math.floor(fid / FEATURE_ID_STRIDE);
+        const stationIndex = fid - lineId * FEATURE_ID_STRIDE;
+        const ref = { line_id: lineId, station_index: stationIndex };
         // Match the interact-overlay guard: a station hidden because every
         // kind touching it is hidden must not surface.
         if (!this.geoIndex.isStationDrawn(ref, this.visibleKinds()))
@@ -1911,7 +2052,7 @@ export default class SurveyLayer {
 
   // Update ghost hitbox layer sizes from config. The main shots/stations hit
   // areas are no longer layer paint (the dedicated hitbox layers were removed,
-  // #mem budget); they are read live per query in hitCandidateSections via
+  // #mem budget); they are read live per query in hitCandidateLines via
   // getShot/StationHitReach(), so config changes take effect with no layer edit.
   private updateHitboxLayers(): void {
     if (!this.map) return;
@@ -1986,7 +2127,7 @@ export default class SurveyLayer {
 
   // Set selected station (called from outside to sync with uiStore)
   setSelectedStation(ref: StationRef | null) {
-    const newId = ref ? `${ref.section_id}:${ref.station_index}` : null;
+    const newId = ref ? `${ref.line_id}:${ref.station_index}` : null;
     if (this.shouldLogInteraction() && newId !== this.selectedStationId) {
       console.debug('[Selection] Selected station changed', {
         previous: this.selectedStationId,
@@ -1998,8 +2139,8 @@ export default class SurveyLayer {
   }
 
   // Set selected shot (called from outside to sync with uiStore)
-  setSelectedShot(sectionId: SectionId | null, shotId: ShotId | null) {
-    const newId = sectionId !== null && shotId !== null ? `${sectionId}:${shotId}` : null;
+  setSelectedShot(lineId: LineId | null, shotId: ShotId | null) {
+    const newId = lineId !== null && shotId !== null ? `${lineId}:${shotId}` : null;
     if (this.shouldLogInteraction() && newId !== this.selectedShotId) {
       console.debug('[Selection] Selected shot changed', {
         previous: this.selectedShotId,
@@ -2013,7 +2154,7 @@ export default class SurveyLayer {
   // Set snapped station (called from outside for snap indicator)
   // Pushes a per-vertex attribute update for an instant GPU-side change (same mechanism as hover).
   setSnappedStation(ref: StationRef | null) {
-    const newId = ref ? `${ref.section_id}:${ref.station_index}` : null;
+    const newId = ref ? `${ref.line_id}:${ref.station_index}` : null;
     if (this.snappedStationId === newId) return;
     this.snappedStationId = newId;
 
@@ -2032,7 +2173,7 @@ export default class SurveyLayer {
 
   /**
    * Query the nearest station to a screen point. The padded visible-layer query
-   * (MapLibre's spatial index) gates the candidate sections; the SoA resolver
+   * (MapLibre's spatial index) gates the candidate lines; the SoA resolver
    * picks the exact station with a circular `threshold` (the old post-check
    * for corner candidates is inherent in the resolver's maxDistance) (#mem).
    */
@@ -2045,8 +2186,8 @@ export default class SurveyLayer {
       [screenX - threshold, screenY - threshold],
       [screenX + threshold, screenY + threshold],
     ];
-    const { stationSections } = this.hitCandidateSections(bbox);
-    const nearest = this.resolveStationAt(screenX, screenY, stationSections, threshold);
+    const { stationLines } = this.hitCandidateLines(bbox);
+    const nearest = this.resolveStationAt(screenX, screenY, stationLines, threshold);
     return nearest ? nearest.ref : null;
   }
 
@@ -2065,20 +2206,20 @@ export default class SurveyLayer {
     screenX: number,
     screenY: number,
     threshold: number
-  ): { section_id: number; shot_id: number; t: number; lng: number; lat: number } | null {
+  ): { line_id: number; shot_id: number; t: number; lng: number; lat: number } | null {
     const bbox: [[number, number], [number, number]] = [
       [screenX - threshold, screenY - threshold],
       [screenX + threshold, screenY + threshold],
     ];
-    const { shotSections } = this.hitCandidateSections(bbox);
-    const nearest = this.resolveShotAt(screenX, screenY, shotSections, threshold);
+    const { shotLines } = this.hitCandidateLines(bbox);
+    const nearest = this.resolveShotAt(screenX, screenY, shotLines, threshold);
     if (!nearest) return null;
 
     const lng = nearest.from[0] + nearest.t * (nearest.to[0] - nearest.from[0]);
     const lat = nearest.from[1] + nearest.t * (nearest.to[1] - nearest.from[1]);
 
     return {
-      section_id: nearest.sectionId,
+      line_id: nearest.lineId,
       shot_id: nearest.shotId,
       t: nearest.t,
       lng,
@@ -2087,61 +2228,61 @@ export default class SurveyLayer {
   }
 
   /**
-   * Set the hovered section for visual highlighting.
-   * Stores the section ID for use by updateVisualState() to apply hover styling
-   * to all shots and stations in this section.
-   * @param sectionId - The SectionId (number) to hover, or null to clear
+   * Set the hovered line for visual highlighting.
+   * Stores the line ID for use by updateVisualState() to apply hover styling
+   * to all shots and stations in this line.
+   * @param lineId - The LineId (number) to hover, or null to clear
    */
-  setHoveredSection(sectionId: SectionId | null): void {
-    // Convert numeric SectionId to string for consistent comparison
-    const stringId = sectionId !== null ? String(sectionId) : null;
-    if (this.hoveredSectionId === stringId) return;
+  setHoveredLine(lineId: LineId | null): void {
+    // Convert numeric LineId to string for consistent comparison
+    const stringId = lineId !== null ? String(lineId) : null;
+    if (this.hoveredLineId === stringId) return;
     if (this.shouldLogInteraction()) {
-      console.debug('[Highlight] Hovered section changed', {
-        previous: this.hoveredSectionId,
+      console.debug('[Highlight] Hovered line changed', {
+        previous: this.hoveredLineId,
         next: stringId,
       });
     }
-    this.hoveredSectionId = stringId;
+    this.hoveredLineId = stringId;
     // Custom renderer ignores feature-state; drive its per-vertex highlight flag
-    // at hover level (the stock section hover used the same `hover` state).
-    this.customRender?.setSectionHover(sectionId !== null ? [sectionId] : []);
+    // at hover level (the stock line hover used the same `hover` state).
+    this.customRender?.setLineHover(lineId !== null ? [lineId] : []);
     this.updateVisualState();
   }
 
   /**
-   * Set multi-section hover for Move Segment tool.
-   * Highlights all shots and stations in the given sections (the connected segment).
-   * Takes priority over single-section hover when non-empty.
-   * @param sectionIds - Array of section IDs in the connected segment, or empty to clear
+   * Set multi-line hover for Move Segment tool.
+   * Highlights all shots and stations in the given lines (the connected segment).
+   * Takes priority over single-line hover when non-empty.
+   * @param lineIds - Array of line IDs in the connected segment, or empty to clear
    */
-  setHoveredSegment(sectionIds: number[]): void {
-    const stringIds = sectionIds.map(String);
-    // Quick equality check (arrays are small, typically <10 sections)
-    if (stringIds.length === this.hoveredSegmentSectionIds.length &&
-        stringIds.every((id, i) => id === this.hoveredSegmentSectionIds[i])) return;
+  setHoveredSegment(lineIds: number[]): void {
+    const stringIds = lineIds.map(String);
+    // Quick equality check (arrays are small, typically <10 lines)
+    if (stringIds.length === this.hoveredSegmentLineIds.length &&
+        stringIds.every((id, i) => id === this.hoveredSegmentLineIds[i])) return;
     if (this.shouldLogInteraction()) {
       console.debug('[Highlight] Hovered segment changed', {
-        previous: this.hoveredSegmentSectionIds,
+        previous: this.hoveredSegmentLineIds,
         next: stringIds,
       });
     }
-    this.hoveredSegmentSectionIds = stringIds;
+    this.hoveredSegmentLineIds = stringIds;
     // Custom renderer ignores feature-state; drive its per-vertex highlight flag
     // so the whole connected segment is emphasized under the custom layer too.
-    this.customRender?.setHighlight(sectionIds);
+    this.customRender?.setHighlight(lineIds);
     this.updateVisualState();
   }
 
   /**
    * Set the hovered shot for visual highlighting (external hover, e.g. from DataTable).
    * This allows external components to trigger shot hover highlighting without mouse interaction.
-   * @param sectionId - The SectionId of the shot, or null to clear
+   * @param lineId - The LineId of the shot, or null to clear
    * @param shotId - The ShotId of the shot, or null to clear
    */
-  setHoveredShot(sectionId: SectionId | null, shotId: ShotId | null): void {
+  setHoveredShot(lineId: LineId | null, shotId: ShotId | null): void {
     // Convert to composite string ID format used internally
-    const stringId = sectionId !== null && shotId !== null ? `${sectionId}:${shotId}` : null;
+    const stringId = lineId !== null && shotId !== null ? `${lineId}:${shotId}` : null;
     if (this.hoveredShotId === stringId) return;
     if (this.shouldLogInteraction()) {
       console.debug('[Highlight] Hovered shot changed', {
@@ -2160,7 +2301,7 @@ export default class SurveyLayer {
    */
   setHoveredStation(ref: StationRef | null): void {
     // Convert to composite string ID format used internally
-    const stringId = ref !== null ? `${ref.section_id}:${ref.station_index}` : null;
+    const stringId = ref !== null ? `${ref.line_id}:${ref.station_index}` : null;
     if (this.hoveredStationId === stringId) return;
     if (this.shouldLogInteraction()) {
       console.debug('[Highlight] Hovered station changed', {
@@ -2173,26 +2314,34 @@ export default class SurveyLayer {
   }
 
   /**
-   * Set the selected section for visual highlighting.
-   * Stores the section ID for use by updateVisualState() to apply selected styling
-   * to all shots and stations in this section.
-   * @param sectionId - The SectionId (number) to select, or null to clear
+   * Set the selected line for visual highlighting.
+   * Stores the line ID for use by updateVisualState() to apply selected styling
+   * to all shots and stations in this line.
+   * @param lineId - The LineId (number) to select, or null to clear
    */
-  setSelectedSection(sectionId: SectionId | null): void {
-    // Convert numeric SectionId to string for consistent comparison
-    const stringId = sectionId !== null ? String(sectionId) : null;
-    if (this.selectedSectionId === stringId) return;
-    if (this.shouldLogInteraction()) {
-      console.debug('[Selection] Selected section changed', {
-        previous: this.selectedSectionId,
-        next: stringId,
-      });
-    }
-    this.selectedSectionId = stringId;
-    // Custom renderer ignores feature-state; drive its per-vertex highlight flag
-    // at selection level (smaller bump than hover, matching stock `selected`).
-    this.customRender?.setSectionSelect(sectionId !== null ? [sectionId] : []);
+  setSelectedLine(lineId: LineId | null): void {
+    // Convert numeric LineId to string for consistent comparison
+    const stringId = lineId !== null ? String(lineId) : null;
+    if (this.selectedLineId === stringId) return;
+    if (this.shouldLogInteraction()) console.debug('[Selection] Selected line changed', { previous: this.selectedLineId, next: stringId });
+    this.selectedLineId = stringId;
+    this.syncLineSelect();
     this.updateVisualState();
+  }
+
+  /** Lines an open dialog previews (Combine Lines), highlighted on top of the selection; `[]` clears. */
+  setPreviewLines(lineIds: readonly LineId[]): void {
+    if (lineIds.length === 0 && (this.previewLineIds ?? []).length === 0) return;
+    this.previewLineIds = lineIds;
+    this.syncLineSelect();
+  }
+
+  // Custom renderer ignores feature-state; drive its per-vertex highlight flag
+  // at selection level (smaller bump than hover, matching stock `selected`).
+  private syncLineSelect(): void {
+    const selected = this.selectedLineId !== null ? [Number(this.selectedLineId)] : [];
+    // `?? []`: a layer built without its constructor (the tests' Object.create) has no field yet.
+    this.customRender?.setLineSelect([...selected, ...(this.previewLineIds ?? [])]);
   }
 
   // Depth gradient accessors - return current depth mode state
@@ -2200,19 +2349,19 @@ export default class SurveyLayer {
     return this.showDepthGradient;
   }
 
-  getDepthRange(): DepthRange {
-    // Return a copy to prevent external mutation
-    return { min: this.depthRange.min, max: this.depthRange.max };
-  }
-
   // Control shot data labels visibility (custom label layer uniform).
   setShowShotLabels(show: boolean) {
     this.customLabels?.setShotLabelsVisible(show);
   }
 
-  // Control section name labels visibility (custom label layer uniform).
-  setShowSectionNames(show: boolean) {
-    this.customLabels?.setSectionNamesVisible(show);
+  // Errors labels: shot labels follow Shots, closure labels follow Stations.
+  setShowErrorLabels(shots: boolean, closures: boolean) {
+    this.customLabels?.setErrorLabelsVisible(shots, closures);
+  }
+
+  // Control line name labels visibility (custom label layer uniform).
+  setShowLineNames(show: boolean) {
+    this.customLabels?.setLineNamesVisible(show);
   }
 
   // Station labels: off, IDs, or names (a text switch rebuilds the labels).
@@ -2315,7 +2464,7 @@ export default class SurveyLayer {
    * that one comment's label (LABEL_FLAG.COMMENT_HIDE) so only the cursor-following
    * tag shows - matching the deleted stock hidden-comment filter. `null` clears it.
    */
-  setHiddenComment(hidden: { type: 'station' | 'shot'; sectionId: number; id: number } | null): void {
+  setHiddenComment(hidden: { type: 'station' | 'shot'; lineId: number; id: number } | null): void {
     this.customLabels?.setHiddenComment(hidden);
   }
 
@@ -2338,7 +2487,7 @@ export default class SurveyLayer {
     this.customLabels?.setCommentOverlapExempt(false);
   }
 
-  // Set highlighted stations by their string IDs (format: "sectionId:stationIndex")
+  // Set highlighted stations by their string IDs (format: "lineId:stationIndex")
   setHighlightedStations(stationIds: string[]): void {
     if (!this.map) return;
     this.highlightedStationIds = stationIds;
@@ -2387,13 +2536,13 @@ export default class SurveyLayer {
   clearAllInteractionState(): void {
     this.hoveredStationId = null;
     this.hoveredShotId = null;
-    this.hoveredSectionId = null;
-    this.hoveredSegmentSectionIds = [];
+    this.hoveredLineId = null;
+    this.hoveredSegmentLineIds = [];
     this.snappedStationId = null;
     this.selectedStationId = null;
     this.selectedShotId = null;
-    this.selectedSectionId = null;
-    // Custom renderer: drop every section-emphasis source in one refresh.
+    this.selectedLineId = null;
+    // Custom renderer: drop every line-emphasis source in one refresh.
     this.customRender?.clearHighlights();
     this.setHighlightedStations([]);
     this.callbacks.onStationHover?.(null);
@@ -2403,15 +2552,15 @@ export default class SurveyLayer {
   }
 
   /**
-   * Set anchored section IDs for fading when Move Segment tool is active.
-   * Sections in this set get reduced opacity via feature-state.
+   * Set anchored line IDs for fading when Move Segment tool is active.
+   * Lines in this set get reduced opacity via feature-state.
    */
-  setAnchoredSections(sectionIds: Set<number>): void {
+  setAnchoredLines(lineIds: Set<number>): void {
     const before = this.lastOverlayDigest;
-    this.anchoredSectionIds = sectionIds;
+    this.anchoredLineIds = lineIds;
     // Update loop closure line opacity - gray out closures where both endpoints are anchored.
-    this.updateClosureAnchoredOpacity(sectionIds);
-    // The custom renderer + label layer dim the anchored sections' geometry + labels.
+    this.updateClosureAnchoredOpacity(lineIds);
+    // The custom renderer + label layer dim the anchored lines' geometry + labels.
     this.syncCustomDimming();
     // The anchored set also gates the interact overlay (hover/selection highlight +
     // its 0.25 opacity), but it is NOT part of the overlay's id-only cache key, and
@@ -2425,23 +2574,23 @@ export default class SurveyLayer {
    *  layers so they dim the same features the stock paint expressions do
    *  (#customRender). Both geometry AND labels take the same {@link CustomDimState};
    *  the label controller reproduces the stock LABEL dim rules (anchored dims shot/
-   *  station/section labels, immovable + gas-dim dim individual shot/station labels;
-   *  comments and section-name immovable/gas-dim are left bright, matching stock). */
+   *  station/line labels, immovable + gas-dim dim individual shot/station labels;
+   *  comments and line-name immovable/gas-dim are left bright, matching stock). */
   private syncCustomDimming(): void {
-    const dim = buildCustomDimState(this.anchoredSectionIds, this.immovableStationFeatureIds, this.immovableShotFeatureIds, this.gasReachMode, this.gasReachState, this.isPlanIdleActive());
+    const dim = buildCustomDimState(this.anchoredLineIds, this.immovableStationFeatureIds, this.immovableShotFeatureIds, this.gasReachMode, this.gasReachState, this.isPlanIdleActive());
     this.customRender?.setDimming(dim);
     this.customLabels?.setDimming(dim);
   }
 
-  // Set line-opacity on loop closures layer: 0.25 when both endpoints are in anchored sections
+  // Set line-opacity on loop closures layer: 0.25 when both endpoints are in anchored lines
   private updateClosureAnchoredOpacity(anchoredIds: Set<number>): void {
     const idsArray = [...anchoredIds];
 
     if (idsArray.length > 0) {
       // Both endpoints must be anchored to gray out the closure line
       const bothAnchored: maplibregl.ExpressionSpecification = ['all',
-        ['in', ['get', 'sectionIdA'], ['literal', idsArray]],
-        ['in', ['get', 'sectionIdB'], ['literal', idsArray]],
+        ['in', ['get', 'lineIdA'], ['literal', idsArray]],
+        ['in', ['get', 'lineIdB'], ['literal', idsArray]],
       ] as maplibregl.ExpressionSpecification;
 
       this.map.setPaintProperty(this.loopClosuresLayerId, 'line-opacity', [
@@ -2455,7 +2604,7 @@ export default class SurveyLayer {
   /**
    * Set individual feature-level immovable state for move_station / move_shot tools.
    * Uses setPaintProperty with data-driven expressions to dim immovable features.
-   * Unlike setAnchoredSections (which re-tessellates dim flags), this approach is reliable
+   * Unlike setAnchoredLines (which re-tessellates dim flags), this approach is reliable
    * on initial tool activation because it doesn't depend on feature tiling state.
    */
   setImmovableFeatures(stationIds: Set<number>, shotIds: Set<number>): void {
@@ -2466,7 +2615,7 @@ export default class SurveyLayer {
     this.updateImmovableClosureOpacity(stationIds);
     // The custom renderer + label layer dim the immovable geometry + labels.
     this.syncCustomDimming();
-    // Same overlay-cache hazard as setAnchoredSections: these sets gate the
+    // Same overlay-cache hazard as setAnchoredLines: these sets gate the
     // hover/selection highlight but are not in the overlay's cache key.
     this.applyDimChangeToOverlay(before);
   }
@@ -2488,12 +2637,12 @@ export default class SurveyLayer {
 
   private updateImmovableClosureOpacity(immovableStationIds: Set<number>): void {
     if (immovableStationIds.size > 0) {
-      // Build station key strings matching closure feature "sectionId:stationIndex" format
+      // Build station key strings matching closure feature "lineId:stationIndex" format
       const immovableKeyStrings: string[] = [];
       for (const fid of immovableStationIds) {
-        const sectionId = Math.floor(fid / FEATURE_ID_STRIDE);
+        const lineId = Math.floor(fid / FEATURE_ID_STRIDE);
         const stationIndex = fid % FEATURE_ID_STRIDE;
-        immovableKeyStrings.push(`${sectionId}:${stationIndex}`);
+        immovableKeyStrings.push(`${lineId}:${stationIndex}`);
       }
 
       // Dim closure if either endpoint is immovable
@@ -2522,6 +2671,7 @@ export default class SurveyLayer {
         this.distanceState?.max ?? 0,
         this.themeColors.grayLine,
         ['get', 'dist'] as ExpressionSpecification,
+        this.distanceScale,
       );
     }
     if (this.gasReachMode) {
@@ -2581,7 +2731,7 @@ export default class SurveyLayer {
     return buildGhostRenderData(set, {
       dpr: (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
       themeColors: this.themeColors,
-      overlay: overlayInputFrom(this.distanceMode, this.distanceState, this.gasReachMode, this.gasReachState),
+      overlay: this.overlayInput(),
       shotsVisible: this.shotsVisible,
       stationsVisible: this.stationsVisible,
       selShotWidth: this.getShotSelectionWidth(),
@@ -2595,7 +2745,7 @@ export default class SurveyLayer {
       movingEndForShot: (id) => this.dragMovingShots.get(id),
       isMovingStation: (id) => this.dragMovingStationKeys.has(id),
       parseFid: (id) => this.parseFeatureId(id),
-      isAnchored: (id) => this.isSectionAnchored(sectionIdFromKey(id)),
+      isAnchored: (id) => this.isLineAnchored(lineIdFromKey(id)),
       isShotImmovable: (fid) => this.isShotImmovable(fid),
       isStationImmovable: (fid) => this.isStationImmovable(fid),
       shotFeature: (id, w) => this.shotOverlayFeature(id, w),
@@ -2650,61 +2800,61 @@ export default class SurveyLayer {
   }
 
   /**
-   * Begin SEGMENT drag preview - hide the connected sections' real features from
-   * the bulk layers (excluded by sectionId), capture every moving station / shot
+   * Begin SEGMENT drag preview - hide the connected lines' real features from
+   * the bulk layers (excluded by lineId), capture every moving station / shot
    * / label / closure ONCE with its original coordinates, and render the moving
    * copy from the unified preview source. All geometry moves uniformly, so a
    * later per-frame offset is applied to every captured vertex.
    */
-  beginDragPreview(connectedSectionIds: Set<number>): void {
+  beginDragPreview(connectedLineIds: Set<number>): void {
     if (this.dragPreviewActive) this.endDragPreview();
-    if (connectedSectionIds.size === 0) return;
+    if (connectedLineIds.size === 0) return;
     if (!this.geoIndex || !this.cachedSurveyData) return;
 
-    const idsArray = [...connectedSectionIds];
+    const idsArray = [...connectedLineIds];
 
     // Hide closures with EITHER endpoint in the connected set. Closures with BOTH
     // endpoints inside move uniformly (captured below); closures bridging a
-    // dragged and a stationary section are hidden during the drag and reappear
+    // dragged and a stationary line are hidden during the drag and reappear
     // with correct geometry on commit. (The survey geometry + labels are hidden in
     // the custom layers via the drag exclusion in installDragPreview.)
     const existingClosureFilter = this.map.getFilter(this.loopClosuresLayerId);
     this.dragSavedFilters.set(this.loopClosuresLayerId, existingClosureFilter ?? undefined);
     const eitherEndpointExclusion: maplibregl.FilterSpecification = ['!', ['any',
-      ['in', ['get', 'sectionIdA'], ['literal', idsArray]],
-      ['in', ['get', 'sectionIdB'], ['literal', idsArray]],
+      ['in', ['get', 'lineIdA'], ['literal', idsArray]],
+      ['in', ['get', 'lineIdB'], ['literal', idsArray]],
     ]] as unknown as maplibregl.FilterSpecification;
     this.map.setFilter(this.loopClosuresLayerId, (existingClosureFilter && typeof existingClosureFilter === 'object')
       ? (['all', existingClosureFilter, eitherEndpointExclusion] as unknown as maplibregl.FilterSpecification)
       : eitherEndpointExclusion);
 
     // Capture the moving geometry once. Everything in the segment moves uniformly.
-    // Attached text (labels / comments / section names) is not captured - it is
+    // Attached text (labels / comments / line names) is not captured - it is
     // hidden from the stock layers above, not previewed.
     const features: DragPreviewFeature[] = [];
     const ctx = this.displayColorContext();
     const stationDefault = this.themeColors.stationDefault;
 
-    // Read the moving geometry from the SoA (sectionGeometry), NOT from the lazy
-    // `Station[]` proxy or the lazy `section.shots` getter: filtering all ~89k
-    // stations per section (and a linear `shotGeometry` scan per shot) made this
-    // quadratic and froze a 14k-section project on drag start (#mem).
-    // Iterate cachedSections (not the Set) to keep the original emit order; reading
-    // `id`/`color` off a section does not trip its lazy `shots` getter.
-    for (const sectionMeta of this.cachedSections) {
-      const sectionId = sectionMeta.id;
-      if (!connectedSectionIds.has(sectionId)) continue;
-      const sectionColor = sectionMeta.color ?? stationDefault;
-      const { stations: sectionStations, shots: sectionShots } =
-        this.geoIndex.sectionGeometry(sectionId);
+    // Read the moving geometry from the SoA (lineGeometry), NOT from the lazy
+    // `Station[]` proxy or the lazy `line.shots` getter: filtering all ~89k
+    // stations per line (and a linear `shotGeometry` scan per shot) made this
+    // quadratic and froze a 14k-line project on drag start (#mem).
+    // Iterate cachedLines (not the Set) to keep the original emit order; reading
+    // `id`/`color` off a line does not trip its lazy `shots` getter.
+    for (const lineMeta of this.cachedLines) {
+      const lineId = lineMeta.id;
+      if (!connectedLineIds.has(lineId) || this.hiddenLines.has(lineId)) continue;
+      const lineColor = lineMeta.color ?? stationDefault;
+      const { stations: lineStations, shots: lineShots } =
+        this.geoIndex.lineGeometry(lineId);
 
       // Stations (points).
-      for (const st of sectionStations) {
-        const idStr = `${sectionId}:${st.stationIndex}`;
+      for (const st of lineStations) {
+        const idStr = `${lineId}:${st.stationIndex}`;
         this.dragMovingStationKeys.add(idStr);
         const color = resolveStationDisplayColor(
           this.cachedSurveyData,
-          sectionColor,
+          lineColor,
           st.globalIdx,
           ctx,
         );
@@ -2717,11 +2867,11 @@ export default class SurveyLayer {
       }
 
       // Shots (lines).
-      for (const shot of sectionShots) {
-        const shotKey = `${sectionId}:${shot.shotId}`;
+      for (const shot of lineShots) {
+        const shotKey = `${lineId}:${shot.shotId}`;
         const color = resolveShotDisplayColor(
           this.cachedSurveyData,
-          sectionColor,
+          lineColor,
           shot.globalIdx,
           ctx,
         );
@@ -2737,7 +2887,7 @@ export default class SurveyLayer {
 
     // Loop closures with BOTH endpoints in the moving set (move uniformly).
     for (const lc of this.cachedLoopClosures ?? []) {
-      if (!connectedSectionIds.has(lc.station_a.section_id) || !connectedSectionIds.has(lc.station_b.section_id)) continue;
+      if (!connectedLineIds.has(lc.station_a.line_id) || !connectedLineIds.has(lc.station_b.line_id)) continue;
       const a = this.geoIndex.stationCoords(lc.station_a);
       const b = this.geoIndex.stationCoords(lc.station_b);
       if (!a || !b) continue;
@@ -2745,13 +2895,13 @@ export default class SurveyLayer {
         emit: 'line',
         coords: [a, b],
         movingEnd: 'uniform',
-        properties: { kind: 'closure', color: getErrorColor(lc.error_percentage) },
+        properties: { kind: 'closure', color: this.closureColor(lc.error_percentage) },
       });
     }
 
-    // Segment drag hides whole connected sections (shots + stations) in the
-    // custom layer, mirroring the sectionId exclusion applied to the stock layers.
-    this.installDragPreview(features, { sectionIds: new Set(idsArray) });
+    // Segment drag hides whole connected lines (shots + stations) in the
+    // custom layer, mirroring the lineId exclusion applied to the stock layers.
+    this.installDragPreview(features, { lineIds: new Set(idsArray) });
   }
 
   /**
@@ -2763,12 +2913,14 @@ export default class SurveyLayer {
    *
    * Returns the list of co-located StationRefs so MapCanvas can batch-move them.
    */
-  beginStationDragPreview(sectionId: number, stationIndex: number, additionalSeeds?: StationRef[]): StationRef[] {
+  beginStationDragPreview(lineId: number, stationIndex: number, additionalSeeds?: StationRef[]): StationRef[] {
     if (this.dragPreviewActive) this.endDragPreview();
 
     // 1. Find clicked station and all co-located stations via BFS:
     //    - merged_with: always co-located
-    //    - closures_with: only when the closure has been aligned
+    //    - closures_with: only when the closure has been aligned, and only
+    //      a closure that ties this station (never a closure-chain entry,
+    //      whose closure joins two OTHER stations: plan D15)
     //    additionalSeeds allows shot drag to seed from both endpoints simultaneously
     // key -> global SoA index, built from NUMBERS only. Mapping the lazy
     // `Station[]` proxy here materialized the whole ~89k station object graph on
@@ -2776,62 +2928,16 @@ export default class SurveyLayer {
     // quadratic trap that froze segment drags (#mem).
     const data = this.cachedSurveyData;
     if (!data) return [];
-    const globalByKey = new Map<string, number>();
-    for (let g = 0; g < data.stationCount; g++) {
-      globalByKey.set(`${data.stationSectionIds[g]}:${data.stationIndices[g]}`, g);
-    }
-    const alignedClosureIds = new Set<bigint>(
-      (this.cachedLoopClosures ?? [])
-        .filter((closure) => closure.is_aligned)
-        .map((closure) => closure.id)
+    const { movingRefKeys, movingStations } = collectVisibleColocatedDragStations(
+      data,
+      this.cachedLoopClosures,
+      this.hiddenLines,
+      this.gpsOrigin,
+      lineId,
+      stationIndex,
+      additionalSeeds,
     );
-    const clickedKey = `${sectionId}:${stationIndex}`;
-    if (!globalByKey.has(clickedKey)) return [];
-
-    // Seed BFS from primary station + any additional seeds (e.g., shot's other endpoint)
-    const seedKeys = [clickedKey];
-    if (additionalSeeds) {
-      for (const seed of additionalSeeds) {
-        const key = `${seed.section_id}:${seed.station_index}`;
-        if (globalByKey.has(key)) seedKeys.push(key);
-      }
-    }
-
-    const movingRefKeys = new Set<string>();
-    const queue: string[] = [...seedKeys];
-    while (queue.length > 0) {
-      const key = queue.pop()!;
-      if (movingRefKeys.has(key)) continue;
-      movingRefKeys.add(key);
-      const g = globalByKey.get(key);
-      if (g === undefined) continue;
-      for (const ref of data.stationMergedWith.get(g) ?? []) {
-        queue.push(`${ref.section_id}:${ref.station_index}`);
-      }
-      for (const cr of data.stationClosuresWith.get(g) ?? []) {
-        if (!alignedClosureIds.has(cr.closure_id)) continue;
-        queue.push(`${cr.station_ref.section_id}:${cr.station_ref.station_index}`);
-      }
-    }
-    // The moving set is a merge/closure cluster (small); resolve each member's
-    // coords + global index straight from the SoA.
-    const movingStations = [...movingRefKeys].flatMap((key) => {
-      const g = globalByKey.get(key);
-      if (g === undefined) return [];
-      const base = g * 3;
-      return [{
-        station_ref: {
-          section_id: data.stationSectionIds[g]!,
-          station_index: data.stationIndices[g]!,
-        } as StationRef,
-        lngLat: metersToMapCoords(
-          data.stationCoords[base]!,
-          data.stationCoords[base + 1]!,
-          this.gpsOrigin,
-        ) as [number, number],
-        globalIdx: g,
-      }];
-    });
+    if (movingStations.length === 0) return [];
 
     // 2. Capture the moving geometry once (originals + movingEnd). The moving copy
     // renders from the drag ghost; the originals are hidden in the custom layers via
@@ -2845,23 +2951,23 @@ export default class SurveyLayer {
     // SoA index for O(1) skip in tessellate.
     const excludedStationGlobals = new Set<number>();
     const excludedShotGlobals = new Set<number>();
-    // Sections owning any moved station / shot: their NAME label drag-hides too
+    // Lines owning any moved station / shot: their NAME label drag-hides too
     // (custom label layer), so it does not sit pinned at the old anchor while the
-    // partial geometry moves. Whole-section segment drags carry the name via
-    // `sectionIds` instead (see beginDragPreview).
-    const affectedSectionIds = new Set<number>();
+    // partial geometry moves. Whole-line segment drags carry the name via
+    // `lineIds` instead (see beginDragPreview).
+    const affectedLineIds = new Set<number>();
 
     // Moving stations (points) - all uniform.
     for (const st of movingStations) {
       const ref = st.station_ref;
-      const idStr = `${ref.section_id}:${ref.station_index}`;
+      const idStr = `${ref.line_id}:${ref.station_index}`;
       this.dragMovingStationKeys.add(idStr);
-      const section = this.geoIndex.section(ref.section_id);
+      const line = this.geoIndex.line(ref.line_id);
       excludedStationGlobals.add(st.globalIdx);
-      affectedSectionIds.add(ref.section_id);
+      affectedLineIds.add(ref.line_id);
       const color = resolveStationDisplayColor(
         this.cachedSurveyData,
-        section?.color ?? stationDefault,
+        line?.color ?? stationDefault,
         st.globalIdx,
         ctx,
       );
@@ -2873,18 +2979,18 @@ export default class SurveyLayer {
       });
     }
 
-    // 4. Connected shots (lines) + shot labels. Walk each AFFECTED SECTION once
+    // 4. Connected shots (lines) + shot labels. Walk each AFFECTED LINE once
     // (from the SoA), not once per moving station: re-filtering the lazy
     // `Station[]` proxy per station materialized ~89k objects each time, and the
-    // per-shot `shotGeometry()` scan made it quadratic in section size (#mem).
+    // per-shot `shotGeometry()` scan made it quadratic in line size (#mem).
     const seenShotKeys = new Set<string>();
-    const movingSectionIds = new Set(movingStations.map((st) => st.station_ref.section_id));
-    for (const secId of movingSectionIds) {
-      const section = this.geoIndex.section(secId);
-      if (!section) continue;
-      const { shots: sectionShots } = this.geoIndex.sectionGeometry(secId);
+    const movingLineIds = new Set(movingStations.map((st) => st.station_ref.line_id));
+    for (const secId of movingLineIds) {
+      const line = this.geoIndex.line(secId);
+      if (!line) continue;
+      const { shots: lineShots } = this.geoIndex.lineGeometry(secId);
 
-      for (const shot of sectionShots) {
+      for (const shot of lineShots) {
         // Shot `index` joins station `index` to `index + 1`.
         const fromKey = `${secId}:${shot.index}`;
         const toKey = `${secId}:${shot.index + 1}`;
@@ -2901,10 +3007,10 @@ export default class SurveyLayer {
         const fromCoord = shot.from;
         const toCoord = shot.to;
         excludedShotGlobals.add(shot.globalIdx);
-        affectedSectionIds.add(secId);
+        affectedLineIds.add(secId);
         const color = resolveShotDisplayColor(
           this.cachedSurveyData,
-          section.color ?? stationDefault,
+          line.color ?? stationDefault,
           shot.globalIdx,
           ctx,
         );
@@ -2924,8 +3030,8 @@ export default class SurveyLayer {
     // from the bulk closures layer (they render in the preview, stretched).
     const closureExclusions: maplibregl.FilterSpecification[] = [];
     for (const lc of this.cachedLoopClosures ?? []) {
-      const keyA = `${lc.station_a.section_id}:${lc.station_a.station_index}`;
-      const keyB = `${lc.station_b.section_id}:${lc.station_b.station_index}`;
+      const keyA = `${lc.station_a.line_id}:${lc.station_a.station_index}`;
+      const keyB = `${lc.station_b.line_id}:${lc.station_b.station_index}`;
       const aMoving = movingRefKeys.has(keyA);
       const bMoving = movingRefKeys.has(keyB);
       if (!aMoving && !bMoving) continue;
@@ -2938,7 +3044,7 @@ export default class SurveyLayer {
         emit: 'line',
         coords: [fromCoord, toCoord],
         movingEnd: aMoving && bMoving ? 'both' : aMoving ? 'from' : 'to',
-        properties: { kind: 'closure', color: getErrorColor(lc.error_percentage) },
+        properties: { kind: 'closure', color: this.closureColor(lc.error_percentage) },
       });
       closureExclusions.push(['all',
         ['==', ['get', 'stationA'], keyA],
@@ -2963,7 +3069,7 @@ export default class SurveyLayer {
     this.installDragPreview(features, {
       stationGlobalIndices: excludedStationGlobals,
       shotGlobalIndices: excludedShotGlobals,
-      affectedSectionIds,
+      affectedLineIds,
     });
     return movingStations.map(s => s.station_ref);
   }
@@ -3144,10 +3250,10 @@ export default class SurveyLayer {
   }
 
   /**
-   * Set ghost section data for merge preview visualization.
-   * Pass null to clear the ghost section.
+   * Set ghost line data for merge preview visualization.
+   * Pass null to clear the ghost line.
    */
-  setGhostSection(data: GhostSectionData | null) {
+  setGhostLine(data: GhostLineData | null) {
     const { shotFeatures, stationFeatures, mergeStationFeatures } = buildGhostFeatures(
       data,
       this.gpsOrigin
@@ -3189,29 +3295,27 @@ export default class SurveyLayer {
    * paint and before any rAF that the drag handler uses to finalize.
    */
   update(
-    sections: Section[],
+    lines: Line[],
     stations: Station[],
     loopClosures?: LoopClosure[],
     gpsOrigin?: GpsOrigin | null,
     showDepthGradient: boolean = false,
     depthRange: DepthRange = { min: 0, max: 50 },
     precision?: DecimalPrecision,
-    showIssueSeverity: boolean = false,
-    warnings: ProjectWarning[] = []
+    issueInput: IssueRenderInput | null = null,
   ) {
     // Overwrite the pending args - last-call-wins is correct because the
     // builder is deterministic in its inputs; coalescing equivalent calls
     // is the whole point.
     this.pendingUpdateArgs = {
-      sections,
+      lines,
       stations,
       loopClosures,
       gpsOrigin: gpsOrigin ?? null,
       showDepthGradient,
       depthRange,
       precision,
-      showIssueSeverity,
-      warnings,
+      issueInput,
     };
     this.coalescedUpdateCallsSinceLastFlush += 1;
 
@@ -3220,7 +3324,7 @@ export default class SurveyLayer {
     // callback to land in the same frame - they're restoring filters
     // that hide the dragged preview while the real geometry catches
     // up.  The default async-worker path delays the callback by the
-    // worker round-trip (~100 ms on a 14 k-section project), leaving
+    // worker round-trip (~100 ms on a 14 k-line project), leaving
     // the user looking at the preview hanging on top of stale features.
     // When a one-shot callback is pending, flush synchronously instead.
     if (this.onNextUpdateCallback) {
@@ -3228,15 +3332,14 @@ export default class SurveyLayer {
       const args = this.pendingUpdateArgs;
       this.pendingUpdateArgs = null;
       this.flushUpdateSync(
-        args.sections,
+        args.lines,
         args.stations,
         args.loopClosures,
         args.gpsOrigin,
         args.showDepthGradient,
         args.depthRange,
         args.precision,
-        args.showIssueSeverity,
-        args.warnings,
+        args.issueInput,
       );
       return;
     }
@@ -3251,15 +3354,14 @@ export default class SurveyLayer {
       // The custom renderer builds synchronously, so the coalesced flush is a
       // direct synchronous flushUpdate (no worker round-trip).
       this.flushUpdate(
-        args.sections,
+        args.lines,
         args.stations,
         args.loopClosures,
         args.gpsOrigin,
         args.showDepthGradient,
         args.depthRange,
         args.precision,
-        args.showIssueSeverity,
-        args.warnings,
+        args.issueInput,
       );
     });
   }
@@ -3275,12 +3377,14 @@ export default class SurveyLayer {
     const colorCtx: DisplayColorContext = {
       showDepthGradient: this.showDepthGradient,
       depthRange: this.depthRange,
+      depthScale: this.depthScale,
       themeColors: this.themeColors,
-      showIssueSeverity: this.showIssueSeverity,
-      issueSeverity: this.cachedIssueSeverity,
+      showIssueSeverity: !!this.issueInput?.color,
+      issueScores: this.cachedIssueRender?.scores,
+      issuePalette: this.issueInput?.palette ?? null,
       // Analytical overlay ramp colors (distance #34 / gas-reach #38): the custom
       // layer has no feature-state, so it resolves them per feature at build time.
-      overlay: overlayInputFrom(this.distanceMode, this.distanceState, this.gasReachMode, this.gasReachState),
+      overlay: this.overlayInput(),
       // Move-comment palette tint (#52): custom features carry no commentColor
       // property, so the resolvers recompute it (only while move_comment is active).
       commentTint: this.activeTool === 'move_comment',
@@ -3294,25 +3398,29 @@ export default class SurveyLayer {
       colorCtx,
       shotWidthPx: this.getShotWidth(),
       stationRadiusPx: this.getStationRadius(),
-      stationStrokePx: 1,
+      stationStrokePx: SurveyLayer.STATION_STROKE_PX,
       // Configured highlight bumps (C2): the custom survey shader derives the
       // hover / selection width + radius from these instead of baking 2x/1.5x.
       shotHoverWidthPx: this.getShotHoverWidth(),
       shotSelectionWidthPx: this.getShotSelectionWidth(),
       stationHoverRadiusPx: this.getStationHoverRadius(),
       stationSelectionRadiusPx: this.getStationSelectionRadius(),
+      hiddenLineIds: this.hiddenLines,
     });
-    // Custom LABEL layer (#customRender labels). Shares surveyData + theme; its
-    // own composed gate no-ops when off. Builds all five kinds, viewport-scoped
-    // with collision; a synchronous rebuild here keeps the edit path immediate.
+    // Custom LABEL layer (#customRender labels). Shares surveyData + theme +
+    // cached projection/lookup; skips hidden lines and off-screen toggles.
     this.customLabels?.sync({
       surveyData,
       gpsOrigin: this.gpsOrigin,
       themeColors: this.themeColors,
       showDepthGradient: this.showDepthGradient,
       depthRange: this.depthRange,
+      depthScale: this.depthScale,
       precision: this.cachedPrecision,
       commentTint: this.activeTool === 'move_comment',
+      errors: this.cachedIssueRender?.labels,
+      hiddenLineIds: this.hiddenLines,
+      precomputed: this.customRender.getCachedGeometry(surveyData, this.gpsOrigin),
     });
   }
 
@@ -3326,9 +3434,12 @@ export default class SurveyLayer {
    */
   private resyncCustomRenderFromStore(): void {
     if (!this.customRender || !hasLiveStyle(this.map)) return;
-    const surveyData =
-      selectActiveSurveyData(useProjectStore.getState(), useUIStore.getState().geometryMode) ??
-      this.cachedSurveyData;
+    const view = selectMapSurveyView(useProjectStore.getState(), useUIStore.getState());
+    if (view) {
+      this.hiddenLines = view.hiddenLines.ids;
+      this.geoIndex?.setHiddenLines(this.hiddenLines);
+    }
+    const surveyData = view?.surveyData ?? this.cachedSurveyData;
     if (surveyData) this.syncCustomRender(surveyData);
   }
 
@@ -3338,48 +3449,45 @@ export default class SurveyLayer {
    * normal callers go through the coalescing public `update()` above.
    */
   flushUpdateSync(
-    sections: Section[],
+    lines: Line[],
     stations: Station[],
     loopClosures?: LoopClosure[],
     gpsOrigin?: GpsOrigin | null,
     showDepthGradient: boolean = false,
     depthRange: DepthRange = { min: 0, max: 50 },
     precision?: DecimalPrecision,
-    showIssueSeverity: boolean = false,
-    warnings: ProjectWarning[] = [],
+    issueInput: IssueRenderInput | null = null,
   ): void {
     // Cancel any pending coalesced flush so we don't re-run with stale args.
     this.updateScheduled = false;
     this.pendingUpdateArgs = null;
     this.flushUpdate(
-      sections,
+      lines,
       stations,
       loopClosures,
       gpsOrigin ?? null,
       showDepthGradient,
       depthRange,
       precision,
-      showIssueSeverity,
-      warnings,
+      issueInput,
     );
   }
 
   private flushUpdate(
-    sections: Section[],
+    lines: Line[],
     stations: Station[],
     loopClosures: LoopClosure[] | undefined,
     gpsOrigin: GpsOrigin | null,
     showDepthGradient: boolean,
     depthRange: DepthRange,
     precision: DecimalPrecision | undefined,
-    showIssueSeverity: boolean = false,
-    warnings: ProjectWarning[] = [],
+    issueInput: IssueRenderInput | null = null,
   ): void {
     if (isStyleRestoring(this.map)) {
       this.deferredUpdate = () =>
         this.flushUpdate(
-          sections, stations, loopClosures, gpsOrigin, showDepthGradient, depthRange,
-          precision, showIssueSeverity, warnings,
+          lines, stations, loopClosures, gpsOrigin, showDepthGradient, depthRange,
+          precision, issueInput,
         );
       return;
     }
@@ -3391,36 +3499,38 @@ export default class SurveyLayer {
     this.gpsOrigin = gpsOrigin;
     this.showDepthGradient = showDepthGradient;
     this.depthRange = normalizeDepthRange(depthRange);
-    this.showIssueSeverity = showIssueSeverity;
-    this.cachedWarnings = warnings;
+    this.committedIssueInput = issueInput;
+    this.issueInput = withIssueOverride(issueInput, this.issueOverride);
 
-    // Sections this flush removes (delete / undo-of-add), read BEFORE the cache
-    // overwrite: their custom geometry vanishes synchronously in syncCustomRender
-    // below, so a removed feature's stale interact-overlay highlight is dropped in
-    // the same frame rather than lingering (#customRender delete straggler).
-    const removedSectionIds = diffRemovedSectionIds(this.cachedSections, sections);
+    // Lines this flush removes or newly hides, read BEFORE the cache overwrite:
+    // their custom geometry vanishes synchronously in syncCustomRender below, so
+    // a stale interact-overlay highlight is dropped in the same frame.
+    const prevLines = this.cachedLines;
+    const prevHidden = this.lastFlushedHiddenLines;
 
     // Cache input data for the theme rebuild / drag-preview / hit-test paths.
-    this.cachedSections = sections;
+    this.cachedLines = lines;
     this.cachedStations = stations;
     this.cachedLoopClosures = loopClosures;
     if (precision !== undefined) this.cachedPrecision = precision;
 
     // Prefer the live store geometry (never a stale project's) over the legacy
     // cached args; fall back to the args only when the store has no active geometry.
-    const surveyData = selectActiveSurveyData(
-      useProjectStore.getState(),
-      useUIStore.getState().geometryMode
-    ) ?? surveyDataFromLegacy(sections, stations);
+    // Hidden Sections' lines are evaluated as a visibility mask over the shared
+    // uncompacted SurveyData - zero copied arrays.
+    const projectState = useProjectStore.getState();
+    const uiState = useUIStore.getState();
+    const view = selectMapSurveyView(projectState, uiState);
+    this.hiddenLines = view?.hiddenLines.ids ?? mapHiddenLines(projectState.project?.lines, uiState).ids;
+    const surveyData = view?.surveyData ?? surveyDataFromLegacy(lines, stations);
+    const droppedLineIds = diffDroppedLineIds(prevLines, lines, prevHidden, this.hiddenLines);
+    this.lastFlushedHiddenLines = this.hiddenLines;
 
-    const issueSeverity = showIssueSeverity
-      ? computeIssueSeverity(surveyData, warnings)
-      : undefined;
     this.cachedSurveyData = surveyData;
-    this.cachedIssueSeverity = issueSeverity;
-    // INVARIANT: geoIndex is re-created (never mutated in place) on every flush -
-    // its per-instance lazy caches rest on a fresh instance per geometry change.
-    this.geoIndex = new SurveyGeometryIndex(surveyData, this.gpsOrigin);
+    this.cachedIssueRender = resolveIssueRender(surveyData, this.issueInput, loopClosures);
+    // Reuse geoIndex in place (O(1) mask swap) when (surveyData, gpsOrigin) are
+    // unchanged; re-create on every geometry or origin change.
+    this.geoIndex = SurveyGeometryIndex.sync(this.geoIndex, surveyData, this.gpsOrigin, this.hiddenLines);
 
     // Custom WebGL layers are the SOLE survey renderer: geometry + labels
     // (syncCustomRender) and the measured-path tint (syncCustomMeasurePath) draw
@@ -3430,21 +3540,22 @@ export default class SurveyLayer {
     this.syncCustomMeasurePath();
     this.publishLoopClosures();
 
-    // Delete straggler: a selected / hovered / snapped feature this flush removed
-    // must drop from the interact overlay now (its custom geometry already vanished
-    // above), instead of lingering. Skipped mid-drag (the drag paths own the overlay
-    // follow). Hide the interact layers across the overlay GeoJSON source's own async
-    // re-tile so the stale highlight drops in the geometry frame.
+    // Delete / hide straggler: a selected / hovered / snapped feature this flush
+    // removed or hid must drop from the interact overlay now (its custom geometry
+    // already vanished above), instead of lingering. Skipped mid-drag (the drag
+    // paths own the overlay follow). Hide the interact layers across the overlay
+    // GeoJSON source's own async re-tile so the stale highlight drops in the
+    // geometry frame.
     if (
       !this.dragPreviewActive &&
-      removedSectionIds.length > 0 &&
+      droppedLineIds.length > 0 &&
       (this.selectedShotId || this.hoveredShotId || this.selectedStationId ||
         this.hoveredStationId || this.snappedStationId || this.highlightedStationIds.length > 0)
     ) {
-      const stale = overlayTouchesRemovedSections(
+      const stale = overlayTouchesRemovedLines(
         [this.selectedShotId, this.hoveredShotId, this.selectedStationId,
           this.hoveredStationId, this.snappedStationId, ...this.highlightedStationIds],
-        removedSectionIds,
+        droppedLineIds,
       );
       this.lastInteractKey = null;
       this.refreshInteractOverlay();
@@ -3470,33 +3581,43 @@ export default class SurveyLayer {
     }
   }
 
-  /** Publish the loop-closure indicator lines to their GeoJSON source from the
-   *  cached closures + the geometry index. The custom renderer draws everything
-   *  else; loop closures stay a small stock GeoJSON overlay, like the gas route. */
+  /** Publish the loop-closure lines (`loopClosureFeatures`) to their source. */
   private publishLoopClosures(): void {
     const source = this.map.getSource(this.sourceId + '-loop-closures');
     if (!source || source.type !== 'geojson' || !this.geoIndex) return;
-    const features: GeoJSON.Feature[] = [];
-    for (const lc of this.cachedLoopClosures ?? []) {
-      const a = this.geoIndex.stationCoords(lc.station_a);
-      const b = this.geoIndex.stationCoords(lc.station_b);
-      if (!a || !b) continue;
-      features.push({
-        type: 'Feature',
-        geometry: { type: 'LineString', coordinates: [a, b] },
-        properties: {
-          stationA: `${lc.station_a.section_id}:${lc.station_a.station_index}`,
-          stationB: `${lc.station_b.section_id}:${lc.station_b.station_index}`,
-          sectionIdA: lc.station_a.section_id,
-          sectionIdB: lc.station_b.section_id,
-          errorPercentage: lc.error_percentage,
-          misclosureDistance: lc.misclosure_distance,
-          pathLength: lc.path_length,
-          color: getErrorColor(lc.error_percentage),
-        },
-      });
-    }
+    const features = loopClosureFeatures(this.cachedLoopClosures ?? [], this.geoIndex, (pct) => this.closureColor(pct));
     (source as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features });
+  }
+
+  /** A closure line's colour: graded while Survey Issues paints the map. */
+  private closureColor(errorPercentage: number): string {
+    return closureLineColor(errorPercentage, this.issueInput, this.themeColors);
+  }
+
+  /**
+   * Live preview of the Survey Issues levels / palette (legend cog): stands in
+   * for the committed scale and palette until `null`, recolouring shots,
+   * stations, Errors labels and closure lines through the normal colour-only
+   * path at most once per animation frame. A commit arrives through update().
+   */
+  previewIssueScale(preview: IssueScalePreview | null): void {
+    if (preview === null && this.issueOverride === null) return;
+    this.issueOverride = preview;
+    if (this.issueFrame !== null) return;
+    this.issueFrame = requestAnimationFrame(() => {
+      this.issueFrame = null;
+      const next = withIssueOverride(this.committedIssueInput, this.issueOverride);
+      if (next === this.issueInput || !this.cachedSurveyData || !hasLiveStyle(this.map)) return;
+      this.issueInput = next;
+      this.cachedIssueRender = resolveIssueRender(this.cachedSurveyData, next, this.cachedLoopClosures);
+      // Paint the data the scores index (a pending update() repaints the store's).
+      if (this.customRender) this.syncCustomRender(this.cachedSurveyData);
+      if (this.selectedStationId || this.hoveredStationId || this.selectedShotId || this.hoveredShotId) {
+        this.lastInteractKey = null;
+        this.refreshInteractOverlay();
+      }
+      this.publishLoopClosures();
+    });
   }
 
   /**
@@ -3540,11 +3661,10 @@ export default class SurveyLayer {
 
     // Rebuild the survey from cache so the custom renderer + labels + measured-path
     // tint (which embed theme colors) repaint with the new theme.
-    if (this.cachedSections.length > 0 || this.cachedStations.length > 0) {
+    if (this.cachedLines.length > 0 || this.cachedStations.length > 0) {
       this.update(
-        this.cachedSections, this.cachedStations, this.cachedLoopClosures, this.gpsOrigin,
-        this.showDepthGradient, this.depthRange, this.cachedPrecision, this.showIssueSeverity,
-        this.cachedWarnings,
+        this.cachedLines, this.cachedStations, this.cachedLoopClosures, this.gpsOrigin,
+        this.showDepthGradient, this.depthRange, this.cachedPrecision, this.committedIssueInput,
       );
     }
   }
@@ -3556,6 +3676,11 @@ export default class SurveyLayer {
    *  buffers alive until the next SurveyLayer overwrites the globals (#mem).
    *  dispose() is the map-free counterpart of destroy(); it is idempotent, so the
    *  destroy() path (which nulls both refs before calling this) is unaffected. */
+  /** E2E: the emitted labels (kind, text, reveal zoom); see the label controller. */
+  labelSnapshot(): ReturnType<SurveyLabelController['snapshot']> {
+    return this.customLabels?.snapshot() ?? [];
+  }
+
   /**
    * Every drawn station center + shot segment in map coords, honoring the live
    * reference-shots toggle. Exposed for E2E: the custom renderer draws survey
@@ -3591,6 +3716,7 @@ export default class SurveyLayer {
   }
 
   releaseVtRegistry(): void {
+    this.cancelPreviewFrames();
     this.customRender?.dispose();
     this.customLabels?.dispose();
     // The DPR watcher's matchMedia listener is a JS resource that survives
@@ -3608,6 +3734,7 @@ export default class SurveyLayer {
     // destroyed map (would throw in setData).
     this.updateScheduled = false;
     this.pendingUpdateArgs = null;
+    this.cancelPreviewFrames();
 
     // Restore any interact layers left hidden by an in-flight removal re-tile and
     // drop its listener/timer so nothing fires on the torn-down map.
@@ -3693,7 +3820,7 @@ export default class SurveyLayer {
       if (this.map.getLayer(this.loopClosuresLayerId)) {
         this.map.removeLayer(this.loopClosuresLayerId);
       }
-      // Remove ghost section layers
+      // Remove ghost line layers
       if (this.map.getLayer(this.ghostShotsLayerId)) {
         this.map.removeLayer(this.ghostShotsLayerId);
       }
@@ -3718,7 +3845,7 @@ export default class SurveyLayer {
       if (this.map.getSource(this.sourceId + '-gas-route')) {
         this.map.removeSource(this.sourceId + '-gas-route');
       }
-      // Remove ghost section sources
+      // Remove ghost line sources
       if (this.map.getSource(this.sourceId + '-ghost-shots')) {
         this.map.removeSource(this.sourceId + '-ghost-shots');
       }

@@ -21,7 +21,11 @@ interface UseDismissableLayerOptions {
    *  holds only the menu, whose own ancestors are just body/html - the scroll that
    *  actually strands it (the grid the header cell lives in) is neither an
    *  ancestor of the menu nor the page. Pass the enclosing panel and that scroll
-   *  is covered, while a scroll outside the panel still is not. */
+   *  is covered, while a scroll outside the panel still is not.
+   *
+   *  When the region is itself the scroller, a scroll event that finds it where it
+   *  was when the layer opened is a late report of an earlier scroll (an arrow key
+   *  right before the menu key) and is ignored. */
   anchorScope?: RefObject<HTMLElement | null>;
   /**
    * Opt OUT of the cursor-pinned default below. Set this only for a layer that
@@ -77,7 +81,7 @@ export function useDismissableLayer({
     // which `Select` sets to the listbox's id whenever it's open) and test THAT
     // element against `contains`, rather than treating any `role="listbox"` as
     // inside unconditionally - other, unrelated listboxes exist in the app (e.g.
-    // SectionsPanel's own `role="listbox"` section list), and accepting all of them
+    // SectionsPanel's own `role="listbox"` line list), and accepting all of them
     // would suppress a legitimate outside-click dismiss for every open layer.
     const isInside = (refs: Array<RefObject<HTMLElement | null>>, node: Node | null) => {
       if (node === null) return false;
@@ -92,8 +96,11 @@ export function useDismissableLayer({
     const onMouseDown = (e: MouseEvent) => {
       if (!isInside(containsRef.current, e.target as Node)) onDismissRef.current();
     };
+    const anchor = anchorScopeRef.current?.current ?? null;
+    const openedAt = { top: anchor?.scrollTop, left: anchor?.scrollLeft };
     const onScroll = (e: Event) => {
       const target = e.target;
+      if (anchor && target === anchor && anchor.scrollTop === openedAt.top && anchor.scrollLeft === openedAt.left) return;
       if (target instanceof Node && isInside(scrollSafeRef.current, target)) return;
       // Only a scroll that can MOVE this layer should close it. These layers are
       // fixed-position portals pinned to coordinates captured when they opened,
@@ -103,7 +110,7 @@ export function useDismissableLayer({
       //
       // It used to dismiss on ANY scroll in the document, which made a map
       // right-click close its own menu: selecting the station scrolls the data
-      // table's row and the sections panel's section into view, and that scroll
+      // table's row and the sections panel's line into view, and that scroll
       // arrived while the menu was opening. The menu flashed and vanished, and
       // only a second right-click - by which point the row was already in view,
       // so nothing scrolled - would stay open.

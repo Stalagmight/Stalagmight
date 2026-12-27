@@ -704,54 +704,6 @@ export function checkBuildFreshness(opts: FreshnessOptions = {}): Freshness {
  * Build the debug binary with the E2E frontend hooks. Blocking (this is a slow
  * one-time cost). Throws on build failure.
  */
-// The feature build regenerates these TRACKED files with the WebDriver
-// plugin's ACL entries; the repo keeps the plain-build shape.
-const SCHEMA_PATHSPEC = 'src-tauri/gen/schemas';
-// Every ACL entry the plugin adds carries its crate name, so a diff whose added
-// lines all mention it is harness churn and nothing else.
-const PLUGIN_ACL_MARKER = 'webdriver-automation';
-
-/** True when the tracked generated schemas have no uncommitted changes. */
-function schemasClean(): boolean {
-  try {
-    execSync(`git diff --quiet -- ${SCHEMA_PATHSPEC}`, { cwd: repoRoot, stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function schemaDiff(): string {
-  try {
-    return execSync(`git diff -- ${SCHEMA_PATHSPEC}`, { cwd: repoRoot, encoding: 'utf8' });
-  } catch {
-    return '';
-  }
-}
-
-/**
- * Is this schema diff nothing but the WebDriver plugin's ACL churn? Every added
- * line must mention the plugin; a single unrelated addition makes it somebody's
- * real work, which tooling must never discard.
- *
- * Pure (takes the diff text) so the classification is unit-testable without a
- * dirty worktree.
- */
-export function isPluginAclChurn(diff: string): boolean {
-  const lines = diff.split('\n');
-  // A removal is never plugin churn: the feature build only ADDS ACL entries.
-  // Any removed line therefore means a human edited these files, and restoring
-  // would silently discard that edit - the exact data loss this guard exists to
-  // prevent. (Missing this was a review finding: classifying on additions alone
-  // called "your deletion + our churn" pure churn.)
-  if (lines.some((line) => line.startsWith('-') && !line.startsWith('---'))) return false;
-  const added = lines
-    .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
-    .map((line) => line.slice(1).trim())
-    .filter((line) => line.length > 0);
-  return added.length > 0 && added.every((line) => line.includes(PLUGIN_ACL_MARKER));
-}
-
 export function buildApp(onLog?: (line: string) => void, mode: AgentBuildMode = agentBuildMode()): void {
   // Two independent reasons to pass `--features e2e`, UNIONED rather than
   // either-or: the PROFILE asks for it (release keeps `debug_trigger_panic`'s
@@ -770,12 +722,6 @@ export function buildApp(onLog?: (line: string) => void, mode: AgentBuildMode = 
   // been exercised on both platforms.
   const featureFlag = features.length > 0 ? ` -- --features ${features.join(',')}` : '';
   const command = `pnpm tauri build${profileFlag} --no-bundle${featureFlag}`;
-  // Restore only churn that is provably the plugin's. Timing alone is not
-  // enough: an interrupted feature build (a killed smoke, ctrl-c) leaves churn
-  // behind, and a "was it clean before?" rule would then refuse to clean up
-  // forever after. Classifying the DIFF instead recovers from that while still
-  // never discarding a real edit to these files.
-  const preBuildDirtIsOurs = withE2eFeature && (schemasClean() || isPluginAclChurn(schemaDiff()));
   onLog?.(
     `Building Tauri ${mode} app (VITE_E2E=1, --no-bundle${withE2eFeature ? ', --features e2e' : ''})...`,
   );
@@ -797,23 +743,6 @@ export function buildApp(onLog?: (line: string) => void, mode: AgentBuildMode = 
       CARGO_TARGET_DIR: cargoTargetDir,
     },
   });
-  if (withE2eFeature && !schemasClean()) {
-    if (preBuildDirtIsOurs && isPluginAclChurn(schemaDiff())) {
-      try {
-        execSync(`git checkout -- ${SCHEMA_PATHSPEC}`, { cwd: repoRoot, stdio: 'ignore' });
-        onLog?.(`Restored ${SCHEMA_PATHSPEC} (the e2e-feature build regenerates them with plugin ACL entries).`);
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        onLog?.(`Warning: could not restore ${SCHEMA_PATHSPEC} (${msg}); do NOT commit them in this shape.`);
-      }
-    } else {
-      onLog?.(
-        `Warning: ${SCHEMA_PATHSPEC} carries changes beyond the plugin's ACL entries, so the ` +
-          `harness left it alone rather than discarding real work - it now ALSO carries ` +
-          `e2e-feature churn. Do not commit the plugin entries.`,
-      );
-    }
-  }
   writeBuildStamp(
     {
       viteE2E: true,

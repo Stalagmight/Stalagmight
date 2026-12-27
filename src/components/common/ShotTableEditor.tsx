@@ -4,7 +4,6 @@ import type { TFunction } from 'i18next';
 import { formatFixed, getNumberFormatLocale } from '../../i18n/format';
 import { defaultConfig } from '../../types/config';
 import { useProjectStore } from '../../store/projectStore';
-import { useUIStore } from '../../store/uiStore';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import {
@@ -16,9 +15,9 @@ import { nextShotKind } from '../../utils/shotKind';
 import { SpreadsheetGrid } from './SpreadsheetGrid';
 import { ExpandIcon, ShrinkIcon } from './icons';
 import {
-  useEditSectionViewPersistence,
+  useEditLineViewPersistence,
   useImportShotsViewPersistence,
-} from '../Dialogs/useEditSectionViewPersistence';
+} from '../Dialogs/useEditLineViewPersistence';
 import type { CellEdit } from './SpreadsheetGrid/types';
 import {
   buildEditableShotColumns,
@@ -34,9 +33,11 @@ import {
   normalizeAngleFamilies,
   reorderForAngleMode,
   type AzimuthMode,
-} from '../Dialogs/newSectionRows';
-import type { EditableShot } from './editableShot';
+} from '../Dialogs/newLineRows';
+import type { EditableShot, EditableShotValue } from './editableShot';
 import { missingRequiredCells } from './editableShotStatus';
+import { withRefusedText } from '../SingleSystemView/dataTableDrafts';
+import { usePasteReportToast } from '../SingleSystemView/usePasteReportToast';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 
 export type { EditableShot };
@@ -44,7 +45,7 @@ export type { EditableShot };
 /**
  * The shared editable shot table, on the app's spreadsheet grid.
  *
- * Rendered by EditSectionDialog, ZeroDatumConfigDialog and (twice) the mNemo
+ * Rendered by EditLineDialog, ZeroDatumConfigDialog and (twice) the MNemo
  * import wizard. It used to be a hand-rolled `<table>` of `<input>`s with its
  * own draft/blur/Escape bookkeeping; that predated `SpreadsheetGrid` and carried
  * the defects that came with it - locale-naive `parseFloat` (a comma decimal
@@ -68,7 +69,7 @@ export interface ShotTableEditorProps {
   onShotChange: (
     index: number,
     field: keyof EditableShot,
-    value: number | string | boolean | null
+    value: EditableShotValue
   ) => void;
   /** Callback to add a new shot at the end */
   onAddShot: () => void;
@@ -105,23 +106,23 @@ export interface ShotTableEditorProps {
   onRowSelect?: (index: number) => void;
   /** Set of shot indices whose geometry fields should be disabled (frozen shots) */
   frozenShotIndices?: Set<number>;
-  /** The section these shots belong to. Supply it and the warning column shows
+  /** The line these shots belong to. Supply it and the warning column shows
    *  the project's warnings for each shot, exactly as the data table does; the
    *  editor's own threshold checks are layered on top for edits the backend has
-   *  not seen yet. Omit it for shots that are not in a section yet (the import
+   *  not seen yet. Omit it for shots that are not in a line yet (the import
    *  wizard, zero-datum config), where there is nothing to look up. */
-  sectionId?: number;
+  lineId?: number;
   /** Whether the host dialog is currently enlarged. Supply this together with
    *  {@link onToggleExpand} to get the Expand control; the HOST owns the size,
    *  because this editor is a child of three different dialogs and cannot
    *  resize any of them itself. */
   expanded?: boolean;
   onToggleExpand?: () => void;
-  /** Which persisted layout this instance reads and writes. `edit-section` is
+  /** Which persisted layout this instance reads and writes. `edit-line` is
    *  the saved-survey review grid; `import` covers the wizard and zero-datum,
    *  which edit shots that are not in the project yet. Separate because sharing
    *  one slice meant reshaping columns mid-import rewrote the review layout. */
-  layoutScope?: 'edit-section' | 'import';
+  layoutScope?: 'edit-line' | 'import';
 }
 
 const DEFAULT_VALIDATION_CONFIG: ValidationConfig = {
@@ -166,7 +167,10 @@ function warningsFor(
       })
     );
   }
-  if (hasPitchDiscrepancy(shot.pitch_in, shot.pitch_out, config.pitch_diff_threshold)) {
+  if (
+    !covered.has('PITCH_DEVIATION') &&
+    hasPitchDiscrepancy(shot.pitch_in, shot.pitch_out, config.pitch_diff_threshold)
+  ) {
     out.push(
       t('shotTable.warnings.pitchDiff', {
         threshold: `${formatFixed(config.pitch_diff_threshold, undefined, 0)}°`,
@@ -183,6 +187,8 @@ const UNSET_ANGLE_LEGS = {
   pitch_in: null,
   pitch_out: null,
 } as const;
+
+const REQUIRED_FIELDS: ReadonlySet<string> = new Set(['length', 'azimuth_in', 'azimuth_out', 'depth_in', 'depth_out']);
 
 /** The blank trailing row. Rendered, never stored: `onAddShot` turns it into a
  *  real shot the first time a value lands in it. */
@@ -206,17 +212,17 @@ const PHANTOM_ROW: EditableShot = {
 /** The azimuth legs and the whole inclination family start hidden: the averages
  *  are what this editor has always shown. Everything else stays visible - it
  *  edits a survey that already exists, so there is no "start simple" case the
- *  way there is for a brand-new section.
+ *  way there is for a brand-new line.
  *
- *  ONLY reaches a config that has never carried `edit_section_hidden_columns`.
+ *  ONLY reaches a config that has never carried `edit_line_hidden_columns`.
  *  That key shipped before these columns did, so an existing install has it
  *  stored as `[]` and the stored value wins - such a user gets the inclination
  *  AVERAGE column on upgrade (the legs are hidden anyway, by the repair in
  *  `normalizeAngleFamilies`). Deliberate: one new column is a smaller cost than
  *  a migration that cannot tell a stale setting from a deliberate choice.
  *
- *  Mirrors `default_edit_section_hidden_columns` in src-tauri/src/config/panels.rs. */
-const DEFAULT_EDIT_SECTION_HIDDEN_COLUMNS: readonly string[] = [
+ *  Mirrors `default_edit_line_hidden_columns` in src-tauri/src/config/panels.rs. */
+const DEFAULT_EDIT_LINE_HIDDEN_COLUMNS: readonly string[] = [
   'azimuth_in',
   'azimuth_out',
   EDITABLE_PITCH_AVG_KEY,
@@ -238,7 +244,7 @@ export function ShotTableEditor({
   selectedRowIndex,
   onRowSelect,
   frozenShotIndices,
-  sectionId,
+  lineId,
   layoutScope = 'import',
   expanded = false,
   onToggleExpand,
@@ -246,7 +252,6 @@ export function ShotTableEditor({
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
   const gridLabels = useGridLabels('dataTable.shotNoun');
-  const showToast = useUIStore((st) => st.showToast);
   const configValidation = useProjectStore((s) => s.config?.validation);
   // Per-project thresholds (#57). Between the host's prop and the global config
   // on purpose: a host that passes nothing - the import wizard, zero-datum -
@@ -259,22 +264,23 @@ export function ShotTableEditor({
    *  table's warning column reads exactly this; without it the editor showed only
    *  its own two threshold checks and the column sat empty on shots the data
    *  table flagged. A row added here has no backend warnings yet - it does not
-   *  exist as far as the last analysis is concerned. */
+   *  exist as far as the last analysis is concerned. The backend names each
+   *  shot by its line and stations (`Shot Main: 4 → 5 has zero length`). */
   const backendWarningsFor = useCallback(
     (shot: EditableShot): { errors: string[]; warnings: string[]; codes: Set<string> } => {
       const empty = { errors: [], warnings: [], codes: new Set<string>() };
-      if (sectionId === undefined || shot.isNew === true || shot.isDeleted === true) return empty;
+      if (lineId === undefined || shot.isNew === true || shot.isDeleted === true) return empty;
       const errors: string[] = [];
       const warnings: string[] = [];
       const codes = new Set<string>();
       for (const w of projectWarnings) {
-        if (w.sectionId !== sectionId || w.shotId !== shot.id || w.isResolved) continue;
+        if (w.lineId !== lineId || w.shotId !== shot.id || w.isResolved) continue;
         (w.severity === 'error' ? errors : warnings).push(w.message);
         codes.add(w.code);
       }
       return { errors, warnings, codes };
     },
-    [projectWarnings, sectionId]
+    [projectWarnings, lineId]
   );
 
   const effectiveValidation: ValidationConfig = {
@@ -310,7 +316,7 @@ export function ShotTableEditor({
   );
 
   /** The always-present empty row at the end. Typing in it is what adds a shot -
-   *  the same affordance the data table and the new-section dialog use, instead
+   *  the same affordance the data table and the new-line dialog use, instead
    *  of a separate Add button. It is a render-only phantom: it becomes real via
    *  `onAddShot` the moment a value lands in it. */
   const isPhantomAt = useCallback(
@@ -375,22 +381,22 @@ export function ShotTableEditor({
     [readOnly, actualIndex, visibleShots, onShotChange]
   );
 
-  // --- Column layout, persisted under the dialog's own `edit_section_*` keys --
+  // --- Column layout, persisted under the dialog's own `edit_line_*` keys --
   const [columnOrder, setColumnOrder] = useState<string[]>([]);
   // Seeded from the default, not empty: the persisted config overrides this as
   // soon as it loads, but before it does the grid must not flash the five columns
   // that ship hidden.
   const [hiddenColumns, setHiddenColumns] = useState<ReadonlySet<string>>(
-    () => new Set(DEFAULT_EDIT_SECTION_HIDDEN_COLUMNS)
+    () => new Set(DEFAULT_EDIT_LINE_HIDDEN_COLUMNS)
   );
   const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
   const viewSetters = useMemo(() => ({ setColumnOrder, setHiddenColumns, setColumnWidths }), []);
   const usePersistence =
-    layoutScope === 'edit-section' ? useEditSectionViewPersistence : useImportShotsViewPersistence;
+    layoutScope === 'edit-line' ? useEditLineViewPersistence : useImportShotsViewPersistence;
   usePersistence(
     { columnOrder, hiddenColumns, columnWidths },
     viewSetters,
-    DEFAULT_EDIT_SECTION_HIDDEN_COLUMNS
+    DEFAULT_EDIT_LINE_HIDDEN_COLUMNS
   );
   // What is ACTUALLY hidden on screen. A set stored before these columns existed
   // can leave an average AND its legs visible at once, so it is repaired on the
@@ -500,6 +506,35 @@ export function ShotTableEditor({
     [onShotChange, shots]
   );
 
+  /** A field with no measurement in it: how "unset" is spelled per column. */
+  const dropValueAt = useCallback(
+    (index: number, colKey: string) => {
+      if (colKey === EDITABLE_AZIMUTH_AVG_KEY) {
+        onShotChange(index, 'azimuth_in', NaN);
+        onShotChange(index, 'azimuth_out', NaN);
+      } else if (colKey === EDITABLE_PITCH_AVG_KEY) {
+        onShotChange(index, 'pitch_in', null);
+        onShotChange(index, 'pitch_out', null);
+      } else if (REQUIRED_FIELDS.has(colKey)) onShotChange(index, colKey as keyof EditableShot, NaN);
+      else if (colKey !== 'kind') onShotChange(index, colKey as keyof EditableShot, null);
+    },
+    [onShotChange]
+  );
+
+  /** One row's edits, with the text its columns refused kept beside them. */
+  const applyRowEdits = useCallback(
+    (index: number, edits: readonly Pick<CellEdit, 'colKey' | 'value' | 'refused'>[]) => {
+      for (const e of edits) {
+        if (e.value === undefined) dropValueAt(index, e.colKey);
+        else applyEditAt(index, e.colKey, e.value);
+      }
+      const before = shots[index]?.refused;
+      const after = edits.reduce((kept, e) => withRefusedText(kept, e.colKey, e.refused), before);
+      if (before !== undefined || after !== undefined) onShotChange(index, 'refused', after);
+    },
+    [applyEditAt, dropValueAt, onShotChange, shots]
+  );
+
   /** Resolve a grid row to a full-array index, materializing the trailing blank
    *  on the way if that is where the edit landed. `onAddShot` appends, so the
    *  new shot's index is the pre-append length - both hosts update `shots`
@@ -525,9 +560,9 @@ export function ShotTableEditor({
       // here; a paste carrying a kind still grows the table via onBatchEdit.
       if (colKey === 'kind' && isPhantomAt(rowIndex)) return;
       const index = resolveRowForEdit(rowIndex);
-      if (index >= 0) applyEditAt(index, colKey, value);
+      if (index >= 0) applyRowEdits(index, [{ colKey, value }]);
     },
-    [readOnly, isPhantomAt, resolveRowForEdit, applyEditAt]
+    [readOnly, isPhantomAt, resolveRowForEdit, applyRowEdits]
   );
 
   /**
@@ -540,15 +575,14 @@ export function ShotTableEditor({
     (rowIndex: number, colKey: string) => {
       if (readOnly || isPhantomAt(rowIndex)) return;
       const index = actualIndex(rowIndex);
-      if (index < 0) return;
-      if (colKey === EDITABLE_AZIMUTH_AVG_KEY) {
-        onShotChange(index, 'azimuth_in', NaN);
-        onShotChange(index, 'azimuth_out', NaN);
-        return;
-      }
-      onShotChange(index, colKey as keyof EditableShot, NaN);
+      if (index >= 0) applyRowEdits(index, [{ colKey, value: undefined }]);
     },
-    [readOnly, isPhantomAt, actualIndex, onShotChange]
+    [readOnly, isPhantomAt, actualIndex, applyRowEdits]
+  );
+
+  const refusedText = useCallback(
+    (shot: EditableShot, _rowIndex: number, colKey: string) => shot.refused?.[colKey],
+    []
   );
 
   const onBatchEdit = useCallback(
@@ -582,28 +616,13 @@ export function ShotTableEditor({
         const isNewRow = isPhantomAt(row) || row >= visibleShots.length;
         const index = isNewRow ? shots.length + appended++ : actualIndex(row);
         if (index < 0) continue;
-        for (const e of rowEdits) applyEditAt(index, e.colKey, e.value);
+        applyRowEdits(index, rowEdits);
       }
     },
-    [readOnly, applyEditAt, isPhantomAt, visibleShots.length, onAddShot, onAddShots, shots.length, actualIndex]
+    [readOnly, applyRowEdits, isPhantomAt, visibleShots.length, onAddShot, onAddShots, shots.length, actualIndex]
   );
 
-  /** Report what a paste actually did, so an over-cap block cannot vanish
-   *  quietly. Rows are grown to fit (below), so this normally only speaks when
-   *  the grid's own ceiling is hit. */
-  const onPasteReport = useCallback(
-    ({ written, clipped, skipped }: { written: number; clipped: number; skipped: number }) => {
-      const parts: string[] = [];
-      if (written > 0) parts.push(t('dataTable.pasteReport.written', { count: written }));
-      if (clipped > 0) parts.push(t('dataTable.pasteReport.clipped', { count: clipped }));
-      if (skipped > 0) parts.push(t('dataTable.pasteReport.skipped', { count: skipped }));
-      if (parts.length > 0) {
-        const kind = clipped > 0 || skipped > 0 ? 'warning' : 'success';
-        showToast(parts.join(' \u00b7 '), TOAST_KEYS.SHOT_EDITOR_PASTE, kind);
-      }
-    },
-    [t, showToast]
-  );
+  const onPasteReport = usePasteReportToast(TOAST_KEYS.SHOT_EDITOR_PASTE);
 
   /** Let a paste grow the table past the single trailing blank. Without this the
    *  grid clips every target at `rows.length`, so pasting a block of shots wrote
@@ -617,7 +636,7 @@ export function ShotTableEditor({
       if (readOnly) return;
       // The menu says "Insert N shots" and passes N. Dropping it inserted one,
       // so the label was a promise the table did not keep; the data table and
-      // the new-section dialog have always honoured it.
+      // the new-line dialog have always honoured it.
       const n = Math.max(1, count);
       const last = visibleShots.length - 1;
       // An empty table has no row to insert relative to, so the only thing an
@@ -695,7 +714,7 @@ export function ShotTableEditor({
   const rowClassName = useCallback(
     (shot: EditableShot, rowIndex: number): string | undefined => {
       // A virtual shot (jump/reference) is indicated by the J/R column, exactly
-      // as in the data table and the new-section dialog. It is deliberately NOT
+      // as in the data table and the new-line dialog. It is deliberately NOT
       // dimmed: the old table faded the whole row, which read as "disabled" on
       // a row that is perfectly editable.
       if (isPhantomAt(rowIndex)) return 'sg-row-draft';
@@ -753,9 +772,9 @@ export function ShotTableEditor({
   return (
     <div data-testid="shot-table-container" className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex shrink-0 items-center justify-end gap-3">
-        {/* No section-id / shot-id rows: those columns are the data table's way
-            of pointing at a shot across sections, and this grid edits one
-            section's shots in place. The warnings column IS here, so it gets a
+        {/* No line-id / shot-id rows: those columns are the data table's way
+            of pointing at a shot across lines, and this grid edits one
+            line's shots in place. The warnings column IS here, so it gets a
             toggle like the data table's. */}
         <ShotColumnsMenu
           hidden={hiddenColumns}
@@ -791,9 +810,9 @@ export function ShotTableEditor({
         <SpreadsheetGrid<EditableShot>
           columns={columns}
           rows={readOnly ? visibleShots : gridRows}
-          // Namespaced like EditSectionDialog's own shot key: temp ids and
+          // Namespaced like EditLineDialog's own shot key: temp ids and
           // imported ids are both small integers drawn from separate counters,
-          // so a bare `tempId ?? id` collides the moment the mNemo wizard shows
+          // so a bare `tempId ?? id` collides the moment the MNemo wizard shows
           // a fresh row beside an imported one. React then reuses one row's DOM
           // for the other, and the grid's missing-cell marks - keyed off this
           // very value - paint on the twin.
@@ -819,6 +838,7 @@ export function ShotTableEditor({
           columnWidths={columnWidths}
           onColumnWidthsChange={setColumnWidths}
           onPasteReport={onPasteReport}
+          refusedText={refusedText}
           {...(readOnly
             ? {}
             : {

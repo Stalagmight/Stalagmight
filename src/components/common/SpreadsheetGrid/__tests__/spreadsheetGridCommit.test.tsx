@@ -34,7 +34,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 }));
 
 import { SpreadsheetGrid } from '../SpreadsheetGrid';
-import type { CellEdit, GridColumn } from '../types';
+import { EDIT_HELD, type CellEdit, type GridColumn } from '../types';
 
 interface Row {
   id: number;
@@ -109,14 +109,60 @@ describe('SpreadsheetGrid commit of an unparseable draft', () => {
     expect(editor()).toHaveValue('15.2m');
   });
 
-  it('discards it on blur, still without touching the model', () => {
+  it('keeps it, with the reason beside it, when the focus goes elsewhere', () => {
     const { onEdit, onClearMissing } = renderGrid();
     typeInto('grid-cell-0-length', '1o5');
     fireEvent.blur(screen.getByTestId('grid-cell-editor'));
 
+    // Dropping it here brought the old reading back without a word (#917).
     expect(onEdit).not.toHaveBeenCalled();
     expect(onClearMissing).not.toHaveBeenCalled();
+    expect(editor()).toHaveValue('1o5');
+    expect(screen.getByTestId('grid-cell-problem')).toHaveTextContent(/This is not a number\.\s*Esc keeps 10\./);
+  });
+
+  it('a press on another cell stays with the refused draft; a good one is committed', () => {
+    const { onEdit } = renderGrid();
+    typeInto('grid-cell-0-length', '500');
+    fireEvent.mouseDown(screen.getByTestId('grid-cell-1-length'));
+    expect(editor()).toHaveValue('500');
+    expect(screen.getByTestId('grid-cell-problem')).toHaveTextContent('too long.');
+    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'grid-cell-0-length');
+
+    fireEvent.change(editor()!, { target: { value: '50' } });
+    expect(screen.queryByTestId('grid-cell-problem')).toBeNull();
+    fireEvent.mouseDown(screen.getByTestId('grid-cell-1-length'));
+    expect(onEdit).toHaveBeenCalledWith(0, 'length', 50);
+  });
+
+  it('a right-click elsewhere stays with the refused draft too', () => {
+    renderGrid();
+    typeInto('grid-cell-0-length', '500');
+    fireEvent.contextMenu(screen.getByTestId('grid-cell-1-length'));
+    expect(editor()).toHaveValue('500');
+    expect(screen.queryByTestId('grid-context-menu')).toBeNull();
+  });
+
+  it('the reason goes when the draft changes, and Esc brings the old value back', () => {
+    const { onEdit } = renderGrid();
+    typeInto('grid-cell-0-length', '500');
+    fireEvent.keyDown(editor()!, { key: 'Enter' });
+    expect(editor()).toHaveAttribute('aria-invalid', 'true');
+    expect(editor()).toHaveAccessibleDescription(/too long/);
+    fireEvent.change(editor()!, { target: { value: '5000' } });
+    expect(screen.queryByTestId('grid-cell-problem')).toBeNull();
+    fireEvent.keyDown(editor()!, { key: 'Escape' });
     expect(editor()).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
+    expect(screen.getByTestId('grid-cell-0-length')).toHaveTextContent('10');
+  });
+
+  it('typing the bad value a cell already holds is no edit and no error', () => {
+    const { onEdit } = renderGrid({ rows: [{ id: 1, length: 300, left: 2, kind: 'Normal' }] });
+    typeInto('grid-cell-0-length', '300.0');
+    fireEvent.keyDown(editor()!, { key: 'Enter' });
+    expect(editor()).toBeNull();
+    expect(onEdit).not.toHaveBeenCalled();
   });
 
   it('still clears a cell the user actually emptied', () => {
@@ -222,5 +268,35 @@ describe('SpreadsheetGrid bulk edits with one cell in them', () => {
 
     expect(onBatchEdit).not.toHaveBeenCalled();
     expect(onEdit).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * RS-FX8, N6 (shots 33, 34 of the RS capture): an edit the host holds for an
+ * answer (the stations grid asks whose station a dotted cell shows) moved
+ * the cursor to the next row with Enter while the prompt about the edited
+ * cell was open. A host that returns EDIT_HELD keeps it on the cell; any other
+ * commit moves on as before. Injection: ignore onEdit's return value.
+ */
+describe('SpreadsheetGrid keeps the cursor on a held edit', () => {
+  const activeCellId = () =>
+    document.querySelector('[data-active-cell="true"]')?.getAttribute('data-testid');
+
+  it('stays on the edited cell when the host holds the edit', () => {
+    const onEdit = vi.fn(() => EDIT_HELD);
+    renderGrid({ onEdit });
+    typeInto('grid-cell-0-length', '42');
+    fireEvent.keyDown(screen.getByTestId('grid-cell-editor'), { key: 'Enter' });
+    expect(onEdit).toHaveBeenCalledWith(0, 'length', 42);
+    expect(editor()).toBeNull();
+    expect(activeCellId()).toBe('grid-cell-0-length');
+  });
+
+  it('moves down with Enter when the host takes the edit', () => {
+    const { onEdit } = renderGrid();
+    typeInto('grid-cell-0-length', '42');
+    fireEvent.keyDown(screen.getByTestId('grid-cell-editor'), { key: 'Enter' });
+    expect(onEdit).toHaveBeenCalledWith(0, 'length', 42);
+    expect(activeCellId()).toBe('grid-cell-1-length');
   });
 });

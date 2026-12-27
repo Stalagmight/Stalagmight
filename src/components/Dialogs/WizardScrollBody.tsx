@@ -33,13 +33,16 @@ export interface WizardScrollBodyProps {
   /** The scroller, shared with the map divider's drag, which measures against
    *  it to clamp the column width. */
   bodyRef: MutableRefObject<HTMLDivElement | null>;
-  /** The full-width section under the band. Omit for a step that has no table. */
+  /** The full-width line under the band. Omit for a step that has no table. */
   table?: ReactNode;
+  /** Stay on screen but take no click, focus or key: the step's answer has been
+   *  read, and nothing entered now would be used. */
+  locked?: boolean;
   /** The band, given the measured height so it fills exactly one viewport. */
   children: (bandHeight: number) => ReactNode;
 }
 
-export function WizardScrollBody({ bodyRef, table, children }: WizardScrollBodyProps) {
+export function WizardScrollBody({ bodyRef, table, locked = false, children }: WizardScrollBodyProps) {
   const [bandHeight, setBandHeight] = useState(FALLBACK_BAND_HEIGHT);
   const observerRef = useRef<ResizeObserver | null>(null);
 
@@ -68,6 +71,8 @@ export function WizardScrollBody({ bodyRef, table, children }: WizardScrollBodyP
       ref={setRef}
       className="relative min-h-0 flex-1 overflow-y-auto"
       data-testid="wizard-body-scroll"
+      // React 18's typings predate `inert`; an empty string is how it sets it.
+      {...(locked ? { inert: '' } : {})}
     >
       {children(bandHeight)}
       {table && (

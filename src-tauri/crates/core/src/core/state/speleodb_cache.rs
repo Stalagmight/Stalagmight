@@ -3,118 +3,216 @@
 //! Three flows do this - the pull (`speleodb_open_project`), the fast-forward
 //! (`speleodb_start_editing` / `speleodb_update`), and the revision swap
 //! (`speleodb_restore_revision`) - and all three must handle the same hazards
-//! around clobbering a file the app may still hold open:
+//! around clobbering a file the app may still have open:
 //!
-//! 1. the per-machine `display_settings` in the OLD file have to survive the
-//!    replace (the server copy has them stripped, #197),
-//! 2. any live SQLite handle to the destination has to be closed BEFORE the
-//!    replace, and the replace itself has to be atomic, and
-//! 3. the OLD file's SQLite sidecars have to be out of the way before the new
-//!    file takes its name (`speleodb_sidecars`).
+//! 1. the per-machine view toggles (`local.display`) of the OLD file have to
+//!    survive the replace (a push never carries `local`, #197);
+//! 2. the replace itself has to be atomic and durable (`write_atomic`), and
+//! 3. a legacy (SQLite) cache file's sidecars have to be out of the way before
+//!    the new file takes its name (`speleodb_sidecars`).
 //!
-//! Every flow stages through `stage_download`; the pull then renames through
+//! Every flow first reads the download into memory and checks it
+//! (`speleodb_cache_install::PreparedDownload`): a version 2 file is decoded, a
+//! legacy one migrated, and the link, the undo policy and the history rule are
+//! settled there, before any lock is taken. The pull then installs it through
 //! `replace_cache_for_session`, the fast-forward and the revision swap through
-//! the prepared reload (`install_prepared_database`), and
-//! [`AppState::replace_cache_stalx`] here is the unbound form of the same steps.
-//! Each of those renames handles all three, so no call site can forget one.
+//! the prepared reload (`open_project_download`). Each install handles all
+//! three hazards, so no call site can forget one. Both run under the
+//! session's locks and refuse once a newer open or login has moved it, so a
+//! late download can never replace a copy the user has since reopened.
 //!
 //! It also carries the DATA-SAFETY half: the copy being replaced may hold edits
 //! the server has never seen, and those exist in no git anywhere - overwriting
-//! them is unrecoverable. So the plain verb REFUSES that replace
+//! them is unrecoverable. So a [`LocalEditsPolicy::Protect`] replace REFUSES
 //! ([`SpeleoDbError::WouldDiscardLocalEdits`], which crosses IPC as a typed
 //! routing signal for the cancel / take-remote choice), and a caller that
-//! genuinely means to discard has to say so by name through
-//! [`AppState::replace_cache_stalx_abandoning`]. Same shape as the lock release
-//! (`speleodb_release_held_lock_best_effort` vs `_abandoning`): the safe verb is
-//! the one you reach for by default, and abandoning is spelled out at the call
-//! site. Every caller entitled to it arrives from a frontend that has already had
+//! genuinely means to discard has to say so by name with
+//! [`LocalEditsPolicy::Discard`], so the waiver shows up in a diff as that word.
+//! Every caller entitled to it arrives from a frontend that has already had
 //! the loss confirmed by name: `speleodb_take_remote` (the divergence prompt's
 //! destroy-confirmed "Take remote"), `speleodb_open_project_discarding_local` (the
 //! same confirmed choice on a refused open), and `speleodb_restore_revision` under
 //! its `discard_local` waiver (a Restore only, never a View - a restore stamps the
 //! copy un-pushed itself, so without the waiver Restore was single-use). Anything
-//! else passes [`LocalEditsPolicy::Protect`], or calls
-//! [`AppState::replace_cache_stalx`], and refuses instead.
+//! else passes [`LocalEditsPolicy::Protect`] and refuses instead.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::open_file::FileState;
+use super::speleodb_local_state::{read_cached_link, CachedLink};
 use super::AppState;
+use crate::models::survey::Project;
+use crate::models::SpeleoLink;
+use crate::persistence::stalx_v2::Format;
 use crate::speleodb::SpeleoDbError;
 
-/// Snapshot the local per-machine `display_settings` from an existing cache file
-/// BEFORE a download-replace overwrites it. View toggles are stripped from the
-/// server copy on push (#197), so without re-applying them a fast-forward / re-open
-/// - which replaces the whole local `.stalx` with the server's - would reset the
-/// user's view to defaults. Empty when the file is absent or unreadable (a first
-/// open → defaults, which is correct). Pairs with [`restore_display_settings`].
-///
-/// Opens READ-ONLY via `open_for_metadata`: this is a handful of `SELECT`s, so it
-/// needs neither the integrity check / migration chain nor `open_existing`'s
-/// read-write connection with its 256 MB mmap - and it must not add another
-/// mmap'd handle to a file that is about to be replaced.
-pub(super) fn preserved_display_settings(dest: &Path) -> HashMap<String, String> {
-    if !dest.exists() {
-        return HashMap::new();
-    }
-    crate::persistence::Database::open_for_metadata(dest)
-        .and_then(|db| db.load_display_settings())
-        .unwrap_or_default()
+/// What a cache file says about itself, read without decoding the survey.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum CacheFile {
+    /// Nothing is at the path.
+    Absent,
+    /// A file is there, but its state could not be read: NOT a claim that it
+    /// is unlinked or clean.
+    Unreadable,
+    /// The file's link (none: not a managed copy) and its view toggles.
+    Read {
+        link: Option<SpeleoLink>,
+        display: BTreeMap<String, String>,
+    },
 }
 
-/// [#303] The `speleo_link.undo_mode` already recorded in the `.stalx` at `dest`.
+/// Read the link and the view toggles of the cache file at `path`.
 ///
-/// Every stamp site rewrites the WHOLE link row, so without this a pull / fast-forward /
-/// revision swap would reset the project's explicit undo policy, silently discarding a
-/// `Disabled` that the project owner set precisely because the
-/// project is too big to ship undo snapshots. The value rides in the pushed snapshot
-/// (it is project state, not machine state), so the value in the downloaded file
-/// IS the authoritative answer and the stamp has to carry it forward.
-///
-/// `None` when the file carries no link or a legacy NULL. The caller materializes the
-/// application default before stamping the shared row. Takes the handle each stamp site
-/// has ALREADY opened on the file it is about to stamp, rather than a path: a second
-/// connection to a file mid-replace is exactly what the rest of this module avoids.
-pub(super) fn preserved_undo_mode(
-    db: &crate::persistence::Database,
-) -> Option<crate::models::UndoMode> {
-    db.load_speleo_link()
-        .ok()
-        .flatten()
-        .and_then(|l| l.undo_mode)
-}
-
-/// [#303] Empty the undo/redo tables in a freshly-downloaded cache file.
-///
-/// The file arrives carrying whatever the last pusher's session held (a Full-mode push
-/// ships its undo history on purpose), and inheriting that implicitly is the #194 b3
-/// replay hazard. Clearing it HERE - in the bytes on disk, before anything opens them -
-/// rather than in memory after the load is deliberate: the load path reads these tables
-/// into the live stack, and a clear that only touched memory would leave the history in
-/// the file for the next open to pick up again.
-///
-/// Fatal while the file is still staged. A downloaded database is never installed until
-/// all inherited history metadata has been removed successfully.
-pub(super) fn drop_inherited_undo(dest: &Path) -> Result<(), SpeleoDbError> {
-    crate::persistence::Database::clear_undo_history_at(dest).map_err(|e| {
-        SpeleoDbError::Io(format!(
-            "could not clear inherited history from {}: {e}",
-            dest.display()
-        ))
-    })
-}
-
-/// Re-apply preserved local `display_settings` into a freshly-downloaded cache file
-/// (companion to [`preserved_display_settings`]). Best-effort per key - a failed
-/// restore only means that one view toggle falls back to its default.
-pub(super) fn restore_display_settings(
-    db: &crate::persistence::Database,
-    preserved: &HashMap<String, String>,
-) {
-    for (key, value) in preserved {
-        if let Err(e) = db.save_display_setting(key, value) {
-            tracing::warn!(error = %e, key = %key, "failed to restore local display setting after download-replace");
+/// A version 2 file is read through the header probe (the first bytes only,
+/// plan 6.1; the whole file only for a copy marked un-uploaded whose BASE
+/// survey digest it holds, which reads as clean when its survey is BASE's,
+/// `speleodb_base_survey`). A legacy (SQLite) copy, which an older build left
+/// in the cache, is read like every other link reader reads one (review
+/// G-speleodb-6): read-only, its two tables under the frozen schema guard
+/// (`legacy_link::read_cached_copy`), never the full open. Only a copy that
+/// read cannot answer for - another schema version, whose open would migrate
+/// its view-toggle keys, or a hot journal - goes through the frozen 0.6.0
+/// reader and the migration, in memory: its file and journal are copied to a
+/// private temp first, so nothing is ever written beside it, and a hot journal
+/// is rolled back in the copy, which is exactly the committed state a
+/// read-write open would have recovered.
+pub(super) fn read_cache_file(path: &Path) -> CacheFile {
+    let header = match super::speleodb_base_survey::probe_settled(path) {
+        Ok(header) => header,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CacheFile::Absent,
+        Err(e) => {
+            tracing::debug!(
+                path = %path.display(),
+                error = %e,
+                purpose = "read a SpeleoDB cache copy's link",
+                "speleodb: the cached copy could not be read"
+            );
+            return CacheFile::Unreadable;
         }
+    };
+    match header.format {
+        Format::V2 if header.complete => {
+            let mut file = FileState::default();
+            file.extras.speleodb = header.speleodb;
+            file.extras.local = header.local.unwrap_or_default();
+            let link = file.speleo_link();
+            CacheFile::Read {
+                link,
+                display: std::mem::take(&mut file.extras.local.display),
+            }
+        }
+        Format::Legacy => read_legacy_cache_file(path),
+        Format::V2 | Format::Unknown => CacheFile::Unreadable,
+    }
+}
+
+/// [`read_cache_file`] for a legacy copy: the cheap read, else the full open.
+fn read_legacy_cache_file(path: &Path) -> CacheFile {
+    use crate::persistence::legacy_link::{read_cached_copy, ReadOptions};
+    match read_cached_copy(path, &ReadOptions::default()) {
+        Ok(copy) => {
+            return CacheFile::Read {
+                link: copy.link,
+                display: copy.display,
+            }
+        }
+        Err(e) => tracing::debug!(
+            path = %path.display(),
+            error = %e,
+            purpose = "read a legacy SpeleoDB cache copy's link",
+            "speleodb: the cheap read of a legacy cached copy declined; reading it through the full open"
+        ),
+    }
+    match crate::persistence::migrate::migrate_path(path) {
+        Ok(migrated) => CacheFile::Read {
+            link: migrated.extras.speleo_link,
+            display: migrated.extras.display_settings,
+        },
+        Err(e) => {
+            tracing::debug!(
+                path = %path.display(),
+                class = e.class(),
+                purpose = "read a legacy SpeleoDB cache copy's link",
+                "speleodb: the legacy cached copy could not be read"
+            );
+            CacheFile::Unreadable
+        }
+    }
+}
+
+/// The exact open project a SpeleoDB transition was decided over: the
+/// session generation and the project revision, which every change of the
+/// project slot bumps (an edit, an undo, an open, a close). A transition that
+/// replaces the open project carries it from the moment its consent was taken
+/// to its commit, and refuses with [`SpeleoDbError::SessionMoved`] when either
+/// moved, so an edit made while the download ran is never thrown away by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct OpenProjectToken {
+    pub(super) generation: u64,
+    pub(super) revision: u64,
+    /// `FileState::dirty_seq`: a change that is saved and uploaded with the
+    /// project without touching the survey (an ignored warning) moves only this.
+    pub(super) dirty_seq: u64,
+}
+
+impl OpenProjectToken {
+    /// Whether both describe the same edits, whatever session holds them: a
+    /// download reserves a session of its own over the project it may replace.
+    pub(super) fn same_edits(self, other: Self) -> bool {
+        self.revision == other.revision && self.dirty_seq == other.dirty_seq
+    }
+
+    /// The edit half, as the frontend carries it (opaque there).
+    pub(super) fn edits(self) -> String {
+        format!("{}.{}", self.revision, self.dirty_seq)
+    }
+}
+
+impl AppState {
+    /// The token of the project open now. The caller holds the `project`
+    /// guard, so the two counters describe one world.
+    pub(super) fn open_project_token_locked(&self) -> OpenProjectToken {
+        OpenProjectToken {
+            generation: self.speleodb_session_generation(),
+            revision: self.current_revision(),
+            dirty_seq: self.with_file(|file| file.dirty_seq),
+        }
+    }
+
+    /// Whether `token` still describes the project open now. The caller holds
+    /// the `project` guard.
+    pub(super) fn open_project_token_holds_locked(&self, token: OpenProjectToken) -> bool {
+        self.open_project_token_locked() == token
+    }
+
+    /// The view toggles of the copy about to be replaced at `dest`, for the
+    /// new copy to keep (#197). `open` is the project in the slot (the caller
+    /// holds the `project` guard): when `dest` is its file, the toggles in
+    /// memory are the authority (they are durable at once, but a legacy or a
+    /// never-saved copy holds them in memory only). Otherwise the file is read;
+    /// an absent or unreadable one has none, which is a first open's defaults.
+    pub(super) fn outgoing_display(
+        &self,
+        open: Option<&Project>,
+        dest: &Path,
+    ) -> BTreeMap<String, String> {
+        let is_open = open
+            .and_then(|p| p.file_path.as_deref())
+            .is_some_and(|path| super::project_io::same_file(path, dest));
+        if is_open {
+            return self.with_file(|file| file.display_settings().clone());
+        }
+        file_display(dest)
+    }
+}
+
+/// The view toggles the cache file at `dest` holds; none when it is absent or
+/// unreadable (a first open's defaults).
+pub(super) fn file_display(dest: &Path) -> BTreeMap<String, String> {
+    match read_cache_file(dest) {
+        CacheFile::Read { display, .. } => display,
+        CacheFile::Absent | CacheFile::Unreadable => BTreeMap::new(),
     }
 }
 
@@ -131,28 +229,43 @@ pub(super) enum LocalEditsPolicy {
     /// Refuse the replace when the destination holds un-pushed edits. The default
     /// for every path the user did not explicitly point at their own work.
     Protect,
+    /// [`Self::Protect`] for what the destination has SAVED. The user agreed to
+    /// lose the open project's unsaved changes, exactly the ones this token saw,
+    /// so they protect nothing: the file alone decides.
+    ProtectSaved(OpenProjectToken),
     /// Discard them: the user confirmed it (take-remote's destroy-confirmation, or
     /// the "take remote and discard local" branch of the open-project prompt).
     Discard,
 }
 
+impl LocalEditsPolicy {
+    /// Whether saved un-uploaded work refuses the replace.
+    pub(super) fn protects(self) -> bool {
+        !matches!(self, Self::Discard)
+    }
+}
+
 /// [#303] What to do with the undo history riding IN the downloaded `.stalx`.
 ///
-/// Now that a Full-mode push ships its undo stack, every server copy arrives carrying
+/// A Full-mode push ships its undo stack, so a server copy can arrive carrying
 /// the last pusher's edit history. Inheriting that IMPLICITLY is the #194 b3 hazard:
 /// press Ctrl-Z on a freshly-pulled project and you replay a stranger's command, with
 /// its prior-state payload, against a tree you have not looked at yet.
 ///
 /// So the default is [`Self::Drop`] on every path that replaces the cache file, and the
-/// history is only ever handed back through the ONE explicit, confirmed, lock-held route
-/// that exists to ask for it: the Unwind. `undo_history_keep_is_unwind_only` pins that
-/// there is exactly one `Keep` site, the same way the `LocalEditsPolicy::Discard`
-/// tripwire pins the waivers above.
+/// history is only ever handed back through the ONE explicit, lock-held route that exists
+/// to ask for it: the Unwind (`speleodb_restore_revision` with `keep_undo_history`, which
+/// no UI offers since #668 and whose preconditions the backend enforces itself).
+/// `undo_history_keep_is_unwind_only` pins that there is exactly one `Keep` site.
+///
+/// Applied to the download in memory (`PreparedDownload`), before the cache file is
+/// written, so the history never reaches the disk for a later open to pick up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum InheritedUndo {
-    /// Empty the downloaded file's undo/redo tables. Every implicit adopt path.
+    /// The installed copy holds no undo or redo history. Every implicit adopt path.
     Drop,
-    /// Keep them: the caller is the Unwind, and that history is what it came for.
+    /// Keep the downloaded undo history: the caller is the Unwind, and that history
+    /// is what it came for.
     Keep,
 }
 
@@ -168,20 +281,49 @@ impl AppState {
     ///
     /// Shared with the pull's early check, so known local edits can refuse the
     /// download before any network work starts.
+    ///
+    /// A file with no SpeleoDB link is refused too, whoever has it open. It is the
+    /// user's own project now (`CachedLink::Unlinked`): nothing in it says whether
+    /// it was edited since it was unlinked, so the user is asked.
     pub(super) fn guard_local_edits(
         &self,
         project_id: &str,
         dest: &Path,
     ) -> Result<(), SpeleoDbError> {
+        self.guard_replace(project_id, dest, LocalEditsPolicy::Protect)
+    }
+
+    /// [`Self::guard_local_edits`] as `policy` reads it.
+    pub(super) fn guard_replace(
+        &self,
+        project_id: &str,
+        dest: &Path,
+        policy: LocalEditsPolicy,
+    ) -> Result<(), SpeleoDbError> {
+        if !policy.protects() {
+            return Ok(());
+        }
+        if matches!(read_cached_link(dest), CachedLink::Unlinked) {
+            tracing::info!(
+                project_id = %project_id,
+                path = %dest.display(),
+                purpose = "never replace the user's own file without asking",
+                "speleodb: refusing to replace an unlinked project at the cached copy's path"
+            );
+            return Err(unlinked_refusal(project_id, dest));
+        }
         // `None` = the file is there but unreadable, so we CANNOT rule out un-pushed
         // edits. A guard that stands in front of an overwrite has to fail closed on
-        // that: the likely causes are a hot journal after a kill or power loss (which
-        // a read-only connection cannot roll back - `SQLITE_READONLY_ROLLBACK`) and a
-        // transient `SQLITE_BUSY`, and in both cases a read-write open would have
-        // recovered work that reading the silence as "clean" would have overwritten.
+        // that: for a legacy copy the likeliest cause is a hot journal after a kill or
+        // power loss, and for any copy a file that is damaged or cannot be opened.
         // Refusing is recoverable in a way overwriting is not: the frontend's prompt
         // offers cancel (nothing is touched) or an explicit take-remote.
-        let Some(local) = self.local_copy_state(project_id, dest) else {
+        let local = if policy == LocalEditsPolicy::Protect {
+            self.local_copy_state(project_id, dest)
+        } else {
+            Self::saved_copy_state(dest)
+        };
+        let Some(local) = local else {
             tracing::warn!(
                 project_id = %project_id,
                 path = %dest.display(),
@@ -192,6 +334,7 @@ impl AppState {
                 project_id: project_id.to_owned(),
                 local_path: dest.to_string_lossy().into_owned(),
                 last_edit_at: None,
+                unlinked: false,
             });
         };
         if !local.has_unpushed_edits {
@@ -204,103 +347,33 @@ impl AppState {
             purpose = "avoid silently destroying un-pushed local work on a re-pull",
             "speleodb: refusing to replace a local copy that has un-pushed edits"
         );
+        // The latest edit the copy or its open session knows, whichever the policy
+        // reads: a discard agreed to next is checked against it.
+        let last_edit_at = self
+            .local_copy_state(project_id, dest)
+            .and_then(|known| known.last_edit_at)
+            .or(local.last_edit_at);
         Err(SpeleoDbError::WouldDiscardLocalEdits {
             project_id: project_id.to_owned(),
             local_path: dest.to_string_lossy().into_owned(),
-            last_edit_at: local.last_edit_at,
+            last_edit_at,
+            unlinked: false,
         })
     }
+}
 
-    /// Replace the cache `.stalx` at `dest` with the downloaded SQLite `source`,
-    /// returning the local view toggles the caller must re-apply to the fresh file
-    /// (see [`restore_display_settings`]).
-    ///
-    /// REFUSES (without touching `dest`) when the local copy of `project_id` holds
-    /// un-pushed edits - see [`AppState::guard_local_edits`]. A caller that means
-    /// to discard them calls [`AppState::replace_cache_stalx_abandoning`] instead.
-    ///
-    /// Order matters:
-    ///
-    /// 1. read the outgoing file's `display_settings` while it still exists;
-    /// 2. close the open project IF it is this very file, so no live SQLite handle
-    ///    (and no 256 MB mmap) survives into the replace - see
-    ///    [`AppState::close_project_if_open_at`] for why that is required on
-    ///    Windows and why it is conditional;
-    /// 3. copy and sanitize a sibling temp file, then rename over `dest`, so an
-    ///    interrupted copy leaves the old project intact rather than a stub.
-    ///
-    /// Steps 2 and 3 cover different failure modes and neither replaces the other.
-    pub(super) fn replace_cache_stalx(
-        &self,
-        source: &Path,
-        dest: &Path,
-        project_id: &str,
-        undo: InheritedUndo,
-    ) -> Result<HashMap<String, String>, SpeleoDbError> {
-        self.guard_local_edits(project_id, dest)?;
-        self.replace_cache_stalx_abandoning(source, dest, undo)
-    }
-
-    /// [`AppState::replace_cache_stalx`] or its abandoning sibling, chosen by an
-    /// explicit [`LocalEditsPolicy`]. For the orchestration verbs that serve both a
-    /// protected and a confirmed-discard caller and therefore cannot pick one verb
-    /// statically; their own callers name the policy.
-    pub(super) fn replace_cache_stalx_with(
-        &self,
-        source: &Path,
-        dest: &Path,
-        project_id: &str,
-        policy: LocalEditsPolicy,
-        undo: InheritedUndo,
-    ) -> Result<HashMap<String, String>, SpeleoDbError> {
-        match policy {
-            LocalEditsPolicy::Protect => self.replace_cache_stalx(source, dest, project_id, undo),
-            LocalEditsPolicy::Discard => self.replace_cache_stalx_abandoning(source, dest, undo),
-        }
-    }
-
-    /// [`AppState::replace_cache_stalx`] WITHOUT the un-pushed-edits guard, for a
-    /// caller that is deliberately throwing the local edits away - today only
-    /// `speleodb_take_remote` (and the open-project prompt's "take remote and
-    /// discard local" branch, which routes through the same policy). Named so the
-    /// destruction is visible at the call site rather than implied by a flag.
-    pub(super) fn replace_cache_stalx_abandoning(
-        &self,
-        source: &Path,
-        dest: &Path,
-        undo: InheritedUndo,
-    ) -> Result<HashMap<String, String>, SpeleoDbError> {
-        let staged = super::speleodb_cache_install::stage_download(
-            source,
-            dest,
-            undo,
-            super::speleodb_cache_install::sync_staged_file,
-        )?;
-        let preserved_view = preserved_display_settings(dest);
-        let closed = self.close_project_if_open_at(dest);
-        // Our handle on `dest` is gone (or never existed), so any sidecar beside it
-        // belongs to the outgoing file - see `speleodb_sidecars`.
-        let sidecars = match super::speleodb_sidecars::SetAsideSidecars::take(dest) {
-            Ok(sidecars) => sidecars,
-            Err(error) => {
-                if closed {
-                    let _ = self.open_project(dest.to_path_buf());
-                }
-                return Err(error);
-            }
-        };
-        if let Err(error) = std::fs::rename(&staged, dest) {
-            sidecars.restore();
-            if closed {
-                let _ = self.open_project(dest.to_path_buf());
-            }
-            return Err(SpeleoDbError::Io(format!(
-                "could not install sanitized download: {error}"
-            )));
-        }
-        sidecars.discard();
-        super::speleodb_cache_install::sync_cache_directory(dest);
-        Ok(preserved_view)
+/// The refusal over a project with no SpeleoDB link at `dest`. Its time is the
+/// file's own: a file saved again after the user was shown it is asked about again.
+pub(super) fn unlinked_refusal(project_id: &str, dest: &Path) -> SpeleoDbError {
+    let saved_at = std::fs::metadata(dest)
+        .and_then(|meta| meta.modified())
+        .ok()
+        .map(|at| chrono::DateTime::<chrono::Utc>::from(at).to_rfc3339());
+    SpeleoDbError::WouldDiscardLocalEdits {
+        project_id: project_id.to_owned(),
+        local_path: dest.to_string_lossy().into_owned(),
+        last_edit_at: saved_at,
+        unlinked: true,
     }
 }
 
@@ -312,54 +385,22 @@ impl AppState {
 )]
 mod tests {
     use super::*;
+    use crate::core::state::stalx_fixtures::{
+        display_at, fixture_link, history_counts, link_on_disk, name_at, seed_with_history,
+        set_display, write_v2, FIXTURE_ID,
+    };
     use crate::core::state::tests_support::speleodb_prod_matches;
-    use crate::models::{Project, SpeleoLink};
-    use crate::persistence::Database;
+    use crate::persistence::stalx_v2::DecodeOptions;
 
-    const ID: &str = "11111111-1111-1111-1111-111111111111";
-
-    /// Tripwire: the orchestration never names the abandoning replace directly, so
-    /// every waiver of the un-pushed-edits guard is spelled out as a
-    /// [`LocalEditsPolicy`] at its call site and shows up in a diff as the word
-    /// `Discard`. Everything that pulls the server copy over the local one funnels
-    /// through this module, and the whole point of splitting the verb in two is that
-    /// opting out of the guard is a deliberate, reviewable act.
-    ///
-    /// The orchestration's source is scanned from HERE rather than from its own test
-    /// module so the needle does not match the test that looks for it.
-    ///
-    /// This test used to ALSO pin the number of `LocalEditsPolicy::Discard` sites at
-    /// a literal count. That was not a safety property - it was an assertion about a
-    /// source string - and it distorted the code it guarded: `speleodb_adopt_ariane`
-    /// rebuilds its destination itself rather than going through
-    /// [`AppState::replace_cache_stalx_with`], so it has no policy to pass, and the
-    /// enum value was constructed there and immediately compared away purely to keep
-    /// the count at four. What holds the line instead is the shape of this module -
-    /// the guard is the DEFAULT (`replace_cache_stalx`), the opt-out is a separate
-    /// `pub(super)` verb no production code outside this file names (the assertion
-    /// this test kept), and the behaviour of both is pinned by the test below.
-    #[test]
-    fn the_orchestration_never_calls_the_abandoning_replace_directly() {
-        // Production code only, across EVERY speleodb module except this one - the
-        // definition site legitimately names the verb, and the orchestration's own
-        // test module drives both verbs on purpose. Scanning a single sibling would
-        // pass vacuously as soon as the call sites move out of it (#275).
-        assert_eq!(
-            speleodb_prod_matches("replace_cache_stalx_abandoning", &["speleodb_cache.rs"]),
-            0,
-            "the orchestration reaches the abandoning replace only through the \
-             named LocalEditsPolicy, so every waiver is spelled out at its call site"
-        );
-    }
+    const ID: &str = FIXTURE_ID;
 
     /// [#303] Spec item 15's structural half, and the reason `InheritedUndo` is a named
     /// enum rather than a bool: KEEPING a downloaded copy's undo history is a waiver of
     /// the #194 b3 guard, so there must be exactly ONE place in the whole orchestration
     /// that asks for it - the Unwind, which exists to fetch that history back under an
-    /// explicit, confirmed, lock-held action.
+    /// explicit, lock-held action whose preconditions the backend checks.
     ///
-    /// Same shape as `the_orchestration_never_calls_the_abandoning_replace_directly`
-    /// above: a diff that adds a second `Keep` site fails here and has to justify itself.
+    /// A diff that adds a second `Keep` site fails here and has to justify itself.
     #[test]
     fn undo_history_keep_is_unwind_only() {
         let keeps = speleodb_prod_matches("InheritedUndo::Keep", &["speleodb_cache.rs"]);
@@ -371,61 +412,60 @@ mod tests {
         );
     }
 
-    /// A `.stalx` at `path` linked to [`ID`], carrying the given un-pushed-edits bit.
-    fn seed_linked_stalx(path: &Path, dirty: bool) {
-        let mut db = Database::open(path).expect("open db");
-        db.save_project(&Project::new("Local".to_owned(), None))
-            .expect("save project");
-        db.save_speleo_link(Some(&SpeleoLink {
-            endpoint: "http://x/".to_owned(),
-            project_id: ID.to_owned(),
-            project_name: "Local".to_owned(),
-            base_commit_sha: Some("abc123".to_owned()),
-            has_unpushed_edits: dirty,
-            last_edit_at: dirty.then(|| "2026-07-27T10:00:00Z".to_owned()),
-            last_verify_at: None,
-            undo_mode: None,
-        }))
-        .expect("save link");
-    }
-
-    /// A native SQLite file standing in for a downloaded native file.
+    /// A downloaded version 2 file standing in for the server's copy.
     fn server_stalx() -> tempfile::NamedTempFile {
-        let temp = tempfile::TempDir::new().expect("server project temp");
-        let project = temp.path().join("server.stalx");
-        {
-            let mut db = Database::open(&project).expect("open server project");
-            db.save_project(&Project::new("Server Copy".to_owned(), None))
-                .expect("save server project");
-        }
         let native = tempfile::NamedTempFile::new().expect("native file");
-        std::fs::copy(&project, native.path()).expect("copy native file");
+        let mut link = fixture_link("https://server.example", false);
+        link.base_commit_sha = Some("0000000".to_owned());
+        write_v2(native.path(), "Server Copy", Some(&link));
         native
     }
-    fn replaced_project_name(path: &Path) -> String {
-        Database::open_existing(path)
-            .expect("open replaced project")
-            .load_project()
-            .expect("load replaced project")
-            .name
+
+    /// Install `source` over `dest` through the session-bound replace, under the
+    /// generation that is current right now (nothing moves it in these tests).
+    fn install(
+        state: &AppState,
+        source: &Path,
+        dest: &Path,
+        policy: LocalEditsPolicy,
+        undo: InheritedUndo,
+    ) -> Result<(), SpeleoDbError> {
+        let prepared = state.prepare_download(
+            source,
+            fixture_link("http://x/", false),
+            undo,
+            &DecodeOptions::default(),
+        )?;
+        state.replace_cache_for_session(
+            prepared,
+            dest,
+            ID,
+            policy,
+            state.speleodb_session_generation(),
+        )
     }
 
     #[test]
     fn only_a_named_discard_gets_a_replace_past_un_pushed_edits() {
-        // The behaviour the split verb exists for, pinned from all three sides: the
-        // default replace refuses over un-pushed work and leaves the file alone, the
-        // policy-driven form agrees under `Protect`, and `Discard` is the ONLY thing
-        // that gets through. A caller that wants the destruction has to name it.
+        // The behaviour the policy exists for, pinned from both sides: `Protect`
+        // refuses over un-pushed work and leaves the file alone, and `Discard` is the
+        // ONLY thing that gets through. A caller that wants the destruction has to
+        // name it.
         let temp = tempfile::TempDir::new().expect("temp");
         let dest = temp.path().join("project.stalx");
-        seed_linked_stalx(&dest, true);
+        write_v2(&dest, "Local", Some(&fixture_link("http://x/", true)));
         let before = std::fs::read(&dest).expect("read dest");
         let state = AppState::new().expect("state");
         let native = server_stalx();
 
-        let err = state
-            .replace_cache_stalx(native.path(), &dest, ID, InheritedUndo::Drop)
-            .expect_err("un-pushed edits must refuse the plain replace");
+        let err = install(
+            &state,
+            native.path(),
+            &dest,
+            LocalEditsPolicy::Protect,
+            InheritedUndo::Drop,
+        )
+        .expect_err("un-pushed edits must refuse the protected replace");
         assert!(
             matches!(err, SpeleoDbError::WouldDiscardLocalEdits { .. }),
             "and refuse it with the typed routing signal, got {err:?}"
@@ -436,164 +476,123 @@ mod tests {
             "a refusal must leave the local copy byte-identical"
         );
 
-        let err = state
-            .replace_cache_stalx_with(
-                native.path(),
-                &dest,
-                ID,
-                LocalEditsPolicy::Protect,
-                InheritedUndo::Drop,
-            )
-            .expect_err("Protect is the same refusal");
-        assert!(matches!(err, SpeleoDbError::WouldDiscardLocalEdits { .. }));
+        install(
+            &state,
+            native.path(),
+            &dest,
+            LocalEditsPolicy::Discard,
+            InheritedUndo::Drop,
+        )
+        .expect("the confirmed-discard waiver replaces the copy");
         assert_eq!(
-            std::fs::read(&dest).expect("read dest"),
-            before,
-            "still untouched"
-        );
-
-        state
-            .replace_cache_stalx_with(
-                native.path(),
-                &dest,
-                ID,
-                LocalEditsPolicy::Discard,
-                InheritedUndo::Drop,
-            )
-            .expect("the confirmed-discard waiver replaces the copy");
-        assert_eq!(
-            replaced_project_name(&dest),
+            name_at(&dest),
             "Server Copy",
             "and only that waiver actually overwrites it"
         );
     }
 
     /// [#303] Spec item 15's behavioural half: a replace that carries
-    /// `InheritedUndo::Drop` leaves every downloaded history table EMPTY, and one that
-    /// carries `Keep` leaves them intact.
+    /// `InheritedUndo::Drop` leaves the installed file with NO history and no chain
+    /// metadata, and one that carries `Keep` keeps the downloaded undo history.
     ///
     /// Asserted on the FILE rather than on the in-memory stack, because that is where it
-    /// has to be true: the load path reads these tables into the live stack, so a clear
-    /// that only touched memory would leave the history on disk for the next open.
+    /// has to be true: the load path reads the file's history into the live stack, so a
+    /// clear that only touched memory would leave the history on disk for the next open.
     #[test]
-    fn a_dropped_replace_empties_the_downloaded_undo_tables() {
-        /// A real `.stalx` dump entry carrying two undo rows and one redo row, standing
-        /// in for a Full-mode push's snapshot.
-        fn stalx_with_history() -> tempfile::NamedTempFile {
-            let temp = tempfile::TempDir::new().expect("temp");
-            let seeded = temp.path().join("seeded.stalx");
-            {
-                let mut db = Database::open(&seeded).expect("open seed");
-                db.save_project(&Project::new("Pushed".to_owned(), None))
-                    .expect("save project");
-                db.save_undo_stack(vec![
-                    (r#"{"c":1}"#.to_owned(), r#"{"u":1}"#.to_owned()),
-                    (r#"{"c":2}"#.to_owned(), r#"{"u":2}"#.to_owned()),
-                ])
-                .expect("seed undo");
-                db.save_redo_stack_with_timestamps(vec![(
-                    r#"{"c":3}"#.to_owned(),
-                    r#"{"u":3}"#.to_owned(),
-                    None,
-                )])
-                .expect("seed redo");
-                db.save_speleo_undo_chain(Some("older-revision"))
-                    .expect("seed chain pointer");
-                db.save_speleo_undo_watermark(Some("2026-08-01T00:00:00+00:00"))
-                    .expect("seed watermark");
-            }
-            let native = tempfile::NamedTempFile::new().expect("native file");
-            std::fs::copy(&seeded, native.path()).expect("copy native file");
-            native
-        }
-        let history = |path: &Path| -> (usize, usize, Option<String>, Option<String>) {
-            let db = Database::open_existing(path).expect("open replaced");
-            (
-                db.load_undo_stack_with_timestamps()
-                    .expect("load undo")
-                    .len(),
-                db.load_redo_stack_with_timestamps()
-                    .expect("load redo")
-                    .len(),
-                db.load_speleo_undo_chain().expect("load chain pointer"),
-                db.load_speleo_undo_watermark().expect("load watermark"),
-            )
-        };
-
-        let state = AppState::new().expect("state");
-        let native = stalx_with_history();
-
-        // Sanity: the fixture really does carry history, so the assertions below are not
-        // passing vacuously.
+    fn a_dropped_replace_empties_the_downloaded_history() {
         let temp = tempfile::TempDir::new().expect("temp");
+        let native = temp.path().join("download.stalx");
+        seed_with_history(
+            &native,
+            "Pushed",
+            &fixture_link("https://server.example", false),
+            2,
+            1,
+        );
+        assert_eq!(history_counts(&native), (2, 1), "precondition: history");
+        let state = AppState::new().expect("state");
+
         let kept = temp.path().join("kept.stalx");
-        state
-            .replace_cache_stalx_abandoning(native.path(), &kept, InheritedUndo::Keep)
-            .expect("replace with Keep");
+        install(
+            &state,
+            &native,
+            &kept,
+            LocalEditsPolicy::Discard,
+            InheritedUndo::Keep,
+        )
+        .expect("replace with Keep");
         assert_eq!(
-            history(&kept),
-            (
-                2,
-                1,
-                Some("older-revision".to_owned()),
-                Some("2026-08-01T00:00:00+00:00".to_owned()),
-            ),
-            "Keep leaves the downloaded history in place - what the Unwind needs"
+            history_counts(&kept),
+            (2, 0),
+            "Keep leaves the downloaded undo history in place - what the Unwind needs \
+             (a push never carries redo, and neither does an install)"
         );
 
         let dropped = temp.path().join("dropped.stalx");
-        state
-            .replace_cache_stalx_abandoning(native.path(), &dropped, InheritedUndo::Drop)
-            .expect("replace with Drop");
+        install(
+            &state,
+            &native,
+            &dropped,
+            LocalEditsPolicy::Discard,
+            InheritedUndo::Drop,
+        )
+        .expect("replace with Drop");
         assert_eq!(
-            history(&dropped),
-            (0, 0, None, None),
-            "Drop empties all history metadata, so no adopt path can inherit it (#194 b3)"
+            history_counts(&dropped),
+            (0, 0),
+            "Drop empties the history, so no adopt path can inherit it (#194 b3)"
         );
+        for path in [&kept, &dropped] {
+            let link = link_on_disk(path).expect("linked");
+            assert_eq!(link.base_commit_sha.as_deref(), Some("abc123"));
+            let sync = crate::core::state::stalx_fixtures::decoded(path)
+                .extras
+                .local
+                .speleodb;
+            assert_eq!(
+                (sync.unwound_from, sync.inherited_through),
+                (None, None),
+                "the other machine's chain position and watermark never ride along"
+            );
+        }
     }
 
     #[test]
-    fn failed_history_cleanup_leaves_the_existing_cache_untouched() {
-        let seed_dir = tempfile::TempDir::new().expect("seed temp");
-        let seeded = seed_dir.path().join("seeded.stalx");
-        {
-            let mut db = Database::open(&seeded).expect("open seed");
-            db.save_project(&Project::new("Pushed".to_owned(), None))
-                .expect("save project");
-            db.save_undo_stack(vec![(r#"{"c":1}"#.to_owned(), r#"{"u":1}"#.to_owned())])
-                .expect("seed undo");
-        }
-        rusqlite::Connection::open(&seeded)
-            .expect("reopen seed")
-            .execute_batch(
-                "CREATE TRIGGER block_undo_delete BEFORE DELETE ON undo_stack \
-                 BEGIN SELECT RAISE(ABORT, 'blocked'); END;",
-            )
-            .expect("install blocking trigger");
+    fn a_refused_download_leaves_the_existing_cache_untouched() {
         let temp = tempfile::TempDir::new().expect("temp");
+        let native = temp.path().join("download.stalx");
+        std::fs::write(&native, b"{\"format\":\"stalx\",\"version\":2,").expect("truncated");
         let dest = temp.path().join("project.stalx");
         std::fs::write(&dest, b"original cache").expect("seed destination");
         let before = std::fs::read(&dest).expect("read destination");
         let state = AppState::new().expect("state");
 
-        let err = state
-            .replace_cache_stalx_abandoning(&seeded, &dest, InheritedUndo::Drop)
-            .expect_err("a downloaded file carrying a trigger must not be adopted");
-        // Refused by the schema check before the cleanup could fire the trigger.
+        let err = install(
+            &state,
+            &native,
+            &dest,
+            LocalEditsPolicy::Discard,
+            InheritedUndo::Drop,
+        )
+        .expect_err("a truncated download must not be adopted");
         assert!(
             err.to_string()
-                .contains("the downloaded project file was refused: the file defines a trigger"),
+                .contains("the downloaded project file was refused"),
             "{err}"
         );
         assert_eq!(std::fs::read(&dest).expect("read destination"), before);
-        let remaining: Vec<_> = std::fs::read_dir(temp.path())
+        let mut remaining: Vec<_> = std::fs::read_dir(temp.path())
             .expect("directory")
             .map(|entry| entry.expect("entry").file_name())
             .collect();
+        remaining.sort();
         assert_eq!(
             remaining,
-            vec![std::ffi::OsString::from("project.stalx")],
-            "schema rejection must remove every actual staging file"
+            vec![
+                std::ffi::OsString::from("download.stalx"),
+                std::ffi::OsString::from("project.stalx")
+            ],
+            "a refused download leaves no staging file behind"
         );
     }
 
@@ -603,61 +602,100 @@ mod tests {
         // there is no work to lose, so an ordinary re-pull goes straight through.
         let temp = tempfile::TempDir::new().expect("temp");
         let dest = temp.path().join("project.stalx");
-        seed_linked_stalx(&dest, false);
+        write_v2(&dest, "Local", Some(&fixture_link("http://x/", false)));
         let state = AppState::new().expect("state");
         let native = server_stalx();
 
-        state
-            .replace_cache_stalx(native.path(), &dest, ID, InheritedUndo::Drop)
-            .expect("a clean local copy needs no waiver");
-        assert_eq!(
-            replaced_project_name(&dest),
+        install(
+            &state,
+            native.path(),
+            &dest,
+            LocalEditsPolicy::Protect,
+            InheritedUndo::Drop,
+        )
+        .expect("a clean local copy needs no waiver");
+        assert_eq!(name_at(&dest), "Server Copy", "the server copy landed");
+    }
+
+    /// The per-machine view toggles of the replaced copy survive the replace; the
+    /// server copy never carries any of its own (#197).
+    #[test]
+    fn local_view_toggles_survive_a_download_replace() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let dest = temp.path().join("project.stalx");
+        write_v2(&dest, "Local", Some(&fixture_link("http://x/", false)));
+        set_display(&dest, "show_station_names", "true");
+        let native = temp.path().join("download.stalx");
+        write_v2(
+            &native,
             "Server Copy",
-            "the server copy landed"
+            Some(&fixture_link("http://x/", false)),
+        );
+        set_display(&native, "show_station_names", "false");
+        set_display(&native, "pushers_view", "1");
+        let state = AppState::new().expect("state");
+
+        install(
+            &state,
+            &native,
+            &dest,
+            LocalEditsPolicy::Protect,
+            InheritedUndo::Drop,
+        )
+        .expect("install");
+        let display = display_at(&dest);
+        assert_eq!(
+            display.get("show_station_names").map(String::as_str),
+            Some("true")
+        );
+        assert!(
+            !display.contains_key("pushers_view"),
+            "the downloaded file's own view state is not adopted"
+        );
+        let fresh = temp.path().join("fresh.stalx");
+        install(
+            &state,
+            &native,
+            &fresh,
+            LocalEditsPolicy::Protect,
+            InheritedUndo::Drop,
+        )
+        .expect("install");
+        assert!(
+            display_at(&fresh).is_empty(),
+            "a first install has defaults"
         );
     }
 
-    /// [#649] A server `.stalx` a newer Stalagmight saved never replaces the local
-    /// copy: this build could not open it, and a save from it would push a file
-    /// with the newer build's additions dropped. Refused before the history
-    /// cleanup writes into the staged copy and before the rename.
+    /// [#649] A server `.stalx` a newer Stalagmight wrote (a higher major format
+    /// version) never replaces the local copy: this build could not open it.
     #[test]
-    fn a_download_from_a_newer_schema_never_replaces_the_cache() {
+    fn a_download_from_a_newer_format_never_replaces_the_cache() {
         let temp = tempfile::TempDir::new().expect("temp");
         let source = temp.path().join("download.stalx");
-        Database::open(&source)
-            .expect("seed")
-            .save_project(&Project::new("From the future".into(), None))
-            .expect("save");
-        rusqlite::Connection::open(&source)
-            .expect("connection")
-            .pragma_update(None, "user_version", crate::persistence::SCHEMA_VERSION + 1)
-            .expect("stamp newer schema");
+        std::fs::write(
+            &source,
+            b"{\"format\":\"stalx\",\"version\":3,\"requires\":[],\"end\":true}\n",
+        )
+        .expect("a newer file");
         let dest = temp.path().join("project.stalx");
-        seed_linked_stalx(&dest, false);
+        write_v2(&dest, "Local", Some(&fixture_link("http://x/", false)));
         let before = std::fs::read(&dest).expect("destination");
         let state = AppState::new().expect("state");
-        let err = state
-            .replace_cache_stalx_with(
-                &source,
-                &dest,
-                ID,
-                LocalEditsPolicy::Protect,
-                InheritedUndo::Drop,
-            )
-            .expect_err("newer schema refused");
+        let err = install(
+            &state,
+            &source,
+            &dest,
+            LocalEditsPolicy::Protect,
+            InheritedUndo::Drop,
+        )
+        .expect_err("newer format refused");
         let SpeleoDbError::NewerSchema(newer) = &err else {
             panic!("wrong refusal: {err:?}");
         };
-        assert_eq!(
-            *newer,
-            crate::persistence::NewerSchema {
-                file: "project.stalx".into(),
-                found: crate::persistence::SCHEMA_VERSION + 1,
-                supported: crate::persistence::SCHEMA_VERSION,
-            }
-        );
-        assert_eq!(err.to_string(), newer.to_string());
+        assert_eq!(newer.file, "project.stalx");
+        assert_eq!(newer.found, 3);
+        assert_eq!(newer.supported, 2);
         assert_eq!(std::fs::read(&dest).expect("destination"), before);
         let mut names = std::fs::read_dir(temp.path())
             .expect("directory")
@@ -670,6 +708,92 @@ mod tests {
                 std::ffi::OsString::from("download.stalx"),
                 std::ffi::OsString::from("project.stalx")
             ]
+        );
+    }
+
+    #[test]
+    fn the_cache_reader_tells_absent_unreadable_and_read_apart() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        assert_eq!(
+            read_cache_file(&temp.path().join("missing.stalx")),
+            CacheFile::Absent
+        );
+        let junk = temp.path().join("junk.stalx");
+        std::fs::write(&junk, b"not a project").expect("junk");
+        assert_eq!(read_cache_file(&junk), CacheFile::Unreadable);
+        let legacy = temp.path().join("legacy.stalx");
+        std::fs::write(&legacy, b"SQLite format 3\0 but nothing after it").expect("legacy");
+        assert_eq!(
+            read_cache_file(&legacy),
+            CacheFile::Unreadable,
+            "a legacy copy the frozen reader refuses is unreadable, never clean"
+        );
+        let linked = temp.path().join("linked.stalx");
+        write_v2(&linked, "Linked", Some(&fixture_link("http://x/", true)));
+        set_display(&linked, "view", "kept");
+        let CacheFile::Read { link, display } = read_cache_file(&linked) else {
+            panic!("a version 2 copy reads");
+        };
+        let link = link.expect("linked");
+        assert!(link.has_unpushed_edits);
+        assert_eq!(link.project_id, ID);
+        assert_eq!(display.get("view").map(String::as_str), Some("kept"));
+    }
+
+    /// A whole legacy cache copy as 0.6.0 left it: linked and dirty, with two view
+    /// toggles in its `display_settings`.
+    fn legacy_cache_copy(dir: &Path) -> std::path::PathBuf {
+        let path = crate::core::state::stalx_fixtures::legacy_linked_project(
+            &dir.join("project.stalx"),
+            Some(&fixture_link("http://x/", true)),
+        );
+        let conn = rusqlite::Connection::open(&path).expect("open the copy");
+        conn.execute_batch(
+            "INSERT OR REPLACE INTO display_settings (key, value) VALUES ('showJumps', 'false');
+             INSERT OR REPLACE INTO display_settings (key, value) VALUES ('gridSpacing', '25');",
+        )
+        .expect("view toggles");
+        path
+    }
+
+    #[test]
+    fn a_legacy_cache_copy_reads_as_the_full_open_reads_it() {
+        // Review G-speleodb-6: the cheap read answers what the full open answered.
+        let temp = tempfile::TempDir::new().expect("temp");
+        let path = legacy_cache_copy(temp.path());
+        let migrated = crate::persistence::migrate::migrate_path(&path).expect("migrates");
+        let CacheFile::Read { link, display } = read_cache_file(&path) else {
+            panic!("a legacy copy reads");
+        };
+        assert_eq!(link, migrated.extras.speleo_link);
+        assert!(link.expect("linked").has_unpushed_edits);
+        assert_eq!(display, migrated.extras.display_settings);
+        assert_eq!(display.get("showJumps").map(String::as_str), Some("false"));
+    }
+
+    #[test]
+    fn a_legacy_cache_copy_reads_its_link_without_the_full_open() {
+        // Review G-speleodb-6: reading a cache copy's link and view toggles ran the
+        // whole legacy open (copy, heal, migrate, two solves, verify), so a copy that
+        // open refuses lost its toggles and its offline fallback. Here the survey
+        // tables are gone, which the full open refuses; the two rows still read.
+        // Injection: route the legacy arm back through `migrate_path` and this reads
+        // Unreadable.
+        let temp = tempfile::TempDir::new().expect("temp");
+        let path = legacy_cache_copy(temp.path());
+        rusqlite::Connection::open(&path)
+            .expect("open the copy")
+            .execute_batch("DROP TABLE shots;")
+            .expect("break the survey");
+        assert!(crate::persistence::migrate::migrate_path(&path).is_err());
+        let CacheFile::Read { link, display } = read_cache_file(&path) else {
+            panic!("the link and the toggles still read");
+        };
+        assert_eq!(link.expect("linked").project_id, ID);
+        assert_eq!(display.get("gridSpacing").map(String::as_str), Some("25"));
+        assert_eq!(
+            file_display(&path).get("showJumps").map(String::as_str),
+            Some("false")
         );
     }
 }

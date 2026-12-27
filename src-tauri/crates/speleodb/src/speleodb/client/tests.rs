@@ -4,6 +4,9 @@
     clippy::unwrap_used,
     reason = "test setup and assertions"
 )]
+mod sdk_dates;
+mod transport_causes;
+
 use super::*;
 use serde_json::{json, Value};
 use std::io::{Read, Write};
@@ -264,6 +267,25 @@ fn revisions_and_native_file_routes_are_exact() {
     assert!(r[0].contains("filename=\"project.stalx\""));
     assert!(r[0].contains("My commit"));
     assert!(r[0].contains("SQLite format 3\0synthetic bytes"));
+    assert!(r[0].contains("application/vnd.sqlite3"));
+}
+
+#[test]
+fn a_version_2_upload_is_sent_as_json() {
+    let f = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        f.path(),
+        b"{\"format\":\"stalx\",\"version\":2,\"end\":true}\n",
+    )
+    .unwrap();
+    let s = Server::json(
+        json!({"project":project_json(),"hexsha":SHA,"files":["project.stalx"],"message":"Saved","browser_url":null}),
+    );
+    upload_stalx(&s.base, "t", false, ID, f.path(), "My commit").unwrap();
+    let r = s.finish();
+    assert!(r[0].contains("filename=\"project.stalx\""));
+    assert!(r[0].contains("Content-Type: application/json"), "{}", r[0]);
+    assert!(!r[0].contains("vnd.sqlite3"));
 }
 
 #[test]
@@ -647,15 +669,18 @@ fn live_used_api_calls_with_email_and_token() {
                     acquire_lock(&base, &token, false, id)?;
                     let dir = tempfile::tempdir().unwrap();
                     let path = dir.path().join("project.stalx");
-                    {
-                        let mut db =
-                            stalagmight_persistence::persistence::Database::open(&path).unwrap();
-                        db.save_project(&crate::models::Project::new(
-                            "Synthetic first revision".into(),
-                            None,
-                        ))
-                        .unwrap();
-                    }
+                    std::fs::write(
+                        &path,
+                        stalagmight_legacy::write_v18(
+                            &stalagmight_legacy::LegacyProject::new(
+                                "Synthetic first revision".into(),
+                                None,
+                            ),
+                            &stalagmight_legacy::LegacyExtras::default(),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
                     let first_bytes = std::fs::read(&path).unwrap();
                     eprintln!("{label}: uploading first native file");
                     let first =
@@ -671,15 +696,18 @@ fn live_used_api_calls_with_email_and_token() {
                         upload_stalx(&base, &token, false, id, &path, "No changes"),
                         Err(SpeleoDbError::Status { status: 304, .. })
                     ));
-                    {
-                        let mut db =
-                            stalagmight_persistence::persistence::Database::open(&path).unwrap();
-                        db.save_project(&crate::models::Project::new(
-                            "Synthetic second revision".into(),
-                            None,
-                        ))
-                        .unwrap();
-                    }
+                    std::fs::write(
+                        &path,
+                        stalagmight_legacy::write_v18(
+                            &stalagmight_legacy::LegacyProject::new(
+                                "Synthetic second revision".into(),
+                                None,
+                            ),
+                            &stalagmight_legacy::LegacyExtras::default(),
+                        )
+                        .unwrap(),
+                    )
+                    .unwrap();
                     eprintln!("{label}: uploading second native file");
                     let second =
                         upload_stalx(&base, &token, false, id, &path, "Second synthetic revision")?
@@ -809,6 +837,21 @@ fn list_only_projection_tolerates_unknown_enums_without_granting_permissions() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].permission, Some(Permission::Admin));
     assert_eq!(rows[1].permission, None);
+    assert!(rows.iter().all(|row| !row.lock_unreadable));
+    s.finish();
+    // "No lock" is a null lock. One left out, or of an unknown shape, says nothing.
+    let mut left_out = future.clone();
+    left_out
+        .as_object_mut()
+        .expect("a project")
+        .remove("active_mutex");
+    let mut unknown_shape = future.clone();
+    unknown_shape["active_mutex"] = json!({"holder": 7});
+    let s = Server::json(json!([left_out, unknown_shape]));
+    let rows = list_projects(&s.base, "t", false).unwrap();
+    assert!(rows
+        .iter()
+        .all(|row| row.active_mutex.is_none() && row.lock_unreadable));
     s.finish();
     for invalid in [
         json!({"not":"an array"}),
@@ -1225,6 +1268,7 @@ fn a_parse_failure_is_its_own_metrics_outcome() {
     assert_eq!(attempt_outcome(&status), Outcome::ClientError);
     let transport: Result<(), _> = Err(SpeleoDbError::Transport {
         cause: TransportCause::Tls,
+        nothing_sent: false,
         detail: "handshake".into(),
     });
     assert_eq!(attempt_outcome(&transport), Outcome::NetworkError);
@@ -1583,4 +1627,210 @@ fn a_refused_reply_without_a_commit_date_is_not_decoded_again() {
     // With an old-format date, it is.
     let body = pre_iso_project().to_string().into_bytes();
     assert!(matches!(decode_reply::<types::Project>(&body), Some(Ok(_))));
+}
+
+/// The collaborator listing: one permission list, then one exact-email name
+/// lookup per user; a lookup that fails or finds no exact match leaves the
+/// name unknown without failing the list.
+#[test]
+fn collaborators_are_listed_then_named_by_exact_email() {
+    let token = "<your_token_here>";
+    let permissions = json!({
+        "permissions": [
+            {"user": "ann@example.org", "level": "ADMIN",
+             "creation_date": "2026-01-01T00:00:00Z", "modified_date": "2026-01-01T00:00:00Z"},
+            {"user": "bo@example.org", "level": "READ_ONLY",
+             "creation_date": "2026-01-01T00:00:00Z", "modified_date": "2026-01-01T00:00:00Z"},
+            {"user": "cy@example.org", "level": "SOMETHING_NEW",
+             "creation_date": "2026-01-01T00:00:00Z", "modified_date": "2026-01-01T00:00:00Z"},
+        ],
+        "project": project_json(),
+    });
+    let s = Server::replies(vec![
+        (200, permissions.to_string().into_bytes()),
+        (
+            200,
+            json!([
+                {"email": "ann.other@example.org", "name": "Wrong", "label": "x"},
+                {"email": "ann@example.org", "name": "Ann Smith", "label": "Ann Smith"},
+            ])
+            .to_string()
+            .into_bytes(),
+        ),
+        (404, br#"{"detail":"Not found"}"#.to_vec()),
+    ]);
+    let got = list_project_collaborators(&s.base, token, false, ID).unwrap();
+    let requests = s.finish();
+    assert_eq!(
+        got,
+        vec![
+            ProjectCollaborator {
+                email: "ann@example.org".into(),
+                level: "ADMIN".into(),
+                name: Some("Ann Smith".into()),
+            },
+            ProjectCollaborator {
+                email: "bo@example.org".into(),
+                level: "READ_ONLY".into(),
+                name: None,
+            },
+            ProjectCollaborator {
+                email: "cy@example.org".into(),
+                level: "SOMETHING_NEW".into(),
+                name: None,
+            },
+        ],
+        "an unknown level is kept verbatim, not a parse failure"
+    );
+    assert_eq!(
+        requests.len(),
+        3,
+        "a failed lookup is not retried, and it stops the remaining lookups"
+    );
+    assert!(requests[0].starts_with(&format!("GET /api/v2/projects/{ID}/permissions/user/ ")));
+    assert!(requests[1].starts_with("GET /api/v2/user/autocomplete/?query=ann%40example.org "));
+    assert!(requests[2].starts_with("GET /api/v2/user/autocomplete/?query=bo%40example.org "));
+    for request in &requests {
+        assert!(request
+            .to_lowercase()
+            .contains(&format!("authorization: bearer {token}")));
+    }
+}
+
+/// A failed permission list fails the call; a malformed one is a contract
+/// mismatch, not an empty list.
+#[test]
+fn a_failed_permission_list_fails_the_collaborator_listing() {
+    let s = Server::replies(vec![(403, br#"{"detail":"Forbidden"}"#.to_vec())]);
+    let err = list_project_collaborators(&s.base, "<your_token_here>", false, ID).unwrap_err();
+    assert!(
+        matches!(err, SpeleoDbError::Status { status: 403, .. }),
+        "{err}"
+    );
+    assert_eq!(s.finish().len(), 1);
+    let s = Server::json(json!({"unexpected": true}));
+    let err = list_project_collaborators(&s.base, "<your_token_here>", false, ID).unwrap_err();
+    assert!(matches!(err, SpeleoDbError::Parse(_)), "{err}");
+    assert_eq!(s.finish().len(), 1);
+}
+
+/// The name lookups share one time budget: with it spent, the listing comes
+/// back at once with the names unresolved, and a lookup the server never
+/// answers is abandoned when the budget runs out instead of holding the call
+/// for the read timeout (a listing of 50 users used to risk ~25 minutes).
+#[test]
+fn collaborator_name_lookups_stop_at_their_time_budget() {
+    let permissions = json!({
+        "permissions": [
+            {"user": "ann@example.org", "level": "ADMIN",
+             "creation_date": "2026-01-01T00:00:00Z", "modified_date": "2026-01-01T00:00:00Z"},
+            {"user": "bo@example.org", "level": "READ_ONLY",
+             "creation_date": "2026-01-01T00:00:00Z", "modified_date": "2026-01-01T00:00:00Z"},
+        ],
+        "project": project_json(),
+    })
+    .to_string();
+
+    // A spent budget: no lookup is even sent.
+    {
+        let _settings = TestSettings::install(Settings {
+            lookup_budget: Duration::ZERO,
+            ..Settings::default()
+        });
+        let s = Server::replies(vec![(200, permissions.clone().into_bytes())]);
+        let got = list_project_collaborators(&s.base, "<your_token_here>", false, ID).unwrap();
+        assert_eq!(s.finish().len(), 1);
+        assert!(got.iter().all(|c| c.name.is_none()));
+        assert_eq!(got.len(), 2);
+    }
+
+    // A server that never answers the lookup: abandoned at the budget.
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let worker = std::thread::spawn(move || {
+        let mut held = Vec::new();
+        for (i, stream) in listener.incoming().take(2).enumerate() {
+            let mut stream = stream.expect("accept");
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            if i == 0 {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n",
+                    permissions.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(permissions.as_bytes());
+            } else {
+                // Never answer; keep the connection open past the budget.
+                held.push(stream);
+                std::thread::sleep(Duration::from_secs(3));
+            }
+        }
+    });
+    let _settings = TestSettings::install(Settings {
+        lookup_budget: Duration::from_millis(300),
+        ..Settings::default()
+    });
+    let started = Instant::now();
+    let got = list_project_collaborators(&base, "<your_token_here>", false, ID).unwrap();
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|c| c.name.is_none()));
+    worker.join().expect("server");
+}
+
+/// Pre-PR review of the X3 round, nit 6: the arm for a middleware failure kept
+/// the error's text, which (unlike every other arm, which strips the URL) may
+/// carry the request URL with the project id in its path. No middleware is
+/// installed, so nothing else is known of such a failure either.
+#[test]
+fn a_middleware_failure_keeps_no_url() {
+    let failure = std::io::Error::other(
+        "GET https://synthetic.example/api/v2/projects/11111111-1111-1111-1111-111111111111/ failed",
+    );
+    let error = api_error::<()>(ApiOpError::Transport(HttpError::Middleware(
+        reqwest_middleware::Error::middleware(failure),
+    )));
+    assert!(
+        matches!(
+            &error,
+            SpeleoDbError::Transport { cause: TransportCause::Unknown, nothing_sent: false, detail }
+                if !detail.contains("https://") && !detail.contains("11111111-1111")
+        ),
+        "a transport failure with no URL in its detail: {error:?}"
+    );
+}
+
+/// Delta review of X4, nit 3: the history always came back with
+/// `message: Some(..)`, so the "server keeps no descriptions" rule
+/// (`sync::history_records_descriptions`) only ever ran in tests. An older
+/// server that keeps no descriptions sends an empty one: that, or one of
+/// whitespace alone, is no description.
+#[test]
+fn an_empty_revision_description_reaches_the_history_as_none() {
+    let mut empty = pre_iso_commit(SHA, "2026-11-10T08:18:23Z");
+    empty["message"] = json!("");
+    let mut blank = pre_iso_commit(SHA, "2026-11-10T08:18:23Z");
+    blank["message"] = json!(" \n\t");
+    let described = pre_iso_commit(SHA, "2026-11-10T08:18:23Z");
+    let s = Server::json(json!({"project":pre_iso_project(),"commits":[empty, blank, described]}));
+    let history = get_revisions(&s.base, "t", false, ID).unwrap();
+    s.finish();
+    let messages: Vec<_> = history
+        .commits
+        .iter()
+        .map(|c| c.message.as_deref())
+        .collect();
+    assert_eq!(messages, [None, None, Some("Synthetic")]);
+    // A history of such revisions keeps no descriptions: the fallback runs.
+    assert!(!super::super::sync::history_records_descriptions(
+        &history.commits[..2]
+    ));
+    assert!(super::super::sync::history_records_descriptions(
+        &history.commits
+    ));
 }

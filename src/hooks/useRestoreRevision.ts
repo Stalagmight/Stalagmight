@@ -9,6 +9,7 @@ import { invokeIpc } from '../utils/ipc';
 import { applySpeleoTreeReplacement } from '../utils/speleoTreeReplacement';
 import type { SpeleoOpenResult } from '../types/ipc.generated';
 import { TOAST_KEYS } from '../utils/toastKeys';
+import type { DiscardAnswer } from '../utils/speleoDiscardConsent';
 
 export interface RestoreRevisionArgs {
   projectId: string;
@@ -24,12 +25,13 @@ export interface RestoreRevisionArgs {
    */
   restore: boolean;
   /**
-   * Waive the backend's un-pushed-edits guard. Only ever `true` for a **Restore**
+   * Waive the backend's un-pushed-edits guard. Only ever set for a **Restore**
    * the user has confirmed a SECOND time, having been told which local changes it
-   * discards (see `SpeleoRestoreDialog`'s armed step). A View never sets it - a
+   * discards (see `SpeleoRestoreDialog`'s armed step), with the state that
+   * confirmation was about. A View never sets it - a
    * read-only peek must stay non-destructive.
    */
-  discardLocal?: boolean;
+  discardLocal?: DiscardAnswer;
   /**
    * Suppress the final toast. Set by the revert flow (`useRevertRevision`), where
    * this restore is a MIDDLE step: "Restored to revision X. Push to make it the
@@ -37,33 +39,6 @@ export interface RestoreRevisionArgs {
    * Everything else about the call is unchanged.
    */
   quiet?: boolean;
-  /**
-   * [#303] The "Unwind to previous SpeleoDB version" flavour: KEEP the downloaded
-   * copy's undo history instead of dropping it, because that history is what the
-   * action came for. Only the Unwind sets it, and the backend enforces its extra
-   * preconditions (an empty undo stack, and any dirt being a previous Unwind's own
-   * doing) rather than trusting this flag.
-   */
-  keepUndoHistory?: boolean;
-  /**
-   * [#303] The user was shown, and accepted, that this Unwind throws away un-pushed work -
-   * the copy is dirty with no Unwind chain pointer to account for it, so the swap replaces
-   * edits that were never pushed (typically ones the user undid, now on the redo stack).
-   *
-   * An acknowledgement, not a decision: the backend re-derives the same predicate that put
-   * `discards_unpushed` on the unwind target, and without this flag it refuses exactly as
-   * before. Only `SpeleoUnwindDialog` sets it, and only when it actually rendered the
-   * warning.
-   */
-  discardUnpushed?: boolean;
-  /**
-   * [#303] This chain step walks FORWARD (toward BASE) rather than back. It selects which
-   * stack the backend requires empty before the swap: going back, the undo stack, so the
-   * tree sits at the parent's state; going forward, the redo stack, so every operation of
-   * the commit being sat on has been re-applied and the child's history stacks on cleanly.
-   * Only meaningful alongside `keepUndoHistory`, and clamped to it below.
-   */
-  chainForward?: boolean;
 }
 
 /**
@@ -96,11 +71,8 @@ export function useRestoreRevision() {
       hexsha,
       shortSha,
       restore,
-      discardLocal = false,
+      discardLocal,
       quiet = false,
-      keepUndoHistory = false,
-      discardUnpushed = false,
-      chainForward = false,
     }: RestoreRevisionArgs) => {
       const issuedFor = speleoProjectSessionIssuedFor(projectId);
       try {
@@ -110,16 +82,11 @@ export function useRestoreRevision() {
           hexsha,
           restore,
           // Never waived for a View, whatever the caller passed.
-          discardLocal: restore && discardLocal,
-          // [#303] Likewise only meaningful for a Restore: a View leaves the project
-          // read-only, so there would be nothing to undo with the history it kept.
-          keepUndoHistory: restore && keepUndoHistory,
-          // ...and the acknowledgement only means anything alongside that history-keeping
-          // Restore, which is the only shape the backend consults it for.
-          discardUnpushed: restore && keepUndoHistory && discardUnpushed,
-          // ...and likewise the direction, which only selects a guard that a
-          // history-keeping Restore is the one caller to reach.
-          chainForward: restore && keepUndoHistory && chainForward,
+          discardLocal: restore && discardLocal !== undefined,
+          ...(restore ? discardLocal : {}),
+          // The history-keeping Unwind flags (`keepUndoHistory`, `discardUnpushed`,
+          // `chainForward`) are left out: no surface offers that step since the Unwind
+          // UI was removed (#668, #671), and the backend defaults each to false.
         });
       } catch (e) {
         // The download is unbounded and nothing blocks the workspace while it runs,

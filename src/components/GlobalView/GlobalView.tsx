@@ -2,17 +2,25 @@ import { sortRecentListItems } from './sortRecentListItems';
 import { LoadingSpinner } from '../common/LoadingSpinner';
 import { useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef, type MouseEvent, type ChangeEvent, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { useProject } from '../../hooks/useProject';
 import { useGlobalViewShortcuts } from '../../hooks/useGlobalViewShortcuts';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
+import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { useGlobalViewStore } from '../../store/globalViewStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { Button } from '../common/Button';
 import { AppMenu, type AppMenuItem } from '../common/AppMenu';
-import { leadingMenuItems, serviceMenuItems, quitMenuItem, openFromSpeleoDbMenuItem } from '../common/appMenuItems';
+import {
+  leadingMenuItems,
+  serviceMenuItems,
+  quitMenuItem,
+  openFromSpeleoDbMenuItem,
+  mnemoImportMenuItem,
+} from '../common/appMenuItems';
 import { CloseIcon, DownloadIcon, FilePlusIcon, FolderOpenIcon, ListIcon, MapIcon } from '../common/icons';
 import { SpeleoBadgedIcon, RefreshGlyph } from '../common/SpeleoBadgedIcon';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
@@ -98,10 +106,20 @@ export default function GlobalView() {
     [allRecentProjects, cachedCopies],
   );
 
-  const { loading, loadRecentProjects, loadProject, resetLoading, cancelLoading, removeFromRecentProjects, config } = useProjectStore();
+  const { loading, loadRecentProjects, loadProject, resetLoading, cancelLoading, removeFromRecentProjects, config } = useProjectStore(
+    useShallow((s) => ({
+      loading: s.loading,
+      loadRecentProjects: s.loadRecentProjects,
+      loadProject: s.loadProject,
+      resetLoading: s.resetLoading,
+      cancelLoading: s.cancelLoading,
+      removeFromRecentProjects: s.removeFromRecentProjects,
+      config: s.config,
+    })),
+  );
 
   // Note: useLoadingProgress() is called in App.tsx (always mounted) to avoid duplicate listeners
-  const { openDialog } = useUIStore();
+  const openDialog = useUIStore((s) => s.openDialog);
   const showToast = useUIStore((s) => s.showToast);
   const syntacticLevel = useUIStore((s) => s.syntacticLevel);
   // Toolbar buttons show icons at the 'toolbar_only' level and up (menu items
@@ -200,7 +218,14 @@ export default function GlobalView() {
   // Note: Context menu escape is handled in the main keyboard handler below
 
   // Access global view store for lazy loading and selection
-  const { geometryData, geometryStates, selectedSystemIds } = useGlobalViewStore();
+  const { geometryData, geometryStates, selectedSystemIds, invalidationVersion } = useGlobalViewStore(
+    useShallow((s) => ({
+      geometryData: s.geometryData,
+      geometryStates: s.geometryStates,
+      selectedSystemIds: s.selectedSystemIds,
+      invalidationVersion: s.invalidationVersion,
+    })),
+  );
 
   // Sync store selection to local state when map Ctrl+click changes store
   // This ensures keyboard shortcuts work with map multi-selection
@@ -619,6 +644,11 @@ export default function GlobalView() {
 
   // Get selected projects count
   const selectedCount = selectedProjects.length;
+  const contextMenuStyle = useCursorMenuPosition(
+    contextMenu.visible ? { x: contextMenu.x, y: contextMenu.y } : null,
+    contextMenuRef,
+    { zIndex: 50, remeasureKey: `${contextMenu.projectPath ?? ''}:${selectedCount}:${speleoLoggedIn}` },
+  );
 
   // Recent-projects sort preference (persisted) and the sorted list for the
   // list view. The map view is intentionally unaffected by this.
@@ -680,6 +710,23 @@ export default function GlobalView() {
     [recentProjects, remoteSummaries]
   );
   const { states: localStates, loaded: localStatesLoaded, reload: reloadLocalStates } = useSpeleoLocalStates(localStateIds);
+  // Re-read SpeleoDB local-edits state when an on-disk repair or restore
+  // invalidates cached survey state: `useSpeleoLocalStates` keys off the sorted
+  // project-id set, which is unchanged when a linked file is repaired or
+  // restored in place.
+  const lastInvalidationVersionRef = useRef(invalidationVersion);
+  useEffect(() => {
+    if (invalidationVersion === lastInvalidationVersionRef.current) return;
+    lastInvalidationVersionRef.current = invalidationVersion;
+    reloadLocalStates();
+  }, [invalidationVersion, reloadLocalStates]);
+  // SpeleoDB projects a recent file is linked to (every recent, hidden or not, as
+  // the held-lock prompt reads them): a lock of this account on one of them may
+  // be this computer's, so its card never says "not by this computer".
+  const linkedProjectIds = useMemo(
+    () => new Set(allRecentProjects.map((p) => p.speleodb_project_id).filter((id): id is string => !!id)),
+    [allRecentProjects],
+  );
 
   // Manual SpeleoDB re-scan (the header refresh button, #201): re-reads lock state
   // for the recents badges. `prompt`-less, so it never re-raises the held-lock
@@ -800,11 +847,14 @@ export default function GlobalView() {
   // and Open would be two rows for one behavior - "Open / Import" above already
   // accepts every importable format and routes it by extension. Import earns
   // its own row only in-project, where it means the one thing Open does not do
-  // (add mNemo data to the open project). Memoized so AppMenu's items-dependent
-  // callbacks don't churn on every keystroke-driven re-render.
+  // (add MNemo data to the open project). Import from MNemo is the exception
+  // (#725): Open cannot reach a device, so it is here too. Memoized so
+  // AppMenu's items-dependent callbacks don't churn on every keystroke-driven
+  // re-render.
   const menuItems: AppMenuItem[] = useMemo(
     () => [
       ...leadingMenuItems(t, { onNewProject: handleNewProject }, 'hamburger'),
+      ...mnemoImportMenuItem(t, { onOpen: () => openDialog('mnemo-import') }),
       // "Open from SpeleoDB" needs a signed-in session (the browser lists the
       // caller's remote projects), so hide it when logged out.
       ...(speleoLoggedIn
@@ -1122,6 +1172,7 @@ export default function GlobalView() {
                   remoteProjects={remoteProjects}
                   myEmail={speleoEmail}
                   localStates={localStates}
+                  linkedProjectIds={linkedProjectIds}
                   onSort={handleHeaderSort}
                   onSelect={handleProjectSelect}
                   onOpen={handleOpenFromList}
@@ -1141,7 +1192,7 @@ export default function GlobalView() {
                         location={item.project.location}
                         filePath={item.filePath}
                         modifiedAt={item.project.modified_at}
-                        sectionCount={item.project.section_count}
+                        lineCount={item.project.line_count}
                         totalLength={item.project.total_length}
                         isSelected={multiSelectedIds.has(item.filePath)}
                         speleoLock={resolveSpeleoLock(item.project, remoteLocks, speleoEmail, remoteProjects, localStates, remoteSummaries)}
@@ -1160,6 +1211,7 @@ export default function GlobalView() {
                           remoteProjects,
                           localStates,
                           remoteSummaries,
+                          linkedProjectIds.has(item.projectId),
                         )}
                         cached={item.cached}
                         busy={remoteBusy}
@@ -1231,8 +1283,8 @@ export default function GlobalView() {
       {contextMenu.visible && (
         <div
           ref={contextMenuRef}
-          className="fixed z-50 bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px]"
-          style={{ left: contextMenu.x, top: contextMenu.y }}
+          className="fixed z-50 bg-panel border border-border rounded-lg shadow-xl py-1 min-w-[180px] overflow-y-auto"
+          style={contextMenuStyle}
           role="menu"
           aria-label={t('globalView.contextMenu.aria')}
           data-testid="project-context-menu"
@@ -1267,6 +1319,24 @@ export default function GlobalView() {
           >
             {t('globalView.contextMenu.showInFolder')}
           </button>
+          {/* The project's backups (beside it, and the original its first save in
+              the version 2 format kept): the recovery dialog's restore step, for
+              a file that opens fine. Restoring needs the project closed, which it
+              is from here. */}
+          {selectedCount < 2 && (
+            <button
+              className="w-full px-4 py-2 text-left text-sm hover:bg-background-50 flex items-center gap-2"
+              onClick={() => {
+                const path = contextMenu.projectPath;
+                setContextMenu((prev) => ({ ...prev, visible: false }));
+                if (path) openDialog('corruption-recovery', { corruptPath: path, mode: 'restore' });
+              }}
+              role="menuitem"
+              data-testid="context-menu-restore-backup"
+            >
+              {t('globalView.contextMenu.restoreBackup')}
+            </button>
+          )}
           {/* Publish to SpeleoDB - only for a LOCAL recent, only while signed in,
               only on a single selection (publishing is per project). Same label
               and same dialog as the in-project hamburger item. */}

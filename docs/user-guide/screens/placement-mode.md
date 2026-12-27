@@ -1,27 +1,37 @@
 ---
 title: Placement mode
-description: "Placement mode: drop a new section on the map with one click, snap it to an existing station to merge, or press Esc to go back and change details."
+description: "Placement mode: drop a new line on the map with one click, snap it to an existing station to merge, or press Esc to go back and change details."
 order: 5
 ---
 
 # Placement mode
 
-After **Create Section**, the new section follows the pointer. Click the map to
-drop it there.
+After **Place on map...** in the [New line dialog](create-section-dialog.md), the
+new line follows the pointer. Click the map to drop it there. The [DMP import](dmp-import.md#step-5-place-the-rest-by-hand)
+uses the same mode for lines it could not connect.
 
-It does not need to be accurate: the section can be moved later, or anchored to
-a [zero datum](../concepts/sections-shots-stations.md).
+It does not need to be accurate: the line can be moved later, or anchored to
+a [zero datum](../concepts/zero-datums-and-gps-fixes.md).
 
 ![Placement mode](../images/placement-mode.png)
 
-1. The section's first station, under the pointer. It lands where you click.
+1. The line's first station, under the pointer. It lands where you click.
 2. **Esc** goes back to the dialog that started placement, with everything you
-   entered. For a hand-entered section that is the
-   [Import / Create Section dialog](create-section-dialog.md).
-3. Zoom. The map can also be dragged and scrolled while placing.
+   entered. For a hand-entered line that is the
+   [New line dialog](create-section-dialog.md), and the banner says so.
+3. Zoom. The scroll wheel zooms too.
+
+## Moving the map while placing
+
+A plain drag does not pan here, because a press is what drops the line. To
+move the map, hold Ctrl and drag, or drag with the middle mouse button.
 
 ## Details
 
-- Pointing at an existing station snaps the section to it. Clicking then merges
-  the two stations.
-- The toolbar is disabled until the section is placed.
+- Pointing at an existing station snaps the line to it, and the banner names the
+  station (**click to join Main Line: 12**). Clicking then merges the two.
+- A line you started in the [data view](data-view.md) takes you back there once it
+  is placed.
+- A right-click does the same as **Esc**. On a touch screen, a **Cancel**
+  button does it.
+- The toolbar is disabled until the line is placed.

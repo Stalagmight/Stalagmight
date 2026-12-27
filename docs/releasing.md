@@ -12,6 +12,9 @@ Releases are created through Claude Code. The process:
    commit and the tag
 6. GitHub Actions builds the app and creates a release with artifacts
 
+Before the final tag of a version (not a candidate), Claude also runs the
+[user-facing docs check](#user-facing-docs-check).
+
 Three scripts, one each: `release.sh` bumps a version, `release-tag.sh` tags a
 tree already at one, `release-notes.sh` renders what gets published.
 
@@ -119,7 +122,7 @@ candidate and a `## [X.Y.Z] - date` older than today - both legitimate, both
 otherwise invisible.
 
 It stops at a **local** tag and prints the push command. Pushing is the
-irreversible step: it starts a paid three-platform build and, for a bare
+irreversible step: it starts a three-platform build and, for a bare
 `vX.Y.Z`, publishes as **Latest**. `--dry-run` does everything except create the
 tag, which is the cheapest way to read the body you are about to publish.
 
@@ -142,6 +145,60 @@ tag, which is the cheapest way to read the body you are about to publish.
 - **About shows the full version**, so a candidate reads `0.5.2-rc.1` and cannot
   be mistaken for the final release. Keep candidates rather than deleting them -
   a tester's bug report names one.
+
+## User-facing docs check
+
+Run this once per version, before its final `vX.Y.Z` tag: in Flow A before step
+4, in Flow B before step 2 of the real release. A candidate may skip it. It
+covers what ships beside the code and has no gate: the user guide
+(`docs/user-guide/`, published on the website), the in-app onboarding tour
+(`src/onboarding/flows.ts` with its `onboarding.*` strings in
+`src/i18n/locales/en.json`), and the Help menu links. A wrong step in the tour
+fails silently: a step whose target is gone shows as a centred card, and
+Playwright runs with onboarding off. Each finding is fixed before the tag or filed as an issue.
+
+1. **Help menu links load.** Each URL in `src-tauri/src/app_menu.rs` must
+   answer 200, or a redirect (Report an Issue sends a signed-out visitor to
+   sign in). The guide's URL is served only while the website publishes the
+   guide (its own `PUBLISH_USER_GUIDE` switch), so a 404 there means the menu
+   item leads nowhere. Do not tag with a dead link: point the item at a page
+   that loads, or hide it, first.
+
+   ```bash
+   grep -oE 'https://[^"]+' src-tauri/src/app_menu.rs | while read -r u; do
+     echo "$(curl -s -o /dev/null -w '%{http_code}' "$u") $u"; done
+   ```
+
+2. **Every Added or Changed entry of the release has its guide answer** (in
+   `[Unreleased]`, or in `## [X.Y.Z]` once Flow B has folded them in). For
+   each one, either the guide page it changes was updated (workflows, screens,
+   concepts) or it has no guide impact. Read the onboarding strings against the
+   same entries: renamed labels, new modes, changed gestures.
+3. **Label sweep.** Every bold term in the guide should still be a string the
+   app shows, so it is looked up in `en.json` only, ignoring case. The list
+   printed is to read, not to fix blindly: some bold terms are headings or
+   plain emphasis (Workflows, Screens), and a term split across a line break
+   prints as a fragment. A short term (a few letters) can match an unrelated
+   string, so a passing one-word label is no proof.
+
+   ```bash
+   grep -rhoE --include='*.md' '\*\*[^*]+\*\*' docs/user-guide | sed 's/\*\*//g' | sort -u |
+     while read -r t; do
+       grep -qiF -- "$t" src/i18n/locales/en.json || echo "not in the app: $t"
+     done
+   ```
+
+4. **Screenshots older than the screen they show.** A judgement pass: nothing
+   maps an image to its component. For each image under
+   `docs/user-guide/images/`, find the dialog or panel it shows and compare the
+   image's last commit with the last change to that component and its strings
+   (`git log -1 --format=%cs -- <file>`). A newer screen is a candidate to
+   re-shoot, following the screenshot rules in `docs/user-guide/README.md`.
+5. **Tour targets resolve.** Every `targetSelector`, `targetSelectors` and
+   `tooltipTargetSelector` in `src/onboarding/flows.ts` must still be rendered
+   by a component, in the state the step opens. Search for the quoted id
+   (`git grep -F '"display-menu"' -- src ':!*test*'`): a bare id also matches
+   longer ids that contain it, such as `display-menu-button`.
 
 ## Step-by-step (what Claude does)
 
@@ -166,6 +223,8 @@ git log $(git describe --tags --abbrev=0)..HEAD --oneline --no-merges
 git add CHANGELOG.md
 git commit -m "docs: update changelog for vX.Y.Z"
 
+# 3b. Final version only: run the user-facing docs check (section above).
+
 # 4. Bump all four version files, move the changelog, commit. `--no-tag` if any
 #    candidate will be cut before the real release (see Release candidates above).
 ./scripts/release.sh <major|minor|patch|X.Y.Z> --no-edit
@@ -184,6 +243,9 @@ them. **Do not run `release.sh` again** - it would bump you onto the *next* vers
 #    commit. release-notes.sh reads `## [X.Y.Z]` and never looks at [Unreleased]
 #    once it exists, so entries left behind ship in the build and appear in no
 #    notes. release-tag.sh refuses the tag until this is done.
+
+# 1b. Real release only (not a candidate): run the user-facing docs check
+#     (section above).
 
 # 2. Render and READ the body that will actually be published, and check the
 #    version files, the tree and the tag in the same pass.
@@ -261,18 +323,97 @@ but the tag: no version files, no changelog, no push.
 
 ### CI (`.github/workflows/ci.yml`)
 
-- **Trigger**: push to master, pull requests to master
-- **Steps**: cargo fmt --check, TypeScript checks (`pnpm tsc --noEmit` + `pnpm typecheck:agent`), test-ID / file-size / read-only lint gates, release-tooling tests, vitest, Rust tests, ts-rs bindings drift check, clippy, release-profile `cargo check --release`
-- Installs: system libs, Rust toolchain, Node 24 (from `.nvmrc`), pnpm 11 (from `packageManager`)
+Pushes and pull requests targeting `master` or `release/**` run CI unless
+all changes fall under the Markdown, `docs/**` or `e2e-playwright/**` exclusions.
+
+The `check` job reports the combined result. All of these jobs must pass,
+except that pull requests skip the live API job.
+
+| Job | Work |
+|-----|------|
+| `frontend` | TypeScript, agent harness types and UI, file-size and read-only checks |
+| `vitest` | Unit and component tests |
+| `tooling` | Rust formatting and release script tests |
+| `rust-checks` | Clippy in one job, release-profile compilation and crate packaging in another |
+| `rust-tests` | Full offline Cargo tests on Linux, focused tests on macOS and Windows |
+| `live` | SpeleoDB live API test on pushes only |
+
+Every job uses a GitHub-hosted runner. Each OS tests with telemetry
+enabled and a dummy endpoint and checks the bundled SQLite build. Linux
+also runs both vendored suites and checks generated bindings.
+
+On pushes and PRs, `scripts/test-rust-ci.sh focused` selects library tests
+using the GitHub-hosted runner OS.
+
+- macOS covers configuration and log paths, permissions, file-open URLs,
+  update-on-quit behavior and serial ports.
+- Windows covers launch and update behavior, file identity, locking, save and
+  restore, path handling, IPC imports and connection timeouts. It runs through
+  `scripts/test.ps1` to delay-load Common Controls.
+
+Add new platform tests to the corresponding filters. The script requires
+a passing test in each group and checks critical cases by name. Release tags
+and manual release rehearsals run full macOS and Windows suites before packaging.
+
+#### Comparing test runners
+
+**Runner benchmark (manual)** calls the CI workflow at the chosen ref.
+Like a PR, it skips the live API job and uses no release credentials.
+Choose a strategy using the `rust_runner` input.
+
+| Value | Offline Rust tests |
+|-------|--------------------|
+| `focused` | The regular push and PR configuration |
+| `cargo` | Full Cargo workspace and vendored tests on all three platforms (manual default) |
+| `nextest` | The same workspace with pinned cargo-nextest and a separate Cargo doctest step |
+| `split` | Two concurrent jobs per OS. Core and SpeleoDB run together, all other crates run with the app. Each job builds its own dependencies. |
+
+```bash
+gh workflow run runner-bench.yml --ref BRANCH -f rust_runner=cargo
+gh run list -w runner-bench.yml -b BRANCH
+gh run view RUN_ID
+```
+
+Run one comparison at a time on the same commit. A second dispatch on
+the same branch cancels a running benchmark. Record queueing, cache hits,
+compilation, test execution and total workflow duration. Compare warm runs
+separately from cache misses. Cargo and nextest share the workspace cache.
+The two split jobs have distinct cache keys. Pushes and manual runs can
+populate caches. PRs only restore Rust caches.
+
+#### CI timing baseline
+
+On 2026-12-25, before adding the macOS and Windows jobs, the last ten successful
+runs per event used hosted Ubuntu. These are elapsed times from workflow creation
+to completion, including queueing. Failed and cancelled runs are excluded.
+
+| CI event | Median | Range |
+|----------|--------|-------|
+| Pull request | 19m 40s | 16m 48s to 24m 16s |
+| Push to `release/0.6.0` | 22m 33s | 18m 45s to 28m 02s |
+
+On pushes the longest median steps were offline Rust tests (7m 22s) and
+Vitest (4m 29s). The live API step took another 2m 23s. To refresh the sample,
+run each command below and compare the parallel jobs on the run pages.
+The last job to finish determines the elapsed time.
+
+```bash
+gh run list -w ci.yml -e pull_request -s success -L 10
+gh run list -w ci.yml -e push -b release/0.6.0 -s success -L 10
+gh run view RUN_ID
+```
 
 ### Release (`.github/workflows/release.yml`)
 
-- **Trigger**: push of `v*` tags
-- **Jobs**: `verify` -> `build` (3-platform matrix) -> `release`
+- A `v*` tag triggers publication. Manual dispatch from a branch runs verification
+  and builds the installers without publishing. Both paths require approval of
+  the `release` environment for the builds.
+- **Jobs**: `verify` and `verify-platforms` -> `build` (3-platform matrix) -> `release`
 
 | Job | Runner | Does |
 |-----|--------|------|
-| `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI `check` job, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
+| `verify-platforms` | `macos-latest`, `windows-latest` | Full offline Rust workspace and both vendored test suites, in parallel with Linux verification |
+| `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI workflow, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
 | `build` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pnpm tauri build` (with `STALAGMIGHT_PRERELEASE` and `STALAGMIGHT_CHANNEL` exported for a candidate only), collects that platform's bundles, checksums them, uploads them as a job artifact |
 | `release` | `ubuntu-latest` | Classifies the tag again, preflights the `updater` release, downloads all three artifact sets, re-verifies the checksums, asserts every platform is represented, extracts the changelog section, creates the GitHub release via the `gh` CLI, then publishes the updater manifests (see [Updater manifests](#updater-manifests)) |
 
@@ -290,26 +431,14 @@ but the tag: no version files, no changelog, no push.
   the easy one to miss.
 - `fail-fast` is off so every platform reports its own failure, but `release`
   depends on all three builds, so a partial artifact set is never published.
-- **The macOS app is ad-hoc signed; nothing is notarized, and Windows is
-  unsigned.** Tauri signs the app itself, from `bundle.macOS.signingIdentity` in
-  `tauri.conf.json`, which happens before the DMG is built. Do not move signing
-  after the build: v0.5.0-rc1 shipped with no identity set, so Tauri skipped
-  codesign and the bundle carried only the Rust linker's ad-hoc signature on the
-  inner binary. That combination is *invalid* rather than merely unsigned, and
-  macOS reports it as "damaged and can't be opened" with no way for the user to
-  click past it, unlike the ordinary unnotarized warning
-  ([#350](https://github.com/Stalagmight/Stalagmight/issues/350)). The `build`
-  job re-checks the app *inside* the DMG via `scripts/verify-macos-signature.sh`,
-  since that is the artifact people download, and `scripts/mac-build.sh` runs the
-  same script for the same reason. Real Developer ID signing plus notarization
-  needs a paid Apple Developer account and is an open decision on
-  [#226](https://github.com/Stalagmight/Stalagmight/issues/226).
-- **What the signature does and does not buy.** `codesign --verify --deep --strict`
-  proves the bundle is internally consistent, which is what makes it launchable at
-  all. It proves nothing about *who* built it: an ad-hoc signature has no
-  certificate and no Team ID, and anyone able to influence the bundle can re-sign
-  it ad-hoc with no key. Integrity against build breakage, not authenticity. Read
-  "signature verified" in a release log accordingly.
+- When `APPLE_SIGNING_IDENTITY` is configured, Tauri signs and notarizes the
+  macOS app with Developer ID. The workflow separately notarizes and staples
+  the DMG. Without that identity, Tauri uses the checked-in ad-hoc signature.
+  Windows installers are unsigned. See [Secrets](#secrets).
+- The build checks the app inside the DMG with `scripts/verify-macos-signature.sh`.
+  This catches invalid bundles like v0.5.0-rc1, which macOS reported as damaged
+  ([#350](https://github.com/Stalagmight/Stalagmight/issues/350)). An ad-hoc
+  signature checks bundle integrity but cannot identify the publisher.
 - **Signing also turns on the hardened runtime, with no entitlements.** Tauri's
   `hardenedRuntime` defaults to `true`, so giving it a `signingIdentity` opts the
   shipped app into a restricted runtime it never had before (the signature reports
@@ -320,39 +449,34 @@ but the tag: no version files, no changelog, no push.
   to reject. If a future dependency needs JIT, a loadable plugin, or a spawned
   helper, that assumption has to be revisited - either add entitlements or set
   `"hardenedRuntime": false` explicitly rather than discovering it in a crash.
-- The release notes get an "Installing" footer telling recipients how to get past
-  Gatekeeper and SmartScreen. Because those steps talk people through overriding
-  a security warning, the release also ships a `SHA256SUMS` generated on the
-  runner that built the binaries, and the footer points at it.
-- `verify` runs the test suite on Linux only. Per-platform test runs are tracked
-  in [#325](https://github.com/Stalagmight/Stalagmight/issues/325); note Windows
-  needs `STALAGMIGHT_TEST_MANIFEST=1` (see `scripts/test.ps1`).
+- The release notes include installation instructions and point to
+  `SHA256SUMS`. Each runner computes checksums for its own artifacts.
+- Release verification runs the full workspace suite on Linux. Each build
+  also checks its own bundled SQLite compile options.
 
-**Runner cost**: macOS and Windows runners bill at a multiple of the Linux rate,
-so a tag is materially more expensive than it used to be. Every job carries a
-`timeout-minutes` for the same reason - the platform default is six hours, which
-on the macOS runner is a large bill for a hung build.
+#### Release timing
 
-Measured on a cold rehearsal run, 2026-07-29 (all three legs run in parallel, so
-wall-clock for the whole release is roughly `verify` + the slowest leg):
+The [v0.5.6 release](https://github.com/Stalagmight/Stalagmight/actions/runs/44905626013)
+on 2026-11-21 took **34m 59s** end to end, including an 8m 29s gap between
+verification and the first build. This measures a tagged release, separate
+from the CI sample above.
 
-| Job | Wall clock | Billing multiplier | Included minutes |
-|-----|-----------|--------------------|------------------|
-| `verify` (Linux, cached) | 4m03s | 1x | 4 |
-| `build` linux | 17m11s | 1x | 17 |
-| `build` macos | 10m16s | 10x | 103 |
-| `build` windows | 27m47s | 2x | 56 |
-| `release` | ~1m | 1x | 1 |
-| **Total** | **~33m elapsed** | | **~181** |
+| Job | Elapsed |
+|-----|---------|
+| Linux verification | 11m 33s |
+| Linux build | 12m 47s |
+| macOS build | 12m 37s |
+| Windows build | 14m 28s |
+| Publication | 23s |
 
-macOS dominates the bill despite being the fastest leg. Re-measure rather than
-trusting this table if the build changes shape; confirm the multipliers and
-per-minute rates against GitHub's billing docs, which move.
+The three builds run concurrently. GitHub provides
+[standard hosted runners for public repositories](https://docs.github.com/en/billing/concepts/product-billing/github-actions)
+at no charge. The job timeouts limit delays from stalled builds.
 
 ### Rehearsing before you tag
 
 The workflow also has a `workflow_dispatch` trigger. A manual run executes
-`verify` and the whole `build` matrix but skips `release` (it is gated on
+both verification jobs and the whole `build` matrix but skips `release` (it is gated on
 `startsWith(github.ref, 'refs/tags/')`), so the per-platform bundle paths and
 globs can be proven without publishing anything:
 
@@ -370,7 +494,7 @@ unproven until a real tag: `actions/download-artifact` and the publish step
 itself. A rehearsal also bakes no candidate identity: only a tag ref is
 classified, so a dispatch from a branch builds like a final.
 
-The cheap real tag is a candidate. It runs the whole `release` job, publishes
+Use a candidate tag to exercise publication. It runs the whole `release` job, publishes
 `latest-beta.json` and the weekly mirror, and reaches Beta installs directly,
 while `latest-stable.json` is untouched until the final. So after any change to
 the pipeline, cut a candidate first and watch its `release` job rather than
@@ -380,8 +504,8 @@ assuming.
 
 `codesign --verify` proves the signature is well-formed. It does **not** predict
 what Gatekeeper shows a user, because that is a separate assessment of a
-*quarantined* download, and an unnotarized app is rejected either way - `spctl
---assess` returns `rejected` for our DMG by design. So the difference between the
+*quarantined* download, and an ad-hoc build can trigger a warning even with
+a valid signature. So the difference between the
 dismissible "Apple could not verify" prompt and the terminal "damaged and can't be
 opened" cannot be read off any CI log.
 
@@ -396,31 +520,30 @@ open Stalagmight_<version>_aarch64.dmg
 
 Building the app locally makes this test lie: the launching Mac has already run
 that exact code, and Gatekeeper caches its verdict per cdhash, so the app opens
-where a stranger's Mac might not. If the dialog offers a way through (System
-Settings ▸ Privacy & Security ▸ **Open Anyway**), the install instructions are
-accurate. If it says "damaged", signing is not sufficient and the release needs
-notarization ([#226](https://github.com/Stalagmight/Stalagmight/issues/226))
-before it can be handed to anyone.
+where a stranger's Mac might not. A notarized release should open without
+an unidentified-developer warning. For an ad-hoc build, check that the
+documented Open Anyway path works. Investigate any "damaged" warning before
+distribution.
 
 ## Update artifacts and signing
 
-`bundle.createUpdaterArtifacts` is **not** set in `tauri.conf.json` - it is
-enabled CI-side only, in the release workflow's `build` job, and only once a
-real `plugins.updater.pubkey` is committed there (issue #579 provisioning).
-This is deliberate, not incidental: `tauri-cli` base64-decodes that pubkey
-with a hard failure at bundle time whenever `createUpdaterArtifacts` is on,
-so turning it on in the checked-in config before the real key exists breaks
-every build, on every platform, including a contributor's local
-`pnpm tauri build`. Keeping enablement CI-side means local dev builds never
-need a signing key at all, today or after the key lands.
+The real `plugins.updater.pubkey` is committed in `tauri.conf.json` (#586),
+and every release since v0.5.0 ships signed update artifacts.
+`bundle.createUpdaterArtifacts` is still **not** set in the checked-in
+config - it is enabled CI-side only, in the release workflow's `build` job.
+`tauri-cli` signs every updater bundle whenever `createUpdaterArtifacts` is
+on and fails the build without the private key, so turning it on in the
+checked-in config would break a contributor's local `pnpm tauri build`.
+Keeping enablement CI-side means local builds never need the signing key.
 
 Each `build` leg derives whether updater artifacts are enabled for that run
 (`UPDATER_ON`) from `plugins.updater.pubkey` in the checked-out
-`tauri.conf.json` - non-empty means on. While the pubkey is pending, every
-build runs exactly as it did before #579 and a `::warning::` says so in the
-log. Once enabled, each leg emits, alongside the installers already listed
-above, a signed update bundle per platform plus a detached `.sig` (Tauri
-signs every package type it bundles, not only the updater's own artifact):
+`tauri.conf.json` - non-empty means on, which is every run on this repo. The
+off path (no pubkey: build exactly as before #579, with a `::warning::` in the
+log) is kept so a fork that removes the key still builds. Each leg emits,
+alongside the installers already listed above, a signed update bundle per
+platform plus a detached `.sig` (Tauri signs every package type it bundles,
+not only the updater's own artifact):
 
 | Platform | Update artifact | Signature |
 |----------|------------------|-----------|
@@ -434,18 +557,47 @@ Linux `.deb.sig`/`.rpm.sig`) exist because Tauri signs whatever it bundles,
 not because anything consumes them yet. When `UPDATER_ON` is true, the
 `build` job's collect step asserts at least one `.sig` landed and the
 `release` job's completeness check requires the full platform-specific set
-above; both are skipped while the pubkey is pending, since no `.sig` exists
-to require.
+above; both are skipped on the no-pubkey path, since no `.sig` exists to
+require.
 
-**The updater plugin is not wired up yet.** Once the real pubkey and its
-GitHub-hosted `latest-stable.json` endpoint are committed to
-`plugins.updater`, the plugin itself still needs registering in `lib.rs`
-before anything reads either value at runtime - that, generating and
-publishing `latest-stable.json`, and replacing the pubkey are later steps in
-the #579 arc. `scripts/check-updater-pubkey.mjs` (`pnpm lint:updater-pubkey`,
-gated in CI) is a tripwire for that commit: it passes trivially while
-`plugins.updater` is absent, and the day it lands, a placeholder, malformed
-base64, or a non-https/non-`github.com` endpoint fails the gate immediately.
+**The updater plugin is registered only when a pubkey is committed.**
+`lib.rs` adds `tauri_plugin_updater` only when
+`commands::app_update::updater_configured()` finds a non-empty
+`plugins.updater.pubkey` in `tauri.conf.json`, because the plugin's own
+`Config` has a required `pubkey` with no `Default`: a fork or branch without
+the key would otherwise fail `Builder::build()` and not start at all. Without
+the key, `check_for_app_update` answers "This build has no update signing
+key, so it cannot check for updates", and nothing downloads or installs
+without a successful check first. `scripts/check-updater-pubkey.mjs`
+(`pnpm lint:updater-pubkey`, gated in CI) fails on a placeholder, malformed
+base64, or a non-https/non-`github.com` endpoint.
+
+What the app does with an update - when it checks, the background download,
+installing on quit, and the platform exceptions - is in
+[SPEC 2.10](SPEC.md#210-updates--telemetry). Two release-side facts follow
+from it:
+
+- **Publishing reaches installs without a click.** Once a track's manifest
+  points at a build, every install on that track with "Update automatically"
+  on downloads it at its next check (within about 4 hours, or at the next
+  launch), and wherever updates install on quit (macOS and Linux, except a
+  Mac whose app folder the user cannot write to) installs it at the next quit.
+  A final reaches Stable and Beta installs, a candidate Beta ones. Treat a
+  publish as shipping: a candidate reaches the smaller Beta audience first
+  ([Rehearsing an update from a candidate](#rehearsing-an-update-from-a-candidate)).
+  Repointing recalls nothing already downloaded: a running app holding a
+  downloaded update skips its 4-hour check and installs those bytes at the next
+  quit, and an installed build stays installed
+  ([Rollback / repoint runbook](#rollback--repoint-runbook)).
+- **Only some packages update themselves.** The updater replaces an
+  AppImage, an NSIS-installed Windows app, or a macOS `.app` (the macOS
+  entry is in a manifest only for a Developer ID-signed release, and only for
+  Apple silicon, `darwin-aarch64`). A copy installed from a `.deb`, `.rpm` or
+  `.msi`, and a release binary with no bundle marker (a bare `cargo build`),
+  refuse in `self_update_refusal` (`app_update.rs`) before the manifest is
+  read. The refusal text is not shown to the user: About says "Could not
+  check for updates" and automatic checks stay silent, so such users must be
+  told to update through their package some other way.
 
 ### Keypair custody
 
@@ -463,7 +615,7 @@ download carrying the new public key.
 
 | Secret | Required for | Effect when unset |
 |--------|---------------|---------------------|
-| `TAURI_SIGNING_PRIVATE_KEY` | Every `build` leg, once `plugins.updater.pubkey` is committed | The `build` job fails fast with a named error. Tauri itself already refuses to sign without this key - this guard exists only to fail earlier with a clearer, named message instead of chasing Tauri's own error. While the pubkey is pending this secret is not required at all |
+| `TAURI_SIGNING_PRIVATE_KEY` | Every `build` leg (the pubkey is committed) | The `build` job fails fast with a named error. Tauri itself already refuses to sign without this key - this guard exists only to fail earlier with a clearer, named message instead of chasing Tauri's own error. Only the no-pubkey path (a fork without the key) skips it |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Only if the key above has a password | Passed through empty otherwise |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Real Developer ID signing + notarization of the macOS leg | Absent (or `APPLE_SIGNING_IDENTITY` empty) leaves the macOS leg exactly as it was before #579: ad-hoc signed via the checked-in `signingIdentity: "-"`, not notarized |
 
@@ -660,7 +812,7 @@ publish - is actually readable. Run its fixture tests with
 `node scripts/gen-updater-manifest.test.mjs` (also `pnpm
 gen:updater-manifest:test`, gated in both the leak-scan workflow, alongside
 the pubkey tripwire, and the release workflow's `verify` job - a tag push
-must not reach the paid build matrix with a broken generator either).
+must not reach the build matrix with a broken generator either).
 
 ### Rollback / repoint runbook
 
@@ -777,9 +929,9 @@ nothing at all. Beta replaces it:
   nothing. Its weekly-supersession note (a final whose base is below some
   `v*-weekly.*` tag's) is still there, but it cannot fire while no weekly tag
   exists.
-- Scheduled weekly or nightly builds are out of scope: each release build costs
-  about 181 billed minutes and a manual approval, and a candidate cut on demand
-  serves the same purpose.
+- Packaging runs on demand. Use a manual branch rehearsal to check installers
+  or cut a candidate to test publication. The nightly Playwright regression
+  runs independently and produces no installers.
 
 ### Rehearsing an update from a candidate
 
@@ -797,6 +949,65 @@ against real signed artifacts just by cutting one - no hand-made manifest:
 [#650](https://github.com/Stalagmight/Stalagmight/issues/650) has the full
 0.5.2 test plan: rc.1 from a 0.5.1 Weekly install, rc.1 to rc.2 on Beta, rc.2
 to the final, and Stable untouched throughout.
+
+### Local end-to-end updater test
+
+Exercises check -> download -> verify -> install against a throwaway key and a
+manifest served from `localhost`, without the real signing key or GitHub
+Releases. Everything here is local and disposable; none of it is committed.
+
+```bash
+# 1. A throwaway minisign keypair (never the real one). An empty password is
+#    fine. Prints the public key and also writes it to <key>.pub.
+pnpm tauri signer generate -w /tmp/stalagmight-updater-test.key
+
+# 2. Export the private key BEFORE building: with createUpdaterArtifacts on,
+#    `tauri build` signs each updater bundle itself and fails without the key.
+export TAURI_SIGNING_PRIVATE_KEY=/tmp/stalagmight-updater-test.key
+export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=
+
+# 3. Temporarily put the step 1 public key in plugins.updater.pubkey in
+#    src-tauri/tauri.conf.json (do not commit it), then build with updater
+#    artifacts on, using the same --config merge the release workflow uses.
+#    The bundle and its .sig land under src-tauri/target/debug/bundle/.
+pnpm tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' --debug
+
+# 4. Write latest.json next to the bundle. The platforms key is Tauri's
+#    {os}-{arch} form (linux-x86_64, windows-x86_64, darwin-x86_64,
+#    darwin-aarch64), not a Rust target triple: a triple matches nothing, the
+#    check reports "up to date", and the recipe silently tests nothing.
+#    { "version": "9.9.9", "notes": "local test", "pub_date": "<RFC 3339>",
+#      "platforms": { "linux-x86_64": { "signature": "<.sig file contents>",
+#        "url": "http://127.0.0.1:8000/<bundle file name>" } } }
+
+# 5. Serve that directory (it keeps running; use a second terminal for step 6).
+python3 -m http.server 8000
+
+# 6. Run the packaged build from step 3, launched from its bundle output,
+#    with the variable set, e.g. on Linux:
+STALAGMIGHT_UPDATE_URL=http://127.0.0.1:8000/latest.json \
+  src-tauri/target/debug/bundle/appimage/<AppImage file name>
+```
+
+The launch check runs after about 10 seconds, or press About's "Check for
+updates". The packaged build exercises the whole cycle: check, download, signature check,
+and the install (at quit on macOS and Linux, or through "Restart to update").
+
+`STALAGMIGHT_UPDATE_URL` (`UPDATE_URL_ENV` in `app_update.rs`) is honoured
+verbatim only in a debug build, which is what lets a plain
+`http://127.0.0.1` URL work here. A release build accepts it only as an
+https `github.com` URL and otherwise ignores it (`is_trusted_manifest_url`).
+Without the variable, a debug build refuses to check, download or install at
+all (#644), so `./scripts/dev.sh` never updates itself from the real
+manifest.
+
+**Do not download an update into `./scripts/dev.sh`.** With the variable set,
+a `tauri dev` build updates like any other: "Update automatically" is on by
+default, so the launch check downloads at once, and on macOS and Linux a quit
+or a restart then installs over `target/debug`. To check the manifest and the
+banner from a dev build, turn "Update automatically" off in Settings first and
+start the app with the variable only after that, then stop at the banner's
+Download.
 
 ## Testing the release tooling
 

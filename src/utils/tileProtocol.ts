@@ -11,6 +11,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import * as maplibregl from 'maplibre-gl';
+import { isAndroid } from './platform';
 
 /**
  * Tile fetch statistics from the Rust native protocol handler.
@@ -49,8 +50,6 @@ export async function getTileFetchStats(): Promise<TileFetchStats> {
   };
 }
 
-const isAndroid = navigator.userAgent.includes('Android');
-
 /**
  * Register the tile protocol for MapLibre.
  *
@@ -66,7 +65,8 @@ export function registerTileProtocol(): void {
   if (!isAndroid) return;
 
   maplibregl.addProtocol('stalagmight-tiles', async (params: { url: string }) => {
-    // Parse provider/z/y/x from URL: stalagmight-tiles://esri/10/500/250
+    // Parse provider/z/y/x from URL: stalagmight-tiles://mapbox/10/500/250
+    // (a custom provider's URL also carries `?r=<revision>`, which is ignored)
     const match = params.url.match(/stalagmight-tiles:\/\/([^/]+)\/(\d+)\/(\d+)\/(\d+)/);
     if (!match) throw new Error(`Invalid tile URL: ${params.url}`);
     const [, provider, z, y, x] = match;

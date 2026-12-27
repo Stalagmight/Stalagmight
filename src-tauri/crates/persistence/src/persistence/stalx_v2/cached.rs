@@ -1,0 +1,769 @@
+//! Pre-indexed slices of a canonical `.stalx` version 2 file for zero-copy
+//! local rewrites (`rewrite_local`, display toggles, SpeleoDB state updates)
+//! and project renames without re-validating UTF-8, re-tokenizing JSON, or
+//! copying the survey body in memory.
+
+use std::ops::Range;
+use std::path::Path;
+use std::sync::Arc;
+
+use serde_json::value::RawValue;
+
+use super::atomic::{write_atomic_slices, Fingerprint, Guard, WriteError};
+use super::encode::{write_history, write_local, write_speleodb, EncodedLayout};
+use super::error::{DecodeError, EncodeError};
+use super::local::{complete_v2, replace_keys, top_members, BODY_KEYS, KNOWN_TOP_KEYS};
+use super::scan::Member;
+use super::summary::SUMMARY_KEYS;
+use super::types::Extras;
+use super::write::string;
+use super::{KNOWN_FEATURES, PREFIX, VERSION};
+
+const END: &[u8] = b"\"end\":true}\n";
+
+/// A shared byte slice backed by an immutable `Arc<[u8]>`.
+#[derive(Debug, Clone)]
+struct SliceRef {
+    backing: Arc<[u8]>,
+    range: Range<usize>,
+}
+
+impl SliceRef {
+    fn new(backing: Arc<[u8]>, range: Range<usize>) -> Self {
+        Self { backing, range }
+    }
+
+    fn from_vec(bytes: Vec<u8>) -> Self {
+        let len = bytes.len();
+        Self {
+            backing: Arc::from(bytes),
+            range: 0..len,
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        &self.backing[self.range.clone()]
+    }
+
+    fn is_empty(&self) -> bool {
+        self.range.is_empty()
+    }
+}
+
+/// Outcome of checking a file's `requires` member (for [`CachedV2::rename_atomic`]).
+#[derive(Debug, Clone)]
+enum RequiresStatus {
+    Known,
+    UnknownFeature(String),
+    Malformed(String),
+}
+
+/// Failure from a cached local rewrite or rename write.
+#[derive(Debug)]
+pub enum CachedWriteError {
+    Encode(EncodeError),
+    Write(WriteError),
+}
+
+/// Pre-indexed view of a version 2 file on disk.
+///
+/// Cloning is O(1) (shared `Arc<[u8]>` slices). Rewriting `local`, `speleodb`,
+/// `history`, or renaming `project.name` touches only the small header/metadata
+/// slices and streams the immutable survey body directly to the temp file.
+#[derive(Debug, Clone)]
+pub struct CachedV2 {
+    header: SliceRef,
+    summary_value: Option<Range<usize>>,
+    project_value: Option<Range<usize>>,
+    requires: RequiresStatus,
+    speleodb_local: SliceRef,
+    body: Vec<SliceRef>,
+    history: Option<SliceRef>,
+}
+
+impl CachedV2 {
+    /// Construct directly from bytes just emitted by [`super::encode_validated_with_layout`]
+    /// in O(1), with zero JSON scanning and zero copies.
+    pub fn from_encoded(bytes: Arc<[u8]>, layout: EncodedLayout) -> Self {
+        let len = bytes.len();
+        assert!(
+            layout.header_end <= len
+                && layout.summary_value.start <= layout.summary_value.end
+                && layout.summary_value.end <= layout.header_end
+                && layout.project_value.start <= layout.project_value.end
+                && layout.project_value.end <= layout.header_end
+                && layout.speleodb_local.start <= layout.speleodb_local.end
+                && layout.speleodb_local.end <= len
+                && layout.body.start <= layout.body.end
+                && layout.body.end <= len
+                && layout
+                    .history
+                    .as_ref()
+                    .is_none_or(|r| r.start <= r.end && r.end <= len),
+            "EncodedLayout span exceeds encoded byte buffer length ({len})"
+        );
+        let header = SliceRef::new(Arc::clone(&bytes), 0..layout.header_end);
+        let speleodb_local = SliceRef::new(Arc::clone(&bytes), layout.speleodb_local);
+        let body = if layout.body.is_empty() {
+            Vec::new()
+        } else {
+            vec![SliceRef::new(Arc::clone(&bytes), layout.body)]
+        };
+        let history = layout.history.map(|r| SliceRef::new(bytes, r));
+        Self {
+            header,
+            summary_value: Some(layout.summary_value),
+            project_value: Some(layout.project_value),
+            requires: RequiresStatus::Known,
+            speleodb_local,
+            body,
+            history,
+        }
+    }
+
+    /// Parse a version 2 file once into reusable canonical slices. For a
+    /// canonical file, the entire survey body is referenced in place (zero
+    /// body bytes copied).
+    pub fn parse(bytes: Arc<[u8]>) -> Result<Self, EncodeError> {
+        let text = complete_v2(&bytes)?;
+        let top = top_members(text)?;
+
+        let requires = check_requires(&top);
+        let (header_bytes, summary_value, project_value) = build_canonical_header(&top)?;
+
+        let mut sl_buf = Vec::new();
+        for key in ["speleodb", "local"] {
+            if let Some(raw) = find(&top, key) {
+                string(&mut sl_buf, key);
+                sl_buf.push(b':');
+                sl_buf.extend_from_slice(raw.get().as_bytes());
+                sl_buf.extend_from_slice(b",\n");
+            }
+        }
+        let speleodb_local = SliceRef::from_vec(sl_buf);
+
+        let mut body = Vec::new();
+        for key in BODY_KEYS {
+            if let Some(raw) = find(&top, key) {
+                push_member_slice(&mut body, &bytes, text, key, raw);
+            }
+        }
+        for (key, raw) in &top {
+            if !KNOWN_TOP_KEYS.contains(&key.as_ref()) {
+                push_member_slice(&mut body, &bytes, text, key.as_ref(), raw);
+            }
+        }
+
+        let history = find(&top, "history").map(|raw| {
+            let mut one = Vec::with_capacity(1);
+            push_member_slice(&mut one, &bytes, text, "history", raw);
+            one.pop().unwrap_or_else(|| SliceRef::from_vec(Vec::new()))
+        });
+
+        Ok(Self {
+            header: SliceRef::from_vec(header_bytes),
+            summary_value,
+            project_value,
+            requires,
+            speleodb_local,
+            body,
+            history,
+        })
+    }
+
+    /// Total byte length of this cached file.
+    pub fn byte_len(&self) -> usize {
+        self.header.range.len()
+            + self.speleodb_local.range.len()
+            + self.body.iter().map(|s| s.range.len()).sum::<usize>()
+            + self.history.as_ref().map_or(0, |h| h.range.len())
+            + END.len()
+    }
+
+    /// Materialize the full file bytes (for tests and inspection).
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.byte_len());
+        out.extend_from_slice(self.header.as_slice());
+        out.extend_from_slice(self.speleodb_local.as_slice());
+        for slice in &self.body {
+            out.extend_from_slice(slice.as_slice());
+        }
+        if let Some(history) = &self.history {
+            out.extend_from_slice(history.as_slice());
+        }
+        out.extend_from_slice(END);
+        out
+    }
+
+    /// Prepare the updated [`CachedV2`] for a local-only rewrite without
+    /// touching or copying the survey body.
+    pub fn with_local(&self, extras: &Extras, keep_history: bool) -> Result<Self, EncodeError> {
+        let (header, summary_value, project_value) =
+            self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
+
+        let mut sl = Vec::with_capacity(256);
+        if let Some(link) = &extras.speleodb {
+            write_speleodb(&mut sl, link, &extras.preserved.speleodb);
+        }
+        write_local(&mut sl, &extras.local);
+        let speleodb_local = if sl.as_slice() == self.speleodb_local.as_slice() {
+            self.speleodb_local.clone()
+        } else {
+            SliceRef::from_vec(sl)
+        };
+
+        let history = if keep_history {
+            self.history.clone()
+        } else {
+            let mut h = Vec::new();
+            write_history(&mut h, &extras.history.undo, &extras.history.redo);
+            if h.is_empty() {
+                None
+            } else {
+                Some(SliceRef::from_vec(h))
+            }
+        };
+
+        Ok(Self {
+            header,
+            summary_value,
+            project_value,
+            requires: self.requires.clone(),
+            speleodb_local,
+            body: self.body.clone(),
+            history,
+        })
+    }
+
+    /// Prepare the updated [`CachedV2`] for a project rename without touching
+    /// or copying the survey body.
+    pub fn with_renamed_project(&self, name: &str) -> Result<Self, EncodeError> {
+        match &self.requires {
+            RequiresStatus::Known => {}
+            RequiresStatus::UnknownFeature(unknown) => {
+                return Err(EncodeError::UnknownFeature {
+                    name: unknown.clone(),
+                });
+            }
+            RequiresStatus::Malformed(message) => {
+                return Err(EncodeError::Original(DecodeError::BadValue {
+                    at: "the requires member".to_string(),
+                    message: message.clone(),
+                }));
+            }
+        }
+        let (header, summary_value, project_value) = self.header_with_name(name)?;
+        Ok(Self {
+            header,
+            summary_value,
+            project_value,
+            requires: self.requires.clone(),
+            speleodb_local: self.speleodb_local.clone(),
+            body: self.body.clone(),
+            history: self.history.clone(),
+        })
+    }
+
+    /// Write this cached file atomically via [`write_atomic_slices`] in a single
+    /// streaming pass without concatenating the body in memory.
+    pub fn write_atomic(&self, dest: &Path, guard: Guard<'_>) -> Result<Fingerprint, WriteError> {
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(self.body.len() + 4);
+        if !self.header.is_empty() {
+            parts.push(self.header.as_slice());
+        }
+        if !self.speleodb_local.is_empty() {
+            parts.push(self.speleodb_local.as_slice());
+        }
+        for slice in &self.body {
+            if !slice.is_empty() {
+                parts.push(slice.as_slice());
+            }
+        }
+        if let Some(history) = &self.history {
+            if !history.is_empty() {
+                parts.push(history.as_slice());
+            }
+        }
+        parts.push(END);
+        write_atomic_slices(dest, &parts, guard)
+    }
+
+    /// Rewrite `speleodb`, `local`, and (optionally) `history` and write
+    /// atomically to `dest`, returning the new [`Fingerprint`] and updated
+    /// [`CachedV2`] with zero body bytes copied.
+    pub fn write_local_atomic(
+        &self,
+        dest: &Path,
+        extras: &Extras,
+        keep_history: bool,
+        guard: Guard<'_>,
+    ) -> Result<(Fingerprint, Self), CachedWriteError> {
+        let next = self
+            .with_local(extras, keep_history)
+            .map_err(CachedWriteError::Encode)?;
+        let fp = next
+            .write_atomic(dest, guard)
+            .map_err(CachedWriteError::Write)?;
+        Ok((fp, next))
+    }
+
+    /// Rename `project.name` and `summary.name` and write atomically to `dest`,
+    /// returning the new [`Fingerprint`] and updated [`CachedV2`] with zero
+    /// body bytes copied.
+    pub fn rename_atomic(
+        &self,
+        dest: &Path,
+        name: &str,
+        guard: Guard<'_>,
+    ) -> Result<(Fingerprint, Self), CachedWriteError> {
+        let next = self
+            .with_renamed_project(name)
+            .map_err(CachedWriteError::Encode)?;
+        let fp = next
+            .write_atomic(dest, guard)
+            .map_err(CachedWriteError::Write)?;
+        Ok((fp, next))
+    }
+
+    fn header_with_speleodb(
+        &self,
+        speleodb_id: Option<&'_ str>,
+    ) -> Result<(SliceRef, Option<Range<usize>>, Option<Range<usize>>), EncodeError> {
+        let Some(range) = self.summary_value.clone() else {
+            return Ok((self.header.clone(), None, self.project_value.clone()));
+        };
+        let header_bytes = self.header.as_slice();
+        let raw_str = std::str::from_utf8(&header_bytes[range.clone()]).map_err(|_| {
+            EncodeError::Original(DecodeError::BadValue {
+                at: "the summary member".to_string(),
+                message: "not UTF-8 text".to_string(),
+            })
+        })?;
+        let raw = RawValue::from_string(raw_str.to_string()).map_err(|e| {
+            EncodeError::Original(DecodeError::BadValue {
+                at: "the summary member".to_string(),
+                message: e.to_string(),
+            })
+        })?;
+        let mut replaced = Vec::with_capacity(range.len() + 64);
+        replace_keys(
+            &mut replaced,
+            raw.as_ref(),
+            Some(&SUMMARY_KEYS),
+            &[("speleodb", speleodb_id)],
+        )?;
+        if replaced.as_slice() == &header_bytes[range.clone()] {
+            return Ok((self.header.clone(), Some(range), self.project_value.clone()));
+        }
+        let mut new_header = Vec::with_capacity(header_bytes.len() - range.len() + replaced.len());
+        new_header.extend_from_slice(&header_bytes[..range.start]);
+        let new_summary_start = new_header.len();
+        new_header.extend_from_slice(&replaced);
+        let new_summary_end = new_header.len();
+        new_header.extend_from_slice(&header_bytes[range.end..]);
+        let delta_isize = new_summary_end.cast_signed() - range.end.cast_signed();
+        let new_project = self.project_value.clone().map(|p| {
+            if p.start >= range.end {
+                shift_range(p, delta_isize)
+            } else {
+                p
+            }
+        });
+        Ok((
+            SliceRef::from_vec(new_header),
+            Some(new_summary_start..new_summary_end),
+            new_project,
+        ))
+    }
+
+    fn header_with_name(
+        &self,
+        name: &str,
+    ) -> Result<(SliceRef, Option<Range<usize>>, Option<Range<usize>>), EncodeError> {
+        let header_bytes = self.header.as_slice();
+        // Replace summary (if present) and project (if present) in order.
+        // In canonical header order, `summary` always precedes `project`.
+        let mut out = Vec::with_capacity(header_bytes.len() + name.len() * 2 + 32);
+        let mut cursor = 0usize;
+        let mut new_summary = None;
+        let mut new_project = None;
+
+        if let Some(range) = self.summary_value.clone() {
+            out.extend_from_slice(&header_bytes[cursor..range.start]);
+            let start = out.len();
+            replace_range_key(
+                &mut out,
+                &header_bytes[range.clone()],
+                Some(&SUMMARY_KEYS),
+                "name",
+                Some(name),
+            )?;
+            new_summary = Some(start..out.len());
+            cursor = range.end;
+        }
+        if let Some(range) = self.project_value.clone() {
+            out.extend_from_slice(&header_bytes[cursor..range.start]);
+            let start = out.len();
+            replace_range_key(
+                &mut out,
+                &header_bytes[range.clone()],
+                None,
+                "name",
+                Some(name),
+            )?;
+            new_project = Some(start..out.len());
+            cursor = range.end;
+        }
+        out.extend_from_slice(&header_bytes[cursor..]);
+        Ok((SliceRef::from_vec(out), new_summary, new_project))
+    }
+}
+
+fn shift_range(range: Range<usize>, delta: isize) -> Range<usize> {
+    let start = range.start.saturating_add_signed(delta);
+    let end = range.end.saturating_add_signed(delta);
+    start..end
+}
+
+fn replace_range_key(
+    out: &mut Vec<u8>,
+    slice: &[u8],
+    order: Option<&[&str]>,
+    key: &str,
+    value: Option<&'_ str>,
+) -> Result<(), EncodeError> {
+    let text = std::str::from_utf8(slice).map_err(|_| {
+        EncodeError::Original(DecodeError::BadValue {
+            at: "a header member".to_string(),
+            message: "not UTF-8 text".to_string(),
+        })
+    })?;
+    let raw = RawValue::from_string(text.to_string()).map_err(|e| {
+        EncodeError::Original(DecodeError::BadValue {
+            at: "a header member".to_string(),
+            message: e.to_string(),
+        })
+    })?;
+    replace_keys(out, raw.as_ref(), order, &[(key, value)])
+}
+
+fn find<'a>(top: &'a [Member<'a>], key: &str) -> Option<&'a RawValue> {
+    top.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
+}
+
+fn check_requires(top: &[Member<'_>]) -> RequiresStatus {
+    let Some(raw) = find(top, "requires") else {
+        return RequiresStatus::Known;
+    };
+    let requires = match super::probe::capped_feature_names(
+        raw.get(),
+        super::CountLimits::default().preserved,
+    ) {
+        Ok(list) => list,
+        Err(message) => return RequiresStatus::Malformed(message),
+    };
+    if let Some(unknown) = requires
+        .into_iter()
+        .find(|f| !KNOWN_FEATURES.contains(&f.as_str()))
+    {
+        RequiresStatus::UnknownFeature(unknown)
+    } else {
+        RequiresStatus::Known
+    }
+}
+
+fn build_canonical_header(
+    top: &[Member<'_>],
+) -> Result<(Vec<u8>, Option<Range<usize>>, Option<Range<usize>>), EncodeError> {
+    let solver = find(top, "solver").ok_or_else(|| {
+        EncodeError::Original(DecodeError::Missing {
+            at: "the file".to_string(),
+            field: "solver".to_string(),
+        })
+    })?;
+    let mut out = Vec::with_capacity(512);
+    out.extend_from_slice(PREFIX.as_bytes());
+    super::write::small(&mut out, VERSION);
+    out.extend_from_slice(b",\"solver\":");
+    out.extend_from_slice(solver.get().as_bytes());
+    out.extend_from_slice(b",\"requires\":");
+    match find(top, "requires") {
+        Some(raw) => out.extend_from_slice(raw.get().as_bytes()),
+        None => out.extend_from_slice(b"[]"),
+    }
+    out.extend_from_slice(b",\n");
+
+    let mut summary_value = None;
+    let mut project_value = None;
+    for key in [
+        "conventions",
+        "generator",
+        "summary",
+        "project",
+        "settings",
+        "counters",
+    ] {
+        if let Some(raw) = find(top, key) {
+            if key == "summary" && !raw.get().starts_with('{') {
+                continue;
+            }
+            string(&mut out, key);
+            out.push(b':');
+            let start = out.len();
+            out.extend_from_slice(raw.get().as_bytes());
+            let end = out.len();
+            if key == "summary" {
+                summary_value = Some(start..end);
+            } else if key == "project" {
+                project_value = Some(start..end);
+            }
+            out.extend_from_slice(b",\n");
+        }
+    }
+    Ok((out, summary_value, project_value))
+}
+
+/// Push the canonical `"<key>":<raw>,\n` slice for one top-level member.
+/// When `bytes` already holds the exact framing around `raw` (true for every
+/// canonical file), references `bytes` directly and merges adjacent ranges.
+fn push_member_slice(
+    out: &mut Vec<SliceRef>,
+    bytes: &Arc<[u8]>,
+    text: &str,
+    key: &str,
+    raw: &RawValue,
+) {
+    let mut key_prefix = Vec::with_capacity(key.len() + 3);
+    string(&mut key_prefix, key);
+    key_prefix.push(b':');
+
+    let raw_bytes = raw.get().as_bytes();
+    let val_start = (raw_bytes.as_ptr() as usize).saturating_sub(text.as_ptr() as usize);
+    let val_end = val_start + raw_bytes.len();
+    let framed_in_place = val_start >= key_prefix.len()
+        && val_end + 2 <= bytes.len()
+        && &bytes[val_start - key_prefix.len()..val_start] == key_prefix.as_slice()
+        && &bytes[val_end..val_end + 2] == b",\n";
+
+    if framed_in_place {
+        let range = (val_start - key_prefix.len())..(val_end + 2);
+        if let Some(last) = out.last_mut() {
+            if Arc::ptr_eq(&last.backing, bytes) && last.range.end == range.start {
+                last.range.end = range.end;
+                return;
+            }
+        }
+        out.push(SliceRef::new(Arc::clone(bytes), range));
+    } else {
+        let mut owned = Vec::with_capacity(key_prefix.len() + raw_bytes.len() + 2);
+        owned.extend_from_slice(&key_prefix);
+        owned.extend_from_slice(raw_bytes);
+        owned.extend_from_slice(b",\n");
+        out.push(SliceRef::from_vec(owned));
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "unit tests assert exact format invariants"
+)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::persistence::stalx_v2::encode::{
+        encode, encode_validated_with_layout, ValidatedProject,
+    };
+    use crate::persistence::stalx_v2::local::{
+        rename_project, rewrite_local, rewrite_local_keeping_history,
+    };
+    use crate::persistence::stalx_v2::test_helpers::{generate, SMALL};
+    use crate::persistence::stalx_v2::{Mode, SpeleoDbLink};
+
+    #[test]
+    fn cached_v2_matches_rewrite_local_and_rename_byte_for_byte() {
+        for seed in 1..=5 {
+            let (project, mut extras) = generate(seed, SMALL);
+            let validated = ValidatedProject::validate(&project).unwrap();
+            let (bytes, _, layout) =
+                encode_validated_with_layout(validated, &extras, Mode::Normal).unwrap();
+            let arc: Arc<[u8]> = Arc::from(bytes.clone());
+
+            let from_encoded = CachedV2::from_encoded(Arc::clone(&arc), layout);
+            let from_parsed = CachedV2::parse(Arc::clone(&arc)).unwrap();
+            assert_eq!(from_encoded.to_bytes(), bytes);
+            assert_eq!(from_parsed.to_bytes(), bytes);
+
+            // Toggle display settings + add SpeleoDB link + toggle keep_history
+            extras
+                .local
+                .display
+                .insert("showGrid".to_string(), "true".to_string());
+            extras
+                .local
+                .display
+                .insert("gridSpacing".to_string(), "25".to_string());
+            extras.speleodb = Some(SpeleoDbLink {
+                endpoint: "https://example.invalid".to_string(),
+                project_id: "11111111-2222-4333-8444-555555555555".to_string(),
+                project_name: "Demo".to_string(),
+                undo_mode: None,
+            });
+
+            let expected_rewrite = rewrite_local(&bytes, &extras).unwrap();
+            let expected_keep = rewrite_local_keeping_history(&bytes, &extras).unwrap();
+            let expected_rename = rename_project(&bytes, "Renamed Cave").unwrap();
+
+            assert_eq!(
+                from_encoded.with_local(&extras, false).unwrap().to_bytes(),
+                expected_rewrite
+            );
+            assert_eq!(
+                from_parsed.with_local(&extras, false).unwrap().to_bytes(),
+                expected_rewrite
+            );
+            assert_eq!(
+                from_encoded.with_local(&extras, true).unwrap().to_bytes(),
+                expected_keep
+            );
+            assert_eq!(
+                from_parsed.with_local(&extras, true).unwrap().to_bytes(),
+                expected_keep
+            );
+            assert_eq!(
+                from_encoded
+                    .with_renamed_project("Renamed Cave")
+                    .unwrap()
+                    .to_bytes(),
+                expected_rename
+            );
+            assert_eq!(
+                from_parsed
+                    .with_renamed_project("Renamed Cave")
+                    .unwrap()
+                    .to_bytes(),
+                expected_rename
+            );
+
+            // Chained rewrites stay byte-exact.
+            let step1 = from_encoded.with_local(&extras, true).unwrap();
+            extras
+                .local
+                .display
+                .insert("showGrid".to_string(), "false".to_string());
+            extras.speleodb = None;
+            let step2 = step1.with_local(&extras, false).unwrap();
+            assert_eq!(
+                step2.to_bytes(),
+                rewrite_local(&expected_keep, &extras).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn cached_v2_handles_non_canonical_whitespace_and_unknown_members() {
+        let (project, mut extras) = generate(42, SMALL);
+        let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        // Inject whitespace around colons and an unknown top-level member.
+        let edited = text
+            .replacen("\"stations\":", "\"stations\" : ", 1)
+            .replacen("\"end\":true}", "\"x_future\":{\"a\":1},\n\"end\":true}", 1);
+        let original = edited.into_bytes();
+        extras
+            .local
+            .display
+            .insert("showGrid".to_string(), "true".to_string());
+
+        let parsed = CachedV2::parse(Arc::from(original.clone())).unwrap();
+        assert_eq!(
+            parsed.with_local(&extras, false).unwrap().to_bytes(),
+            rewrite_local(&original, &extras).unwrap()
+        );
+        assert_eq!(
+            parsed.with_local(&extras, true).unwrap().to_bytes(),
+            rewrite_local_keeping_history(&original, &extras).unwrap()
+        );
+        assert_eq!(
+            parsed.with_renamed_project("New Name").unwrap().to_bytes(),
+            rename_project(&original, "New Name").unwrap()
+        );
+    }
+
+    #[test]
+    fn cached_v2_refuses_rename_with_unknown_required_feature() {
+        let (project, extras) = generate(7, SMALL);
+        let text = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
+        let future = text.replacen(
+            "\"requires\":[\"archived-stations\"]",
+            "\"requires\":[\"archived-stations\",\"x-future-feature\"]",
+            1,
+        );
+        let parsed = CachedV2::parse(Arc::from(future.as_bytes())).unwrap();
+        assert!(matches!(
+            parsed.with_renamed_project("Nope"),
+            Err(EncodeError::UnknownFeature { ref name }) if name == "x-future-feature"
+        ));
+        // Local-only rewrite still succeeds on unknown requires.
+        assert!(parsed.with_local(&extras, true).is_ok());
+    }
+
+    #[test]
+    fn hash_file_matches_read_across_chunk_boundaries_and_enforces_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        for size in [
+            0usize,
+            17,
+            16 * 1024 - 1,
+            16 * 1024,
+            16 * 1024 + 1,
+            100 * 1024,
+        ] {
+            let path = dir.path().join(format!("blob-{size}.bin"));
+            let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+            std::fs::write(&path, &data).unwrap();
+            let (_, read_fp) = Fingerprint::read(&path, size as u64).unwrap();
+            let stream_fp = Fingerprint::hash_file(&path, size as u64).unwrap();
+            assert!(stream_fp.same_content(&read_fp), "size {size}");
+            if size > 0 {
+                let err = Fingerprint::hash_file(&path, (size - 1) as u64).unwrap_err();
+                assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+            }
+        }
+    }
+
+    #[test]
+    fn concurrent_write_atomic_on_same_path_never_corrupts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Arc::new(dir.path().join("race.stalx"));
+        let (project_a, extras_a) = generate(1, SMALL);
+        let bytes_a = Arc::new(encode(&project_a, &extras_a, Mode::Normal).unwrap());
+        let (mut p_b, extras_b) = generate(2, SMALL);
+        p_b.name = "Concurrent B".to_string();
+        let bytes_b = Arc::new(encode(&p_b, &extras_b, Mode::Normal).unwrap());
+
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let path = Arc::clone(&path);
+                let payload = if t % 2 == 0 {
+                    Arc::clone(&bytes_a)
+                } else {
+                    Arc::clone(&bytes_b)
+                };
+                std::thread::spawn(move || {
+                    for _ in 0..15 {
+                        super::super::atomic::write_atomic(&path, &payload, Guard::Overwrite)
+                            .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        assert!(!super::super::atomic::temp_path(&path).exists());
+        let final_bytes = std::fs::read(&*path).unwrap();
+        assert!(final_bytes == *bytes_a || final_bytes == *bytes_b);
+    }
+}

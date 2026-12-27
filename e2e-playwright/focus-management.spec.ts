@@ -6,7 +6,7 @@ import {
   openDmpSelectionDialog,
   proceedToDmpSectionConfig,
   ensureDmpNewImportDialogVisible,
-  seedProjectWithSections,
+  seedProjectWithLines,
   waitForMapReady,
   waitForNoDialogs,
   openSettingsFromMenu,
@@ -127,7 +127,7 @@ test.describe('Focus Management', () => {
     test.beforeEach(async ({ page }) => {
       await setupMockedPage(page);
       await createProject(page, 'Focus Return Test');
-      await seedProjectWithSections(page, [
+      await seedProjectWithLines(page, [
         {
           name: 'Main Passage',
           direction: 'in',
@@ -147,23 +147,23 @@ test.describe('Focus Management', () => {
     });
 
     test('closing dialog via Escape returns focus to trigger element', async ({ page }) => {
-      // Use a stable, always-present control as the trigger. (Section delete moved
+      // Use a stable, always-present control as the trigger. (Line delete moved
       // to the context menu, whose item unmounts when the dialog opens - so it can
-      // no longer be the focus-return target.) Focus the Add-section button, then
+      // no longer be the focus-return target.) Focus the Add-line button, then
       // open the ConfirmDialog while it holds focus so the dialog captures it.
       const trigger = page.getByTestId('sections-add-button');
       await expect(trigger).toBeVisible({ timeout: 5000 });
       await trigger.focus();
       await expect(trigger).toBeFocused();
 
-      const sectionId = await page.evaluate(
-        () => (window as any).__E2E_TEST__.projectStore.getState().project.sections[0].id,
+      const lineId = await page.evaluate(
+        () => (window as any).__E2E_TEST__.projectStore.getState().project.lines[0].id,
       );
       await page.evaluate((id) => {
         (window as any).__E2E_TEST__.uiStore
           .getState()
-          .openDialog('confirm-delete', { type: 'section', sectionId: id });
-      }, sectionId);
+          .openDialog('confirm-delete', { type: 'line', lineId: id });
+      }, lineId);
 
       // ConfirmDialog should be open
       await expect(page.getByTestId('confirm-dialog')).toBeVisible({ timeout: 5000 });
@@ -242,13 +242,13 @@ test.describe('Focus Management', () => {
     });
   });
 
-  test.describe('Initial focus - primary action button (ConfirmDialog)', () => {
+  test.describe('Initial focus - a delete confirm (ConfirmDialog)', () => {
     test.beforeEach(async ({ page }) => {
       await setupMockedPage(page);
       await createProject(page, 'Initial Focus Test');
-      await seedProjectWithSections(page, [
+      await seedProjectWithLines(page, [
         {
-          name: 'Test Section',
+          name: 'Test Line',
           direction: 'in',
           shots: [
             {
@@ -265,41 +265,17 @@ test.describe('Focus Management', () => {
       await waitForNoDialogs(page);
     });
 
-    test('ConfirmDialog focuses the primary action button (Delete)', async ({ page }) => {
-      // Open ConfirmDialog via the section context menu (section delete moved
-      // there from the per-row button).
-      await page.locator('[data-testid^="section-row-"]').first().click({ button: 'right' });
-      await page.getByRole('button', { name: 'Delete Section' }).click();
-
-      await expect(page.getByTestId('confirm-dialog')).toBeVisible({ timeout: 5000 });
-
-      // Wait for the initial focus heuristic (runs via requestAnimationFrame).
-      // Use deterministic wait: poll until the primary action button is focused.
-      await expect(page.getByTestId('confirm-dialog').locator('[data-primary-action]')).toBeFocused({ timeout: 3000 });
-
-      // The ConfirmDialog has a Delete button with data-primary-action attribute.
-      // According to DialogWrapper's initial focus heuristic (priority 3), this
-      // button should receive initial focus - ConfirmDialog has no form inputs
-      // and no [data-autofocus].
-      //
-      // Note: For 'section' type, the Delete button is disabled (type === 'station'
-      // check), but for section delete it should be enabled.
-      const focusedEl = await page.evaluate(() => {
-        const ae = document.activeElement;
-        return {
-          testId: ae?.getAttribute('data-testid') ?? null,
-          hasPrimaryAction: ae?.hasAttribute('data-primary-action') ?? false,
-          tagName: ae?.tagName ?? null,
-          textContent: ae?.textContent?.trim() ?? null,
-        };
-      });
-
-      // The primary action button (Delete) should be focused
-      expect(focusedEl.hasPrimaryAction).toBe(true);
-      expect(focusedEl.textContent).toContain('Delete');
-
-      // Close without deleting
-      await page.keyboard.press('Escape');
+    test('ConfirmDialog starts on Cancel, so Enter removes nothing', async ({ page }) => {
+      const lines = page.locator('[data-testid^="line-row-"]');
+      const count = await lines.count();
+      await lines.first().click({ button: 'right' });
+      await page.getByRole('button', { name: 'Delete Line' }).click();
+      const dialog = page.getByTestId('confirm-dialog');
+      await expect(dialog).toBeVisible({ timeout: 5000 });
+      await expect(page.getByTestId('confirm-dialog-cancel')).toBeFocused({ timeout: 3000 });
+      await page.keyboard.press('Enter');
+      await expect(dialog).toBeHidden();
+      await expect(lines).toHaveCount(count);
     });
   });
 
@@ -391,7 +367,7 @@ test.describe('Focus Management', () => {
       await expect(dialog).toBeVisible({ timeout: 5000 });
 
       // Mark wizard state as dirty so cancel consistently opens the confirm overlay.
-      await dialog.getByRole('textbox', { name: 'Section name' }).fill('Main Passage (edited)');
+      await dialog.getByRole('textbox', { name: 'Line name' }).fill('Main Passage (edited)');
 
       // Trigger cancel confirmation
       await dialog.getByTestId('cancel-button').click();

@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { defaultConfig } from '../../types/config';
@@ -19,7 +20,9 @@ import { setSource, trackDialogComplete } from '../../utils/telemetry';
 
 export default function KeyboardShortcutsDialog() {
   const { t } = useTranslation();
-  const { closeDialog, openDialog } = useUIStore();
+  const { closeDialog, openDialog } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, openDialog: s.openDialog })),
+  );
   const config = useProjectStore((s) => s.config);
   const shortcuts = config?.shortcuts ?? defaultConfig.shortcuts;
 

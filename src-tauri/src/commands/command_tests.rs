@@ -1,18 +1,19 @@
 //! Command wrapper tests focused on critical/edge behaviors.
 
 use super::{
-    cache, config, export, history, import, project, raw_data, section, shot, station, validation,
+    cache, config, export, history, import, line, project, raw_data, shot, station, validation,
 };
 use crate::core::{AppState, Command, CommandResult};
+use crate::models::survey::{self, LineMeta, Project, StartAt, ZeroDatum};
 use crate::models::{
-    ClosureStrategy, Coordinates, GpsCoordinates, Project, SectionData, SectionUpdates, ShotData,
-    ShotKind, ShotUpdates, StationRef, SurveyDirection,
+    ClosureStrategy, Coordinates, GpsCoordinates, LineId, LineUpdates, ShotData, ShotKind,
+    ShotUpdates, StationRef, SurveyDirection,
 };
-use crate::persistence::Database;
+use crate::persistence::stalx_v2::{self, Extras, Mode};
 use crate::test_helpers::TestDb;
 use chrono::NaiveDate;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{env, fs};
 use tauri::test::{mock_app, MockRuntime};
 use tauri::{Manager, State};
@@ -32,6 +33,14 @@ fn app_with_custom_state(state: AppState) -> tauri::App<MockRuntime> {
 
 fn state(app: &tauri::App<MockRuntime>) -> State<'_, AppState> {
     app.state::<AppState>()
+}
+
+fn get_project_state(app: &tauri::App<MockRuntime>) -> Option<project::ProjectState> {
+    tauri::async_runtime::block_on(project::get_project_state(app.handle().clone()))
+}
+
+fn get_project_warnings(app: &tauri::App<MockRuntime>) -> Vec<validation::ProjectWarning> {
+    tauri::async_runtime::block_on(validation::get_project_warnings(app.handle().clone()))
 }
 
 fn with_config_lock<T>(f: impl FnOnce() -> T) -> T {
@@ -124,13 +133,10 @@ fn create_project(app: &tauri::App<MockRuntime>) {
     assert_success(&result);
 }
 
-/// Test read-back helper; replaces the retired get_section IPC command (#275).
-fn get_section(
-    state: State<'_, AppState>,
-    section_id: crate::models::SectionId,
-) -> Option<crate::models::Section> {
+/// Test read-back helper; replaces the retired get_line IPC command (#275).
+fn get_line(state: State<'_, AppState>, line_id: LineId) -> Option<survey::Line> {
     let project = state.get_project_state()?;
-    project.get_section(section_id).cloned()
+    project.line(line_id).cloned()
 }
 
 /// Test helper; replaces the retired open_project IPC command (#275). Calls
@@ -144,37 +150,108 @@ fn set_project_for_tests(app: &tauri::App<MockRuntime>, project: Project) {
     state(app).inner().set_project_for_tests(project);
 }
 
-fn create_section_with_shots(app: &tauri::App<MockRuntime>, shots: Vec<ShotData>) -> u32 {
-    let result = section::create_section(
+fn create_line_with_shots(app: &tauri::App<MockRuntime>, shots: Vec<ShotData>) -> u32 {
+    // Line names are unique (the create_line IPC refuses a taken one): the
+    // first line is "Line A", later ones "Line A2", "Line A3", ...
+    let taken = state(app)
+        .get_project_state()
+        .map_or(0, |project| project.lines().len());
+    let name = if taken == 0 {
+        "Line A".to_string()
+    } else {
+        format!("Line A{}", taken + 1)
+    };
+    let result = line::create_line(
         state(app),
-        Some("Section A".to_string()),
+        Some(name),
         Some("Surveyor".to_string()),
         None,
         "#4ecdc4".to_string(),
         Some(SurveyDirection::In),
         shots,
+        None,
+        None,
     );
     assert_success(&result);
-    result.section_id.expect("section id")
+    result.line_id.expect("line id")
 }
 
-fn project_with_section(shots: Vec<ShotData>) -> Project {
-    let mut project = Project::new("Test Cave".to_string(), None);
-    project.add_section(SectionData {
-        name: Some("Section A".to_string()),
-        surveyor: None,
-        date: None,
+/// Line metadata for a synthetic line called `name`.
+fn meta(name: &str) -> LineMeta {
+    LineMeta {
+        name: Some(name.to_string()),
         color: "#4ecdc4".to_string(),
-        direction: None,
-        quality: 1.0,
-        shots,
-    });
+        ..LineMeta::default()
+    }
+}
+
+/// Add a free line (a new piece) placed with its start at local `(x, 0)`.
+fn add_free_line(
+    project: &mut Project,
+    line_meta: LineMeta,
+    shots: Vec<ShotData>,
+    x: f64,
+) -> LineId {
+    let id = project
+        .add_line(line_meta, StartAt::New, shots)
+        .expect("add line");
+    let start = project.line(id).expect("line").start;
+    project.set_placement(start, x, 0.0).expect("placement");
+    id
+}
+
+/// The station at `index` along `line`.
+fn station_of(project: &Project, line: LineId, index: u32) -> crate::models::StationId {
     project
+        .station_at(StationRef::new(line, index))
+        .expect("station on the line")
+}
+
+fn project_with_line(shots: Vec<ShotData>) -> Project {
+    let mut project = Project::new("Test Cave", None);
+    add_free_line(&mut project, meta("Line A"), shots, 0.0);
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+    project
+}
+
+/// Put a datum at `gps` on `line`'s station `index`, attached via that line.
+fn push_datum_at(project: &mut Project, line: LineId, index: u32, gps: GpsCoordinates) {
+    let station = station_of(project, line, index);
+    project.push_datum(ZeroDatum {
+        via: Some(line),
+        ..ZeroDatum::new(station, gps)
+    });
+}
+
+/// The earliest survey date of `line`'s shots (0.6.0's `first_survey_date`).
+fn first_survey_date(line: &survey::Line) -> Option<NaiveDate> {
+    line.shots
+        .iter()
+        .filter_map(|s| s.credit.as_ref().and_then(|c| c.date))
+        .min()
+}
+
+/// Write `project` as a `.stalx` version 2 file at `path` (empty history).
+fn write_v2(project: &Project, path: &Path) {
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+    let bytes = stalx_v2::encode(project, &Extras::default(), Mode::Normal).expect("encode");
+    fs::write(path, bytes).expect("write .stalx");
+}
+
+/// Decode a `.stalx` version 2 file (survey, history and the other members).
+fn decode_v2(path: &Path) -> stalx_v2::Decoded {
+    let bytes = fs::read(path).expect("read .stalx");
+    stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode")
+}
+
+/// Read a `.stalx` version 2 file back as a survey.
+fn read_v2(path: &Path) -> Project {
+    decode_v2(path).project
 }
 
 fn save_project_to_temp(app: &tauri::App<MockRuntime>, dir: &TempDir) -> PathBuf {
     let path = dir.path().join("project");
-    let result = project::save_project(state(app), Some(path.clone()), None);
+    let result = project::save_project_impl(state(app).inner(), Some(path.clone()));
     assert_success(&result);
     path.with_extension("stalx")
 }
@@ -206,10 +283,25 @@ fn test_get_config_defaults_panels() {
         vec!["_x", "_y", "_lat", "_long", "name"]
     );
     assert_eq!(cfg.panels.data_table_station_columns_seen, vec!["name"]);
-    // The new-section dialog opens on what the old hand-rolled table showed.
-    assert!(cfg.panels.new_section_column_order.is_empty());
+    // The raw ids and the survey credit columns start hidden in the shots table.
     assert_eq!(
-        cfg.panels.new_section_hidden_columns,
+        cfg.panels.data_table_shot_hidden_columns,
+        vec![
+            "line_id",
+            "shot_id",
+            "surveyors",
+            "explorers",
+            "survey_date"
+        ]
+    );
+    assert_eq!(
+        cfg.panels.data_table_shot_columns_seen,
+        vec!["surveyors", "explorers", "survey_date"]
+    );
+    // The new-line dialog opens on what the old hand-rolled table showed.
+    assert!(cfg.panels.new_line_column_order.is_empty());
+    assert_eq!(
+        cfg.panels.new_line_hidden_columns,
         vec![
             "azimuth_in",
             "azimuth_out",
@@ -222,13 +314,13 @@ fn test_get_config_defaults_panels() {
             "down"
         ]
     );
-    assert!(cfg.panels.new_section_column_widths.is_empty());
-    // The edit-section grid edits an existing survey, so it opens on everything
+    assert!(cfg.panels.new_line_column_widths.is_empty());
+    // The edit-line grid edits an existing survey, so it opens on everything
     // except the five columns added to it after the fact - hiding those is what
     // keeps its four host dialogs looking as they did before they existed.
-    assert!(cfg.panels.edit_section_column_order.is_empty());
+    assert!(cfg.panels.edit_line_column_order.is_empty());
     assert_eq!(
-        cfg.panels.edit_section_hidden_columns,
+        cfg.panels.edit_line_hidden_columns,
         vec![
             "azimuth_in",
             "azimuth_out",
@@ -237,7 +329,7 @@ fn test_get_config_defaults_panels() {
             "pitch_out"
         ]
     );
-    assert!(cfg.panels.edit_section_column_widths.is_empty());
+    assert!(cfg.panels.edit_line_column_widths.is_empty());
 }
 
 #[test]
@@ -318,24 +410,24 @@ fn test_update_data_table_view_roundtrip() {
 }
 
 #[test]
-fn test_update_new_section_view_roundtrip() {
+fn test_update_new_line_view_roundtrip() {
     with_config_lock(|| {
         let app = app_with_state();
-        config::update_new_section_view_impl(
+        config::update_new_line_view_impl(
             state(&app).inner(),
             Some(vec!["length".to_string(), "_azimuth_avg".to_string()]),
             Some(vec!["comment".to_string()]),
             Some(BTreeMap::from([("length".to_string(), 180)])),
         )
-        .expect("update new-section view");
+        .expect("update new-line view");
         let cfg = config::get_config(state(&app));
         assert_eq!(
-            cfg.panels.new_section_column_order,
+            cfg.panels.new_line_column_order,
             vec!["length", "_azimuth_avg"]
         );
-        assert_eq!(cfg.panels.new_section_hidden_columns, vec!["comment"]);
+        assert_eq!(cfg.panels.new_line_hidden_columns, vec!["comment"]);
         assert_eq!(
-            cfg.panels.new_section_column_widths,
+            cfg.panels.new_line_column_widths,
             BTreeMap::from([("length".to_string(), 180)])
         );
 
@@ -344,21 +436,27 @@ fn test_update_new_section_view_roundtrip() {
         assert!(cfg.panels.data_table_shot_column_order.is_empty());
         assert_eq!(
             cfg.panels.data_table_shot_hidden_columns,
-            vec!["section_id", "shot_id"]
+            vec![
+                "line_id",
+                "shot_id",
+                "surveyors",
+                "explorers",
+                "survey_date"
+            ]
         );
 
         // A partial update leaves the fields it omits alone.
-        config::update_new_section_view_impl(
+        config::update_new_line_view_impl(
             state(&app).inner(),
             None,
             Some(vec!["left".to_string()]),
             None,
         )
-        .expect("update new-section view");
+        .expect("update new-line view");
         let cfg = config::get_config(state(&app));
-        assert_eq!(cfg.panels.new_section_hidden_columns, vec!["left"]);
+        assert_eq!(cfg.panels.new_line_hidden_columns, vec!["left"]);
         assert_eq!(
-            cfg.panels.new_section_column_order,
+            cfg.panels.new_line_column_order,
             vec!["length", "_azimuth_avg"],
             "an omitted field keeps its stored value"
         );
@@ -366,30 +464,30 @@ fn test_update_new_section_view_roundtrip() {
 }
 
 #[test]
-fn test_update_edit_section_view_roundtrip() {
+fn test_update_edit_line_view_roundtrip() {
     with_config_lock(|| {
         let app = app_with_state();
-        config::update_edit_section_view_impl(
+        config::update_edit_line_view_impl(
             state(&app).inner(),
             Some(vec!["length".to_string()]),
             Some(vec!["comment".to_string()]),
             Some(BTreeMap::from([("length".to_string(), 190)])),
         )
-        .expect("update edit-section view");
+        .expect("update edit-line view");
         let cfg = config::get_config(state(&app));
-        assert_eq!(cfg.panels.edit_section_column_order, vec!["length"]);
-        assert_eq!(cfg.panels.edit_section_hidden_columns, vec!["comment"]);
+        assert_eq!(cfg.panels.edit_line_column_order, vec!["length"]);
+        assert_eq!(cfg.panels.edit_line_hidden_columns, vec!["comment"]);
         assert_eq!(
-            cfg.panels.edit_section_column_widths,
+            cfg.panels.edit_line_column_widths,
             BTreeMap::from([("length".to_string(), 190)])
         );
 
         // Three grids, three disjoint field sets: writing one leaves the others.
-        assert!(cfg.panels.new_section_column_order.is_empty());
+        assert!(cfg.panels.new_line_column_order.is_empty());
         assert!(cfg.panels.data_table_shot_column_order.is_empty());
 
         // Degenerate widths are clamped on the way in, as everywhere else.
-        config::update_edit_section_view_impl(
+        config::update_edit_line_view_impl(
             state(&app).inner(),
             None,
             None,
@@ -398,21 +496,21 @@ fn test_update_edit_section_view_roundtrip() {
                 ("runaway".to_string(), 100_000),
             ])),
         )
-        .expect("update edit-section view");
+        .expect("update edit-line view");
         assert_eq!(
             config::get_config(state(&app))
                 .panels
-                .edit_section_column_widths,
+                .edit_line_column_widths,
             BTreeMap::from([("collapsed".to_string(), 40), ("runaway".to_string(), 2000),])
         );
     });
 }
 
 #[test]
-fn test_update_new_section_view_clamps_degenerate_widths() {
+fn test_update_new_line_view_clamps_degenerate_widths() {
     with_config_lock(|| {
         let app = app_with_state();
-        config::update_new_section_view_impl(
+        config::update_new_line_view_impl(
             state(&app).inner(),
             None,
             None,
@@ -422,11 +520,11 @@ fn test_update_new_section_view_clamps_degenerate_widths() {
                 ("sane".to_string(), 150),
             ])),
         )
-        .expect("update new-section view");
+        .expect("update new-line view");
         assert_eq!(
             config::get_config(state(&app))
                 .panels
-                .new_section_column_widths,
+                .new_line_column_widths,
             BTreeMap::from([
                 ("collapsed".to_string(), 40),
                 ("runaway".to_string(), 2000),
@@ -474,6 +572,208 @@ fn test_update_data_table_view_clamps_degenerate_widths() {
             cfg.panels.data_table_station_column_widths,
             BTreeMap::from([("also_collapsed".to_string(), 40)])
         );
+    });
+}
+
+/// Every field of the Data workspace view round-trips, and a partial write
+/// leaves the fields it does not name alone.
+#[test]
+fn test_update_data_workspace_view_roundtrip() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        let defaults = config::get_config(state(&app)).panels;
+        assert_eq!(defaults.data_workspace_tint_mode, "none");
+        assert_eq!(defaults.data_workspace_map_pane_width, 480);
+        assert!(!defaults.data_workspace_map_pane_open);
+        assert!(defaults.data_workspace_line_headers);
+        assert!(defaults
+            .data_workspace_hidden_columns
+            .iter()
+            .any(|key| key == "depth"));
+
+        config::update_data_workspace_view_impl(
+            state(&app).inner(),
+            Some(vec!["comment".to_string(), "length".to_string()]),
+            Some(vec!["x".to_string(), "y".to_string()]),
+            Some(BTreeMap::from([
+                ("comment".to_string(), 320),
+                ("length".to_string(), 90),
+            ])),
+            Some("depth".to_string()),
+            Some(true),
+            Some(640),
+            Some(false),
+        )
+        .expect("update data workspace view");
+        let panels = config::get_config(state(&app)).panels;
+        assert_eq!(
+            panels.data_workspace_column_order,
+            vec!["comment", "length"]
+        );
+        assert_eq!(panels.data_workspace_hidden_columns, vec!["x", "y"]);
+        assert_eq!(
+            panels.data_workspace_column_widths,
+            BTreeMap::from([("comment".to_string(), 320), ("length".to_string(), 90)])
+        );
+        assert_eq!(panels.data_workspace_tint_mode, "depth");
+        assert!(panels.data_workspace_map_pane_open);
+        assert_eq!(panels.data_workspace_map_pane_width, 640);
+        assert!(!panels.data_workspace_line_headers);
+
+        // A partial write (just the tint) leaves every other field as it was,
+        // and touches no other view's fields.
+        config::update_data_workspace_view_impl(
+            state(&app).inner(),
+            None,
+            None,
+            None,
+            Some("issues".to_string()),
+            None,
+            None,
+            None,
+        )
+        .expect("partial update");
+        let after = config::get_config(state(&app)).panels;
+        assert_eq!(after.data_workspace_tint_mode, "issues");
+        assert_eq!(after.data_workspace_column_order, vec!["comment", "length"]);
+        assert_eq!(after.data_workspace_map_pane_width, 640);
+        assert!(after.data_workspace_map_pane_open);
+        assert!(!after.data_workspace_line_headers);
+        assert_eq!(
+            after.data_table_shot_hidden_columns,
+            defaults.data_table_shot_hidden_columns
+        );
+
+        // An empty hidden list is stored as such ("show all"), not re-defaulted.
+        config::update_data_workspace_view_impl(
+            state(&app).inner(),
+            None,
+            Some(Vec::new()),
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .expect("show all");
+        assert!(config::get_config(state(&app))
+            .panels
+            .data_workspace_hidden_columns
+            .is_empty());
+    });
+}
+
+/// Hostile input through the partial door: an unknown tint is REJECTED with the
+/// whole call (nothing else in it is written), while degenerate widths, pane
+/// widths and column keys are REPAIRED on the way in.
+#[test]
+fn test_update_data_workspace_view_rejects_unknown_tint_and_repairs_the_rest() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        let err = config::update_data_workspace_view_impl(
+            state(&app).inner(),
+            Some(vec!["length".to_string()]),
+            None,
+            None,
+            Some("rainbow".to_string()),
+            Some(true),
+            None,
+            None,
+        );
+        assert!(err.is_err(), "an unknown tint must be refused");
+        let panels = config::get_config(state(&app)).panels;
+        assert!(
+            panels.data_workspace_column_order.is_empty(),
+            "a refused call writes none of its other fields"
+        );
+        assert!(!panels.data_workspace_map_pane_open);
+        assert_eq!(panels.data_workspace_tint_mode, "none");
+
+        let mut hostile_order: Vec<String> = (0..300).map(|i| format!("col{i}")).collect();
+        hostile_order.push(String::new());
+        hostile_order.push("z".repeat(129));
+        hostile_order.push("col0".to_string());
+        config::update_data_workspace_view_impl(
+            state(&app).inner(),
+            Some(hostile_order),
+            Some(vec![
+                "x".to_string(),
+                String::new(),
+                "x".to_string(),
+                "q".repeat(500),
+            ]),
+            Some(BTreeMap::from([
+                ("collapsed".to_string(), 0),
+                ("runaway".to_string(), u32::MAX),
+                (String::new(), 100),
+                ("k".repeat(200), 100),
+            ])),
+            None,
+            None,
+            Some(u32::MAX),
+            None,
+        )
+        .expect("repairable input is accepted");
+        let panels = config::get_config(state(&app)).panels;
+        assert_eq!(panels.data_workspace_column_order.len(), 256);
+        assert_eq!(panels.data_workspace_column_order[0], "col0");
+        assert!(panels
+            .data_workspace_column_order
+            .iter()
+            .all(|k| !k.is_empty() && k.len() <= 128));
+        assert_eq!(panels.data_workspace_hidden_columns, vec!["x"]);
+        assert_eq!(
+            panels.data_workspace_column_widths,
+            BTreeMap::from([("collapsed".to_string(), 40), ("runaway".to_string(), 2000),])
+        );
+        assert_eq!(panels.data_workspace_map_pane_width, 4000);
+
+        config::update_data_workspace_view_impl(
+            state(&app).inner(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(0),
+            None,
+        )
+        .expect("a collapsed pane is repaired, not refused");
+        assert_eq!(
+            config::get_config(state(&app))
+                .panels
+                .data_workspace_map_pane_width,
+            360
+        );
+    });
+}
+
+/// The whole-`Config` door cannot reject, so it repairs: an unknown tint falls
+/// back to the default and the pane width is clamped, while a valid value
+/// survives the same door.
+#[test]
+fn test_update_config_repairs_the_data_workspace_view() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        with_restored_config(&app, || {
+            let mut cfg = config::get_config(state(&app));
+            cfg.panels.data_workspace_tint_mode = "rainbow".to_string();
+            cfg.panels.data_workspace_map_pane_width = 9;
+            config::update_config_impl(state(&app).inner(), cfg).expect("update config");
+            let panels = config::get_config(state(&app)).panels;
+            assert_eq!(panels.data_workspace_tint_mode, "none");
+            assert_eq!(panels.data_workspace_map_pane_width, 360);
+
+            let mut cfg = config::get_config(state(&app));
+            cfg.panels.data_workspace_tint_mode = "distance".to_string();
+            config::update_config_impl(state(&app).inner(), cfg).expect("update config");
+            assert_eq!(
+                config::get_config(state(&app))
+                    .panels
+                    .data_workspace_tint_mode,
+                "distance"
+            );
+        });
     });
 }
 
@@ -573,37 +873,28 @@ fn test_column_name_lists_are_bounded_on_both_write_paths() {
         );
         assert_eq!(panels.data_table_shot_hidden_columns, vec!["left"]);
 
-        // Same door, the new-section dialog's own lists.
-        config::update_new_section_view_impl(
+        // Same door, the new-line dialog's own lists.
+        config::update_new_line_view_impl(
             state(&app).inner(),
             Some(hostile_order()),
             Some(hostile_hidden()),
             None,
         )
-        .expect("update new-section view");
+        .expect("update new-line view");
         let panels = config::get_config(state(&app)).panels;
-        assert_bounded(&panels.new_section_column_order, "new_section_column_order");
-        assert_bounded(
-            &panels.new_section_hidden_columns,
-            "new_section_hidden_columns",
-        );
+        assert_bounded(&panels.new_line_column_order, "new_line_column_order");
+        assert_bounded(&panels.new_line_hidden_columns, "new_line_hidden_columns");
 
-        config::update_edit_section_view_impl(
+        config::update_edit_line_view_impl(
             state(&app).inner(),
             Some(hostile_order()),
             Some(hostile_hidden()),
             None,
         )
-        .expect("update edit-section view");
+        .expect("update edit-line view");
         let panels = config::get_config(state(&app)).panels;
-        assert_bounded(
-            &panels.edit_section_column_order,
-            "edit_section_column_order",
-        );
-        assert_bounded(
-            &panels.edit_section_hidden_columns,
-            "edit_section_hidden_columns",
-        );
+        assert_bounded(&panels.edit_line_column_order, "edit_line_column_order");
+        assert_bounded(&panels.edit_line_hidden_columns, "edit_line_hidden_columns");
 
         // Door 2: the whole-`Config` write, which does no per-field validation of
         // its own and so relies entirely on the normalize pass.
@@ -613,10 +904,10 @@ fn test_column_name_lists_are_bounded_on_both_write_paths() {
             cfg.panels.data_table_shot_hidden_columns = hostile_hidden();
             cfg.panels.data_table_station_column_order = hostile_order();
             cfg.panels.data_table_station_hidden_columns = hostile_hidden();
-            cfg.panels.new_section_column_order = hostile_order();
-            cfg.panels.new_section_hidden_columns = hostile_hidden();
-            cfg.panels.edit_section_column_order = hostile_order();
-            cfg.panels.edit_section_hidden_columns = hostile_hidden();
+            cfg.panels.new_line_column_order = hostile_order();
+            cfg.panels.new_line_hidden_columns = hostile_hidden();
+            cfg.panels.edit_line_column_order = hostile_order();
+            cfg.panels.edit_line_hidden_columns = hostile_hidden();
             config::update_config_impl(state(&app).inner(), cfg).expect("update config");
 
             let panels = config::get_config(state(&app)).panels;
@@ -633,19 +924,10 @@ fn test_column_name_lists_are_bounded_on_both_write_paths() {
                 &panels.data_table_station_hidden_columns,
                 "station_hidden_columns",
             );
-            assert_bounded(&panels.new_section_column_order, "new_section_column_order");
-            assert_bounded(
-                &panels.new_section_hidden_columns,
-                "new_section_hidden_columns",
-            );
-            assert_bounded(
-                &panels.edit_section_column_order,
-                "edit_section_column_order",
-            );
-            assert_bounded(
-                &panels.edit_section_hidden_columns,
-                "edit_section_hidden_columns",
-            );
+            assert_bounded(&panels.new_line_column_order, "new_line_column_order");
+            assert_bounded(&panels.new_line_hidden_columns, "new_line_hidden_columns");
+            assert_bounded(&panels.edit_line_column_order, "edit_line_column_order");
+            assert_bounded(&panels.edit_line_hidden_columns, "edit_line_hidden_columns");
         });
     });
 }
@@ -722,7 +1004,7 @@ fn test_update_config_repairs_invalid_angle_modes() {
 ///     payload write this replaced carried a stale snapshot of every other field
 ///     and silently reverted whatever landed inside its debounce window.
 #[test]
-fn test_update_gas_config_normalizes_and_leaves_other_sections_alone() {
+fn test_update_gas_config_normalizes_and_leaves_other_lines_alone() {
     with_config_lock(|| {
         let app = app_with_state();
         // A value inside the 100..500 clamp, so anything other than 321 coming
@@ -749,6 +1031,164 @@ fn test_update_gas_config_normalizes_and_leaves_other_sections_alone() {
         assert_eq!(
             cfg.panels.data_table_height, 321,
             "a partial gas write must not revert an unrelated [panels] value"
+        );
+    });
+}
+
+/// `update_map_palette` is the partial door for `[map_palette]`: it normalizes
+/// (an invalid id falls back to the theme palette, pins are deduped) and leaves
+/// every other line alone, like `update_gas_config` above.
+#[test]
+fn test_update_map_palette_normalizes_and_leaves_other_lines_alone() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        config::update_panel_sizes_impl(state(&app).inner(), None, None, Some(321), None)
+            .expect("update panel sizes");
+
+        let palette = crate::config::MapPaletteConfig {
+            depth: crate::config::PaletteChoiceConfig {
+                id: "mpl.viridis".into(),
+                reversed: true,
+            },
+            distance: crate::config::PaletteChoiceConfig {
+                id: "NOT a palette".into(),
+                reversed: false,
+            },
+            pinned: vec![
+                "mpl.viridis".into(),
+                "mpl.viridis".into(),
+                "grad.cenote".into(),
+            ],
+            ..crate::config::MapPaletteConfig::default()
+        };
+        config::update_map_palette_impl(state(&app).inner(), palette).expect("update palette");
+
+        let cfg = config::get_config(state(&app));
+        assert_eq!(cfg.map_palette.depth.id, "mpl.viridis");
+        assert!(cfg.map_palette.depth.reversed);
+        assert_eq!(
+            cfg.map_palette.distance.id,
+            crate::config::THEME_PALETTE_ID,
+            "an invalid palette id must fall back to the theme palette"
+        );
+        assert_eq!(cfg.map_palette.pinned, vec!["mpl.viridis", "grad.cenote"]);
+        assert_eq!(
+            cfg.panels.data_table_height, 321,
+            "a partial palette write must not revert an unrelated [panels] value"
+        );
+    });
+}
+
+/// `remember_people` is the partial door for `[people].recent`: the given
+/// people move to the front in order, a known identity takes the new spelling,
+/// an empty call writes nothing, and other lines are left alone.
+#[test]
+fn test_remember_people_orders_dedupes_and_leaves_other_lines_alone() {
+    use crate::models::Person;
+    let person = |name: &str, email: Option<&str>| Person {
+        name: name.to_string(),
+        email: email.map(str::to_string),
+    };
+    with_config_lock(|| {
+        let app = app_with_state();
+        config::update_panel_sizes_impl(state(&app).inner(), None, None, Some(321), None)
+            .expect("update panel sizes");
+
+        let stored = config::remember_people_impl(
+            state(&app).inner(),
+            &[person("Ann", None), person("Bob", Some("bob@x.org"))],
+        )
+        .expect("remember");
+        assert_eq!(
+            stored,
+            vec![person("Ann", None), person("Bob", Some("bob@x.org"))]
+        );
+
+        let stored = config::remember_people_impl(
+            state(&app).inner(),
+            &[person(" BOB ", Some("Bob@X.org")), person("Cy", None)],
+        )
+        .expect("remember again");
+        assert_eq!(
+            stored,
+            vec![
+                person("BOB", Some("Bob@X.org")),
+                person("Cy", None),
+                person("Ann", None),
+            ],
+            "the new spelling wins and moves to the front"
+        );
+
+        let unchanged =
+            config::remember_people_impl(state(&app).inner(), &[]).expect("empty remember");
+        assert_eq!(unchanged, stored);
+        let unchanged = config::remember_people_impl(state(&app).inner(), &[person("  ", None)])
+            .expect("invalid remember");
+        assert_eq!(unchanged, stored);
+
+        let cfg = config::get_config(state(&app));
+        assert_eq!(cfg.people.recent, stored);
+        assert_eq!(
+            cfg.panels.data_table_height, 321,
+            "a partial people write must not revert an unrelated [panels] value"
+        );
+    });
+}
+
+/// A whole-config save (Settings) never touches `[people]`: it is built from a
+/// snapshot that may predate the last remembered person, or omit the table.
+#[test]
+fn test_update_config_keeps_the_remembered_people() {
+    use crate::models::Person;
+    with_config_lock(|| {
+        let app = app_with_state();
+        let ann = Person {
+            name: "Ann".to_string(),
+            email: Some("ann@x.org".to_string()),
+        };
+        config::remember_people_impl(state(&app).inner(), std::slice::from_ref(&ann))
+            .expect("remember");
+
+        let mut snapshot = config::get_config(state(&app));
+        snapshot.people = crate::config::PeopleConfig::default();
+        snapshot.panels.data_table_height = 222;
+        config::update_config_impl(state(&app).inner(), snapshot).expect("whole save");
+
+        let cfg = config::get_config(state(&app));
+        assert_eq!(cfg.panels.data_table_height, 222, "the whole save applied");
+        assert_eq!(cfg.people.recent, vec![ann], "but left [people] alone");
+    });
+}
+
+/// The recent list never grows past `MAX_RECENT_PEOPLE`; the oldest fall off.
+#[test]
+fn test_remember_people_caps_the_list() {
+    use crate::config::MAX_RECENT_PEOPLE;
+    use crate::models::Person;
+    with_config_lock(|| {
+        let app = app_with_state();
+        let many: Vec<Person> = (0..MAX_RECENT_PEOPLE + 10)
+            .map(|i| Person {
+                name: format!("Person {i}"),
+                email: None,
+            })
+            .collect();
+        let stored =
+            config::remember_people_impl(state(&app).inner(), &many).expect("remember many");
+        assert_eq!(stored.len(), MAX_RECENT_PEOPLE);
+        assert_eq!(stored[0].name, "Person 0");
+        let newest = Person {
+            name: "Newest".to_string(),
+            email: None,
+        };
+        let stored =
+            config::remember_people_impl(state(&app).inner(), std::slice::from_ref(&newest))
+                .expect("remember one more");
+        assert_eq!(stored.len(), MAX_RECENT_PEOPLE);
+        assert_eq!(stored[0], newest);
+        assert_eq!(
+            stored.last().map(|p| p.name.as_str()),
+            Some(format!("Person {}", MAX_RECENT_PEOPLE - 2).as_str())
         );
     });
 }
@@ -853,7 +1293,7 @@ fn test_update_config_roundtrip_recent_projects() {
 }
 
 #[test]
-fn test_update_panel_sizes_sections_only() {
+fn test_update_panel_sizes_lines_only() {
     with_config_lock(|| {
         let app = app_with_state();
         with_restored_config(&app, || {
@@ -1044,7 +1484,8 @@ fn test_update_panel_layout_rejects_invalid_mode() {
 #[test]
 fn test_save_display_setting_then_get() {
     let app = app_with_state();
-    config::save_display_setting(state(&app), "k1".to_string(), "v1".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
+        .unwrap();
     let value = state(&app).get_display_setting("k1").unwrap();
     assert_eq!(value, Some("v1".to_string()));
 }
@@ -1052,8 +1493,10 @@ fn test_save_display_setting_then_get() {
 #[test]
 fn test_save_display_setting_overwrites() {
     let app = app_with_state();
-    config::save_display_setting(state(&app), "k2".to_string(), "v1".to_string()).unwrap();
-    config::save_display_setting(state(&app), "k2".to_string(), "v2".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v1".to_string())
+        .unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
+        .unwrap();
     let value = state(&app).get_display_setting("k2").unwrap();
     assert_eq!(value, Some("v2".to_string()));
 }
@@ -1075,8 +1518,10 @@ fn test_load_display_settings_empty_default() {
 #[test]
 fn test_load_display_settings_returns_all() {
     let app = app_with_state();
-    config::save_display_setting(state(&app), "k1".to_string(), "v1".to_string()).unwrap();
-    config::save_display_setting(state(&app), "k2".to_string(), "v2".to_string()).unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
+        .unwrap();
+    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
+        .unwrap();
     let values = config::load_display_settings(state(&app)).unwrap();
     assert_eq!(values.len(), 2);
     assert_eq!(values.get("k1").cloned(), Some("v1".to_string()));
@@ -1099,7 +1544,13 @@ fn test_can_redo_false_initial() {
 
 #[test]
 fn test_undo_fails_when_empty() {
+    // No project open: refused (the station-graph core names the reason; 0.6.0
+    // said "Nothing to undo" here too).
     let app = app_with_state();
+    let result = history::undo(state(&app));
+    assert_failure_contains(&result, "No project open");
+    // A project with an empty stack: nothing to undo.
+    create_project(&app);
     let result = history::undo(state(&app));
     assert_failure_contains(&result, "Nothing to undo");
 }
@@ -1108,55 +1559,58 @@ fn test_undo_fails_when_empty() {
 fn test_redo_fails_when_empty() {
     let app = app_with_state();
     let result = history::redo(state(&app));
+    assert_failure_contains(&result, "No project open");
+    create_project(&app);
+    let result = history::redo(state(&app));
     assert_failure_contains(&result, "Nothing to redo");
 }
 
 #[test]
-fn test_can_undo_true_after_create_section() {
+fn test_can_undo_true_after_create_line() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     assert!(history::can_undo(state(&app)));
 }
 
 #[test]
-fn test_undo_removes_section() {
+fn test_undo_removes_line() {
     let app = app_with_state();
     create_project(&app);
-    let section_id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let line_id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let undo_result = history::undo(state(&app));
     assert_success(&undo_result);
-    let section = get_section(state(&app), section_id);
-    assert!(section.is_none());
+    let line = get_line(state(&app), line_id);
+    assert!(line.is_none());
 }
 
 #[test]
 fn test_can_redo_true_after_undo() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let _ = history::undo(state(&app));
     assert!(history::can_redo(state(&app)));
 }
 
 #[test]
-fn test_redo_restores_section() {
+fn test_redo_restores_line() {
     let app = app_with_state();
     create_project(&app);
-    let _section_id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let _line_id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let _ = history::undo(state(&app));
     let redo_result = history::redo(state(&app));
     assert_success(&redo_result);
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 1);
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 1);
 }
 
 #[test]
 fn test_undo_to_fails_when_index_out_of_bounds() {
     let app = app_with_state();
     create_project(&app);
-    // Create one section - only 1 item in undo stack
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    // Create one line - only 1 item in undo stack
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
 
     // Index 0 should work (1 item), but index 1 should fail
     let result = history::undo_to(1, state(&app));
@@ -1168,15 +1622,15 @@ fn test_undo_to_fails_when_index_out_of_bounds() {
 fn test_undo_to_index_0_undoes_one_operation() {
     let app = app_with_state();
     create_project(&app);
-    let section_id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let line_id = create_line_with_shots(&app, vec![shot_data(1.0)]);
 
     // Undo to index 0 should undo just the most recent action
     let result = history::undo_to(0, state(&app));
     assert_success(&result);
 
-    // Section should be removed
-    let section = get_section(state(&app), section_id);
-    assert!(section.is_none());
+    // Line should be removed
+    let line = get_line(state(&app), line_id);
+    assert!(line.is_none());
 }
 
 #[test]
@@ -1184,29 +1638,29 @@ fn test_undo_to_index_2_undoes_three_operations() {
     let app = app_with_state();
     create_project(&app);
 
-    // Create 3 sections (3 undo entries)
-    let _section_1 = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let _section_2 = create_section_with_shots(&app, vec![shot_data(2.0)]);
-    let _section_3 = create_section_with_shots(&app, vec![shot_data(3.0)]);
+    // Create 3 lines (3 undo entries)
+    let _line_1 = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let _line_2 = create_line_with_shots(&app, vec![shot_data(2.0)]);
+    let _line_3 = create_line_with_shots(&app, vec![shot_data(3.0)]);
 
-    // Verify we have 3 sections
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 3);
+    // Verify we have 3 lines
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 3);
 
-    // Undo to index 2 should undo all 3 sections (indices 0, 1, 2)
+    // Undo to index 2 should undo all 3 lines (indices 0, 1, 2)
     let result = history::undo_to(2, state(&app));
     assert_success(&result);
 
-    // All sections should be removed
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 0);
+    // All lines should be removed
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 0);
 }
 
 #[test]
 fn test_redo_to_fails_when_index_out_of_bounds() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     // Undo to create a redo entry
     let _ = history::undo(state(&app));
 
@@ -1220,20 +1674,20 @@ fn test_redo_to_fails_when_index_out_of_bounds() {
 fn test_redo_to_index_0_redoes_one_operation() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let _ = history::undo(state(&app));
 
-    // Verify section is gone
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 0);
+    // Verify line is gone
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 0);
 
     // Redo to index 0 should redo just the most recent undone action
     let result = history::redo_to(0, state(&app));
     assert_success(&result);
 
-    // Section should be restored
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 1);
+    // Line should be restored
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 1);
 }
 
 #[test]
@@ -1241,25 +1695,25 @@ fn test_redo_to_index_2_redoes_three_operations() {
     let app = app_with_state();
     create_project(&app);
 
-    // Create 3 sections
-    let _section_1 = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let _section_2 = create_section_with_shots(&app, vec![shot_data(2.0)]);
-    let _section_3 = create_section_with_shots(&app, vec![shot_data(3.0)]);
+    // Create 3 lines
+    let _line_1 = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let _line_2 = create_line_with_shots(&app, vec![shot_data(2.0)]);
+    let _line_3 = create_line_with_shots(&app, vec![shot_data(3.0)]);
 
     // Undo all 3
     let _ = history::undo_to(2, state(&app));
 
-    // Verify all sections are gone
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 0);
+    // Verify all lines are gone
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 0);
 
-    // Redo to index 2 should redo all 3 sections (indices 0, 1, 2)
+    // Redo to index 2 should redo all 3 lines (indices 0, 1, 2)
     let result = history::redo_to(2, state(&app));
     assert_success(&result);
 
-    // All sections should be restored
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 3);
+    // All lines should be restored
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 3);
 }
 
 #[test]
@@ -1267,8 +1721,11 @@ fn test_undo_to_fails_when_stack_empty() {
     let app = app_with_state();
     // No project or actions
     let result = history::undo_to(0, state(&app));
-    assert!(!result.success);
-    assert!(result.error.unwrap().contains("Invalid undo index"));
+    assert_failure_contains(&result, "No project open");
+    // A project, but no actions
+    create_project(&app);
+    let result = history::undo_to(0, state(&app));
+    assert_failure_contains(&result, "Invalid undo index");
 }
 
 #[test]
@@ -1276,8 +1733,10 @@ fn test_redo_to_fails_when_stack_empty() {
     let app = app_with_state();
     // No project or actions, so no redo available
     let result = history::redo_to(0, state(&app));
-    assert!(!result.success);
-    assert!(result.error.unwrap().contains("Invalid redo index"));
+    assert_failure_contains(&result, "No project open");
+    create_project(&app);
+    let result = history::redo_to(0, state(&app));
+    assert_failure_contains(&result, "Invalid redo index");
 }
 
 // === Project commands ===
@@ -1285,17 +1744,32 @@ fn test_redo_to_fails_when_stack_empty() {
 #[test]
 fn test_get_project_state_none_when_no_project() {
     let app = app_with_state();
-    assert!(project::get_project_state(state(&app)).is_none());
+    assert!(get_project_state(&app).is_none());
 }
 
-/// The depth stats the frontend gets are the ABSOLUTE station range, matching
-/// the station z on the very same payload - not the per-section delta walk that
-/// reported 0..3 for a survey that never leaves 5..8 m (#481).
+fn unwrap_raw_response(resp: tauri::ipc::Response) -> Vec<u8> {
+    use tauri::ipc::{InvokeResponseBody, IpcResponse};
+    match resp.body().expect("raw body") {
+        InvokeResponseBody::Raw(bytes) => Some(bytes),
+        InvokeResponseBody::Json(_) => None,
+    }
+    .expect("expected raw binary response")
+}
+
 #[test]
-fn test_get_project_state_depth_stats_match_station_z() {
+fn test_get_project_state_binary_empty_when_no_project_and_matches_open_project() {
     let app = app_with_state();
+    let empty_resp =
+        tauri::async_runtime::block_on(project::get_project_state_binary(app.handle().clone()))
+            .expect("binary refresh without open project");
+    let empty_bytes = unwrap_raw_response(empty_resp);
+    assert!(
+        empty_bytes.is_empty(),
+        "no open project must return 0 bytes"
+    );
+
     create_project(&app);
-    create_section_with_shots(
+    create_line_with_shots(
         &app,
         vec![
             shot_data_with_depth(10.0, 5.0, 6.0),
@@ -1303,7 +1777,79 @@ fn test_get_project_state_depth_stats_match_station_z() {
         ],
     );
 
-    let project_state = project::get_project_state(state(&app)).expect("project state");
+    let resp =
+        tauri::async_runtime::block_on(project::get_project_state_binary(app.handle().clone()))
+            .expect("binary refresh with open project");
+    let bytes = unwrap_raw_response(resp);
+    let expected = state(&app)
+        .project_state_binary()
+        .expect("encode binary")
+        .expect("open project bytes");
+    assert!(!bytes.is_empty());
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn test_get_adjusted_stations_binary_empty_and_matches_json_coords() {
+    let app = app_with_state();
+    let empty_resp =
+        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()))
+            .expect("adjusted binary without open project");
+    let empty_bytes = unwrap_raw_response(empty_resp);
+    assert!(empty_bytes.is_empty());
+
+    create_project(&app);
+    let line_id = create_line_with_shots(
+        &app,
+        vec![
+            shot_data_with_depth(10.0, 5.0, 6.0),
+            shot_data_with_depth(10.0, 6.0, 7.0),
+            shot_data_with_depth(10.0, 7.0, 8.0),
+        ],
+    );
+    assert_success(&state(&app).execute(Command::CreateLoopClosure {
+        station_a: StationRef::new(LineId::from(line_id), 0),
+        station_b: StationRef::new(LineId::from(line_id), 3),
+        closure_strategy: ClosureStrategy::Batch,
+        keep: None,
+        renames: None,
+    }));
+
+    let json_adjusted = state(&app)
+        .get_adjusted_stations()
+        .expect("adjusted stations");
+    let resp =
+        tauri::async_runtime::block_on(project::get_adjusted_stations_binary(app.handle().clone()))
+            .expect("adjusted binary with open project");
+    let bytes = unwrap_raw_response(resp);
+    assert_eq!(bytes.len(), json_adjusted.len() * 3 * 8);
+    for (i, station) in json_adjusted.iter().enumerate() {
+        let base = i * 24;
+        let x = f64::from_le_bytes(bytes[base..base + 8].try_into().unwrap());
+        let y = f64::from_le_bytes(bytes[base + 8..base + 16].try_into().unwrap());
+        let z = f64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap());
+        assert_eq!(x.to_bits(), station.coordinates.x.to_bits());
+        assert_eq!(y.to_bits(), station.coordinates.y.to_bits());
+        assert_eq!(z.to_bits(), station.coordinates.z.to_bits());
+    }
+}
+
+/// The depth stats the frontend gets are the ABSOLUTE station range, matching
+/// the station z on the very same payload - not the per-line delta walk that
+/// reported 0..3 for a survey that never leaves 5..8 m (#481).
+#[test]
+fn test_get_project_state_depth_stats_match_station_z() {
+    let app = app_with_state();
+    create_project(&app);
+    create_line_with_shots(
+        &app,
+        vec![
+            shot_data_with_depth(10.0, 5.0, 6.0),
+            shot_data_with_depth(10.0, 6.0, 8.0),
+        ],
+    );
+
+    let project_state = get_project_state(&app).expect("project state");
     let depths: Vec<f64> = project_state
         .stations
         .iter()
@@ -1321,14 +1867,16 @@ fn test_close_project_clears_state() {
     assert_success(&project::close_project_impl(
         state(&app).inner(),
         project::CloseLock::Release,
+        None,
     ));
-    assert!(project::get_project_state(state(&app)).is_none());
+    assert!(get_project_state(&app).is_none());
 }
 
 #[test]
 fn test_save_project_fails_when_no_project() {
     let app = app_with_state();
-    let result = project::save_project(state(&app), Some(PathBuf::from("/tmp/nope.stalx")), None);
+    let result =
+        project::save_project_impl(state(&app).inner(), Some(PathBuf::from("/tmp/nope.stalx")));
     assert_failure_contains(&result, "No project open");
 }
 
@@ -1346,7 +1894,7 @@ fn test_save_project_creates_stalx_extension() {
         create_project(&app);
         let dir = TempDir::new().unwrap();
         let raw_path = dir.path().join("project_data");
-        let result = project::save_project(state(&app), Some(raw_path), None);
+        let result = project::save_project_impl(state(&app).inner(), Some(raw_path));
         assert_success(&result);
         let saved_path = dir.path().join("project_data.stalx");
         assert!(saved_path.exists());
@@ -1364,7 +1912,7 @@ fn test_open_project_loads_saved_project() {
         let app2 = app_with_state();
         let result = open_project(state(&app2), saved_path);
         assert_success(&result);
-        let project_state = project::get_project_state(state(&app2)).expect("project state");
+        let project_state = get_project_state(&app2).expect("project state");
         assert_eq!(project_state.project.name, "Test Cave");
     });
 }
@@ -1374,18 +1922,21 @@ fn test_project_lifecycle_persists_undo_and_state() {
     with_config_lock(|| {
         let app = app_with_state();
         create_project(&app);
-        let section_a = create_section_with_shots(&app, vec![shot_data(10.0), shot_data(5.0)]);
-        let section_b = create_section_with_shots(&app, vec![shot_data(7.0)]);
+        let line_a = create_line_with_shots(&app, vec![shot_data(10.0), shot_data(5.0)]);
+        let line_b = create_line_with_shots(&app, vec![shot_data(7.0)]);
 
         let merge_result = station::merge_stations(
             state(&app),
-            StationRef::new(section_a, 0),
-            StationRef::new(section_b, 0),
+            StationRef::new(line_a, 0),
+            StationRef::new(line_b, 0),
+            None,
+            None,
         );
         assert_success(&merge_result);
 
         let gps = GpsCoordinates::new(10.0, 20.0, 0.0).unwrap();
-        let datum_result = station::set_zero_datum(state(&app), StationRef::new(section_a, 0), gps);
+        let datum_result =
+            station::set_zero_datum(state(&app), StationRef::new(line_a, 0), gps, None, None);
         assert_success(&datum_result);
 
         let updates = ShotUpdates {
@@ -1393,7 +1944,7 @@ fn test_project_lifecycle_persists_undo_and_state() {
             comment: Some(Some("recalc".to_string())),
             ..Default::default()
         };
-        let update_result = shot::update_shot(state(&app), section_a, 0, updates);
+        let update_result = shot::update_shot(state(&app), line_a, 0, updates);
         assert_success(&update_result);
 
         let undo_before = history::get_undo_stack(state(&app));
@@ -1409,21 +1960,24 @@ fn test_project_lifecycle_persists_undo_and_state() {
         assert_success(&project::close_project_impl(
             state(&app).inner(),
             project::CloseLock::Release,
+            None,
         ));
         let open_result = open_project(state(&app), saved_path);
         assert_success(&open_result);
 
-        let project_state = project::get_project_state(state(&app)).expect("project state");
-        assert_eq!(project_state.project.sections.len(), 2);
+        let project_state = get_project_state(&app).expect("project state");
+        assert_eq!(project_state.project.lines.len(), 2);
         assert_eq!(project_state.project.station_merges.len(), 1);
         assert_eq!(project_state.project.zero_datums.len(), 1);
 
-        let section = project_state
+        let line = project_state
             .project
-            .get_section(section_a)
-            .expect("section a");
-        assert!((section.shots[0].length - 12.5).abs() < f64::EPSILON);
-        assert_eq!(section.shots[0].comment.as_deref(), Some("recalc"));
+            .lines
+            .iter()
+            .find(|line| line.id == line_a)
+            .expect("line a");
+        assert!((line.shots[0].length - 12.5).abs() < f64::EPSILON);
+        assert_eq!(line.shots[0].comment.as_deref(), Some("recalc"));
 
         let undo_after = history::get_undo_stack(state(&app));
         assert_eq!(undo_after.len(), undo_before.len());
@@ -1436,17 +1990,19 @@ fn test_get_project_state_emits_positional_wire_refs() {
     with_config_lock(|| {
         let app = app_with_state();
         create_project(&app);
-        let section_a = create_section_with_shots(&app, vec![shot_data(10.0), shot_data(5.0)]);
-        let section_b = create_section_with_shots(&app, vec![shot_data(7.0)]);
-        // Merge two AfterShot stations across sections so the wire form must
+        let line_a = create_line_with_shots(&app, vec![shot_data(10.0), shot_data(5.0)]);
+        let line_b = create_line_with_shots(&app, vec![shot_data(7.0)]);
+        // Merge two AfterShot stations across lines so the wire form must
         // resolve a non-trivial positional index.
         assert_success(&station::merge_stations(
             state(&app),
-            StationRef::new(section_a, 1),
-            StationRef::new(section_b, 1),
+            StationRef::new(line_a, 1),
+            StationRef::new(line_b, 1),
+            None,
+            None,
         ));
 
-        let project_state = project::get_project_state(state(&app)).expect("project state");
+        let project_state = get_project_state(&app).expect("project state");
 
         // The IPC payload (ProjectState) must carry the positional StationRef
         // wire shape: `station_index` present, no StationKey `anchor`.
@@ -1461,13 +2017,21 @@ fn test_get_project_state_emits_positional_wire_refs() {
             "wire merge endpoint must NOT expose the StationKey anchor, got: {merge}"
         );
 
-        // Regression guard: the raw Project serde (the undo snapshot path) must
-        // STILL emit the lossless StationKey form. The two encodings diverge by
-        // design - only the IPC view is positional.
-        let raw = serde_json::to_string(&project_state.project).unwrap();
+        // The two encodings diverge by design: only the IPC view is
+        // positional. The model names a junction by its Station ID (one
+        // station on both lines), never by a slot.
+        let model = state(&app).get_project_state().unwrap();
+        let raw = serde_json::to_string(&model).unwrap();
         assert!(
-            raw.contains("anchor"),
-            "raw Project serde must keep StationKey anchors for undo snapshots"
+            !raw.contains("station_index"),
+            "the survey model must not carry positional slots"
+        );
+        let junction = model.station_at(StationRef::new(line_a, 1)).unwrap();
+        assert_eq!(model.station_at(StationRef::new(line_b, 1)), Some(junction));
+        assert_eq!(
+            merge["station_a"]["station_index"].as_u64(),
+            Some(1),
+            "the wire names the junction by its slot on each line"
         );
     });
 }
@@ -1500,14 +2064,9 @@ fn test_open_project_updates_recent_projects_when_config_save_fails() {
         let project_dir = TempDir::new().unwrap();
         let project_path = project_dir.path().join("config-fail.stalx");
 
-        let mut project = Project::new("Config Fail".to_string(), None);
-        project.add_section(SectionData {
-            shots: vec![shot_data(1.0)],
-            ..Default::default()
-        });
-        let mut db = Database::open(&project_path).unwrap();
-        db.save_project(&project).unwrap();
-        drop(db);
+        let mut project = Project::new("Config Fail", None);
+        add_free_line(&mut project, LineMeta::default(), vec![shot_data(1.0)], 0.0);
+        write_v2(&project, &project_path);
 
         let result = open_project(state(&app), project_path.clone());
         assert_success(&result);
@@ -1525,6 +2084,12 @@ fn test_open_project_updates_recent_projects_when_config_save_fails() {
         let mut perms = fs::metadata(readonly_dir.path()).unwrap().permissions();
         perms.set_mode(0o755);
         fs::set_permissions(readonly_dir.path(), perms).unwrap();
+
+        // The same path is already first in memory. Persist it now that the
+        // directory is writable again, even though the list did not change.
+        assert_success(&open_project(state(&app), project_path.clone()));
+        let saved = crate::config::Config::load_from_path(&config_path).unwrap();
+        assert_eq!(saved.general.recent_projects.first(), Some(&project_path));
     }
 }
 
@@ -1558,14 +2123,9 @@ fn test_open_project_updates_recent_projects_when_config_save_fails_macos() {
         let project_dir = TempDir::new().unwrap();
         let project_path = project_dir.path().join("config-fail.stalx");
 
-        let mut project = Project::new("Config Fail".to_string(), None);
-        project.add_section(SectionData {
-            shots: vec![shot_data(1.0)],
-            ..Default::default()
-        });
-        let mut db = Database::open(&project_path).unwrap();
-        db.save_project(&project).unwrap();
-        drop(db);
+        let mut project = Project::new("Config Fail", None);
+        add_free_line(&mut project, LineMeta::default(), vec![shot_data(1.0)], 0.0);
+        write_v2(&project, &project_path);
 
         let result = open_project(state(&app), project_path.clone());
         assert_success(&result);
@@ -1602,13 +2162,9 @@ fn test_open_project_updates_recent_projects_order_and_truncates() {
             let path_c = dir.path().join("c.stalx");
 
             for (path, name) in [(&path_a, "A"), (&path_b, "B"), (&path_c, "C")] {
-                let mut project = Project::new(name.to_string(), None);
-                project.add_section(SectionData {
-                    shots: vec![shot_data(1.0)],
-                    ..Default::default()
-                });
-                let mut db = Database::open(path).unwrap();
-                db.save_project(&project).unwrap();
+                let mut project = Project::new(name, None);
+                add_free_line(&mut project, LineMeta::default(), vec![shot_data(1.0)], 0.0);
+                write_v2(&project, path);
             }
 
             assert_success(&open_project(state(&app), path_a));
@@ -1629,18 +2185,18 @@ fn test_open_project_updates_recent_projects_order_and_truncates() {
 }
 
 #[test]
-fn test_save_project_persists_sections() {
+fn test_save_project_persists_lines() {
     with_config_lock(|| {
         let app = app_with_state();
         create_project(&app);
-        create_section_with_shots(&app, vec![shot_data(1.0)]);
+        create_line_with_shots(&app, vec![shot_data(1.0)]);
         let dir = TempDir::new().unwrap();
         let saved_path = save_project_to_temp(&app, &dir);
 
         let app2 = app_with_state();
         let _ = open_project(state(&app2), saved_path);
-        let project_state = project::get_project_state(state(&app2)).expect("project state");
-        assert_eq!(project_state.project.sections.len(), 1);
+        let project_state = get_project_state(&app2).expect("project state");
+        assert_eq!(project_state.project.lines.len(), 1);
     });
 }
 
@@ -1654,8 +2210,8 @@ fn test_save_project_fails_when_output_is_directory() {
             let blocked = dir.path().join("blocked.stalx");
             fs::create_dir_all(&blocked).unwrap();
 
-            let result = project::save_project(state(&app), Some(blocked.clone()), None);
-            assert_failure_contains(&result, "Failed to finalize save");
+            let result = project::save_project_impl(state(&app).inner(), Some(blocked.clone()));
+            assert_failure_contains(&result, "Failed to save");
 
             let temp_path = blocked.with_extension("stalx.tmp");
             assert!(!temp_path.exists());
@@ -1667,11 +2223,11 @@ fn test_save_project_fails_when_output_is_directory() {
 }
 
 // #92: importing into a never-saved (deferred) project must durably persist it -
-// write the .stalx and add it to Recent Projects - at the `import_sections`
+// write the .stalx and add it to Recent Projects - at the `import_lines`
 // command every import path funnels through, so the fix survives changes to the
 // import UI. Guards the backend chokepoint (PR #104).
 #[test]
-fn test_import_sections_persists_deferred_new_project() {
+fn test_import_lines_persists_deferred_new_project() {
     with_config_lock(|| {
         let app = app_with_state();
         let dir = TempDir::new().unwrap();
@@ -1694,10 +2250,11 @@ fn test_import_sections_persists_deferred_new_project() {
             "precondition: .stalx must not exist yet"
         );
 
-        // Import one origin-placed section through the command.
-        let sections = vec![crate::models::ImportSectionConfig {
+        // Import one origin-placed line through the command.
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some("Imported".to_string()),
             surveyor: None,
             date: None,
@@ -1707,20 +2264,16 @@ fn test_import_sections_persists_deferred_new_project() {
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::Origin,
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
-        let result = import::import_sections(
-            state(&app),
-            sections,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result =
+            import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
         assert_success(&result);
 
         // The command resolved the deferred save: file on disk + in Recent Projects.
@@ -1739,16 +2292,16 @@ fn test_import_sections_persists_deferred_new_project() {
             .import_receipt
             .as_ref()
             .expect("import must attach an import receipt");
-        assert_eq!(receipt.sections_imported, 1);
+        assert_eq!(receipt.lines_imported, 1);
         assert_eq!(receipt.shot_count, 1);
     });
 }
 
 /// #674: `add_project_file` is an import door too - into a never-saved project
 /// it resolves the deferred save, and its result carries exactly the added
-/// section ids (the orphan-placement input) plus a receipt.
+/// line ids (the orphan-placement input) plus a receipt.
 #[test]
-fn test_add_project_file_reports_added_sections_and_persists_deferred_project() {
+fn test_add_project_file_reports_added_lines_and_persists_deferred_project() {
     with_config_lock(|| {
         let app = app_with_state();
         let dir = TempDir::new().unwrap();
@@ -1760,17 +2313,15 @@ fn test_add_project_file_reports_added_sections_and_persists_deferred_project() 
             .inner()
             .set_initial_save_deferred_for_tests(true);
 
-        let mut source = Project::new("Source".to_string(), None);
-        source.add_section(SectionData {
-            name: Some("Added".to_string()),
-            shots: vec![shot_data(5.0), shot_data(6.0)],
-            ..Default::default()
-        });
+        let mut source = Project::new("Source", None);
+        add_free_line(
+            &mut source,
+            meta("Added"),
+            vec![shot_data(5.0), shot_data(6.0)],
+            0.0,
+        );
         let source_path = dir.path().join("source.stalx");
-        Database::open(&source_path)
-            .unwrap()
-            .save_project(&source)
-            .unwrap();
+        write_v2(&source, &source_path);
 
         // Through the async command itself, so the blocking-thread handoff is
         // what is tested; that thread resolves its own temp config dir.
@@ -1779,11 +2330,11 @@ fn test_add_project_file_reports_added_sections_and_persists_deferred_project() 
             source_path.to_string_lossy().into_owned(),
         ));
         assert_success(&result);
-        assert_eq!(result.section_ids, vec![0], "exactly the added section");
+        assert_eq!(result.line_ids, vec![0], "exactly the added line");
         let receipt = result.import_receipt.as_ref().expect("a receipt");
         assert_eq!(receipt.source_format, "Stalagmight");
         assert_eq!(receipt.file_name, "source.stalx");
-        assert_eq!(receipt.sections_imported, 1);
+        assert_eq!(receipt.lines_imported, 1);
         assert_eq!(receipt.shot_count, 2);
         assert!(project_path.exists(), "the deferred project was saved");
         assert!(!state(&app).initial_save_deferred());
@@ -1791,8 +2342,8 @@ fn test_add_project_file_reports_added_sections_and_persists_deferred_project() 
 }
 
 /// #674: `suggest_orphan_placements` runs on a blocking thread; driven through
-/// the async command, a newly imported floating section that re-surveys an
-/// anchored one is offered that section as its target.
+/// the async command, a newly imported floating line that re-surveys an
+/// anchored one is offered that line as its target.
 #[test]
 fn test_suggest_orphan_placements_command_offers_the_anchored_host() {
     with_config_lock(|| {
@@ -1810,25 +2361,16 @@ fn test_suggest_orphan_placements_command_offers_the_anchored_host() {
                 })
                 .collect()
         };
-        let mut project = Project::new("Host".to_string(), None);
+        let mut project = Project::new("Host", None);
         let host = project
-            .add_section(SectionData {
-                shots: leg(),
-                ..Default::default()
-            })
-            .id;
-        project
-            .store_zero_datum_without_repositioning(
-                StationRef::new(host, 0),
-                GpsCoordinates::new(20.5, -87.3, 0.0).unwrap(),
-            )
+            .add_line(LineMeta::default(), StartAt::New, leg())
             .unwrap();
-        let added = project
-            .add_section(SectionData {
-                shots: leg(),
-                ..Default::default()
-            })
-            .id;
+        let host_start = station_of(&project, host, 0);
+        project.push_datum(ZeroDatum {
+            via: Some(host),
+            ..ZeroDatum::new(host_start, GpsCoordinates::new(20.5, -87.3, 0.0).unwrap())
+        });
+        let added = add_free_line(&mut project, LineMeta::default(), leg(), 0.0);
         state(&app).inner().set_project_for_tests(project);
 
         let suggestions = tauri::async_runtime::block_on(import::suggest_orphan_placements(
@@ -1840,18 +2382,18 @@ fn test_suggest_orphan_placements_command_offers_the_anchored_host() {
         assert!(
             suggestions
                 .iter()
-                .any(|s| s.orphan_section_id == added && s.target_section_id == host),
-            "the added section must be offered the anchored host: {suggestions:?}"
+                .any(|s| s.orphan_line_id == added && s.target_line_id == host),
+            "the added line must be offered the anchored host: {suggestions:?}"
         );
     });
 }
 
-/// #391: `import_sections`' additive provenance params (used by the mNemo DMP
+/// #391: `import_lines`' additive provenance params (used by the MNemo DMP
 /// wizard) decorate the base receipt when passed, and leave it at its
 /// (empty-provenance) defaults when omitted - the shape every other caller
 /// still uses.
 #[test]
-fn test_import_sections_provenance_params_decorate_receipt() {
+fn test_import_lines_provenance_params_decorate_receipt() {
     with_config_lock(|| {
         let app = app_with_state();
         state(&app).execute(Command::CreateProject {
@@ -1859,9 +2401,10 @@ fn test_import_sections_provenance_params_decorate_receipt() {
             location: None,
         });
 
-        let sections = vec![crate::models::ImportSectionConfig {
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some("Imported".to_string()),
             surveyor: None,
             date: None,
@@ -1871,18 +2414,23 @@ fn test_import_sections_provenance_params_decorate_receipt() {
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::Origin,
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
-        let result = import::import_sections(
+        let result = import::import_lines(
             state(&app),
-            sections,
+            lines,
             None,
             None,
             None,
             None,
-            Some("mNemo DMP".to_string()),
+            Some("MNemo DMP".to_string()),
             Some("dive.dmp".to_string()),
             Some(1),
         );
@@ -1891,23 +2439,23 @@ fn test_import_sections_provenance_params_decorate_receipt() {
             .import_receipt
             .as_ref()
             .expect("import must attach an import receipt");
-        assert_eq!(receipt.source_format, "mNemo DMP");
+        assert_eq!(receipt.source_format, "MNemo DMP");
         assert_eq!(receipt.file_name, "dive.dmp");
-        assert_eq!(receipt.sections_found, 1);
+        assert_eq!(receipt.lines_found, 1);
     });
 }
 
-/// PR #529 Codex review: `import_sections` (the mNemo DMP wizard's actual IPC
+/// PR #529 Codex review: `import_lines` (the MNemo DMP wizard's actual IPC
 /// entry point) never calls `decorate_receipt` - it only overwrites
-/// source_format/file_name/sections_found directly (see above and
-/// `import::import_sections`). A `zero_datum_created` sanitized ONLY in
+/// source_format/file_name/lines_found directly (see above and
+/// `import::import_lines`). A `zero_datum_created` sanitized ONLY in
 /// `decorate_receipt` would therefore reach the frontend as a raw,
-/// file-controlled `ImportSectionConfig::name` through this exact command.
+/// file-controlled `ImportLineConfig::name` through this exact command.
 /// Drives the real command with a hostile name (a bidi override + 10k chars)
 /// and asserts the receipt field arrives clean - proof this route, not just
 /// `decorate_receipt`'s callers, is sanitized.
 #[test]
-fn test_import_sections_sanitizes_hostile_zero_datum_section_name() {
+fn test_import_lines_sanitizes_hostile_zero_datum_line_name() {
     with_config_lock(|| {
         let app = app_with_state();
         state(&app).execute(Command::CreateProject {
@@ -1916,9 +2464,10 @@ fn test_import_sections_sanitizes_hostile_zero_datum_section_name() {
         });
 
         let hostile_name = format!("A\u{202e}B{}", "x".repeat(10_000));
-        let sections = vec![crate::models::ImportSectionConfig {
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some(hostile_name),
             surveyor: None,
             date: None,
@@ -1928,21 +2477,26 @@ fn test_import_sections_sanitizes_hostile_zero_datum_section_name() {
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::ZeroDatum {
                 coordinates: GpsCoordinates::new(10.0, 20.0, 0.0).unwrap(),
                 station_index: 0,
             },
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
-        let result = import::import_sections(
+        let result = import::import_lines(
             state(&app),
-            sections,
+            lines,
             None,
             None,
             None,
             None,
-            Some("mNemo DMP".to_string()),
+            Some("MNemo DMP".to_string()),
             Some("dive.dmp".to_string()),
             Some(1),
         );
@@ -1969,7 +2523,7 @@ fn test_import_sections_sanitizes_hostile_zero_datum_section_name() {
 }
 
 #[test]
-fn test_import_sections_without_provenance_params_leaves_receipt_defaults() {
+fn test_import_lines_without_provenance_params_leaves_receipt_defaults() {
     with_config_lock(|| {
         let app = app_with_state();
         state(&app).execute(Command::CreateProject {
@@ -1977,9 +2531,10 @@ fn test_import_sections_without_provenance_params_leaves_receipt_defaults() {
             location: None,
         });
 
-        let sections = vec![crate::models::ImportSectionConfig {
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some("Imported".to_string()),
             surveyor: None,
             date: None,
@@ -1989,35 +2544,31 @@ fn test_import_sections_without_provenance_params_leaves_receipt_defaults() {
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::Origin,
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
 
-        let result = import::import_sections(
-            state(&app),
-            sections,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result =
+            import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
         assert_success(&result);
         let receipt = result
             .import_receipt
             .as_ref()
             .expect("import must attach an import receipt");
-        assert_eq!(receipt.sections_imported, 1);
+        assert_eq!(receipt.lines_imported, 1);
         assert_eq!(receipt.source_format, "");
         assert_eq!(receipt.file_name, "");
-        assert_eq!(receipt.sections_found, 0);
+        assert_eq!(receipt.lines_found, 0);
     });
 }
 
 /// #391: `execute_gpx_import` decorates the import receipt with source format
-/// "GPX", no unit conversion, and `sections_found` counting the tracks/routes/
+/// "GPX", no unit conversion, and `lines_found` counting the tracks/routes/
 /// waypoints actually selected for import.
 #[test]
 fn test_execute_gpx_import_decorates_receipt() {
@@ -2059,19 +2610,17 @@ fn test_execute_gpx_import_decorates_receipt() {
             .as_ref()
             .expect("import must attach an import receipt");
         assert_eq!(receipt.source_format, "GPX");
-        assert_eq!(receipt.sections_found, 1);
+        assert_eq!(receipt.lines_found, 1);
         assert_eq!(receipt.unit_conversion, None);
     });
 }
 
-/// #411: an import whose sections all vanished before they reached the command
-/// (every shot excluded, or every section malformed) lands NOTHING. It must
-/// still return a receipt - a zero one - because `decorate_receipt` hangs the
-/// converter's "why" on that receipt and had nothing to hang it on when the
-/// command returned a bare success. A silent, successful, empty import is the
-/// exact failure this closes.
+/// `execute_gpx_import` preserves track names when placement carries
+/// `name: None`, applies explicit overrides to routes (including deduplicating
+/// colliding overrides), offsets placement indices past imported waypoints,
+/// and leaves unnamed tracks/routes to normal generated naming.
 #[test]
-fn test_import_sections_with_nothing_to_import_still_reports_a_receipt() {
+fn test_execute_gpx_import_name_precedence_for_tracks_and_routes() {
     with_config_lock(|| {
         let app = app_with_state();
         state(&app).execute(Command::CreateProject {
@@ -2079,7 +2628,130 @@ fn test_import_sections_with_nothing_to_import_still_reports_a_receipt() {
             location: None,
         });
 
-        let result = import::import_sections(
+        let gpx_xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx version="1.1" creator="test" xmlns="http://www.topografix.com/GPX/1/1">
+  <wpt lat="45.5" lon="-90.5"><name>Cave Entrance</name><ele>350.0</ele></wpt>
+  <trk>
+    <name>Surface Path</name>
+    <trkseg>
+      <trkpt lat="45.5" lon="-90.5"><ele>350.0</ele></trkpt>
+      <trkpt lat="45.5005" lon="-90.4995"><ele>351.0</ele></trkpt>
+    </trkseg>
+  </trk>
+  <trk>
+    <trkseg>
+      <trkpt lat="45.501" lon="-90.499"><ele>350.0</ele></trkpt>
+      <trkpt lat="45.5015" lon="-90.4985"><ele>351.0</ele></trkpt>
+    </trkseg>
+  </trk>
+  <rte>
+    <name>Original Route</name>
+    <rtept lat="45.502" lon="-90.498"><ele>350.0</ele></rtept>
+    <rtept lat="45.5025" lon="-90.4975"><ele>349.0</ele></rtept>
+  </rte>
+  <rte>
+    <name>Second Route</name>
+    <rtept lat="45.503" lon="-90.497"><ele>350.0</ele></rtept>
+    <rtept lat="45.5035" lon="-90.4965"><ele>349.0</ele></rtept>
+  </rte>
+</gpx>"#;
+        let mut file = NamedTempFile::with_suffix(".gpx").unwrap();
+        use std::io::Write;
+        file.write_all(gpx_xml.as_bytes()).unwrap();
+
+        // line_index 0 is the waypoint; tracks/routes start at index 1.
+        let placements = vec![
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 1,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.5, -90.5, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: None,
+                color: "#2ecc71".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 2,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.501, -90.499, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: None,
+                color: "#3498db".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 3,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.502, -90.498, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: Some("North".to_string()),
+                color: "#9b59b6".to_string(),
+            },
+            crate::parsers::gpx::GpxLinePlacement {
+                line_index: 4,
+                placement: crate::models::ImportPlacement::ZeroDatum {
+                    coordinates: GpsCoordinates::new(45.503, -90.497, 0.0).unwrap(),
+                    station_index: 0,
+                },
+                name: Some("North".to_string()),
+                color: "#e67e22".to_string(),
+            },
+        ];
+
+        let result = import::execute_gpx_import(
+            state(&app),
+            file.path().to_path_buf(),
+            None,
+            true,
+            true,
+            true,
+            placements,
+            false,
+        );
+        assert_success(&result);
+
+        let project = get_project_state(&app).unwrap();
+        let names: Vec<_> = project
+            .project
+            .lines
+            .iter()
+            .map(|l| l.name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                Some("Cave Entrance"),
+                Some("Surface Path"),
+                Some("Line 1"),
+                Some("North"),
+                Some("North (2)"),
+            ]
+        );
+        let receipt = result.import_receipt.as_ref().unwrap();
+        assert_eq!(
+            receipt.zero_datum_created.as_deref(),
+            Some("Cave Entrance (and 4 more)")
+        );
+    });
+}
+
+/// #411: an import whose lines all vanished before they reached the command
+/// (every shot excluded, or every line malformed) lands NOTHING. It must
+/// still return a receipt - a zero one - because `decorate_receipt` hangs the
+/// converter's "why" on that receipt and had nothing to hang it on when the
+/// command returned a bare success. A silent, successful, empty import is the
+/// exact failure this closes.
+#[test]
+fn test_import_lines_with_nothing_to_import_still_reports_a_receipt() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        state(&app).execute(Command::CreateProject {
+            name: "Test".to_string(),
+            location: None,
+        });
+
+        let result = import::import_lines(
             state(&app),
             Vec::new(),
             None,
@@ -2096,7 +2768,7 @@ fn test_import_sections_with_nothing_to_import_still_reports_a_receipt() {
             .import_receipt
             .as_ref()
             .expect("an import that landed nothing must still report a receipt");
-        assert_eq!(receipt.sections_imported, 0);
+        assert_eq!(receipt.lines_imported, 0);
         assert_eq!(receipt.shot_count, 0);
         assert_eq!(receipt.closures_requested, 0);
         assert!(receipt.warnings.is_empty());
@@ -2112,13 +2784,13 @@ fn test_import_sections_with_nothing_to_import_still_reports_a_receipt() {
 // phantom-add the never-written project to Recent Projects. A hard failure (or a
 // silent "saved") would put us back in the #92 data-loss class.
 #[test]
-fn test_import_sections_deferred_save_failure_warns_no_phantom() {
+fn test_import_lines_deferred_save_failure_warns_no_phantom() {
     with_config_lock(|| {
         let app = app_with_state();
         let dir = TempDir::new().unwrap();
         // Force the deferred save to fail: point it at a path whose PARENT directory
         // doesn't exist, so the atomic save can't create the temp `.stalx.tmp`
-        // (`Database::open` returns "Failed to create save file"). NB a directory
+        // (the save refuses up front: the folder no longer exists). NB a file
         // squatting the *exact* reserved path does NOT fail - the first implicit save
         // auto-renames around a collision (`next_available_project_path`) and
         // succeeds; and a read-only dir wouldn't fail under the root-in-container CI
@@ -2140,11 +2812,12 @@ fn test_import_sections_deferred_save_failure_warns_no_phantom() {
             "precondition: project must be deferred (never saved)"
         );
 
-        // Import one origin-placed section through the command - same shape as the
+        // Import one origin-placed line through the command - same shape as the
         // success test, only the save target differs.
-        let sections = vec![crate::models::ImportSectionConfig {
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some("Imported".to_string()),
             surveyor: None,
             date: None,
@@ -2154,20 +2827,16 @@ fn test_import_sections_deferred_save_failure_warns_no_phantom() {
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::Origin,
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
-        let result = import::import_sections(
-            state(&app),
-            sections,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result =
+            import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
 
         // Partial success: the import itself still succeeds, but a warning flags the
         // failed save instead of reporting a phantom "saved".
@@ -2193,16 +2862,16 @@ fn test_import_sections_deferred_save_failure_warns_no_phantom() {
             "a failed deferred save must leave the project deferred (still unsaved)"
         );
 
-        // ...and the just-imported section must still be in memory: the partial-
+        // ...and the just-imported line must still be in memory: the partial-
         // success contract keeps the import under the close-guard so it isn't lost.
         // A regression that returns success+warning while dropping the in-memory
         // import would be the #92 data-loss class on the failure path - assert the
         // CommandResult flag (above) is NOT enough on its own.
         let project_state = state(&app).inner().get_project_state().unwrap();
         assert_eq!(
-            project_state.sections.len(),
+            project_state.lines().len(),
             1,
-            "the imported section must survive in memory after a failed deferred save"
+            "the imported line must survive in memory after a failed deferred save"
         );
 
         // The import receipt is orthogonal to the deferred-save-failure warning: the
@@ -2243,7 +2912,7 @@ fn test_import_sections_deferred_save_failure_warns_no_phantom() {
 // message mapping.
 #[cfg(unix)]
 #[test]
-fn test_import_sections_deferred_save_permission_denied_humanizes_no_marker_leak() {
+fn test_import_lines_deferred_save_permission_denied_humanizes_no_marker_leak() {
     use std::os::unix::fs::PermissionsExt;
     with_config_lock(|| {
         let app = app_with_state();
@@ -2259,7 +2928,7 @@ fn test_import_sections_deferred_save_permission_denied_humanizes_no_marker_leak
         let project_path = locked.join("new-import.stalx");
 
         let mut project = Project::new("New Import".to_string(), None);
-        project.file_path = Some(project_path.clone());
+        project.file_path = Some(project_path);
         state(&app).inner().set_project_for_tests(project);
         state(&app)
             .inner()
@@ -2269,9 +2938,10 @@ fn test_import_sections_deferred_save_permission_denied_humanizes_no_marker_leak
             "precondition: project must be deferred (never saved)"
         );
 
-        let sections = vec![crate::models::ImportSectionConfig {
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some("Imported".to_string()),
             surveyor: None,
             date: None,
@@ -2281,20 +2951,16 @@ fn test_import_sections_deferred_save_permission_denied_humanizes_no_marker_leak
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::Origin,
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
-        let result = import::import_sections(
-            state(&app),
-            sections,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result =
+            import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
 
         let _ = fs::set_permissions(&locked, fs::Permissions::from_mode(0o755));
 
@@ -2320,14 +2986,15 @@ fn test_import_sections_deferred_save_permission_denied_humanizes_no_marker_leak
 }
 
 // #429: the scenario the test above used to run on - a DIRECTORY squatting the
-// atomic-save temp path (`<stem>.stalx.tmp`), which makes `Database::open`
-// report SQLite's generic "unable to open database file" while the destination
-// folder exists and is perfectly writable. That is not a denial, and calling it
+// atomic-save temp path (`<stem>.stalx.tmp`), which made the 0.6.0 SQLite save
+// report the generic "unable to open database file" (and which the version 2
+// atomic write cannot clear either) while the destination folder exists and is
+// perfectly writable. That is not a denial, and calling it
 // one is what put Windows users in front of macOS folder-access instructions.
 // The deferred-import warning must therefore carry the plain failure, with no
 // marker of any kind in it.
 #[test]
-fn test_import_sections_deferred_save_generic_open_failure_is_not_a_denial() {
+fn test_import_lines_deferred_save_generic_open_failure_is_not_a_denial() {
     with_config_lock(|| {
         let app = app_with_state();
         let dir = TempDir::new().unwrap();
@@ -2337,15 +3004,16 @@ fn test_import_sections_deferred_save_generic_open_failure_is_not_a_denial() {
         fs::create_dir_all(dir.path().join("new-import.stalx.tmp")).unwrap();
 
         let mut project = Project::new("New Import".to_string(), None);
-        project.file_path = Some(project_path.clone());
+        project.file_path = Some(project_path);
         state(&app).inner().set_project_for_tests(project);
         state(&app)
             .inner()
             .set_initial_save_deferred_for_tests(true);
 
-        let sections = vec![crate::models::ImportSectionConfig {
+        let lines = vec![crate::models::ImportLineConfig {
+            cave_section: None,
             reverse: false,
-            section_index: 0,
+            line_index: 0,
             name: Some("Imported".to_string()),
             surveyor: None,
             date: None,
@@ -2355,20 +3023,16 @@ fn test_import_sections_deferred_save_generic_open_failure_is_not_a_denial() {
             shots: vec![shot_data(5.0)],
             station_comments: Vec::new(),
             station_names: Vec::new(),
+            station_external: Vec::new(),
             placement: crate::models::ImportPlacement::Origin,
             azimuth_reference: None,
+            explorers: None,
+            override_date: None,
+            surveyors: None,
+            landed_warnings: Vec::new(),
         }];
-        let result = import::import_sections(
-            state(&app),
-            sections,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-            None,
-        );
+        let result =
+            import::import_lines(state(&app), lines, None, None, None, None, None, None, None);
 
         assert_success(&result);
         assert!(
@@ -2419,6 +3083,69 @@ fn test_initial_save_deferred_uses_explicit_flag() {
         .inner()
         .set_initial_save_deferred_for_tests(true);
     assert!(state(&app).initial_save_deferred());
+}
+
+/// The first implicit save of a deferred project whose reserved path was taken
+/// meanwhile moves to the next free name (`_1`), as 0.6.0 did, and leaves the
+/// other file as it was; the session follows the renamed file.
+#[test]
+fn test_first_implicit_save_of_a_deferred_project_avoids_a_taken_path() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        let dir = TempDir::new().unwrap();
+        let reserved = dir.path().join("Cave.stalx");
+        let mut project = project_with_line(vec![shot_data(1.0)]);
+        project.file_path = Some(reserved.clone());
+        set_project_for_tests(&app, project);
+        state(&app)
+            .inner()
+            .set_initial_save_deferred_for_tests(true);
+        fs::write(&reserved, b"someone else's file").unwrap();
+
+        let result = project::save_project_impl(state(&app).inner(), None);
+        assert_success(&result);
+        let renamed = dir.path().join("Cave_1.stalx");
+        assert_eq!(result.saved_path.as_deref(), renamed.to_str());
+        assert_eq!(fs::read(&reserved).unwrap(), b"someone else's file");
+        assert_eq!(read_v2(&renamed).lines().len(), 1);
+        assert_eq!(
+            state(&app).get_project_state().unwrap().file_path,
+            Some(renamed.clone())
+        );
+        assert!(!state(&app).initial_save_deferred());
+
+        // The next implicit save goes to the renamed file, guarded as usual.
+        create_line_with_shots(&app, vec![shot_data(2.0)]);
+        assert_success(&project::save_project_impl(state(&app).inner(), None));
+        assert_eq!(read_v2(&renamed).lines().len(), 2);
+        assert!(!dir.path().join("Cave_2.stalx").exists());
+        assert_eq!(fs::read(&reserved).unwrap(), b"someone else's file");
+    });
+}
+
+/// An empty file at a deferred project's reserved path is a placeholder (a
+/// document picker made it before returning the path): the first implicit
+/// save writes over it, as 0.6.0 did, instead of moving or refusing.
+#[test]
+fn test_first_implicit_save_of_a_deferred_project_fills_an_empty_placeholder() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        let dir = TempDir::new().unwrap();
+        let reserved = dir.path().join("Cave.stalx");
+        let mut project = project_with_line(vec![shot_data(1.0)]);
+        project.file_path = Some(reserved.clone());
+        set_project_for_tests(&app, project);
+        state(&app)
+            .inner()
+            .set_initial_save_deferred_for_tests(true);
+        fs::write(&reserved, b"").unwrap();
+
+        let result = project::save_project_impl(state(&app).inner(), None);
+        assert_success(&result);
+        assert_eq!(result.saved_path.as_deref(), reserved.to_str());
+        assert_eq!(read_v2(&reserved).lines().len(), 1);
+        assert!(!dir.path().join("Cave_1.stalx").exists());
+    });
 }
 
 #[test]
@@ -2665,17 +3392,17 @@ fn test_delete_project_of_open_project_tears_down_the_session() {
             // Two undoable commands and then one undo, so BOTH stacks are genuinely
             // non-empty going in - asserting "empty afterwards" on a stack that was
             // already empty would prove nothing.
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
-            create_section_with_shots(&app, vec![shot_data(2.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(2.0)]);
             assert_success(&history::undo(state(&app)));
 
             assert_eq!(
-                project::get_project_state(state(&app))
+                get_project_state(&app)
                     .expect("precondition: a project is open")
                     .project
                     .file_path
                     .as_deref(),
-                Some(saved_path.as_path()),
+                saved_path.to_str(),
                 "precondition: the path being deleted IS the open project"
             );
             assert!(
@@ -2697,15 +3424,15 @@ fn test_delete_project_of_open_project_tears_down_the_session() {
             assert!(!saved_path.exists(), "project .stalx should be trashed");
 
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the open project must be dropped when its file is deleted"
             );
             let db_err = raw_data::get_raw_table_names_impl(state(&app).inner()).expect_err(
                 "the database handle LEAKED: still open on a file that was just deleted",
             );
             assert!(
-                db_err.contains("No project database"),
-                "expected the no-database error, got: {db_err}"
+                db_err.contains("save the project"),
+                "expected the no-project-file error, got: {db_err}"
             );
             assert!(
                 !history::can_undo(state(&app)),
@@ -2765,7 +3492,7 @@ fn test_delete_project_tears_down_before_removing_the_file() {
             create_project(&app);
             let dir = TempDir::new().unwrap();
             let saved_path = save_project_to_temp(&app, &dir);
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
             assert!(
                 history::can_undo(state(&app)),
                 "precondition: there is real undo history to tear down"
@@ -2794,7 +3521,7 @@ fn test_delete_project_tears_down_before_removing_the_file() {
             // The removal never happened, yet the session is gone - so the teardown
             // must have run before it.
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the teardown must precede the file removal: the project is still open, \
                  so the close can only have been sequenced AFTER the (failed) delete"
             );
@@ -2856,6 +3583,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
             assert_success(&project::close_project_impl(
                 state(&app).inner(),
                 project::CloseLock::Release,
+                None,
             ));
 
             // ...and the one that IS open, in its own directory so the two saves
@@ -2863,7 +3591,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
             let open_dir = TempDir::new().unwrap();
             create_project(&app);
             let open_path = save_project_to_temp(&app, &open_dir);
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
 
             let other = project::delete_project_impl(state(&app).inner(), other_path.clone());
             assert_success(&other);
@@ -2873,7 +3601,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
                 "deleting an unrelated project must not report - or perform - a close"
             );
             assert!(
-                project::get_project_state(state(&app)).is_some(),
+                get_project_state(&app).is_some(),
                 "the OPEN project must survive an unrelated delete"
             );
             assert!(
@@ -2885,7 +3613,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
                 "the open project's undo stack must survive an unrelated delete"
             );
 
-            let own = project::delete_project_impl(state(&app).inner(), open_path.clone());
+            let own = project::delete_project_impl(state(&app).inner(), open_path);
             assert_success(&own);
             assert_eq!(
                 own.session_closed,
@@ -2893,7 +3621,7 @@ fn test_delete_project_reports_whether_it_closed_the_session() {
                 "deleting the OPEN project's own .stalx must report the close"
             );
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "precondition for the flag: the session really was torn down"
             );
         });
@@ -2921,7 +3649,7 @@ fn test_delete_project_matches_an_alias_of_the_open_path() {
             create_project(&app);
             let dir = TempDir::new().unwrap();
             let saved_path = save_project_to_temp(&app, &dir);
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
             assert!(
                 history::can_undo(state(&app)),
                 "precondition: there is real undo history to tear down"
@@ -2947,7 +3675,7 @@ fn test_delete_project_matches_an_alias_of_the_open_path() {
             );
             assert!(!saved_path.exists(), "the aliased .stalx should be trashed");
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the open project must be dropped when an alias of its path is deleted"
             );
             assert!(
@@ -3011,6 +3739,7 @@ fn test_delete_project_by_an_alias_prunes_the_recents_entry() {
             assert_success(&project::close_project_impl(
                 state(&app).inner(),
                 project::CloseLock::Release,
+                None,
             ));
 
             // An unrelated bystander, in its own directory so the two saves don't
@@ -3056,7 +3785,7 @@ fn test_delete_project_by_an_alias_prunes_the_recents_entry() {
                  different file, so no session was torn down"
             );
             assert!(
-                project::get_project_state(state(&app)).is_some(),
+                get_project_state(&app).is_some(),
                 "the unrelated open project must survive"
             );
             assert!(other_path.exists(), "and so must its .stalx");
@@ -3134,7 +3863,7 @@ fn test_delete_project_of_a_symlink_to_the_open_project_spares_the_referent() {
             create_project(&app);
             let dir = TempDir::new().unwrap();
             let saved_path = save_project_to_temp(&app, &dir);
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
             assert!(
                 history::can_undo(state(&app)),
                 "precondition: there is real undo history that must NOT be torn down"
@@ -3170,12 +3899,12 @@ fn test_delete_project_of_a_symlink_to_the_open_project_spares_the_referent() {
                  be torn down - and the frontend must not be told it was"
             );
             assert_eq!(
-                project::get_project_state(state(&app))
+                get_project_state(&app)
                     .expect("the open project must survive the deletion of a link to it")
                     .project
                     .file_path
                     .as_deref(),
-                Some(saved_path.as_path()),
+                saved_path.to_str(),
                 "the open project must still be the referent"
             );
             assert!(
@@ -3225,20 +3954,21 @@ fn test_delete_project_of_the_symlink_it_was_opened_through_closes_the_session()
             assert_success(&project::close_project_impl(
                 state(&app).inner(),
                 project::CloseLock::Release,
+                None,
             ));
 
             let link = dir.path().join("link.stalx");
             std::os::unix::fs::symlink(&real_path, &link).unwrap();
             assert_success(&open_project(state(&app), link.clone()));
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
 
             assert_eq!(
-                project::get_project_state(state(&app))
+                get_project_state(&app)
                     .expect("precondition: a project is open")
                     .project
                     .file_path
                     .as_deref(),
-                Some(link.as_path()),
+                link.to_str(),
                 "precondition: the session was opened through the link, so its \
                  file_path IS the link"
             );
@@ -3270,7 +4000,7 @@ fn test_delete_project_of_the_symlink_it_was_opened_through_closes_the_session()
                  no longer exists"
             );
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "precondition for the flag: the session really was torn down"
             );
             assert!(
@@ -3318,17 +4048,16 @@ fn test_delete_project_through_a_symlinked_parent_dir_matches_by_identity() {
             let dir = TempDir::new().unwrap();
             let real_dir = dir.path().join("realdir");
             fs::create_dir(&real_dir).unwrap();
-            assert_success(&project::save_project(
-                state(&app),
+            assert_success(&project::save_project_impl(
+                state(&app).inner(),
                 Some(real_dir.join("project")),
-                None,
             ));
             let saved_path = real_dir.join("project.stalx");
             assert!(
                 saved_path.exists(),
                 "precondition: the .stalx really is under the real directory"
             );
-            create_section_with_shots(&app, vec![shot_data(1.0)]);
+            create_line_with_shots(&app, vec![shot_data(1.0)]);
             assert!(
                 history::can_undo(state(&app)),
                 "precondition: there is real undo history to tear down"
@@ -3364,7 +4093,7 @@ fn test_delete_project_through_a_symlinked_parent_dir_matches_by_identity() {
                  is alive"
             );
             assert!(
-                project::get_project_state(state(&app)).is_none(),
+                get_project_state(&app).is_none(),
                 "the open project must be dropped when its file is deleted through a \
                  symlinked parent directory"
             );
@@ -3398,7 +4127,7 @@ fn test_save_project_fails_when_directory_missing() {
         let missing_dir = dir.path().join("missing");
         let path = missing_dir.join("project");
 
-        let result = project::save_project(state(&app), Some(path), None);
+        let result = project::save_project_impl(state(&app).inner(), Some(path));
         // #429: refused up front, naming the destination as the problem, rather
         // than relaying SQLite's "Failed to open database" from an attempt that
         // never had a folder to write into.
@@ -3414,14 +4143,14 @@ fn test_save_project_fails_when_directory_missing() {
 #[test]
 fn test_merge_projects_fails_when_source_missing() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(1.0)]);
-    let (db_a, _database_a) = TestDb::with_project(&project).unwrap();
+    let project = project_with_line(vec![shot_data(1.0)]);
+    let db_a = TestDb::with_project(&project).unwrap();
     let missing_path = db_a.path().with_file_name("missing.stalx");
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db_a.path().to_path_buf(), missing_path],
         output_path,
         "Merged".to_string(),
@@ -3431,200 +4160,207 @@ fn test_merge_projects_fails_when_source_missing() {
     assert_failure_contains(&result, "Source file not found");
 }
 
-// === Section commands ===
+// === Line commands ===
 
 #[test]
-fn test_create_section_fails_without_project() {
+fn test_create_line_fails_without_project() {
     let app = app_with_state();
-    let result = section::create_section(
+    let result = line::create_line(
         state(&app),
-        Some("Section".to_string()),
+        Some("Line".to_string()),
         None,
         None,
         "#4ecdc4".to_string(),
         None,
         vec![shot_data(1.0)],
+        None,
+        None,
     );
     assert_failure_contains(&result, "No project open");
 }
 
 #[test]
-fn test_create_section_success_returns_id() {
+fn test_create_line_success_returns_id() {
     let app = app_with_state();
     create_project(&app);
-    let section_id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    assert_eq!(section_id, 0);
+    let line_id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    assert_eq!(line_id, 0);
 }
 
 #[test]
-fn test_create_section_defaults_direction() {
+fn test_create_line_defaults_direction() {
     let app = app_with_state();
     create_project(&app);
-    let result = section::create_section(
+    let result = line::create_line(
         state(&app),
-        Some("Section".to_string()),
+        Some("Line".to_string()),
         None,
         None,
         "#4ecdc4".to_string(),
         None,
         vec![shot_data(1.0)],
+        None,
+        None,
     );
     assert_success(&result);
-    let section = get_section(state(&app), result.section_id.unwrap()).unwrap();
-    assert_eq!(section.direction, SurveyDirection::In);
+    let line = get_line(state(&app), result.line_id.unwrap()).unwrap();
+    assert_eq!(line.direction, SurveyDirection::In);
 }
 
 #[test]
-fn test_get_section_returns_none_missing() {
+fn test_get_line_returns_none_missing() {
     let app = app_with_state();
     create_project(&app);
-    assert!(get_section(state(&app), 999).is_none());
+    assert!(get_line(state(&app), 999).is_none());
 }
 
 #[test]
-fn test_get_section_returns_section() {
+fn test_get_line_returns_line() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.id, id);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.id, id);
 }
 
 #[test]
-fn test_update_section_fails_missing() {
+fn test_update_line_fails_missing() {
     let app = app_with_state();
     create_project(&app);
-    let result = section::update_section(state(&app), 99, SectionUpdates::default());
-    assert_failure_contains(&result, "not found");
+    let result = line::update_line(state(&app), 99, LineUpdates::default());
+    assert_failure_contains(&result, "That line no longer exists.");
 }
 
 #[test]
-fn test_update_section_updates_name() {
+fn test_update_line_updates_name() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let updates = SectionUpdates {
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let updates = LineUpdates {
         name: Some(Some("Updated".to_string())),
         ..Default::default()
     };
-    let result = section::update_section(state(&app), id, updates);
+    let result = line::update_line(state(&app), id, updates);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.name, Some("Updated".to_string()));
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.name, Some("Updated".to_string()));
 }
 
 #[test]
-fn test_update_section_updates_color() {
+fn test_update_line_updates_color() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let updates = SectionUpdates {
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let updates = LineUpdates {
         color: Some("#123456".to_string()),
         ..Default::default()
     };
-    let result = section::update_section(state(&app), id, updates);
+    let result = line::update_line(state(&app), id, updates);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.color, "#123456".to_string());
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.color, "#123456".to_string());
 }
 
 #[test]
-fn test_delete_section_fails_missing() {
+fn test_delete_line_fails_missing() {
     let app = app_with_state();
     create_project(&app);
-    let result = section::delete_section(state(&app), 22);
-    assert_failure_contains(&result, "not found");
+    let result = line::delete_line(state(&app), 22);
+    assert_failure_contains(&result, "That line no longer exists.");
 }
 
 #[test]
-fn test_delete_section_removes_section() {
+fn test_delete_line_removes_line() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let result = section::delete_section(state(&app), id);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = line::delete_line(state(&app), id);
     assert_success(&result);
-    assert!(get_section(state(&app), id).is_none());
+    assert!(get_line(state(&app), id).is_none());
 }
 
 #[test]
-fn test_move_section_fails_missing() {
+fn test_move_line_fails_missing() {
     let app = app_with_state();
     create_project(&app);
-    let result = section::move_section(state(&app), 22, Coordinates::new(1.0, 1.0, 0.0));
-    assert_failure_contains(&result, "Section not found");
+    let result = line::move_line(state(&app), 22, Coordinates::new(1.0, 1.0, 0.0));
+    assert_failure_contains(&result, "Line not found");
 }
 
 #[test]
-fn test_move_section_success() {
+fn test_move_line_success() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let result = section::move_section(state(&app), id, Coordinates::new(2.0, -3.0, 0.0));
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = line::move_line(state(&app), id, Coordinates::new(2.0, -3.0, 0.0));
     assert_success(&result);
 }
 
 #[test]
-fn test_move_segment_moves_connected_sections() {
+fn test_move_segment_moves_connected_lines() {
     let app = app_with_state();
     create_project(&app);
-    let section_a = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let section_b = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let line_a = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let line_b = create_line_with_shots(&app, vec![shot_data(1.0)]);
 
     assert_success(&station::merge_stations(
         state(&app),
-        StationRef::new(section_a, 1),
-        StationRef::new(section_b, 0),
+        StationRef::new(line_a, 1),
+        StationRef::new(line_b, 0),
+        None,
+        None,
     ));
 
-    let before = project::get_project_state(state(&app)).expect("project state");
-    let offset_a_before = before
-        .project
-        .section_offsets
-        .get(&section_a)
-        .copied()
-        .unwrap_or((0.0, 0.0));
-    let offset_b_before = before
-        .project
-        .section_offsets
-        .get(&section_b)
-        .copied()
-        .unwrap_or((0.0, 0.0));
+    // Every slot of both lines (one piece through the junction) moves by
+    // the delta; positions are derived, so the wire stations are the oracle.
+    let slot_xy = |app: &tauri::App<MockRuntime>| -> BTreeMap<(LineId, u32), (f64, f64)> {
+        get_project_state(app)
+            .expect("project state")
+            .stations
+            .iter()
+            .map(|s| {
+                (
+                    (s.station_ref.line_id, s.station_ref.station_index),
+                    (s.coordinates.x, s.coordinates.y),
+                )
+            })
+            .collect()
+    };
+    let before = slot_xy(&app);
 
     let delta = Coordinates::new(3.0, -2.0, 0.0);
-    assert_success(&section::move_segment(state(&app), section_a, delta));
+    assert_success(&line::move_segment(state(&app), line_a, delta));
 
-    let after = project::get_project_state(state(&app)).expect("project state");
-    let offset_a_after = after
-        .project
-        .section_offsets
-        .get(&section_a)
-        .copied()
-        .unwrap_or((0.0, 0.0));
-    let offset_b_after = after
-        .project
-        .section_offsets
-        .get(&section_b)
-        .copied()
-        .unwrap_or((0.0, 0.0));
-
-    assert!((offset_a_after.0 - (offset_a_before.0 + delta.x)).abs() < 1e-6);
-    assert!((offset_a_after.1 - (offset_a_before.1 + delta.y)).abs() < 1e-6);
-    assert!((offset_b_after.0 - (offset_b_before.0 + delta.x)).abs() < 1e-6);
-    assert!((offset_b_after.1 - (offset_b_before.1 + delta.y)).abs() < 1e-6);
+    let after = slot_xy(&app);
+    assert_eq!(before.len(), 4, "two slots per line");
+    assert_eq!(
+        before.keys().collect::<Vec<_>>(),
+        after.keys().collect::<Vec<_>>()
+    );
+    for (slot, (x0, y0)) in &before {
+        let (x1, y1) = after[slot];
+        assert!(
+            (x1 - (x0 + delta.x)).abs() < 1e-6 && (y1 - (y0 + delta.y)).abs() < 1e-6,
+            "slot {slot:?} must move by the delta: ({x0}, {y0}) -> ({x1}, {y1})"
+        );
+    }
+    assert!(before.keys().any(|(line, _)| *line == line_b));
 }
 
 #[test]
-fn test_create_section_with_validation_warnings() {
+fn test_create_line_with_validation_warnings() {
     let app = app_with_state();
     create_project(&app);
-    let result = section::create_section(
+    let result = line::create_line(
         state(&app),
-        Some("Section".to_string()),
+        Some("Line".to_string()),
         None,
         None,
         "#4ecdc4".to_string(),
         None,
         vec![shot_data(0.05)],
+        None,
+        None,
     );
     assert!(result.success);
     assert!(!result.warnings.is_empty());
@@ -3640,41 +4376,41 @@ fn test_create_shot_fails_without_project() {
 }
 
 #[test]
-fn test_create_shot_fails_invalid_section() {
+fn test_create_shot_fails_invalid_line() {
     let app = app_with_state();
     create_project(&app);
     let result = shot::create_shot(state(&app), 99, shot_data(1.0), None, None);
-    assert_failure_contains(&result, "Section 99 not found");
+    assert_failure_contains(&result, "That line no longer exists.");
 }
 
 #[test]
 fn test_create_shot_success_adds_shot() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![]);
+    let id = create_line_with_shots(&app, vec![]);
     let result = shot::create_shot(state(&app), id, shot_data(1.0), None, None);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots.len(), 1);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots.len(), 1);
 }
 
 #[test]
 fn test_create_shot_after_shot_id_inserts() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
     let result = shot::create_shot(state(&app), id, shot_data(3.0), Some(0), None);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots.len(), 3);
-    assert_eq!(section.shots[1].length, 3.0);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots.len(), 3);
+    assert_eq!(line.shots[1].length, 3.0);
 }
 
 #[test]
 fn test_create_shot_returns_warning_for_short() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![]);
+    let id = create_line_with_shots(&app, vec![]);
     let result = shot::create_shot(state(&app), id, shot_data(0.05), None, None);
     assert!(result.success);
     assert!(!result.warnings.is_empty());
@@ -3688,7 +4424,7 @@ fn test_create_shot_returns_warning_for_short() {
 fn test_create_shot_rejects_both_after_and_before() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
     let result = shot::create_shot(state(&app), id, shot_data(3.0), Some(0), Some(1));
     assert_failure_contains(&result, "Cannot specify both");
 }
@@ -3697,7 +4433,7 @@ fn test_create_shot_rejects_both_after_and_before() {
 fn test_create_shot_before_inserts_at_position() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
     // Insert before the first shot (position 0)
     let result = shot::create_shot(state(&app), id, shot_data(5.0), None, Some(0));
     assert_success(&result);
@@ -3705,14 +4441,14 @@ fn test_create_shot_before_inserts_at_position() {
         result.shot_id.is_some(),
         "shot_id must be returned on success"
     );
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots.len(), 3);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots.len(), 3);
     assert_eq!(
-        section.shots[0].length, 5.0,
+        line.shots[0].length, 5.0,
         "New shot should be at position 0 (prepended)"
     );
-    assert_eq!(section.shots[1].length, 1.0);
-    assert_eq!(section.shots[2].length, 2.0);
+    assert_eq!(line.shots[1].length, 1.0);
+    assert_eq!(line.shots[2].length, 2.0);
 }
 
 #[test]
@@ -3725,7 +4461,7 @@ fn test_create_shot_wrapper_strips_a_client_named_uuid() {
     const SPOOFED: &str = "ffffffff-0000-4000-8000-000000000423";
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = shot::create_shot_impl(
         state(&app).inner(),
         id,
@@ -3737,26 +4473,25 @@ fn test_create_shot_wrapper_strips_a_client_named_uuid() {
         None,
     );
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    let created = section.shots.last().unwrap();
+    let line = get_line(state(&app), id).unwrap();
+    let created = line.shots.last().unwrap();
     assert_ne!(
-        created.uuid.as_deref(),
-        Some(SPOOFED),
+        created.uuid, SPOOFED,
         "the wrapper must clear a client-named identity before execution"
     );
-    assert!(created.uuid.is_some(), "and the shot still gets a mint");
+    assert!(!created.uuid.is_empty(), "and the shot still gets a mint");
 
     let dir = TempDir::new().unwrap();
     let path = save_project_to_temp(&app, &dir);
-    let rows = Database::open_existing(&path)
-        .unwrap()
-        .load_undo_stack()
-        .unwrap();
-    assert!(!rows.is_empty(), "the save must persist the undo history");
+    let decoded = decode_v2(&path);
     assert!(
-        rows.iter()
-            .all(|(_, command_json, _)| !command_json.contains(SPOOFED)),
-        "a client-named uuid must not reach the recorded (persisted) undo command"
+        !decoded.extras.history.undo.is_empty(),
+        "the save must persist the undo history"
+    );
+    let text = fs::read_to_string(&path).unwrap();
+    assert!(
+        !text.contains(SPOOFED),
+        "a client-named uuid must reach neither the survey nor the persisted history"
     );
 }
 
@@ -3764,38 +4499,43 @@ fn test_create_shot_wrapper_strips_a_client_named_uuid() {
 fn test_update_shot_fails_missing() {
     let app = app_with_state();
     create_project(&app);
+    // A line that is not there names the line (0.6.0 named the shot).
     let result = shot::update_shot(state(&app), 0, 999, ShotUpdates::default());
-    assert_failure_contains(&result, "not found");
+    assert_failure_contains(&result, "That line no longer exists.");
+    // A shot that is not on an existing line names the shot.
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = shot::update_shot(state(&app), id, 999, ShotUpdates::default());
+    assert_failure_contains(&result, "That shot no longer exists.");
 }
 
 #[test]
 fn test_update_shot_updates_length() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let updates = ShotUpdates {
         length: Some(12.0),
         ..Default::default()
     };
     let result = shot::update_shot(state(&app), id, 0, updates);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots[0].length, 12.0);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots[0].length, 12.0);
 }
 
 #[test]
 fn test_update_shot_updates_comment() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let updates = ShotUpdates {
         comment: Some(Some("note".to_string())),
         ..Default::default()
     };
     let result = shot::update_shot(state(&app), id, 0, updates);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots[0].comment, Some("note".to_string()));
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots[0].comment, Some("note".to_string()));
 }
 
 #[test]
@@ -3803,57 +4543,107 @@ fn test_delete_shot_fails_missing() {
     let app = app_with_state();
     create_project(&app);
     let result = shot::delete_shot(state(&app), 0, 1);
-    assert_failure_contains(&result, "not found");
+    assert_failure_contains(&result, "no longer exists.");
 }
 
 #[test]
 fn test_delete_shot_removes_shot() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = shot::delete_shot(state(&app), id, 0);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert!(section.shots.is_empty());
+    let line = get_line(state(&app), id).unwrap();
+    assert!(line.shots.is_empty());
 }
 
+/// The second half takes the colour the frontend sends (`colorB`, the
+/// colour a new line gets, as Split Line Here's second half; demo finding
+/// I-9: both halves of a Delete & Split kept the line's colour). Injection:
+/// dropping `color_b` from the split leaves line B in line A's colour.
 #[test]
-fn test_delete_shot_and_split_creates_new_section() {
+fn test_delete_shot_and_split_creates_new_line() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0), shot_data(2.0), shot_data(3.0)]);
-    let section_state = get_section(state(&app), id).unwrap();
-    let shot_id = section_state.shots[1].id;
+    let id = create_line_with_shots(&app, vec![shot_data(1.0), shot_data(2.0), shot_data(3.0)]);
+    let line_state = get_line(state(&app), id).unwrap();
+    let shot_id = line_state.shots[1].id;
+    let color = line_state.color;
+    assert_ne!(color, "#00aa55");
 
     let result = shot::delete_shot_and_split(
         state(&app),
         id,
         shot_id,
-        "Section A".to_string(),
-        "Section B".to_string(),
+        "Line A".to_string(),
+        "Line B".to_string(),
+        Some("#00aa55".to_string()),
     );
     assert_success(&result);
-    let new_id = result.section_id.expect("new section id");
+    let new_id = result.line_id.expect("new line id");
 
-    let section_a = get_section(state(&app), id).unwrap();
-    let section_b = get_section(state(&app), new_id).unwrap();
-    assert_eq!(section_a.name, Some("Section A".to_string()));
-    assert_eq!(section_b.name, Some("Section B".to_string()));
-    assert_eq!(section_a.shots.len(), 1);
-    assert_eq!(section_b.shots.len(), 1);
+    let line_a = get_line(state(&app), id).unwrap();
+    let line_b = get_line(state(&app), new_id).unwrap();
+    assert_eq!(line_a.name, Some("Line A".to_string()));
+    assert_eq!(line_b.name, Some("Line B".to_string()));
+    assert_eq!(line_a.shots.len(), 1);
+    assert_eq!(line_b.shots.len(), 1);
+    assert_eq!(line_a.color, color);
+    assert_eq!(line_b.color, "#00aa55");
+}
+
+/// The range split colours its second half the same way (I-9); without a
+/// colour both halves keep the line's, as 0.6.0's split did.
+#[test]
+fn test_delete_shot_range_split_colours_the_new_line() {
+    let app = app_with_state();
+    create_project(&app);
+    let shots = (1..=5).map(|i| shot_data(f64::from(i))).collect();
+    let id = create_line_with_shots(&app, shots);
+    let line_state = get_line(state(&app), id).unwrap();
+    let (first, last) = (line_state.shots[1].id, line_state.shots[2].id);
+    let color = line_state.color;
+
+    let result = shot::delete_shot_range_split(
+        state(&app),
+        id,
+        first,
+        last,
+        "Line A".to_string(),
+        "Line B".to_string(),
+        Some("#123456".to_string()),
+    );
+    assert_success(&result);
+    let new_id = result.line_id.expect("new line id");
+    assert_eq!(get_line(state(&app), id).unwrap().color, color);
+    assert_eq!(get_line(state(&app), new_id).unwrap().color, "#123456");
+
+    assert!(state(&app).undo().success);
+    let result = shot::delete_shot_range_split(
+        state(&app),
+        id,
+        first,
+        last,
+        "Line A".to_string(),
+        "Line B".to_string(),
+        None,
+    );
+    assert_success(&result);
+    let new_id = result.line_id.expect("new line id");
+    assert_eq!(get_line(state(&app), new_id).unwrap().color, color);
 }
 
 #[test]
-fn test_delete_last_shot_and_section_removes_section() {
+fn test_delete_last_shot_and_line_removes_line() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let section_state = get_section(state(&app), id).unwrap();
-    let shot_id = section_state.shots[0].id;
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let line_state = get_line(state(&app), id).unwrap();
+    let shot_id = line_state.shots[0].id;
 
-    let result = shot::delete_last_shot_and_section(state(&app), id, shot_id);
+    let result = shot::delete_last_shot_and_line(state(&app), id, shot_id);
     assert_success(&result);
-    assert!(get_section(state(&app), id).is_none());
+    assert!(get_line(state(&app), id).is_none());
 }
 
 #[test]
@@ -3861,41 +4651,44 @@ fn test_set_shot_kind_fails_missing() {
     let app = app_with_state();
     create_project(&app);
     let result = shot::set_shot_kind(state(&app), 0, 999, ShotKind::Jump);
-    assert_failure_contains(&result, "not found");
+    assert_failure_contains(&result, "That line no longer exists.");
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = shot::set_shot_kind(state(&app), id, 999, ShotKind::Jump);
+    assert_failure_contains(&result, "That shot no longer exists.");
 }
 
 #[test]
 fn test_set_shot_kind_sets_jump() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = shot::set_shot_kind(state(&app), id, 0, ShotKind::Jump);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots[0].kind, ShotKind::Jump);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots[0].kind, ShotKind::Jump);
 }
 
 #[test]
 fn test_set_shot_kind_sets_reference() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = shot::set_shot_kind(state(&app), id, 0, ShotKind::Reference);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots[0].kind, ShotKind::Reference);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots[0].kind, ShotKind::Reference);
 }
 
 #[test]
 fn test_set_shot_kind_back_to_normal() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     let _ = shot::set_shot_kind(state(&app), id, 0, ShotKind::Jump);
     let result = shot::set_shot_kind(state(&app), id, 0, ShotKind::Normal);
     assert_success(&result);
-    let section = get_section(state(&app), id).unwrap();
-    assert_eq!(section.shots[0].kind, ShotKind::Normal);
+    let line = get_line(state(&app), id).unwrap();
+    assert_eq!(line.shots[0].kind, ShotKind::Normal);
 }
 
 #[test]
@@ -3905,7 +4698,7 @@ fn test_set_shot_kind_undo_restores_previous_kind() {
     // NOT to Normal.
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(1.0)]);
     assert_success(&shot::set_shot_kind(state(&app), id, 0, ShotKind::Jump));
     assert_success(&shot::set_shot_kind(
         state(&app),
@@ -3916,9 +4709,9 @@ fn test_set_shot_kind_undo_restores_previous_kind() {
 
     assert_success(&history::undo_impl(state(&app).inner()));
 
-    let section = get_section(state(&app), id).unwrap();
+    let line = get_line(state(&app), id).unwrap();
     assert_eq!(
-        section.shots[0].kind,
+        line.shots[0].kind,
         ShotKind::Jump,
         "undo must restore the captured previous kind, not toggle to Normal"
     );
@@ -3929,35 +4722,61 @@ fn test_set_shot_kind_undo_restores_previous_kind() {
 #[test]
 fn test_merge_stations_fails_without_project() {
     let app = app_with_state();
-    let result = station::merge_stations(state(&app), StationRef::new(0, 0), StationRef::new(1, 0));
+    let result = station::merge_stations(
+        state(&app),
+        StationRef::new(0, 0),
+        StationRef::new(1, 0),
+        None,
+        None,
+    );
     assert_failure_contains(&result, "No project open");
 }
 
 #[test]
-fn test_merge_stations_fails_same_section() {
+fn test_merge_stations_fails_same_line() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let result = station::merge_stations(state(&app), StationRef::new(0, 0), StationRef::new(0, 1));
-    assert_failure_contains(&result, "same section");
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = station::merge_stations(
+        state(&app),
+        StationRef::new(0, 0),
+        StationRef::new(0, 1),
+        None,
+        None,
+    );
+    assert_failure_contains(&result, "same line");
 }
 
 #[test]
-fn test_merge_stations_success_between_sections() {
+fn test_merge_stations_success_between_lines() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let result = station::merge_stations(state(&app), StationRef::new(0, 1), StationRef::new(1, 0));
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = station::merge_stations(
+        state(&app),
+        StationRef::new(0, 1),
+        StationRef::new(1, 0),
+        None,
+        None,
+    );
     assert_success(&result);
+    // A merge is one shared station: both slots carry its id.
+    let project = state(&app).get_project_state().unwrap();
+    assert_eq!(
+        project.station_at(StationRef::new(0, 1)),
+        project.station_at(StationRef::new(1, 0))
+    );
+    let wire = get_project_state(&app).unwrap();
+    assert_eq!(wire.project.station_merges.len(), 1);
 }
 
 #[test]
 fn test_unmerge_stations_noop_success() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let result = station::unmerge_stations(state(&app), StationRef::new(0, 0));
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let result = station::unmerge_stations(state(&app), StationRef::new(0, 0), None, None);
     assert_success(&result);
 }
 
@@ -3965,24 +4784,96 @@ fn test_unmerge_stations_noop_success() {
 fn test_unmerge_stations_removes_merge() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
-    let _ = station::merge_stations(state(&app), StationRef::new(0, 1), StationRef::new(1, 0));
-    let result = station::unmerge_stations(state(&app), StationRef::new(0, 1));
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    assert_success(&station::merge_stations(
+        state(&app),
+        StationRef::new(0, 1),
+        StationRef::new(1, 0),
+        None,
+        None,
+    ));
+    let result = station::unmerge_stations(state(&app), StationRef::new(0, 1), None, None);
     assert_success(&result);
+    // The slot's line is detached: the two slots no longer share a station.
+    let project = state(&app).get_project_state().unwrap();
+    assert_ne!(
+        project.station_at(StationRef::new(0, 1)),
+        project.station_at(StationRef::new(1, 0))
+    );
+    let wire = get_project_state(&app).unwrap();
+    assert!(wire.project.station_merges.is_empty());
+}
+
+/// Review finding UX-4 and I-1: the Detach dialog's preview says what the
+/// line gets, and the detach gives exactly that: the merged line its own
+/// station back. Detaching the other line (the junction's own) keeps the
+/// junction on it and gives the merged line its station back all the same.
+#[test]
+fn test_preview_detach_line_names_what_the_detach_gives() {
+    let app = app_with_state();
+    create_project(&app);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
+    let before = state(&app).get_project_state().unwrap();
+    let (a1, b0) = (StationRef::new(0, 1), StationRef::new(1, 0));
+    let own = |p: &Project, slot| {
+        let id = p.station_at(slot).unwrap();
+        (id, p.stations[&id].name.clone())
+    };
+    let (a1_own, b0_own) = (own(&before, a1), own(&before, b0));
+    assert_success(&station::merge_stations(state(&app), a1, b0, None, None));
+    let previews = [
+        station::preview_detach_line(state(&app), a1, 0, None).unwrap(),
+        station::preview_detach_line(state(&app), a1, 1, None).unwrap(),
+    ];
+    let restored: Vec<_> = previews.iter().filter(|p| p.restored && !p.kept).collect();
+    assert_eq!(
+        restored.len(),
+        1,
+        "only the retired station's line gets it back itself: {previews:?}"
+    );
+    let (line, slot, was) = if previews[0].kept {
+        (1, b0, &b0_own)
+    } else {
+        (0, a1, &a1_own)
+    };
+    assert_eq!((restored[0].station_id, &restored[0].name), (was.0, &was.1));
+    let keeping: Vec<_> = previews.iter().filter(|p| p.kept).collect();
+    assert_eq!(
+        keeping.len(),
+        1,
+        "the junction's own line keeps it: {previews:?}"
+    );
+    assert_eq!((keeping[0].station_id, &keeping[0].name), (was.0, &was.1));
+    let other = if line == 0 { b0 } else { a1 };
+    assert_success(&station::unmerge_station_pair(
+        state(&app),
+        other,
+        slot,
+        None,
+        None,
+    ));
+    let after = state(&app).get_project_state().unwrap();
+    assert_eq!(
+        own(&after, slot),
+        was.clone(),
+        "the line has its own station back"
+    );
+    assert!(station::preview_detach_line(state(&app), slot, line, None).is_err());
 }
 
 #[test]
 fn test_set_zero_datum_success() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let gps = GpsCoordinates {
         latitude: 1.0,
         longitude: 2.0,
         depth_reference: 3.0,
     };
-    let result = station::set_zero_datum(state(&app), StationRef::new(0, 0), gps);
+    let result = station::set_zero_datum(state(&app), StationRef::new(0, 0), gps, None, None);
     assert_success(&result);
 }
 
@@ -3995,7 +4886,7 @@ fn test_set_zero_datum_fails_invalid_station() {
         longitude: 2.0,
         depth_reference: 3.0,
     };
-    let result = station::set_zero_datum(state(&app), StationRef::new(0, 99), gps);
+    let result = station::set_zero_datum(state(&app), StationRef::new(0, 99), gps, None, None);
     assert_failure_contains(&result, "does not exist");
 }
 
@@ -4003,7 +4894,7 @@ fn test_set_zero_datum_fails_invalid_station() {
 fn test_remove_zero_datum_fails_when_not_zero() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = station::remove_zero_datum(state(&app), StationRef::new(0, 0));
     assert_failure_contains(&result, "not a zero datum");
 }
@@ -4012,13 +4903,13 @@ fn test_remove_zero_datum_fails_when_not_zero() {
 fn test_remove_zero_datum_success() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let gps = GpsCoordinates {
         latitude: 1.0,
         longitude: 2.0,
         depth_reference: 3.0,
     };
-    let _ = station::set_zero_datum(state(&app), StationRef::new(0, 0), gps);
+    let _ = station::set_zero_datum(state(&app), StationRef::new(0, 0), gps, None, None);
     let result = station::remove_zero_datum(state(&app), StationRef::new(0, 0));
     assert_success(&result);
 }
@@ -4035,7 +4926,7 @@ fn test_move_station_fails_without_project() {
 }
 
 #[test]
-fn test_move_station_fails_invalid_section() {
+fn test_move_station_fails_invalid_line() {
     let app = app_with_state();
     create_project(&app);
     let result = station::move_station(
@@ -4043,14 +4934,14 @@ fn test_move_station_fails_invalid_section() {
         StationRef::new(99, 0),
         Coordinates::new(1.0, 1.0, 0.0),
     );
-    assert_failure_contains(&result, "Section not found");
+    assert_failure_contains(&result, "Line not found");
 }
 
 #[test]
 fn test_move_station_fails_invalid_index() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = station::move_station(
         state(&app),
         StationRef::new(0, 5),
@@ -4063,7 +4954,7 @@ fn test_move_station_fails_invalid_index() {
 fn test_move_station_success() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let result = station::move_station(
         state(&app),
         StationRef::new(0, 0),
@@ -4142,7 +5033,7 @@ fn test_track_imported_file_idempotent() {
     create_project(&app);
     let _ = import::track_imported_file(state(&app), "hash1".to_string());
     let _ = import::track_imported_file(state(&app), "hash1".to_string());
-    let project_state = project::get_project_state(state(&app)).unwrap();
+    let project_state = get_project_state(&app).unwrap();
     assert_eq!(project_state.project.imported_file_hashes.len(), 1);
 }
 
@@ -4180,10 +5071,39 @@ fn test_export_image_fails_no_project() {
 }
 
 #[test]
+fn test_export_value_histogram_needs_a_project_and_bins_its_stations() {
+    use crate::export::color_scale::ExportValueKind;
+    let app = app_with_state();
+    assert!(export::export_value_histogram_impl(
+        state(&app).inner(),
+        ExportValueKind::Depth,
+        16,
+        None
+    )
+    .is_err());
+    create_project(&app);
+    create_line_with_shots(&app, vec![shot_data(1.0), shot_data(2.0)]);
+    let depth =
+        export::export_value_histogram_impl(state(&app).inner(), ExportValueKind::Depth, 16, None)
+            .expect("depth histogram");
+    assert_eq!(depth.counts.len(), 16);
+    assert_eq!(depth.counts.iter().sum::<u32>(), 3, "one count per station");
+    let distance = export::export_value_histogram_impl(
+        state(&app).inner(),
+        ExportValueKind::Distance,
+        4,
+        None,
+    )
+    .expect("distance histogram");
+    assert_eq!(distance.counts.len(), 4);
+    assert_eq!(distance.min, 0.0);
+}
+
+#[test]
 fn test_export_csv_fails_when_directory_missing() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let missing_dir = dir.path().join("missing");
     let path = missing_dir.join("out.csv");
@@ -4196,7 +5116,7 @@ fn test_export_csv_fails_when_directory_missing() {
 fn test_export_json_fails_when_directory_missing() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let missing_dir = dir.path().join("missing");
     let path = missing_dir.join("out.json");
@@ -4209,7 +5129,7 @@ fn test_export_json_fails_when_directory_missing() {
 fn test_export_image_fails_when_directory_missing() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let missing_dir = dir.path().join("missing");
     let path = missing_dir.join("out.svg");
@@ -4227,7 +5147,7 @@ fn test_export_image_refuses_to_overwrite_open_project_file() {
     // that path before any write, leaving the project file intact.
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let saved_path = save_project_to_temp(&app, &dir);
 
@@ -4258,7 +5178,7 @@ fn test_export_image_refuses_to_overwrite_the_plnx_sibling() {
     // guard exists for, and which the export fuzzer drives.
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let saved_path = save_project_to_temp(&app, &dir);
     let plnx = saved_path.with_extension("plnx");
@@ -4291,7 +5211,7 @@ fn test_text_exports_refuse_to_overwrite_the_plnx_sibling() {
     // a regression that narrowed THEIR guard would otherwise go unnoticed.
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let saved_path = save_project_to_temp(&app, &dir);
     let plnx = saved_path.with_extension("plnx");
@@ -4318,7 +5238,7 @@ fn test_text_exports_refuse_to_overwrite_open_project_file() {
     // reject before any write, leaving the DB bytes byte-for-byte intact.
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let saved_path = save_project_to_temp(&app, &dir);
     let before = fs::read(&saved_path).unwrap();
@@ -4345,7 +5265,7 @@ fn test_text_exports_refuse_to_overwrite_open_project_file() {
 fn test_export_image_rejects_zero_dpi() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("out.png");
     let mut options = crate::export::ExportImageOptions::default();
@@ -4360,7 +5280,7 @@ fn test_export_image_rejects_zero_dpi() {
 fn test_export_json_overwrites_existing_file() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("out.json");
     fs::write(&path, "sentinel").unwrap();
@@ -4374,7 +5294,7 @@ fn test_export_json_overwrites_existing_file() {
 fn test_export_csv_success_creates_file() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("out.csv");
     export::export_csv(state(&app), path.clone()).unwrap();
@@ -4385,7 +5305,7 @@ fn test_export_csv_success_creates_file() {
 fn test_export_json_success_creates_file() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("out.json");
     export::export_json(state(&app), path.clone()).unwrap();
@@ -4396,7 +5316,7 @@ fn test_export_json_success_creates_file() {
 fn test_export_image_success_creates_file() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(1.0)]);
+    create_line_with_shots(&app, vec![shot_data(1.0)]);
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("out.svg");
     let mut options = crate::export::ExportImageOptions::default();
@@ -4422,10 +5342,10 @@ fn test_export_roundtrip_includes_reference_and_comment() {
         comment: Some("note,with comma".to_string()),
         ..Default::default()
     };
-    let section_id = create_section_with_shots(&app, vec![shot]);
+    let line_id = create_line_with_shots(&app, vec![shot]);
     assert_success(&shot::set_shot_kind(
         state(&app),
-        section_id,
+        line_id,
         0,
         ShotKind::Jump,
     ));
@@ -4438,7 +5358,7 @@ fn test_export_roundtrip_includes_reference_and_comment() {
     export::export_json(state(&app), json_path.clone()).unwrap();
 
     let csv_contents = fs::read_to_string(&csv_path).unwrap();
-    assert!(csv_contents.contains("section_id,section_name"));
+    assert!(csv_contents.starts_with("line,from,to,from_id,to_id,"));
     assert!(csv_contents.contains("\"note,with comma\""));
     // #27 replaced the boolean `is_reference` column with the 3-way `kind`,
     // so the export now names the kind instead of emitting "true".
@@ -4447,7 +5367,7 @@ fn test_export_roundtrip_includes_reference_and_comment() {
 
     let json_contents = fs::read_to_string(&json_path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_contents).unwrap();
-    let shot_json = &parsed["sections"][0]["shots"][0];
+    let shot_json = &parsed["lines"][0]["shots"][0];
     assert_eq!(shot_json["kind"], "Jump");
     assert_eq!(shot_json["comment"], "note,with comma");
     assert!(shot_json["lrud"].is_array());
@@ -4540,7 +5460,7 @@ fn test_fetch_tile_cache_hit_returns_data() {
         let mut guard = cache.lock().unwrap();
         *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
         let c = guard.as_mut().unwrap();
-        c.put_granted("esri", 1, 2, 3, b"data", "image/png")
+        c.put_granted("mapbox", 1, 2, 3, b"data", "image/png")
             .unwrap();
     }
     // Through the impl, not the command: the command takes a concrete
@@ -4549,13 +5469,256 @@ fn test_fetch_tile_cache_hit_returns_data() {
     let bytes = tauri::async_runtime::block_on(cache::fetch_tile_impl(
         None,
         state(&app).inner(),
-        "esri".to_string(),
+        "mapbox".to_string(),
         1,
         2,
         3,
     ))
     .unwrap();
     assert_eq!(bytes, b"data");
+}
+
+/// A provider from `map.custom_providers` serves through the same command, so
+/// a provider added in Settings works on Android (which uses this path) too.
+#[test]
+fn test_fetch_tile_serves_a_custom_provider_from_config() {
+    let app = app_with_state();
+    let entry = crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled: true,
+        cache_ttl_days: None,
+        id: "custom-a".to_string(),
+        name: "Imagery".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    };
+    let namespace = entry.tile_namespace();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![entry];
+            Ok(())
+        })
+        .unwrap();
+    let cache = state(&app).tile_cache();
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        let tiles = guard.as_mut().unwrap();
+        tiles
+            .put_granted(&namespace, 1, 2, 3, b"custom", "image/png")
+            .unwrap();
+        // A tile stored under a different revision of the same id (the
+        // provider before an edit re-pointed it) is never served.
+        tiles
+            .put_granted("custom-a@00000000", 1, 2, 4, b"old", "image/png")
+            .unwrap();
+    }
+    let fetch = |x: u32| {
+        tauri::async_runtime::block_on(cache::fetch_tile_impl(
+            None,
+            state(&app).inner(),
+            "custom-a".to_string(),
+            1,
+            2,
+            x,
+        ))
+    };
+    assert_eq!(fetch(3).unwrap(), b"custom");
+    assert!(fetch(4).is_err(), "the old revision's tile is not served");
+}
+
+/// Saving a re-pointed provider frees its old revision's tiles; a rename keeps
+/// them (the namespace did not move), and another provider's are untouched.
+#[test]
+fn test_saving_a_repointed_provider_drops_its_old_tiles_and_a_rename_keeps_them() {
+    let app = app_with_state();
+    let entry = |id: &str, url: &str| crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled: true,
+        cache_ttl_days: None,
+        id: id.to_string(),
+        name: "Imagery".to_string(),
+        url_template: url.to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    };
+    let a = entry("custom-a", "https://a.example.invalid/{z}/{x}/{y}");
+    let b = entry("custom-b", "https://b.example.invalid/{z}/{x}/{y}");
+    let (a_ns, b_ns) = (a.tile_namespace(), b.tile_namespace());
+    let (a_seed, b_seed) = (a.clone(), b.clone());
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![a_seed, b_seed];
+            Ok(())
+        })
+        .unwrap();
+    let cache = state(&app).tile_cache();
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        let tiles = guard.as_mut().unwrap();
+        tiles
+            .put_granted(&a_ns, 1, 0, 0, b"a", "image/png")
+            .unwrap();
+        tiles
+            .put_granted(&b_ns, 1, 0, 0, b"b", "image/png")
+            .unwrap();
+    }
+    let has = |namespace: &str| {
+        cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .has_fresh_tile(namespace, 1, 0, 0)
+    };
+
+    let mut renamed = a.clone();
+    renamed.name = "Renamed".to_string();
+    let b_kept = b.clone();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![renamed, b_kept];
+            Ok(())
+        })
+        .unwrap();
+    assert!(has(&a_ns), "a rename keeps the cached imagery");
+
+    let mut repointed = a;
+    repointed.url_template = "https://a2.example.invalid/{z}/{x}/{y}".to_string();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![repointed, b];
+            Ok(())
+        })
+        .unwrap();
+    assert!(!has(&a_ns), "the old revision's tiles are gone");
+    assert!(has(&b_ns), "another provider's tiles stay");
+}
+
+fn uncached_test_entry(cache_enabled: bool) -> crate::config::CustomTileProviderConfig {
+    crate::config::CustomTileProviderConfig {
+        preset: None,
+        cache_enabled,
+        cache_ttl_days: None,
+        id: "custom-a".to_string(),
+        name: "Imagery".to_string(),
+        url_template: "https://imagery.example.invalid/{z}/{x}/{y}".to_string(),
+        api_key: String::new(),
+        attribution: String::new(),
+        tile_size: 256,
+        min_zoom: 0,
+        max_zoom: 19,
+        attribution_notice: None,
+        attribution_url: None,
+        service_info_url: None,
+        tilemap_url_template: None,
+    }
+}
+
+/// Turning a provider's caching off and saving drops its tiles at once, and a
+/// tile that arrives afterwards (a fetch that started before the save) is not
+/// stored: the save applies the provider's new retention to the open cache.
+#[test]
+fn test_saving_caching_off_drops_a_providers_tiles_and_stores_no_more() {
+    let app = app_with_state();
+    let on = uncached_test_entry(true);
+    let namespace = on.tile_namespace();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![on];
+            Ok(())
+        })
+        .unwrap();
+    let cache = state(&app).tile_cache();
+    {
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        guard
+            .as_mut()
+            .unwrap()
+            .put_granted(&namespace, 1, 0, 0, b"a", "image/png")
+            .unwrap();
+    }
+    let held = || {
+        cache
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .get_stats()
+            .tile_count
+    };
+    assert_eq!(held(), 1);
+
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![uncached_test_entry(false)];
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(held(), 0, "its tiles go on save");
+    cache
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .put_granted(&namespace, 1, 0, 1, b"late", "image/png")
+        .unwrap();
+    assert_eq!(held(), 0, "and a late tile is not stored");
+}
+
+/// With a provider's caching off, a tile request never answers from the
+/// cache, even when it holds one (stored before the setting changed).
+#[test]
+fn test_fetch_tile_skips_the_cache_for_a_provider_with_caching_off() {
+    let app = app_with_state();
+    let off = uncached_test_entry(false);
+    let namespace = off.tile_namespace();
+    state(&app)
+        .modify_config(|config| {
+            config.map.custom_providers = vec![off];
+            Ok(())
+        })
+        .unwrap();
+    {
+        // A cache opened without the retention, so it holds the tile.
+        let cache = state(&app).tile_cache();
+        let mut guard = cache.lock().unwrap();
+        *guard = Some(crate::cache::TileCache::in_memory(1, 30).unwrap());
+        guard
+            .as_mut()
+            .unwrap()
+            .put_granted(&namespace, 1, 2, 3, b"stored", "image/png")
+            .unwrap();
+    }
+    let result = tauri::async_runtime::block_on(cache::fetch_tile_impl(
+        None,
+        state(&app).inner(),
+        "custom-a".to_string(),
+        1,
+        2,
+        3,
+    ));
+    assert!(
+        result.is_err(),
+        "the stored tile is not served; the (unreachable) network is asked"
+    );
 }
 
 #[test]
@@ -4577,25 +5740,25 @@ fn test_fetch_tile_unknown_provider_errors() {
 #[test]
 fn test_get_project_warnings_empty_when_no_project() {
     let app = app_with_state();
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.is_empty());
 }
 
 #[test]
 fn test_get_project_warnings_detects_zero_length() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(0.0)]);
+    let project = project_with_line(vec![shot_data(0.0)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "ZERO_LENGTH"));
 }
 
 #[test]
 fn test_get_project_warnings_detects_negative_length() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(-1.0)]);
+    let project = project_with_line(vec![shot_data(-1.0)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LENGTH"));
 }
 
@@ -4603,8 +5766,8 @@ fn test_get_project_warnings_detects_negative_length() {
 fn test_get_project_warnings_detects_short_shot() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(0.05)]);
-    let warnings = validation::get_project_warnings(state(&app));
+    create_line_with_shots(&app, vec![shot_data(0.05)]);
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "SHORT_SHOT"));
 }
 
@@ -4612,17 +5775,17 @@ fn test_get_project_warnings_detects_short_shot() {
 fn test_get_project_warnings_detects_long_shot() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data(100.0)]);
-    let warnings = validation::get_project_warnings(state(&app));
+    create_line_with_shots(&app, vec![shot_data(100.0)]);
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "LONG_SHOT"));
 }
 
 #[test]
 fn test_get_project_warnings_orders_error_before_warning() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(0.0), shot_data(0.05)]);
+    let project = project_with_line(vec![shot_data(0.0), shot_data(0.05)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(!warnings.is_empty());
     assert_eq!(warnings[0].severity, crate::core::WarningSeverity::Error);
 }
@@ -4630,37 +5793,36 @@ fn test_get_project_warnings_orders_error_before_warning() {
 #[test]
 fn test_get_project_warnings_includes_shot_index() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(0.0), shot_data(0.0)]);
+    let project = project_with_line(vec![shot_data(0.0), shot_data(0.0)]);
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.shot_index == 0));
     assert!(warnings.iter().any(|w| w.shot_index == 1));
 }
 
 #[test]
-fn test_get_project_warnings_multiple_sections_sorted_by_section_id() {
+fn test_get_project_warnings_multiple_lines_sorted_by_line_id() {
     let app = app_with_state();
-    let mut project = Project::new("Test Cave".to_string(), None);
-    project.add_section(SectionData {
-        shots: vec![shot_data(0.0)],
-        ..Default::default()
-    });
-    project.add_section(SectionData {
-        shots: vec![shot_data(0.0)],
-        ..Default::default()
-    });
+    let mut project = Project::new("Test Cave", None);
+    add_free_line(&mut project, LineMeta::default(), vec![shot_data(0.0)], 0.0);
+    add_free_line(
+        &mut project,
+        LineMeta::default(),
+        vec![shot_data(0.0)],
+        10.0,
+    );
     set_project_for_tests(&app, project);
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     assert!(warnings.len() >= 2);
-    assert!(warnings[0].section_id <= warnings[1].section_id);
+    assert!(warnings[0].line_id <= warnings[1].line_id);
 }
 
 #[test]
 fn test_get_project_warnings_detects_large_depth_change() {
     let app = app_with_state();
     create_project(&app);
-    create_section_with_shots(&app, vec![shot_data_with_depth(5.0, 0.0, 20.0)]);
-    let warnings = validation::get_project_warnings(state(&app));
+    create_line_with_shots(&app, vec![shot_data_with_depth(5.0, 0.0, 20.0)]);
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "LARGE_DEPTH_CHANGE"));
 }
 
@@ -4680,11 +5842,11 @@ fn test_unresolve_warning_fails_without_db() {
 
 #[test]
 fn test_resolve_warning_marks_resolved_in_list() {
-    let project = project_with_section(vec![shot_data(0.1)]);
+    let project = project_with_line(vec![shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     let warning = warnings
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -4693,14 +5855,14 @@ fn test_resolve_warning_marks_resolved_in_list() {
 
     validation::resolve_warning(
         state(&app),
-        warning.section_id,
+        warning.line_id,
         warning.shot_id,
         warning.code.clone(),
         Some("ack".to_string()),
     )
     .unwrap();
 
-    let warnings_after = validation::get_project_warnings(state(&app));
+    let warnings_after = get_project_warnings(&app);
     let warning_after = warnings_after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -4725,19 +5887,19 @@ fn test_resolve_warning_refuses_when_shot_missing() {
     // Issue #57 (Item 8): with a project open, resolving a warning for a shot
     // that does not exist must be refused (no stable identity to bind), and no
     // position-keyed row may be written.
-    let project = project_with_section(vec![shot_data(0.1)]);
+    let project = project_with_line(vec![shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
 
-    // A shot_id that does not exist in the section.
+    // A shot_id that does not exist in the line.
     let result = validation::resolve_warning(
         state(&app),
-        warning.section_id,
+        warning.line_id,
         warning.shot_id + 9999,
         "SHORT_SHOT".to_string(),
         None,
@@ -4755,33 +5917,28 @@ fn test_resolve_warning_refuses_when_shot_missing() {
 
 #[test]
 fn test_unresolve_warning_clears_resolved_flag() {
-    let project = project_with_section(vec![shot_data(0.1)]);
+    let project = project_with_line(vec![shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
 
     validation::resolve_warning(
         state(&app),
-        warning.section_id,
+        warning.line_id,
         warning.shot_id,
         warning.code.clone(),
         None,
     )
     .unwrap();
 
-    validation::unresolve_warning(
-        state(&app),
-        warning.section_id,
-        warning.shot_id,
-        warning.code,
-    )
-    .unwrap();
+    validation::unresolve_warning(state(&app), warning.line_id, warning.shot_id, warning.code)
+        .unwrap();
 
-    let warnings_after = validation::get_project_warnings(state(&app));
+    let warnings_after = get_project_warnings(&app);
     let warning_after = warnings_after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -4793,13 +5950,12 @@ fn test_unresolve_warning_clears_resolved_flag() {
 fn test_resolved_warning_follows_shot_uuid_after_id_change() {
     // Issue #57: an ignore is keyed by the shot's stable UUID, so it stays
     // bound to the same shot even after a structural edit renumbers shot_id
-    // (e.g. inserting a shot earlier in the section).
-    let mut project = project_with_section(vec![shot_data(0.1)]);
-    project.ensure_shot_uuids();
+    // (e.g. inserting a shot earlier in the line).
+    let project = project_with_line(vec![shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -4808,22 +5964,22 @@ fn test_resolved_warning_follows_shot_uuid_after_id_change() {
 
     validation::resolve_warning(
         state(&app),
-        warning.section_id,
+        warning.line_id,
         warning.shot_id,
-        warning.code.clone(),
+        warning.code,
         None,
     )
     .unwrap();
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .any(|w| w.code == "SHORT_SHOT" && w.is_resolved));
 
     // Drift the unstable shot_id (mimicking an insert/reload) but keep the UUID.
     let mut renumbered = state(&app).inner().get_project_state().unwrap();
-    renumbered.sections[0].shots[0].id = original_shot_id + 1000;
+    renumbered.lines_mut()[0].shots[0].id = original_shot_id + 1000;
     state(&app).inner().set_project_for_tests(renumbered);
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let w = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -4839,15 +5995,14 @@ fn test_resolved_warning_follows_shot_uuid_after_id_change() {
 #[test]
 fn test_resolved_warning_legacy_position_fallback_matches_uuid_shot() {
     // Issue #57: a pre-v8 (or pre-v6) suppression row carries no shot_uuid and is
-    // keyed by (section_id, shot_id) position. After load the shot has a freshly
+    // keyed by (line_id, shot_id) position. After load the shot has a freshly
     // minted in-memory UUID, but the legacy row must still suppress it - without
     // the position fallback a pre-v6 file's ignores would be silently lost.
-    let mut project = project_with_section(vec![shot_data(0.1)]);
-    project.ensure_shot_uuids();
+    let project = project_with_line(vec![shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
@@ -4861,16 +6016,16 @@ fn test_resolved_warning_legacy_position_fallback_matches_uuid_shot() {
     state(&app)
         .inner()
         .save_resolved_warning(&crate::persistence::ResolvedWarning {
-            section_id: warning.section_id,
+            line_id: warning.line_id,
             shot_id: warning.shot_id,
-            warning_code: warning.code.clone(),
+            warning_code: warning.code,
             resolved_at: chrono::Utc::now(),
             resolved_comment: None,
             shot_uuid: None,
         })
         .unwrap();
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let w = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -4887,11 +6042,11 @@ fn test_is_resolved_for_matches_uuid_and_legacy_position_branches() {
     // refactor in compute_project_warnings: a UUID-keyed row suppresses via the
     // UUID branch, and a legacy NULL-uuid row suppresses via the position-fallback
     // branch. Both branches must light up `is_resolved` and only for their shot.
-    let project = project_with_section(vec![shot_data(0.1), shot_data(0.1)]);
+    let project = project_with_line(vec![shot_data(0.1), shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warnings = validation::get_project_warnings(state(&app));
+    let warnings = get_project_warnings(&app);
     let mut zero: Vec<_> = warnings
         .into_iter()
         .filter(|w| w.code == "SHORT_SHOT")
@@ -4909,7 +6064,7 @@ fn test_is_resolved_for_matches_uuid_and_legacy_position_branches() {
     state(&app)
         .inner()
         .save_resolved_warning(&crate::persistence::ResolvedWarning {
-            section_id: shot_uuid_hit.section_id,
+            line_id: shot_uuid_hit.line_id,
             shot_id: shot_uuid_hit.shot_id,
             warning_code: "SHORT_SHOT".to_string(),
             resolved_at: chrono::Utc::now(),
@@ -4917,11 +6072,11 @@ fn test_is_resolved_for_matches_uuid_and_legacy_position_branches() {
             shot_uuid: Some(uuid),
         })
         .unwrap();
-    // Position-fallback branch: a legacy NULL-uuid row keyed by (section, shot).
+    // Position-fallback branch: a legacy NULL-uuid row keyed by (line, shot).
     state(&app)
         .inner()
         .save_resolved_warning(&crate::persistence::ResolvedWarning {
-            section_id: shot_pos_hit.section_id,
+            line_id: shot_pos_hit.line_id,
             shot_id: shot_pos_hit.shot_id,
             warning_code: "SHORT_SHOT".to_string(),
             resolved_at: chrono::Utc::now(),
@@ -4930,7 +6085,7 @@ fn test_is_resolved_for_matches_uuid_and_legacy_position_branches() {
         })
         .unwrap();
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let a = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT" && w.shot_id == shot_uuid_hit.shot_id)
@@ -4954,20 +6109,19 @@ fn test_resolved_warning_survives_save() {
     // Issue #57 regression: resolved (ignored) warnings live in their own table,
     // not the Project model, so the save pipeline (temp file + atomic rename)
     // used to drop them. A save must carry them over so an ignore persists.
-    let mut project = project_with_section(vec![shot_data(0.1)]);
-    project.ensure_shot_uuids();
+    let project = project_with_line(vec![shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "SHORT_SHOT")
         .expect("short shot warning");
     validation::resolve_warning(
         state(&app),
-        warning.section_id,
+        warning.line_id,
         warning.shot_id,
-        warning.code.clone(),
+        warning.code,
         None,
     )
     .unwrap();
@@ -4976,7 +6130,7 @@ fn test_resolved_warning_survives_save() {
     let dir = tempfile::tempdir().unwrap();
     let _saved = save_project_to_temp(&app, &dir);
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let w = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -4988,54 +6142,55 @@ fn test_resolved_warning_survives_save() {
 }
 
 #[test]
-fn test_save_keeps_other_ignores_when_a_section_was_deleted() {
-    // Regression (#57 review): a resolved_warnings row for a deleted section is
-    // orphaned in the DB (delete_section is in-memory and never prunes the
+fn test_save_keeps_other_ignores_when_a_line_was_deleted() {
+    // Regression (#57 review): a resolved_warnings row for a deleted line is
+    // orphaned in the DB (delete_line is in-memory and never prunes the
     // table). The save carry-over must skip it instead of letting one FK-violating
     // row abort the whole transaction and silently drop every other ignore.
-    let mut project = Project::new("Test Cave".to_string(), None);
-    for (name, color) in [("A", "#4ecdc4"), ("B", "#ff6b6b")] {
-        project.add_section(SectionData {
-            name: Some(name.to_string()),
-            surveyor: None,
-            date: None,
+    let mut project = Project::new("Test Cave", None);
+    for (x, (name, color)) in [("A", "#4ecdc4"), ("B", "#ff6b6b")].into_iter().enumerate() {
+        let line_meta = LineMeta {
             color: color.to_string(),
-            direction: None,
-            quality: 1.0,
-            shots: vec![shot_data(0.1)], // short-shot → SHORT_SHOT warning
-        });
+            ..meta(name)
+        };
+        // short-shot → SHORT_SHOT warning
+        add_free_line(
+            &mut project,
+            line_meta,
+            vec![shot_data(0.1)],
+            x as f64 * 10.0,
+        );
     }
-    project.ensure_shot_uuids();
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    // Ignore the SHORT_SHOT warning in each section.
-    let zero: Vec<_> = validation::get_project_warnings(state(&app))
+    // Ignore the SHORT_SHOT warning in each line.
+    let zero: Vec<_> = get_project_warnings(&app)
         .into_iter()
         .filter(|w| w.code == "SHORT_SHOT")
         .collect();
-    assert_eq!(zero.len(), 2, "expected a short-shot warning per section");
+    assert_eq!(zero.len(), 2, "expected a short-shot warning per line");
     for w in &zero {
-        validation::resolve_warning(state(&app), w.section_id, w.shot_id, w.code.clone(), None)
+        validation::resolve_warning(state(&app), w.line_id, w.shot_id, w.code.clone(), None)
             .unwrap();
     }
-    let surviving_section = zero[1].section_id;
+    let surviving_line = zero[1].line_id;
 
-    // Delete the first section - its resolved_warnings row is now orphaned.
-    assert_success(&section::delete_section(state(&app), zero[0].section_id));
+    // Delete the first line - its resolved_warnings row is now orphaned.
+    assert_success(&line::delete_line(state(&app), zero[0].line_id));
 
-    // Save, then confirm the surviving section's ignore is still resolved.
+    // Save, then confirm the surviving line's ignore is still resolved.
     let dir = tempfile::tempdir().unwrap();
     let _ = save_project_to_temp(&app, &dir);
 
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let surviving = after
         .iter()
-        .find(|w| w.section_id == surviving_section && w.code == "SHORT_SHOT")
-        .expect("surviving section's short-shot warning");
+        .find(|w| w.line_id == surviving_line && w.code == "SHORT_SHOT")
+        .expect("surviving line's short-shot warning");
     assert!(
         surviving.is_resolved,
-        "an ignore in a surviving section must not be lost because another section was deleted"
+        "an ignore in a surviving line must not be lost because another line was deleted"
     );
 }
 
@@ -5045,20 +6200,20 @@ fn test_save_preserves_by_uuid_ignore_when_a_renumber_lands_another_shot_on_its_
     // stored at A's old position. A renumber later moves A to a new position and
     // lands a DIFFERENT shot B on A's old position; B then gets ignored at that
     // stale position+code. On save, the carry-over re-derives each by-UUID row's
-    // (section_id, shot_id) from the live shot's CURRENT position, so A's ignore
-    // and B's ignore never collide on UNIQUE(section_id, shot_id, warning_code)
+    // (line_id, shot_id) from the live shot's CURRENT position, so A's ignore
+    // and B's ignore never collide on UNIQUE(line_id, shot_id, warning_code)
     // and both survive. Without the remap, INSERT OR REPLACE would overwrite A.
-    let project = project_with_section(vec![shot_data(0.1), shot_data(0.1)]);
+    let project = project_with_line(vec![shot_data(0.1), shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
     // The two loaded shots, each with a stable UUID.
     let loaded = state(&app).inner().get_project_state().unwrap();
-    let shot_a = loaded.sections[0].shots[0].clone();
-    let shot_b = loaded.sections[0].shots[1].clone();
-    let section_id = loaded.sections[0].id;
-    let uuid_a = shot_a.uuid.clone().expect("shot A uuid");
-    let uuid_b = shot_b.uuid.clone().expect("shot B uuid");
+    let shot_a = loaded.lines()[0].shots[0].clone();
+    let shot_b = loaded.lines()[0].shots[1].clone();
+    let line_id = loaded.lines()[0].id;
+    let uuid_a = shot_a.uuid.clone();
+    let uuid_b = shot_b.uuid.clone();
     assert_ne!(shot_a.id, shot_b.id);
 
     // Seed the stale state directly: A's by-UUID ignore lives at A's ORIGINAL
@@ -5067,7 +6222,7 @@ fn test_save_preserves_by_uuid_ignore_when_a_renumber_lands_another_shot_on_its_
         state(&app)
             .inner()
             .save_resolved_warning(&crate::persistence::ResolvedWarning {
-                section_id,
+                line_id,
                 shot_id,
                 warning_code: "SHORT_SHOT".to_string(),
                 resolved_at: chrono::Utc::now(),
@@ -5080,8 +6235,8 @@ fn test_save_preserves_by_uuid_ignore_when_a_renumber_lands_another_shot_on_its_
     // Renumber: swap the shot order so A now sits at B's old position and B at
     // A's old position. The carry-over derives live positions from sequence
     // order, so A's stored shot_id (== shot_a.id, now occupied by B) is stale.
-    let mut renumbered = loaded.clone();
-    renumbered.sections[0].shots.swap(0, 1);
+    let mut renumbered = loaded;
+    renumbered.lines_mut()[0].shots.swap(0, 1);
     state(&app).inner().set_project_for_tests(renumbered);
 
     // Save: rebuilds the .stalx and re-applies the carried-over ignores.
@@ -5109,45 +6264,58 @@ fn test_save_drops_deleted_shots_ignore_without_clobbering_the_survivor() {
     // Issue #57 (review regression): when a shot is deleted, its by-UUID
     // resolved_warnings row is orphaned (delete_shot is in-memory only and never
     // prunes the table). The surviving successor shifts down into the deleted
-    // shot's old position, so on save it re-derives to that same (section_id,
+    // shot's old position, so on save it re-derives to that same (line_id,
     // shot_id). If the dead row were carried over at its stale id, the two would
-    // collide on UNIQUE(section_id, shot_id, warning_code) and INSERT OR REPLACE
+    // collide on UNIQUE(line_id, shot_id, warning_code) and INSERT OR REPLACE
     // would - depending on insert order - drop the SURVIVOR's still-valid ignore.
-    // The carry-over must DROP the dead (UUID-not-live) row so the survivor's
-    // ignore always persists and dead rows don't accumulate.
-    let project = project_with_section(vec![shot_data(0.1), shot_data(0.1)]);
+    // The survivor's ignore always persists, and dead rows don't accumulate. On
+    // the station graph a row is keyed by uuid, and the deleted shot's is not
+    // dead while the saved undo history can bring the shot back
+    // (F-command-parity-2): it is kept, and undoing the delete after a reopen
+    // finds it. A row whose shot nothing can bring back is still pruned.
+    let project = project_with_line(vec![shot_data(0.1), shot_data(0.1)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
     // Ignore BOTH shots' SHORT_SHOT warnings (stored by UUID at positions 0 & 1).
-    let zero: Vec<_> = validation::get_project_warnings(state(&app))
+    let zero: Vec<_> = get_project_warnings(&app)
         .into_iter()
         .filter(|w| w.code == "SHORT_SHOT")
         .collect();
     assert_eq!(zero.len(), 2, "expected a short-shot warning per shot");
     for w in &zero {
-        validation::resolve_warning(state(&app), w.section_id, w.shot_id, w.code.clone(), None)
+        validation::resolve_warning(state(&app), w.line_id, w.shot_id, w.code.clone(), None)
             .unwrap();
     }
 
     let loaded = state(&app).inner().get_project_state().unwrap();
-    let section_id = loaded.sections[0].id;
-    let shot_a_id = loaded.sections[0].shots[0].id;
-    let survivor_uuid = loaded.sections[0].shots[1]
-        .uuid
-        .clone()
-        .expect("survivor uuid");
+    let line_id = loaded.lines()[0].id;
+    let shot_a_id = loaded.lines()[0].shots[0].id;
+    let deleted_uuid = loaded.lines()[0].shots[0].uuid.clone();
+    let survivor_uuid = loaded.lines()[0].shots[1].uuid.clone();
+    // A dead row: its shot is in neither the survey nor the history.
+    state(&app)
+        .inner()
+        .save_resolved_warning(&crate::persistence::ResolvedWarning {
+            line_id,
+            shot_id: shot_a_id,
+            warning_code: "SHORT_SHOT".to_string(),
+            resolved_at: chrono::Utc::now(),
+            resolved_comment: None,
+            shot_uuid: Some("no-such-shot".to_string()),
+        })
+        .unwrap();
 
     // Delete the first shot. The successor shifts into its index/position, so the
     // orphaned by-UUID row for the deleted shot now shares the survivor's new
     // position. (No datums → not frozen → delete succeeds.)
-    assert_success(&shot::delete_shot(state(&app), section_id, shot_a_id));
+    assert_success(&shot::delete_shot(state(&app), line_id, shot_a_id));
 
     let dir = tempfile::tempdir().unwrap();
-    let _ = save_project_to_temp(&app, &dir);
+    let saved = save_project_to_temp(&app, &dir);
 
     // The survivor's ignore must persist...
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     let survivor = after
         .iter()
         .find(|w| w.code == "SHORT_SHOT")
@@ -5156,32 +6324,56 @@ fn test_save_drops_deleted_shots_ignore_without_clobbering_the_survivor() {
         survivor.is_resolved,
         "the surviving shot's ignore must not be clobbered by the deleted shot's dead row"
     );
-    // ...and the deleted shot's dead row must have been pruned (one row, keyed to
-    // the survivor), so dead rows don't accumulate across saves.
-    let rows = state(&app).inner().load_resolved_warnings().unwrap();
+    // ...the dead row must have been pruned from the file, so dead rows don't
+    // accumulate across saves, while the deleted shot's row stays: the undo
+    // history the file holds can bring that shot back. The ignores ride the
+    // `.stalx` itself now (plan 6.5).
+    let mut rows: Vec<String> = decode_v2(&saved)
+        .extras
+        .ignored_warnings
+        .into_iter()
+        .map(|w| w.shot)
+        .collect();
+    rows.sort();
+    let mut expected = vec![deleted_uuid, survivor_uuid];
+    expected.sort();
     assert_eq!(
-        rows.len(),
-        1,
-        "the deleted shot's dead resolved row must be pruned"
+        rows, expected,
+        "the survivor's row and the restorable deleted shot's, never the dead one"
     );
+    // A reopen reads them back; the survivor's still matches, and undoing the
+    // delete brings the deleted shot back still ignored.
+    let reopened = app_with_state();
+    assert_success(&open_project(state(&reopened), saved));
+    let after = get_project_warnings(&reopened);
+    assert!(after
+        .iter()
+        .any(|w| w.code == "SHORT_SHOT" && w.is_resolved));
     assert_eq!(
-        rows[0].shot_uuid.as_deref(),
-        Some(survivor_uuid.as_str()),
-        "the surviving row must be the survivor's by-UUID ignore"
+        state(&reopened)
+            .inner()
+            .load_resolved_warnings()
+            .unwrap()
+            .len(),
+        2
     );
+    assert_success(&history::undo(state(&reopened)));
+    let after = get_project_warnings(&reopened);
+    let short: Vec<_> = after.iter().filter(|w| w.code == "SHORT_SHOT").collect();
+    assert_eq!(short.len(), 2);
+    assert!(short.iter().all(|w| w.is_resolved));
 }
 
 #[test]
 fn test_project_validation_drives_warnings_and_persists() {
     // Per-project validation (#57): warnings use the project's own thresholds,
     // and those thresholds survive a save into the .stalx.
-    let mut project = project_with_section(vec![shot_data(1.0)]);
-    project.ensure_shot_uuids();
+    let project = project_with_line(vec![shot_data(1.0)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
     // A 1.0 m shot is not short under the default 0.3 m minimum.
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .all(|w| w.code != "SHORT_SHOT"));
 
@@ -5197,15 +6389,15 @@ fn test_project_validation_drives_warnings_and_persists() {
     ));
 
     // Now it's flagged - warnings use the PROJECT's thresholds, not the global.
-    assert!(validation::get_project_warnings(state(&app))
+    assert!(get_project_warnings(&app)
         .iter()
         .any(|w| w.code == "SHORT_SHOT"));
 
     // Save, then reopen the .stalx fresh: the thresholds (and name) persisted.
     let dir = tempfile::tempdir().unwrap();
     let saved = save_project_to_temp(&app, &dir);
-    let reopened = Database::open(&saved).unwrap().load_project().unwrap();
-    assert_eq!(reopened.validation.warn_shot_length_min, 2.0);
+    let reopened = read_v2(&saved);
+    assert_eq!(reopened.settings.validation.warn_shot_length_min, 2.0);
     assert_eq!(reopened.name, "Renamed Cave");
 }
 
@@ -5214,8 +6406,7 @@ fn test_update_project_settings_is_undoable() {
     // The settings change must be its own undo entry (#57 review). Otherwise
     // undoing an unrelated edit made earlier would silently revert the
     // name/validation back to whatever the edit's snapshot captured.
-    let mut project = project_with_section(vec![shot_data(1.0)]);
-    project.ensure_shot_uuids();
+    let project = project_with_line(vec![shot_data(1.0)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
@@ -5234,40 +6425,13 @@ fn test_update_project_settings_is_undoable() {
     );
     let applied = state(&app).get_project_state().unwrap();
     assert_eq!(applied.name, "Renamed Cave");
-    assert_eq!(applied.validation.warn_shot_length_min, 2.0);
+    assert_eq!(applied.settings.validation.warn_shot_length_min, 2.0);
 
     // Undo reverts the settings change instead of leaving it stranded.
     assert_success(&history::undo(state(&app)));
     let reverted = state(&app).get_project_state().unwrap();
     assert_eq!(reverted.name, "Test Cave");
-    assert_eq!(reverted.validation.warn_shot_length_min, 0.3);
-}
-
-#[test]
-fn test_resolve_warning_refuses_to_ignore_over_anchoring() {
-    // Over-anchoring is not ignorable (issue #57): the resolve_warning command
-    // must refuse to persist a suppression for it.
-    let project = project_with_section(vec![shot_data(0.0)]);
-    let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
-    let app = app_with_custom_state(app_state);
-
-    validation::resolve_warning(
-        state(&app),
-        0,
-        0,
-        crate::models::MULTIPLE_DATUMS_PER_MERGE_COMPONENT.to_string(),
-        None,
-    )
-    .unwrap();
-
-    assert!(
-        state(&app)
-            .inner()
-            .load_resolved_warnings()
-            .unwrap()
-            .is_empty(),
-        "over-anchoring must never be recorded as an ignored warning"
-    );
+    assert_eq!(reverted.settings.validation.warn_shot_length_min, 0.3);
 }
 
 #[test]
@@ -5275,29 +6439,29 @@ fn test_resolve_warning_refuses_error_severity_codes() {
     // Issue #57 (Item 10/14): errors are not ignorable - one predicate
     // (warning_is_ignorable) governs every code. Resolving an error-severity
     // warning must persist nothing and leave it unresolved; warnings stay ignorable.
-    use crate::models::{warning_is_ignorable, MULTIPLE_DATUMS_PER_MERGE_COMPONENT};
+    use crate::models::{warning_is_ignorable, DATUM_GPS_GAP};
     assert!(!warning_is_ignorable("ZERO_LENGTH"));
     assert!(!warning_is_ignorable("NEGATIVE_LRUD"));
     assert!(!warning_is_ignorable("INVALID_PITCH"));
     assert!(!warning_is_ignorable("LENGTH_BELOW_DEPTH_CHANGE"));
-    assert!(!warning_is_ignorable(MULTIPLE_DATUMS_PER_MERGE_COMPONENT));
+    assert!(warning_is_ignorable(DATUM_GPS_GAP));
     assert!(warning_is_ignorable("SHORT_SHOT"));
     assert!(warning_is_ignorable("AZIMUTH_DEVIATION"));
     assert!(warning_is_ignorable("INCLINATION_DEPTH_MISMATCH"));
 
-    let project = project_with_section(vec![shot_data(0.0)]); // ZERO_LENGTH (error)
+    let project = project_with_line(vec![shot_data(0.0)]); // ZERO_LENGTH (error)
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warning = validation::get_project_warnings(state(&app))
+    let warning = get_project_warnings(&app)
         .into_iter()
         .find(|w| w.code == "ZERO_LENGTH")
         .expect("zero length warning");
     validation::resolve_warning(
         state(&app),
-        warning.section_id,
+        warning.line_id,
         warning.shot_id,
-        warning.code.clone(),
+        warning.code,
         None,
     )
     .unwrap();
@@ -5309,7 +6473,7 @@ fn test_resolve_warning_refuses_error_severity_codes() {
             .is_empty(),
         "an error-severity warning must never be persisted as ignored"
     );
-    let after = validation::get_project_warnings(state(&app));
+    let after = get_project_warnings(&app);
     assert!(
         !after
             .iter()
@@ -5321,177 +6485,259 @@ fn test_resolve_warning_refuses_error_severity_codes() {
 }
 
 #[test]
-fn test_cross_section_duplicate_uuid_ignore_does_not_cross_suppress() {
-    // A file saved before shot UUIDs were project-wide unique can hold one id in
-    // two sections, and an undo of an integrity Repair can put such a state back
-    // in memory. Ignoring a warning on one shot must NOT suppress the same code
-    // on the other section's shot (issue #57 / Codex) - suppression is keyed by
-    // (section_id, uuid, code), not the UUID alone.
-    let mut project = Project::new("Dup UUID".to_string(), None);
+fn test_datum_gps_gap_warning_is_ignorable() {
+    // #741: a GPS fix whose GPS disagrees with the survey by more than
+    // 15 m + 2% raises `datum_gps_gap`, an advisory warning the surveyor may
+    // ignore (the gap can be real). Ignoring persists, keyed like any other.
+    use crate::models::{local_to_gps, DATUM_GPS_GAP};
+
+    let origin = GpsCoordinates::new(20.5, -87.25, 0.0).unwrap();
+    let north = ShotData {
+        azimuth_in: 0.0,
+        azimuth_out: 0.0,
+        length: 100.0,
+        ..Default::default()
+    };
+    let mut project = Project::new("TwoEntrances", None);
     let a = project
-        .add_section(SectionData {
-            shots: vec![shot_data(0.1)],
-            ..Default::default()
-        })
-        .id;
-    let b = project
-        .add_section(SectionData {
-            shots: vec![shot_data(0.1)],
-            ..Default::default()
-        })
-        .id;
-    // Force the same (cross-section) UUID on both shots - a legal duplicate.
-    for section in &mut project.sections {
-        section.shots[0].uuid = Some("shared-uuid".to_string());
-    }
+        .add_line(LineMeta::default(), StartAt::New, vec![north; 5])
+        .unwrap();
+    push_datum_at(&mut project, a, 0, origin);
+    let (lat, lon) = local_to_gps(40.0, 500.0, &origin).unwrap();
+    push_datum_at(
+        &mut project,
+        a,
+        5,
+        GpsCoordinates::new(lat, lon, 0.0).unwrap(),
+    );
+
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
-    let warnings = validation::get_project_warnings(state(&app));
-    let a_warning = warnings
-        .iter()
-        .find(|w| w.section_id == a && w.code == "SHORT_SHOT")
-        .expect("section A short-shot warning");
-    assert!(warnings
-        .iter()
-        .any(|w| w.section_id == b && w.code == "SHORT_SHOT"));
+    let gap = get_project_warnings(&app)
+        .into_iter()
+        .find(|w| w.code == DATUM_GPS_GAP)
+        .expect("a 40 m gap over 500 m of survey (threshold 25 m) must warn");
+    assert_eq!(gap.datum_station_index, Some(5));
+    assert!(!gap.is_resolved);
 
-    validation::resolve_warning(
-        state(&app),
-        a_warning.section_id,
-        a_warning.shot_id,
-        "SHORT_SHOT".to_string(),
-        None,
-    )
-    .unwrap();
-
-    let after = validation::get_project_warnings(state(&app));
+    validation::resolve_warning(state(&app), gap.line_id, gap.shot_id, gap.code, None).unwrap();
+    let after = get_project_warnings(&app);
     assert!(
         after
             .iter()
-            .find(|w| w.section_id == a && w.code == "SHORT_SHOT")
-            .unwrap()
+            .find(|w| w.code == DATUM_GPS_GAP)
+            .expect("still computed")
             .is_resolved,
-        "section A's ignore is recorded"
+        "an ignored datum gap stays ignored"
     );
-    assert!(
-        !after
-            .iter()
-            .find(|w| w.section_id == b && w.code == "SHORT_SHOT")
-            .unwrap()
-            .is_resolved,
-        "section B's shot shares the UUID but a different section - it must NOT be suppressed"
-    );
+}
 
-    // Now ignore B too, then un-ignore A: B's suppression must SURVIVE, because the
-    // delete is also keyed by (section_id, uuid) - un-ignoring A's shared-UUID shot
-    // must not clear B's row (issue #57 / Codex round 7).
-    let b_warning = after
-        .iter()
-        .find(|w| w.section_id == b && w.code == "SHORT_SHOT")
-        .unwrap()
-        .clone();
-    validation::resolve_warning(
-        state(&app),
-        b_warning.section_id,
-        b_warning.shot_id,
-        "SHORT_SHOT".to_string(),
+/// The issue #737 survey (a two-line loop closed B:3-A:2) plus a closure
+/// across the one shot A:1-A:2, planted as a file written before the
+/// creation-time refusal can carry it. Returns `(project, a, closure id)`.
+fn project_with_closure_across_one_shot() -> (Project, u32, u64) {
+    let azimuth = |az: f64, length: f64| ShotData {
+        azimuth_in: az,
+        azimuth_out: az,
+        length,
+        ..Default::default()
+    };
+    let mut project = Project::new("AcrossOneShot", None);
+    let a = add_free_line(
+        &mut project,
+        LineMeta::default(),
+        vec![azimuth(90.0, 10.0), azimuth(90.0, 10.0)],
+        0.0,
+    );
+    // B starts on A's start (what the merge of A:0 and B:0 made).
+    let a0 = station_of(&project, a, 0);
+    let b = project
+        .add_line(
+            LineMeta::default(),
+            StartAt::Station(a0),
+            vec![
+                azimuth(0.0, 10.0),
+                azimuth(90.0, 20.5),
+                azimuth(180.0, 10.0),
+            ],
+        )
+        .unwrap();
+    let (a1, a2, b3) = (
+        station_of(&project, a, 1),
+        station_of(&project, a, 2),
+        station_of(&project, b, 3),
+    );
+    project.push_closure(b3, Some(b), a2, Some(a), survey::ClosureStrategy::Batch);
+    let id = project.push_closure(a1, Some(a), a2, Some(a), survey::ClosureStrategy::Batch);
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+    (project, a, id)
+}
+
+/// Two free lines, each held by a datum on its start, and a Batch closure
+/// between the two datum stations: the Computed View cannot solve it
+/// (the closure ties two zero datums). Returns `(x, y)`.
+fn add_two_datum_closure(project: &mut Project) -> (LineId, LineId) {
+    let x = project
+        .add_line(LineMeta::default(), StartAt::New, vec![shot_data(10.0)])
+        .unwrap();
+    let y = project
+        .add_line(LineMeta::default(), StartAt::New, vec![shot_data(10.0)])
+        .unwrap();
+    push_datum_at(project, x, 0, GpsCoordinates::new(0.0, 0.0, 0.0).unwrap());
+    push_datum_at(
+        project,
+        y,
+        0,
+        GpsCoordinates::new(0.0001, 0.0001, 0.0).unwrap(),
+    );
+    let (x0, y0) = (station_of(project, x, 0), station_of(project, y, 0));
+    project.push_closure(x0, Some(x), y0, Some(y), survey::ClosureStrategy::Batch);
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+    (x, y)
+}
+
+#[test]
+fn test_closure_across_one_shot_warning_is_never_suppressible() {
+    // #737: the warning is an error, so neither the Ignore command nor a stray
+    // resolved row (legacy, bulk) can hide it. It clears only when the closure
+    // goes.
+    let (project, a, id) = project_with_closure_across_one_shot();
+    let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
+    let app = app_with_custom_state(app_state);
+
+    let warning = get_project_warnings(&app)
+        .into_iter()
+        .find(|w| w.code == crate::models::CLOSURE_ACROSS_ONE_SHOT)
+        .expect("a closure across one shot must raise a warning");
+    assert_eq!(warning.closure_id, Some(id));
+    assert_eq!((warning.line_id, warning.shot_index), (a, 1));
+    assert!(!warning.is_resolved);
+
+    // The Ignore command quietly declines to persist anything for an error.
+    validation::resolve_warning_impl(
+        state(&app).inner(),
+        warning.line_id,
+        warning.shot_id,
+        warning.code.clone(),
         None,
     )
     .unwrap();
-    validation::unresolve_warning(
-        state(&app),
-        a_warning.section_id,
-        a_warning.shot_id,
-        "SHORT_SHOT".to_string(),
+    // A forced row keyed exactly like the warning is not honoured either.
+    state(&app)
+        .inner()
+        .save_resolved_warning(&crate::persistence::ResolvedWarning {
+            line_id: warning.line_id,
+            shot_id: warning.shot_id,
+            warning_code: warning.code.clone(),
+            resolved_at: chrono::Utc::now(),
+            resolved_comment: None,
+            shot_uuid: warning.shot_uuid,
+        })
+        .unwrap();
+    let after = get_project_warnings(&app);
+    let still = after
+        .iter()
+        .find(|w| w.code == crate::models::CLOSURE_ACROSS_ONE_SHOT)
+        .expect("the warning is still there");
+    assert!(!still.is_resolved, "never suppressed by a resolved row");
+
+    // The wire carries the id as a camelCase number.
+    let wire = serde_json::to_value(still).unwrap();
+    assert_eq!(wire["closureId"], serde_json::json!(id));
+
+    // Removing the closure is the fix.
+    let removed = state(&app).inner().execute(Command::RemoveLoopClosure {
+        closure_id: id,
+        renames: None,
+    });
+    assert!(removed.success, "{:?}", removed.error);
+    assert!(get_project_warnings(&app)
+        .iter()
+        .all(|w| w.code != crate::models::CLOSURE_ACROSS_ONE_SHOT));
+}
+
+#[test]
+fn test_closure_adjustment_failure_warning_is_advisory_and_ignorable() {
+    // #737: a failed solve is reported only while the cached solve matches the
+    // current version, so it is ADVISORY - it must not gate an upload depending
+    // on which view was last open - and an Ignore on its shot is honoured.
+    let mut project = Project::new("FailedSolve", None);
+    add_two_datum_closure(&mut project);
+    let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
+    let app = app_with_custom_state(app_state);
+    let failed = |app: &tauri::App<MockRuntime>| {
+        get_project_warnings(app)
+            .into_iter()
+            .find(|w| w.code == crate::models::CLOSURE_ADJUSTMENT_FAILED)
+    };
+
+    // Raw Data View, nothing solved yet: no entry.
+    assert!(failed(&app).is_none());
+    state(&app).inner().get_adjusted_stations().unwrap();
+    let warning = failed(&app).expect("the solve failed, so it is reported");
+    assert_eq!(warning.severity, crate::models::WarningSeverity::Warning);
+    assert!(!warning.is_resolved);
+
+    // Ignore persists and is honoured.
+    validation::resolve_warning_impl(
+        state(&app).inner(),
+        warning.line_id,
+        warning.shot_id,
+        warning.code,
+        None,
     )
     .unwrap();
-    let cleared = validation::get_project_warnings(state(&app));
+    let ignored = failed(&app).expect("still listed, as resolved");
     assert!(
-        !cleared
-            .iter()
-            .find(|w| w.section_id == a && w.code == "SHORT_SHOT")
-            .unwrap()
-            .is_resolved,
-        "section A was un-ignored"
-    );
-    assert!(
-        cleared
-            .iter()
-            .find(|w| w.section_id == b && w.code == "SHORT_SHOT")
-            .unwrap()
-            .is_resolved,
-        "section B's ignore (same UUID, different section) must survive A's un-ignore"
+        ignored.is_resolved,
+        "an advisory warning honours its ignore"
     );
 }
 
 #[test]
-fn test_over_anchoring_warning_is_never_suppressible() {
-    // The authoritative invariant: even a stray resolved row (legacy, bulk, or
-    // any other path) must NOT mark an over-anchoring warning resolved. It clears
-    // only by removing a datum, after which the warning is not generated at all.
-    use crate::models::{StationMerge, ZeroDatum};
+fn test_get_adjustment_report_command() {
+    // #737: the new IPC reports the skipped closure and the failed component;
+    // get_adjusted_stations itself still answers a bare station list.
+    let (mut project, a, id) = project_with_closure_across_one_shot();
+    let (x, _y) = add_two_datum_closure(&mut project);
+    let app = app_with_state();
+    state(&app).inner().set_project_for_tests(project);
 
-    let mut project = Project::new("OverAnchored".to_string(), None);
-    let a = project
-        .add_section(SectionData {
-            shots: vec![shot_data(10.0)],
-            ..Default::default()
-        })
-        .id;
-    let b = project
-        .add_section(SectionData {
-            shots: vec![shot_data(10.0)],
-            ..Default::default()
-        })
-        .id;
-    project.station_merges.push(StationMerge {
-        station_a: StationRef::new(a, 1).into(),
-        station_b: StationRef::new(b, 0).into(),
-        merged_at: chrono::Utc::now(),
-    });
-    project.zero_datums.push(ZeroDatum {
-        station_ref: StationRef::new(a, 0).into(),
-        gps: GpsCoordinates::new(45.0, -90.0, 0.0).unwrap(),
-    });
-    project.zero_datums.push(ZeroDatum {
-        station_ref: StationRef::new(b, 0).into(),
-        gps: GpsCoordinates::new(45.0, -90.0, 0.0).unwrap(),
-    });
-    project.ensure_shot_uuids();
+    let report =
+        tauri::async_runtime::block_on(project::get_adjustment_report(app.handle().clone()));
+    assert_eq!(report.skipped_closures.len(), 1);
+    assert_eq!(report.skipped_closures[0].closure_id, id);
+    assert_eq!(report.skipped_closures[0].shot_line_id, a);
+    assert_eq!(report.skipped_closures[0].shot_index, 1);
+    // The report reads the Computed View of this revision, solving it when no
+    // solve is memoised (plan Deviation C10); 0.6.0 listed a failure only once
+    // the adjusted view had solved. The frontend asks for the report right
+    // after get_adjusted_stations, so what it shows is the same.
+    assert_eq!(report.failures.len(), 1, "{report:?}");
+    assert!(report.failures[0].line_ids.contains(&x));
+    assert!(report.failures[0]
+        .reason
+        .starts_with("loop closures tie two zero datums"));
 
-    let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
-    let app = app_with_custom_state(app_state);
+    // What the get_adjusted_stations command runs.
+    let stations = state(&app).inner().get_adjusted_stations().unwrap();
+    assert!(!stations.is_empty());
 
-    let datum_warning = validation::get_project_warnings(state(&app))
-        .into_iter()
-        .find(|w| w.code == crate::models::MULTIPLE_DATUMS_PER_MERGE_COMPONENT)
-        .expect("over-anchored merge component must raise a warning");
-    assert!(!datum_warning.is_resolved, "freshly raised, not resolved");
-
-    // Force a stray resolved row keyed exactly as the warning (as a bulk save or
-    // a legacy file could). Compute must still refuse to mark it resolved.
-    state(&app)
-        .inner()
-        .save_resolved_warning(&crate::persistence::ResolvedWarning {
-            section_id: datum_warning.section_id,
-            shot_id: datum_warning.shot_id,
-            warning_code: datum_warning.code.clone(),
-            resolved_at: chrono::Utc::now(),
-            resolved_comment: None,
-            shot_uuid: datum_warning.shot_uuid.clone(),
-        })
-        .unwrap();
-
-    let after = validation::get_project_warnings(state(&app));
-    let w = after
-        .iter()
-        .find(|w| w.code == crate::models::MULTIPLE_DATUMS_PER_MERGE_COMPONENT)
-        .expect("over-anchoring warning still present");
-    assert!(
-        !w.is_resolved,
-        "over-anchoring must never be suppressed by a resolved row"
+    let again =
+        tauri::async_runtime::block_on(project::get_adjustment_report(app.handle().clone()));
+    assert_eq!(again, report, "the memoised solve reports the same");
+    let wire = serde_json::to_value(&report).unwrap();
+    assert_eq!(
+        wire["skipped_closures"][0]["closure_id"],
+        serde_json::json!(id)
     );
+
+    // No project open: an empty report, not an error.
+    let empty = app_with_state();
+    let report =
+        tauri::async_runtime::block_on(project::get_adjustment_report(empty.handle().clone()));
+    assert_eq!(report, crate::models::AdjustmentReport::default());
 }
 
 #[test]
@@ -5500,8 +6746,8 @@ fn test_get_project_warnings_detects_invalid_azimuth() {
     create_project(&app);
     let mut shot = shot_data(1.0);
     shot.azimuth_in = -1.0;
-    create_section_with_shots(&app, vec![shot]);
-    let warnings = validation::get_project_warnings(state(&app));
+    create_line_with_shots(&app, vec![shot]);
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "INVALID_AZIMUTH"));
 }
 
@@ -5511,8 +6757,8 @@ fn test_get_project_warnings_detects_negative_lrud() {
     create_project(&app);
     let mut shot = shot_data(1.0);
     shot.left = Some(-1.0);
-    create_section_with_shots(&app, vec![shot]);
-    let warnings = validation::get_project_warnings(state(&app));
+    create_line_with_shots(&app, vec![shot]);
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LRUD"));
 }
 
@@ -5523,19 +6769,19 @@ fn test_get_project_warnings_detects_azimuth_deviation() {
     let mut shot = shot_data(5.0);
     shot.azimuth_in = 0.0;
     shot.azimuth_out = 45.0; // 45° difference exceeds 10° threshold
-    create_section_with_shots(&app, vec![shot]);
-    let warnings = validation::get_project_warnings(state(&app));
+    create_line_with_shots(&app, vec![shot]);
+    let warnings = get_project_warnings(&app);
     assert!(warnings.iter().any(|w| w.code == "AZIMUTH_DEVIATION"));
 }
 
 // === Misc command coverage ===
 
 #[test]
-fn test_create_section_with_date_roundtrip() {
+fn test_create_line_with_date_roundtrip() {
     let app = app_with_state();
     create_project(&app);
     let date = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
-    let result = section::create_section(
+    let result = line::create_line(
         state(&app),
         Some("Dated".to_string()),
         None,
@@ -5543,17 +6789,19 @@ fn test_create_section_with_date_roundtrip() {
         "#4ecdc4".to_string(),
         Some(SurveyDirection::Out),
         vec![shot_data(1.0)],
+        None,
+        None,
     );
     assert_success(&result);
-    let section = get_section(state(&app), result.section_id.unwrap()).unwrap();
-    assert_eq!(section.date, Some(date));
-    assert_eq!(section.direction, SurveyDirection::Out);
+    let line = get_line(state(&app), result.line_id.unwrap()).unwrap();
+    assert_eq!(first_survey_date(&line), Some(date));
+    assert_eq!(line.direction, SurveyDirection::Out);
 }
 
 #[test]
-fn test_create_section_and_merge_fails_without_project() {
+fn test_create_line_and_merge_fails_without_project() {
     let app = app_with_state();
-    let result = section::create_section_and_merge(
+    let result = line::create_line_and_merge(
         state(&app),
         Some("Imported".to_string()),
         None,
@@ -5564,17 +6812,18 @@ fn test_create_section_and_merge_fails_without_project() {
         0,
         StationRef::new(0, 0),
         ClosureStrategy::Batch,
+        None,
     );
     assert_failure_contains(&result, "No project open");
 }
 
 #[test]
-fn test_create_section_and_merge_success() {
+fn test_create_line_and_merge_success() {
     let app = app_with_state();
     create_project(&app);
-    let existing_section_id = create_section_with_shots(&app, vec![shot_data(1.0)]);
+    let existing_line_id = create_line_with_shots(&app, vec![shot_data(1.0)]);
 
-    let result = section::create_section_and_merge(
+    let result = line::create_line_and_merge(
         state(&app),
         Some("Imported".to_string()),
         None,
@@ -5583,20 +6832,21 @@ fn test_create_section_and_merge_success() {
         Some(SurveyDirection::In),
         vec![shot_data(2.0)],
         0,
-        StationRef::new(existing_section_id, 0),
+        StationRef::new(existing_line_id, 0),
         ClosureStrategy::Batch,
+        None,
     );
 
     assert_success(&result);
-    let new_section_id = result.section_id.expect("new section id");
-    let project_state = project::get_project_state(state(&app)).expect("project state");
-    assert_eq!(project_state.project.sections.len(), 2);
+    let new_line_id = result.line_id.expect("new line id");
+    let project_state = get_project_state(&app).expect("project state");
+    assert_eq!(project_state.project.lines.len(), 2);
     assert_eq!(project_state.project.station_merges.len(), 1);
 
     let merge = &project_state.project.station_merges[0];
-    let merged_sections = [merge.station_a.section_id, merge.station_b.section_id];
-    assert!(merged_sections.contains(&existing_section_id));
-    assert!(merged_sections.contains(&new_section_id));
+    let merged_lines = [merge.station_a.line_id, merge.station_b.line_id];
+    assert!(merged_lines.contains(&existing_line_id));
+    assert!(merged_lines.contains(&new_line_id));
 }
 
 #[test]
@@ -5605,8 +6855,8 @@ fn test_merge_projects_requires_sources() {
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         Vec::new(),
         output_path,
         "Merged".to_string(),
@@ -5619,13 +6869,13 @@ fn test_merge_projects_requires_sources() {
 #[test]
 fn test_merge_projects_requires_two_sources() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(1.0)]);
-    let (db, _database) = TestDb::with_project(&project).unwrap();
+    let project = project_with_line(vec![shot_data(1.0)]);
+    let db = TestDb::with_project(&project).unwrap();
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db.path().to_path_buf()],
         output_path,
         "Merged".to_string(),
@@ -5638,15 +6888,15 @@ fn test_merge_projects_requires_two_sources() {
 #[test]
 fn test_merge_projects_fails_when_output_exists() {
     let app = app_with_state();
-    let project = project_with_section(vec![shot_data(1.0)]);
-    let (db_a, _database_a) = TestDb::with_project(&project).unwrap();
-    let (db_b, _database_b) = TestDb::with_project(&project).unwrap();
+    let project = project_with_line(vec![shot_data(1.0)]);
+    let db_a = TestDb::with_project(&project).unwrap();
+    let db_b = TestDb::with_project(&project).unwrap();
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
     fs::write(&output_path, b"exists").unwrap();
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db_a.path().to_path_buf(), db_b.path().to_path_buf()],
         output_path,
         "Merged".to_string(),
@@ -5659,15 +6909,15 @@ fn test_merge_projects_fails_when_output_exists() {
 #[test]
 fn test_merge_projects_success_creates_output() {
     let app = app_with_state();
-    let project_a = project_with_section(vec![shot_data(1.0)]);
-    let project_b = project_with_section(vec![shot_data(2.0)]);
-    let (db_a, _database_a) = TestDb::with_project(&project_a).unwrap();
-    let (db_b, _database_b) = TestDb::with_project(&project_b).unwrap();
+    let project_a = project_with_line(vec![shot_data(1.0)]);
+    let project_b = project_with_line(vec![shot_data(2.0)]);
+    let db_a = TestDb::with_project(&project_a).unwrap();
+    let db_b = TestDb::with_project(&project_b).unwrap();
     let output_dir = TempDir::new().unwrap();
     let output_path = output_dir.path().join("merged.stalx");
 
-    let result = project::merge_projects(
-        state(&app),
+    let result = project::merge_projects_impl(
+        state(&app).inner(),
         vec![db_a.path().to_path_buf(), db_b.path().to_path_buf()],
         output_path.clone(),
         "Merged".to_string(),
@@ -5724,38 +6974,71 @@ fn test_reload_config_syncs_undo_history_limit() {
     });
 }
 
+#[test]
+fn test_update_config_enforces_undo_history_limit_without_reload() {
+    with_config_lock(|| {
+        let app = app_with_state();
+        with_restored_config(&app, || {
+            create_project(&app);
+            let line_id = create_line_with_shots(&app, vec![shot_data(5.0)]);
+            for i in 1..=12 {
+                let res = state(&app).execute(Command::SetStationName {
+                    station_ref: StationRef {
+                        line_id,
+                        station_index: 1,
+                    },
+                    name: format!("S{i}"),
+                });
+                assert!(res.success, "rename failed: {:?}", res.error);
+            }
+            assert!(state(&app).get_undo_stack().len() >= 12);
+
+            let mut cfg = config::get_config(state(&app));
+            cfg.general.undo_history_limit = 10;
+            cfg.general.undo_persist_limit = 10;
+            config::update_config_impl(state(&app).inner(), cfg).expect("update config");
+
+            assert_eq!(
+                state(&app).get_undo_stack().len(),
+                10,
+                "update_config must trim the active undo stack without needing reload_config"
+            );
+        });
+    });
+}
+
 // === get_segment_geometry ===
 
 #[test]
 fn test_get_segment_geometry_no_project_errors() {
     let app = app_with_state();
-    let result = section::get_segment_geometry_impl(state(&app).inner(), 0);
+    let result = line::get_segment_geometry_impl(state(&app).inner(), 0);
     assert!(result.is_err());
     assert!(result.unwrap_err().contains("No project open"));
 }
 
 #[test]
-fn test_get_segment_geometry_invalid_section_errors() {
+fn test_get_segment_geometry_invalid_line_errors() {
     let app = app_with_state();
     create_project(&app);
-    let result = section::get_segment_geometry_impl(state(&app).inner(), 999);
+    let result = line::get_segment_geometry_impl(state(&app).inner(), 999);
     assert!(result.is_err());
-    assert!(result.unwrap_err().contains("not found"));
+    assert!(result.unwrap_err().contains("That line no longer exists."));
 }
 
 #[test]
-fn test_get_segment_geometry_single_section() {
+fn test_get_segment_geometry_single_line() {
     let app = app_with_state();
     create_project(&app);
-    let id = create_section_with_shots(&app, vec![shot_data(5.0), shot_data(3.0)]);
+    let id = create_line_with_shots(&app, vec![shot_data(5.0), shot_data(3.0)]);
 
-    let geom = section::get_segment_geometry_impl(state(&app).inner(), id).unwrap();
-    assert_eq!(geom.sections.len(), 1);
-    assert_eq!(geom.sections[0].section_id, id);
+    let geom = line::get_segment_geometry_impl(state(&app).inner(), id).unwrap();
+    assert_eq!(geom.lines.len(), 1);
+    assert_eq!(geom.lines[0].line_id, id);
     // 2 shots → 2 shot lines (station 0→1, station 1→2)
-    assert_eq!(geom.sections[0].shot_lines.len(), 2);
+    assert_eq!(geom.lines[0].shot_lines.len(), 2);
     // First station is the anchor, so first shot line starts at (0, 0)
-    let first_line = &geom.sections[0].shot_lines[0];
+    let first_line = &geom.lines[0].shot_lines[0];
     assert!(
         (first_line[0][0]).abs() < 1e-6,
         "First station X should be 0 (anchor)"
@@ -5767,96 +7050,96 @@ fn test_get_segment_geometry_single_section() {
 }
 
 #[test]
-fn test_get_segment_geometry_connected_sections() {
+fn test_get_segment_geometry_connected_lines() {
     let app = app_with_state();
     create_project(&app);
-    let id_a = create_section_with_shots(&app, vec![shot_data(5.0)]);
-    let id_b = create_section_with_shots(&app, vec![shot_data(3.0)]);
+    let id_a = create_line_with_shots(&app, vec![shot_data(5.0)]);
+    let id_b = create_line_with_shots(&app, vec![shot_data(3.0)]);
 
-    // Merge section A station 1 with section B station 0
+    // Merge line A station 1 with line B station 0
     assert_success(&station::merge_stations(
         state(&app),
         StationRef::new(id_a, 1),
         StationRef::new(id_b, 0),
+        None,
+        None,
     ));
 
-    // Query segment from section A
-    let geom = section::get_segment_geometry_impl(state(&app).inner(), id_a).unwrap();
+    // Query segment from line A
+    let geom = line::get_segment_geometry_impl(state(&app).inner(), id_a).unwrap();
     assert_eq!(
-        geom.sections.len(),
+        geom.lines.len(),
         2,
-        "Both connected sections should be in the segment"
+        "Both connected lines should be in the segment"
     );
 
-    // Both sections should have shot lines
-    let section_ids: Vec<u32> = geom.sections.iter().map(|s| s.section_id).collect();
-    assert!(section_ids.contains(&id_a));
-    assert!(section_ids.contains(&id_b));
+    // Both lines should have shot lines
+    let line_ids: Vec<u32> = geom.lines.iter().map(|s| s.line_id).collect();
+    assert!(line_ids.contains(&id_a));
+    assert!(line_ids.contains(&id_b));
 
-    // Section A should have 1 shot line, section B should have 1 shot line
-    for s in &geom.sections {
-        assert_eq!(
-            s.shot_lines.len(),
-            1,
-            "Each section has 1 shot → 1 shot line"
-        );
+    // Line A should have 1 shot line, line B should have 1 shot line
+    for s in &geom.lines {
+        assert_eq!(s.shot_lines.len(), 1, "Each line has 1 shot → 1 shot line");
     }
 
-    // Coordinates should be relative to section A station 0 (the anchor)
-    let sec_a = geom.sections.iter().find(|s| s.section_id == id_a).unwrap();
+    // Coordinates should be relative to line A station 0 (the anchor)
+    let sec_a = geom.lines.iter().find(|s| s.line_id == id_a).unwrap();
     assert!(
         (sec_a.shot_lines[0][0][0]).abs() < 1e-6,
-        "Section A starts at anchor origin"
+        "Line A starts at anchor origin"
     );
     assert!(
         (sec_a.shot_lines[0][0][1]).abs() < 1e-6,
-        "Section A starts at anchor origin"
+        "Line A starts at anchor origin"
     );
 }
 
 #[test]
-fn test_get_segment_geometry_unconnected_section_excluded() {
+fn test_get_segment_geometry_unconnected_line_excluded() {
     let app = app_with_state();
     create_project(&app);
-    let id_a = create_section_with_shots(&app, vec![shot_data(5.0)]);
-    let _id_b = create_section_with_shots(&app, vec![shot_data(3.0)]);
+    let id_a = create_line_with_shots(&app, vec![shot_data(5.0)]);
+    let _id_b = create_line_with_shots(&app, vec![shot_data(3.0)]);
 
-    // No merge - sections are disconnected
-    let geom = section::get_segment_geometry_impl(state(&app).inner(), id_a).unwrap();
+    // No merge - lines are disconnected
+    let geom = line::get_segment_geometry_impl(state(&app).inner(), id_a).unwrap();
     assert_eq!(
-        geom.sections.len(),
+        geom.lines.len(),
         1,
-        "Only the queried section should be returned"
+        "Only the queried line should be returned"
     );
-    assert_eq!(geom.sections[0].section_id, id_a);
+    assert_eq!(geom.lines[0].line_id, id_a);
 }
 
 #[test]
 fn test_get_segment_geometry_queried_from_either_end() {
     let app = app_with_state();
     create_project(&app);
-    let id_a = create_section_with_shots(&app, vec![shot_data(5.0)]);
-    let id_b = create_section_with_shots(&app, vec![shot_data(3.0)]);
+    let id_a = create_line_with_shots(&app, vec![shot_data(5.0)]);
+    let id_b = create_line_with_shots(&app, vec![shot_data(3.0)]);
 
     assert_success(&station::merge_stations(
         state(&app),
         StationRef::new(id_a, 1),
         StationRef::new(id_b, 0),
+        None,
+        None,
     ));
 
-    // Query from section B - should still include both sections
-    let geom = section::get_segment_geometry_impl(state(&app).inner(), id_b).unwrap();
-    assert_eq!(geom.sections.len(), 2);
+    // Query from line B - should still include both lines
+    let geom = line::get_segment_geometry_impl(state(&app).inner(), id_b).unwrap();
+    assert_eq!(geom.lines.len(), 2);
 
-    // Coordinates should now be relative to section B station 0
-    let sec_b = geom.sections.iter().find(|s| s.section_id == id_b).unwrap();
+    // Coordinates should now be relative to line B station 0
+    let sec_b = geom.lines.iter().find(|s| s.line_id == id_b).unwrap();
     assert!(
         (sec_b.shot_lines[0][0][0]).abs() < 1e-6,
-        "Section B starts at anchor origin"
+        "Line B starts at anchor origin"
     );
     assert!(
         (sec_b.shot_lines[0][0][1]).abs() < 1e-6,
-        "Section B starts at anchor origin"
+        "Line B starts at anchor origin"
     );
 }
 
@@ -5864,12 +7147,13 @@ fn test_get_segment_geometry_queried_from_either_end() {
 
 #[test]
 fn test_get_raw_table_names_lists_project_tables() {
-    let project = project_with_section(vec![shot_data(5.0)]);
+    let project = project_with_line(vec![shot_data(5.0)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
+    // A version 2 file's members (`docs/file-format.md`), each a table.
     let names = raw_data::get_raw_table_names_impl(state(&app).inner()).unwrap();
-    for expected in ["project", "sections", "shots"] {
+    for expected in ["file", "project", "stations", "lines", "shots"] {
         assert!(
             names.iter().any(|n| n == expected),
             "missing table {expected}"
@@ -5880,7 +7164,7 @@ fn test_get_raw_table_names_lists_project_tables() {
 
 #[test]
 fn test_get_raw_table_row_shape_and_total() {
-    let project = project_with_section(vec![shot_data(5.0), shot_data(3.0), shot_data(2.0)]);
+    let project = project_with_line(vec![shot_data(5.0), shot_data(3.0), shot_data(2.0)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
@@ -5896,7 +7180,7 @@ fn test_get_raw_table_row_shape_and_total() {
 
 #[test]
 fn test_get_raw_table_offset_paging() {
-    let project = project_with_section(vec![shot_data(5.0), shot_data(3.0), shot_data(2.0)]);
+    let project = project_with_line(vec![shot_data(5.0), shot_data(3.0), shot_data(2.0)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
@@ -5914,7 +7198,7 @@ fn test_get_raw_table_offset_paging() {
 
 #[test]
 fn test_get_raw_table_rejects_injection_names() {
-    let project = project_with_section(vec![shot_data(5.0)]);
+    let project = project_with_line(vec![shot_data(5.0)]);
     let (app_state, _db) = crate::test_helpers::app_state_with_project_db(project).unwrap();
     let app = app_with_custom_state(app_state);
 
@@ -5922,7 +7206,7 @@ fn test_get_raw_table_rejects_injection_names() {
         let err = raw_data::get_raw_table_impl(state(&app).inner(), name.to_string(), 100, 0)
             .unwrap_err();
         assert!(
-            err.contains("Unknown table"),
+            err.contains("No such table"),
             "expected rejection for {name:?}, got: {err}"
         );
     }

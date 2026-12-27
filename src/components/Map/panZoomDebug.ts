@@ -12,7 +12,7 @@ type RefLike<T> = { current: T };
 interface DebugRefs {
   customPanActive: RefLike<boolean>;
   ctrlPanActive: RefLike<boolean>;
-  placementJustConfirmed: RefLike<boolean>;
+  placementPress: RefLike<boolean>;
   ctrlPanMouseEventTime: RefLike<number>;
 }
 
@@ -327,7 +327,7 @@ export function installPanZoomDebug(map: maplibregl.Map, refs: DebugRefs): void 
       refs: {
         customPanActive: refs.customPanActive.current,
         ctrlPanActive: refs.ctrlPanActive.current,
-        placementJustConfirmed: refs.placementJustConfirmed.current,
+        placementPress: refs.placementPress.current,
         ctrlPanMouseEventTime: refs.ctrlPanMouseEventTime.current,
         msSinceCtrlPanEvent: Date.now() - refs.ctrlPanMouseEventTime.current,
       },

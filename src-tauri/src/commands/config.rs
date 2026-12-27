@@ -3,8 +3,12 @@ use tauri::{AppHandle, Manager, State};
 
 use std::collections::BTreeMap;
 
-use crate::config::{normalize_column_widths, Config, GasConfig, DATA_TABLE_ANGLE_MODES};
+use crate::config::{
+    normalize_column_widths, Config, GasConfig, MapPaletteConfig, DATA_TABLE_ANGLE_MODES,
+    DATA_WORKSPACE_TINT_MODES,
+};
 use crate::core::AppState;
+use crate::models::Person;
 
 /// Get the current configuration
 #[tauri::command]
@@ -167,7 +171,7 @@ pub(crate) fn update_data_table_view_impl(
         .map_err(|e| e.to_string())
 }
 
-/// Update the new-section dialog's grid view state (column order, visibility and
+/// Update the new-line dialog's grid view state (column order, visibility and
 /// widths) in configuration (efficient partial update).
 ///
 /// Deliberately its own command rather than three more parameters on
@@ -177,16 +181,16 @@ pub(crate) fn update_data_table_view_impl(
 /// doors separate also keeps one view's flush from rewriting the other's fields
 /// with whatever the caller happened to have in hand.
 #[tauri::command]
-pub fn update_new_section_view(
+pub fn update_new_line_view(
     state: State<AppState>,
     column_order: Option<Vec<String>>,
     hidden_columns: Option<Vec<String>>,
     column_widths: Option<BTreeMap<String, u32>>,
 ) -> Result<(), String> {
-    update_new_section_view_impl(state.inner(), column_order, hidden_columns, column_widths)
+    update_new_line_view_impl(state.inner(), column_order, hidden_columns, column_widths)
 }
 
-pub(crate) fn update_new_section_view_impl(
+pub(crate) fn update_new_line_view_impl(
     state: &AppState,
     column_order: Option<Vec<String>>,
     hidden_columns: Option<Vec<String>>,
@@ -198,16 +202,16 @@ pub(crate) fn update_new_section_view_impl(
     state
         .modify_config(|config| {
             if let Some(order) = column_order {
-                config.panels.new_section_column_order = order;
+                config.panels.new_line_column_order = order;
             }
             if let Some(hidden) = hidden_columns {
-                config.panels.new_section_hidden_columns = hidden;
+                config.panels.new_line_hidden_columns = hidden;
             }
             // Clamp on the way in as well as on load - see the same call in
             // `update_data_table_view_impl`.
             if let Some(mut widths) = column_widths {
                 normalize_column_widths(&mut widths);
-                config.panels.new_section_column_widths = widths;
+                config.panels.new_line_column_widths = widths;
             }
             Ok(())
         })
@@ -215,8 +219,8 @@ pub(crate) fn update_new_section_view_impl(
         .map_err(|e| e.to_string())
 }
 
-/// Update the edit-section dialog's shot-grid view state (column order,
-/// Update the IMPORT-time shot grids' view (the mNemo wizard and zero-datum
+/// Update the edit-line dialog's shot-grid view state (column order,
+/// Update the IMPORT-time shot grids' view (the MNemo wizard and zero-datum
 /// config) in configuration.
 ///
 /// Its own command for the same reason the other three are: separate `panels`
@@ -255,23 +259,109 @@ pub(crate) fn update_import_shots_view_impl(
         .map_err(|e| e.to_string())
 }
 
-/// Update the edit-section dialog's shot-grid view (column order, visibility and
+/// Update the Data workspace's persisted view (column order, visibility and
+/// widths, row tint, map pane open + width, section header rows) in
+/// configuration (efficient partial update). Only the provided fields are
+/// written.
+///
+/// Its own command for the same reason the grid-view commands are: a disjoint
+/// `panels` field set (`data_workspace_*`), so a partial write here can never
+/// carry another view's keys.
+#[tauri::command]
+#[expect(clippy::too_many_arguments)]
+pub fn update_data_workspace_view(
+    state: State<AppState>,
+    column_order: Option<Vec<String>>,
+    hidden_columns: Option<Vec<String>>,
+    column_widths: Option<BTreeMap<String, u32>>,
+    tint_mode: Option<String>,
+    map_pane_open: Option<bool>,
+    map_pane_width: Option<u32>,
+    line_headers: Option<bool>,
+) -> Result<(), String> {
+    update_data_workspace_view_impl(
+        state.inner(),
+        column_order,
+        hidden_columns,
+        column_widths,
+        tint_mode,
+        map_pane_open,
+        map_pane_width,
+        line_headers,
+    )
+}
+
+#[expect(clippy::too_many_arguments)]
+pub(crate) fn update_data_workspace_view_impl(
+    state: &AppState,
+    column_order: Option<Vec<String>>,
+    hidden_columns: Option<Vec<String>>,
+    column_widths: Option<BTreeMap<String, u32>>,
+    tint_mode: Option<String>,
+    map_pane_open: Option<bool>,
+    map_pane_width: Option<u32>,
+    line_headers: Option<bool>,
+) -> Result<(), String> {
+    // Read-modify-write inside ONE critical section, same reason as
+    // `update_data_table_view_impl`. `modify_config` ends in the whole-config
+    // normalizer, which prunes the key lists, clamps the widths and the pane
+    // width - the same repair the load path applies.
+    state
+        .modify_config(|config| {
+            // Validated BEFORE anything is written, so a rejected call leaves the
+            // stored view exactly as it was. This door rejects an unknown tint
+            // while `PanelsConfig::normalize` repairs one; both read the one list.
+            if let Some(mode) = &tint_mode {
+                if !DATA_WORKSPACE_TINT_MODES.contains(&mode.as_str()) {
+                    return Err(anyhow!("Invalid Data workspace tint mode '{mode}'"));
+                }
+            }
+            let panels = &mut config.panels;
+            if let Some(order) = column_order {
+                panels.data_workspace_column_order = order;
+            }
+            if let Some(hidden) = hidden_columns {
+                panels.data_workspace_hidden_columns = hidden;
+            }
+            if let Some(mut widths) = column_widths {
+                normalize_column_widths(&mut widths);
+                panels.data_workspace_column_widths = widths;
+            }
+            if let Some(mode) = tint_mode {
+                panels.data_workspace_tint_mode = mode;
+            }
+            if let Some(open) = map_pane_open {
+                panels.data_workspace_map_pane_open = open;
+            }
+            if let Some(width) = map_pane_width {
+                panels.data_workspace_map_pane_width = width;
+            }
+            if let Some(on) = line_headers {
+                panels.data_workspace_line_headers = on;
+            }
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Update the edit-line dialog's shot-grid view (column order, visibility and
 /// widths) in configuration (efficient partial update).
 ///
-/// Its own command for the same reason `update_new_section_view` is: three
+/// Its own command for the same reason `update_new_line_view` is: three
 /// separate grids, three disjoint `panels` field sets, and a partial write to
 /// one must never carry another's keys.
 #[tauri::command]
-pub fn update_edit_section_view(
+pub fn update_edit_line_view(
     state: State<AppState>,
     column_order: Option<Vec<String>>,
     hidden_columns: Option<Vec<String>>,
     column_widths: Option<BTreeMap<String, u32>>,
 ) -> Result<(), String> {
-    update_edit_section_view_impl(state.inner(), column_order, hidden_columns, column_widths)
+    update_edit_line_view_impl(state.inner(), column_order, hidden_columns, column_widths)
 }
 
-pub(crate) fn update_edit_section_view_impl(
+pub(crate) fn update_edit_line_view_impl(
     state: &AppState,
     column_order: Option<Vec<String>>,
     hidden_columns: Option<Vec<String>>,
@@ -280,14 +370,14 @@ pub(crate) fn update_edit_section_view_impl(
     state
         .modify_config(|config| {
             if let Some(order) = column_order {
-                config.panels.edit_section_column_order = order;
+                config.panels.edit_line_column_order = order;
             }
             if let Some(hidden) = hidden_columns {
-                config.panels.edit_section_hidden_columns = hidden;
+                config.panels.edit_line_hidden_columns = hidden;
             }
             if let Some(mut widths) = column_widths {
                 normalize_column_widths(&mut widths);
-                config.panels.edit_section_column_widths = widths;
+                config.panels.edit_line_column_widths = widths;
             }
             Ok(())
         })
@@ -431,6 +521,65 @@ pub(crate) fn update_gas_config_impl(state: &AppState, gas: GasConfig) -> Result
         .map_err(|e| e.to_string())
 }
 
+/// Update the `[map_palette]` block: the depth / distance colour palettes and
+/// the pinned palettes (efficient partial update).
+///
+/// The palette picker on the map legend and in the export panel writes here.
+/// Partial for the same reason as [`update_gas_config`]: a whole-`Config`
+/// write built from a store snapshot could silently revert another partial
+/// save. Global config only - the palette never reaches the `.stalx`
+/// (`save_display_setting`) or SpeleoDB.
+#[tauri::command]
+pub fn update_map_palette(state: State<AppState>, palette: MapPaletteConfig) -> Result<(), String> {
+    update_map_palette_impl(state.inner(), palette)
+}
+
+pub(crate) fn update_map_palette_impl(
+    state: &AppState,
+    palette: MapPaletteConfig,
+) -> Result<(), String> {
+    // `modify_config` ends in `normalize_except_shortcuts`, which runs
+    // `MapPaletteConfig::normalize` (bad ids -> theme, pins deduped and capped).
+    state
+        .modify_config(|config| {
+            config.map_palette = palette;
+            Ok(())
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+/// Remember `people` as the most recently credited, for the surveyor and
+/// explorer suggestions in every project (`[people].recent`, a partial write).
+///
+/// The given people move to the FRONT in order (`people[0]` becomes the most
+/// recent); an entry already listed under the same identity is replaced, so the
+/// new spelling wins; the list is then normalized and capped at
+/// [`crate::config::MAX_RECENT_PEOPLE`]. Returns the stored list. An empty (or
+/// all-invalid) input writes nothing and returns the current list. Partial for
+/// the same reason as [`update_gas_config`]; global config only, never the
+/// `.stalx` or SpeleoDB.
+#[tauri::command]
+pub fn remember_people(state: State<AppState>, people: Vec<Person>) -> Result<Vec<Person>, String> {
+    remember_people_impl(state.inner(), &people)
+}
+
+pub(crate) fn remember_people_impl(
+    state: &AppState,
+    people: &[Person],
+) -> Result<Vec<Person>, String> {
+    if !people.iter().any(Person::is_valid) {
+        return Ok(state.get_config().people.recent);
+    }
+    state
+        .modify_config(|config| {
+            config.people.remember(people);
+            Ok(())
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(state.get_config().people.recent)
+}
+
 /// Load all display settings from the current project database
 #[tauri::command]
 pub fn load_display_settings(
@@ -445,7 +594,13 @@ pub(crate) fn load_display_settings_impl(
     state.load_display_settings().map_err(|e| e.to_string())
 }
 
-/// Save a display setting to the current project database
+/// Save a display setting to the current project.
+///
+/// Updates in-memory display state synchronously in strict IPC arrival order
+/// (guaranteeing last-toggle-wins for fire-and-forget frontend bursts without
+/// thread-pool reordering) and coalesces disk persistence onto a background
+/// writer thread so neither the UI thread nor `AppState::project` ever blocks
+/// on whole-file rewrites or fsync.
 #[tauri::command]
 pub fn save_display_setting(
     state: State<AppState>,
@@ -461,6 +616,6 @@ pub(crate) fn save_display_setting_impl(
     value: String,
 ) -> Result<(), String> {
     state
-        .save_display_setting(&key, &value)
+        .save_display_setting_coalesced(&key, &value)
         .map_err(|e| e.to_string())
 }

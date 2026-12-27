@@ -2029,8 +2029,6 @@ dependencies = [
 [[package]]
 name = "igrf"
 version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aeb750ac62b7b81c05b0090d0fc42cdab0ec685835ee6a83a51aad21a15fc79a"
 dependencies = [
  "thiserror 1.0.69",
  "time",
@@ -2099,6 +2097,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a588916bfdfd92e71cacef98a63d9b1f0d74d6599980d11894290e7ddefffcf7"
 dependencies = [
  "cfb",
+]
+
+[[package]]
+name = "io-kit-sys"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "617ee6cf8e3f66f3b4ea67a4058564628cde41901316e19f559e14c7c72c5e7b"
+dependencies = [
+ "core-foundation-sys",
+ "mach2",
 ]
 
 [[package]]
@@ -2437,6 +2445,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c41e0c4fef86961ac6d6f8a82609f55f31b05e4fce149ac5710e439df7619ba4"
 
 [[package]]
+name = "mach2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d640282b302c0bb0a2a8e0233ead9035e3bed871f0b7e81fe4a1ec829765db44"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "markup5ever"
 version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2637,6 +2654,17 @@ name = "new_debug_unreachable"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
+
+[[package]]
+name = "nix"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "598beaf3cc6fdd9a5dfb1630c2800c7acd31df7aaf0f565796fba2b53ca1af1b"
+dependencies = [
+ "bitflags 1.3.2",
+ "cfg-if",
+ "libc",
+]
 
 [[package]]
 name = "nodrop"
@@ -4355,6 +4383,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "serialport"
+version = "4.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ba5f8f29aa20853c4e3e85a33ec580eb66be1f057142e77a333834a318bacf2"
+dependencies = [
+ "bitflags 2.10.0",
+ "cfg-if",
+ "core-foundation",
+ "core-foundation-sys",
+ "io-kit-sys",
+ "mach2",
+ "nix",
+ "scopeguard",
+ "unescaper",
+ "windows-sys 0.52.0",
+]
+
+[[package]]
 name = "servo_arc"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4540,12 +4586,11 @@ dependencies = [
 
 [[package]]
 name = "speleodb-api"
-version = "0.6.2"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "868c71233774273092801837402fa563aaf7f2db4f68e0ffc0f623a78cbf9504"
+checksum = "34c6e0a57ab6686a311fdf3b1d83e31d6912263855f8d498e3b3e7e43ff6e74a"
 dependencies = [
  "bytes",
- "chrono",
  "futures-util",
  "mime",
  "reqwest 0.13.5",
@@ -4554,6 +4599,7 @@ dependencies = [
  "serde_json",
  "serde_urlencoded",
  "thiserror 2.0.21",
+ "time",
  "url",
  "uuid",
 ]
@@ -4576,7 +4622,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "stalagmight"
-version = "0.5.2"
+version = "0.5.6"
 dependencies = [
  "anyhow",
  "chrono",
@@ -4587,9 +4633,11 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "serialport",
  "sha2",
  "stalagmight-core",
  "stalagmight-export",
+ "stalagmight-legacy",
  "stalagmight-models",
  "stalagmight-parsers",
  "stalagmight-persistence",
@@ -4610,6 +4658,7 @@ dependencies = [
  "tracing-subscriber",
  "ts-rs",
  "ureq",
+ "winapi-util",
 ]
 
 [[package]]
@@ -4626,6 +4675,7 @@ dependencies = [
  "serde_bytes",
  "serde_json",
  "stalagmight-export",
+ "stalagmight-legacy",
  "stalagmight-models",
  "stalagmight-parsers",
  "stalagmight-persistence",
@@ -4663,12 +4713,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "stalagmight-legacy"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "flate2",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "stalagmight-legacy",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "stalagmight-models"
 version = "0.1.0"
 dependencies = [
  "chrono",
  "serde",
  "serde_json",
+ "stalagmight-legacy",
  "tracing",
  "ts-rs",
  "uuid",
@@ -4687,6 +4755,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "stalagmight-legacy",
  "stalagmight-models",
  "tempfile",
  "time",
@@ -4702,12 +4771,17 @@ dependencies = [
  "anyhow",
  "chrono",
  "flate2",
+ "itoa",
+ "memchr",
  "rusqlite",
+ "ryu",
  "serde",
  "serde_json",
+ "sha2",
+ "stalagmight-legacy",
  "stalagmight-models",
- "stalagmight-parsers",
  "tempfile",
+ "thiserror 1.0.69",
  "tracing",
  "ts-rs",
  "uuid",
@@ -4721,16 +4795,19 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "http",
+ "hyper",
  "reqwest 0.13.5",
+ "reqwest-middleware",
  "rustls",
  "serde",
  "serde_json",
  "speleodb-api",
+ "stalagmight-legacy",
  "stalagmight-models",
- "stalagmight-persistence",
  "stalagmight-telemetry",
  "tempfile",
  "thiserror 1.0.69",
+ "time",
  "tokio",
  "tracing",
  "ts-rs",
@@ -4760,8 +4837,8 @@ dependencies = [
 name = "stalx-reader"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "rusqlite",
+ "stalagmight-legacy",
  "stalagmight-models",
  "stalagmight-persistence",
  "tempfile",
@@ -5901,6 +5978,15 @@ dependencies = [
  "memoffset",
  "tempfile",
  "winapi",
+]
+
+[[package]]
+name = "unescaper"
+version = "0.1.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7285e83a80ce76f5e7bce79fa41f68d78ba62d1003cf27bf748ab24413808cf4"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]

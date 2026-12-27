@@ -54,6 +54,12 @@ export function columnOffsets(widths: number[]): number[] {
   return offsets;
 }
 
+/** The least scroll from `scroll` that shows `[start, end]` in a view of `size`
+ *  px. A range longer than the view shows its start. */
+export function revealOffset(scroll: number, size: number, start: number, end: number): number {
+  return Math.min(start, Math.max(scroll, end - size));
+}
+
 /** Arrow-key target: move one cell, NO wrap, clamped to the grid. Lands on every
  *  visible column including read-only ones. */
 export function arrowTarget(
@@ -94,6 +100,34 @@ export function tabTarget(
   if (prev !== undefined) return { row, colIdx: prev };
   if (row - 1 >= 0) return { row: row - 1, colIdx: lastCol };
   return { row, colIdx: first }; // clamp at grid start
+}
+
+/**
+ * {@link tabTarget}, but also skipping cells `accept` refuses (a column that does
+ * not apply to that row, a group-header row). Keeps stepping in Tab order until
+ * an accepted cell; null when there is none before the grid edge (Tab then stays
+ * put rather than landing on a cell it should have skipped). `maxSteps` bounds a
+ * pathological run of refused cells.
+ */
+export function tabTargetWhere(
+  row: number,
+  colIdx: number,
+  dir: 1 | -1,
+  writableCols: number[],
+  rowCount: number,
+  accept: (row: number, colIdx: number) => boolean,
+  maxSteps = 200_000,
+): { row: number; colIdx: number } | null {
+  let cur = { row, colIdx };
+  for (let i = 0; i < maxSteps; i++) {
+    const t = tabTarget(cur.row, cur.colIdx, dir, writableCols, rowCount);
+    if (!t) return null;
+    if (accept(t.row, t.colIdx)) return t;
+    // Clamped at the grid's first/last writable cell: nowhere left to go.
+    if (t.row === cur.row && t.colIdx === cur.colIdx) return null;
+    cur = t;
+  }
+  return null;
 }
 
 /**
@@ -139,7 +173,25 @@ export interface PasteTarget {
  *    auto-growing past the selection.
  *  - Cells past the last row / last visible column are clipped (counted, never
  *    create new rows/columns).
+ *
+ * `rowTakes(row, c0, c1)` (optional): false for a row where NONE of the
+ * visible columns c0..c1 applies (a station row under a shot-only column, a
+ * group band). Such a row is passed over: it consumes no clipboard line and
+ * yields no target, so an external column of values lands on the rows that can
+ * hold them instead of dropping every other value into a gap. The tiling test
+ * counts only the rows that take a column. A row where SOME columns apply
+ * still consumes a line (positional within the row). Rows past the end (a
+ * growing paste) always take. The grid passes it for an EXTERNAL paste only:
+ * its own copy stash already carries the gaps (`NOT_APPLICABLE`) and maps 1:1.
+ *
+ * `lineFits(row, line)` (optional, with it): every value of the line falls in a
+ * column the row has. A line that does not fit a row goes to the next one it
+ * does fit, a few rows down at most: whole shots, Length to Comment, land on
+ * the shots although each station row between them takes a comment too. A line
+ * that fits none stays where it is, for the caller to flag.
  */
+const FIT_LOOKAHEAD = 50;
+
 export function placePaste(
   clip: string[][],
   rect: Rect,
@@ -149,38 +201,76 @@ export function placePaste(
    *  grows its row set to fit a paste (provisional/draft rows). Columns are
    *  clipped either way - the column set is fixed. */
   growRows = false,
-): { targets: PasteTarget[]; clipped: number } {
+  rowTakes?: (row: number, c0: number, c1: number) => boolean,
+  lineFits?: (row: number, line: readonly string[]) => boolean,
+): { targets: PasteTarget[]; clipped: number; clippedRows: number } {
   const ch = clip.length;
   const cw = clip.reduce((m, r) => Math.max(m, r.length), 0);
-  if (ch === 0 || cw === 0) return { targets: [], clipped: 0 };
+  if (ch === 0 || cw === 0) return { targets: [], clipped: 0, clippedRows: 0 };
 
-  const selH = rect.r1 - rect.r0 + 1;
+  const takes = (r: number, c1: number): boolean =>
+    !rowTakes || r >= rowCount || rowTakes(r, rect.c0, Math.min(c1, colCount - 1));
+  // The selection's rows that take one of its columns (all of them when every
+  // row takes): what a fill or a tile covers.
+  const selRows: number[] = [];
+  for (let r = rect.r0; r <= rect.r1; r++) if (takes(r, rect.c1)) selRows.push(r);
+  const selH = selRows.length;
   const selW = rect.c1 - rect.c0 + 1;
   const single = ch === 1 && cw === 1;
   const tiles =
     !single &&
+    selH > 0 &&
     selH % ch === 0 &&
     selW % cw === 0 &&
     (selH > ch || selW > cw);
-
-  const destRows = single || tiles ? selH : ch;
   const destCols = single || tiles ? selW : cw;
 
-  const targets: PasteTarget[] = [];
+  const fitsBelow = (r: number, line: readonly string[]): boolean => {
+    if (!lineFits || r >= rowCount || lineFits(r, line)) return false;
+    const last = Math.min(rowCount - 1, r + FIT_LOOKAHEAD);
+    for (let k = r + 1; k <= last; k++) if (lineFits(k, line)) return true;
+    return false;
+  };
+
+  // Grid row -> clipboard line, in paste order.
+  const lines: { r: number; i: number }[] = [];
   let clipped = 0;
-  for (let i = 0; i < destRows; i++) {
+  if (single || tiles) {
+    selRows.forEach((r, k) => lines.push({ r, i: k % ch }));
+  } else {
+    let r = rect.r0;
+    for (let i = 0; i < ch; r++) {
+      if (r >= rowCount && !growRows) {
+        clipped += (ch - i) * destCols; // past the last row: the rest clips
+        break;
+      }
+      if (!takes(r, rect.c0 + destCols - 1)) continue; // a gap row: no line
+      if (fitsBelow(r, clip[i]!)) continue; // the line belongs further down
+      lines.push({ r, i });
+      i++;
+    }
+  }
+
+  const targets: PasteTarget[] = [];
+  for (const { r, i } of lines) {
     for (let j = 0; j < destCols; j++) {
-      const r = rect.r0 + i;
       const c = rect.c0 + j;
-      const raw = single ? (clip[0]?.[0] ?? '') : (clip[i % ch]?.[j % cw] ?? '');
-      if ((r >= rowCount && !growRows) || c >= colCount) {
+      if (c >= colCount) {
         clipped++;
         continue;
       }
+      const raw = single ? (clip[0]?.[0] ?? '') : (clip[i]?.[j % cw] ?? '');
       targets.push({ row: r, colIdx: c, raw });
     }
   }
-  return { targets, clipped };
+  return { targets, clipped, clippedRows: single || tiles ? 0 : ch - lines.length };
+}
+
+export interface FillTarget {
+  row: number;
+  colIdx: number;
+  srcRow: number;
+  srcColIdx: number;
 }
 
 /**
@@ -193,8 +283,8 @@ export function placePaste(
 export function fillTargets(
   rect: Rect,
   down: boolean,
-): { row: number; colIdx: number; srcRow: number; srcColIdx: number }[] {
-  const out: { row: number; colIdx: number; srcRow: number; srcColIdx: number }[] = [];
+): FillTarget[] {
+  const out: FillTarget[] = [];
   if (down) {
     for (let c = rect.c0; c <= rect.c1; c++) {
       for (let r = rect.r0 + 1; r <= rect.r1; r++) {
@@ -206,6 +296,45 @@ export function fillTargets(
       for (let c = rect.c0 + 1; c <= rect.c1; c++) {
         out.push({ row: r, colIdx: c, srcRow: r, srcColIdx: rect.c0 });
       }
+    }
+  }
+  return out;
+}
+
+/**
+ * The cells a fill-handle drag from `rect` to `preview` writes: the source block
+ * tiled across the extension along its one direction, in order away from the
+ * source. No series extrapolation (deliberate for survey data).
+ */
+export function fillDragTargets(rect: Rect, preview: Rect): FillTarget[] {
+  const out: FillTarget[] = [];
+  const srcH = rect.r1 - rect.r0 + 1;
+  const srcW = rect.c1 - rect.c0 + 1;
+  if (preview.r1 > rect.r1 || preview.r0 < rect.r0) {
+    const below = preview.r1 > rect.r1;
+    const count = below ? preview.r1 - rect.r1 : rect.r0 - preview.r0;
+    for (let c = rect.c0; c <= rect.c1; c++) {
+      for (let i = 0; i < count; i++) {
+        out.push({
+          row: below ? rect.r1 + 1 + i : rect.r0 - 1 - i,
+          colIdx: c,
+          srcRow: below ? rect.r0 + (i % srcH) : rect.r1 - (i % srcH),
+          srcColIdx: c,
+        });
+      }
+    }
+    return out;
+  }
+  const right = preview.c1 > rect.c1;
+  const count = right ? preview.c1 - rect.c1 : rect.c0 - preview.c0;
+  for (let r = rect.r0; r <= rect.r1; r++) {
+    for (let i = 0; i < count; i++) {
+      out.push({
+        row: r,
+        colIdx: right ? rect.c1 + 1 + i : rect.c0 - 1 - i,
+        srcRow: r,
+        srcColIdx: right ? rect.c0 + (i % srcW) : rect.c1 - (i % srcW),
+      });
     }
   }
   return out;

@@ -82,12 +82,8 @@ export default function PublishToSpeleoDbDialog() {
     !bothProvided || (latNum !== null && lonNum !== null && validateCoordinates(latNum, lonNum).valid);
   const coordsValid = coordsPairValid && coordsRangeValid;
 
-  // SpeleoDB's Project model requires a non-blank description (`blank=False,
-  // null=False`), so an empty one 400s the create before anything is written. Gate
-  // it here as required rather than let Publish silently fail after the click.
   const canPublish =
     name.trim().length > 0 &&
-    description.trim().length > 0 &&
     country !== '' &&
     coordsValid &&
     !publishing && !busy && loggedIn;
@@ -122,7 +118,9 @@ export default function PublishToSpeleoDbDialog() {
       // and stands alone (as a warning) when the outcome has none.
       const historyNote = undoHistoryOmitted ? t('speleodb.publish.withoutHistory') : null;
       const withNote = (message: string) => (historyNote ? `${message} ${historyNote}` : message);
-      if (outcome === 'upload_pending') {
+      if (outcome === 'upload_refused') {
+        showToast(t('speleodb.publish.uploadRefused'), TOAST_KEYS.SPELEODB_PUBLISH, 'error');
+      } else if (outcome === 'upload_pending') {
         showToast(withNote(t('speleodb.publish.uploadPending')), TOAST_KEYS.SPELEODB_PUBLISH, 'warning');
       } else if (outcome === 'recent_cleanup_failed') {
         showToast(withNote(t('speleodb.publish.recentCleanupFailed')), TOAST_KEYS.SPELEODB_PUBLISH, 'warning');
@@ -198,7 +196,7 @@ export default function PublishToSpeleoDbDialog() {
 
         <div>
           <label className="block text-sm font-medium text-text-primary mb-1">
-            {t('speleodb.publish.descriptionLabel')} <span className="text-error">*</span>
+            {t('speleodb.publish.descriptionLabel')}
           </label>
           <textarea
             value={description}
@@ -208,11 +206,6 @@ export default function PublishToSpeleoDbDialog() {
             aria-label={t('speleodb.publish.descriptionLabel')}
             data-testid="publish-to-speleodb-dialog-description"
           />
-          {description.trim() === '' && (
-            <p className="text-error text-xs mt-1" data-testid="publish-to-speleodb-dialog-description-error">
-              {t('speleodb.publish.descriptionRequired')}
-            </p>
-          )}
         </div>
 
         <div>

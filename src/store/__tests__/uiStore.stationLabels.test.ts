@@ -30,6 +30,7 @@ import type { DisplaySettings } from '../../types/loading';
 const settingsWith = (overrides: Partial<DisplaySettings>): DisplaySettings => ({
   ...DISPLAY_DEFAULTS,
   geometryMode: 'measured',
+  hiddenSections: [],
   ...overrides,
 });
 
@@ -126,11 +127,11 @@ describe('toggleDisplay: Station IDs and Station names are exclusive', () => {
   });
 
   it('leaves the other toggles alone', () => {
-    useUIStore.setState({ showStationLabels: true, showStationComments: true, showSectionNames: true });
+    useUIStore.setState({ showStationLabels: true, showStationComments: true, showLineNames: true });
     useUIStore.getState().toggleDisplay('showStationNames');
     const s = useUIStore.getState();
     expect(s.showStationComments).toBe(true);
-    expect(s.showSectionNames).toBe(true);
+    expect(s.showLineNames).toBe(true);
   });
 });
 
@@ -148,6 +149,20 @@ describe('Station label toggles in Plan/Export', () => {
       expect(pair()).toEqual({ ids: true, names: false });
     },
   );
+});
+
+describe('Station label toggles in Data', () => {
+  it('apply AND save in Data, which shares the Survey view', () => {
+    useUIStore.setState({ showStationLabels: true });
+    useUIStore.getState().setAppMode('data');
+    vi.clearAllMocks();
+    useUIStore.getState().toggleDisplay('showStationNames');
+    expect(pair()).toEqual({ ids: false, names: true });
+    expect(labelSaves().length).toBeGreaterThan(0);
+    useUIStore.getState().setAppMode('survey');
+    // No snapshot between the editable modes: Survey keeps the Data choice.
+    expect(pair()).toEqual({ ids: false, names: true });
+  });
 });
 
 describe('applyDisplaySettings: the station label pair', () => {

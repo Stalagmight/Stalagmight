@@ -3,12 +3,19 @@ import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useEditingBlockedNotice,
+  notifyIfEditingBlocked,
+} from '../../hooks/useEditingBlocked';
 import { Button } from '../common/Button';
 import { ChevronLeftIcon, CenterMapIcon } from '../common/icons';
-import { formatFixed } from '../../i18n/format';
+import { BackendProse } from '../common/Prose';
+import { formatFixed, formatLength } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
+import { findStation } from '../../utils/findStation';
+import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { normalizeAzimuth, averageAzimuth } from '../../utils/azimuth';
 import {
   computeGhostEnd,
@@ -17,19 +24,21 @@ import {
   lengthFixableFromInclination,
   exceedsSlopeLength,
 } from '../../utils/resolutionPreview';
+import { recordedPitch as recordedPitchOf, impliedPitchDeg } from '../../utils/shotGeometry';
 import { setSource } from '../../utils/telemetry';
-import type { Section, Shot, ShotUpdates } from '../../types/project';
+import type { Line, Shot, ShotUpdates } from '../../types/project';
 import type { GeometryPreview } from '../../store/uiStore';
 import type { ProjectWarning } from '../../types/commands';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { sameClosureId } from '../../utils/closures';
+import { removeClosureAsking } from '../../utils/keptStationActions';
 
 /** Color for the on-map resolution preview ghost (issue #57). */
 const PREVIEW_COLOR = '#38bdf8';
 
 /** Average of the recorded pitch legs (degrees), or null if none recorded. */
 function recordedPitch(shot: Shot): number | null {
-  if (shot.pitch_in != null && shot.pitch_out != null) return (shot.pitch_in + shot.pitch_out) / 2;
-  return shot.pitch_in ?? shot.pitch_out ?? null;
+  return recordedPitchOf(shot.pitch_in, shot.pitch_out);
 }
 
 /** Signed inclination implied by the depth change and slope length, in the +down
@@ -40,9 +49,19 @@ function recordedPitch(shot: Shot): number | null {
  *  cross-check, with nothing negated in between (issue #57 finding #7, issue #296).
  *  Returns 0 for length<=0. */
 function impliedInclination(shot: Shot): number {
-  if (!(shot.length > 0)) return 0;
-  const ratio = (shot.depth_out - shot.depth_in) / shot.length;
-  return (Math.asin(Math.max(-1, Math.min(1, ratio))) * 180) / Math.PI;
+  return impliedPitchDeg(shot.length, shot.depth_in, shot.depth_out);
+}
+
+/**
+ * The pre-selected fix for an inclination in/out warning. Normally the average
+ * of the two readings. But when exactly one leg is exactly 0° the other one is
+ * kept instead: older Compass imports stored a back-sight's MISSING inclination
+ * as 0°, and averaging a real 30° with that would write 15° to both legs.
+ */
+export function pitchDeviationDefault(shot: Shot): 'pitch-use-in' | 'pitch-use-out' | 'pitch-average' {
+  if (shot.pitch_out === 0 && shot.pitch_in != null && shot.pitch_in !== 0) return 'pitch-use-in';
+  if (shot.pitch_in === 0 && shot.pitch_out != null && shot.pitch_out !== 0) return 'pitch-use-out';
+  return 'pitch-average';
 }
 
 /** What a manual option needs to render as an inline editable field. */
@@ -77,7 +96,7 @@ interface ResolutionOption {
 
 interface WarningResolutionProps {
   warning: ProjectWarning;
-  section: Section | undefined;
+  line: Line | undefined;
   shot: Shot | undefined;
   /** Present only during "Resolve all"; drives the "n of N" header + Skip. */
   position?: { index: number; total: number } | undefined;
@@ -169,6 +188,20 @@ export function computeProposedRaw(
     }
     case 'normalize':
       return { azimuthIn: normalizeAzimuth(shot.azimuth_in), azimuthOut: normalizeAzimuth(shot.azimuth_out) };
+    // PITCH_DEVIATION: make the two inclination readings agree. Only offered
+    // when both legs are recorded, so the non-null fallbacks never apply.
+    case 'pitch-use-in': {
+      const p = shot.pitch_in ?? shot.pitch_out;
+      return p == null ? { invalid: 'invalid' } : { pitchIn: p, pitchOut: p };
+    }
+    case 'pitch-use-out': {
+      const p = shot.pitch_out ?? shot.pitch_in;
+      return p == null ? { invalid: 'invalid' } : { pitchIn: p, pitchOut: p };
+    }
+    case 'pitch-average': {
+      const p = recordedPitch(shot);
+      return p === null ? { invalid: 'invalid' } : { pitchIn: p, pitchOut: p };
+    }
     case 'incl-from-depth': {
       const p = impliedInclination(shot);
       return { pitchIn: p, pitchOut: p };
@@ -254,7 +287,7 @@ export function computeProposedRaw(
 
 export function WarningResolution({
   warning,
-  section,
+  line,
   shot,
   position,
   onExit,
@@ -262,18 +295,26 @@ export function WarningResolution({
   onSkip,
 }: WarningResolutionProps) {
   const { t } = useTranslation();
+  const identity = useIdentityLabels();
   const precision = useDecimalPrecision();
-  const { updateShot, removeZeroDatum, deleteShot, resolveWarning, isShotFrozen } = useProjectStore(
+  const { updateShot, deleteShot, resolveWarning } = useProjectStore(
     useShallow((s) => ({
       updateShot: s.updateShot,
-      removeZeroDatum: s.removeZeroDatum,
       deleteShot: s.deleteShot,
       resolveWarning: s.resolveWarning,
-      isShotFrozen: s.isShotFrozen,
     })),
   );
-  const { setSelection, setDetailPanelTab, triggerCenterOnStation, showToast, setGeometryPreview, triggerZoomToShot } = useUIStore(
+  const frozen = useProjectStore((s) => s.isShotFrozen(warning.lineId, warning.shotIndex));
+  // The closure a CLOSURE_ACROSS_ONE_SHOT warning is about (#737), looked up by
+  // the id the warning carries; its first station is where "Go to" lands.
+  const closureStation = useProjectStore((s) => {
+    if (warning.closureId === undefined) return undefined;
+    const closure = s.project?.loop_closures.find((lc) => sameClosureId(lc.id, warning.closureId));
+    return closure?.station_a;
+  });
+  const { setSelection, setDetailPanelTab, triggerCenterOnStation, showToast, setGeometryPreview, triggerZoomToShot, openDialog } = useUIStore(
     useShallow((s) => ({
+      openDialog: s.openDialog,
       setSelection: s.setSelection,
       setDetailPanelTab: s.setDetailPanelTab,
       triggerCenterOnStation: s.triggerCenterOnStation,
@@ -283,6 +324,7 @@ export function WarningResolution({
     })),
   );
   const editingBlocked = useEditingBlocked();
+  const editingBlockedNotice = useEditingBlockedNotice();
   // "Ignore" persists to the project database immediately; a never-saved project
   // (deferred initial save) reserves file_path but has no open database yet, so the
   // suppression can't be stored. Gate Ignore on the database actually being open,
@@ -290,7 +332,6 @@ export function WarningResolution({
   const projectSaved = useProjectStore((s) => s.databaseOpen);
   const activeStations = useActiveStations();
 
-  const frozen = isShotFrozen(warning.sectionId, warning.shotIndex);
   const geometryDisabled = editingBlocked || frozen;
 
   const [selected, setSelected] = useState<string>('');
@@ -299,7 +340,7 @@ export function WarningResolution({
   const [manual, setManual] = useState<Record<string, string>>({});
 
   const az = (v: number) => `${formatFixed(v, undefined, precision.azimuth)}°`;
-  const len = (v: number) => `${formatFixed(v, undefined, precision.length)} ${t('common.units.meters')}`;
+  const len = (v: number) => `${formatLength(v, undefined, precision.length)} ${t('common.units.meters')}`;
   const dep = (v: number) => `${formatFixed(v, undefined, precision.depth)} ${t('common.units.meters')}`;
 
   // Which LRUD fields are negative (NEGATIVE_LRUD can flag any of them).
@@ -314,8 +355,9 @@ export function WarningResolution({
       id: 'ignore',
       label: t('detailPanel.warnings.resolveOptions.ignore'),
       ignore: true,
-      // Can't persist a suppression with no database yet (unsaved new project).
-      disabled: !projectSaved,
+      // An ignore is persisted survey content: it requires both an open
+      // database (saved project) and an editable state.
+      disabled: !projectSaved || editingBlocked,
     };
     // Errors are never ignorable (issue #57): offer Ignore only for advisory
     // (warning-severity) issues. Spread this where Ignore used to be hardcoded so
@@ -338,6 +380,22 @@ export function WarningResolution({
           { id: 'manual', label: t('detailPanel.warnings.resolveOptions.manual'), manual: 'azimuthInOut', disabled: geometryDisabled },
           ...maybeIgnore,
         ];
+      case 'PITCH_DEVIATION': {
+        // Two forward inclination readings that disagree (like AZIMUTH_DEVIATION
+        // for azimuth): keep one, average them, or type the right value.
+        const pitchOf = (v: number | null | undefined) => `${formatFixed(v ?? 0, undefined, precision.inclination)}°`;
+        const avg = recordedPitch(shot);
+        const zeroLegDefault = pitchDeviationDefault(shot);
+        const zeroLegNote = (id: string) =>
+          zeroLegDefault === id ? t('detailPanel.warnings.zeroInclinationLegNote') : undefined;
+        return [
+          { id: 'pitch-use-in', label: t('detailPanel.warnings.resolveOptions.useInclinationIn'), detail: pitchOf(shot.pitch_in), selectedNote: zeroLegNote('pitch-use-in'), disabled: geometryDisabled },
+          { id: 'pitch-use-out', label: t('detailPanel.warnings.resolveOptions.useInclinationOut'), detail: pitchOf(shot.pitch_out), selectedNote: zeroLegNote('pitch-use-out'), disabled: geometryDisabled },
+          { id: 'pitch-average', label: t('detailPanel.warnings.resolveOptions.average'), detail: pitchOf(avg), disabled: geometryDisabled },
+          { id: 'manual', label: t('detailPanel.warnings.resolveOptions.manualPitch'), manual: 'pitch', disabled: geometryDisabled },
+          ...maybeIgnore,
+        ];
+      }
       case 'INVALID_PITCH':
         // An out-of-range inclination is an error (not ignorable). Correct it
         // with a manual in-range pitch (issue #57, finding #9).
@@ -436,34 +494,87 @@ export function WarningResolution({
           ...maybeIgnore,
         ];
       }
-      case 'multiple_datums_per_merge_component': {
-        // Over-anchoring is a structural error, not a suppressible nuisance
-        // (issue #57): no Ignore. The component is anchored by N zero datums; the
-        // fix is to keep exactly one and remove the other N-1. Offer one "keep"
-        // option per datum, plus a jump to the representative station.
-        const refs = warning.datumRefs ?? [];
-        const keepOptions: ResolutionOption[] = refs.map((r, i) => ({
-          id: `keep-datum-${i}`,
-          label: t('detailPanel.warnings.resolveOptions.keepDatum', { station: `${r.section_id}:${r.station_index}` }),
-          disabled: editingBlocked || refs.length < 2,
-        }));
+      case 'datum_gps_gap':
+      case 'datum_gps_gap_start':
+        // `_start` is the same warning for a fix on station 0, kept as its own
+        // code so its Ignore cannot collide with a fix on station 1 (#741).
+        // A GPS fix whose GPS is further from its surveyed position than the
+        // sanity threshold (#741). Nothing on the shot to fix: look at the
+        // station, or correct the datum's GPS / accuracy in Edit Station.
         return [
-          ...keepOptions,
           { id: 'go-to-station', label: t('detailPanel.warnings.resolveOptions.goToStation'), navigate: true },
+          { id: 'edit-datum', label: t('detailPanel.warnings.resolveOptions.editZeroDatum'), navigate: true, disabled: editingBlocked },
+          ...maybeIgnore,
         ];
-      }
+      case 'CLOSURE_ACROSS_ONE_SHOT':
+        // A loop closure that ties the two ends of this shot together (#737):
+        // the Closures Computed View skips it, so it closes nothing. An error -
+        // no Ignore. Remove it, or go to its station to see it in Details.
+        return [
+          {
+            id: 'remove-closure',
+            label: t('detailPanel.warnings.resolveOptions.removeClosure'),
+            disabled: editingBlocked || warning.closureId === undefined,
+            danger: true,
+          },
+          ...(closureStation
+            ? [{
+                id: 'go-to-station',
+                label: t('detailPanel.warnings.resolveOptions.goToClosureStation', {
+                  station: identity.station(closureStation, true),
+                }),
+                navigate: true,
+              }]
+            : []),
+        ];
+      case 'SECTION_NOT_CONNECTED':
+        // A piece of the survey nothing places (#814): no zero datum, no merge
+        // to a piece that has one. (The code keeps its pre-rename spelling,
+        // see `LINE_NOT_CONNECTED` in warning.rs.) The fix is a merge or a datum, made on the
+        // map, so offer the way there; a separate piece may be kept on
+        // purpose, so it can be ignored.
+        return [
+          { id: 'go-to-station', label: t('detailPanel.warnings.resolveOptions.goToStation'), navigate: true },
+          ...maybeIgnore,
+        ];
+      case 'JUNCTION_DEPTH_SPREAD':
+      case 'JUNCTION_DEPTH_SPREAD_START':
+        // A junction whose depth readings disagree (demo issue I-4): the
+        // station takes their mean. The reading to fix can be on any line
+        // through it, so offer the way to the station; the surveyor may know
+        // the readings are right, so it can be ignored. (`_START` is the same
+        // warning on a leaving shot, its own code so Ignores cannot collide.)
+        return [
+          { id: 'go-to-station', label: t('detailPanel.warnings.resolveOptions.goToStation'), navigate: true },
+          ...maybeIgnore,
+        ];
+      case 'CLOSURE_ADJUSTMENT_FAILED':
+        // A part of the survey the closure solve could not adjust (#737). The
+        // fix is in that part's closures or datums, so offer the way there. It
+        // is advisory (the measured data is fine; only the derived view is
+        // degraded), so it can be ignored like any other warning.
+        return [
+          { id: 'go-to-station', label: t('detailPanel.warnings.resolveOptions.goToStation'), navigate: true },
+          ...maybeIgnore,
+        ];
       default:
         return maybeIgnore;
     }
-  }, [warning.code, warning.severity, warning.datumStationIndex, warning.datumRefs, shot, geometryDisabled, editingBlocked, projectSaved, t, precision]);
+  }, [warning.code, warning.severity, warning.datumStationIndex, warning.closureId, closureStation, shot, geometryDisabled, editingBlocked, projectSaved, t, precision, identity]);
 
-  // Default selection: prefer "Average" (the safe azimuth fix) when offered,
-  // else the first enabled option (falls back to Ignore when every fix is
-  // locked, e.g. a frozen shot in the closure-adjusted view).
-  useEffect(() => {
+  // Default selection: prefer "Average" (the safe azimuth fix) when offered, and
+  // for an inclination in/out warning `pitchDeviationDefault` (average, unless
+  // one leg is a stored 0°), else the first enabled option. Never select a
+  // disabled option (e.g. when read-only disables every fix and Ignore).
+  const preferredEnabledId = () => {
     const enabled = options.filter((o) => !o.disabled);
-    const preferred = enabled.find((o) => o.id === 'average') ?? enabled[0] ?? options[options.length - 1];
-    setSelected(preferred?.id ?? '');
+    const wanted = shot && warning.code === 'PITCH_DEVIATION' ? pitchDeviationDefault(shot) : 'average';
+    const preferred = enabled.find((o) => o.id === wanted) ?? enabled[0];
+    return preferred?.id ?? '';
+  };
+
+  useEffect(() => {
+    setSelected(preferredEnabledId());
     if (shot) {
       const rp = recordedPitch(shot);
       setManual({
@@ -485,7 +596,18 @@ export function WarningResolution({
     // background project refresh rebuilds those references and would otherwise
     // wipe the user's in-progress manual edit and reset their selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [warning.sectionId, warning.shotId, warning.code]);
+  }, [warning.lineId, warning.shotId, warning.code, warning.closureId]);
+
+  // Keep selection valid across read-only / mode transitions without touching
+  // in-progress manual edits when the selected option remains enabled.
+  useEffect(() => {
+    const current = options.find((o) => o.id === selected);
+    if (!current || current.disabled) {
+      const next = preferredEnabledId();
+      if (next !== selected) setSelected(next);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editingBlocked, frozen, projectSaved, options, selected]);
 
   // Strict parse of a manual field (NaN when empty/non-numeric/garbage). Used
   // only by the proposedCreatesError advisory; the proposal math lives in
@@ -497,17 +619,15 @@ export function WarningResolution({
   // (issue #57). Anchored to the real solved endpoint so it shows just the
   // change; returns null (no ghost) for options that don't move stations, or
   // when our planar model can't reproduce the current endpoint (e.g. a
-  // rotated/offset section) - better to show nothing than a misleading ghost.
+  // rotated/offset line) - better to show nothing than a misleading ghost.
   const preview = useMemo<GeometryPreview | null>(() => {
     if (!shot) return null;
     const opt = options.find((o) => o.id === selected);
-    if (!opt || opt.ignore || opt.navigate || opt.id.startsWith('keep-datum')) return null;
+    if (!opt || opt.disabled || opt.ignore || opt.navigate || opt.id === 'remove-closure') return null;
     if (opt.id === 'lrud-abs' || opt.id === 'lrud-clear' || opt.manual === 'lrud') return null;
 
     const stationAt = (stationIndex: number) =>
-      activeStations.find(
-        (s) => s.station_ref.section_id === warning.sectionId && s.station_ref.station_index === stationIndex,
-      )?.coordinates;
+      findStation(activeStations, warning.lineId, stationIndex)?.coordinates;
     const start = stationAt(warning.shotIndex);
     const end = stationAt(warning.shotIndex + 1);
     if (!start || !end) return null;
@@ -571,7 +691,7 @@ export function WarningResolution({
       color: PREVIEW_COLOR,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, manual, shot, options, activeStations, negativeLrud, warning.sectionId, warning.shotIndex]);
+  }, [selected, manual, shot, options, activeStations, negativeLrud, warning.lineId, warning.shotIndex]);
 
   // Push the preview to the map; clear it when leaving the resolution view.
   useEffect(() => {
@@ -604,57 +724,73 @@ export function WarningResolution({
    * - 'failed': nothing applied (validation/command error); stay put.
    */
   const apply = async (): Promise<'resolved' | 'navigated' | 'failed'> => {
-    if (!shot || !section) return 'failed';
+    if (!shot || !line) return 'failed';
     const opt = options.find((o) => o.id === selected);
     if (!opt) return 'failed';
 
+    // Pure navigation (`go-to-station`) is read-only safe; every other option
+    // mutates survey data, persists an ignore, or opens an editing dialog, so
+    // re-check the live edit gate at commit time (e.g. after a mode switch).
+    const isReadOnlyNavigate = Boolean(opt.navigate && opt.id !== 'edit-datum');
+    if (!isReadOnlyNavigate && notifyIfEditingBlocked()) {
+      return 'failed';
+    }
+    if (opt.disabled) return 'failed';
+
     if (opt.ignore) {
-      // The backend can refuse (e.g. the shot no longer exists, or the code is
-      // an error): only count it resolved if it actually persisted (#57 #1).
-      const ok = await resolveWarning(warning.sectionId, warning.shotId, warning.code);
-      if (!ok) {
-        showToast(t('detailPanel.warnings.resolveFailed'), TOAST_KEYS.WARNING_RESOLVE, 'error');
-        return 'failed';
-      }
-      return 'resolved';
+      // The backend can refuse (for example, the shot no longer exists, lock
+      // was lost, or the file is read-only): only count it resolved if it
+      // actually persisted. Failure and read-only refusal notices are owned by
+      // `resolveWarning` so a denied ignore never double-toasts.
+      const ok = await resolveWarning(warning.lineId, warning.shotId, warning.code);
+      return ok ? 'resolved' : 'failed';
     }
 
     if (opt.navigate) {
-      if (warning.datumStationIndex !== undefined) {
-        const ref = { section_id: warning.sectionId, station_index: warning.datumStationIndex };
+      // The over-anchoring datum, the closure's station, or (a part the solve
+      // could not adjust) the start of the shot the warning is on.
+      const ref =
+        warning.datumStationIndex !== undefined
+          ? { line_id: warning.lineId, station_index: warning.datumStationIndex }
+          : warning.code === 'CLOSURE_ACROSS_ONE_SHOT'
+            ? closureStation
+            : warning.code === 'CLOSURE_ADJUSTMENT_FAILED'
+              ? { line_id: warning.lineId, station_index: warning.shotIndex }
+              : warning.code === 'SECTION_NOT_CONNECTED'
+                ? { line_id: warning.lineId, station_index: 0 }
+                : undefined;
+      if (ref) {
         setSource('detail-panel');
         setSelection({ type: 'station', stationRef: ref });
         triggerCenterOnStation(ref);
-        setDetailPanelTab('details');
+        if (opt.id === 'edit-datum') {
+          // The dialog owns the edit and its own result/close handling.
+          openDialog('edit-station', { stationRef: ref, focusGpsInput: true });
+        } else {
+          setDetailPanelTab('details');
+        }
       }
       return 'navigated'; // jumped to the station; nothing was suppressed or fixed
     }
 
-    if (opt.id.startsWith('keep-datum-')) {
-      // Keep the chosen datum, remove every other anchor in the component so the
-      // group is anchored by exactly one (issue #57, finding #4). Datums are keyed
-      // by station_ref, so removing one never renumbers the others.
-      const refs = warning.datumRefs ?? [];
-      const keepIdx = Number(opt.id.slice('keep-datum-'.length));
-      const toRemove = refs.filter((_, i) => i !== keepIdx);
-      if (toRemove.length === 0) return 'failed';
-      for (const ref of toRemove) {
-        // Failure surfacing is owned by executeCommand's catch-all toast
-        // (docs/notifications.md: one event, one surface).
-        const result = await removeZeroDatum({ section_id: ref.section_id, station_index: ref.station_index });
-        if (!result.success) return 'failed';
-      }
-      return 'resolved';
+    if (opt.id === 'remove-closure') {
+      if (warning.closureId === undefined) return 'failed';
+      // Undoable like any closure removal; failure surfacing is owned by
+      // executeCommand's catch-all toast. When its hidden end comes back or a
+      // name would repeat, Remove Closure asks first (RS 7): the flow leaves
+      // for the dialog, as for a jump to the station.
+      const outcome = await removeClosureAsking(BigInt(warning.closureId), closureStation ?? undefined);
+      return outcome === 'done' ? 'resolved' : outcome === 'asked' ? 'navigated' : 'failed';
     }
 
     if (opt.id === 'delete-shot') {
-      const result = await deleteShot(warning.sectionId, warning.shotId);
+      const result = await deleteShot(warning.lineId, warning.shotId);
       if (result.success) {
         // The shot no longer exists; the resolve flow had it selected, so move
-        // the selection to its parent section - otherwise Details renders
+        // the selection to its parent line - otherwise Details renders
         // "Selection not found" for the now-dangling shot selection.
         setSource('detail-panel');
-        setSelection({ type: 'section', sectionId: warning.sectionId });
+        setSelection({ type: 'line', lineId: warning.lineId });
       }
       // (failure surfacing owned by executeCommand's catch-all toast)
       return result.success ? 'resolved' : 'failed';
@@ -709,7 +845,7 @@ export function WarningResolution({
     }
 
     // Failure surfacing is owned by executeCommand's catch-all toast.
-    const result = await updateShot(warning.sectionId, warning.shotId, patch);
+    const result = await updateShot(warning.lineId, warning.shotId, patch);
     return result.success ? 'resolved' : 'failed';
   };
 
@@ -749,7 +885,7 @@ export function WarningResolution({
           {/* Each click zooms one step closer onto the problematic shot. */}
           <button
             type="button"
-            onClick={() => triggerZoomToShot(warning.sectionId, warning.shotId)}
+            onClick={() => triggerZoomToShot(warning.lineId, warning.shotId)}
             className="p-1 text-text-secondary hover:text-text-primary rounded hover:bg-background-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
             title={t('detailPanel.warnings.zoomToShot')}
             aria-label={t('detailPanel.warnings.zoomToShot')}
@@ -762,10 +898,19 @@ export function WarningResolution({
 
       {/* The warning + current values */}
       <div className="px-1 mb-3">
-        <div className="text-sm text-text-primary">{warning.message}</div>
+        {/* The backend names the shot (`Shot Main Line: 4 → 5 ...`), and each
+            name it says is a prose pill (RS-PROSE, `messageParts`). */}
+        <div className="text-sm text-text-primary" data-testid="warning-resolution-message">
+          <BackendProse text={warning.message} parts={warning.messageParts} />
+        </div>
         {shot && (warning.code === 'AZIMUTH_DEVIATION' || warning.code === 'INVALID_AZIMUTH') && (
           <div className="text-xs text-text-secondary mt-1">
             {t('detailPanel.labels.azimuthIn')} {az(shot.azimuth_in)} · {t('detailPanel.labels.azimuthOut')} {az(shot.azimuth_out)}
+          </div>
+        )}
+        {shot && warning.code === 'PITCH_DEVIATION' && (
+          <div className="text-xs text-text-secondary mt-1">
+            {t('detailPanel.labels.pitchIn')} {formatFixed(shot.pitch_in ?? 0, undefined, precision.inclination)}° · {t('detailPanel.labels.pitchOut')} {formatFixed(shot.pitch_out ?? 0, undefined, precision.inclination)}°
           </div>
         )}
         {shot && warning.code === 'LARGE_DEPTH_CHANGE' && (
@@ -781,28 +926,38 @@ export function WarningResolution({
       {!shot ? (
         <div className="px-1 text-sm text-text-secondary">{t('detailPanel.selectionNotFound')}</div>
       ) : (
-        <div className="border-t border-border pt-2 space-y-1" role="radiogroup" aria-label={t('detailPanel.warnings.resolveTitle')}>
-          {options.map((opt) => (
-            <div key={opt.id}>
-              <label
-                className={`flex items-center gap-2 px-1 py-1 rounded text-sm cursor-pointer hover:bg-background-50 ${opt.disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
-              >
-                <input
-                  type="radio"
-                  name="warning-resolution-option"
-                  value={opt.id}
-                  checked={selected === opt.id}
-                  disabled={opt.disabled}
-                  onChange={() => setSelected(opt.id)}
-                  data-testid={`warning-resolution-option-${opt.id}`}
-                />
-                <span className={opt.danger ? 'text-error font-medium' : undefined}>
-                  {opt.label}
-                  {opt.detail && <span className="text-text-secondary"> ({opt.detail})</span>}
-                </span>
-              </label>
-              {/* Inline manual editors, shown when their option is selected. */}
-              {selected === opt.id && opt.manual && (
+        <>
+          {editingBlockedNotice && (
+            <div
+              className="mx-1 mb-2 px-2 py-1.5 rounded bg-background-50 text-xs text-text-secondary"
+              role="status"
+              data-testid="warning-resolution-readonly-notice"
+            >
+              {editingBlockedNotice}
+            </div>
+          )}
+          <div className="border-t border-border pt-2 space-y-1" role="radiogroup" aria-label={t('detailPanel.warnings.resolveTitle')}>
+            {options.map((opt) => (
+              <div key={opt.id}>
+                <label
+                  className={`flex items-center gap-2 px-1 py-1 rounded text-sm ${opt.disabled ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer hover:bg-background-50'}`}
+                >
+                  <input
+                    type="radio"
+                    name="warning-resolution-option"
+                    value={opt.id}
+                    checked={selected === opt.id}
+                    disabled={opt.disabled}
+                    onChange={() => setSelected(opt.id)}
+                    data-testid={`warning-resolution-option-${opt.id}`}
+                  />
+                  <span className={opt.danger ? 'text-error font-medium' : undefined}>
+                    {opt.label}
+                    {opt.detail && <span className="text-text-secondary"> ({opt.detail})</span>}
+                  </span>
+                </label>
+                {/* Inline manual editors, shown when their option is selected and enabled. */}
+                {selected === opt.id && !opt.disabled && opt.manual && (
                 <div className="pl-6 pr-1 pb-1">
                   {opt.manual === 'azimuth' && (
                     <ManualField value={manual.azimuth ?? ''} onChange={(v) => setManual((m) => ({ ...m, azimuth: v }))} unit="°" placeholder={t('detailPanel.warnings.azimuthLabel')} testId={`manual-${opt.id}-azimuth`} />
@@ -862,6 +1017,7 @@ export function WarningResolution({
             </div>
           ))}
         </div>
+        </>
       )}
 
       {/* Footer actions */}

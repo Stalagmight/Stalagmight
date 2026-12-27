@@ -738,7 +738,7 @@ define('eval', 'Run an async function body in the webview (page context) and ret
   ),
 );
 
-define('ipc', 'Invoke a Tauri command from the webview (e.g. get_recent_logs_since, check_project_integrity).', {
+define('ipc', 'Invoke a Tauri command from the webview (e.g. get_recent_logs_since, has_unsaved_changes).', {
   command: z.string(),
   args: z.record(z.string(), z.unknown()).optional(),
 }, (args) =>
@@ -827,7 +827,7 @@ define(
   'Resolve a visible custom-WebGL shot or station by domain identity, prefer it across overlaps, and prove the map processed this click.',
   {
     featureType: z.enum(['shot', 'station']),
-    sectionId: z.number().int(),
+    lineId: z.number().int(),
     shotId: z.number().int().optional(),
     stationIndex: z.number().int().optional(),
     button: z.enum(['left', 'right']).optional(),
@@ -844,7 +844,7 @@ define(
             result: {
               clicked: true,
               featureType: resolved.featureType,
-              sectionId: resolved.sectionId,
+              lineId: resolved.lineId,
               shotId: resolved.shotId,
               stationIndex: resolved.stationIndex,
               interactionVerified: resolved.interactionVerified,
@@ -1099,7 +1099,7 @@ defineDarwin(
 
 define(
   'check_problems',
-  'Run the full oracle sweep: crash markers, error/warn logs, error boundary, project integrity, leftover temp files, memory growth, and a responsiveness probe. Use after scenarios and before ending a session.',
+  'Run the full oracle sweep: crash markers, error/warn logs, error boundary, leftover temp files, memory growth, and a responsiveness probe. Use after scenarios and before ending a session.',
   {},
   async () => {
     try {

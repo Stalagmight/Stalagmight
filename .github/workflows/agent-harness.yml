@@ -7,10 +7,6 @@ name: Agent Harness (on-demand)
 # Deliberately version-agnostic: every step reads .nvmrc, so this stays useful at
 # the next toolchain bump. It was added for the node 22 -> 24 one (#109); that
 # story, and the result, live in docs/agent-harness.md rather than here.
-#
-# NOTE it is free only in included-minutes terms. This runner also serves the merge
-# gate, and ci.yml's picker spills `check` to paid hosted runners while it is busy,
-# so avoid dispatching during a merge window.
 
 on:
   workflow_dispatch: {}
@@ -31,17 +27,10 @@ env:
 
 jobs:
   harness:
-    # Upstream-only: the job hard-pins a self-hosted runner forks don't have, so
-    # a fork dispatch would queue for 24h and then vanish. Fork users: run the
-    # harness locally (docs/agent-harness.md) or repoint runs-on in your branch.
     if: github.repository == 'Stalagmight/Stalagmight'
-    runs-on: [self-hosted, ubuntu-latest-local]
-    # The debug build dominates; tauri-driver and the smoke run are minutes. Well
-    # under the 6h default, which is the actual risk on a self-hosted runner.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      # Same reason as ci.yml's check job: sccache cannot cache incremental
-      # compilation, so without this the runner's sccache volume buys nothing.
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,39 +66,21 @@ jobs:
             }
           '
 
-      # SHA-pinned to match ci.yml and release.yml. `@stable` is a mutable branch
-      # on that action, and this job runs on a persistent self-hosted machine.
       - uses: dtolnay/rust-toolchain@4be7066ada62dd38de10e7b70166bc74ed198c30 # stable branch @ 2026-06-30
 
       - run: pnpm install --frozen-lockfile
 
-      # The runner image carries webkit's *-dev* packages for cargo test but not
-      # the WebDriver daemon, so webkit2gtk-driver is a real install here. xvfb is
-      # usually already present (Playwright's install-deps pulls it in); it is
-      # listed anyway so this job does not silently depend on that.
-      # The container is root; keep a sudo path in case that ever changes.
-      - name: Install harness runtime deps (WebKitWebDriver, Xvfb)
+      - name: Install Tauri build dependencies, WebKitWebDriver and Xvfb
         run: |
-          SUDO=""
-          command -v sudo >/dev/null 2>&1 && SUDO=sudo
-          $SUDO apt-get update
-          $SUDO apt-get install -y --no-install-recommends webkit2gtk-driver xvfb
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf webkit2gtk-driver xvfb xauth
           command -v WebKitWebDriver || { echo "WebKitWebDriver missing after install"; exit 1; }
           command -v Xvfb || { echo "Xvfb missing after install"; exit 1; }
 
-      # Version-pinned: `--locked` only honours tauri-driver's own Cargo.lock for
-      # ITS dependencies, it does not pin tauri-driver itself, so an unpinned
-      # install compiles whatever is newest on crates.io on a persistent machine.
-      # 2.0.6 is the version the first green run used.
       - name: Install tauri-driver
         run: |
           cargo install tauri-driver --version 2.0.6 --locked
           command -v tauri-driver
-
-      # Zero the counters so the post-build stats report THIS run, not lifetime
-      # totals. `|| true`: observability must never fail the job.
-      - name: sccache zero-stats
-        run: sccache --zero-stats || true
 
       # Fast and cheap, and it isolates the layer the old rule named. If this
       # fails the full run below cannot possibly pass, so failing here first makes
@@ -121,18 +92,6 @@ jobs:
       # WebKitWebDriver under Xvfb, attach, drive it, assert clean teardown.
       - name: Full harness smoke (real app under WebDriver)
         run: pnpm agent:smoke
-
-      # Whether the build was actually cached is worth knowing rather than
-      # assuming: the first green run reported no stats at all, so its 4m34s build
-      # could not be attributed either way. !cancelled() so a failed build still
-      # reports.
-      - name: sccache stats
-        if: ${{ !cancelled() }}
-        run: |
-          stats=$(sccache --show-stats 2>&1) || true
-          echo "$stats"
-          rate=$(printf '%s\n' "$stats" | grep -m1 -E 'Cache hits rate +[0-9]' | grep -oE '[0-9.]+ %' | head -1)
-          echo "🦀 **sccache:** hit rate ${rate:-n/a}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload harness artifacts
         if: always()

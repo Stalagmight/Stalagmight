@@ -20,8 +20,10 @@ import { useSpeleoStore } from '../store/speleoStore';
 import { askSpeleoExit, openProjectNeedsSpeleoExitPrompt } from './speleoExit';
 import { confirmWorkspaceDrafts, hasWorkspaceDrafts } from './workspaceDrafts';
 import { surfaceSaveFailure } from './saveFeedback';
+import { notifyIfFileReadOnly } from '../hooks/useEditingBlocked';
 import i18n from '../i18n';
 import { getErrorMessage, invokeIpc } from './ipc';
+import { describeSpeleoError } from './speleoError';
 import {
   ensureExtension,
   projectSaveFilters,
@@ -29,6 +31,8 @@ import {
   PROJECT_EXTENSION,
 } from './fileDialogs';
 import { extractFilename } from './path';
+import { askOpenProjectUnsaved } from './unsavedChanges';
+import { TOAST_KEYS } from './toastKeys';
 import type { CommandResult } from '../types/commands';
 
 /**
@@ -48,12 +52,12 @@ import type { CommandResult } from '../types/commands';
  * walk straight past the lock. The prompt reopens the new-project dialog itself
  * once resolved, so the user's New Project is not swallowed by the prompt.
  */
-export function newProjectGuarded(): void {
+export async function newProjectGuarded(): Promise<void> {
   const { openDialog } = useUIStore.getState();
   const ps = useProjectStore.getState();
   if (ps.project && hasWorkspaceDrafts()) {
     // Unsent SpeleoDB input is asked about first; then the guards below run as usual.
-    void confirmWorkspaceDrafts().then((discarded) => { if (discarded) newProjectGuarded(); });
+    void confirmWorkspaceDrafts().then((discarded) => { if (discarded) void newProjectGuarded(); });
     return;
   }
   if (!ps.project) {
@@ -64,10 +68,14 @@ export function newProjectGuarded(): void {
     void askSpeleoExit('switch').then((closed) => {
       if (closed) useUIStore.getState().openDialog('new-project');
     });
-  } else if (ps.isDirty) {
-    openDialog('unsaved-changes', { pendingNewProject: true });
   } else {
-    openDialog('new-project');
+    // The frontend's edits, or changes only the backend tracks (a 0.6.0 file's
+    // SpeleoDB bookkeeping), asked as every exit asks. A project that moved
+    // during the ask is decided again for what is open now.
+    const asked = await askOpenProjectUnsaved();
+    if (!asked.stillOpen) return newProjectGuarded();
+    if (asked.unsaved) openDialog('unsaved-changes', { pendingNewProject: true });
+    else openDialog('new-project');
   }
 }
 
@@ -76,16 +84,23 @@ export function newProjectGuarded(): void {
  * file already exists) or save directly. Carries the caller's "close after a
  * successful save" intent (Save and Close) through the deferred overwrite flow.
  *
- * A failed save is routed through `surfaceSaveFailure` (integrity blocks → Review
- * & Repair; permission denials already surfaced their own guidance dialog). The
- * guard is `!success`, NOT "has an error string": a blocked save can legitimately
- * carry a null error (the block is signaled via `integritySaveBlocked`), and must
- * still surface rather than be mistaken for a clean save.
+ * A failed save is routed through `surfaceSaveFailure` (a file changed on disk
+ * opens the save prompt; permission denials already surfaced their own guidance
+ * dialog). The guard is `!success`, NOT "has an error string", so a failure
+ * that carries no message is never mistaken for a clean save.
+ *
+ * A file made with a newer Stalagmight gets no save dialog: this version
+ * cannot write it anywhere without dropping what it does not understand (the
+ * backend refuses every destination, `READ_ONLY_FILE`), so the worded
+ * read-only notice says so before a path is picked for nothing (demo issue
+ * N-1).
  */
 export async function saveProjectAs(opts?: {
   closeAfterSave?: boolean;
+  refreshRecents?: boolean;
 }): Promise<CommandResult | null> {
   const { openDialog } = useUIStore.getState();
+  if (useProjectStore.getState().project && notifyIfFileReadOnly()) return null;
   try {
     const selected = await saveDialog({ filters: projectSaveFilters() });
     if (!selected) return null;
@@ -99,6 +114,7 @@ export async function saveProjectAs(opts?: {
           path: finalPath,
           fileName: extractFilename(finalPath),
           closeAfterSave: opts?.closeAfterSave ?? false,
+          refreshRecents: opts?.refreshRecents ?? false,
         });
         return null;
       }
@@ -109,6 +125,8 @@ export async function saveProjectAs(opts?: {
     const result = await useProjectStore.getState().saveProject(finalPath);
     if (result && !result.success) {
       surfaceSaveFailure(result.error, openDialog);
+    } else if (result?.success && opts?.refreshRecents) {
+      void useProjectStore.getState().loadRecentProjects();
     }
     return result;
   } catch (e) {
@@ -119,9 +137,7 @@ export async function saveProjectAs(opts?: {
     // call sites don't catch. Return null (not a failure result) so the
     // delegating handleSaveProject doesn't surface a second dialog and
     // saveAndClose treats it as "not saved" and keeps the project open.
-    surfaceSaveFailure(getErrorMessage(e, 'Failed to save project'), openDialog, {
-      skipIntegrityRouting: true,
-    });
+    surfaceSaveFailure(getErrorMessage(e, 'Failed to save project'), openDialog);
     return null;
   }
 }
@@ -137,35 +153,36 @@ export async function saveProjectAs(opts?: {
  *    UNLINKED copy (`unlinked_copy_path`; the session stays on the managed
  *    file). The copy carries the survey data, settings and undo history - the
  *    user's work is durable at `finalPath` before anything is given up. If the
- *    dialog is cancelled or the save fails, NOTHING has changed.
+ *    dialog is cancelled or the save fails, nothing is given up. Unsaved edits
+ *    go into the managed copy too, so step 4 can tell the two files agree.
  * 2. Only then `speleodb_unlink`: the ABANDONING lock release + gate reset for
- *    the open (managed) project. Its link-row delete lands on the cache copy,
- *    which is the right end state - an abandoned cache file is plain debris the
- *    next pull replaces, instead of a linked-and-dirty leftover that nags the
- *    next Open-from-SpeleoDB.
+ *    the open (managed) project. Its link-row delete lands on the cache copy.
  * 3. Load the copy, so the session actually lands on the file the user chose
  *    (the save no longer relocates it there).
+ * 4. Remove the cache copy, a second local project from here on, in the one place
+ *    the next open from SpeleoDB writes to. The backend removes it only while the
+ *    file just opened holds the same survey; one it keeps is asked about before
+ *    it is ever replaced, so nothing here needs the user.
  *
  * Returns true once converted; the caller keys only on the boolean.
  */
 export async function convertToUnmanagedStalx(): Promise<boolean> {
   const { openDialog } = useUIStore.getState();
+  const managedPath = useProjectStore.getState().project?.file_path ?? null;
   let finalPath: string;
   let wroteDetachedCopy: boolean;
   try {
     const selected = await saveDialog({ filters: projectSaveFilters() });
     if (!selected) return false;
     finalPath = ensureExtension(selected, PROJECT_EXTENSION);
-    const result = await useProjectStore.getState().saveProject(finalPath);
+    const result = await useProjectStore.getState().saveProject(finalPath, false, { leavingForCopy: true });
     if (!result || !result.success) {
       surfaceSaveFailure(result?.error ?? null, openDialog);
       return false;
     }
     wroteDetachedCopy = Boolean(result.unlinked_copy_path);
   } catch (e) {
-    surfaceSaveFailure(getErrorMessage(e, 'Failed to save a local copy'), openDialog, {
-      skipIntegrityRouting: true,
-    });
+    surfaceSaveFailure(getErrorMessage(e, 'Failed to save a local copy'), openDialog);
     return false;
   }
 
@@ -177,6 +194,9 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
     return true;
   }
 
+  // Best effort, and quiet: the edits are safe in the copy already.
+  if (useProjectStore.getState().isDirty) await useProjectStore.getState().saveProject(undefined, true).catch(() => null);
+
   // The copy is safe on disk - now drop the SpeleoDB link and re-seed the shell as
   // a plain local project (link_status returns is_remote:false → link cleared). The
   // unlink can still reject (e.g. a poisoned database lock); guard it so it can't
@@ -186,9 +206,9 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
     await invokeIpc('speleodb_unlink');
   } catch (e) {
     surfaceSaveFailure(
-      getErrorMessage(e, 'The local copy was saved, but detaching from SpeleoDB failed'),
+      describeSpeleoError(e, 'The local copy was saved, but detaching from SpeleoDB failed'),
       openDialog,
-      { skipIntegrityRouting: true, title: i18n.t('dialogs.saveFailure.detachTitle') },
+      { title: i18n.t('dialogs.saveFailure.detachTitle') },
     );
     return false;
   }
@@ -196,6 +216,21 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
   // Land the session on the file the user chose. A failed load surfaces its own
   // error through loadProject; the conversion itself already happened, so still
   // report success (the copy exists and the project is detached).
-  await useProjectStore.getState().loadProject(finalPath);
+  const loaded = await useProjectStore.getState().loadProject(finalPath);
+  useUIStore.getState().showToast(
+    i18n.t(loaded.success ? 'speleodb.managedFile.converted' : 'speleodb.managedFile.copyWritten', { path: finalPath }),
+    TOAST_KEYS.SPELEODB_UNLINKED_COPY, loaded.success ? 'success' : 'warning');
+  if (loaded.success && managedPath) await removeDetachedCopy(managedPath);
   return true;
+}
+
+/** Step 4 of {@link convertToUnmanagedStalx}. */
+async function removeDetachedCopy(path: string): Promise<void> {
+  try {
+    if (await invokeIpc<boolean>('speleodb_remove_detached_copy', { path })) {
+      await useProjectStore.getState().loadRecentProjects();
+    }
+  } catch (e) {
+    console.warn('The cached copy of a converted project was kept:', getErrorMessage(e));
+  }
 }

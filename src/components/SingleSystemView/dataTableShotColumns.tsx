@@ -14,10 +14,12 @@ import type { Shot } from '../../types/project';
 import type { GridColumn } from '../common/SpreadsheetGrid/types';
 import { AlertCircleIcon, AlertTriangleIcon, LockIcon } from '../common/icons';
 import { meanOrLoneLeg } from '../../utils/angles';
-import { formatFixed } from '../../i18n/format';
+import { formatFixed, formatLength } from '../../i18n/format';
+import { distanceRule, lengthFixHint } from './shotReadingHints';
 import type { ProjectWarning } from '../../types/commands';
 import { AZIMUTH_AVG_KEY, PITCH_AVG_KEY } from './dataTableEdits';
 import type { ShotKind } from '../../types/ipc/ShotKind';
+import { type IdentityLabels } from '../../utils/stationIdentity';
 import {
   SHOT_KIND_CLASS,
   SHOT_KIND_LABEL_KEY,
@@ -42,11 +44,11 @@ const FROZEN_LOCKED = new Set<string>([
 export interface ShotColumnContext {
   t: TFunction;
   precision: { length: number; azimuth: number; depth: number; inclination: number };
-  sectionId: number | null;
+  lineId: number | null;
   geometryReadOnly: boolean;
-  isShotFrozen: (sectionId: number, shotIndex: number) => boolean;
-  getShotWarnings: (sectionId: number, shotId: number) => ProjectWarning[];
-  /** Map a grid row index to its index in the section's shots array - `null`
+  isShotFrozen: (lineId: number, shotIndex: number) => boolean;
+  getShotWarnings: (lineId: number, shotId: number) => ProjectWarning[];
+  /** Map a grid row index to its index in the line's shots array - `null`
    *  for draft rows (grid rows interleave drafts with the real shots). */
   shotIndexAt: (gridRowIndex: number) => number | null;
   /** Advance a shot's kind around the Normal -> Jump -> Reference ring (the
@@ -57,13 +59,16 @@ export interface ShotColumnContext {
   /** Open the Warnings tab and start resolving the given shot's issue (the
    *  warning indicator becomes a button when the shot has unresolved warnings). */
   onResolveWarning?: (shotId: number) => void;
+  /** Names for the Line and Shot columns and the warning tooltips. Without
+   *  them those columns stay blank and a warning shows its raw text. */
+  labels?: Pick<IdentityLabels, 'lineName' | 'shotAt'>;
 }
 
-const fixed = (precision: number) => (value: unknown): string =>
-  typeof value === 'number' && Number.isFinite(value) ? formatFixed(value, undefined, precision) : '';
+const fixed = (precision: number, format = formatFixed) => (value: unknown): string =>
+  typeof value === 'number' && Number.isFinite(value) ? format(value, undefined, precision) : '';
 
 export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
-  const { t, precision, sectionId, geometryReadOnly, isShotFrozen, getShotWarnings, shotIndexAt, onResolveWarning } = ctx;
+  const { t, precision, lineId, geometryReadOnly, isShotFrozen, getShotWarnings, shotIndexAt, onResolveWarning, labels } = ctx;
 
   // Editable iff the view is writable AND (non-geometry, or a non-frozen shot).
   // Draft rows (no shot index) are always editable.
@@ -71,9 +76,9 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     (key: string) =>
     (_row: Shot, rowIndex: number): boolean => {
       if (geometryReadOnly) return false;
-      if (FROZEN_LOCKED.has(key) && sectionId !== null) {
+      if (FROZEN_LOCKED.has(key) && lineId !== null) {
         const shotIndex = shotIndexAt(rowIndex);
-        return shotIndex === null || !isShotFrozen(sectionId, shotIndex);
+        return shotIndex === null || !isShotFrozen(lineId, shotIndex);
       }
       return true;
     };
@@ -83,7 +88,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     header: string,
     width: number,
     prec: number,
-    validate?: (v: unknown) => string | null,
+    rule?: (v: number) => string | null,
   ): GridColumn<Shot> => ({
     key,
     header,
@@ -94,7 +99,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     format: fixed(prec),
     editable: true,
     isEditable: editableUnlessFrozenGeometry(key),
-    ...(validate ? { validate } : {}),
+    validate: distanceRule(t, rule),
   });
 
   const lrudCol = (key: 'left' | 'right' | 'up' | 'down', header: string): GridColumn<Shot> => ({
@@ -107,7 +112,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     format: fixed(precision.length),
     editable: true,
     isEditable: editableUnlessFrozenGeometry(key), // not in FROZEN_LOCKED → editable on frozen
-    validate: (v) => (typeof v === 'number' && v < 0 ? t('dataTable.validation.negativeLrud') : null),
+    validate: distanceRule(t, (v) => (v < 0 ? t('dataTable.validation.negativeLrud') : null)),
   });
 
   const azimuthLegCol = (key: 'azimuth_in' | 'azimuth_out', header: string): GridColumn<Shot> => ({
@@ -136,7 +141,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     validate: (v) => (typeof v === 'number' && (v < -90 || v > 90) ? t('dataTable.validation.pitchRange') : null),
   });
 
-  return [
+  const columns: GridColumn<Shot>[] = [
     {
       key: '_warnings',
       header: t('dataTable.columns.warningsShort'),
@@ -144,18 +149,18 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
       align: 'center',
       getValue: () => '',
       render: (shot, index): ReactNode => {
-        if (sectionId === null) return null;
+        if (lineId === null) return null;
         const shotIndex = shotIndexAt(index);
         if (shotIndex === null) return null; // draft rows carry no warnings/frozen state
-        const frozen = isShotFrozen(sectionId, shotIndex);
-        const shotWarnings = getShotWarnings(sectionId, shot.id).filter((w) => !w.isResolved);
+        const frozen = isShotFrozen(lineId, shotIndex);
+        const shotWarnings = getShotWarnings(lineId, shot.id).filter((w) => !w.isResolved);
         if (shotWarnings.length === 0 && !frozen) return null;
         const hasError = shotWarnings.some((w) => w.severity === 'error');
         const tooltip = [
           ...(frozen ? [t('dataTable.frozen')] : []),
           ...shotWarnings.map((w) => w.message),
         ].join('\n');
-        const testId = frozen ? `frozen-${sectionId}-${shot.id}` : `warning-${sectionId}-${shot.id}`;
+        const testId = frozen ? `frozen-${lineId}-${shot.id}` : `warning-${lineId}-${shot.id}`;
         const colorClass = hasError
           ? 'text-error'
           : frozen && shotWarnings.length === 0
@@ -196,30 +201,32 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
         );
       },
     },
-    // Raw identifiers (read-only, hidden by default) - for cross-referencing and
-    // copying out alongside the data.
+    // The shot's identity as text (read-only, hidden by default) - for
+    // cross-referencing and copying out alongside the data: its line's name
+    // and `from → to` (SPEC 4.2). The keys keep their persisted names
+    // (`line_id` / `shot_id`); no numeric id is shown. Drafts have no shot yet.
     {
-      key: 'section_id',
-      header: t('dataTable.columns.sectionIdShort'),
-      width: 60,
-      align: 'right',
-      getValue: () => sectionId ?? '',
+      key: 'line_id',
+      header: t('dataTable.columns.lineNameShort'),
+      width: 90,
+      getValue: () => (lineId !== null && labels ? labels.lineName(lineId) : ''),
     },
     {
       key: 'shot_id',
-      header: t('dataTable.columns.shotIdShort'),
-      width: 60,
-      align: 'right',
-      // The shot sub-portion of the displayed id - the 1-based position after
-      // the ':' in the pill, not the internal row id. Drafts have none yet.
+      header: t('dataTable.columns.shotLabelShort'),
+      width: 80,
       getValue: (_r, rowIndex) => {
         const shotIndex = shotIndexAt(rowIndex);
-        return shotIndex === null ? '' : shotIndex + 1;
+        return shotIndex === null || lineId === null || !labels ? '' : labels.shotAt(lineId, shotIndex);
       },
     },
-    numberCol('length', t('dataTable.columns.length', { unit: t('common.units.meters') }), 100, precision.length, (v) =>
-      typeof v === 'number' && v <= 0 ? t('dataTable.validation.nonPositiveLength') : null,
-    ),
+    {
+      ...numberCol('length', t('dataTable.columns.length', { unit: t('common.units.meters') }), 100, precision.length, (v) =>
+        v <= 0 ? t('dataTable.validation.nonPositiveLength') : null,
+      ),
+      format: fixed(precision.length, formatLength),
+      fixHint: (v) => lengthFixHint(t, v),
+    },
     {
       key: AZIMUTH_AVG_KEY,
       header: t('dataTable.columns.azimuthShort'),
@@ -314,6 +321,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
         if (v === 'true' || v === '1' || v === 'yes') return 'Jump';
         return undefined; // anything else is rejected
       },
+      unreadable: t('dataTable.validation.kindUnreadable'),
       render: (shot, rowIndex): ReactNode => {
         const glyph = shotKindGlyph(shot.kind);
         return (
@@ -365,4 +373,9 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
       parse: (raw) => (raw.trim() === '' ? null : raw), // empty/whitespace clears to null
     },
   ];
+  // The one per-row lock is a frozen shot's; a read-only view locks everything.
+  for (const col of columns) {
+    if (FROZEN_LOCKED.has(col.key)) col.lockedReason = () => (geometryReadOnly ? null : t('dataTable.frozen'));
+  }
+  return columns;
 }

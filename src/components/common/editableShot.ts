@@ -16,13 +16,19 @@ export interface EditableShot extends Omit<Shot, 'marker_index' | 'temperature'>
   /** Identity for a row that has no server id yet. */
   tempId?: number;
   /**
-   * The mNemo station number of this shot's END station, for a row read from a
+   * The MNemo station number of this shot's END station, for a row read from a
    * DMP file (`mnemoStationNumber`). Absent on rows the user added. Carried
    * through every wizard edit (they spread the row) and turned into per-station
    * names by `stationNamesForEmittedShots` when the import is sent.
    */
   mnemoStation?: number;
+  /** Text a column refused, by column key, kept in its cell until it is fixed
+   *  (#917). The field itself is then unset, and the row incomplete. */
+  refused?: Readonly<Record<string, string>> | undefined;
 }
+
+/** What `onShotChange` writes to a field of a row. */
+export type EditableShotValue = number | string | boolean | null | EditableShot['refused'];
 
 /**
  * A row the user has added but not measured, for any host of `ShotTableEditor`.

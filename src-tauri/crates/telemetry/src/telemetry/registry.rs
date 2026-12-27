@@ -43,33 +43,46 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.arm_forced_exit",
     "command.attempt_repair",
     "command.calculate_file_hash",
+    // Sections, named groupings of lines (#327).
+    "command.create_cave_section",
+    "command.update_cave_section",
+    "command.delete_cave_section",
+    "command.move_lines_to_cave_section",
+    "command.apply_cave_section_color",
     "command.can_redo",
     "command.can_undo",
     "command.cancel_loading",
+    "command.cancel_mnemo_pull",
     "command.check_duplicate_import",
     "command.check_for_app_update",
     "command.check_merge_connectivity",
-    "command.check_section_hashes",
+    "command.check_line_hashes",
     "command.clear_tile_cache",
     "command.close_project",
     "command.take_unrecognised_shot_kinds",
     "command.take_pending_launch_files",
     "command.compute_gas_reach_field",
-    "command.count_unanchored_sections",
+    "command.count_unanchored_lines",
     "command.create_loop_closure",
     "command.create_project_full",
-    "command.create_section",
-    "command.create_section_and_merge",
+    "command.create_line",
+    "command.create_line_and_merge",
     "command.create_shot",
     "command.debug_trigger_panic",
     "command.delete_dive_plan",
-    "command.delete_last_shot_and_section",
-    "command.delete_section",
+    "command.delete_last_shot_and_line",
+    "command.delete_line",
     "command.delete_shot",
     "command.delete_shot_and_split",
+    "command.split_line",
+    "command.split_line_preview",
+    "command.combine_candidate",
+    "command.combine_candidate_for_lines",
+    "command.combine_lines",
     "command.disarm_forced_exit",
     "command.discard_app_update_download",
     "command.download_app_update",
+    "command.edit_shot_credit",
     "command.execute_batch",
     "command.execute_gpx_import",
     "command.execute_tml_import",
@@ -80,17 +93,18 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.export_salvageable_data",
     "command.export_tml",
     "command.fetch_tile",
-    "command.get_anchored_section_ids",
+    "command.get_anchored_line_ids",
     "command.get_cache_stats",
     "command.get_config",
+    "command.get_imagery_presets",
     "command.get_network_status",
     "command.get_project_state",
     "command.get_project_warnings",
     "command.get_recent_logs",
     "command.get_recent_logs_since",
     "command.get_redo_stack",
-    "command.get_rigid_connected_section_ids",
-    "command.get_section_relationships",
+    "command.get_rigid_connected_line_ids",
+    "command.get_line_relationships",
     "command.get_segment_geometry",
     "command.get_survey_geometry_for_file",
     "command.get_tile_attribution",
@@ -98,12 +112,14 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.get_tile_providers",
     "command.get_undo_stack",
     "command.history_discarded",
+    "command.history_discarded_from_earlier_version",
     "command.import_dmp",
-    "command.import_sections",
+    "command.import_lines",
     "command.add_project_file",
     "command.install_app_update_and_restart",
     "command.list_backups",
     "command.list_dive_plans",
+    "command.list_mnemo_ports",
     "command.list_recent_projects",
     "command.load_display_settings",
     "command.load_dive_plan",
@@ -111,7 +127,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.merge_projects",
     "command.merge_stations",
     "command.move_comment",
-    "command.move_section",
+    "command.move_line",
     "command.move_segment",
     "command.move_station",
     "command.parse_gpx",
@@ -119,6 +135,15 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.plan_anchors_for_refs",
     "command.plan_refs_for_anchors",
     "command.preview_delete_shot",
+    "command.preview_detach_line",
+    // Kept and archived stations (plan 2026-11-23, RS 7): the Create Loop
+    // Closure and Remove Closure dialogs' naming previews, and "whose
+    // station is this" before a rename or comment edit.
+    "command.preview_loop_closure",
+    "command.preview_remove_loop_closure",
+    "command.preview_station_identity",
+    "command.preview_zero_datum",
+    "command.pull_mnemo",
     "command.push_frontend_log",
     "command.redo",
     "command.redo_to",
@@ -131,17 +156,21 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.resolve_all_warnings",
     "command.resolve_warning",
     "command.restore_from_backup",
-    "command.reverse_section",
+    "command.reverse_line",
     "command.save_display_setting",
     "command.save_dive_plan",
     "command.save_project",
+    "command.save_salvaged_data",
     // Recent-projects rename-by-path command (recent-projects metadata panel;
     // project need not be open).
     "command.set_project_name_for_path",
     "command.set_shot_kind",
     "command.set_station_comment",
+    "command.set_station_name",
     "command.set_zero_datum",
+    "command.speleodb_check_login",
     "command.speleodb_done",
+    // Retained for telemetry-ID stability; the command was removed (#670). See REMOVED_COMMANDS.
     "command.speleodb_get_project_metadata",
     "command.speleodb_get_revisions",
     "command.speleodb_link_status",
@@ -152,6 +181,8 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.speleodb_open_project",
     "command.speleodb_open_project_discarding_local",
     "command.speleodb_project_access_at",
+    // The open SpeleoDB project's collaborators, as survey-credit suggestions.
+    "command.speleodb_project_collaborators",
     "command.speleodb_publish",
     "command.speleodb_push",
     "command.speleodb_release_current_lock",
@@ -164,6 +195,9 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.speleodb_take_remote",
     "command.speleodb_unlink",
     "command.speleodb_remove_link_at",
+    "command.speleodb_remove_detached_copy",
+    // Both retained for telemetry-ID stability; the commands were removed (#671). See
+    // REMOVED_COMMANDS.
     "command.speleodb_unwind_target",
     "command.speleodb_rewind_target",
     "command.speleodb_discard_changes",
@@ -176,6 +210,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.suggest_all_import_placements",
     "command.suggest_import_placement",
     "command.suggest_orphan_placements",
+    "command.test_tile_provider",
     "command.unarm_app_update_restart",
     "command.undo",
     "command.undo_to",
@@ -185,7 +220,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.update_config",
     "command.update_panel_layout",
     "command.update_panel_sizes",
-    "command.update_section",
+    "command.update_line",
     "command.update_shot",
     // ── Action: tools (93-104) ──
     "action.tool.comment",
@@ -209,7 +244,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.nav.zoom",
     "action.nav.zoom-in",
     "action.nav.zoom-out",
-    "action.nav.zoom-to-section",
+    "action.nav.zoom-to-line",
     // ── Action: display toggles (114-131) ──
     "action.toggle.gridSpacing",
     "action.toggle.showDepthGradient",
@@ -221,9 +256,10 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.toggle.showReferenceShots",
     "action.toggle.showJumps",
     "action.toggle.showSatellite",
-    "action.toggle.showSectionNames",
+    "action.toggle.showLineNames",
     "action.toggle.showShotComments",
     "action.toggle.showShotData",
+    "action.toggle.showShotErrors",
     "action.toggle.showShots",
     "action.toggle.showStationComments",
     "action.toggle.showStationLabels",
@@ -231,7 +267,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.toggle.showStations",
     "action.toggle.showZeroDatum",
     // ── Action: selection (132-136) ──
-    "action.select.section",
+    "action.select.line",
     "action.select.shot",
     "action.select.station",
     "action.select-add.shot",
@@ -247,7 +283,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.dmp-import-new",
     "action.dialog.dmp-selection",
     "action.dialog.draw-shot",
-    "action.dialog.edit-section",
+    "action.dialog.edit-line",
     "action.dialog.edit-shot",
     "action.dialog.edit-station",
     "action.dialog.error",
@@ -262,13 +298,15 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.keyboard-shortcuts",
     "action.dialog.merge",
     "action.dialog.merge-projects",
+    "action.dialog.mnemo-import",
     "action.dialog.new-project",
     "action.dialog.new-project-for-import",
     "action.dialog.orphan-placement",
     "action.dialog.remove-closure",
-    "action.dialog.reverse-section",
-    "action.dialog.section-adjust",
+    "action.dialog.reverse-line",
+    "action.dialog.line-adjust",
     "action.dialog.settings",
+    "action.dialog.shown-identity-edit",
     "action.dialog.open-from-speleodb",
     "action.dialog.speleodb-done",
     "action.dialog.speleodb-divergence",
@@ -278,12 +316,14 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.speleodb-unpushed-local",
     "action.dialog.speleodb-managed-file",
     "action.dialog.speleodb-restore",
+    // Retained for telemetry-ID stability; the dialog was removed (#671). See REMOVED_DIALOGS.
     "action.dialog.speleodb-unwind",
     "action.dialog.speleodb-unwound-push",
     "action.dialog.speleodb-discard-changes",
     "action.dialog.speleodb-revert",
     "action.dialog.publish-to-speleodb",
-    "action.dialog.split-section",
+    "action.dialog.split-line-here",
+    "action.dialog.combine-lines",
     "action.dialog.swap-comments",
     "action.dialog.unrecognised-shot-kind",
     "action.dialog.tml-import",
@@ -320,7 +360,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "dialog-cancel.dmp-import-new",
     "dialog-cancel.dmp-selection",
     "dialog-cancel.draw-shot",
-    "dialog-cancel.edit-section",
+    "dialog-cancel.edit-line",
     "dialog-cancel.edit-shot",
     "dialog-cancel.edit-station",
     "dialog-cancel.error",
@@ -335,13 +375,15 @@ pub const EVENT_NAMES: &[&str] = &[
     "dialog-cancel.keyboard-shortcuts",
     "dialog-cancel.merge",
     "dialog-cancel.merge-projects",
+    "dialog-cancel.mnemo-import",
     "dialog-cancel.new-project",
     "dialog-cancel.new-project-for-import",
     "dialog-cancel.orphan-placement",
     "dialog-cancel.remove-closure",
-    "dialog-cancel.reverse-section",
-    "dialog-cancel.section-adjust",
+    "dialog-cancel.reverse-line",
+    "dialog-cancel.line-adjust",
     "dialog-cancel.settings",
+    "dialog-cancel.shown-identity-edit",
     "dialog-cancel.open-from-speleodb",
     "dialog-cancel.speleodb-done",
     "dialog-cancel.speleodb-divergence",
@@ -356,7 +398,8 @@ pub const EVENT_NAMES: &[&str] = &[
     "dialog-cancel.speleodb-discard-changes",
     "dialog-cancel.speleodb-revert",
     "dialog-cancel.publish-to-speleodb",
-    "dialog-cancel.split-section",
+    "dialog-cancel.split-line-here",
+    "dialog-cancel.combine-lines",
     "dialog-cancel.swap-comments",
     "dialog-cancel.unrecognised-shot-kind",
     "dialog-cancel.tml-import",
@@ -367,36 +410,45 @@ pub const EVENT_NAMES: &[&str] = &[
     // ── Undo regret (214-240) ──
     "undo-after.adjust_loop_closures",
     "undo-after.create_loop_closure",
-    "undo-after.create_section",
-    "undo-after.create_section_and_merge",
+    "undo-after.create_line",
+    "undo-after.create_line_and_merge",
     "undo-after.create_shot",
-    "undo-after.delete_last_shot_and_section",
-    "undo-after.delete_section",
+    "undo-after.delete_last_shot_and_line",
+    "undo-after.delete_line",
     "undo-after.delete_shot",
     "undo-after.delete_shot_and_split",
+    "undo-after.edit_shot_credit",
+    "undo-after.split_line",
+    "undo-after.combine_lines",
     "undo-after.execute_batch",
     "undo-after.execute_compass_import",
     "undo-after.execute_gpx_import",
     "undo-after.execute_tml_import",
     "undo-after.execute_walls_import",
-    "undo-after.import_sections",
+    "undo-after.import_lines",
     "undo-after.add_project_file",
     "undo-after.merge_stations",
     "undo-after.move_comment",
-    "undo-after.move_section",
+    "undo-after.move_line",
     "undo-after.move_segment",
     "undo-after.move_station",
     "undo-after.remove_loop_closure",
     "undo-after.remove_zero_datum",
-    "undo-after.reverse_section",
+    "undo-after.reverse_line",
     "undo-after.set_shot_kind",
     "undo-after.set_station_comment",
+    "undo-after.set_station_name",
     "undo-after.set_zero_datum",
     "undo-after.split_shot_at_distance",
     "undo-after.unmerge_station_pair",
     "undo-after.unmerge_stations",
-    "undo-after.update_section",
+    "undo-after.update_line",
     "undo-after.update_shot",
+    "undo-after.create_cave_section",
+    "undo-after.update_cave_section",
+    "undo-after.delete_cave_section",
+    "undo-after.move_lines_to_cave_section",
+    "undo-after.apply_cave_section_color",
     // ── Dwell: tools (241-252) ──
     "dwell.tool.comment",
     "dwell.tool.delete",
@@ -421,7 +473,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "dwell.dialog.dmp-import-new",
     "dwell.dialog.dmp-selection",
     "dwell.dialog.draw-shot",
-    "dwell.dialog.edit-section",
+    "dwell.dialog.edit-line",
     "dwell.dialog.edit-shot",
     "dwell.dialog.edit-station",
     "dwell.dialog.error",
@@ -436,13 +488,15 @@ pub const EVENT_NAMES: &[&str] = &[
     "dwell.dialog.keyboard-shortcuts",
     "dwell.dialog.merge",
     "dwell.dialog.merge-projects",
+    "dwell.dialog.mnemo-import",
     "dwell.dialog.new-project",
     "dwell.dialog.new-project-for-import",
     "dwell.dialog.orphan-placement",
     "dwell.dialog.remove-closure",
-    "dwell.dialog.reverse-section",
-    "dwell.dialog.section-adjust",
+    "dwell.dialog.reverse-line",
+    "dwell.dialog.line-adjust",
     "dwell.dialog.settings",
+    "dwell.dialog.shown-identity-edit",
     "dwell.dialog.open-from-speleodb",
     "dwell.dialog.speleodb-done",
     "dwell.dialog.speleodb-divergence",
@@ -457,7 +511,8 @@ pub const EVENT_NAMES: &[&str] = &[
     "dwell.dialog.speleodb-discard-changes",
     "dwell.dialog.speleodb-revert",
     "dwell.dialog.publish-to-speleodb",
-    "dwell.dialog.split-section",
+    "dwell.dialog.split-line-here",
+    "dwell.dialog.combine-lines",
     "dwell.dialog.swap-comments",
     "dwell.dialog.unrecognised-shot-kind",
     "dwell.dialog.tml-import",
@@ -472,7 +527,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.delete-shot-choice",
     "dialog-cancel.delete-shot-choice",
     "dwell.dialog.delete-shot-choice",
-    "action.select-add.section",
+    "action.select-add.line",
     "command.load_project_full_binary",
     "command.get_memory_stats",
     "command.parse_compass",
@@ -487,35 +542,46 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.save-permission",
     "dialog-cancel.save-permission",
     "dwell.dialog.save-permission",
-    // Structural-integrity IPC commands (check + repair).
-    "command.check_project_integrity",
-    "command.repair_project_integrity",
     // Closure-adjusted display mode (measured ↔ closure-adjusted) toggle + state.
     // Only the non-default state ("closureAdjusted") is emitted.
     "action.toggle.geometryMode",
     "display-state.geometryMode:closureAdjusted",
     // Lazy IPC query that returns the closure-adjusted station coordinates.
     "command.get_adjusted_stations",
+    // What the closure-adjusted view left out: closures skipped because they
+    // span one shot, and components shown measured because the solve failed (#737).
+    "command.get_adjustment_report",
     // Per-station along-cave distance query backing the distance-gradient overlay.
     "command.get_station_distances_from",
     // Data-table spreadsheet editing: persisted view config + raw-table browsing
     // (fullscreen data table).
     "command.update_data_table_view",
-    // Same, for the new-section dialog's grid (its own column layout).
-    "command.update_new_section_view",
-    // Same again for the edit-section dialog's shot grid.
-    "command.update_edit_section_view",
+    // Same, for the new-line dialog's grid (its own column layout).
+    "command.update_new_line_view",
+    // Same again for the edit-line dialog's shot grid.
+    "command.update_edit_line_view",
     "command.update_import_shots_view",
+    // Same for the Data workspace (columns, tint, map pane, section headers).
+    "command.update_data_workspace_view",
     "command.update_gas_config",
+    // Depth / distance colour palette + pins, written from the map legend cog
+    // and the export panel (partial `[map_palette]` write).
+    "command.update_map_palette",
+    // Surveyors / explorers added to a shot's credit, remembered as suggestions
+    // for every project (partial `[people]` write).
+    "command.remember_people",
+    // Export panel Levels slider: histogram of the depths / distances the
+    // image export colours.
+    "command.export_value_histogram",
     "command.get_raw_table_names",
     "command.get_raw_table",
     // Ruler tool: along-cave-line distance + path shots between two endpoints (#26).
     "command.get_along_line_distance",
     // Per-project settings: validation thresholds stored in the .stalx (#57).
     "command.update_project_settings",
-    // Entrance elevation edit, project settings dialog (#465).
+    // Entrance elevation edit, Local settings dialog (#465).
     "command.set_surface_elevation",
-    // Project Settings dialog (#57).
+    // Local settings dialog (#57).
     "action.dialog.project-settings",
     "dialog-cancel.project-settings",
     "dwell.dialog.project-settings",
@@ -543,12 +609,21 @@ pub const EVENT_NAMES: &[&str] = &[
     // is what keeps `tile.fetch` meaning "consumed from the provider": past the
     // first day nearly every request revalidates, so folding those into `fetch`
     // would report near-total consumption for a session that downloaded nothing.
-    // Add all three here (and in the worker registry) when a provider is added
-    // to tile_providers.rs; unregistered providers still report, via the
-    // overflow map.
+    // Add all three here when a provider is added to tile_providers.rs. Every
+    // user-defined provider (Settings > Map providers) reports as `custom`: its
+    // id is the user's data, so it never becomes part of an event name.
     "tile.fetch.esri",
     "tile.revalidate.esri",
     "tile.cache.esri",
+    "tile.fetch.mapbox",
+    "tile.revalidate.mapbox",
+    "tile.cache.mapbox",
+    "tile.fetch.tomtom",
+    "tile.revalidate.tomtom",
+    "tile.cache.tomtom",
+    "tile.fetch.custom",
+    "tile.revalidate.custom",
+    "tile.cache.custom",
     // Active-dwell mirror of every dwell state (#31): like `dwell.<state>` but
     // only accumulates while the user interacted within the last 15s (active vs
     // merely open). Keep one per dwell entry (the mirror is asserted by a test).
@@ -574,7 +649,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "active-dwell.dialog.dmp-import-new",
     "active-dwell.dialog.dmp-selection",
     "active-dwell.dialog.draw-shot",
-    "active-dwell.dialog.edit-section",
+    "active-dwell.dialog.edit-line",
     "active-dwell.dialog.edit-shot",
     "active-dwell.dialog.edit-station",
     "active-dwell.dialog.error",
@@ -589,13 +664,15 @@ pub const EVENT_NAMES: &[&str] = &[
     "active-dwell.dialog.keyboard-shortcuts",
     "active-dwell.dialog.merge",
     "active-dwell.dialog.merge-projects",
+    "active-dwell.dialog.mnemo-import",
     "active-dwell.dialog.new-project",
     "active-dwell.dialog.new-project-for-import",
     "active-dwell.dialog.orphan-placement",
     "active-dwell.dialog.remove-closure",
-    "active-dwell.dialog.reverse-section",
-    "active-dwell.dialog.section-adjust",
+    "active-dwell.dialog.reverse-line",
+    "active-dwell.dialog.line-adjust",
     "active-dwell.dialog.settings",
+    "active-dwell.dialog.shown-identity-edit",
     "active-dwell.dialog.open-from-speleodb",
     "active-dwell.dialog.speleodb-done",
     "active-dwell.dialog.speleodb-divergence",
@@ -610,7 +687,8 @@ pub const EVENT_NAMES: &[&str] = &[
     "active-dwell.dialog.speleodb-discard-changes",
     "active-dwell.dialog.speleodb-revert",
     "active-dwell.dialog.publish-to-speleodb",
-    "active-dwell.dialog.split-section",
+    "active-dwell.dialog.split-line-here",
+    "active-dwell.dialog.combine-lines",
     "active-dwell.dialog.swap-comments",
     "active-dwell.dialog.unrecognised-shot-kind",
     "active-dwell.dialog.tml-import",
@@ -768,8 +846,30 @@ pub const EVENT_NAMES: &[&str] = &[
     "speleodb-api.create-project.latency.le-5000",
     "speleodb-api.create-project.latency.le-15000",
     "speleodb-api.create-project.latency.gt-15000",
+    "speleodb-api.list-permissions.ok",
+    "speleodb-api.list-permissions.client-error",
+    "speleodb-api.list-permissions.server-error",
+    "speleodb-api.list-permissions.parse-error",
+    "speleodb-api.list-permissions.network-error",
+    "speleodb-api.list-permissions.latency.le-100",
+    "speleodb-api.list-permissions.latency.le-500",
+    "speleodb-api.list-permissions.latency.le-1000",
+    "speleodb-api.list-permissions.latency.le-5000",
+    "speleodb-api.list-permissions.latency.le-15000",
+    "speleodb-api.list-permissions.latency.gt-15000",
+    "speleodb-api.user-autocomplete.ok",
+    "speleodb-api.user-autocomplete.client-error",
+    "speleodb-api.user-autocomplete.server-error",
+    "speleodb-api.user-autocomplete.parse-error",
+    "speleodb-api.user-autocomplete.network-error",
+    "speleodb-api.user-autocomplete.latency.le-100",
+    "speleodb-api.user-autocomplete.latency.le-500",
+    "speleodb-api.user-autocomplete.latency.le-1000",
+    "speleodb-api.user-autocomplete.latency.le-5000",
+    "speleodb-api.user-autocomplete.latency.le-15000",
+    "speleodb-api.user-autocomplete.latency.gt-15000",
     // Post-import receipt dialog (#391): summarises a foreign-format import
-    // (source, sections/shots/loops, unit conversion, warnings) so the user
+    // (source, lines/shots/loops, unit conversion, warnings) so the user
     // sees what landed without having to open the data table.
     "action.dialog.import-receipt",
     "dialog-cancel.import-receipt",
@@ -787,6 +887,29 @@ pub const EVENT_NAMES: &[&str] = &[
     "dialog-cancel.add-or-open-project",
     "dwell.dialog.add-or-open-project",
     "active-dwell.dialog.add-or-open-project",
+    // `.stalx` v2 (station-graph model): the save prompt's Overwrite answer
+    // to the external-modification guard, the conversion notice of a legacy
+    // open, the backend dirty flag read after a warning ignore, the
+    // read-only reason of a file made with a newer Stalagmight, and the
+    // save-conflict prompt itself.
+    "command.save_project_overwriting",
+    "command.take_conversion_notice",
+    "command.has_unsaved_changes",
+    "command.project_read_only_reason",
+    // Whether the open file is still a 0.6.0 file, which the status bar says
+    // instead of "Saved" until the first save converts it (demo issue N-6).
+    "command.project_file_is_legacy",
+    // The save prompt's "Use the file's version": the open file read again
+    // and, only when it opens, put in place of the session (one operation).
+    "command.reload_project_full_binary",
+    // Binary refresh and adjusted-coordinates IPC: keep post-edit
+    // refreshes and closure-adjusted geometry off JSON and lazy in memory.
+    "command.get_project_state_binary",
+    "command.get_adjusted_stations_binary",
+    "action.dialog.save-conflict",
+    "dialog-cancel.save-conflict",
+    "dwell.dialog.save-conflict",
+    "active-dwell.dialog.save-conflict",
 ];
 
 #[cfg(test)]
@@ -884,8 +1007,8 @@ mod tests {
         //   - 1 retired DepthPreset command (#275, no caller on either side):
         //       command.get_depth_preset_colors removed = 654.
         //   - 5 retired dead commands (#275, no frontend caller): command.
-        //       {create_project, get_connected_section_ids, get_display_setting,
-        //       get_section, get_survey_geometry} removed = 649.
+        //       {create_project, get_connected_line_ids, get_display_setting,
+        //       get_line, get_survey_geometry} removed = 649.
         //   - 1 retired dead command (#275, superseded by load_project_full,
         //       zero frontend invokers left after the #275 batch removed the
         //       last caller): command.open_project removed = 648.
@@ -923,10 +1046,10 @@ mod tests {
         //       .speleodb-revert = 679.
         //   + 2 dive-profile export commands (#299):
         //       command.{export_dive_profile,render_dive_profile_text} = 683.
-        //   + 6 section-reverse events (#24):
-        //       command.reverse_section, undo-after.reverse_section,
+        //   + 6 line-reverse events (#24):
+        //       command.reverse_line, undo-after.reverse_line,
         //       {action.dialog,dialog-cancel,dwell.dialog,active-dwell.dialog}
-        //       .reverse-section = 689.
+        //       .reverse-line = 689.
         //   + 2 plan-anchor round-trip commands (#310, the live-pin half of what the
         //       `.plnx` already did on save):
         //       command.plan_{anchors_for_refs,refs_for_anchors} = 691.
@@ -1013,20 +1136,20 @@ mod tests {
         //       they would report near-total provider consumption for a session
         //       that downloaded nothing, which is the one thing #31 measures:
         //       tile.revalidate.esri = 719.
-        //   + 1 new-section grid view write. Its own command rather than more
+        //   + 1 new-line grid view write. Its own command rather than more
         //       arguments on update_data_table_view, so the rate answers a question
         //       the data table's cannot: whether anyone reshapes the columns while
         //       ENTERING a survey, as opposed to while reviewing one already typed:
-        //       command.update_new_section_view = 720.
-        //   + 1 the same write for the EDIT-section dialog's shot grid. Kept
+        //       command.update_new_line_view = 720.
+        //   + 1 the same write for the EDIT-line dialog's shot grid. Kept
         //       apart from the one above on purpose: comparing the two rates is
         //       how we learn whether column shaping is something people do while
         //       entering a survey, while correcting one, or both:
-        //       command.update_edit_section_view = 721.
-        //   + 1 the same write for the import-time shot grids (the mNemo wizard
-        //       and zero-datum config), kept apart from the edit-section one so
+        //       command.update_edit_line_view = 721.
+        //   + 1 the same write for the import-time shot grids (the MNemo wizard
+        //       and zero-datum config), kept apart from the edit-line one so
         //       reshaping columns mid-import cannot overwrite the layout used to
-        //       review a saved section:
+        //       review a saved line:
         //       command.update_import_shots_view = 722.
         //   + 4 the import-blocked prompt (#407 follow-up): the Plan/Export
         //       mode-only DMP rejection is a choice ("Switch to Survey" vs
@@ -1044,7 +1167,7 @@ mod tests {
         //       action.toggle.{showMemoryStats,showMapStats,showZoomStats} = 734.
         //   + 1 entrance elevation became editable in Project Settings (#465):
         //       command.set_surface_elevation = 735.
-        //   + 1 command.count_unanchored_sections (#446) = 736.
+        //   + 1 command.count_unanchored_lines (#446) = 736.
         //   + 1 the discarded-history banner (#473) asks the backend whether the
         //       project it just opened could read its edit history at all:
         //       command.history_discarded = 737.
@@ -1087,7 +1210,91 @@ mod tests {
         //       active-dwell.dialog for add-or-open-project = 677.
         //   + 1 the Display menu's Station names toggle (station names as the
         //       map's station labels): action.toggle.showStationNames = 678.
-        assert_eq!(EVENT_NAMES.len(), 678);
+        //   + 1 the depth / distance colour-palette picker's partial config
+        //       write (map legend cog, export panel): how often anyone moves off
+        //       the theme ramp: command.update_map_palette = 679.
+        //   + 1 the export panel's Levels histogram (depth / penetration
+        //       distance over the export's own range):
+        //       command.export_value_histogram = 680.
+        //   + 1 the "Errors" display toggle: action.toggle.showShotErrors = 681.
+        //   + 2 per-shot survey credit (surveyors / explorers / date as people):
+        //       the one-step credit edit and how often it is undone straight
+        //       after: command.edit_shot_credit, undo-after.edit_shot_credit = 683.
+        //   + 23 SpeleoDB collaborators as survey-credit suggestions: the
+        //       command.speleodb_project_collaborators command, and the 11
+        //       per-endpoint traffic events of each of its two reads
+        //       (list-permissions, user-autocomplete) = 706.
+        //   + 1 the recent-people list behind the surveyor / explorer
+        //       suggestions (partial `[people]` write, every project):
+        //       command.remember_people = 707.
+        //   + 6 "Split Line Here" (#335): command.split_line,
+        //       undo-after.split_line, and the full per-dialog set for
+        //       split-line-here = 713.
+        //   + 8 "Combine Lines": command.combine_candidate,
+        //       command.combine_candidate_for_lines, command.combine_lines,
+        //       undo-after.combine_lines, and the full per-dialog set for
+        //       combine-lines = 721.
+        //   + 1 the Split dialog's read-only preview of a loop closure the
+        //       split would turn into a merge: command.split_line_preview
+        //       = 722.
+        //   + 3 Import from MNemo over USB (#725): command.list_mnemo_ports,
+        //       command.pull_mnemo, command.cancel_mnemo_pull = 725.
+        //   + 4 the full per-dialog set for mnemo-import = 729.
+        //   + 1 the closure-adjusted view's report of what it left out (#737):
+        //       command.get_adjustment_report = 730.
+        //   + 1 the Edit Station dialog's read-only preview of what a new zero
+        //       datum would do (#741): command.preview_zero_datum = 731.
+        //   + 2 renaming a station (line identity): command.set_station_name,
+        //       undo-after.set_station_name = 733.
+        //   + 10 Sections, named groupings of lines (#327): command.* and
+        //       undo-after.* of {create,update,delete}_cave_section,
+        //       move_lines_to_cave_section, apply_cave_section_color = 743.
+        //   + 1 the discarded-history banner asks whether the history it reports
+        //       was an earlier version's (compact undo entries):
+        //       command.history_discarded_from_earlier_version = 744.
+        //   + 8 `.stalx` v2: command.save_project_overwriting,
+        //       command.take_conversion_notice, command.has_unsaved_changes,
+        //       command.project_read_only_reason, and the full per-dialog set
+        //       for save-conflict = 752.
+        //   - 2 the integrity banner's IPC, unreachable on the station graph
+        //       (every edit and load validates): command.check_project_integrity,
+        //       command.repair_project_integrity = 750.
+        //   + 1 the Detach dialog's naming preview (review finding UX-4):
+        //       command.preview_detach_line = 751.
+        //   + 1 the status bar's "old format" state (demo issue N-6):
+        //       command.project_file_is_legacy = 752.
+        //   + 1 the save prompt's reopen check (pre-PR review finding 1),
+        //       made the reload itself, one operation (pre-PR delta review
+        //       finding 2): command.reload_project_full_binary = 753.
+        //   + 3 kept and archived stations (RS 7): command.preview_loop_closure,
+        //       command.preview_remove_loop_closure,
+        //       command.preview_station_identity = 756.
+        //   + 4 the data table's "whose station is this?" prompt (RS 5.4): the
+        //       full per-dialog set for shown-identity-edit = 760.
+        //   + 2 binary refresh and adjusted coords IPC:
+        //       command.get_project_state_binary,
+        //       command.get_adjusted_stations_binary = 762.
+        //   + 1 atomic recovery export: command.save_salvaged_data = 763.
+        //   + 1 the credential check before an account switch (#840 S5):
+        //     command.speleodb_check_login = 764.
+        //   + 3 Mapbox Satellite replaces Esri World Imagery as the built-in
+        //       provider, and user-added providers report under one `custom`
+        //       name: tile.{fetch,revalidate,cache}.{mapbox,custom} replace
+        //       tile.{fetch,revalidate,cache}.esri = 767.
+        //   + 1 the Map providers form's Test button, which fetches one tile
+        //       from an unsaved definition: command.test_tile_provider = 768.
+        //   + 1 the clean-up after a conversion to an unmanaged file:
+        //     command.speleodb_remove_detached_copy = 769.
+        //   + 4 TomTom Satellite as a second built-in provider:
+        //       tile.{fetch,revalidate,cache}.tomtom, and the Add provider
+        //       dialog's list of known services: command.get_imagery_presets
+        //       = 773.
+        //   + 3 Esri World Imagery is built in again, next to the others:
+        //       tile.{fetch,revalidate,cache}.esri = 776.
+        //   + 1 the Data workspace view preferences = 777.
+        //   - 4 the Delete Shot + Split dialog, now one of the two choices the
+        //       delete dialog draws: the per-dialog set for split-line = 773.
+        assert_eq!(EVENT_NAMES.len(), 773);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

@@ -34,9 +34,10 @@
  * from a raw keydown handler).
  */
 import { useProjectStore } from '../store/projectStore';
-import { useUIStore } from '../store/uiStore';
+import { isEditableMode, useUIStore } from '../store/uiStore';
+import { useExportStore } from '../store/exportStore';
 import { useSpeleoStore, selectSpeleoReadOnly } from '../store/speleoStore';
-import { isEditingBlockedNow } from '../hooks/useEditingBlocked';
+import { isEditingBlockedNow, selectFileReadOnly } from '../hooks/useEditingBlocked';
 import { getErrorMessage } from './ipc';
 import { extractFilename } from './path';
 import { openDialog, openOrImportFilters, DMP_EXTENSION } from './fileDialogs';
@@ -44,6 +45,7 @@ import { clearProjectActionSource } from './telemetry';
 import { askSpeleoExit, openProjectNeedsSpeleoExitPrompt } from './speleoExit';
 import { confirmWorkspaceDrafts } from './workspaceDrafts';
 import { confirmSpeleoFileOpen } from './confirmSpeleoOpen';
+import { askOpenProjectUnsaved } from './unsavedChanges';
 import { TOAST_KEYS } from './toastKeys';
 import i18n from '../i18n';
 
@@ -153,11 +155,11 @@ const IMPORT_FLOW_DIALOGS = new Set([
  * so `activeDialog` is null for the whole phase while the flow is very much
  * in-flight and its `saveAfterImport` is still to come. `placementMode` is the
  * signal that covers it: `startPlacementMode` sets it (uiStore) and BOTH exits
- * clear it - `confirmPlacement()` and `cancelPlacementMode()` each
- * `set({ placementMode: null })` - so it is false again the moment placement
- * ends, whether the user placed the segment or cancelled back to the wizard.
+ * clear it - `cancelPlacementMode()` at once, `confirmPlacement()` when the
+ * dropped segment has been imported - so there is no moment in between at which
+ * a second file could get in.
  *
- * It reads slightly wider than "import": the paste-sections dialog uses
+ * It reads slightly wider than "import": the paste-lines dialog uses
  * placement too. That is the right side to err on - the rest of the app already
  * treats placement as modal-equivalent (the toolbar disables, SingleSystemView
  * dims and drops pointer events, useKeyboardShortcuts allowlists a handful of
@@ -242,6 +244,13 @@ export async function routeOpenedFile(
       return;
     }
 
+    // An export being written owns the app until it settles (the Export
+    // workspace cannot be left, see uiStore `exportRunning`): opening a project
+    // or importing into this one would replace or change what it is writing.
+    // The menu rows and shortcuts are disabled meanwhile; a drop is not, so
+    // the router refuses, with the same toast shape as the import gate above.
+    if (refuseWhileExporting()) return;
+
     // Any OTHER dialog also owns the screen and must not be silently replaced -
     // a dropped (or OS-launched, or recents-opened) file used to call
     // loadProject/openDialog straight over settings, an error dialog, or a
@@ -270,7 +279,7 @@ export async function routeOpenedFile(
     // branch below re-declares its own context once it commits to a flow.
     ui.setImportContext(null);
 
-    // Importing into an open project adds sections (a mutation) - but only DMP
+    // Importing into an open project adds lines (a mutation) - but only DMP
     // does that; every other importable format instead CLOSES the current
     // project and imports as a new one (openImportAsNewProject below), which
     // doesn't mutate it and carries its own guards via handleCloseProject. So
@@ -284,12 +293,24 @@ export async function routeOpenedFile(
       // Tailor the fix-it advice to the active read-only cause(s) - read the
       // individual flags separately (isEditingBlockedNow() reports only the
       // combined boolean, and isMapReadOnly folds the closure-adjusted and
-      // Plan/Export causes into one) so a compound state (e.g. a
+      // read-only-mode causes into one) so a compound state (e.g. a
       // locked remote project also viewed in Plan mode) mentions BOTH causes
       // instead of silently dropping the SpeleoDB lock from the message.
       const speleoReadOnly = selectSpeleoReadOnly(useSpeleoStore.getState());
-      const nonSurveyMode = ui.appMode !== 'survey';
+      // Plan or Export only: Data edits like Survey, so a closure-adjusted Data
+      // user is told to switch the VIEW (which fixes it), not "Switch to Survey"
+      // (which would not).
+      const readOnlyMode = !isEditableMode(ui.appMode);
       const closureAdjusted = ui.geometryMode === 'closureAdjusted';
+      if (selectFileReadOnly(useProjectStore.getState())) {
+        // A file made with a newer Stalagmight is read-only whatever the mode,
+        // view or lock (plan 6.4): no switch fixes it, so the prompt has its
+        // own cause with no switch to offer. Checked first: offering the
+        // view's or mode's switch would re-route into this same guard (a loop).
+        ui.openDialog('import-blocked', { path, cause: 'file' });
+        handedOff = true;
+        return;
+      }
       if (!speleoReadOnly) {
         // Every non-SpeleoDB cause is one safe click from fixed, so it's a
         // choice, not an error: the import-blocked prompt offers the switch
@@ -298,7 +319,7 @@ export async function routeOpenedFile(
         // apply because its switch also drops the view. The dialog owns the
         // pending telemetry source from here (complete-on-switch /
         // cancel-on-stay).
-        ui.openDialog('import-blocked', { path, cause: nonSurveyMode ? 'mode' : 'view' });
+        ui.openDialog('import-blocked', { path, cause: readOnlyMode ? 'mode' : 'view' });
         handedOff = true;
         return;
       }
@@ -306,7 +327,7 @@ export async function routeOpenedFile(
       // fix, so it keeps the plain error dialog (compound states included -
       // switching mode/view alone would still leave the import blocked).
       let message: string;
-      if (nonSurveyMode) {
+      if (readOnlyMode) {
         message = 'Switch to Survey mode and acquire the SpeleoDB write lock to import.';
       } else if (closureAdjusted) {
         message = 'Switch to the Raw Data View and acquire the SpeleoDB write lock to import.';
@@ -362,26 +383,36 @@ export async function routeOpenedFile(
         if (await confirmWorkspaceDrafts() && await askSpeleoExit('switch')) {
           await useProjectStore.getState().loadProject(path, { accessConfirmed: true });
         }
-      } else if (store.project && store.isDirty) {
-        ui.openDialog('unsaved-changes', { pendingOpenPath: path });
-        handedOff = true;
-      } else if (store.project && !opts?.swapConfirmed) {
-        // A clean, locally-owned project is open - dirty and SpeleoDB already
-        // prompt above, but a clean project used to fall straight through to
-        // loadProject and get swapped out with no notice at all. Reuses the
-        // confirm this branch already raises for a `.stalx` the OS FORWARDS
-        // over a clean project (`launchWithFile.ts`) - it's the identical
-        // question ("swap the open project for this file?") asked by a
-        // different trigger, so every `.stalx`-open entry point (picker,
-        // drag-drop, Ctrl+O, and the launch channel) now shares one dialog.
-        // Confirming re-enters here with `swapConfirmed: true` so the second
-        // pass falls through to loadProject instead of asking again.
-        ui.openDialog('launch-open-confirm', { path, fileName: extractFilename(path) });
-        handedOff = true;
       } else {
-        // loadProject handles view switching and error display, and consumes the
-        // source itself (setView on success / its error paths on failure).
-        await store.loadProject(path);
+        // Unsaved changes, the frontend's or the backend's own (a 0.6.0 file's
+        // SpeleoDB bookkeeping): asked as every exit asks. A project that moved
+        // during the ask is not the one this open would replace: the open is
+        // routed again against what is open now.
+        const asked = store.project ? await askOpenProjectUnsaved() : null;
+        if (asked && !asked.stillOpen) {
+          handedOff = true;
+          await routeOpenedFile(path, errorTitle, opts);
+        } else if (asked?.unsaved) {
+          ui.openDialog('unsaved-changes', { pendingOpenPath: path });
+          handedOff = true;
+        } else if (store.project && !opts?.swapConfirmed) {
+          // A clean, locally-owned project is open - dirty and SpeleoDB already
+          // prompt above, but a clean project used to fall straight through to
+          // loadProject and get swapped out with no notice at all. Reuses the
+          // confirm this branch already raises for a `.stalx` the OS FORWARDS
+          // over a clean project (`launchWithFile.ts`) - it's the identical
+          // question ("swap the open project for this file?") asked by a
+          // different trigger, so every `.stalx`-open entry point (picker,
+          // drag-drop, Ctrl+O, and the launch channel) now shares one dialog.
+          // Confirming re-enters here with `swapConfirmed: true` so the second
+          // pass falls through to loadProject instead of asking again.
+          ui.openDialog('launch-open-confirm', { path, fileName: extractFilename(path) });
+          handedOff = true;
+        } else {
+          // loadProject handles view switching and error display, and consumes the
+          // source itself (setView on success / its error paths on failure).
+          await store.loadProject(path);
+        }
       }
     } else if (lowerPath.endsWith('.gpx')) {
       // GPX import creates a new project; importing into an open one isn't
@@ -470,7 +501,7 @@ export async function routeOpenedFile(
       });
       handedOff = true;
     } else if (isDmp) {
-      // mNemo DMP: import into the current project, or seed a new one.
+      // MNemo DMP: import into the current project, or seed a new one.
       const dmpFile = await parseForImport(store.importDmp(path), errorTitle);
       if (!dmpFile) return;
       // Re-read project state fresh after the parse - the existing/new-project
@@ -526,6 +557,11 @@ export async function pickAndRoute(
   errorTitle = 'Open Failed',
   opts?: { importDoor?: boolean },
 ): Promise<void> {
+  // Before the picker, not only in the router: no file chosen mid-export.
+  if (refuseWhileExporting()) {
+    clearProjectActionSource();
+    return;
+  }
   let selected: string | string[] | null;
   try {
     selected = await openDialog({ multiple: false, filters });
@@ -554,6 +590,13 @@ export async function pickAndRoute(
   } else {
     clearProjectActionSource();
   }
+}
+
+/** True (after saying so) while an export is being written. */
+function refuseWhileExporting(): boolean {
+  if (!useExportStore.getState().exporting) return false;
+  useUIStore.getState().showToast(i18n.t('importGate.exportInProgress'), TOAST_KEYS.EXPORT_IN_PROGRESS, 'warning');
+  return true;
 }
 
 /**

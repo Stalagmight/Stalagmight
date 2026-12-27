@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 /// A file a newer Stalagmight saved than this one can read (#649): a `.stalx`
@@ -10,7 +10,7 @@ use ts_rs::TS;
 /// and the SpeleoDB error's payload. Its `Display` is the one English wording;
 /// the frontend renders the same sentence from `newerSchema.message` in
 /// `en.json` with these fields as parameters.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
 pub struct NewerSchema {
     /// The refused file's name (no directory), as the user knows it.

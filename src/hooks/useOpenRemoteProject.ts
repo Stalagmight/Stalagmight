@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useUIStore, type ToastKind } from '../store/uiStore';
 import { useProjectStore } from '../store/projectStore';
+import { selectOnlyConversionUnsaved } from '../store/projectFileStatusActions';
 import {
   useSpeleoStore,
   speleoProjectSessionIssuedFor,
@@ -19,10 +20,14 @@ import {
 import { askExitChoice } from '../utils/exitConfirm';
 import { saveOpenProjectLocally } from '../utils/saveOpenProjectLocally';
 import { askSpeleoExit, openProjectNeedsSpeleoExitPrompt } from '../utils/speleoExit';
+import { askOpenProjectUnsaved } from '../utils/unsavedChanges';
+import { holdingAutosave } from '../utils/unsavedDiscard';
+import { projectChangedMessage, projectChangedSinceAsked, readDiscardConsent } from '../utils/speleoDiscardConsent';
 import { TOAST_KEYS } from '../utils/toastKeys';
 import type {
   SpeleoProjectSummary,
   SpeleoOpenResult,
+  SpeleoReleaseContext,
   UnpushedLocalEdits,
 } from '../types/ipc.generated';
 
@@ -49,6 +54,19 @@ interface UseOpenRemoteProjectOpts {
   cancelReturnsTo?: string;
 }
 
+/** What the user answered about the open project's unsaved changes; `null` elsewhere is a cancel. */
+interface HandBackAnswer {
+  /** The project whose unsaved changes they agreed to lose. */
+  project: ReturnType<typeof useProjectStore.getState>['project'];
+  /** What that was about, when the open project is the one being opened again; `null` when it could not be read. */
+  discardUnsaved?: SpeleoReleaseContext | null;
+}
+
+/** Whether the SpeleoDB project `projectId` is the one on screen. */
+function isOpenProject(projectId: string): boolean {
+  return useProjectStore.getState().project !== null && useSpeleoStore.getState().remoteProjectId === projectId;
+}
+
 /**
  * Leaving a SpeleoDB project we hold the lock on, with work SpeleoDB has not seen,
  * goes through the exit prompt first - BEFORE the open reserves its ownership,
@@ -61,7 +79,7 @@ interface UseOpenRemoteProjectOpts {
  */
 async function leaveOpenProjectFor(targetProjectId: string): Promise<boolean> {
   if (!openProjectNeedsSpeleoExitPrompt()) return true;
-  if (useSpeleoStore.getState().remoteProjectId === targetProjectId) return true;
+  if (isOpenProject(targetProjectId)) return true;
   if (!await confirmWorkspaceDrafts()) return false;
   return askSpeleoExit('switch');
 }
@@ -76,6 +94,8 @@ function reserveRemoteOpen() {
     dispatch: () => { dispatched = beginProjectMutation(request); return dispatched; },
     current: () => (dispatched ? isProjectMutationCurrent(request) : isProjectRequestCurrent(request)) &&
       useSpeleoStore.getState().sessionGeneration === sessionGeneration,
+    /** The account this open was issued for is still the one signed in. */
+    sameSession: () => useSpeleoStore.getState().sessionGeneration === sessionGeneration,
     /**
      * The backend ended the session as part of THIS open (the server rejected the
      * saved token, and the open fell back to the read-only cached copy). Mirror the
@@ -103,6 +123,18 @@ function readOnlyOpenToast(t: TFunction, result: SpeleoOpenResult): { message: s
     return { message: t('speleodb.cachedCopies.openedSessionExpired'), key, kind: 'warning' };
   }
   return { message: t('speleodb.cachedCopies.openedSignedOut'), key, kind: 'info' };
+}
+
+/**
+ * The toast for a copy that opened offline. When SpeleoDB answered the history
+ * read and only the download was lost, it was reached: say whether it has a
+ * newer revision than the copy instead of calling it unreachable
+ * (`newer_on_server`, F1-transport-5).
+ */
+function offlineOpenMessage(t: TFunction, result: SpeleoOpenResult): string {
+  if (result.newer_on_server === true) return t('speleodb.projectListing.offlineCopyBehind');
+  if (result.newer_on_server === false) return t('speleodb.projectListing.offlineCopyCurrent');
+  return t('speleodb.projectListing.offlineCopy');
 }
 
 /** Pull a native project, seed its access state, load it, and roll back a failed load. */
@@ -133,9 +165,19 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
         successToast?: { message: string; key: string; kind: ToastKind };
         /** Preserve the cached dirty bit when opening offline. */
         hasUnpushedEdits?: boolean;
+        /**
+         * `false`: load without the automatic Start Editing. Set for an open the
+         * backend fell back to the cached copy for (F1-transport-1, see below).
+         */
+        takeLock?: boolean;
+        /**
+         * The backend closed the open project to drop its unsaved changes, so the link
+         * on screen describes a session that is gone, whatever its path.
+         */
+        sessionClosed?: boolean;
       } = {},
     ): Promise<OpenRemoteOutcome> => {
-      const { successToast, hasUnpushedEdits } = opts;
+      const { successToast, hasUnpushedEdits, takeLock, sessionClosed } = opts;
       if (!ownership.current()) return { status: 'cancelled' };
       // #270: what to put back if the load fails. Captured BEFORE the seed, so the
       // rollback below is a true undo rather than a clear-and-hope. `priorPath` is
@@ -148,7 +190,7 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       // `forPath` is the exact string handed to `loadProject` below, so the
       // `syncProjectLink` inside that load recognises this seed as belonging to
       // the project being opened rather than to whatever was open before.
-      if (alreadyOpen) {
+      if (alreadyOpen && !sessionClosed) {
         // The seed is skipped here on purpose - the link on screen is this project's
         // own RESOLVED state and replacing it with an optimistic one is the downgrade
         // this branch exists to avoid. But the project ID is not part of that state,
@@ -166,23 +208,37 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
           hasUnpushedEdits: hasUnpushedEdits === true,
           // A copy opened without the server's say has no confirmed server tip.
           ...(result.offline || result.read_only ? { offline: true } : {}),
+          // ...unless the history answered and named a newer one (demo item 5).
+          ...(result.offline && result.newer_on_server === true ? { newerOnServer: true } : {}),
           projectId,
         });
       }
       onBeforeLoad?.();
       // Without a session (signed out, or the token was just rejected) there is no
       // lock to take: the copy stays read-only and nothing is sent to SpeleoDB.
+      // Nor after the backend fell back to the cached copy (`takeLock: false`):
+      // SpeleoDB just lost the open's replies, and an automatic acquire sent into
+      // that can land while every read around it is lost (F1-transport-1). The
+      // copy opens read-only; Start editing takes the lock when the user asks,
+      // once SpeleoDB answers again.
       const loaded = await loadProject(result.local_path, {
         accessConfirmed: true,
         request: ownership.request,
-        ...(result.read_only ? { acquireLock: false } : {}),
+        ...(result.read_only || takeLock === false ? { acquireLock: false } : {}),
       });
       if (!ownership.current()) return { status: 'load_failed', localPath: result.local_path };
       if (!loaded.success) {
         // Nothing to roll back when we never seeded: the link on screen is still
         // the open project's own, resolved state, and clearing it would be the very
         // downgrade this branch exists to undo.
-        if (alreadyOpen) return { status: 'load_failed', localPath: result.local_path };
+        if (alreadyOpen && !sessionClosed) return { status: 'load_failed', localPath: result.local_path };
+        if (sessionClosed && loaded.superseded !== true) {
+          // Nothing is open any more: the project on screen has no session behind it, and
+          // its unsaved changes are the ones the user gave up.
+          useProjectStore.getState().projectClosedByBackend();
+          useUIStore.getState().setView('global');
+          return { status: 'load_failed', localPath: result.local_path };
+        }
         // #270: the snapshot describes a project that is no longer the one on
         // screen, so putting it back would overwrite the link of whatever the user
         // actually opened. `loadProject` reports `success: false` for two different
@@ -239,17 +295,27 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
   // The acknowledgement belongs to this exact project snapshot and request. Asked
   // in-app, like every other exit question (`utils/exitConfirm`), as ONE question
   // that also lists any unsent SpeleoDB input the switch drops (frontend#10).
-  const confirmUnsavedHandBack = useCallback(async (current: () => boolean) => {
+  // `reopening`: the project opened is the one on screen, so a discard is of its own
+  // edits. The backend holds those and carries it out, bound to what the question
+  // was about (`discardUnsaved`).
+  const confirmUnsavedHandBack = useCallback(async (current: () => boolean, reopening = false): Promise<HandBackAnswer | null> => {
     if (!current()) return null;
-    const { project, isDirty } = useProjectStore.getState();
+    const { project } = useProjectStore.getState();
     if (!project) return { project: null };
-    if (!isDirty) return await confirmWorkspaceDrafts(current) && current() ? { project: null } : null;
+    // The frontend's edits, or changes only the backend tracks (a 0.6.0 file's
+    // SpeleoDB bookkeeping), asked as every exit asks; an answer about a
+    // project that moved meanwhile is not acted on.
+    const { unsaved, stillOpen } = await askOpenProjectUnsaved();
+    if (!current() || !stillOpen || useProjectStore.getState().project !== project) return null;
+    if (!unsaved) return await confirmWorkspaceDrafts(current) && current() ? { project: null } : null;
     const drafts = workspaceDraftNotice();
     // Never discard-only (frontend#6): a project with a file of its own can save
     // its edits on this computer first, then the open goes on.
+    const consent = reopening ? readDiscardConsent() : null;
+    const lost = t(selectOnlyConversionUnsaved(useProjectStore.getState()) ? 'dialogs.unsaved.opened.leaving' : 'speleodb.exit.unsavedMessage');
     const choice = await askExitChoice({
       title: t('speleodb.exit.unsavedTitle'),
-      message: drafts ? `${t('speleodb.exit.unsavedMessage')} ${drafts}` : t('speleodb.exit.unsavedMessage'),
+      message: drafts ? `${lost} ${drafts}` : lost,
       confirmLabel: t('speleodb.exit.discardChanges'),
       cancelLabel: t('common.actions.cancel'),
       ...(project.file_path ? { saveLabel: t('speleoExitPrompt.saveLocally') } : {}),
@@ -259,8 +325,11 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       const saved = await saveOpenProjectLocally();
       if (!saved?.success || !current() || useProjectStore.getState().isDirty) return null;
     }
+    const discardUnsaved = consent && choice === 'confirm' ? await consent : undefined;
+    // Agreed to, but not readable: the caller opens nothing, so nothing goes.
+    if (discardUnsaved === null) return { project, discardUnsaved };
     discardWorkspaceDrafts();
-    return { project };
+    return discardUnsaved ? { project, discardUnsaved } : { project };
   }, [t]);
 
   const handBackRefusal = useCallback(
@@ -286,21 +355,24 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
   );
 
   const openRemote = useCallback(
-    async (
-      summary: SpeleoProjectSummary,
-    ): Promise<OpenRemoteOutcome> => {
+    (summary: SpeleoProjectSummary): Promise<OpenRemoteOutcome> => holdingAutosave(isOpenProject(summary.id), async () => {
       // Before the pull, the seed and the load: nothing about the open project may be
       // given up silently (see `handBackRefusal`).
       if (!await leaveOpenProjectFor(summary.id)) return { status: 'cancelled' };
       const ownership = reserveRemoteOpen();
       let acknowledged: Awaited<ReturnType<typeof confirmUnsavedHandBack>>;
       try {
-        acknowledged = await confirmUnsavedHandBack(ownership.current);
+        acknowledged = await confirmUnsavedHandBack(ownership.current, isOpenProject(summary.id));
       } catch (error) {
         if (!ownership.current()) return { status: 'cancelled' };
         return { status: 'error', message: humanizeSpeleoError(error, t('speleodb.errors.openFailed')), reLogin: false };
       }
       if (!acknowledged || !ownership.current()) return { status: 'cancelled' };
+      // Agreed to discard this project's own changes, but what was agreed to could not
+      // be read: opening without it would keep them.
+      if (acknowledged.discardUnsaved === null) {
+        return { status: 'error', message: t('speleodb.discardConsent.unreadable'), reLogin: false };
+      }
       const afterWarning = handBackRefusal(summary, acknowledged.project);
       if (afterWarning) return { status: 'error', message: afterWarning, reLogin: false };
       let result: SpeleoOpenResult;
@@ -312,9 +384,14 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
           projectId: summary.id,
           projectName: summary.name,
           latestCommitSha: summary.latest_commit_sha ?? null,
+          ...(acknowledged.discardUnsaved ? { discardUnsaved: acknowledged.discardUnsaved } : {}),
         });
       } catch (e) {
         if (!ownership.latest()) return { status: 'cancelled' };
+        // Edited since the question, so nothing was discarded.
+        if (acknowledged.discardUnsaved && projectChangedSinceAsked(e)) {
+          return { status: 'error', message: projectChangedMessage(), reLogin: false };
+        }
         const unpushed = unpushedLocalEdits(e);
         if (unpushed) {
           openDialog('speleodb-unpushed-local', {
@@ -337,7 +414,7 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       const sessionExpired = result.read_only === 'session_expired';
       // A new edit during the download invalidates the earlier discard consent.
       if (!ownership.current()) {
-        if (sessionExpired) useSpeleoStore.getState().clearSession();
+        if (sessionExpired && ownership.sameSession()) useSpeleoStore.getState().clearSession();
         return { status: 'cancelled' };
       }
       if (sessionExpired) ownership.endSessionHere();
@@ -345,14 +422,15 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       if (landed) return { status: 'error', message: landed, reLogin: false };
       return finishOpen(result, summary.permission, summary.id, ownership, {
         hasUnpushedEdits: result.has_unpushed_edits === true,
-        ...(result.offline ? { successToast: {
-          message: t('speleodb.projectListing.offlineCopy'),
-          key: 'speleodb-offline-open',
+        ...(acknowledged.discardUnsaved ? { sessionClosed: true } : {}),
+        ...(result.offline ? { takeLock: false, successToast: {
+          message: offlineOpenMessage(t, result),
+          key: TOAST_KEYS.SPELEODB_OFFLINE_OPEN,
           kind: 'warning' as const,
         } } : {}),
         ...(result.read_only ? { successToast: readOnlyOpenToast(t, result) } : {}),
       });
-    },
+    }),
     [
       finishOpen,
       confirmUnsavedHandBack,
@@ -370,9 +448,7 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
    * the arguments it was given, then runs the same post-open follow-up.
    */
   const takeRemoteDiscardingLocal = useCallback(
-    async (
-      summary: SpeleoProjectSummary,
-    ): Promise<OpenRemoteOutcome> => {
+    (summary: SpeleoProjectSummary, shown: UnpushedLocalEdits): Promise<OpenRemoteOutcome> => holdingAutosave(isOpenProject(summary.id), async () => {
       // Discarding the target's cached copy does not authorize discarding newly
       // unsaved work in the project currently on screen. Ask separately if needed.
       if (!await leaveOpenProjectFor(summary.id)) return { status: 'cancelled' };
@@ -392,9 +468,22 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
           projectId: summary.id,
           projectName: summary.name,
           latestCommitSha: summary.latest_commit_sha ?? null,
+          // The answer covers the changes the prompt named, and no later ones.
+          shownEditAt: shown.last_edit_at,
         });
       } catch (e) {
         if (!ownership.latest()) return { status: 'cancelled' };
+        const unpushed = unpushedLocalEdits(e);
+        if (unpushed) {
+          // Edited since it was asked, so nothing was replaced: ask about that.
+          openDialog('speleodb-unpushed-local', {
+            summary,
+            unpushedLocal: unpushed,
+            changed: true,
+            ...(cancelReturnsTo ? { cancelReturnsTo } : {}),
+          });
+          return { status: 'unpushed_local' };
+        }
         return {
           status: 'error',
           message: humanizeSpeleoError(e, t('speleodb.errors.openFailed')),
@@ -406,12 +495,14 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       const landed = handBackRefusalAfterPull(summary, result.local_path, acknowledged.project);
       if (landed) return { status: 'error', message: landed, reLogin: false };
       return finishOpen(result, summary.permission, summary.id, ownership);
-    },
+    }),
     [
       finishOpen,
       confirmUnsavedHandBack,
       handBackRefusal,
       handBackRefusalAfterPull,
+      openDialog,
+      cancelReturnsTo,
       t,
     ],
   );
@@ -425,7 +516,8 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
    * than resolved by throwing either copy away.
    *
    * A copy holding ANOTHER account's work (`local.other_owner`) opens read-only
-   * instead: no lock is taken, and the toast names whose changes they are.
+   * instead: no lock is taken, and the toast names whose changes they are. A file
+   * with no SpeleoDB link (`local.unlinked`) opens as the local project it is.
    */
   const openLocalCopy = useCallback(
     async (
@@ -436,7 +528,12 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       const ownership = reserveRemoteOpen();
       let acknowledged: Awaited<ReturnType<typeof confirmUnsavedHandBack>>;
       try {
-        acknowledged = await confirmUnsavedHandBack(ownership.current);
+        // The copy already on screen stays as it is, unsaved changes included: there is
+        // nothing to ask about.
+        const { project } = useProjectStore.getState();
+        acknowledged = project && project.file_path === local.local_path
+          ? { project }
+          : await confirmUnsavedHandBack(ownership.current);
       } catch (error) {
         if (!ownership.current()) return { status: 'cancelled' };
         return { status: 'error', message: humanizeSpeleoError(error, t('speleodb.errors.openFailed')), reLogin: false };
@@ -445,6 +542,11 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
       if (!ownership.dispatch()) return { status: 'cancelled' };
       const landed = handBackRefusalAfterPull(summary, local.local_path, acknowledged.project);
       if (landed) return { status: 'error', message: landed, reLogin: false };
+      if (local.unlinked) {
+        onBeforeLoad?.();
+        const loaded = await loadProject(local.local_path, { accessConfirmed: true, request: ownership.request });
+        return loaded.success ? { status: 'opened' } : { status: 'load_failed', localPath: local.local_path };
+      }
       // `offline` keeps finishOpen from treating an already-open copy as a tree the
       // backend just replaced: nothing was downloaded, so there is nothing to re-read.
       // Another account's work opens read-only: no lock is taken for it (and the
@@ -459,7 +561,7 @@ export function useOpenRemoteProject(opts: UseOpenRemoteProjectOpts = {}) {
         ...(otherOwner ? { successToast: readOnlyOpenToast(t, result) } : {}),
       });
     },
-    [finishOpen, confirmUnsavedHandBack, handBackRefusalAfterPull, t],
+    [finishOpen, confirmUnsavedHandBack, handBackRefusalAfterPull, loadProject, onBeforeLoad, t],
   );
 
   return { openRemote, takeRemoteDiscardingLocal, openLocalCopy };

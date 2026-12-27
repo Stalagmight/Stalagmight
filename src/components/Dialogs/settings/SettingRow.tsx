@@ -1,11 +1,14 @@
 import { useId, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
+import { ResetButton } from '../../common/ResetButton';
 
 interface SettingRowProps {
   /** Label text for the setting */
   label: string;
   /** Optional help text shown below the label */
   helpText?: string;
+  /** Optional inline validation error shown below helpText */
+  error?: string | undefined;
   /** Whether this setting requires app restart to take effect */
   requiresRestart?: boolean;
   /** Whether the setting value has been changed from saved state */
@@ -18,6 +21,10 @@ interface SettingRowProps {
   onReset?: () => void;
   /** Whether the setting is currently at its default value (disables reset button) */
   isDefault?: boolean;
+  /** Externally disables the reset button (e.g. read-only project settings) */
+  resetDisabled?: boolean | undefined;
+  /** Tooltip / aria-label override when reset is externally disabled */
+  resetDisabledTitle?: string | undefined;
 }
 
 /**
@@ -27,12 +34,15 @@ interface SettingRowProps {
 export function SettingRow({
   label,
   helpText,
+  error,
   requiresRestart = false,
   isChanged = false,
   children,
   'data-testid': dataTestId,
   onReset,
   isDefault = true,
+  resetDisabled = false,
+  resetDisabledTitle,
 }: SettingRowProps) {
   const { t } = useTranslation();
   const labelId = useId();
@@ -61,38 +71,28 @@ export function SettingRow({
           {helpText && (
             <p className="text-xs text-text-secondary mt-0.5">{helpText}</p>
           )}
+          {error && (
+            <p
+              role="alert"
+              className="text-xs text-error mt-1"
+              data-testid={dataTestId ? `${dataTestId}-error` : undefined}
+            >
+              {error}
+            </p>
+          )}
         </div>
 
         {/* Control + Reset button */}
         <div className="flex items-center gap-2 flex-shrink-0" aria-labelledby={labelId}>
           {children}
           {onReset && (
-            <button
-              type="button"
-              onClick={onReset}
-              disabled={isDefault}
-              className={`p-1 rounded hover:bg-panel transition-colors ${
-                !isDefault
-                  ? 'text-text-secondary hover:text-text-primary'
-                  : 'text-border cursor-not-allowed'
-              }`}
-              title={t('settings.common.resetToDefault')}
+            <ResetButton
+              onReset={onReset}
+              isDefault={isDefault}
+              disabled={resetDisabled}
+              title={resetDisabled && resetDisabledTitle ? resetDisabledTitle : undefined}
               data-testid={dataTestId ? `${dataTestId}-reset` : undefined}
-            >
-              <svg
-                className="w-3.5 h-3.5"
-                fill="none"
-                stroke="currentColor"
-                viewBox="0 0 24 24"
-              >
-                <path
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  strokeWidth={2}
-                  d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-                />
-              </svg>
-            </button>
+            />
           )}
         </div>
       </div>

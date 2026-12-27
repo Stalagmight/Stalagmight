@@ -2,7 +2,7 @@
  * Pure text emitters for the three line-oriented survey formats the app imports:
  * Compass `.dat` / `.mak`, Walls `.srv` / `.wpj`, and GPX.
  *
- * Wave 2 of `surveyFileWriters.ts` (mNemo `.dmp` + Ariane `.tml`/`.tmlu`), and it
+ * Wave 2 of `surveyFileWriters.ts` (MNemo `.dmp` + Ariane `.tml`/`.tmlu`), and it
  * carries the same three promises, for the same reasons:
  *
  * ## Every function is a total, deterministic function of its spec
@@ -765,7 +765,7 @@ function gpxTrackLines(track: GpxTrackSpec): string[] {
   if (track.desc !== undefined) lines.push(`    ${gpxTextElement('desc', track.desc)}`);
   for (const segment of track.segments) {
     // A segment with fewer than 2 points is skipped at import but still consumes
-    // a `section_index` (`gpx.rs:920-923`), shifting every later placement.
+    // a `line_index` (`gpx.rs:920-923`), shifting every later placement.
     lines.push('    <trkseg>');
     for (const point of segment) lines.push(...gpxPointLines('trkpt', point, '      '));
     lines.push('    </trkseg>');

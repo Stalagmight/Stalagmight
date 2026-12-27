@@ -19,6 +19,14 @@
  * CIRCLES (stations): one quad per station, the disc + stroke ring drawn in the
  * fragment shader with a feathered edge (`shaders.ts`).
  *
+ * DRAW ORDER: each kind draws in one call with no depth test, so a later quad
+ * paints over an earlier one. The vertices sit in SoA order (what the
+ * incremental path addresses), but both index buffers draw by rank - reference
+ * first, then jump, then real (`writeLineDrawOrder` / `writeCircleDrawOrder`) -
+ * so where a jump or reference line or marker crosses or coincides with the real
+ * line, the real line is on top. A raised line (the selection's, see
+ * `SurveyCustomController.setRaisedLine`) draws after all three.
+ *
  * Valid-shot selection mirrors `vtSurveyBuild.buildShotsPerFeature`: a shot
  * contributes only when both endpoint stations (`stationIndex` i and i+1) exist.
  * That keeps the custom layer's shot set identical to the stock shots layer.
@@ -26,10 +34,11 @@
 import type { GpsOrigin } from '../../../../types/config';
 import {
   type SurveyData,
-  type SectionMetadata,
+  type LineMetadata,
   shotKindFromFlags,
   shotKindToFlags,
   STATION_FLAG_IS_ZERO_DATUM,
+  stationKindRank,
 } from '../../../../types/survey-data';
 import { metersToMapCoords } from '../../../../utils/coordinates';
 import { lngLatToMercator } from '../mercatorCoords';
@@ -90,23 +99,24 @@ export interface LineBuffers {
    *  and re-uploads it, and drag-end zeroes it. All 4 verts of a segment share
    *  the flag so both triangles degenerate together. */
   hide: Float32Array;
-  /** Per-vertex highlight LEVEL (0 none, 1 selection, 2 hover). Drives section
+  /** Per-vertex highlight LEVEL (0 none, 1 selection, 2 hover). Drives line
    *  emphasis under the custom layer: segment-hover (Move Segment tool,
-   *  SurveyLayer.setHoveredSegment), single-section + panel-row hover
-   *  (setHoveredSection) resolve to level 2; section selection (setSelectedSection)
+   *  SurveyLayer.setHoveredSegment), single-line + panel-row hover
+   *  (setHoveredLine) resolve to level 2; line selection (setSelectedLine)
    *  to level 1; the shader widens by the matching stock feature-state bump
-   *  (hover 2x, selection 1.5x). Independent of dim (a movable connected section
-   *  is highlighted and not dimmed; anchored sections are dimmed and excluded from
+   *  (hover 2x, selection 1.5x). Independent of dim (a movable connected line
+   *  is highlighted and not dimmed; anchored lines are dimmed and excluded from
    *  the highlight). Rewritten in place on a hover/selection-set change. */
   highlight: Float32Array;
-  /** Two triangles per segment, `segmentCount*6`, `UNSIGNED_INT`. */
+  /** Two triangles per segment, `segmentCount*6`, `UNSIGNED_INT`, in draw
+   *  order: by shot kind, reference first, real last ({@link writeLineDrawOrder}). */
   indices: Uint32Array;
-  /** Per-section `[segStart, segCount]` pairs (`sections.length * 2`), in
-   *  section declaration order. `segStart` is the first drawn segment index for
-   *  the section; `segCount` the number of valid (drawn) segments. Lets the
-   *  incremental edit path re-emit only a changed section's contiguous vertex
+  /** Per-line `[segStart, segCount]` pairs (`lines.length * 2`), in
+   *  line declaration order. `segStart` is the first drawn segment index for
+   *  the line; `segCount` the number of valid (drawn) segments. Lets the
+   *  incremental edit path re-emit only a changed line's contiguous vertex
    *  range instead of the whole buffer. CPU-only metadata, not uploaded. */
-  sectionRanges: Uint32Array;
+  lineRanges: Uint32Array;
   /** Total attribute + index bytes (for cost logging). */
   byteLength: number;
 }
@@ -142,12 +152,13 @@ export interface CircleBuffers {
    *  stations by the matching stock feature-state radius bump (hover 1.5x,
    *  selection 1.25x). Rewritten in place on a hover/selection-set change. */
   highlight: Float32Array;
-  /** Per-vertex all-reference flag (1 = every shot touching this station is a
-   *  reference shot, else 0). Mirrors the stock stations layer's
-   *  `allShotsReference` property: the shader collapses these stations when
-   *  reference shots are hidden (`setShowReferenceShots(false)`). */
+  /** Per-vertex station kind mask (see `computeStationAllReference`: 0 = a
+   *  Normal shot touches it, 1 = only Jumps, 2 = only References, 3 = both
+   *  virtual kinds or no legs). The shader collapses a station when every kind
+   *  that touches it is hidden; {@link writeCircleDrawOrder} ranks by it. */
   allReference: Float32Array;
-  /** Two triangles per station, `stationCount*6`, `UNSIGNED_INT`. */
+  /** Two triangles per station, `stationCount*6`, `UNSIGNED_INT`, in draw
+   *  order: by station rank, worst first ({@link writeCircleDrawOrder}). */
   indices: Uint32Array;
   byteLength: number;
 }
@@ -159,35 +170,35 @@ export interface CircleBuffers {
  * custom layer keeps drawing the originals under the drag preview.
  *
  * Key types are chosen so the SoA iteration can test membership O(1):
- *  - `sectionIds`         : segment drag hides whole connected sections (both
- *                           shots and stations) - tested against `section.id`
- *                           (lines) and `data.stationSectionIds[g]` (circles).
+ *  - `lineIds`         : segment drag hides whole connected lines (both
+ *                           shots and stations) - tested against `line.id`
+ *                           (lines) and `data.stationLineIds[g]` (circles).
  *  - `stationGlobalIndices`: station / shot move hides specific stations -
  *                           tested against the circle loop's global index `g`.
  *  - `shotGlobalIndices`  : station / shot move hides specific shots - tested
- *                           against the line loop's `section.shotOffset + i`.
+ *                           against the line loop's `line.shotOffset + i`.
  *
  * All fields optional; an absent (or `undefined`) exclusion is the zero-cost
  * hot path (`undefined?.has(...)` short-circuits, no allocation).
  */
 export interface CustomRenderExclusion {
-  sectionIds?: ReadonlySet<number>;
+  lineIds?: ReadonlySet<number>;
   stationGlobalIndices?: ReadonlySet<number>;
   shotGlobalIndices?: ReadonlySet<number>;
-  /** Sections whose NAME label additionally DRAG_HIDEs during a PARTIAL station /
-   *  shot drag (SurveyLayer maps the moved globals back to their sections). The
+  /** Lines whose NAME label additionally DRAG_HIDEs during a PARTIAL station /
+   *  shot drag (SurveyLayer maps the moved globals back to their lines). The
    *  geometry hide + the shot / station label hide still key off the specific
-   *  globals above; this drives ONLY the section-name DRAG_HIDE in the LABEL
-   *  controller and is IGNORED by the geometry controller (a whole-section drag
-   *  already carries its name via `sectionIds`, so it need not be listed here). */
-  affectedSectionIds?: ReadonlySet<number>;
+   *  globals above; this drives ONLY the line-name DRAG_HIDE in the LABEL
+   *  controller and is IGNORED by the geometry controller (a whole-line drag
+   *  already carries its name via `lineIds`, so it need not be listed here). */
+  affectedLineIds?: ReadonlySet<number>;
 }
 
-/** (sectionId, stationIndex) -> global station index. Mirrors vtSurveyBuild. */
+/** (lineId, stationIndex) -> global station index. Mirrors vtSurveyBuild. */
 export function buildStationLookup(data: SurveyData): Map<number, Map<number, number>> {
   const lookup = new Map<number, Map<number, number>>();
   for (let g = 0; g < data.stationCount; g++) {
-    const sid = data.stationSectionIds[g]!;
+    const sid = data.stationLineIds[g]!;
     let inner = lookup.get(sid);
     if (!inner) {
       inner = new Map();
@@ -235,11 +246,11 @@ export function computeStationAllReference(
     mask[global] = seen[global] ? mask[global]! | bit : bit;
     seen[global] = 1;
   };
-  for (const section of data.sections) {
-    const inner = lookup.get(section.id);
+  for (const line of data.lines) {
+    const inner = lookup.get(line.id);
     if (!inner) continue;
-    for (let i = 0; i < section.shotCount; i++) {
-      const shotGlobalIdx = section.shotOffset + i;
+    for (let i = 0; i < line.shotCount; i++) {
+      const shotGlobalIdx = line.shotOffset + i;
       const fromGlobal = inner.get(i);
       const toGlobal = inner.get(i + 1);
       // Only VALID shots (both endpoints present) count, matching the stock
@@ -278,22 +289,22 @@ export function projectStationsRel(
 }
 
 /** Count valid shots (both endpoints present), matching vtSurveyBuild. When
- *  `exclude` is given, excluded sections / shots are skipped so the count stays
+ *  `exclude` is given, excluded lines / shots are skipped so the count stays
  *  in lock-step with {@link buildLineBuffers}. */
 export function countValidShots(
   data: SurveyData,
   lookup: Map<number, Map<number, number>>,
   exclude?: CustomRenderExclusion,
 ): number {
-  const exSections = exclude?.sectionIds;
+  const exLines = exclude?.lineIds;
   const exShots = exclude?.shotGlobalIndices;
   let count = 0;
-  for (const section of data.sections) {
-    if (exSections?.has(section.id)) continue;
-    const inner = lookup.get(section.id);
+  for (const line of data.lines) {
+    if (exLines?.has(line.id)) continue;
+    const inner = lookup.get(line.id);
     if (!inner) continue;
-    for (let i = 0; i < section.shotCount; i++) {
-      if (exShots?.has(section.shotOffset + i)) continue;
+    for (let i = 0; i < line.shotCount; i++) {
+      if (exShots?.has(line.shotOffset + i)) continue;
       if (inner.get(i) !== undefined && inner.get(i + 1) !== undefined) count++;
     }
   }
@@ -303,7 +314,7 @@ export function countValidShots(
 /**
  * Build the per-segment quad buffers for shots. Each valid shot becomes 4
  * vertices (A-left, A-right, B-left, B-right) and 6 indices (two triangles).
- * `colorForShot(globalShotIdx, sectionId)` resolves the packed RGBA for the
+ * `colorForShot(globalShotIdx, lineId)` resolves the packed RGBA for the
  * whole segment.
  *
  * `colorForShotEndpoints`, when supplied, wins over `colorForShot`: it returns
@@ -322,48 +333,48 @@ export const LINE_EP = [0, 0, 1, 1];
 export const LINE_SIDE = [-1, 1, -1, 1];
 
 /**
- * Optional per-shot resolvers/predicates a section emit reads. Bundled so the
- * full build and the incremental section recompute pass the identical set (a
+ * Optional per-shot resolvers/predicates a line emit reads. Bundled so the
+ * full build and the incremental line recompute pass the identical set (a
  * prerequisite for the byte-identical incremental guarantee).
  */
-export interface LineSectionInputs {
-  colorForShot: (globalShotIdx: number, sectionId: number) => Rgba8;
-  colorForShotEndpoints?: ((globalShotIdx: number, sectionId: number) => readonly [Rgba8, Rgba8]) | undefined;
+export interface LineShotInputs {
+  colorForShot: (globalShotIdx: number, lineId: number) => Rgba8;
+  colorForShotEndpoints?: ((globalShotIdx: number, lineId: number) => readonly [Rgba8, Rgba8]) | undefined;
   /** Dim LEVEL for a shot (0 none, 0.5 gas-beyond-reach, 1 anchored/immovable),
    *  or a boolean the writer coerces to 0 / 1 (legacy callers / tests). */
-  dimForShot?: ((globalShotIdx: number, sectionId: number) => number | boolean) | undefined;
-  hideForShot?: ((globalShotIdx: number, sectionId: number) => boolean) | undefined;
+  dimForShot?: ((globalShotIdx: number, lineId: number) => number | boolean) | undefined;
+  hideForShot?: ((globalShotIdx: number, lineId: number) => boolean) | undefined;
   /** Emphasis LEVEL for a shot (0 none, 1 selection, 2 hover), or a boolean the
    *  writer coerces to 0 / 1 (legacy callers / tests). */
-  highlightForShot?: ((globalShotIdx: number, sectionId: number) => number | boolean) | undefined;
+  highlightForShot?: ((globalShotIdx: number, lineId: number) => number | boolean) | undefined;
 }
 
 /**
- * Emit one section's valid shots into `b`, starting at drawn-segment `startSeg`,
+ * Emit one line's valid shots into `b`, starting at drawn-segment `startSeg`,
  * returning the next free segment index. The single writer used by BOTH the full
- * build (looping every section) and the incremental recompute (re-emitting one
- * changed section into its stored range), so a section rebuilt incrementally is
- * byte-for-byte identical to the same section in a full rebuild. `exShots` skips
+ * build (looping every line) and the incremental recompute (re-emitting one
+ * changed line into its stored range), so a line rebuilt incrementally is
+ * byte-for-byte identical to the same line in a full rebuild. `exShots` skips
  * individually-excluded shots (build-time exclusion path only; the live drag
  * path leaves it undefined and hides via {@link LineBuffers.hide}).
  */
-function emitLineSection(
+function emitLineShots(
   b: LineBuffers,
-  section: SectionMetadata,
+  line: LineMetadata,
   startSeg: number,
   data: SurveyData,
   stationRel: StationRel,
   lookup: Map<number, Map<number, number>>,
-  inputs: LineSectionInputs,
+  inputs: LineShotInputs,
   exShots: ReadonlySet<number> | undefined,
 ): number {
-  const inner = lookup.get(section.id);
+  const inner = lookup.get(line.id);
   if (!inner) return startSeg;
-  const { posA, posB, endpoint, side, colorFrom, colorTo, reference, dim, hide, highlight, indices } = b;
+  const { posA, posB, endpoint, side, colorFrom, colorTo, reference, dim, hide, highlight } = b;
   const { colorForShot, colorForShotEndpoints, dimForShot, hideForShot, highlightForShot } = inputs;
   let seg = startSeg;
-  for (let i = 0; i < section.shotCount; i++) {
-    const shotGlobalIdx = section.shotOffset + i;
+  for (let i = 0; i < line.shotCount; i++) {
+    const shotGlobalIdx = line.shotOffset + i;
     if (exShots?.has(shotGlobalIdx)) continue;
     const fromGlobal = inner.get(i);
     const toGlobal = inner.get(i + 1);
@@ -372,16 +383,16 @@ function emitLineSection(
     // both ends. Both endpoint colors are replicated on every vertex so the
     // fragment can interpolate from->to by the clamped along-fraction (round
     // caps, shaders.ts); in the flat path colA === colB.
-    const ends = colorForShotEndpoints?.(shotGlobalIdx, section.id);
-    const colA = ends ? ends[0] : colorForShot(shotGlobalIdx, section.id);
+    const ends = colorForShotEndpoints?.(shotGlobalIdx, line.id);
+    const colA = ends ? ends[0] : colorForShot(shotGlobalIdx, line.id);
     const colB = ends ? ends[1] : colA;
     // #27: the attribute carries the ShotKind discriminant (0/1/2), not a
     // bool, so the shader can fade and hide jumps and references separately.
     // Every "is virtual" test still reads as > 0.5.
     const isRef = shotKindToFlags(shotKindFromFlags(data.shotFlags[shotGlobalIdx]!));
-    const isDim = flagValue(dimForShot?.(shotGlobalIdx, section.id));
-    const isHide = hideForShot?.(shotGlobalIdx, section.id) === true ? 1 : 0;
-    const isHighlight = flagValue(highlightForShot?.(shotGlobalIdx, section.id));
+    const isDim = flagValue(dimForShot?.(shotGlobalIdx, line.id));
+    const isHide = hideForShot?.(shotGlobalIdx, line.id) === true ? 1 : 0;
+    const isHighlight = flagValue(highlightForShot?.(shotGlobalIdx, line.id));
     const ax = stationRel[fromGlobal * 2]!;
     const ay = stationRel[fromGlobal * 2 + 1]!;
     const bx = stationRel[toGlobal * 2]!;
@@ -409,30 +420,84 @@ function emitLineSection(
       hide[v] = isHide;
       highlight[v] = isHighlight;
     }
-    const io = seg * 6;
-    indices[io] = base;
-    indices[io + 1] = base + 1;
-    indices[io + 2] = base + 2;
-    indices[io + 3] = base + 2;
-    indices[io + 4] = base + 1;
-    indices[io + 5] = base + 3;
     seg++;
   }
   return seg;
+}
+
+/** Index pattern of one line segment quad (two triangles over its 4 vertices). */
+const LINE_TRIS = [0, 1, 2, 2, 1, 3] as const;
+/** Index pattern of one station quad. */
+const CIRCLE_TRIS = [0, 1, 2, 0, 2, 3] as const;
+
+/**
+ * Write the line index buffer in draw order: every Reference segment first, then
+ * Jump, then Normal (the per-vertex kind in `b.reference` is the rank), then the
+ * raised segments in the same kind order, segment order within each. One draw
+ * call, no depth test: where a jump or reference line crosses or runs over the
+ * real line, the real line ends on top, and a raised line ends above them all
+ * (its own real line still above its own virtual ones). `raised` is a
+ * per-vertex flag array in the buffers' layout (`computeLineDim` builds one);
+ * omitted, nothing is raised. Line counterpart of {@link writeCircleDrawOrder};
+ * returns whether any index changed, so a caller re-uploads only when a segment
+ * moved.
+ */
+export function writeLineDrawOrder(b: LineBuffers, raised?: Float32Array | null): boolean {
+  const { reference } = b;
+  return writeQuadDrawOrder(b.indices, b.segmentCount, (s) => lineKindRank(reference[s * 4]!), raised, LINE_TRIS);
+}
+
+/**
+ * Shared body of {@link writeLineDrawOrder} / {@link writeCircleDrawOrder}: a
+ * stable counting sort of the `count` quads into six buckets, drawn in order -
+ * rank 2 (reference), rank 1 (jump), rank 0 (real), then the same three for the
+ * raised quads (`raised[4s]` set). Returns whether any quad changed position.
+ */
+function writeQuadDrawOrder(
+  indices: Uint32Array,
+  count: number,
+  rankOf: (slot: number) => 0 | 1 | 2,
+  raised: Float32Array | null | undefined,
+  tris: readonly number[],
+): boolean {
+  const bucketOf = (s: number): number => (raised && raised[s * 4]! > 0.5 ? 3 : 0) + 2 - rankOf(s);
+  const start = [0, 0, 0, 0, 0, 0];
+  for (let s = 0; s < count; s++) start[bucketOf(s)]!++;
+  // Counts -> start offsets.
+  let acc = 0;
+  for (let k = 0; k < 6; k++) {
+    const n = start[k]!;
+    start[k] = acc;
+    acc += n;
+  }
+  let changed = false;
+  for (let s = 0; s < count; s++) {
+    const io = start[bucketOf(s)]!++ * 6;
+    const base = s * 4;
+    if (indices[io] !== base) changed = true;
+    for (let k = 0; k < 6; k++) indices[io + k] = base + tris[k]!;
+  }
+  return changed;
+}
+
+/** Draw rank of a segment from its per-vertex kind attribute (0 Normal, 1 Jump,
+ *  2 Reference - already the rank; clamped for safety). */
+function lineKindRank(kind: number): 0 | 1 | 2 {
+  return kind >= 1.5 ? 2 : kind >= 0.5 ? 1 : 0;
 }
 
 export function buildLineBuffers(
   data: SurveyData,
   stationRel: StationRel,
   lookup: Map<number, Map<number, number>>,
-  colorForShot: (globalShotIdx: number, sectionId: number) => Rgba8,
+  colorForShot: (globalShotIdx: number, lineId: number) => Rgba8,
   exclude?: CustomRenderExclusion,
-  colorForShotEndpoints?: (globalShotIdx: number, sectionId: number) => readonly [Rgba8, Rgba8],
-  dimForShot?: (globalShotIdx: number, sectionId: number) => number | boolean,
-  hideForShot?: (globalShotIdx: number, sectionId: number) => boolean,
-  highlightForShot?: (globalShotIdx: number, sectionId: number) => number | boolean,
+  colorForShotEndpoints?: (globalShotIdx: number, lineId: number) => readonly [Rgba8, Rgba8],
+  dimForShot?: (globalShotIdx: number, lineId: number) => number | boolean,
+  hideForShot?: (globalShotIdx: number, lineId: number) => boolean,
+  highlightForShot?: (globalShotIdx: number, lineId: number) => number | boolean,
 ): LineBuffers {
-  const exSections = exclude?.sectionIds;
+  const exLines = exclude?.lineIds;
   const exShots = exclude?.shotGlobalIndices;
   const segmentCount = countValidShots(data, lookup, exclude);
   const vertexCount = segmentCount * 4;
@@ -447,53 +512,55 @@ export function buildLineBuffers(
   const hide = new Float32Array(vertexCount);
   const highlight = new Float32Array(vertexCount);
   const indices = new Uint32Array(segmentCount * 6);
-  const sectionRanges = new Uint32Array(data.sections.length * 2);
+  const lineRanges = new Uint32Array(data.lines.length * 2);
   const byteLength =
     posA.byteLength + posB.byteLength + endpoint.byteLength + side.byteLength +
     colorFrom.byteLength + colorTo.byteLength + reference.byteLength + dim.byteLength +
     hide.byteLength + highlight.byteLength + indices.byteLength;
   const b: LineBuffers = {
     segmentCount, vertexCount, posA, posB, endpoint, side, colorFrom, colorTo, reference, dim, hide,
-    highlight, indices, sectionRanges, byteLength,
+    highlight, indices, lineRanges, byteLength,
   };
 
-  const inputs: LineSectionInputs = { colorForShot, colorForShotEndpoints, dimForShot, hideForShot, highlightForShot };
+  const inputs: LineShotInputs = { colorForShot, colorForShotEndpoints, dimForShot, hideForShot, highlightForShot };
   let seg = 0;
-  for (let si = 0; si < data.sections.length; si++) {
-    const section = data.sections[si]!;
+  for (let si = 0; si < data.lines.length; si++) {
+    const line = data.lines[si]!;
     const segStart = seg;
-    // A section-level exclusion drops the whole section (segCount 0); otherwise
+    // A line-level exclusion drops the whole line (segCount 0); otherwise
     // emit its valid shots. The range map is recorded either way so the
-    // incremental path can address every section by index.
-    if (!exSections?.has(section.id)) {
-      seg = emitLineSection(b, section, seg, data, stationRel, lookup, inputs, exShots);
+    // incremental path can address every line by index.
+    if (!exLines?.has(line.id)) {
+      seg = emitLineShots(b, line, seg, data, stationRel, lookup, inputs, exShots);
     }
-    sectionRanges[si * 2] = segStart;
-    sectionRanges[si * 2 + 1] = seg - segStart;
+    lineRanges[si * 2] = segStart;
+    lineRanges[si * 2 + 1] = seg - segStart;
   }
+  writeLineDrawOrder(b);
   return b;
 }
 
 /**
- * Re-emit ONE section's line vertices in place (incremental edit path). The
- * section's drawn-segment range is stable (unchanged SoA layout is the caller's
+ * Re-emit ONE line's shot vertices in place (incremental edit path). The
+ * line's drawn-segment range is stable (unchanged SoA layout is the caller's
  * precondition), so this rewrites exactly the slots {@link buildLineBuffers}
- * wrote for that section - positions, colors, reference/dim/hide flags - leaving
- * every other section's bytes untouched. Never called with a build-time
+ * wrote for that line - positions, colors, reference/dim/hide flags - leaving
+ * every other line's bytes untouched. Leaves the index buffer alone: a caller
+ * that changed a shot's kind calls {@link writeLineDrawOrder}. Never called with a build-time
  * exclusion (the live path hides via the per-vertex flag), so `exShots` is
  * omitted and the re-emit stays in lock-step with the stored range.
  */
-export function recomputeLineSection(
+export function recomputeLineShots(
   b: LineBuffers,
-  sectionIndex: number,
+  lineIndex: number,
   data: SurveyData,
   stationRel: StationRel,
   lookup: Map<number, Map<number, number>>,
-  inputs: LineSectionInputs,
+  inputs: LineShotInputs,
 ): void {
-  const section = data.sections[sectionIndex]!;
-  const startSeg = b.sectionRanges[sectionIndex * 2]!;
-  emitLineSection(b, section, startSeg, data, stationRel, lookup, inputs, undefined);
+  const line = data.lines[lineIndex]!;
+  const startSeg = b.lineRanges[lineIndex * 2]!;
+  emitLineShots(b, line, startSeg, data, stationRel, lookup, inputs, undefined);
 }
 
 /**
@@ -511,23 +578,23 @@ export function recomputeLineColors(
   b: LineBuffers,
   data: SurveyData,
   lookup: Map<number, Map<number, number>>,
-  colorForShot: (globalShotIdx: number, sectionId: number) => Rgba8,
+  colorForShot: (globalShotIdx: number, lineId: number) => Rgba8,
   colorForShotEndpoints:
-    | ((globalShotIdx: number, sectionId: number) => readonly [Rgba8, Rgba8])
+    | ((globalShotIdx: number, lineId: number) => readonly [Rgba8, Rgba8])
     | undefined,
 ): void {
   const { colorFrom, colorTo } = b;
   let seg = 0;
-  for (const section of data.sections) {
-    const inner = lookup.get(section.id);
+  for (const line of data.lines) {
+    const inner = lookup.get(line.id);
     if (!inner) continue;
-    for (let i = 0; i < section.shotCount; i++) {
+    for (let i = 0; i < line.shotCount; i++) {
       const fromGlobal = inner.get(i);
       const toGlobal = inner.get(i + 1);
       if (fromGlobal === undefined || toGlobal === undefined) continue;
-      const shotGlobalIdx = section.shotOffset + i;
-      const ends = colorForShotEndpoints?.(shotGlobalIdx, section.id);
-      const colA = ends ? ends[0] : colorForShot(shotGlobalIdx, section.id);
+      const shotGlobalIdx = line.shotOffset + i;
+      const ends = colorForShotEndpoints?.(shotGlobalIdx, line.id);
+      const colA = ends ? ends[0] : colorForShot(shotGlobalIdx, line.id);
       const colB = ends ? ends[1] : colA;
       const base = seg * 4;
       for (let c = 0; c < 4; c++) {
@@ -589,23 +656,23 @@ export function recomputeCircleColors(
 export function computeLineDim(
   data: SurveyData,
   lookup: Map<number, Map<number, number>>,
-  dimForShot: (globalShotIdx: number, sectionId: number) => number | boolean,
+  dimForShot: (globalShotIdx: number, lineId: number) => number | boolean,
   exclude?: CustomRenderExclusion,
 ): Float32Array {
-  const exSections = exclude?.sectionIds;
+  const exLines = exclude?.lineIds;
   const exShots = exclude?.shotGlobalIndices;
   const segmentCount = countValidShots(data, lookup, exclude);
   const dim = new Float32Array(segmentCount * 4);
   let seg = 0;
-  for (const section of data.sections) {
-    if (exSections?.has(section.id)) continue;
-    const inner = lookup.get(section.id);
+  for (const line of data.lines) {
+    if (exLines?.has(line.id)) continue;
+    const inner = lookup.get(line.id);
     if (!inner) continue;
-    for (let i = 0; i < section.shotCount; i++) {
-      const shotGlobalIdx = section.shotOffset + i;
+    for (let i = 0; i < line.shotCount; i++) {
+      const shotGlobalIdx = line.shotOffset + i;
       if (exShots?.has(shotGlobalIdx)) continue;
       if (inner.get(i) === undefined || inner.get(i + 1) === undefined) continue;
-      const isDim = flagValue(dimForShot(shotGlobalIdx, section.id));
+      const isDim = flagValue(dimForShot(shotGlobalIdx, line.id));
       const base = seg * 4;
       for (let c = 0; c < 4; c++) dim[base + c] = isDim;
       seg++;
@@ -633,12 +700,13 @@ export interface CircleStationInputs {
 }
 
 /**
- * Emit one station's quad (4 verts + 6 indices) into `b` at output slot `out`,
- * reading its center/color/size/flags for global station index `g`. The single
- * writer shared by the full build and the incremental station recompute. In the
- * live (unexcluded) path `out === g`, so a station's vertices are always at
+ * Emit one station's quad (4 verts) into `b` at output slot `out`, reading its
+ * center/color/size/flags for global station index `g`. The single writer shared
+ * by the full build and the incremental station recompute. In the live
+ * (unexcluded) path `out === g`, so a station's vertices are always at
  * `[4g, 4g+4)` - the property the incremental path relies on to address a
- * changed station without a compaction map.
+ * changed station without a compaction map. The index buffer is written apart,
+ * by {@link writeCircleDrawOrder}, since the draw order is by rank, not slot.
  */
 function emitStation(
   b: CircleBuffers,
@@ -649,7 +717,7 @@ function emitStation(
   inputs: CircleStationInputs,
   allRef: number,
 ): void {
-  const { center, corner, fill, stroke, sizeMul, dim, hide, highlight, allReference, indices } = b;
+  const { center, corner, fill, stroke, sizeMul, dim, hide, highlight, allReference } = b;
   const { fillForStation, strokeForStation, dimForStation, hideForStation, highlightForStation } = inputs;
   const cx = stationRel[g * 2]!;
   const cy = stationRel[g * 2 + 1]!;
@@ -681,18 +749,132 @@ function emitStation(
     highlight[v] = hl;
     allReference[v] = allRef;
   }
-  const io = out * 6;
-  indices[io] = base;
-  indices[io + 1] = base + 1;
-  indices[io + 2] = base + 2;
-  indices[io + 3] = base;
-  indices[io + 4] = base + 2;
-  indices[io + 5] = base + 3;
+}
+
+/** Quantization matching `issueColor.ts` (301 ramp steps for scores in [0, 3]). */
+const SEVERITY_STEPS_PER_UNIT = 100;
+const SEVERITY_MAX_STEP = 300;
+const SEVERITY_BUCKET_COUNT = (SEVERITY_MAX_STEP + 1) * 6;
+
+/** Quantize a Survey Issues score to its 0..300 ramp bucket (matching `issueColor.ts`).
+ *  Shared by {@link writeCircleDrawOrder} and `SurveyGeometryIndex.nearestStation`
+ *  so draw order and hit-testing quantize identically. */
+export function severityStep(score: number): number {
+  if (!Number.isFinite(score) || score <= 0) return 0;
+  const q = Math.round(score * SEVERITY_STEPS_PER_UNIT);
+  return q >= SEVERITY_MAX_STEP ? SEVERITY_MAX_STEP : q;
+}
+
+/**
+ * Active per-station Survey Issues severity array when Survey Issues is actually
+ * painting station fills (no analytical overlay, Plan idle tint, or Move Comment
+ * tint overriding it), else null. Shared by the custom-render controller and
+ * `SurveyLayer.resolveStationAt` so draw order and hit-testing use one gate.
+ */
+export function activeStationSeverity(colorCtx: {
+  showIssueSeverity: boolean;
+  issueScores?: { stationScore: Float32Array } | undefined;
+  overlay?: unknown;
+  planIdleTint?: boolean | undefined;
+  commentTint?: boolean | undefined;
+}): Float32Array | null {
+  if (
+    !colorCtx.showIssueSeverity ||
+    !colorCtx.issueScores ||
+    colorCtx.overlay ||
+    colorCtx.planIdleTint === true ||
+    colorCtx.commentTint === true
+  ) {
+    return null;
+  }
+  return colorCtx.issueScores.stationScore;
+}
+
+/**
+ * Write the circle index buffer in draw order: every reference-rank station
+ * first, then jump, then real (`stationKindRank` of each slot's kind mask), then
+ * the raised stations in the same rank order, slot order within each. When
+ * `severity` is supplied (Survey Issues colouring active), quantized severity
+ * (`0..300`, matching `issueColor.ts`'s 301-step ramp) is the primary draw
+ * order so a higher-severity marker ALWAYS paints over a lower-severity one
+ * (co-located closures, Closures Computed View, overlapping nearby stations)
+ * without altering independent stations' own scores; equal-severity markers
+ * keep the exact kind-rank + raised + slot order. The hit test picks the same
+ * one (`SurveyGeometryIndex.nearestStation`).
+ *
+ * Reads the per-vertex kind mask already in `b.allReference`, so it works for
+ * the compacted (excluded) build and after an incremental re-emit alike.
+ * `raised` is a per-vertex flag array in the same layout (`computeCircleDim`
+ * builds one); omitted, nothing is raised. `severity` is a per-quad float array
+ * (`stationCount` entries, parallel to the drawn circle slots); omitted, no
+ * severity reordering runs. Returns whether any index changed, so a caller
+ * re-uploads the index buffer only when a station moved.
+ */
+export function writeCircleDrawOrder(
+  b: CircleBuffers,
+  raised?: Float32Array | null,
+  severity?: Float32Array | null,
+): boolean {
+  const { allReference, indices, stationCount } = b;
+  if (!severity) {
+    return writeQuadDrawOrder(
+      indices, stationCount, (s) => stationKindRank(allReference[s * 4]!), raised, CIRCLE_TRIS,
+    );
+  }
+  const start = new Uint32Array(SEVERITY_BUCKET_COUNT);
+  for (let s = 0; s < stationCount; s++) {
+    const baseBucket = (raised && raised[s * 4]! > 0.5 ? 3 : 0) + 2 - stationKindRank(allReference[s * 4]!);
+    start[severityStep(severity[s] ?? 0) * 6 + baseBucket]!++;
+  }
+  let acc = 0;
+  for (let k = 0; k < SEVERITY_BUCKET_COUNT; k++) {
+    const n = start[k]!;
+    start[k] = acc;
+    acc += n;
+  }
+  let changed = false;
+  for (let s = 0; s < stationCount; s++) {
+    const baseBucket = (raised && raised[s * 4]! > 0.5 ? 3 : 0) + 2 - stationKindRank(allReference[s * 4]!);
+    const bucket = severityStep(severity[s] ?? 0) * 6 + baseBucket;
+    const io = start[bucket]!++ * 6;
+    const base = s * 4;
+    if (indices[io] !== base) changed = true;
+    for (let k = 0; k < 6; k++) indices[io + k] = base + CIRCLE_TRIS[k]!;
+  }
+  return changed;
+}
+
+/**
+ * Per-drawn-station severity scores for {@link writeCircleDrawOrder}. On the
+ * unexcluded live path returns `stationScore` directly with zero allocation;
+ * when a build-time exclusion compacts `CircleBuffers`, compacts `stationScore`
+ * in the exact same station order.
+ */
+export function compactCircleSeverity(
+  data: SurveyData,
+  stationScore: Float32Array,
+  exclude?: CustomRenderExclusion,
+): Float32Array {
+  const exLines = exclude?.lineIds;
+  const exStations = exclude?.stationGlobalIndices;
+  if (!exLines && !exStations) return stationScore;
+  const skip = (g: number): boolean =>
+    exStations?.has(g) === true || exLines?.has(data.stationLineIds[g]!) === true;
+  let stationCount = 0;
+  for (let g = 0; g < data.stationCount; g++) if (!skip(g)) stationCount++;
+  const out = new Float32Array(stationCount);
+  let slot = 0;
+  for (let g = 0; g < data.stationCount; g++) {
+    if (skip(g)) continue;
+    out[slot++] = stationScore[g] ?? 0;
+  }
+  return out;
 }
 
 /**
  * Build the per-station quad buffers for station discs. Each station becomes 4
- * corner vertices and 6 indices. `fillForStation` / `strokeForStation` resolve
+ * corner vertices and 6 indices, the indices in rank draw order
+ * ({@link writeCircleDrawOrder}). `fillForStation` / `strokeForStation` resolve
  * packed RGBA per station (global index).
  */
 export function buildCircleBuffers(
@@ -706,15 +888,15 @@ export function buildCircleBuffers(
   hideForStation?: (globalIdx: number) => boolean,
   highlightForStation?: (globalIdx: number) => number | boolean,
 ): CircleBuffers {
-  const exSections = exclude?.sectionIds;
+  const exLines = exclude?.lineIds;
   const exStations = exclude?.stationGlobalIndices;
   const skip = (g: number): boolean =>
-    exStations?.has(g) === true || exSections?.has(data.stationSectionIds[g]!) === true;
+    exStations?.has(g) === true || exLines?.has(data.stationLineIds[g]!) === true;
 
   // Count first only when an exclusion is present; the no-exclusion hot path
   // keeps every station and skips the extra pass entirely.
   let stationCount = data.stationCount;
-  if (exStations || exSections) {
+  if (exStations || exLines) {
     stationCount = 0;
     for (let g = 0; g < data.stationCount; g++) if (!skip(g)) stationCount++;
   }
@@ -745,14 +927,17 @@ export function buildCircleBuffers(
     emitStation(b, out, g, data, stationRel, inputs, allReferenceFlags ? allReferenceFlags[g]! : 0);
     out++;
   }
+  writeCircleDrawOrder(b);
   return b;
 }
 
 /**
  * Re-emit ONE station's circle vertices in place (incremental edit path). Valid
  * only for the unexcluded (live) build where output slot equals global index, so
- * the station occupies `[4g, 4g+4)`. `allRef` is the station's current
- * all-reference flag (the caller recomputes it per changed section).
+ * the station occupies `[4g, 4g+4)`. `allRef` is the station's current kind
+ * mask (the caller recomputes it per changed line). Leaves the index buffer
+ * alone: a caller that changed a station's rank calls
+ * {@link writeCircleDrawOrder}.
  */
 export function recomputeStation(
   b: CircleBuffers,
@@ -766,19 +951,19 @@ export function recomputeStation(
 }
 
 /**
- * Reset one section's stations' all-reference flags in `allRef` (in place),
- * replaying {@link computeStationAllReference}'s per-section clear so the result
+ * Reset one line's stations' all-reference flags in `allRef` (in place),
+ * replaying {@link computeStationAllReference}'s per-line clear so the result
  * for those stations is identical to a global recompute. Used by the incremental
- * path when a section's shot reference flags change; `allRef[g]` depends only on
- * `g`'s own section's shots, so a scoped reset is exact.
+ * path when a line's shot reference flags change; `allRef[g]` depends only on
+ * `g`'s own line's shots, so a scoped reset is exact.
  */
-export function recomputeSectionAllReference(
+export function recomputeLineAllReference(
   data: SurveyData,
   lookup: Map<number, Map<number, number>>,
-  section: SectionMetadata,
+  line: LineMetadata,
   allRef: Float32Array,
 ): void {
-  const inner = lookup.get(section.id);
+  const inner = lookup.get(line.id);
   if (!inner) return;
   // Same mask as the full build (see `computeStationAllReference`): reset to the
   // no-legs default, then let each shot contribute only its own kind's bit. This
@@ -796,11 +981,11 @@ export function recomputeSectionAllReference(
     allRef[global] = seen.has(global) ? allRef[global]! | bit : bit;
     seen.add(global);
   };
-  for (let i = 0; i < section.shotCount; i++) {
+  for (let i = 0; i < line.shotCount; i++) {
     const fromGlobal = inner.get(i);
     const toGlobal = inner.get(i + 1);
     if (fromGlobal === undefined || toGlobal === undefined) continue;
-    const kind = shotKindFromFlags(data.shotFlags[section.shotOffset + i]!);
+    const kind = shotKindFromFlags(data.shotFlags[line.shotOffset + i]!);
     const bit = kind === 'Jump' ? 1 : kind === 'Reference' ? 2 : 0;
     touch(fromGlobal, bit);
     touch(toGlobal, bit);
@@ -818,12 +1003,12 @@ export function computeCircleDim(
   dimForStation: (globalIdx: number) => number | boolean,
   exclude?: CustomRenderExclusion,
 ): Float32Array {
-  const exSections = exclude?.sectionIds;
+  const exLines = exclude?.lineIds;
   const exStations = exclude?.stationGlobalIndices;
   const skip = (g: number): boolean =>
-    exStations?.has(g) === true || exSections?.has(data.stationSectionIds[g]!) === true;
+    exStations?.has(g) === true || exLines?.has(data.stationLineIds[g]!) === true;
   let stationCount = data.stationCount;
-  if (exStations || exSections) {
+  if (exStations || exLines) {
     stationCount = 0;
     for (let g = 0; g < data.stationCount; g++) if (!skip(g)) stationCount++;
   }

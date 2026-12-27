@@ -19,7 +19,7 @@
  *  - Integer attributes `a_kind` / `a_flags` (bound with `vertexAttribIPointer`,
  *    UNSIGNED_BYTE) so the fragment can index per-kind uniform arrays and the
  *    vertex can test flag bits - the design's `(a_flags & HIDE) != 0` sketch.
- *  - Per-kind uniform arrays (size 5, one slot per {@link LABEL_KIND}) so zoom
+ *  - Per-kind uniform arrays (one slot per {@link LABEL_KIND}) so zoom
  *    size / opacity / visibility / halo are CPU-recomputed each frame WITHOUT any
  *    buffer rebuild (§3 of the design: the load-bearing "no rebuild for zoom /
  *    toggle / theme" property).
@@ -44,32 +44,35 @@
  * inside headroom at `radius 8`) is the right asymmetry for outward halos.
  */
 
-/** Per-label KIND, indexing every per-kind uniform array. Mirrors the 5 stock
- *  symbol layers. The numeric values are the shader's `a_kind` contract - keep
- *  in lock-step with the `int(a_kind)` switch below and the uniform-array order. */
+/** Per-label KIND, indexing every per-kind uniform array. The first five mirror
+ *  the stock symbol layers; SHOT_ERROR / CLOSURE_ERROR are the Errors labels (a
+ *  shot's reading deltas, a loop closure's error). The numeric values are the
+ *  shader's `a_kind` contract - keep in lock-step with the uniform-array order. */
 export const LABEL_KIND = {
   SHOT_LABEL: 0,
   STATION_LABEL: 1,
-  SECTION_NAME: 2,
+  LINE_NAME: 2,
   STATION_COMMENT: 3,
   SHOT_COMMENT: 4,
+  SHOT_ERROR: 5,
+  CLOSURE_ERROR: 6,
 } as const;
 export type LabelKind = (typeof LABEL_KIND)[keyof typeof LABEL_KIND];
 /** Number of label kinds == length of every per-kind uniform array. */
-export const LABEL_KIND_COUNT = 5;
+export const LABEL_KIND_COUNT = 7;
 
 /**
  * `a_flags` bitfield (a UNSIGNED_BYTE integer attribute). Kept here because the
  * shader is the contract for their meaning. `labelTessellate.ts` sets them.
- *  - FIRST_IN_SECTION: station label that is first in its section -> always shown
- *    (overrides decimation), mirroring the stock `isFirstInSection` filter branch.
+ *  - FIRST_IN_LINE: station label that is first in its line -> always shown
+ *    (overrides decimation), mirroring the stock `isFirstInLine` filter branch.
  *    CPU-ONLY now: the reveal pass (`labelReveal.ts`) reads it to floor the reveal
  *    zoom at the kind minzoom; the SHADER no longer tests it (decimation moved
  *    out of the shader into `a_reveal_zoom`). Still stamped for the CPU refresh
  *    paths + parity tests.
  *  - REFERENCE: shot label of a reference shot -> collapsed when reference shots
  *    are hidden.
- *  - ALL_REFERENCE: station label / all-reference section name -> collapsed with
+ *  - ALL_REFERENCE: station label / all-reference line name -> collapsed with
  *    reference shots (mirrors `allShotsReference` / `allStationsReference`).
  *  - DIM: anchored / immovable label -> drawn at 0.25 opacity (move tools).
  *  - DRAG_HIDE: drag-excluded (a move tool is dragging this feature) -> collapsed.
@@ -87,7 +90,7 @@ export const LABEL_KIND_COUNT = 5;
  * frame - see the module header + `labelReveal.ts`.
  */
 export const LABEL_FLAG = {
-  FIRST_IN_SECTION: 1 << 0,
+  FIRST_IN_LINE: 1 << 0,
   REFERENCE: 1 << 1,
   ALL_REFERENCE: 1 << 2,
   DIM: 1 << 3,
@@ -97,7 +100,7 @@ export const LABEL_FLAG = {
    *  specifically - the two split when the display toggles did, so a label can
    *  be culled with the exact kind whose geometry the line shader collapsed. */
   JUMP: 1 << 6,
-  /** Station/section counterpart of ALL_REFERENCE: the station is touched by
+  /** Station/line counterpart of ALL_REFERENCE: the station is touched by
    *  Jumps (#27). A station can be touched by BOTH virtual kinds, so unlike a
    *  shot it needs a pair of bits rather than one - it stays drawn while ANY
    *  kind touching it is drawn, which is not the same as "hide if my bit is
@@ -132,11 +135,11 @@ export const LABEL_UNIFORMS = {
   fontSize: 'u_font_size',
   sdfRadius: 'u_sdf_radius',
   zoom: 'u_zoom', // live map zoom, compared against a_reveal_zoom
-  textSizePx: 'u_text_size_px', // float[5]
-  opacity: 'u_opacity', // float[5]
-  kindVisible: 'u_kind_visible', // float[5]
-  haloColor: 'u_halo_color', // vec4[5]
-  haloWidthPx: 'u_halo_width_px', // float[5]
+  textSizePx: 'u_text_size_px', // float[LABEL_KIND_COUNT]
+  opacity: 'u_opacity', // float[LABEL_KIND_COUNT]
+  kindVisible: 'u_kind_visible', // float[LABEL_KIND_COUNT]
+  haloColor: 'u_halo_color', // vec4[LABEL_KIND_COUNT]
+  haloWidthPx: 'u_halo_width_px', // float[LABEL_KIND_COUNT]
   hideReference: 'u_hide_reference',
   hideJump: 'u_hide_jump',
 } as const;
@@ -212,7 +215,7 @@ void main() {
   // hiding one kind cannot orphan the other's text over an empty line (#27).
   if (u_hide_reference > 0.5 && (a_flags & FLAG_REFERENCE) != 0u) { collapse(); return; }
   if (u_hide_jump > 0.5 && (a_flags & FLAG_JUMP) != 0u) { collapse(); return; }
-  // A station (or section name) whose every leg is virtual disappears when every
+  // A station (or line name) whose every leg is virtual disappears when every
   // kind that touches IT is hidden - the same per-kind rule the circle shader
   // applies, so a label can never outlive its own station marker. The two bits
   // are independent: a station touched by both kinds carries both.

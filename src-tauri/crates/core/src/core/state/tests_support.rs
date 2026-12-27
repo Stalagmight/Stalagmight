@@ -1,5 +1,4 @@
-use crate::models::Project;
-use crate::persistence::Database;
+use crate::models::survey::Project;
 
 use super::AppState;
 
@@ -10,30 +9,37 @@ use super::AppState;
 // this crate's own tests.
 #[cfg(any(test, feature = "test-support"))]
 impl AppState {
+    /// Install `project` as the open project (a new, unsaved one: no file
+    /// state, empty history).
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_project_for_tests(&self, project: Project) {
-        if let Ok(mut guard) = self.project.lock() {
-            *guard = Some(project);
-        }
+        let mut guard = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = Some(project);
+        self.bump_revision();
     }
 
-    /// Install `db` as the open project's database, and say what that makes the
-    /// open project the way an open would: a linked database is a SpeleoDB
-    /// project, read-only until an edit session binds a lock claim
-    /// (`speleodb_edit_gate`) - for which a fixture runs Start Editing.
+    /// Install a SpeleoDB link on the open project, and say what that makes
+    /// the open project the way an open would: read-only until an edit
+    /// session binds a lock claim (`speleodb_edit_gate`).
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_database_for_tests(&self, db: Database) {
-        let link = db.load_speleo_link().ok().flatten();
-        if let Ok(mut guard) = self.database.lock() {
-            *guard = Some(db);
-        }
-        self.speleodb_set_open_gate(link.as_ref());
+    pub fn set_speleo_link_for_tests(&self, link: Option<&crate::models::SpeleoLink>) {
+        self.with_file(|file| file.set_speleo_link(link));
+        self.speleodb_set_open_gate(link);
     }
 
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_initial_save_deferred_for_tests(&self, deferred: bool) {
         self.initial_save_deferred
             .store(deferred, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The path of the open project's file, if one is open.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn open_project_path_for_tests(&self) -> Option<std::path::PathBuf> {
+        self.open_project_path()
     }
 }
 
@@ -45,11 +51,19 @@ impl AppState {
 /// spread across the family - a scan that stops seeing a file stops guarding it, and
 /// an absence assertion goes on passing while it does.
 #[cfg(test)]
-fn speleodb_prod_sources() -> [(&'static str, &'static str); 20] {
+pub(super) fn speleodb_prod_sources() -> [(&'static str, &'static str); 26] {
     [
         ("speleodb.rs", include_str!("speleodb.rs")),
         ("speleodb_admin.rs", include_str!("speleodb_admin.rs")),
+        (
+            "speleodb_base_survey.rs",
+            include_str!("speleodb_base_survey.rs"),
+        ),
         ("speleodb_cache.rs", include_str!("speleodb_cache.rs")),
+        (
+            "speleodb_collaborators.rs",
+            include_str!("speleodb_collaborators.rs"),
+        ),
         (
             "speleodb_cache_install.rs",
             include_str!("speleodb_cache_install.rs"),
@@ -59,6 +73,8 @@ fn speleodb_prod_sources() -> [(&'static str, &'static str); 20] {
             "speleodb_credentials.rs",
             include_str!("speleodb_credentials.rs"),
         ),
+        ("speleodb_detach.rs", include_str!("speleodb_detach.rs")),
+        ("speleodb_discard.rs", include_str!("speleodb_discard.rs")),
         (
             "speleodb_edit_gate.rs",
             include_str!("speleodb_edit_gate.rs"),
@@ -69,10 +85,18 @@ fn speleodb_prod_sources() -> [(&'static str, &'static str); 20] {
             include_str!("speleodb_local_state.rs"),
         ),
         (
+            "speleodb_lock_loss.rs",
+            include_str!("speleodb_lock_loss.rs"),
+        ),
+        (
             "speleodb_lock_release.rs",
             include_str!("speleodb_lock_release.rs"),
         ),
         ("speleodb_logout.rs", include_str!("speleodb_logout.rs")),
+        (
+            "speleodb_own_uploads.rs",
+            include_str!("speleodb_own_uploads.rs"),
+        ),
         ("speleodb_project.rs", include_str!("speleodb_project.rs")),
         (
             "speleodb_write_guard.rs",
@@ -121,9 +145,9 @@ mod tests {
     /// The array above must list EVERY `speleodb*.rs` in the family, and nothing
     /// enforced that but a doc comment.
     ///
-    /// It matters because of what rides on it. One of the tripwires it feeds is an
-    /// ABSENCE assertion - `replace_cache_stalx_abandoning` must have no caller outside
-    /// its own file - and an absence assertion over a scan that has stopped seeing a
+    /// It matters because of what rides on it. Some of the tripwires it feeds are
+    /// ABSENCE assertions - no hand-written `{"type":` PATCH body anywhere in the
+    /// family - and an absence assertion over a scan that has stopped seeing a
     /// file goes on passing while the thing it forbids walks in through that file. A
     /// forgotten line is loud for the counting tripwires and completely silent for that
     /// one, which is the wrong way round. Not hypothetical: every module the #275 plan

@@ -27,10 +27,10 @@ const KINDS: Readonly<Record<string, SpeleoNetworkKind>> = {
   speleodb_list_projects: 'read',
   speleodb_link_status: 'read',
   speleodb_get_revisions: 'read',
-  speleodb_unwind_target: 'read',
-  speleodb_rewind_target: 'read',
-  speleodb_get_project_metadata: 'read',
+  speleodb_project_collaborators: 'read',
   speleodb_project_access_at: 'read',
+  // A POST, but one that changes no session, lock or project, so nothing waits for it.
+  speleodb_check_login: 'read',
   speleodb_login: 'exclusive',
   speleodb_logout: 'exclusive',
   speleodb_open_project: 'exclusive',

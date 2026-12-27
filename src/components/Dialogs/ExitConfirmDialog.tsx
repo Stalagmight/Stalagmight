@@ -14,7 +14,7 @@ function ExitConfirm({ request }: { request: ExitConfirmRequest }) {
   useScreenOccupant(true);
   const save = request.saveLabel;
   return (
-    <DialogWrapper title={request.title} onClose={() => request.answer('cancel')} size="sm" data-testid="exit-confirm-dialog">
+    <DialogWrapper title={request.title} onClose={() => request.answer('cancel')} size={save ? 'md' : 'sm'} data-testid="exit-confirm-dialog">
       <div className="space-y-4">
         <p className="text-sm text-text-secondary" data-testid="exit-confirm-message">{request.message}</p>
         <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-border">

@@ -131,9 +131,10 @@ const workspaceFlow: OnboardingFlowDefinition = {
       interaction: 'locked',
     },
     {
-      // Survey-only controls (DisplayMenu gates the Geometry group on
-      // `appMode === 'survey'`). Outside Survey this step has no anchor and
-      // falls back to a centered card rather than blocking.
+      // Editable-mode controls (DisplayMenu gates the Geometry group on
+      // `isEditableMode(appMode)`, i.e. Survey, or Data with its map pane open).
+      // Elsewhere this step has no anchor and falls back to a centered card
+      // rather than blocking.
       id: 'geometry',
       titleKey: 'onboarding.flows.workspace.steps.geometry.title',
       descriptionKey: 'onboarding.flows.workspace.steps.geometry.description',
@@ -157,6 +158,26 @@ const workspaceFlow: OnboardingFlowDefinition = {
         '[data-testid="detail-panel"]',
         '[data-testid="data-table"]',
       ],
+      placement: 'center',
+      interaction: 'locked',
+    },
+    {
+      // The Merge tool shows in the editable modes with a map (Survey, or Data
+      // with its map pane open); elsewhere this falls back to a centered card,
+      // like `geometry`.
+      id: 'edit-shape',
+      titleKey: 'onboarding.flows.workspace.steps.editShape.title',
+      descriptionKey: 'onboarding.flows.workspace.steps.editShape.description',
+      descriptionItemsKey: 'onboarding.flows.workspace.steps.editShape.descriptionItems',
+      targetSelector: '[data-testid="tool-merge"]',
+      placement: 'bottom',
+      interaction: 'locked',
+    },
+    {
+      id: 'georeference',
+      titleKey: 'onboarding.flows.workspace.steps.georeference.title',
+      descriptionKey: 'onboarding.flows.workspace.steps.georeference.description',
+      descriptionItemsKey: 'onboarding.flows.workspace.steps.georeference.descriptionItems',
       placement: 'center',
       interaction: 'locked',
     },
@@ -292,7 +313,7 @@ const placementModeFlow: OnboardingFlowDefinition = {
       placement: 'top',
       interaction: 'locked',
       // Renders pan/zoom plus fit-to-view, zoom and scale-bar guidance - all of
-      // which are what you actually need while positioning a section.
+      // which are what you actually need while positioning a line.
       illustration: 'map-with-pan-zoom',
     },
   ],

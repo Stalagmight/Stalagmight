@@ -11,7 +11,7 @@ What each screen shows and what its controls do.
 - [Start screen](start-screen.md)
 - [New Project dialog](new-project-dialog.md)
 - [Survey view](survey-view.md)
-- [Import / Create Section dialog](create-section-dialog.md)
+- [New line dialog](create-section-dialog.md)
 - [Placement mode](placement-mode.md)
 - [Station context menu](station-context-menu.md)
 - [Edit Station dialog](edit-station-dialog.md)
@@ -23,3 +23,4 @@ What each screen shows and what its controls do.
 - [Merge Stations dialog](merge-stations-dialog.md)
 - [Create Loop Closure dialog](closure-dialog.md)
 - [Display menu](display-menu.md)
+- [Data view](data-view.md)

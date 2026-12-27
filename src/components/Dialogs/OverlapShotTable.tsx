@@ -4,7 +4,7 @@ import { Select } from '../common/Select';
 import { useProjectStore } from '../../store/projectStore';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { defaultConfig } from '../../types/config';
-import { formatFixed } from '../../i18n/format';
+import { formatFixed, formatLength } from '../../i18n/format';
 import { convertLength } from '../../utils/formatStats';
 import type { TargetShotLike } from '../../utils/overlapHelpers';
 import {
@@ -68,7 +68,7 @@ export default function OverlapShotTable({
 
   const lengthUnit = units.length === 'feet' ? t('common.units.feet') : t('common.units.meters');
   const depthUnit = units.depth === 'feet' ? t('common.units.feet') : t('common.units.meters');
-  const length = (m: number) => formatFixed(convertLength(m, units.length), undefined, precision.length);
+  const length = (m: number) => formatLength(convertLength(m, units.length), undefined, precision.length);
   const depth = (m: number) => formatFixed(convertLength(m, units.depth), undefined, precision.depth);
   const azimuth = (deg: number) => formatFixed(deg, undefined, precision.azimuth);
   const inclination = (deg: number | null) =>
@@ -98,7 +98,7 @@ export default function OverlapShotTable({
   const flag = (over: boolean) => (over ? 'text-warning-text font-medium' : '');
 
   return (
-    <div className="space-y-2" data-testid="overlap-shot-section">
+    <div className="space-y-2" data-testid="overlap-shot-line">
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <span className="text-xs font-medium text-text-secondary">
           {t('dialogs.orphanPlacement.repeat.heading', { count: rows.length })}

@@ -57,7 +57,9 @@ export interface GridColumn<Row> {
   /** Coercion hint used by the default parser and for type-to-edit gating. */
   kind?: 'text' | 'number' | 'number-nullable';
   /** Open a larger multi-line editor (comments etc.) instead of the
-   *  cell-sized one. */
+   *  cell-sized one. The one-line cell shows the value's lines joined by
+   *  " / " (`oneLineCellText`); the tooltip, the editor and the clipboard
+   *  keep its line breaks. */
   multiline?: boolean;
   /** Suppress the inline cell editor - no double-click, F2 or type-to-edit -
    *  while leaving the column WRITABLE by paste, fill and clear.
@@ -76,16 +78,124 @@ export interface GridColumn<Row> {
    *  while every other column in the grid stays editable. `dir` mirrors the
    *  click's Shift modifier, so Shift+Space cycles backwards. */
   activate?: (row: Row, rowIdx: number, dir: 1 | -1) => void;
+  /** The cell's editor is the host's own popover (a people list, a date): every
+   *  way into an edit - Enter, F2, Space, a double click anywhere in the cell,
+   *  a typed character - calls this instead, with the typed character as
+   *  `seed` ('' for the others). The grid then never opens its text editor over
+   *  the cell and never commits a typed character through {@link parse}, which
+   *  stays for paste, fill and clear. Implies {@link noInlineEdit}. */
+  openEditor?: (row: Row, rowIdx: number, seed: string) => void;
   /** Parse a raw typed/pasted string into the value to commit. Return
    *  `undefined` to SKIP the write (e.g. a non-finite number, or an empty string
    *  into a non-nullable numeric - never silently write 0). Defaults to a
    *  locale-aware parser based on {@link kind}. */
   parse?: (raw: string, row: Row) => unknown;
+  /** Hint drawn in an empty cell ("req"). Never copied or edited as a value. */
+  placeholder?: (row: Row, rowIndex: number) => string | undefined;
   /** Validate a parsed value before it is committed. Return an error message to
-   *  REJECT it, or `null` to accept. Interactive edits flash the cell red and
-   *  keep the editor open so the value can be fixed; bulk paste/fill/move skip a
-   *  rejected cell. Clears are never validated. */
+   *  REJECT it, or `null` to accept. An interactive edit shows the message beside
+   *  the editor, which stays open; a paste holds or keeps the text (see
+   *  `pastePreview` / `refusedText` on the grid), fill and move skip the cell.
+   *  Clears are never validated, and a value the cell already holds is no edit,
+   *  so an existing bad value can be copied and pasted back with its row. */
   validate?: (value: unknown, row: Row) => string | null;
+  /** What to say of text {@link parse} cannot read ("Use J, R or leave it
+   *  empty."). Default: a generic "not a number" / "cannot be used here". */
+  unreadable?: string;
+  /** A second line under a refusal: how to write what was probably meant (a tie
+   *  is 0.001, not 0). Gets the parsed value; `null` adds nothing. */
+  fixHint?: (value: unknown) => string | null;
+  /** Why this cell is locked, for a paste that would change it. Default: a
+   *  generic "read-only". */
+  lockedReason?: (row: Row, rowIndex: number) => string | null;
+  /** Text of a value that is not on the row yet (a paste preview). Needed only
+   *  when {@link format} reads the row instead of the value it is given. */
+  formatPasted?: (value: unknown) => string;
+  /** Does this column apply to this row at all? `false` renders a blank
+   *  "not applicable" cell (lighter than the locked look, no not-allowed
+   *  cursor), never takes an edit (type/paste/fill/clear/move skip it), copies
+   *  as '' and is skipped by Tab. Defaults to applicable. For grids that mix
+   *  row kinds (the Data workspace's station / shot rows). */
+  isApplicable?: (row: Row, rowIdx: number) => boolean;
+  /** Can the header be clicked to sort (the grid shows the sort affordance;
+   *  the host owns the order through `sort` / `onSortChange`). */
+  sortable?: boolean;
+  /** Extra class on this column's header cell (e.g. "revealed by search"). */
+  headerClassName?: string;
+  /** Tooltip on this column's header cell. */
+  headerTitle?: string;
+}
+
+/** Substring highlights for one cell's formatted text (`format(getValue())`),
+ *  e.g. find matches. `current` is the focused match, drawn stronger. */
+export interface CellMarks {
+  ranges: readonly (readonly [number, number])[];
+  current?: readonly [number, number];
+}
+
+export type GridScrollAlign = 'auto' | 'center' | 'top';
+
+/** Host request to bring a cell into view and make it active. A new `nonce`
+ *  re-fires the same target. */
+export interface GridScrollRequest {
+  row: number;
+  colKey?: string;
+  /** 'auto' = minimum scroll (default); 'center' = centre the row; 'none' =
+   *  leave the scroll position alone (columns too), the cell in view or not. */
+  align?: GridScrollAlign | 'none';
+  /** Scroll here first (the browser clamps it), e.g. to where the user left the
+   *  grid; `align` then brings the cell into view from there. */
+  position?: { left: number; top?: number };
+  nonce: number;
+  /** Move DOM focus to the grid: `true` always, `false` never. Default: only
+   *  when focus is already inside the grid or on <body>, so a host input the
+   *  user is typing in (a find box) keeps it. */
+  focus?: boolean;
+}
+
+/** A host entry appended to the grid's right-click menu. */
+export interface GridExtraMenuItem {
+  label: string;
+  onClick: () => void;
+  testId?: string;
+  disabled?: boolean;
+  /** Draw a divider above this item. */
+  separatorBefore?: boolean;
+  /** Above the built-in entries instead of below them. */
+  first?: boolean;
+  /** Key hint at the entry's right. */
+  shortcut?: string;
+  /** Destructive: the entry reads in the error colour. */
+  danger?: boolean;
+}
+
+/** An Enter that is about to move the active cell (see {@link GridEntryFlow}). */
+export interface GridEnter {
+  rowIndex: number;
+  colKey: string;
+  /** It just committed a changed value into this cell. */
+  edited: boolean;
+  /** Shift+Enter. */
+  back: boolean;
+  /** No further row of this run takes the column, so the cell would stay. */
+  end: boolean;
+}
+
+/**
+ * How typing runs through a host's rows. The grid knows cells; the host knows
+ * where one record list ends and which rows it has not stored yet.
+ */
+export interface GridEntryFlow<Row> {
+  /** May Enter pass from one row to the other? Default: always. */
+  continues?: (from: Row, to: Row) => boolean;
+  /** A row the host holds but has not stored. Tab stays inside it, its required
+   *  cells can be emptied (reported through `onClearMissing`), and a paste begun
+   *  on stored rows passes over it. */
+  isUnsaved?: (row: Row) => boolean;
+  /** Called before Enter moves the active cell; true = the host took the key. */
+  onEnter?: (at: GridEnter) => boolean;
+  /** Insert or Alt+Down (after), Alt+Up (before). An open editor commits first. */
+  onInsert?: (rowIndex: number, where: 'before' | 'after') => void;
 }
 
 /** A cell identified by data-row index + column key (never DOM/position). */
@@ -107,12 +217,38 @@ export interface GridSelection {
   active: CellCoord;
 }
 
+/**
+ * What a host's `onEdit` returns when it holds a typed edit for an answer
+ * (the stations grid asks whose station a dotted cell shows first): the grid
+ * then keeps the active cell on the edited one instead of moving on with
+ * Enter, so the cursor is where the prompt is about (RS-FX8, N6).
+ */
+export const EDIT_HELD = 'held' as const;
+
 /** A single resolved edit emitted to the host. `value` is already coerced. */
 export interface CellEdit {
   row: number;
   colKey: string;
   value: unknown;
+  /** Text the column refused, kept by a host that passes `refusedText` (its rows
+   *  are a form, not the survey). `value` is then `undefined`: the cell holds no
+   *  value, only this text to fix. An edit without it clears any kept text. */
+  refused?: string;
+}
+
+/** What a paste did, for the host's notice. Cells of rows the paste passed over
+ *  on purpose (a station row under shot-only columns) are in none of these. */
+export interface PasteReport {
+  written: number;
+  /** Fell past the grid's last row or column. */
+  clipped: number;
+  /** Text the column refused, left out. */
+  invalid: number;
+  /** Locked cells whose value the paste would have changed, left alone. */
+  locked: number;
 }
 
 export const DEFAULT_COL_WIDTH = 120;
 export const ROW_HEIGHT = 33;
+/** The sticky column header, above the rows in the same scroller. */
+export const HEADER_HEIGHT = 33;

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { Button } from '../common/Button';
@@ -20,8 +21,10 @@ import { TOAST_KEYS } from '../../utils/toastKeys';
  * irreversible.
  */
 export default function DeleteProjectDialog() {
-  const { closeDialog, dialogData, showToast } = useUIStore();
-  const { deleteProject } = useProjectStore();
+  const { closeDialog, dialogData, showToast } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData, showToast: s.showToast })),
+  );
+  const { deleteProject } = useProjectStore(useShallow((s) => ({ deleteProject: s.deleteProject })));
   const [isDeleting, setIsDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 

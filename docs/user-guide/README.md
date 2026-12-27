@@ -6,17 +6,21 @@ How to use Stalagmight. Pages link to each other.
 - [Creating a new survey](workflows/creating-a-new-survey.md)
 - [Setting a zero datum](workflows/setting-a-zero-datum.md)
 - [Fixing warnings](workflows/fixing-warnings.md)
-- [Importing from an mNemo](workflows/importing-from-mnemo.md)
+- [Importing from an MNemo](workflows/importing-from-mnemo.md)
 - [Importing an Ariane survey](workflows/importing-from-ariane.md)
 - [Merging stations](workflows/merging-stations.md)
 - [Closing a loop](workflows/closing-a-loop.md)
 - [Adding comments](workflows/adding-comments.md)
+- [Combining and splitting lines](workflows/combining-and-splitting-sections.md)
+- [Grouping lines into sections](workflows/grouping-lines-into-sections.md)
+- [Exporting](workflows/exporting.md)
+- [Planning a dive](workflows/planning-a-dive.md)
 
 **Screens**
 - [Start screen](screens/start-screen.md)
 - [New Project dialog](screens/new-project-dialog.md)
 - [Survey view](screens/survey-view.md)
-- [Import / Create Section dialog](screens/create-section-dialog.md)
+- [New line dialog](screens/create-section-dialog.md)
 - [Placement mode](screens/placement-mode.md)
 - [Station context menu](screens/station-context-menu.md)
 - [Edit Station dialog](screens/edit-station-dialog.md)
@@ -28,10 +32,12 @@ How to use Stalagmight. Pages link to each other.
 - [Merge Stations dialog](screens/merge-stations-dialog.md)
 - [Create Loop Closure dialog](screens/closure-dialog.md)
 - [Display menu](screens/display-menu.md)
+- [Data view](screens/data-view.md)
 
 **Concepts**
-- [Sections, shots and stations](concepts/sections-shots-stations.md)
+- [Lines, shots and stations](concepts/sections-shots-stations.md)
 - [Errors and warnings](concepts/errors-and-warnings.md)
+- [Zero datums and GPS fixes](concepts/zero-datums-and-gps-fixes.md)
 
 ## Contributing
 
@@ -42,22 +48,29 @@ How to use Stalagmight. Pages link to each other.
 - A new page goes in the lists above and in its folder's `index.md`, in the
   same position.
 - Screenshots: `images/<what-it-shows>.png`, 1920x1080 window, clean profile (no
-  recent projects, signed out of SpeleoDB). Use example data made for the docs,
-  never a private survey or account details.
+  recent projects, signed out of SpeleoDB). Use the Naharon survey in
+  `e2e/fixtures/naharon_sources/` (its `.dmp` files and `.tml`) wherever the
+  screen allows, including its zero datum position. Never another private
+  survey or account details.
 - Number every interactive element with a callout placed beside it, never on
   top of it. Screen pages list the elements in callout order; other pages refer
   to them as **Name** (n).
 
 ## Publishing on the website
 
-Every page here except this README is published at
-<https://stalagmight.com/docs/> within six hours of reaching `master`.
+> [!NOTE]
+> Website publishing at <https://stalagmight.com/docs/> is switched off for now
+> (#792), so the app's **Help > Stalagmight Help** opens `index.md` on GitHub
+> instead. Switch the app back when the website publishes the guide again.
+
+When website publishing is enabled, every page here except this README publishes
+to <https://stalagmight.com/docs/> within six hours of reaching `master`.
 
 - Start each page with front matter:
 
   ```yaml
   ---
-  title: Importing from an mNemo
+  title: Importing from an MNemo
   description: One sentence for search results and link cards, 120-160 characters.
   order: 4
   ---

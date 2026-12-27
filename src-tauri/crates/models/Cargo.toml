@@ -20,7 +20,7 @@ workspace = true
 test-support = []
 
 [dependencies]
-serde = { workspace = true, features = ["derive"] }
+serde = { workspace = true, features = ["derive", "rc"] }
 # `float_roundtrip` mirrors the root crate's serde_json entry (see the rationale
 # there): features are additive, so workspace builds already parse floats
 # roundtrip-exactly - declaring it here keeps a standalone
@@ -30,3 +30,9 @@ chrono = { workspace = true, features = ["serde"] }
 ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 tracing = { workspace = true }
 uuid = { workspace = true, features = ["v4", "v5"] }
+
+[dev-dependencies]
+# The frozen 0.6.0 model (no live crate behind it, so no cycle): the
+# station-graph cross-checks build their surveys with it and compare the
+# derived views with what 0.6.0 computes (`survey::legacy_convert`).
+stalagmight-legacy = { path = "../legacy" }

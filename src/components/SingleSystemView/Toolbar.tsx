@@ -1,10 +1,13 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useUIStore, type ToolType } from '../../store/uiStore';
+import { isEditableMode, useUIStore, type ToolType } from '../../store/uiStore';
+import { useDataWorkspaceStore } from '../DataWorkspace/store';
+import { useExportStore } from '../../store/exportStore';
 import { useProjectStore } from '../../store/projectStore';
 import { Button, IconButton } from '../common/Button';
 import {
   ChevronDownIcon,
+  ChevronLeftIcon,
   DownloadIcon,
   ShrinkIcon,
   UndoIcon,
@@ -14,11 +17,17 @@ import { AppMenu, type AppMenuItem } from '../common/AppMenu';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { ToolGlyph, toolAccentVar } from '../common/toolIcons';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
+import { DisabledReason } from '../common/DisabledReason';
+import { showBlockedNotice } from '../../utils/blockedNotice';
 import DisplayMenu from './DisplayMenu';
 import { ModeCarousel } from './ModeCarousel';
 import TableSelectDropdown from './TableSelectDropdown';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import {
+  useEditingBlocked,
+  useProjectEditRestriction,
+  projectRestrictionReason,
+} from '../../hooks/useEditingBlocked';
 import UndoHistoryDropdown from './UndoHistoryDropdown';
 import { TOOL_GROUPS, isNavigationTool, type ToolGroupDef } from '../../utils/toolGroups';
 import { isMutatingTool, navigationToolsEnabled } from '../../utils/toolUtils';
@@ -224,6 +233,17 @@ export function toolbarCondenseLayout(condense: number): ToolbarCondenseLayout {
   };
 }
 
+/** The toolbar Import button's read-only reason ({@link DisabledReason},
+ *  below the button), or the button alone. */
+function ImportReason({ reason, children }: { reason: string | undefined; children: ReactNode }) {
+  if (reason === undefined) return <>{children}</>;
+  return (
+    <DisabledReason reason={reason} placement="below" testId="toolbar-import-button-reason">
+      {children}
+    </DisabledReason>
+  );
+}
+
 export default function Toolbar({
   menuItems,
   saveFailed = false,
@@ -239,31 +259,62 @@ export default function Toolbar({
   const activeTool = useUIStore((s) => s.activeTool);
   const setActiveTool = useUIStore((s) => s.setActiveTool);
   const exitDataTableFullScreen = useUIStore((s) => s.exitDataTableFullScreen);
+  const closeExport = useUIStore((s) => s.closeExport);
   const appMode = useUIStore((s) => s.appMode);
+  // An export being written keeps the Export workspace open (closeExport refuses).
+  const exportRunning = useExportStore((s) => s.exporting);
+  // Survey and Data both edit the survey: Import, Undo/Redo and the full tool set.
+  const editableMode = isEditableMode(appMode);
+  // Data's map is a pane the user opens beside the table. While it is closed there is
+  // no map to aim a tool or a Display toggle at, so the map controls are hidden.
+  const dataMapPaneOpen = useDataWorkspaceStore((s) => s.mapPaneOpen);
+  // Until the persisted view arrives, `mapPaneOpen` is the default (closed),
+  // not the user's choice: nothing may be decided on it yet.
+  const dataViewLoaded = useDataWorkspaceStore((s) => s.viewLoaded);
+  const showMapControls = appMode !== 'data' || dataMapPaneOpen;
   // Toolbar icons appear at the 'toolbar_only' syntactic level and up; the
   // `--sh-*` color vars are the role colors there and a neutral gray at 'off'.
   const syntacticLevel = useUIStore((s) => s.syntacticLevel);
   const showToolbarIcons = syntacticLevelAtLeast(syntacticLevel, 'toolbar_only');
-  // Read-only both in the closure-adjusted view AND in Plan/Export (the whole map is
-  // non-editable there) - disable the geometry-mutating tools in both. Select/Pan/Zoom/
-  // Measure stay enabled, so they remain available in every mode.
+  // Read-only both in the closure-adjusted view AND in Plan or Export (the whole map
+  // is non-editable there) - disable the geometry-mutating tools in both. Select/Pan/
+  // Zoom/Measure stay enabled, so they remain available in every mode.
   // A remote SpeleoDB project opened without the write lock is read-only - disable
   // the mutating tools + Import exactly like closure-adjusted mode (T2a). The
   // backend edit gate is the real enforcement; this is the visual parity.
   const editingBlocked = useEditingBlocked();
+  // A file made with a newer Stalagmight or a linked SpeleoDB project open
+  // without the write lock refuses project mutations, including Undo and Redo.
+  const projectRestriction = useProjectEditRestriction();
+  const projectReadOnly = projectRestriction !== null;
+  // Why Import, Undo and Redo are off under a project-level read-only state,
+  // shown on hover as the menu rows show theirs, and as the notice a click gives.
+  // Placement mode, which disables them too, says nothing here.
+  const readOnlyReason = !placementModeActive
+    ? projectRestrictionReason(projectRestriction, t)
+    : undefined;
   // Survey shows the full toolbar; Plan/Export show only the non-mutating tools.
   // On top of that, the navigate group (Pan/Zoom) is hidden unless the user opted
   // in (#409) - the map pans on a plain drag and zooms on the wheel under every
   // tool, so the tools are redundant for anyone who can do both. Filtering the
   // ALREADY-filtered read-only layout is why filterToolbarItems re-tidies
-  // separators on every pass: Plan/Export with navigation off is Select | Measure.
+  // separators on every pass: Plan with navigation off is Select | Measure.
   const config = useProjectStore((s) => s.config);
   const showNavigationTools = navigationToolsEnabled(config);
   const toolbarItems = useMemo(() => {
-    const base = appMode === 'survey' ? TOOLBAR_ITEMS : READ_ONLY_TOOLBAR_ITEMS;
+    const base = editableMode ? TOOLBAR_ITEMS : READ_ONLY_TOOLBAR_ITEMS;
     if (showNavigationTools) return base;
     return filterToolbarItems(base, (tool) => !isNavigationTool(tool));
-  }, [appMode, showNavigationTools]);
+  }, [editableMode, showNavigationTools]);
+
+  // Closing Data's map pane takes the map away from under a mutating tool (a merge
+  // or move half done, a comment target picked): drop back to Select, as the
+  // read-only modes do (MapCanvas), so reopening the pane never resumes a stale
+  // gesture. Also covers entering Data with the pane closed - once the persisted
+  // view says it is closed, not on the default before config loads.
+  useEffect(() => {
+    if (!showMapControls && dataViewLoaded && isMutatingTool(activeTool)) setActiveTool('select');
+  }, [showMapControls, dataViewLoaded, activeTool, setActiveTool]);
 
   // Progressive condensation when the left (file/history) and right (tools/display)
   // clusters can't clear the absolutely-centered mode carousel. Because the carousel
@@ -333,6 +384,9 @@ export default function Toolbar({
   }, [
     headerWidth,
     appMode,
+    // Data's map pane brings the tool group and Display menu in and out of the
+    // right cluster, so opening or closing it re-runs the fit too.
+    showMapControls,
     dataTableFullScreen,
     showToolbarIcons,
     // canUndo/canRedo intentionally omitted: the undo/redo buttons now hold a
@@ -424,15 +478,15 @@ export default function Toolbar({
           compact={tight}
           aria-label={t('singleView.menu.aria')}
         />
-        {/* Import and Undo/Redo are survey-only (#243): Plan/Export are read-only
-            workspaces, so the mutating file/history controls are HIDDEN there (not
-            merely disabled) - undoing under the read-only map would mutate the survey
-            out from under it. One `appMode === 'survey'` wrapper so the file and
-            history halves can't drift apart. Fullscreen-table mode is a survey
-            sub-state (entering Plan/Export force-exits it via setAppMode ->
-            exitDataTableFullScreen, and only a survey-mounted control sets it), so the
-            "Back to Map" button lives inside this same gate, swapped in for Import. */}
-        {appMode === 'survey' && (
+        {/* Import and Undo/Redo belong to the editable modes, Survey and Data (#243):
+            Plan and Export are read-only workspaces, so the mutating file/history
+            controls are HIDDEN there (not merely disabled) - undoing under the
+            read-only map would mutate the survey out from under it. One editable-mode
+            wrapper so the file and history halves can't drift apart. Fullscreen-table
+            mode is a Survey sub-state (every other mode force-exits it via setAppMode
+            -> exitDataTableFullScreen, and only a survey-mounted control sets it), so
+            the "Back to Map" button lives inside this same gate, swapped in for Import. */}
+        {editableMode && (
           <>
             {dataTableFullScreen ? (
               <Button
@@ -450,80 +504,96 @@ export default function Toolbar({
                 {t('dataTable.fullScreen.exit')}
               </Button>
             ) : (
+              <ImportReason reason={readOnlyReason}>
               <Button
-                onClick={() => onImport()}
-                disabled={placementModeActive || editingBlocked}
+                onClick={() => {
+                  if (readOnlyReason !== undefined) {
+                    showBlockedNotice(readOnlyReason);
+                    return;
+                  }
+                  onImport();
+                }}
+                disabled={readOnlyReason === undefined && (placementModeActive || editingBlocked)}
+                aria-disabled={readOnlyReason !== undefined ? true : undefined}
                 size="sm"
-                // Tighten the padding + drop the left margin at the final stage.
-                className={tight ? '!px-1' : 'ml-1'}
+                // Tighten the padding + drop the left margin at the final stage;
+                // an explained (`aria-disabled`) button reads as off as a
+                // `disabled` one does.
+                className={`${tight ? '!px-1' : 'ml-1'}${readOnlyReason !== undefined ? ' opacity-50 cursor-not-allowed' : ''}`}
                 // The yellow import icon shows at the toolbar syntactic level, and is
                 // forced on when condensed (icon-only) so the button is never empty.
                 icon={showToolbarIcons || importCondensed ? <span style={{ color: 'var(--sh-comment)' }}><DownloadIcon size={18} /></span> : undefined}
                 aria-label={importCondensed ? t('common.actions.import') : undefined}
-                title={importCondensed ? t('common.actions.import') : undefined}
+                title={importCondensed && readOnlyReason === undefined ? t('common.actions.import') : undefined}
                 data-testid="toolbar-import-button"
               >
                 {importCondensed ? null : t('common.actions.import')}
               </Button>
+              </ImportReason>
             )}
             <div className={`w-px h-6 bg-border ${tight ? 'mx-1' : 'mx-2'}`} />
             <UndoHistoryDropdown
               mode="undo"
-              disabled={placementModeActive || !canUndo}
+              disabled={placementModeActive || projectReadOnly || !canUndo}
               // [#303] An empty undo stack still has something to show on a linked
               // project: the Unwind entry that continues the walk past the commit
               // boundary. The button stays disabled (Undo / Ctrl+Z must keep doing
               // nothing); only HOVER opens the panel. Placement mode is excluded - that
               // reason for `disabled` must still suppress the panel entirely.
               onSingleAction={onUndo}
+              reason={readOnlyReason}
               testId="toolbar-undo-button"
+              chevronTestId="undo-chevron"
               ariaLabel={t('common.actions.undo')}
               compact={tight}
             >
-              <span className="inline-flex items-center gap-0.5">
-                {historyCondensed ? <UndoIcon size={16} /> : t('common.actions.undo')}
-                {/* Always occupy the chevron slot so toggling canUndo/placement never
-                    changes the button width (a width change would re-trigger the
-                    carousel-fit compaction). `invisible` hides paint but keeps layout. */}
-                <span
-                  className={`text-[10px] opacity-60 ${canUndo && !placementModeActive ? '' : 'invisible'}`}
-                  aria-hidden="true"
-                  data-testid="undo-chevron"
-                >
-                  <ChevronDownIcon size={10} />
-                </span>
-              </span>
+              {historyCondensed ? <UndoIcon size={16} /> : t('common.actions.undo')}
             </UndoHistoryDropdown>
             <UndoHistoryDropdown
               mode="redo"
-              disabled={placementModeActive || !canRedo}
+              disabled={placementModeActive || projectReadOnly || !canRedo}
               // [#303] The same reason as the undo side, in the other direction: an empty
               // redo stack still has the forward chain step to show ("Redo into next
               // SpeleoDB version"), and hover is the only way to reach it while the button
               // itself stays correctly disabled.
               onSingleAction={onRedo}
+              reason={readOnlyReason}
               testId="toolbar-redo-button"
+              chevronTestId="redo-chevron"
               ariaLabel={t('common.actions.redo')}
               compact={tight}
             >
-              <span className="inline-flex items-center gap-0.5">
-                {historyCondensed ? <RedoIcon size={16} /> : t('common.actions.redo')}
-                {/* See the undo chevron: constant-width slot so redo availability
-                    never nudges the layout into a compaction step. */}
-                <span
-                  className={`text-[10px] opacity-60 ${canRedo && !placementModeActive ? '' : 'invisible'}`}
-                  aria-hidden="true"
-                  data-testid="redo-chevron"
-                >
-                  <ChevronDownIcon size={10} />
-                </span>
-              </span>
+              {historyCondensed ? <RedoIcon size={16} /> : t('common.actions.redo')}
             </UndoHistoryDropdown>
           </>
         )}
+        {/* Export is entered from the menu / Ctrl+E and is not in the mode switcher,
+            so its way out is spelled out here, in Import's slot (Import and
+            Undo/Redo are hidden in Export): back to the mode it was entered from.
+            Styled like the fullscreen table's "Back to Map", and condensed to its
+            icon at the same stage as Import. */}
+        {appMode === 'export' && (
+          <Button
+            icon={
+              <span style={{ color: 'var(--o)' } as CSSProperties}>
+                <ChevronLeftIcon size={16} />
+              </span>
+            }
+            onClick={() => { setSource('toolbar'); closeExport(); }}
+            disabled={exportRunning}
+            size="sm"
+            className={`sh-tool ${tight ? '!px-1' : 'ml-1'}`}
+            style={{ '--o': toolAccentVar('pan') } as CSSProperties}
+            aria-label={importCondensed ? t('exportPanel.close') : undefined}
+            title={exportRunning ? t('exportPanel.inProgress') : t('exportPanel.closeHint')}
+            data-testid="export-close-button"
+          >
+            {importCondensed ? null : t('exportPanel.close')}
+          </Button>
+        )}
       </div>
 
-      {/* Center - the Survey/Plan/Export workspace carousel (#38, the workspace-mode reframe).
+      {/* Center - the Survey/Data/Plan workspace carousel (#38, the workspace-mode reframe).
           The active map *tool* is already shown by the highlighted toolbar button on
           the right, so the center is free for the mode switch. Fullscreen table mode
           (a survey sub-state) shows the table's title instead. */}
@@ -563,6 +633,9 @@ export default function Toolbar({
           <TableSelectDropdown />
         ) : (
           <>
+            {/* Data with its map pane closed has no map, so neither the tools nor the
+                Display menu: the right cluster is empty until the pane opens. */}
+            {showMapControls && (
             <div
               className={`flex items-center gap-1 transition-opacity ${placementModeActive ? 'opacity-45 grayscale' : ''}`}
               data-testid="toolbar-tools-group"
@@ -596,13 +669,14 @@ export default function Toolbar({
                 );
               })}
             </div>
-            {/* DisplayMenu is available in Survey + Plan (not Export - the Export panel's own
-                controls decide what the exported image contains, so a survey Display menu there
-                is a confusing no-op). The component keeps the survey-only concerns out of Plan
-                internally: the Raw Data View / Closures Computed View switch (Plan forces the
-                closure map) and the color overlays (the gas reachability gradient owns the
-                coloring there). */}
-            {appMode !== 'export' && <DisplayMenu condensed={displayCondensed} tight={tight} />}
+            )}
+            {/* DisplayMenu is available in Survey, Data (with its map pane open) and Plan -
+                not Export, where the Export panel's own controls decide what the exported
+                image contains, so a survey Display menu there is a confusing no-op. The
+                component keeps the editing-only concerns out of Plan internally: the Raw
+                Data View / Closures Computed View switch (Plan forces the closure map) and
+                the color overlays (the gas reachability gradient owns the coloring there). */}
+            {appMode !== 'export' && showMapControls && <DisplayMenu condensed={displayCondensed} tight={tight} />}
           </>
         )}
       </div>

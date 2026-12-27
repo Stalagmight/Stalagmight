@@ -4,6 +4,15 @@ import userEvent from '@testing-library/user-event';
 
 const doneMock = vi.hoisted(() => vi.fn());
 vi.mock('../../hooks/useSpeleoActions', () => ({ useSpeleoActions: () => ({ done: doneMock, busy: false }) }));
+// The backend's unsaved-changes flag, which "Keep the lock" asks before it closes.
+const backendUnsaved = vi.hoisted(() => ({ value: false }));
+vi.mock('../../utils/ipc', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../utils/ipc')>()),
+  invokeIpc: vi.fn(async (command: string) => {
+    if (command === 'has_unsaved_changes') return backendUnsaved.value;
+    throw new Error(`unexpected IPC ${command}`);
+  }),
+}));
 
 import SpeleoExitDialog from './SpeleoExitDialog';
 import { useProjectStore } from '../../store/projectStore';
@@ -11,7 +20,7 @@ import { useSpeleoStore, type SpeleoLinkState } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
 import { askSpeleoExit, resetSpeleoExitPromptForTests, useSpeleoExitPrompt } from '../../utils/speleoExit';
 
-const ok = { success: true, warnings: [], error: null, section_ids: [] };
+const ok = { success: true, warnings: [], error: null, line_ids: [] };
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: null, lockedByOther: false,
   hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
@@ -24,6 +33,7 @@ let showToast: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   resetSpeleoExitPromptForTests();
+  backendUnsaved.value = false;
   doneMock.mockReset().mockImplementation(async () => {
     useSpeleoStore.setState({ link: link({ editState: 'read-only', hasUnpushedEdits: false }) });
     useProjectStore.setState({ isDirty: false });
@@ -164,6 +174,54 @@ describe('SpeleoExitDialog', () => {
     expect(closeProject).not.toHaveBeenCalled();
   });
 
+  it('R3: an upload that replaced a revision pushed meanwhile stops the exit, so its banner is read', async () => {
+    const replaced = {
+      id: '0123456789abcdef0123456789abcdef01234567', parent_ids: [], author_email: 'diver@example.com',
+      authored_date: null, message: 'Surveyed the sump',
+    };
+    doneMock.mockImplementation(async () => {
+      useSpeleoStore.setState({
+        link: link({ editState: 'read-only', hasUnpushedEdits: false }),
+        replacedRevisions: [replaced],
+      });
+      return { kind: 'released', replaced_revisions: [replaced] };
+    });
+    const answer = raise('quit');
+    await userEvent.click(screen.getByTestId('speleodb-exit-upload'));
+    await userEvent.type(screen.getByTestId('speleodb-exit-message'), 'm');
+    await userEvent.click(screen.getByTestId('speleodb-exit-upload-confirm'));
+    expect(await answer).toBe(false);
+    expect(closeProject).not.toHaveBeenCalled();
+    expect(useSpeleoExitPrompt.getState().request).toBeNull();
+    expect(useSpeleoStore.getState().replacedRevisions).toEqual([replaced]);
+  });
+
+  // F4R3-locks-push-3: the upload landed over another session's revision and
+  // the release after it failed. Done reports a failure (it raised the replaced
+  // report from the error): the exit still stops so the banner is read, instead
+  // of leaving the prompt's Keep-the-lock or Discard to close it unread.
+  // Injection: `upload` mapping every non-released result to 'failed' before
+  // looking for a replaced report keeps the prompt open.
+  it('R3: a failed release after a replacing upload stops the exit too', async () => {
+    const replaced = {
+      id: '0123456789abcdef0123456789abcdef01234567', parent_ids: [], author_email: 'diver@example.com',
+      authored_date: null, message: 'Surveyed the sump',
+    };
+    useSpeleoStore.setState({ replacedRevisions: null });
+    doneMock.mockImplementation(async () => {
+      useSpeleoStore.getState().raiseReplacedRevisions([replaced]);
+      return null;
+    });
+    const answer = raise('quit');
+    await userEvent.click(screen.getByTestId('speleodb-exit-upload'));
+    await userEvent.type(screen.getByTestId('speleodb-exit-message'), 'm');
+    await userEvent.click(screen.getByTestId('speleodb-exit-upload-confirm'));
+    expect(await answer).toBe(false);
+    expect(closeProject).not.toHaveBeenCalled();
+    expect(useSpeleoExitPrompt.getState().request).toBeNull();
+    expect(useSpeleoStore.getState().replacedRevisions).toEqual([replaced]);
+  });
+
   it('an older-version copy says so before the upload, and the upload is the informed choice', async () => {
     useSpeleoStore.setState({ link: link({ unwound: true }) });
     void raise();
@@ -185,6 +243,22 @@ describe('SpeleoExitDialog', () => {
     expect(doneMock).not.toHaveBeenCalled();
   });
 
+  /**
+   * Pre-PR review finding 2: a 0.6.0 copy's SpeleoDB bookkeeping waits for the
+   * converting save, so only the backend knows it is unsaved (`isDirty` false).
+   * "Keep the lock" read `isDirty` alone and closed without saving it.
+   * Injection: reading `isDirty` alone again skips the save here.
+   */
+  it('Keep the lock saves changes only the backend tracks first', async () => {
+    backendUnsaved.value = true;
+    const answer = raise();
+    await userEvent.click(screen.getByTestId('speleodb-exit-keep'));
+    expect(await answer).toBe(true);
+    expect(saveProject).toHaveBeenCalledTimes(1);
+    expect(closeProject).toHaveBeenCalledWith({ releaseLock: false });
+    expect(saveProject.mock.invocationCallOrder[0]).toBeLessThan(closeProject.mock.invocationCallOrder[0]!);
+  });
+
   it('Keep the lock with nothing unsaved goes straight to the keeping close', async () => {
     const answer = raise();
     await userEvent.click(screen.getByTestId('speleodb-exit-keep'));
@@ -204,6 +278,35 @@ describe('SpeleoExitDialog', () => {
     expect(settled).toBe(false);
   });
 
+  // H-frontend-wire-9: a coded save failure never reaches the prompt raw, and a
+  // copy another program changed goes to the save prompt, where it is resolved.
+  it('a copy another program changed hands the save to the save prompt and abandons the exit', async () => {
+    useProjectStore.setState({ isDirty: true });
+    saveProject.mockResolvedValue({
+      ...ok, success: false,
+      error: 'EXTERNALLY_MODIFIED: /synthetic/cache/project.stalx was changed by another program since it was opened',
+    });
+    const answer = raise();
+    await userEvent.click(screen.getByTestId('speleodb-exit-keep'));
+    expect(await answer).toBe(false);
+    expect(useUIStore.getState().activeDialog).toBe('save-conflict');
+    expect(closeProject).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('speleodb-exit-dialog')).toBeNull();
+  });
+
+  it('a read-only or unreachable copy is worded, never shown with its code', async () => {
+    useProjectStore.setState({ isDirty: true });
+    saveProject.mockResolvedValue({
+      ...ok, success: false, error: 'FS_PATH_NOT_FOUND: Failed to open database /gone/project.stalx',
+    });
+    void raise();
+    await userEvent.click(screen.getByTestId('speleodb-exit-keep'));
+    const shown = await screen.findByTestId('speleodb-exit-error');
+    expect(shown).toHaveTextContent('the folder no longer exists');
+    expect(shown.textContent).not.toContain('FS_PATH_NOT_FOUND');
+    expect(closeProject).not.toHaveBeenCalled();
+  });
+
   it('Discard needs a second "lost forever" confirmation, then discards the local copy', async () => {
     const answer = raise();
     await userEvent.click(screen.getByTestId('speleodb-exit-discard'));
@@ -214,7 +317,7 @@ describe('SpeleoExitDialog', () => {
     await userEvent.click(screen.getByTestId('speleodb-exit-discard'));
     await userEvent.click(screen.getByTestId('speleodb-exit-discard-confirm'));
     expect(await answer).toBe(true);
-    expect(closeProject).toHaveBeenCalledWith({ discardLocal: true });
+    expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
   });
 
   it('a discard the backend could only half do still exits, and says what was kept', async () => {

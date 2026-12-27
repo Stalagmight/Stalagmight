@@ -1,31 +1,20 @@
-import { useEffect, useRef, useState, useCallback } from 'react';
+import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { invokeIpc } from '../../../utils/ipc';
 import { Toggle } from '../../common/Toggle';
-import { Select } from '../../common/Select';
 import { SettingsSection } from './SettingsSection';
 import { SettingRow } from './SettingRow';
+import { ImageryProviders } from './ImageryProviders';
 import { getPanelId, getTabId } from '../SettingsSidebar';
 import type { SettingsCategoryProps } from './types';
-import { isFieldChanged, createNumericHandler, createToggleHandler, createSelectHandler, parseIntRadix10 } from './types';
-import type { TileProviderInfo } from '../../../types/tile';
+import { isFieldChanged, createNumericHandler, createToggleHandler, parseIntRadix10 } from './types';
 import { defaultConfig } from '../../../types/config';
-
-/** Fallback provider option shown when IPC call fails */
-const FALLBACK_PROVIDER_OPTION = { value: 'esri', label: 'ESRI World Imagery' };
+import { useBuiltinTileProviders } from '../../../hooks/useSatelliteImagery';
 
 /**
  * Map settings category content.
  * Maps to config.map: satellite_provider, satellite_enabled, satellite_gps_origin,
- * zoom settings, station, shot, snap, animation configs.
+ * custom_providers, zoom settings, station, shot, snap, animation configs.
  */
-/** Select option type */
-interface ProviderOption {
-  value: string;
-  label: string;
-  disabled?: boolean;
-}
-
 export function MapSettings({
   config,
   onChange,
@@ -37,50 +26,9 @@ export function MapSettings({
   // Validation state
   const hasErrorRef = useRef(false);
 
-  // Provider state - loaded dynamically from backend
-  const [providerOptions, setProviderOptions] = useState<ProviderOption[]>([FALLBACK_PROVIDER_OPTION]);
-  const [providersLoaded, setProvidersLoaded] = useState(false);
-  const mountedRef = useRef(true);
-
-  // Load providers from backend on mount
-  const loadProviders = useCallback(async () => {
-    try {
-      const providers = await invokeIpc<TileProviderInfo[]>('get_tile_providers', undefined, { purpose: 'load tile providers' });
-      if (mountedRef.current) {
-        const options: ProviderOption[] = providers.map((p) => ({
-          value: p.name,
-          label: p.available
-            ? p.display_label
-            : t('settings.map.satellite.providerRequiresKey', { provider: p.display_label }),
-          disabled: !p.available,
-        }));
-        // Sort available providers first
-        options.sort((a, b) => {
-          if (a.disabled && !b.disabled) return 1;
-          if (!a.disabled && b.disabled) return -1;
-          return a.label.localeCompare(b.label);
-        });
-        setProviderOptions(options.length > 0 ? options : [FALLBACK_PROVIDER_OPTION]);
-        setProvidersLoaded(true);
-      }
-    } catch (error) {
-      console.error('[MapSettings] Failed to load tile providers:', error);
-      if (mountedRef.current) {
-        // Fall back to ESRI only
-        setProviderOptions([FALLBACK_PROVIDER_OPTION]);
-        setProvidersLoaded(true);
-      }
-    }
-  }, [t]);
-
-  // Load providers on mount
-  useEffect(() => {
-    mountedRef.current = true;
-    loadProviders();
-    return () => {
-      mountedRef.current = false;
-    };
-  }, [loadProviders]);
+  // The built-in providers come from the backend (whether this build has
+  // their keys); the user's own come from the draft.
+  const builtins = useBuiltinTileProviders();
 
   // Validate on mount and when config changes
   useEffect(() => {
@@ -142,8 +90,6 @@ export function MapSettings({
   }, [config.map, onValidationError, t]);
 
   // --- Satellite settings ---
-  const handleProviderChange = createSelectHandler(onChange,
-    (v) => ({ map: { ...config.map, satellite_provider: v } }));
   const handleSatelliteEnabledChange = createToggleHandler(onChange,
     (v) => ({ map: { ...config.map, satellite_enabled: v } }));
   const handleLatitudeChange = createNumericHandler(onChange,
@@ -222,25 +168,6 @@ export function MapSettings({
 
       <SettingsSection title={t('settings.map.sections.satellite')} data-testid="section-satellite">
         <SettingRow
-          label={t('settings.map.satellite.provider.label')}
-          helpText={t('settings.map.satellite.provider.help')}
-          isChanged={isFieldChanged(changedFields, 'map.satellite_provider')}
-          data-testid="setting-satellite-provider"
-          onReset={() => onChange({ map: { ...config.map, satellite_provider: defaultConfig.map.satellite_provider } })}
-          isDefault={config.map.satellite_provider === defaultConfig.map.satellite_provider}
-        >
-          <Select
-            value={config.map.satellite_provider}
-            onChange={handleProviderChange}
-            options={providerOptions}
-            className="w-40"
-            aria-label={t('settings.map.satellite.provider.aria')}
-            data-testid="select-satellite-provider"
-            disabled={!providersLoaded}
-          />
-        </SettingRow>
-
-        <SettingRow
           label={t('settings.map.satellite.enabled.label')}
           helpText={t('settings.map.satellite.enabled.help')}
           isChanged={isFieldChanged(changedFields, 'map.satellite_enabled')}
@@ -297,6 +224,10 @@ export function MapSettings({
             data-testid="input-gps-longitude"
           />
         </SettingRow>
+      </SettingsSection>
+
+      <SettingsSection title={t('settings.map.sections.providers')} data-testid="section-map-providers">
+        <ImageryProviders config={config} onChange={onChange} changedFields={changedFields} builtins={builtins} />
       </SettingsSection>
 
       <SettingsSection title={t('settings.map.sections.zoom')} data-testid="section-zoom">

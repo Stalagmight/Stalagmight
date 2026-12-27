@@ -1,3 +1,4 @@
+pub(crate) mod chain_closures;
 pub mod compass;
 pub mod dmp;
 pub(crate) mod encoding;

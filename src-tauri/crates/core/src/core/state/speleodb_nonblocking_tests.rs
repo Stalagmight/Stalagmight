@@ -20,19 +20,19 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use super::stalx_fixtures::{extras_for, line_survey, write_file};
 use super::tests_support::sdk_fixture;
 use super::AppState;
 use crate::config::Config;
 use crate::core::command::{EDIT_DISABLED_CODE, EDIT_REVERIFY_DIVERGED_CODE};
 use crate::core::Command;
-use crate::models::{Project, SpeleoLink};
-use crate::persistence::Database;
+use crate::models::SpeleoLink;
 use crate::speleodb::auth::TokenStore;
 use crate::speleodb::SpeleoReleaseContext;
 use crate::test_helpers::{with_isolated_config, ConfigHandoff};
 
-const ID: &str = "11111111-1111-1111-1111-111111111111";
-const ME: &str = "diver@example.com";
+pub(super) const ID: &str = "11111111-1111-1111-1111-111111111111";
+pub(super) const ME: &str = "diver@example.com";
 /// Generous for a local, uncontended write; far below any SpeleoDB timeout.
 const PROMPT: Duration = Duration::from_secs(2);
 /// How long a call that SHOULD be waiting is given to (wrongly) finish.
@@ -55,7 +55,7 @@ fn reply(status: u16, body: &str, hold: bool) -> Reply {
 }
 
 /// A project body whose write lock is held by `holder`.
-fn project_held_by(holder: &str) -> String {
+pub(super) fn project_held_by(holder: &str) -> String {
     format!(
         r#"{{"id":"{ID}","name":"Remote","permission":"READ_AND_WRITE","active_mutex":{{"user":"{holder}"}}}}"#
     )
@@ -126,7 +126,7 @@ impl ScriptedServer {
 
 /// Read one HTTP request (headers plus a `Content-Length` body) and return its
 /// request line.
-fn read_request(stream: &mut std::net::TcpStream) -> String {
+pub(super) fn read_request(stream: &mut std::net::TcpStream) -> String {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut data = Vec::new();
     let mut chunk = [0_u8; 4096];
@@ -160,23 +160,22 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
 /// An open, clean, linked project at `endpoint`, signed in as [`ME`] there, with
 /// the edit gate open and this process's lock claim recorded: an edit session.
 /// The config names the same instance, so a Settings save can change it.
-fn editing_session(dir: &Path, endpoint: &str) -> AppState {
+pub(super) fn editing_session(dir: &Path, endpoint: &str) -> AppState {
     let path = dir.join("remote.stalx");
-    let mut db = Database::open(&path).expect("open db");
-    db.save_project(&Project::new("Remote".to_owned(), None))
-        .expect("save project");
-    db.save_speleo_link(Some(&SpeleoLink {
-        endpoint: endpoint.to_owned(),
-        project_id: ID.to_owned(),
-        project_name: "Remote".to_owned(),
-        base_commit_sha: Some("abc123".to_owned()),
-        has_unpushed_edits: false,
-        last_edit_at: None,
-        last_verify_at: None,
-        undo_mode: None,
-    }))
-    .expect("save link");
-    drop(db);
+    write_file(
+        &path,
+        &line_survey("Remote"),
+        &extras_for(Some(&SpeleoLink {
+            endpoint: endpoint.to_owned(),
+            project_id: ID.to_owned(),
+            project_name: "Remote".to_owned(),
+            base_commit_sha: Some("abc123".to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        })),
+    );
 
     let state = AppState::new().expect("state");
     {
@@ -210,6 +209,10 @@ fn release_context(state: &AppState, endpoint: &str) -> SpeleoReleaseContext {
         .modified_at
         .to_rfc3339();
     SpeleoReleaseContext {
+        project_edits: state
+            .speleodb_consent_context()
+            .expect("consent")
+            .project_edits,
         project_modified_at: modified_at,
         session_generation: state.speleodb_session_generation().to_string(),
         project_id: ID.to_owned(),
@@ -218,15 +221,14 @@ fn release_context(state: &AppState, endpoint: &str) -> SpeleoReleaseContext {
     }
 }
 
-/// A small edit through the `execute()` chokepoint.
-fn an_edit(name: &str) -> Command {
-    Command::CreateSection {
-        name: Some(name.to_owned()),
-        surveyor: None,
-        date: None,
-        color: "#336699".to_owned(),
-        direction: None,
-        shots: Vec::new(),
+/// A small edit through the `execute()` chokepoint: reverse the fixture's line
+/// (`_why` says which step of the test it is).
+pub(super) fn an_edit(_why: &str) -> Command {
+    let survey = line_survey("Remote");
+    let line_id = survey.lines().first().expect("the fixture line").id;
+    Command::ReverseLine {
+        line_id,
+        swap_left_right: false,
     }
 }
 
@@ -237,10 +239,7 @@ fn assert_no_guard_is_held(state: &AppState, during: &str) {
         state.command_lock.try_lock().is_ok(),
         "`command_lock` held {during}"
     );
-    assert!(
-        state.database.try_lock().is_ok(),
-        "`database` held {during}"
-    );
+    assert!(state.file.try_lock().is_ok(), "`file` held {during}");
     assert!(
         state.undo_stack.try_lock().is_ok(),
         "`undo_stack` held {during}"
@@ -328,7 +327,7 @@ fn an_instance_change_still_waits_for_the_lock_operation() {
 }
 
 #[test]
-fn a_partial_write_keeps_the_live_speleodb_section() {
+fn a_partial_write_keeps_the_live_speleodb_line() {
     // A sign-in writes `config` without `config_write_lock`. One landing between a
     // partial write's clone and its save used to read as an instance change: the
     // panel write cleared the new token and ended the session.
@@ -547,7 +546,7 @@ fn a_failed_read_only_release_after_the_session_ended_keeps_the_claim_for_the_ja
 // --- the #202 lock re-verify --------------------------------------------------------
 
 /// Wait until the background re-verify has its answer.
-fn wait_for_reverify(state: &AppState) {
+pub(super) fn wait_for_reverify(state: &AppState) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while Instant::now() < deadline {
         let settled = state
@@ -620,6 +619,55 @@ fn a_due_lock_reverify_never_waits_on_the_network() {
 }
 
 #[test]
+fn a_diverged_reverify_refuses_warning_ignore_and_unignore() {
+    for action in ["resolve", "unresolve"] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        with_isolated_config(|| {
+            let server = ScriptedServer::start(vec![reply(
+                200,
+                &project_held_by("other@example.com"),
+                false,
+            )]);
+            let state = editing_session(dir.path(), &server.url);
+            assert!(state.execute(an_edit("triggers re-verify")).success);
+            wait_for_reverify(&state);
+            server.finish();
+
+            let err = if action == "resolve" {
+                let warning = crate::persistence::ResolvedWarning {
+                    line_id: 1,
+                    shot_id: 1,
+                    warning_code: "AZIMUTH_DEVIATION".to_string(),
+                    resolved_at: chrono::Utc::now(),
+                    resolved_comment: None,
+                    shot_uuid: Some("shot-uuid".to_string()),
+                };
+                state
+                    .save_resolved_warning_gated(&warning)
+                    .expect_err("lost lock must refuse resolve")
+            } else {
+                state
+                    .delete_resolved_warning_gated(1, 1, "AZIMUTH_DEVIATION", Some("shot-uuid"))
+                    .expect_err("lost lock must refuse unresolve")
+            };
+            assert!(
+                err.starts_with(EDIT_REVERIFY_DIVERGED_CODE),
+                "{action} must surface re-verify divergence, got {err}"
+            );
+            assert!(!state.edit_enabled(), "{action} must shut the edit gate");
+
+            let follow_up = state
+                .delete_resolved_warning_gated(1, 1, "AZIMUTH_DEVIATION", Some("shot-uuid"))
+                .expect_err("subsequent warning change must be rejected as read-only");
+            assert!(
+                follow_up.starts_with(EDIT_DISABLED_CODE),
+                "later {action} must be EDIT_DISABLED, got {follow_up}"
+            );
+        });
+    }
+}
+
+#[test]
 fn a_reverify_that_confirms_the_lock_changes_nothing() {
     let dir = tempfile::tempdir().expect("temp dir");
     with_isolated_config(|| {
@@ -635,7 +683,7 @@ fn a_reverify_that_confirms_the_lock_changes_nothing() {
 }
 
 #[test]
-fn a_reverify_from_an_ended_session_is_ignored() {
+fn a_reverify_that_found_the_lock_gone_stops_a_session_a_reload_carried_on() {
     let dir = tempfile::tempdir().expect("temp dir");
     with_isolated_config(|| {
         let server = ScriptedServer::start(vec![reply(
@@ -660,12 +708,16 @@ fn a_reverify_from_an_ended_session_is_ignored() {
             state.speleodb_commit_open_gate(&mut session, Some(&link), Some(from));
         }
         assert!(state.edit_enabled(), "the reload carried the session");
-        let next = state.execute(an_edit("new session"));
+        // It hangs on the very acquisition the probe found gone (#840 S2): the
+        // reload carried the claim, it did not take the lock again.
+        let next = state.execute(an_edit("under the lost lock"));
         assert!(
-            next.success,
-            "a verdict about an ended session must not refuse this one: {next:?}"
+            next.error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(EDIT_REVERIFY_DIVERGED_CODE)),
+            "{next:?}"
         );
-        assert!(state.edit_enabled());
+        assert!(!state.edit_enabled());
     });
 }
 

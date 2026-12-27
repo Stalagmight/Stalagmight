@@ -5,7 +5,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use ts_rs::TS;
 
+use super::map_palette::MapPaletteConfig;
 use super::panels::PanelsConfig;
+use super::people::PeopleConfig;
 use super::webkit::WebkitMemoryConfig;
 use crate::models::config::{
     ClosureAdjustmentConfig, GasConfig, PlacementSuggestionConfig, ValidationConfig,
@@ -18,7 +20,9 @@ pub struct Config {
     pub general: GeneralConfig,
     pub units: UnitsConfig,
     pub display: DisplayConfig,
-    pub section_colors: SectionColorsConfig,
+    /// `section_colors` in `config.toml` (see `toml_names`).
+    #[serde(alias = "section_colors")]
+    pub line_colors: LineColorsConfig,
     pub map: MapConfig,
     pub validation: ValidationConfig,
     #[serde(default)]
@@ -60,6 +64,13 @@ pub struct Config {
     pub gas: GasConfig,
     #[serde(default)]
     pub speleodb: SpeleoDbConfig,
+    /// Depth / distance colour palettes and pins (`config/map_palette.rs`).
+    #[serde(default)]
+    pub map_palette: MapPaletteConfig,
+    /// People recently credited on a shot, suggested in every project
+    /// (`config/people.rs`).
+    #[serde(default)]
+    pub people: PeopleConfig,
 
     // Legacy fields for backwards compatibility (deserialize only, never serialize)
     // Uses alias to match old TOML key name while keeping internal field name distinct
@@ -307,11 +318,13 @@ pub struct MapDebugConfig {
     pub log_hit_detection: bool,
 }
 
-/// Per-provider cache override
+/// Per-provider cache override, for a built-in provider (a custom one carries
+/// its own `cache_ttl_days`).
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ProviderCacheConfig {
-    /// Retention TTL for this provider's tiles, in days. Falls back to the
-    /// global `tile_ttl_days` when unset.
+    /// Retention TTL for this provider's tiles, in days. A built-in provider
+    /// keeps its tiles as long as its terms allow; this can only lower that
+    /// (see `TileProvider::cache_days`).
     ///
     /// This bounds how long a tile stays on disk. It does NOT extend how long
     /// one may be served as current: that is additionally capped by the
@@ -337,23 +350,14 @@ pub struct CacheConfig {
     /// Maximum cache size in megabytes
     #[serde(default = "default_tile_cache_max_mb")]
     pub tile_cache_max_mb: u32,
-    /// Time-to-live for cached tiles in days
+    /// Retention in days for a custom endpoint's tiles that has no
+    /// `cache_ttl_days` of its own. Built-in providers and presets keep theirs
+    /// as long as their terms allow.
     #[serde(default = "default_tile_ttl_days")]
     pub tile_ttl_days: u32,
-    /// Per-provider cache overrides (providers not listed default to enabled)
+    /// Per-provider cache overrides for built-in providers
     #[serde(default)]
     pub providers: HashMap<String, ProviderCacheConfig>,
-}
-
-impl CacheConfig {
-    /// Per-provider retention TTLs in days, for every provider that overrides
-    /// the global one. Providers absent from the map use `tile_ttl_days`.
-    pub fn provider_ttl_days(&self) -> HashMap<String, u32> {
-        self.providers
-            .iter()
-            .filter_map(|(name, cfg)| cfg.ttl_days.map(|days| (name.clone(), days)))
-            .collect()
-    }
 }
 
 fn default_tile_cache_enabled() -> bool {
@@ -855,6 +859,13 @@ pub enum AngleUnit {
 /// `deny_unknown_fields`, so a `default_background = "..."` line left in an
 /// existing `config.toml` is ignored. Seven `[display]` fixtures in `tests.rs`
 /// still carry that line and still parse, which is the regression coverage.
+///
+/// `depth_gradient` (enabled, shallow/deep colour, shallow/deep depth) went the
+/// same way (#380 item 1): Settings > Display edited it but no renderer, legend
+/// or export ever read it - the depth ramp comes from the theme's
+/// `--cc-depth-shallow/deep` tokens over the survey's own range. The user-chosen
+/// palette that replaced it lives in `[map_palette]`. The same seven fixtures
+/// still carry a `[display.depth_gradient]` table and still parse.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DisplayConfig {
     pub grid_color: String,
@@ -863,7 +874,6 @@ pub struct DisplayConfig {
     pub grid_spacing: f64,
     pub font_size: u32,
     pub font_color: String,
-    pub depth_gradient: DepthGradientConfig,
     /// Highlight color for the ruler's chosen along-cave-line path (#26), applied
     /// to both the path's shots and its stations. `#rrggbb`.
     #[serde(default = "default_measure_path_color")]
@@ -879,16 +889,7 @@ fn default_measure_path_color() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct DepthGradientConfig {
-    pub enabled: bool,
-    pub shallow_color: String,
-    pub deep_color: String,
-    pub shallow_depth: f64,
-    pub deep_depth: f64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct SectionColorsConfig {
+pub struct LineColorsConfig {
     pub palette: Vec<String>,
 }
 
@@ -928,20 +929,27 @@ pub struct MapConfig {
     /// map's Issue-severity coloring (restored on leaving the tab).
     #[serde(default = "default_true")]
     pub highlight_warnings_on_tab_switch: bool,
+    /// Imagery services the user added (Settings > Map > Map providers).
+    /// `satellite_provider` may name one of these by its `id`.
+    #[serde(default)]
+    pub custom_providers: Vec<super::CustomTileProviderConfig>,
 }
 
 impl MapConfig {
     /// Normalize zoom_step and nested config values (station, shot, snap) to valid ranges
     /// Handles NaN/inf by falling back to defaults
-    /// Normalizes unknown satellite_provider to "esri" with a logged warning
+    /// Normalizes an unknown satellite_provider to the default provider with a
+    /// logged warning. "Unknown" means neither built in nor one of
+    /// `custom_providers`.
     pub fn normalize(&mut self) {
-        // Normalize satellite_provider: unknown providers fall back to "esri"
-        if crate::tile_providers::get_provider(&self.satellite_provider).is_none() {
+        super::normalize_custom_providers(&mut self.custom_providers);
+        if !crate::tile_providers::is_known(&self.satellite_provider, &self.custom_providers) {
             tracing::warn!(
                 provider = %self.satellite_provider,
-                "Unknown satellite_provider in config, normalizing to \"esri\""
+                default = crate::tile_providers::DEFAULT_PROVIDER,
+                "Unknown satellite_provider in config, normalizing to the default provider"
             );
-            self.satellite_provider = "esri".to_string();
+            self.satellite_provider = crate::tile_providers::DEFAULT_PROVIDER.to_string();
         }
 
         if self.zoom_step.is_finite() {
@@ -1019,13 +1027,31 @@ fn default_zoom_speed() -> f64 {
     0.55
 }
 
+/// What a map image export starts with, in Export mode and in the Export dialog.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ExportConfig {
+    /// "png", "svg" or "pdf".
     pub default_image_format: String,
+    /// PNG resolution (72-1200). SVG and PDF ignore it.
     pub default_dpi: u32,
-    pub default_include_satellite: bool,
-    pub default_include_grid: bool,
+    /// Whether the penetration-distance labels start ticked.
     pub default_include_labels: bool,
+}
+
+const EXPORT_IMAGE_FORMATS: [&str; 3] = ["png", "svg", "pdf"];
+const EXPORT_DPI_MIN: u32 = 72;
+const EXPORT_DPI_MAX: u32 = 1200;
+
+impl ExportConfig {
+    pub fn normalize(&mut self) {
+        let format = self.default_image_format.trim().to_ascii_lowercase();
+        self.default_image_format = if EXPORT_IMAGE_FORMATS.contains(&format.as_str()) {
+            format
+        } else {
+            Self::default().default_image_format
+        };
+        self.default_dpi = self.default_dpi.clamp(EXPORT_DPI_MIN, EXPORT_DPI_MAX);
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1081,8 +1107,12 @@ pub struct ShortcutsConfig {
     pub toggle_station_labels: Vec<String>,
     #[serde(deserialize_with = "deserialize_shortcut_vec")]
     pub toggle_shot_labels: Vec<String>,
-    #[serde(deserialize_with = "deserialize_shortcut_vec")]
-    pub toggle_section_labels: Vec<String>,
+    /// `toggle_section_labels` in `config.toml` (see `toml_names`).
+    #[serde(
+        deserialize_with = "deserialize_shortcut_vec",
+        alias = "toggle_section_labels"
+    )]
+    pub toggle_line_labels: Vec<String>,
     #[serde(deserialize_with = "deserialize_shortcut_vec")]
     pub fit_to_bounds: Vec<String>,
     #[serde(deserialize_with = "deserialize_shortcut_vec")]
@@ -1186,9 +1216,9 @@ impl ShortcutsConfig {
             "toggle_shot_labels",
         );
         normalize_shortcut_field(
-            &mut self.toggle_section_labels,
-            &defaults.toggle_section_labels,
-            "toggle_section_labels",
+            &mut self.toggle_line_labels,
+            &defaults.toggle_line_labels,
+            "toggle_line_labels",
         );
         normalize_shortcut_field(
             &mut self.fit_to_bounds,
@@ -1465,6 +1495,7 @@ impl Config {
             let legacy = document
                 .as_table_mut()
                 .and_then(|table| table.remove("speleodb"));
+            super::toml_names::from_disk(&mut document);
             let mut config: Config = document.try_into().context("Failed to parse config file")?;
             super::speleodb_file::load_legacy(&mut config.speleodb, path, legacy);
             super::speleodb_file::load_or_preserve(&mut config.speleodb, path);
@@ -1491,6 +1522,7 @@ impl Config {
         if let Some(table) = document.as_table_mut() {
             table.remove("speleodb");
         }
+        super::toml_names::to_disk(&mut document);
         let mut contents =
             toml::to_string_pretty(&document).context("Failed to serialize config")?;
         // `webkit_memory` is `#[serde(skip_serializing)]` (backend-only, kept out
@@ -1516,7 +1548,14 @@ impl Config {
             contents.push('\n');
             contents.push_str(&section);
         }
-        super::speleodb_file::save_with_general(&self.speleodb, path, &contents)?;
+        // A custom imagery provider's API key is a credential: keep the file
+        // owner-only while one is stored, even if it was created wider.
+        let holds_key = self
+            .map
+            .custom_providers
+            .iter()
+            .any(super::CustomTileProviderConfig::holds_credential);
+        super::speleodb_file::save_with_general(&self.speleodb, path, &contents, holds_key)?;
         tracing::info!(config_path = ?path, "Saved config to file");
         Ok(())
     }
@@ -1550,15 +1589,15 @@ impl Config {
         Ok(dirs.config_dir().join("config.toml"))
     }
 
-    /// Get the next section color from the palette
-    pub fn next_section_color(&self, used_colors: &[String]) -> String {
-        for color in &self.section_colors.palette {
+    /// Get the next line color from the palette
+    pub fn next_line_color(&self, used_colors: &[String]) -> String {
+        for color in &self.line_colors.palette {
             if !used_colors.contains(color) {
                 return color.clone();
             }
         }
         // If all colors used, start from beginning
-        self.section_colors
+        self.line_colors
             .palette
             .first()
             .cloned()
@@ -1596,6 +1635,7 @@ impl Config {
     /// pre-existing one, not a new one.
     pub fn normalize_except_shortcuts(&mut self) {
         self.map.normalize();
+        self.export.normalize();
         self.panels.normalize();
         self.global_view.normalize();
         self.appearance.normalize();
@@ -1603,6 +1643,8 @@ impl Config {
         self.placement_suggestion.normalize();
         self.syntactic_highlighting.normalize();
         self.gas.normalize();
+        self.map_palette.normalize();
+        self.people.normalize();
         self.webkit_memory.normalize();
         self.units.decimal_precision.normalize();
         super::general::normalize_general(&mut self.general);
@@ -1641,6 +1683,7 @@ impl Config {
 
         self.map.controls.zoom_speed = migrate_zoom_speed(self.map.controls.zoom_speed);
         self.panels.hide_newly_arrived_station_columns();
+        self.panels.hide_newly_arrived_shot_columns();
     }
 }
 

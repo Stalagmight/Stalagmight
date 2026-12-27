@@ -8,8 +8,7 @@
  * it from `TOAST_KEYS`.
  */
 export const TOAST_KEYS = {
-  // Integrity / undo-redo
-  INTEGRITY_REPAIR: 'integrity-repair',
+  // Edits / undo-redo
   EDIT_DISABLED: 'edit-disabled',
   /** Catch-all for a command failure no specific handler claims (docs/notifications.md). */
   COMMAND_FAILED: 'command-failed',
@@ -17,6 +16,7 @@ export const TOAST_KEYS = {
   REDO_FAILED: 'redo-failed',
 
   // Map
+  IMAGERY_REFUSED: 'imagery-refused',
   STATIONS_HIDDEN: 'stations-hidden',
   SHOTS_HIDDEN: 'shots-hidden',
   RENDER_FATAL: 'render-fatal',
@@ -25,54 +25,91 @@ export const TOAST_KEYS = {
   MERGE_ERROR: 'merge-error',
   /** A successful project merge whose CommandResult carries a warning (e.g. #448 entrance-elevation no-clobber). */
   MERGE_WARNING: 'merge-warning',
+  /**
+   * A delete with shift removed loop closures it left spanning a single shot
+   * (#737). One toast lists every closure the delete removed.
+   */
+  CLOSURE_REMOVED: 'closure-removed',
+  /**
+   * What an action did to station names on its own (RS 7): the letters rule L
+   * gave, archived stations it brought back, loop closure ends that show their
+   * own name again. One toast per action.
+   */
+  STATION_IDENTITIES: 'station-identities',
   GEOMETRY_COMPUTE_FAILED: 'geometry-compute-failed',
   ANCHORED_IDS_ERROR: 'anchored-ids-error',
   MOVE_COMMENT_EMPTY: 'move-comment-empty',
+  /** The distance-gradient origin's station is gone after an edit; the ramp starts at the entrance. */
+  DISTANCE_ORIGIN_RESET: 'distance-origin-reset',
 
   // Global view
   SPELEODB_OPEN_REMOTE_ERROR: 'speleodb-open-remote-error',
   /** A cached SpeleoDB copy opened read-only because there is no usable session. */
   SPELEODB_READ_ONLY_OPEN: 'speleodb-read-only-open',
+  /** A cached SpeleoDB copy opened offline (unreachable, or SpeleoDB has a newer
+      revision whose download did not finish). Dismissed once a download replaces
+      the copy (`applySpeleoTreeReplacement`). */
+  SPELEODB_OFFLINE_OPEN: 'speleodb-offline-open',
   /** The outcome of removing a downloaded SpeleoDB copy from the home screen. */
   SPELEODB_CACHED_COPY: 'speleodb-cached-copy',
   RENAME: 'rename',
 
   // Data table
   SHOT_EDITOR_PASTE: 'shot-editor-paste',
+  /** A table with a held paste left the screen (#917). */
+  PASTE_WAITING: 'paste-waiting',
   DATA_TABLE_PASTE: 'data-table-paste',
+  DATA_DRAFT: 'data-draft',
   DATA_TABLE_DELETE: 'data-table-delete',
   DATA_TABLE_VIEW_SAVE: 'data-table-view-save',
-  NEW_SECTION_VIEW_SAVE: 'new-section-view-save',
-  EDIT_SECTION_VIEW_SAVE: 'edit-section-view-save',
+  MAP_PALETTE_SAVE: 'map-palette-save',
+  NEW_LINE_VIEW_SAVE: 'new-line-view-save',
+  EDIT_LINE_VIEW_SAVE: 'edit-line-view-save',
   IMPORT_SHOTS_VIEW_SAVE: 'import-shots-view-save',
+  /** The Data workspace's persisted view (columns, tint, map pane) failed to save. */
+  DATA_WORKSPACE_VIEW_SAVE: 'data-workspace-view-save',
   PROFILE_EXPORT_FAILED: 'profile-export-failed',
   PROFILE_EXPORT_OK: 'profile-export-ok',
   /** Paste outcome on the Plan-mode Segments/Cylinders grids (#590). */
   PLAN_SEGMENTS_PASTE: 'plan-segments-paste',
   PLAN_CYLINDERS_PASTE: 'plan-cylinders-paste',
+  /** The Data workspace refused a typed, pasted or cleared value: nothing was written. */
+  DATA_RECORD_WARNING: 'data-record-warning',
+  /** Find / replace outcome in the Data workspace (replace one / replace all). */
+  DATA_WORKSPACE_REPLACE: 'data-workspace-replace',
   /**
    * A CSV/JSON/TML/image export the user asked for did not produce a file.
    *
-   * One key for all six formats and both surfaces (the modal Export dialog and
-   * the Export-mode panel): they are one event class - "the export you asked
-   * for failed" - and `ExportControls` is literally one component rendered
-   * twice, so a per-format key would only ever split the dedup window without
-   * telling the user anything the message does not.
+   * One key for all six formats: they are one event class - "the export you
+   * asked for failed" - raised from one component (`ExportControls`, in the
+   * Export workspace panel), so a per-format key would only ever split the
+   * dedup window without telling the user anything the message does not.
    *
    * Distinct from `COMMAND_FAILED`: the four export actions in `projectStore`
    * do NOT go through `executeCommand`, so the catch-all never fires for them.
    */
   EXPORT_FAILED: 'export-failed',
-  /*
-   * PREFIX for export notes: the shown key is `export-note:<code>`, one per
-   * note code. An export can return more than one code since #378 (an azimuth
-   * note plus the GPS-anchors note), and a shared literal key would let the
-   * second toast replace the first inside the burst window - silencing one
-   * file-level compromise. Same code across two exports still collapses.
+  /**
+   * What an exported file does not say: every note of ONE export, a line each
+   * in one toast (`ToastStack` splits this key's message, and no other's).
+   * Never a toast per note: a small window shows only two toasts, so the first
+   * notes would be gone before anyone read them.
    */
   EXPORT_NOTE: 'export-note',
+  /** An export wrote its file: the success toast names it (demo finding I-13). */
+  EXPORT_SUCCEEDED: 'export-succeeded',
   WARNING_RESOLVE: 'warning-resolve',
   ZERO_DATUM_INCOMPLETE: 'zero-datum-incomplete',
+  /**
+   * A save wrote GPS fixes or stored accuracies, which an older version of the
+   * app drops when it saves the file (#741). Shown once per project per session.
+   */
+  OLDER_VERSIONS_DROP_GPS_FIXES: 'older-versions-drop-gps-fixes',
+  /**
+   * A save converted a project opened from a 0.6.0 file to the new format,
+   * with no conversion banner showing to say so (demo issue I-5).
+   */
+  LEGACY_CONVERTED: 'legacy-converted',
 
   // SpeleoDB
   SPELEODB_UNLINKED_COPY: 'speleodb-unlinked-copy',
@@ -95,6 +132,7 @@ export const TOAST_KEYS = {
   SPELEODB_UP_TO_DATE: 'speleodb-up-to-date',
   SPELEODB_PUSHED: 'speleodb-pushed',
   SPELEODB_NOT_EDITING: 'speleodb-not-editing',
+  SPELEODB_WORK_DROPPED: 'speleodb-work-dropped',
   SPELEODB_RELEASED: 'speleodb-released',
   SPELEODB_TOOK_REMOTE: 'speleodb-took-remote',
   SPELEODB_LATE_UPLOAD: 'speleodb-late-upload',
@@ -103,10 +141,10 @@ export const TOAST_KEYS = {
   QUIT_AFTER_WORK: 'quit-after-work',
 
   // Dialogs
-  NEW_SECTION_PASTE_CAP: 'new-section-paste-cap',
-  NEW_SECTION_PASTE: 'new-section-paste',
-  EDIT_SECTION_FROZEN_DELETE: 'edit-section-frozen-delete',
-  EDIT_SECTION_MID_RUN_DELETE: 'edit-section-mid-run-delete',
+  NEW_LINE_PASTE_CAP: 'new-line-paste-cap',
+  NEW_LINE_PASTE: 'new-line-paste',
+  EDIT_LINE_FROZEN_DELETE: 'edit-line-frozen-delete',
+  EDIT_LINE_MID_RUN_DELETE: 'edit-line-mid-run-delete',
   DMP_WIZARD_FROZEN_DELETE: 'dmp-wizard-frozen-delete',
   DMP_WIZARD_EMPTY_SECTIONS: 'dmp-wizard-empty-sections',
   DMP_WIZARD_INCOMPLETE: 'dmp-wizard-incomplete',
@@ -118,6 +156,8 @@ export const TOAST_KEYS = {
 
   // Open / import routing
   IMPORT_IN_PROGRESS: 'import-in-progress',
+  /** A file dropped or picked while an export is being written. */
+  EXPORT_IN_PROGRESS: 'export-in-progress',
 
   // In-app updater (#579)
   APP_UPDATE_DOWNLOAD_FAILED: 'app-update-download-failed',
@@ -136,6 +176,34 @@ export const TOAST_KEYS = {
   DEBUG_COPY: 'debug-copy',
   DEBUG_COPY_FAILED: 'debug-copy-failed',
 } as const;
+
+/**
+ * What the table refused, or could not take. Only the last one matters: the
+ * next outcome under the same key, good or bad, replaces it in the Data
+ * workspace's notice row.
+ */
+export const DATA_REFUSAL_KEYS: readonly string[] = [
+  TOAST_KEYS.DATA_RECORD_WARNING,
+  TOAST_KEYS.DATA_TABLE_PASTE,
+  TOAST_KEYS.DATA_WORKSPACE_REPLACE,
+  TOAST_KEYS.DATA_WORKSPACE_VIEW_SAVE,
+  TOAST_KEYS.EDIT_DISABLED,
+];
+
+/**
+ * What the Data workspace's notice row shows instead of a toast: the outcome of
+ * working in the table, when it is a warning or an error. A key for another
+ * such outcome belongs here too, and in `DATA_REFUSAL_KEYS` when it is one. The
+ * others report something that happened, so each stays until its own time is up.
+ */
+export const DATA_NOTICE_KEYS: readonly string[] = [
+  ...DATA_REFUSAL_KEYS,
+  TOAST_KEYS.COMMAND_FAILED,
+  TOAST_KEYS.UNDO_FAILED,
+  TOAST_KEYS.REDO_FAILED,
+  TOAST_KEYS.CLOSURE_REMOVED,
+  TOAST_KEYS.STATION_IDENTITIES,
+];
 
 /** Templated dedup key for keyboard-shortcut confirmation toasts. */
 export function shortcutToastKey(action: string): string {

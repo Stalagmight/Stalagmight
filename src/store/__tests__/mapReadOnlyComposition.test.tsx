@@ -28,7 +28,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import { useUIStore } from '../uiStore';
 import { useSpeleoStore, type SpeleoLinkState } from '../speleoStore';
-import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import { useEditingBlocked, useEditingBlockedReason, editingBlockedReasonNow } from '../../hooks/useEditingBlocked';
 
 const READ_ONLY_LINK: SpeleoLinkState = {
   permission: 'READ_AND_WRITE',
@@ -60,6 +60,24 @@ describe('useEditingBlocked()', () => {
   it('is true in the closure-adjusted survey view', () => {
     useUIStore.setState({ geometryMode: 'closureAdjusted' });
     const { result } = renderHook(() => useEditingBlocked());
+    expect(result.current).toBe(true);
+  });
+
+  it('is false in Data + measured + no lock: Data is editable like Survey', () => {
+    useUIStore.setState({ appMode: 'data', geometryMode: 'measured' });
+    const { result } = renderHook(() => useEditingBlocked());
+    expect(result.current).toBe(false);
+  });
+
+  it('is true in Data on the closure-adjusted view, and on a locked remote project', () => {
+    useUIStore.setState({ appMode: 'data', geometryMode: 'closureAdjusted' });
+    const { result, rerender } = renderHook(() => useEditingBlocked());
+    expect(result.current).toBe(true);
+    act(() => {
+      useUIStore.setState({ geometryMode: 'measured' });
+      useSpeleoStore.setState({ link: READ_ONLY_LINK });
+    });
+    rerender();
     expect(result.current).toBe(true);
   });
 
@@ -115,5 +133,30 @@ describe('useEditingBlocked()', () => {
 
     expect(() => rerender()).not.toThrow();
     expect(result.current).toBe(false);
+  });
+});
+
+describe('useEditingBlockedReason() / editingBlockedReasonNow()', () => {
+  const both = () => {
+    const { result } = renderHook(() => useEditingBlockedReason());
+    return [result.current, editingBlockedReasonNow()];
+  };
+
+  it('is null while editing is open', () => {
+    expect(both()).toEqual([null, null]);
+  });
+
+  it('names the view for the closure-adjusted view and Plan/Export', () => {
+    useUIStore.setState({ geometryMode: 'closureAdjusted' });
+    expect(both()).toEqual(['view', 'view']);
+    useUIStore.setState({ geometryMode: 'measured', appMode: 'export' });
+    expect(both()).toEqual(['view', 'view']);
+  });
+
+  it('names the project for a read-only SpeleoDB copy, even inside a read-only view', () => {
+    useSpeleoStore.setState({ link: READ_ONLY_LINK, projectLinkKind: 'remote' });
+    expect(both()).toEqual(['project', 'project']);
+    useUIStore.setState({ appMode: 'plan' });
+    expect(both()).toEqual(['project', 'project']);
   });
 });

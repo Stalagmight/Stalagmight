@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useProject } from '../../hooks/useProject';
@@ -9,8 +10,10 @@ import { surfaceSaveFailure } from '../../utils/saveFeedback';
 import { isPermissionError } from '../../utils/saveErrors';
 
 export default function OverwriteConfirmDialog() {
-  const { closeDialog, dialogData, openDialog: showDialog } = useUIStore();
-  const { saveProject } = useProjectStore();
+  const { closeDialog, dialogData, openDialog: showDialog } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, dialogData: s.dialogData, openDialog: s.openDialog })),
+  );
+  const { saveProject } = useProjectStore(useShallow((s) => ({ saveProject: s.saveProject })));
   const { handleCloseProject } = useProject();
   const [isLoading, setIsLoading] = useState(false);
 
@@ -19,6 +22,7 @@ export default function OverwriteConfirmDialog() {
   // "Save and Close" defers here when the chosen file exists; once the overwrite
   // saves, finish the close it started (otherwise the close half is dropped).
   const closeAfterSave = dialogData.closeAfterSave === true;
+  const refreshRecents = dialogData.refreshRecents === true;
 
   const handleConfirm = async () => {
     if (!path) {
@@ -32,9 +36,8 @@ export default function OverwriteConfirmDialog() {
       const result = await saveProject(path);
       // Guard on `!success`, NOT on a present error: the save did NOT happen, so
       // it must never fall through to the success branch (which closes the
-      // project on closeAfterSave and would silently discard unsaved edits). A
-      // blocked save can carry a null error - the block is signaled via
-      // integritySaveBlocked and surfaced by surfaceSaveFailure below.
+      // project on closeAfterSave and would silently discard unsaved edits),
+      // even for a failure that carries no message.
       if (result && !result.success) {
         // On a permission error, saveProject has already opened the folder-access
         // guidance dialog; don't close it, stack a generic error, or record the
@@ -49,6 +52,9 @@ export default function OverwriteConfirmDialog() {
         // Save succeeded.
         trackDialogComplete('confirm-overwrite');
         closeDialog();
+        if (refreshRecents) {
+          void useProjectStore.getState().loadRecentProjects();
+        }
         // A managed project's explicit-destination save writes a detached COPY;
         // the open project itself was NOT saved, so "Save and Close" must not
         // proceed to close it (that would discard the unsaved edits the save

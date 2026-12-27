@@ -43,8 +43,8 @@ pub struct ValidationConfig {
     /// `core::validation`).
     #[serde(default = "default_azimuth_diff_threshold")]
     pub azimuth_diff_threshold: f64,
-    /// Threshold for pitch in/out difference warning (degrees) - compares the
-    /// two recorded inclination legs against each other.
+    /// Threshold for the PITCH_DEVIATION warning (degrees) - compares the two
+    /// recorded inclination legs against each other, when both are recorded.
     #[serde(default = "default_pitch_diff_threshold")]
     pub pitch_diff_threshold: f64,
     /// Threshold (degrees) for the INCLINATION_DEPTH_MISMATCH warning: how far
@@ -118,7 +118,7 @@ pub fn default_sigma_depth_m() -> f64 {
 }
 
 /// Placement suggestion algorithm configuration.
-/// Controls how imported DMP sections are matched against existing project data.
+/// Controls how imported DMP lines are matched against existing project data.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PlacementSuggestionConfig {
     /// Sigma for azimuth error (degrees)

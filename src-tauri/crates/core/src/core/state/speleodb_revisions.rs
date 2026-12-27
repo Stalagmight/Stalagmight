@@ -15,21 +15,25 @@ use super::speleodb::{local_dto, validate_project_id};
 use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
 use super::AppState;
 use crate::models::UndoMode;
+use crate::persistence::legacy_link;
+use crate::persistence::stalx_v2::{self, Format};
 use crate::speleodb::contract::{dto_for_error, Endpoint};
-use crate::speleodb::models::{SpeleoRevision, SpeleoRewindTarget, SpeleoUnwindTarget};
+use crate::speleodb::models::SpeleoRevision;
 use crate::speleodb::{client, sync};
 use crate::speleodb::{SpeleoDbError, SpeleoErrorDto, SpeleoOpenResult};
 
 /// Read one downloaded revision's effective undo mode without installing it over the
 /// working copy. Revision metadata does not carry this policy, so a forward chain step
 /// has to inspect the child `.stalx` it would load.
-fn downloaded_revision_undo_mode(
-    source: &std::path::Path,
-    scratch_base: &std::path::Path,
-) -> Result<UndoMode, SpeleoDbError> {
+///
+/// The download is sniffed: a version 2 file answers from its header (`speleodb`
+/// is read before the survey body, so the rest is never parsed here; the install
+/// decodes and validates it whole), a legacy SQLite one from its `speleo_link`
+/// row, read-only under the untrusted caps (the value-length limit and the
+/// deadline), so nothing is copied and nothing is left behind.
+fn downloaded_revision_undo_mode(source: &std::path::Path) -> Result<UndoMode, SpeleoDbError> {
     downloaded_revision_undo_mode_with_limits(
         source,
-        scratch_base,
         super::speleodb_pull::DOWNLOADED_VALUE_LIMIT,
         super::speleodb_pull::DOWNLOADED_PROCESSING_DEADLINE,
     )
@@ -37,58 +41,45 @@ fn downloaded_revision_undo_mode(
 
 fn downloaded_revision_undo_mode_with_limits(
     source: &std::path::Path,
-    scratch_base: &std::path::Path,
     value_limit: i32,
     deadline: std::time::Duration,
 ) -> Result<UndoMode, SpeleoDbError> {
-    let mut name = scratch_base
-        .file_name()
-        .unwrap_or_else(|| std::ffi::OsStr::new("project.stalx"))
-        .to_os_string();
-    name.push(format!(
-        ".undo-mode.{}.stalx",
-        uuid::Uuid::new_v4().simple()
-    ));
-    let probe = scratch_base.with_file_name(name);
-
-    let result = (|| {
-        std::fs::copy(source, &probe).map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-        let db =
-            crate::persistence::Database::open_existing_untrusted(&probe, value_limit, deadline)
-                .map_err(super::speleodb_cache_install::downloaded_file_error)?;
-        let stored_mode = db
-            .load_speleo_link()
-            .map_err(|e| {
-                SpeleoDbError::Io(format!(
-                    "could not read the downloaded revision's undo policy: {e}"
-                ))
-            })?
-            .and_then(|link| link.undo_mode);
-        // NULL revisions predate shared undo history. They cannot prove that a stack
-        // was intentionally published, so never reinterpret them using this machine's
-        // current global default.
-        Ok(stored_mode.map_or(UndoMode::Disabled, UndoMode::resolved))
-    })();
-
-    if let Err(e) = std::fs::remove_file(&probe) {
-        if e.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(
-                error = %e,
-                path = %probe.display(),
-                purpose = "clean up a downloaded revision policy probe",
-                "could not remove the temporary revision policy probe"
-            );
+    let unreadable = |e: &dyn std::fmt::Display| {
+        SpeleoDbError::Io(format!(
+            "could not read the downloaded revision's undo policy: {e}"
+        ))
+    };
+    let header = stalx_v2::probe_path(source).map_err(|e| unreadable(&e))?;
+    let stored_mode = match header.format {
+        Format::V2 if header.complete => header.speleodb.and_then(|link| link.undo_mode),
+        Format::V2 => return Err(unreadable(&"the file's header could not be read")),
+        Format::Legacy => legacy_link::read_link(
+            source,
+            &legacy_link::ReadOptions {
+                recover: false,
+                max_value_bytes: Some(value_limit),
+                deadline: Some(deadline),
+            },
+        )
+        .map_err(|e| unreadable(&e))?
+        .and_then(|link| link.undo_mode),
+        Format::Unknown => {
+            return Err(SpeleoDbError::Parse(
+                "the downloaded revision is not a Stalagmight project".to_owned(),
+            ))
         }
-    }
-    result
+    };
+    // NULL revisions predate shared undo history. They cannot prove that a stack
+    // was intentionally published, so never reinterpret them using this machine's
+    // current global default.
+    Ok(stored_mode.map_or(UndoMode::Disabled, UndoMode::resolved))
 }
 
-struct RewindCandidate {
-    target: SpeleoRewindTarget,
-    endpoint: String,
-    token: String,
-    insecure_http: bool,
-    project_id: String,
+/// Whether a downloaded revision is a legacy (SQLite) `.stalx`, from its first
+/// bytes. Anything that cannot be read is not called legacy: the install that
+/// follows reads and refuses it on its own terms.
+fn downloaded_revision_is_legacy(source: &std::path::Path) -> bool {
+    stalx_v2::probe_path(source).is_ok_and(|header| header.format == Format::Legacy)
 }
 
 /// [#218] Validate a git commit SHA supplied over IPC (revision restore) before it
@@ -164,16 +155,55 @@ fn revision_swap_base(
 /// the undo stack no longer covers (edits the user undid, so they sit on the redo stack; a
 /// byte-budget trim; a legacy file), and the swap replaces all of it.
 ///
-/// One predicate, two readers - `speleodb_unwind_target` puts the answer on the DTO so the
-/// dialog can warn BEFORE the user commits, and `speleodb_guard_unwind` decides with it.
-/// Keeping them on the same function is what stops the warning and the refusal from
-/// drifting apart, which is how this surfaced: the entry offered an action that only ever
-/// failed.
+/// `speleodb_guard_unwind` decides with this predicate. It used to have a second reader, the (since
+/// removed) Unwind confirmation's warning, and keeping both on one function is what stopped
+/// the warning and the refusal from drifting apart - which is how this surfaced: the entry
+/// offered an action that only ever failed.
 fn unwind_discards_unpushed(has_unpushed_edits: bool, unwound_from: Option<&str>) -> bool {
     has_unpushed_edits && unwound_from.is_none()
 }
 
 impl AppState {
+    /// [#303] Is the revision being asked for actually the step the claimed direction
+    /// leads to?
+    ///
+    /// `chain_forward` arrives raw over IPC and decides WHICH stack `speleodb_guard_unwind`
+    /// requires to be empty - undo going back, redo going forward. So a backward step
+    /// declared forward is measured against the redo stack, which an ordinary session
+    /// leaves empty, and the guard waves through exactly the case it exists to refuse: a
+    /// copy sitting between commits, whose un-walked undo entries the swap then discards.
+    /// The structural tripwire only greps for `if chain_forward`, so it cannot see this.
+    ///
+    /// Rather than trust the flag, ask the resolver it names and require the requested
+    /// `hexsha` to be what that resolver returns. A lie about direction fails because the
+    /// SHA will not match. Costs one `GET /revisions/`, spent only on the
+    /// `keep_undo_history` path - the one that gets to keep a downloaded copy's history,
+    /// and so the one that has to earn it.
+    ///
+    /// Case-insensitive, like every other SHA comparison in this feature.
+    fn speleodb_verify_chain_target(
+        &self,
+        hexsha: &str,
+        chain_forward: bool,
+    ) -> Result<(), SpeleoErrorDto> {
+        let expected = if chain_forward {
+            self.speleodb_rewind_candidate()?
+        } else {
+            self.speleodb_unwind_target()?
+        };
+        if expected
+            .as_deref()
+            .is_some_and(|sha| sha.eq_ignore_ascii_case(hexsha))
+        {
+            return Ok(());
+        }
+        Err(local_dto(SpeleoDbError::Io(
+            "that revision is not the next step in the direction requested; reopen the \
+             undo history to pick it up again"
+                .to_owned(),
+        )))
+    }
+
     /// [#303] The preconditions for an Unwind - the one action allowed to keep a
     /// downloaded copy's undo history, and therefore the one that has to earn it.
     ///
@@ -193,52 +223,10 @@ impl AppState {
     ///    refusal, on the grounds that un-pushed work "must not be discarded on the
     ///    strength of a waiver the user was never shown" - but the affordance is offered
     ///    exactly when the undo stack is empty, which is also what undoing everything
-    ///    produces, so the button existed only to fail. The waiver is now SHOWN: the DTO
-    ///    carries the same predicate, the dialog raises a red warning on it, and
-    ///    `discard_unpushed` is that dialog reporting it did. Absent the acknowledgement
-    ///    this still refuses, so no other caller can discard un-pushed work by passing
-    ///    `keep_undo_history` alone.
-    /// [#303] Is the revision being asked for actually the step the claimed direction
-    /// leads to?
-    ///
-    /// `chain_forward` arrives raw over IPC and decides WHICH stack `speleodb_guard_unwind`
-    /// requires to be empty - undo going back, redo going forward. So a backward step
-    /// declared forward is measured against the redo stack, which an ordinary session
-    /// leaves empty, and the guard waves through exactly the case it exists to refuse: a
-    /// copy sitting between commits, whose un-walked undo entries the swap then discards.
-    /// The structural tripwire only greps for `if chain_forward`, so it cannot see this.
-    ///
-    /// Rather than trust the flag, ask the resolver it names and require the requested
-    /// `hexsha` to be what that resolver returns. A lie about direction fails because the
-    /// SHA will not match. Costs the same `GET /revisions/` the affordance already spent to
-    /// offer the step, and it is spent only on the `keep_undo_history` path - the one that
-    /// gets to keep a downloaded copy's history, and so the one that has to earn it.
-    ///
-    /// Case-insensitive, like every other SHA comparison in this feature.
-    fn speleodb_verify_chain_target(
-        &self,
-        hexsha: &str,
-        chain_forward: bool,
-    ) -> Result<(), SpeleoErrorDto> {
-        let expected = if chain_forward {
-            self.speleodb_rewind_candidate()?
-                .map(|candidate| candidate.target.hexsha)
-        } else {
-            self.speleodb_unwind_target()?.map(|t| t.hexsha)
-        };
-        if expected
-            .as_deref()
-            .is_some_and(|sha| sha.eq_ignore_ascii_case(hexsha))
-        {
-            return Ok(());
-        }
-        Err(local_dto(SpeleoDbError::Io(
-            "that revision is not the next step in the direction requested; reopen the \
-             undo history to pick it up again"
-                .to_owned(),
-        )))
-    }
-
+    ///    produces, so the button existed only to fail. The waiver has to be acknowledged:
+    ///    `discard_unpushed` is the caller reporting that it warned the user. Absent the
+    ///    acknowledgement this still refuses, so no caller can discard un-pushed work by
+    ///    passing `keep_undo_history` alone.
     fn speleodb_guard_unwind(
         &self,
         link: &crate::models::SpeleoLink,
@@ -281,74 +269,24 @@ impl AppState {
 
     /// [#303] The revision the working copy has been unwound to, if any.
     pub(super) fn speleodb_unwound_from(&self) -> Option<String> {
-        self.database
-            .lock()
-            .ok()
-            .and_then(|guard| {
-                guard
-                    .as_ref()
-                    .map(crate::persistence::Database::load_speleo_undo_chain)
-            })?
-            .ok()
-            .flatten()
+        self.with_file(|file| file.extras.local.speleodb.unwound_from.clone())
     }
 
-    /// [#303] Record (or clear) that watermark.
-    ///
-    /// Best-effort on the way in, like the chain pointer - but the two failures are not
-    /// symmetric. Losing the chain pointer costs a walk its position; losing this lets a
-    /// loaded revision's history ride into the next commit as though it were authored
-    /// here, which is the duplication this exists to stop. Hence the louder log.
-    pub(super) fn speleodb_set_inherited_through(&self, instant: Option<&str>) {
-        {
-            let Ok(guard) = self.database.lock() else {
-                return;
-            };
-            if let Some(db) = guard.as_ref() {
-                if let Err(e) = db.save_speleo_undo_watermark(instant) {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "record the inherited-history watermark (#303)",
-                        "could not persist the undo watermark; the next push may carry a \
-                         loaded revision's history as if this session had authored it"
-                    );
-                }
-            }
-        }
-        // [#303] Mirror it onto the stack, which needs it to stamp new entries ABOVE the
-        // watermark - see `UndoStack::next_stamp`. This is the single funnel every set and
-        // clear goes through, so the mirror cannot drift by a caller forgetting it.
-        //
-        // Sequenced after the database guard is dropped rather than inside it: the house
-        // order is database-then-`undo_stack`, and holding neither across the other keeps
-        // that trivially true.
-        let parsed = instant.and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.with_timezone(&chrono::Utc))
-        });
-        if let Ok(mut stack) = self.undo_stack.lock() {
-            stack.set_inherited_through(parsed);
-        }
-    }
-
-    /// [#303] Stamp the watermark for a stack that has just been loaded by a chain step.
+    /// [#303] The watermark for a stack that has just been loaded by a chain step.
     ///
     /// `now` would almost always do, but not quite: the entries came off another machine,
     /// and a pusher with a skewed clock can stamp them in the FUTURE. Those would then sit
     /// above the watermark and ride into the commit anyway, which is the whole bug. Taking
     /// the later of `now` and the newest loaded entry makes "at or before" true of every
     /// row that was just loaded, whatever clock wrote it.
-    fn speleodb_stamp_inherited_watermark(&self) {
-        let newest = self.undo_stack.lock().ok().and_then(|stack| {
-            stack
-                .undo_entries()
-                .filter_map(|entry| entry.timestamp)
-                .max()
-        });
+    pub(super) fn speleodb_loaded_history_watermark(&self) -> chrono::DateTime<chrono::Utc> {
+        let newest = self
+            .undo_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .newest_stamp();
         let now = chrono::Utc::now();
-        let watermark = newest.map_or(now, |newest| newest.max(now));
-        self.speleodb_set_inherited_through(Some(&watermark.to_rfc3339()));
+        newest.map_or(now, |newest| newest.max(now))
     }
 
     /// [#303] A forward edit means the working copy is no longer where the Unwind walk
@@ -375,34 +313,29 @@ impl AppState {
     /// the next Unwind its position - it restarts from BASE, which re-loads a history the
     /// user already has rather than destroying anything.
     pub(super) fn speleodb_set_unwound_from(&self, sha: Option<&str>) {
-        let Ok(guard) = self.database.lock() else {
-            return;
-        };
-        if let Some(db) = guard.as_ref() {
-            if let Err(e) = db.save_speleo_undo_chain(sha) {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "record the Unwind chain position (#303)",
-                    "could not persist the undo chain pointer; the next Unwind will restart from BASE"
-                );
-            }
+        self.with_file(|file| file.extras.local.speleodb.unwound_from = sha.map(str::to_string));
+        if let Err(e) = self.persist_local_state() {
+            tracing::warn!(
+                error = %e,
+                purpose = "record the Unwind chain position (#303)",
+                "could not persist the undo chain pointer; it is set in memory"
+            );
         }
     }
 
-    /// [#303] Which revision the next Unwind would load, and whether it is the commit the
-    /// working copy already equals.
+    /// [#303] Which revision the next Unwind would load: the commit the working copy already
+    /// equals on the first step after a push, an ancestor after that.
     ///
     /// `None` when there is nothing to reach: no link, an empty repo, the root of the
-    /// history, or a chain pointer naming a commit outside the fetched range. The
-    /// frontend hides the affordance on `None` rather than offering a step that fails.
+    /// history, or a chain pointer naming a commit outside the fetched range.
     ///
-    /// Needs the revision topology, so it costs one `GET /revisions/`. Called when the
-    /// undo dropdown opens (and by the confirmation dialog), not on the status refresh.
-    pub fn speleodb_unwind_target(&self) -> Result<Option<SpeleoUnwindTarget>, SpeleoErrorDto> {
+    /// Needs the revision topology, so it costs one `GET /revisions/`. Called only by
+    /// `speleodb_verify_chain_target`, for a history-keeping restore going back.
+    pub fn speleodb_unwind_target(&self) -> Result<Option<String>, SpeleoErrorDto> {
         let link = self.speleodb_validated_link()?;
         // Disabled mode never SHIPPED history, so there is nothing in those commits to
         // come back for. Older commits pushed while the project was Full still have it,
-        // but offering the affordance here would mostly find empty stacks.
+        // but offering the step here would mostly find empty stacks.
         if !self.undo_policy().pushes_history() {
             return Ok(None);
         }
@@ -412,27 +345,18 @@ impl AppState {
             .speleodb_server_head(&endpoint, &token, insecure_http, &link.project_id)
             .map_err(|e| dto_for_error(Endpoint::GetProject, &e))?;
 
-        let unwound_from = self.speleodb_unwound_from();
-        // The same predicate the guard decides with, so the dialog's red warning and the
-        // backend's refusal can never disagree about this copy.
-        let discards_unpushed =
-            unwind_discards_unpushed(link.has_unpushed_edits, unwound_from.as_deref());
-
         Ok(sync::unwind_target(
-            unwound_from.as_deref(),
+            self.speleodb_unwound_from().as_deref(),
             link.base_commit_sha.as_deref(),
             &commits,
         )
-        .map(|(hexsha, is_current)| SpeleoUnwindTarget {
-            hexsha,
-            is_current,
-            discards_unpushed,
-        }))
+        .map(|(hexsha, _is_current)| hexsha))
     }
 
-    /// Resolve the topology-only forward candidate while keeping the authenticated
-    /// request context that the public target query needs to inspect its policy.
-    fn speleodb_rewind_candidate(&self) -> Result<Option<RewindCandidate>, SpeleoErrorDto> {
+    /// [#303] Which revision a FORWARD chain step would check out, walking back up toward
+    /// BASE: topology only, from one `GET /revisions/`. The caller re-checks the child's
+    /// own undo policy after downloading it (`speleodb_restore_revision`).
+    fn speleodb_rewind_candidate(&self) -> Result<Option<String>, SpeleoErrorDto> {
         let link = self.speleodb_validated_link()?;
         let (endpoint, token) = self.speleodb_active_token().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
@@ -444,54 +368,9 @@ impl AppState {
             link.base_commit_sha.as_deref(),
             &commits,
         )
-        .map(|(hexsha, is_latest)| RewindCandidate {
-            target: SpeleoRewindTarget { hexsha, is_latest },
-            endpoint,
-            token,
-            insecure_http,
-            project_id: link.project_id,
-        }))
+        .map(|(hexsha, _is_latest)| hexsha))
     }
 
-    /// [#303] Which revision a forward chain step would load, and whether that step returns
-    /// the copy to the latest version.
-    ///
-    /// `None` whenever there is nothing ahead: not mid-walk (so the copy is already at
-    /// BASE), already home, a chain pointer that cannot be walked from, or a target child
-    /// whose policy did not publish undo history. The first of those is what makes an edit
-    /// remove this direction - a forward command drops the pointer, so the target stops
-    /// resolving and the frontend hides the entry rather than offering a step that would
-    /// discard the edit.
-    ///
-    /// Costs one `GET /revisions/` plus one download of the resolved child. The revisions
-    /// API does not carry undo policy, and the CHILD'S mode is the answer: that is the
-    /// revision whose history a forward step loads, regardless of the mode in the older
-    /// copy currently open.
-    pub fn speleodb_rewind_target(&self) -> Result<Option<SpeleoRewindTarget>, SpeleoErrorDto> {
-        let Some(candidate) = self.speleodb_rewind_candidate()? else {
-            return Ok(None);
-        };
-
-        let native = self
-            .speleodb_handle_auth(
-                Endpoint::DownloadStalx,
-                client::download_stalx_at_hash(
-                    &candidate.endpoint,
-                    &candidate.token,
-                    candidate.insecure_http,
-                    &candidate.project_id,
-                    &candidate.target.hexsha,
-                ),
-            )
-            .map_err(|e| dto_for_error(Endpoint::DownloadStalx, &e))?;
-        let scratch_base = self
-            .speleodb_cache_path(&candidate.project_id)
-            .map_err(local_dto)?;
-        let target_mode =
-            downloaded_revision_undo_mode(native.path(), &scratch_base).map_err(local_dto)?;
-
-        Ok(target_mode.pushes_history().then_some(candidate.target))
-    }
     /// [#218] The project's revision history for the read-only history view:
     /// `GET /projects/{id}/revisions/`, projected to [`SpeleoRevision`] DTOs (no
     /// token, only the display fields). Takes an arbitrary project id (a GlobalView
@@ -523,13 +402,15 @@ impl AppState {
             .collect())
     }
 
+    /// `discard_local` is the consent to replace un-uploaded work, `None` without
+    /// one (the guard then refuses over such work). A View ignores it.
     pub fn speleodb_restore_revision(
         &self,
         project_id: String,
         project_name: String,
         hexsha: String,
         restore: bool,
-        discard_local: bool,
+        discard_local: Option<&crate::speleodb::SpeleoReleaseContext>,
         keep_undo_history: bool,
         discard_unpushed: bool,
         chain_forward: bool,
@@ -544,6 +425,16 @@ impl AppState {
         let open_link = &binding.link;
         if open_link.project_id != project_id {
             return Err(local_dto(SpeleoDbError::NoRemoteProject));
+        }
+        // Replacing un-uploaded work is agreed to over one exact state of it, which
+        // must be the one this swap is bound to (`speleodb_discard`).
+        if restore && discard_local.is_some() {
+            let (consent, _) = self
+                .speleodb_bind_online_consent(discard_local)
+                .map_err(local_dto)?;
+            if !binding.is_for(consent) {
+                return Err(local_dto(SpeleoDbError::SessionMoved));
+            }
         }
         if restore && !self.edit_enabled() {
             return Err(local_dto(SpeleoDbError::Io(
@@ -567,6 +458,7 @@ impl AppState {
         let native = self
             .speleodb_handle_auth(
                 Endpoint::DownloadStalx,
+                (&endpoint, &token),
                 client::download_stalx_at_hash(
                     &endpoint,
                     &token,
@@ -578,9 +470,19 @@ impl AppState {
             .map_err(|e| dto_for_error(Endpoint::DownloadStalx, &e))?;
 
         let dest = self.speleodb_cache_path(&project_id).map_err(local_dto)?;
+        // Review G-speleodb-5: a revision an earlier Stalagmight pushed is a SQLite
+        // file, and its undo history is never converted (plan 7.2.8). A step that
+        // asks for that history would replace the copy and record a chain position
+        // with no history to walk, so it is refused here, before anything changes.
+        if keep_undo_history && downloaded_revision_is_legacy(native.path()) {
+            return Err(local_dto(SpeleoDbError::Io(
+                "this revision was saved by an earlier version of Stalagmight, so its undo \
+                 history cannot be loaded; restore it without its history instead"
+                    .to_owned(),
+            )));
+        }
         if keep_undo_history && chain_forward {
-            let target_mode =
-                downloaded_revision_undo_mode(native.path(), &dest).map_err(local_dto)?;
+            let target_mode = downloaded_revision_undo_mode(native.path()).map_err(local_dto)?;
             if !target_mode.pushes_history() {
                 return Err(local_dto(SpeleoDbError::Io(
                     "the next revision did not publish undo history, so there is no forward \
@@ -589,7 +491,7 @@ impl AppState {
                 )));
             }
         }
-        let policy = if restore && discard_local {
+        let policy = if restore && discard_local.is_some() {
             LocalEditsPolicy::Discard
         } else {
             LocalEditsPolicy::Protect
@@ -618,7 +520,7 @@ impl AppState {
 
         let link = crate::models::SpeleoLink {
             endpoint,
-            project_id: project_id.clone(),
+            project_id,
             project_name,
             base_commit_sha: base_sha,
             has_unpushed_edits,
@@ -633,9 +535,12 @@ impl AppState {
         // through that same commit (`restore` asks to carry it): the claim bound to
         // the generation the swap was bound to moves to the new one, provenance and
         // all, and nothing else can (`speleodb_edit_gate`). A View carries nothing,
-        // so it lands read-only whatever was open before.
+        // so it lands read-only whatever was open before. The swap's follow-up then
+        // records the chain position on the copy it opened - this step's revision
+        // for a history-keeping Unwind (its loaded history stamped inherited), else
+        // none - and only while that copy is still the open project.
         self.speleodb_swap_in_revision(
-            native.path(),
+            (native.path(), &hexsha),
             &dest,
             link,
             (
@@ -648,20 +553,13 @@ impl AppState {
             ),
             binding,
             restore,
+            keep_undo_history.then_some(hexsha.as_str()),
         )?;
-        self.while_swapped_in_project_is_open(&dest, &project_id, || {
-            if keep_undo_history {
-                self.speleodb_set_unwound_from(Some(&hexsha));
-                self.speleodb_stamp_inherited_watermark();
-            } else {
-                self.speleodb_set_unwound_from(None);
-                self.speleodb_set_inherited_through(None);
-            }
-        });
 
         Ok(SpeleoOpenResult {
             local_path,
             offline: None,
+            newer_on_server: None,
             has_unpushed_edits: None,
             read_only: None,
             other_owner: None,
@@ -670,14 +568,43 @@ impl AppState {
 }
 
 #[cfg(test)]
+impl AppState {
+    /// [#303] Record (or clear) that watermark.
+    ///
+    /// Best-effort on the way in, like the chain pointer - but the two failures are not
+    /// symmetric. Losing the chain pointer costs a walk its position; losing this lets a
+    /// loaded revision's history ride into the next commit as though it were authored
+    /// here, which is the duplication this exists to stop. Hence the louder log.
+    pub(super) fn speleodb_set_inherited_through(&self, instant: Option<&str>) {
+        let parsed = instant.and_then(|ts| {
+            chrono::DateTime::parse_from_rfc3339(ts)
+                .ok()
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+        });
+        self.with_file(|file| file.extras.local.speleodb.inherited_through = parsed);
+        if let Err(e) = self.persist_local_state() {
+            tracing::warn!(
+                error = %e,
+                purpose = "record the inherited-history watermark (#303)",
+                "could not persist the undo watermark; it is set in memory"
+            );
+        }
+        if let Ok(mut stack) = self.undo_stack.lock() {
+            stack.set_inherited_through(parsed);
+        }
+    }
+}
+
+#[cfg(test)]
 #[expect(clippy::expect_used, reason = "unit test fixtures")]
 mod tests {
+    use super::super::stalx_fixtures::{link_on_disk, write_legacy_link_only, write_v2};
     use super::{
         downloaded_revision_undo_mode, downloaded_revision_undo_mode_with_limits,
         revision_swap_base, unwind_discards_unpushed, validate_hexsha, AppState,
     };
-    use crate::models::{Project, SpeleoLink, UndoMode};
-    use crate::persistence::Database;
+    use crate::models::{SpeleoLink, UndoMode};
+    use crate::persistence::stalx_v2;
     use crate::speleodb::SpeleoDbError;
 
     /// The project id every fixture here is stamped with; `validate_project_id` requires
@@ -690,26 +617,10 @@ mod tests {
     fn linked_state_with_undo_mode(undo_mode: Option<UndoMode>) -> (AppState, tempfile::TempDir) {
         let temp = tempfile::TempDir::new().expect("temp dir");
         let path = temp.path().join("linked.stalx");
-        let mut db = Database::open(&path).expect("open fixture .stalx");
-        db.save_project(&Project::new("Linked".to_owned(), None))
-            .expect("save fixture project");
-        let link = SpeleoLink {
-            endpoint: "https://example.invalid".to_owned(),
-            project_id: FIXTURE_PROJECT_ID.to_owned(),
-            project_name: "Linked".to_owned(),
-            base_commit_sha: Some("deadbeefcafe".to_owned()),
-            has_unpushed_edits: false,
-            last_edit_at: None,
-            last_verify_at: None,
-            undo_mode,
-        };
-        db.save_speleo_link(Some(&link))
-            .expect("stamp the fixture link");
-
+        write_v2(&path, "Linked", Some(&fixture_link("Linked", undo_mode)));
         let state = AppState::new().expect("construct AppState");
-        // Installed without an open; the fixture setter derives the edit gate from
-        // the link the way an open would (read-only until a claim is bound).
-        state.set_database_for_tests(db);
+        // A linked open is read-only until a claim is bound (`speleodb_edit_gate`).
+        assert!(state.open_project(path).success, "open the fixture");
         (state, temp)
     }
 
@@ -717,71 +628,82 @@ mod tests {
         linked_state_with_undo_mode(None)
     }
 
-    fn revision_stalx_with_undo_mode(mode: Option<UndoMode>) -> tempfile::NamedTempFile {
-        let temp = tempfile::TempDir::new().expect("revision temp dir");
-        let path = temp.path().join("revision.stalx");
-        {
-            let mut db = Database::open(&path).expect("open revision fixture");
-            db.save_project(&Project::new("Revision".to_owned(), None))
-                .expect("save revision project");
-            db.save_speleo_link(Some(&SpeleoLink {
-                endpoint: "https://example.invalid".to_owned(),
-                project_id: FIXTURE_PROJECT_ID.to_owned(),
-                project_name: "Revision".to_owned(),
-                base_commit_sha: Some("deadbeefcafe".to_owned()),
-                has_unpushed_edits: false,
-                last_edit_at: None,
-                last_verify_at: None,
-                undo_mode: mode,
-            }))
-            .expect("stamp revision policy");
+    fn fixture_link(name: &str, undo_mode: Option<UndoMode>) -> SpeleoLink {
+        SpeleoLink {
+            endpoint: "https://example.invalid".to_owned(),
+            project_id: FIXTURE_PROJECT_ID.to_owned(),
+            project_name: name.to_owned(),
+            base_commit_sha: Some("deadbeefcafe".to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode,
         }
-
-        let native = tempfile::NamedTempFile::new().expect("native file");
-        std::fs::copy(&path, native.path()).expect("copy native file");
-        native
     }
+
+    /// A downloaded revision in either format: a version 2 file as a push writes
+    /// it (`speleodb` rides every push), or a legacy SQLite one an older build
+    /// pushed (its `speleo_link` row).
+    #[derive(Clone, Copy, Debug)]
+    enum Shape {
+        V2,
+        Legacy,
+    }
+
+    fn revision_stalx_with_undo_mode(
+        shape: Shape,
+        mode: Option<UndoMode>,
+    ) -> (tempfile::TempDir, std::path::PathBuf) {
+        let temp = tempfile::TempDir::new().expect("revision temp dir");
+        let path = temp.path().join("download.tmp");
+        let link = fixture_link("Revision", mode);
+        match shape {
+            Shape::V2 => write_v2(&path, "Revision", Some(&link)),
+            Shape::Legacy => write_legacy_link_only(&path, &link),
+        }
+        (temp, path)
+    }
+
     /// A forward step loads the child revision's stack, so the child policy wins even
     /// when the older working copy says the exact opposite.
     #[test]
     fn downloaded_child_policy_decides_forward_history_eligibility() {
         crate::test_helpers::with_isolated_config(|| {
-            for (current, child) in [
-                (UndoMode::Disabled, UndoMode::Full),
-                (UndoMode::Full, UndoMode::Disabled),
-            ] {
-                let (state, temp) = linked_state_with_undo_mode(Some(current));
-                assert_eq!(
-                    state.undo_policy().mode,
-                    current,
-                    "sanity: the open older revision carries the opposite policy"
-                );
-                let native = revision_stalx_with_undo_mode(Some(child));
-                let mode = downloaded_revision_undo_mode(
-                    native.path(),
-                    &temp.path().join("project.stalx"),
-                )
-                .expect("read child policy");
-                assert_eq!(
-                    mode, child,
-                    "forward eligibility must come from the downloaded child, not the open parent"
-                );
-                let leftovers = std::fs::read_dir(temp.path())
-                    .expect("read temp directory")
-                    .filter_map(Result::ok)
-                    .filter(|entry| entry.file_name().to_string_lossy().contains(".undo-mode."))
-                    .count();
-                assert_eq!(leftovers, 0, "the policy probe must clean up its `.stalx`");
+            for shape in [Shape::V2, Shape::Legacy] {
+                for (current, child) in [
+                    (UndoMode::Disabled, UndoMode::Full),
+                    (UndoMode::Full, UndoMode::Disabled),
+                ] {
+                    let (state, _temp) = linked_state_with_undo_mode(Some(current));
+                    assert_eq!(
+                        state.undo_policy().mode,
+                        current,
+                        "sanity: the open older revision carries the opposite policy"
+                    );
+                    let (dir, native) = revision_stalx_with_undo_mode(shape, Some(child));
+                    let before = std::fs::read(&native).expect("bytes");
+                    let mode = downloaded_revision_undo_mode(&native).expect("read child policy");
+                    assert_eq!(
+                        mode, child,
+                        "{shape:?}: forward eligibility must come from the downloaded child, \
+                         not the open parent"
+                    );
+                    assert_eq!(
+                        std::fs::read(&native).expect("bytes"),
+                        before,
+                        "{shape:?}: the probe reads the download, never writes it"
+                    );
+                    let entries = std::fs::read_dir(dir.path()).expect("read temp").count();
+                    assert_eq!(entries, 1, "{shape:?}: and leaves nothing beside it");
+                }
             }
         });
     }
 
     #[test]
     fn downloaded_policy_probe_rejects_oversized_values_and_expired_deadlines() {
-        let native = revision_stalx_with_undo_mode(Some(UndoMode::Full));
-        let temp = tempfile::tempdir().expect("temp");
-        let scratch = temp.path().join("project.stalx");
-        rusqlite::Connection::open(native.path())
+        let (_dir, native) = revision_stalx_with_undo_mode(Shape::Legacy, Some(UndoMode::Full));
+        rusqlite::Connection::open(&native)
             .expect("database")
             .execute(
                 "UPDATE speleo_link SET project_name = ?1",
@@ -789,38 +711,51 @@ mod tests {
             )
             .expect("oversized synthetic name");
         assert!(downloaded_revision_undo_mode_with_limits(
-            native.path(),
-            &scratch,
+            &native,
             1024,
             std::time::Duration::from_secs(30)
         )
         .is_err());
         assert!(downloaded_revision_undo_mode_with_limits(
-            native.path(),
-            &scratch,
+            &native,
             64 * 1024 * 1024,
             std::time::Duration::ZERO
         )
         .is_err());
         assert_eq!(
-            std::fs::read_dir(temp.path()).expect("directory").count(),
-            0,
-            "both failed probes clean up their private copies"
+            downloaded_revision_undo_mode_with_limits(
+                &native,
+                64 * 1024 * 1024,
+                std::time::Duration::from_secs(30)
+            )
+            .expect("within the caps"),
+            UndoMode::Full
         );
+    }
+
+    #[test]
+    fn a_download_that_is_not_a_project_or_is_cut_short_is_refused() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let junk = temp.path().join("junk.tmp");
+        std::fs::write(&junk, b"<html>a proxy error page</html>").expect("junk");
+        assert!(downloaded_revision_undo_mode(&junk).is_err());
+        let cut = temp.path().join("cut.tmp");
+        std::fs::write(&cut, br#"{"format":"stalx","version":2,"solver":1,"requi"#).expect("cut");
+        assert!(downloaded_revision_undo_mode(&cut).is_err());
     }
 
     #[test]
     fn legacy_null_revision_does_not_inherit_the_current_global_default() {
         crate::test_helpers::with_isolated_config(|| {
-            let (state, temp) = linked_state_with_undo_mode(Some(UndoMode::Full));
-            state.config.lock().expect("config lock").speleodb.undo_mode = UndoMode::Full;
-            let native = revision_stalx_with_undo_mode(None);
+            for shape in [Shape::V2, Shape::Legacy] {
+                let (state, _temp) = linked_state_with_undo_mode(Some(UndoMode::Full));
+                state.config.lock().expect("config lock").speleodb.undo_mode = UndoMode::Full;
+                let (_dir, native) = revision_stalx_with_undo_mode(shape, None);
 
-            let mode =
-                downloaded_revision_undo_mode(native.path(), &temp.path().join("project.stalx"))
-                    .expect("read legacy policy");
+                let mode = downloaded_revision_undo_mode(&native).expect("read legacy policy");
 
-            assert_eq!(mode, UndoMode::Disabled);
+                assert_eq!(mode, UndoMode::Disabled, "{shape:?}");
+            }
         });
     }
 
@@ -832,7 +767,7 @@ mod tests {
                 "Linked".to_owned(),
                 "deadbeefcafe".to_owned(),
                 restore,
-                false,
+                None,
                 true,
                 false,
                 false,
@@ -940,8 +875,7 @@ mod tests {
         );
         assert!(
             body.contains("unwind_discards_unpushed("),
-            "the guard must decide with the SAME predicate the DTO reports, or the dialog's \
-             warning and the refusal can drift apart"
+            "the guard must decide with the shared `unwind_discards_unpushed` predicate"
         );
         // The acknowledgement gates that refusal and nothing else: dropping the `!` would
         // let any `keep_undo_history` caller discard un-pushed work silently, which is the
@@ -952,26 +886,12 @@ mod tests {
         );
     }
 
-    /// The target query and the destructive swap both enforce the same child-policy
-    /// rule. The first keeps a useless forward action out of the UI; the second stops a
-    /// stale or direct IPC call before it replaces the working copy.
+    /// The destructive swap enforces the child-policy rule: a forward step re-checks the
+    /// downloaded child revision's own undo policy, which stops a stale or direct IPC call
+    /// before it replaces the working copy.
     #[test]
     fn forward_chain_steps_are_gated_by_the_downloaded_child_policy() {
         let src = prod_source();
-        let target = src
-            .split_once("pub fn speleodb_rewind_target")
-            .map(|(_, rest)| rest)
-            .and_then(|rest| rest.split("\n    /// ").next())
-            .expect("rewind target body precedes the next item");
-        assert!(
-            target.contains("downloaded_revision_undo_mode("),
-            "the affordance must inspect the child revision's own undo policy"
-        );
-        assert!(
-            !target.contains("self.undo_policy()"),
-            "the currently open parent policy cannot decide whether the child shipped history"
-        );
-
         let restore = src
             .split_once("pub fn speleodb_restore_revision")
             .map(|(_, rest)| rest)
@@ -988,54 +908,38 @@ mod tests {
         );
     }
 
-    /// [#303] A save must carry the Unwind chain position onto the fresh file.
+    /// [#303] A save must carry the Unwind chain position onto the file it writes.
     ///
-    /// `save_project` writes a brand-new `.stalx` and renames it over the destination, so
-    /// every local-only table it does not explicitly re-apply is destroyed - the same shape
-    /// of bug as the undo history losing its rows. Here the loss is not just "the walk
-    /// restarts from BASE" (documented, benign): the pointer is what EXCUSES the dirty bit
-    /// an Unwind leaves, so dropping it makes a copy the user only unwound read as holding
-    /// un-pushed work. The confirmation resolves the flag before an autosave and the guard
-    /// re-derives it after, they disagree, and the Unwind fails on press. Nothing in a
-    /// scripted run saves between two Unwinds; a person pausing between them always does.
+    /// Losing it is not just "the walk restarts from BASE" (documented, benign): the
+    /// pointer is what EXCUSES the dirty bit an Unwind leaves, so dropping it makes a copy
+    /// the user only unwound read as holding un-pushed work. And the inherited-history
+    /// watermark decides which undo entries are cut from the next upload, so a save that
+    /// dropped it would let a loaded revision's history ride into the commit as though
+    /// this session had authored it. Both live in the file state's `local.speleodb`,
+    /// which every save writes whole; this pins that, on a real save and reopen.
     #[test]
     fn a_save_carries_the_unwind_chain_position_onto_the_fresh_file() {
-        let io = std::include_str!("project_io.rs");
-        let snapshot = io
-            .find("load_speleo_undo_chain")
-            .expect("the save path must snapshot the chain pointer before rebuilding");
-        let reapply = io
-            .find("save_speleo_undo_chain")
-            .expect("...and re-apply it to the fresh file");
-        assert!(
-            snapshot < reapply,
-            "the snapshot has to be read from the OLD database - taken after the rebuild it \
-             would read the fresh file's empty table and preserve nothing"
-        );
-        // Re-applied while the temp database is still open, like its `speleo_link` sibling.
-        let closed = io
-            .find("// Close the temp database before renaming")
-            .expect("the save path closes the temp db before the rename");
-        assert!(
-            reapply < closed,
-            "the write must land before the temp database is dropped and renamed"
-        );
-
-        // [#303] The inherited-history watermark needs the same carry-over, and loses more
-        // by missing it: it decides which undo rows are cut from the next upload, so a save
-        // that dropped it would let a loaded revision's history ride into the commit as
-        // though this session had authored it - the duplication it exists to prevent,
-        // reintroduced by an idle autosave.
-        let snapshot_wm = io
-            .find("load_speleo_undo_watermark")
-            .expect("the save path must snapshot the inherited-history watermark");
-        let reapply_wm = io
-            .find("save_speleo_undo_watermark")
-            .expect("...and re-apply it to the fresh file");
-        assert!(
-            snapshot_wm < reapply_wm && reapply_wm < closed,
-            "read from the OLD database, written before the temp file is renamed"
-        );
+        crate::test_helpers::with_isolated_config(|| {
+            let (state, temp) = linked_state();
+            let path = temp.path().join("linked.stalx");
+            state.speleodb_set_unwound_from(Some("abc1234"));
+            state.speleodb_set_inherited_through(Some("2026-11-09T10:00:00Z"));
+            assert!(state.save_project(None).success, "save");
+            let bytes = std::fs::read(&path).expect("bytes");
+            let decoded =
+                stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode");
+            let sync = &decoded.extras.local.speleodb;
+            assert_eq!(sync.unwound_from.as_deref(), Some("abc1234"));
+            assert_eq!(
+                sync.inherited_through,
+                chrono::DateTime::parse_from_rfc3339("2026-11-09T10:00:00Z")
+                    .ok()
+                    .map(|t| t.with_timezone(&chrono::Utc))
+            );
+            let reopened = AppState::new().expect("state");
+            assert!(reopened.open_project(path).success);
+            assert_eq!(reopened.speleodb_unwound_from().as_deref(), Some("abc1234"));
+        });
     }
 
     /// [#303] The watermark outlives an edit; the chain pointer does not.
@@ -1104,18 +1008,13 @@ mod tests {
             }
         }
         forward_calls.sort();
+        // The station-graph switch routes every command family and bypass recipe
+        // through `run_recorded` (commands.rs), so the direct writers left are the
+        // pipeline itself, the Recents rename of the open project and the warning
+        // ignores.
         assert_eq!(
             forward_calls,
-            [
-                "command_comment.rs",
-                "command_delete_split.rs",
-                "command_import.rs",
-                "command_split_shot.rs",
-                "commands.rs",
-                "project_create.rs",
-                "recent_projects.rs",
-                "warnings.rs",
-            ],
+            ["commands.rs", "recent_projects.rs", "warnings.rs"],
             "enumerate every direct forward writer so a new path is reviewed explicitly"
         );
         assert!(
@@ -1127,19 +1026,30 @@ mod tests {
 
     /// [#303] The fourth writer of the project file, which the test above cannot see.
     ///
-    /// `a_forward_edit_forgets_the_unwind_position_but_an_undo_does_not` counts sites in
-    /// `commands.rs`, so it was blind to `speleodb_set_undo_mode` - which writes
-    /// `speleo_link.undo_mode` into the `.stalx`, rides to the server in the next push, and
-    /// is therefore an edit of the project like any other. The mode, dirty stamp, and chain
-    /// clear now share one database transaction: calling the older best-effort helper here
-    /// would re-open both the half-write and silent-Unwind hazards.
+    /// `a_forward_edit_forgets_the_unwind_position_but_an_undo_does_not` counts direct
+    /// forward writers, so it is blind to `speleodb_set_undo_mode` - which writes the
+    /// project's undo mode into the `.stalx`, rides to the server in the next push, and is
+    /// therefore an edit of the project like any other. The mode, the dirty stamp and the
+    /// chain clear are one change and one durable save.
     #[test]
     fn the_undo_mode_setter_forgets_the_unwind_position_too() {
-        let policy = std::include_str!("undo_policy.rs");
-        assert!(
-            policy.contains("set_speleo_undo_mode_and_mark_forward_edit"),
-            "the undo-mode write must atomically dirty the link and clear the chain pointer"
-        );
+        crate::test_helpers::with_isolated_config(|| {
+            let (state, temp) = linked_state_with_undo_mode(Some(UndoMode::Full));
+            state.speleodb_set_unwound_from(Some("abc1234"));
+            state.set_edit_enabled(true);
+            state
+                .speleodb_set_undo_mode(UndoMode::Disabled)
+                .expect("an edit session may change the policy");
+            assert_eq!(state.speleodb_unwound_from(), None, "the pointer is gone");
+            let bytes = std::fs::read(temp.path().join("linked.stalx")).expect("bytes");
+            let decoded =
+                stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode");
+            assert_eq!(
+                decoded.extras.local.speleodb.unwound_from, None,
+                "on disk too"
+            );
+            assert!(decoded.extras.local.speleodb.unpushed_edits);
+        });
     }
 
     /// [#303] The predicate behind both the warning and the refusal.
@@ -1173,30 +1083,78 @@ mod tests {
     /// View / Restore.
     ///
     /// Ordering is the whole point: the reload replaces the very file the pointer is
-    /// written into (and the downloaded copy carries no chain row of its own, since it is
-    /// stripped from every push), so a write before it would be thrown away.
+    /// written into (and the downloaded copy carries no chain position of its own, since
+    /// `local` is stripped from every push), so a write before it would be thrown away.
     #[test]
     fn unwind_records_its_chain_position_after_the_reload() {
         let restore = prod_source()
             .split_once("pub fn speleodb_restore_revision")
             .map(|(_, rest)| rest)
             .expect("the swap verb is in this file");
-        let reload = restore
-            .find("self.speleodb_swap_in_revision(")
+        assert!(
+            restore.contains("keep_undo_history.then_some(hexsha.as_str()),"),
+            "an Unwind asks the swap to record this step's revision, a plain View / \
+             Restore to clear the pointer"
+        );
+        let swap = include_str!("speleodb_revision_swap.rs");
+        let body = swap
+            .split_once("fn speleodb_swap_in_revision(")
+            .map(|(_, rest)| rest)
+            .expect("the swap is present");
+        let reload = body
+            .find("self.open_project_download(")
             .expect("the swap reloads in place");
-        let record = restore
-            .find("self.speleodb_set_unwound_from(Some(&hexsha));")
-            .expect("an Unwind must record where the chain now stands");
+        let record = body
+            .find("self.speleodb_after_swap(")
+            .expect("the swap records the chain position");
         assert!(
             reload < record,
             "the pointer is written after the reload - the reload replaces the file it \
              lives in, so an earlier write would be discarded"
         );
-        assert!(
-            restore.contains("self.speleodb_set_unwound_from(None);"),
-            "a plain View / Restore must CLEAR the pointer: the working copy is no longer \
-             where the chain thought it was"
-        );
+    }
+
+    /// The swap's follow-up, run the way the swap runs it: under the project guard,
+    /// only while the swapped-in copy is open, with the chain position and watermark
+    /// recorded in one durable save (the guard is not reentrant: the primitives' own
+    /// save would deadlock here). The display settings are the install's
+    /// (`outgoing_display`), pinned by the cache-install tests.
+    #[test]
+    fn the_swap_follow_up_records_on_the_open_copy_only_and_does_not_deadlock() {
+        crate::test_helpers::with_isolated_config(|| {
+            let (state, temp) = linked_state();
+            let path = temp.path().join("linked.stalx");
+            state.while_swapped_in_project_is_open(&path, FIXTURE_PROJECT_ID, |at| {
+                state.speleodb_after_swap(at, Some("abc1234"));
+            });
+            assert_eq!(state.speleodb_unwound_from().as_deref(), Some("abc1234"));
+            let bytes = std::fs::read(&path).expect("bytes");
+            let decoded =
+                stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode");
+            let local = &decoded.extras.local;
+            assert_eq!(local.speleodb.unwound_from.as_deref(), Some("abc1234"));
+            assert!(local.speleodb.inherited_through.is_some(), "the watermark");
+            assert!(link_on_disk(&path).is_some(), "the link is untouched");
+
+            // A plain View / Restore clears both.
+            state.while_swapped_in_project_is_open(&path, FIXTURE_PROJECT_ID, |at| {
+                state.speleodb_after_swap(at, None);
+            });
+            let bytes = std::fs::read(&path).expect("bytes");
+            let decoded =
+                stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode");
+            assert_eq!(decoded.extras.local.speleodb.unwound_from, None);
+            assert_eq!(decoded.extras.local.speleodb.inherited_through, None);
+
+            // Another project open at that moment: nothing is stamped onto it.
+            let mut ran = false;
+            state.while_swapped_in_project_is_open(
+                &path,
+                "33333333-3333-3333-3333-333333333333",
+                |_| ran = true,
+            );
+            assert!(!ran, "a different project id skips the follow-up");
+        });
     }
 
     #[test]
@@ -1217,7 +1175,7 @@ mod tests {
             "a Restore must not record a claim of its own"
         );
         assert!(
-            restore.contains("            restore,\n        )?;"),
+            restore.contains("            restore,\n            keep_undo_history.then_some("),
             "the swap carries the edit session exactly when this is a Restore"
         );
         assert!(

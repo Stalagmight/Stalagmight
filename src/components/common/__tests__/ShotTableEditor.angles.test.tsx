@@ -177,15 +177,15 @@ describe('ShotTableEditor averaged-angle edits', () => {
 /**
  * The warning column was showing nothing where the data table showed warnings:
  * it only ever ran the editor's own two threshold checks, never the project's
- * analysis. Passing a sectionId opts a host into that shared source.
+ * analysis. Passing a lineId opts a host into that shared source.
  */
 describe('ShotTableEditor warning column', () => {
   const warning = (over: Record<string, unknown> = {}) => ({
-    sectionId: 7,
+    lineId: 7,
     shotId: 1,
     shotIndex: 0,
     code: 'SHORT_SHOT',
-    message: 'Shot 7:1 is suspiciously short',
+    message: 'Shot Main: 0 \u2192 1 is suspiciously short',
     severity: 'warning',
     isResolved: false,
     ...over,
@@ -202,15 +202,15 @@ describe('ShotTableEditor warning column', () => {
       />
     );
 
-  it('shows the project warning for a shot once a sectionId is given', () => {
+  it('shows the project warning for a shot once a lineId is given', () => {
     useProjectStore.setState({ warnings: [warning()] as never });
-    renderEditor({ sectionId: 7 });
+    renderEditor({ lineId: 7 });
     expect(screen.getByTestId('shot-warning-0').getAttribute('title')).toContain(
       'suspiciously short'
     );
   });
 
-  it('shows nothing from the project without a sectionId to look up', () => {
+  it('shows nothing from the project without a lineId to look up', () => {
     useProjectStore.setState({ warnings: [warning()] as never });
     renderEditor();
     expect(screen.queryByTestId('shot-warning-0')).toBeNull();
@@ -218,19 +218,19 @@ describe('ShotTableEditor warning column', () => {
 
   it('reds the icon for an error-severity warning', () => {
     useProjectStore.setState({ warnings: [warning({ severity: 'error' })] as never });
-    renderEditor({ sectionId: 7 });
+    renderEditor({ lineId: 7 });
     expect(screen.getByTestId('shot-warning-0').className).toContain('text-error');
   });
 
-  it('ignores a resolved warning, and one for another shot or section', () => {
+  it('ignores a resolved warning, and one for another shot or line', () => {
     useProjectStore.setState({
       warnings: [
         warning({ isResolved: true }),
         warning({ shotId: 999 }),
-        warning({ sectionId: 8 }),
+        warning({ lineId: 8 }),
       ] as never,
     });
-    renderEditor({ sectionId: 7 });
+    renderEditor({ lineId: 7 });
     expect(screen.queryByTestId('shot-warning-0')).toBeNull();
   });
 
@@ -245,12 +245,31 @@ describe('ShotTableEditor warning column', () => {
         onShotChange={vi.fn()}
         onAddShot={vi.fn()}
         onDeleteShot={vi.fn()}
-        sectionId={7}
+        lineId={7}
       />
     );
     const title = screen.getByTestId('shot-warning-0').getAttribute('title') ?? '';
     expect(title).toContain('backend azimuth text');
     expect(title).not.toContain('Azimuth in/out differs');
+  });
+
+  it('does not repeat an inclination discrepancy the project already reports', () => {
+    useProjectStore.setState({
+      warnings: [warning({ code: 'PITCH_DEVIATION', message: 'backend inclination text' })] as never,
+    });
+    // Legs 30 apart trip the editor's own inclination check too.
+    render(
+      <ShotTableEditor
+        shots={[shot({ pitch_in: -10, pitch_out: 20 })]}
+        onShotChange={vi.fn()}
+        onAddShot={vi.fn()}
+        onDeleteShot={vi.fn()}
+        lineId={7}
+      />
+    );
+    const title = screen.getByTestId('shot-warning-0').getAttribute('title') ?? '';
+    expect(title).toContain('backend inclination text');
+    expect(title).not.toContain('Pitch in/out differs');
   });
 
   it('still runs its own checks for a row the project has never seen', () => {
@@ -261,7 +280,7 @@ describe('ShotTableEditor warning column', () => {
         onShotChange={vi.fn()}
         onAddShot={vi.fn()}
         onDeleteShot={vi.fn()}
-        sectionId={7}
+        lineId={7}
       />
     );
     expect(screen.getByTestId('shot-warning-0').getAttribute('title')).toContain(

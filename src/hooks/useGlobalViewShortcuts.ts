@@ -18,6 +18,7 @@
  */
 
 import { useEffect, useRef, useCallback, type Dispatch, type SetStateAction } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useGlobalViewStore } from '../store/globalViewStore';
 import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
@@ -97,8 +98,14 @@ export function useGlobalViewShortcuts({
   handleProjectOpen,
   handleRemoveFromRecent,
 }: UseGlobalViewShortcutsOptions): void {
-  const { clearSelection, selectSystem, setSelectedSystems } = useGlobalViewStore();
-  const { config } = useProjectStore();
+  const { clearSelection, selectSystem, setSelectedSystems } = useGlobalViewStore(
+    useShallow((s) => ({
+      clearSelection: s.clearSelection,
+      selectSystem: s.selectSystem,
+      setSelectedSystems: s.setSelectedSystems,
+    })),
+  );
+  const config = useProjectStore((s) => s.config);
 
   // File shortcut map - config-aware, updated when config changes
   const fileShortcutMapRef = useRef(buildFileShortcutMap(defaultConfig.shortcuts));

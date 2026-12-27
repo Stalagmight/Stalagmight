@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest';
 import {
   EDIT_DISABLED,
   EDIT_REVERIFY_DIVERGED,
+  READ_ONLY_FILE,
   isEditDisabledError,
+  isEditRefusalError,
   isReverifyDivergedError,
 } from '../editErrors';
 
@@ -40,5 +42,20 @@ describe('isReverifyDivergedError', () => {
     expect(isReverifyDivergedError('Some other failure')).toBe(false);
     expect(isReverifyDivergedError(null)).toBe(false);
     expect(isReverifyDivergedError(undefined)).toBe(false);
+  });
+});
+
+describe('isEditRefusalError', () => {
+  it('matches all store-handled read-only and lock-loss refusals', () => {
+    expect(isEditRefusalError(`${EDIT_DISABLED}: read-only`)).toBe(true);
+    expect(isEditRefusalError(`${READ_ONLY_FILE}: newer file`)).toBe(true);
+    expect(isEditRefusalError(`${EDIT_REVERIFY_DIVERGED}: lock lost`)).toBe(true);
+  });
+
+  it('is false for non-refusal errors, empty string, null, and undefined', () => {
+    expect(isEditRefusalError('Validation failed')).toBe(false);
+    expect(isEditRefusalError('')).toBe(false);
+    expect(isEditRefusalError(null)).toBe(false);
+    expect(isEditRefusalError(undefined)).toBe(false);
   });
 });

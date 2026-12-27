@@ -90,7 +90,7 @@ beforeEach(() => {
         location: null,
         file_path: '/cache/dirty.stalx',
         modified_at: '2026-07-26T00:00:00Z',
-        section_count: 1,
+        line_count: 1,
         total_length: 10,
         station_count: 2,
         gps_center: null,
@@ -142,7 +142,7 @@ describe('HeldLockResumeDialog local-edit join (#270)', () => {
 
     await userEvent.click(await screen.findByTestId(`speleodb-held-lock-continue-${DIRTY}`));
 
-    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx'));
+    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx', { acquireLock: false }));
     await waitFor(() =>
       expect(invokeIpcMock.mock.calls.some((c) => c[0] === 'speleodb_start_editing')).toBe(true),
     );
@@ -168,6 +168,25 @@ describe('HeldLockResumeDialog local-edit join (#270)', () => {
       expect(invokeIpcMock.mock.calls.some((c) => c[0] === 'speleodb_start_editing')).toBe(true),
     );
     expect(loadProjectMock).not.toHaveBeenCalled();
+  });
+
+  // `isDirty` is only the frontend's edits. Injection: gate on it alone again and
+  // the project is replaced without a word.
+  it('refuses to open over unsaved changes only the backend knows of', async () => {
+    useProjectStore.setState({ project: { file_path: '/other/old.stalx' } as never, isDirty: false });
+    const showToast = vi.fn();
+    useUIStore.setState({ showToast });
+    wireIpc({ [DIRTY]: local({ unpushed: true }), [CLEAN]: local({ unpushed: false }) });
+    const wired = invokeIpcMock.getMockImplementation() as (command: string) => Promise<unknown>;
+    invokeIpcMock.mockImplementation((command: string) =>
+      command === 'has_unsaved_changes' ? Promise.resolve(true) : wired(command));
+    render(<HeldLockResumeDialog />);
+
+    await userEvent.click(await screen.findByTestId(`speleodb-held-lock-continue-${DIRTY}`));
+
+    await waitFor(() => expect(showToast).toHaveBeenCalled());
+    expect(loadProjectMock).not.toHaveBeenCalled();
+    expect(useSpeleoStore.getState().heldLockPromptOpen).toBe(true);
   });
 
   it('refuses to open over a dirty project instead of dropping its in-memory edits', async () => {
@@ -275,7 +294,7 @@ describe('HeldLockResumeDialog local-edit join (#270)', () => {
 
     await userEvent.click(await screen.findByTestId(`speleodb-held-lock-continue-${DIRTY}`));
 
-    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx'));
+    await waitFor(() => expect(loadProjectMock).toHaveBeenCalledWith('/cache/dirty.stalx', { acquireLock: false }));
     await waitFor(() =>
       expect(invokeIpcMock.mock.calls.some((c) => c[0] === 'speleodb_start_editing')).toBe(true),
     );

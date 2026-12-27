@@ -4,6 +4,8 @@ import { useProjectStore } from '../store/projectStore';
 interface PendingReloadConfirm {
   /** The project the question is about; the dialog withdraws it if that project leaves. */
   path: string;
+  /** Asked again: the project changed after the last answer, which did nothing. */
+  changed: boolean;
   resolve: (discard: boolean) => void;
 }
 
@@ -24,14 +26,14 @@ export const useSpeleoReloadConfirm = create<{ pending: PendingReloadConfirm | n
  * Ask whether to discard local work and reload. Resolves `true` only on an
  * explicit "Discard changes"; every other ending (Cancel, Escape, the close
  * button, a superseding request, the project closing) resolves `false`, so the
- * caller keeps the work.
+ * caller keeps the work. `changed` says why the question is back (#840 S7).
  */
-export function confirmSpeleoReloadDiscard(): Promise<boolean> {
+export function confirmSpeleoReloadDiscard(changed = false): Promise<boolean> {
   const path = useProjectStore.getState().project?.file_path;
   if (!path) return Promise.resolve(false);
   useSpeleoReloadConfirm.getState().pending?.resolve(false);
   return new Promise<boolean>((resolve) => {
-    useSpeleoReloadConfirm.setState({ pending: { path, resolve } });
+    useSpeleoReloadConfirm.setState({ pending: { path, changed, resolve } });
   });
 }
 

@@ -1,5 +1,11 @@
 //! Live data-source attribution for tile providers.
 //!
+//! The built-in Mapbox Satellite credit is fixed (Mapbox publishes it, with the
+//! logo, as a requirement rather than a live value), so for it this module only
+//! hands the compiled-in links and logo to the frontend. The live part below
+//! exists for ArcGIS services a user adds (the Esri World Imagery template sets
+//! `service_info_url`):
+//!
 //! Esri requires the *names of the sources* behind its imagery to stay visible
 //! wherever that imagery is drawn, and tells integrators to read those names
 //! from the service at runtime rather than hard-coding them, because the list
@@ -20,6 +26,11 @@
 //! The separate "Powered by Esri" notice is carried here too, but only so the
 //! frontend can fetch both in one call - that one is allowed to live behind a
 //! menu or button, and the app credits it in the About dialog.
+//!
+//! TomTom asks the same of its credit (terms cl. 17.3: read it from the
+//! Copyright API), so for TomTom imagery the live text is the caption endpoint's
+//! `copyrightsCaption`, read with the key in its header, plus the imagery
+//! supplier's credit the caption leaves out (`ImageryService::caption_suffix`).
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -28,7 +39,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::tile_providers;
+use crate::tile_providers::{same_origin, AttributionLink, TileProvider};
 
 /// HTTP request timeout for the service-metadata fetch.
 ///
@@ -85,17 +96,27 @@ pub struct TileAttribution {
     pub notice: Option<String>,
     /// Brand URL for `notice`.
     pub notice_url: Option<String>,
+    /// `text` as linked parts, when the provider requires links (Mapbox). Empty
+    /// for a provider whose credit is plain text.
+    #[serde(default)]
+    pub links: Vec<AttributionLink>,
+    /// A logo the provider requires on the map (`"mapbox"`), if any.
+    #[serde(default)]
+    pub logo: Option<String>,
     /// `true` when `text` came from the provider's live service metadata,
     /// `false` when it is the compiled-in fallback.
     pub live: bool,
 }
 
 /// Service-metadata response. ArcGIS returns a large document; the only field
-/// that matters here is the copyright line.
+/// that matters here is the copyright line. A TomTom caption carries it as
+/// `copyrightsCaption`.
 #[derive(Deserialize)]
 struct ServiceInfo {
     #[serde(rename = "copyrightText")]
     copyright_text: Option<String>,
+    #[serde(rename = "copyrightsCaption")]
+    copyrights_caption: Option<String>,
 }
 
 /// What the cache remembers about one provider.
@@ -112,19 +133,33 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Read `copyrightText` from a provider's service-metadata endpoint.
-fn fetch_copyright_text(url: &str) -> Result<String, String> {
+/// Read the credit from a provider's service-metadata or caption endpoint,
+/// sending `key_header` (name, key) with the request when given.
+fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<String, String> {
     tracing::debug!(url = %url, "Fetching tile attribution");
 
+    // A key in a header rides along on a redirect, to whatever host it names
+    // (ureq strips only `Authorization` and `Cookie`), so a keyed request
+    // follows none: the 3xx is refused below instead.
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(ATTRIBUTION_FETCH_TIMEOUT))
+        .max_redirects(if key_header.is_some() { 0 } else { 10 })
         .build()
         .new_agent();
 
-    let response = agent
-        .get(url)
+    let mut request = agent.get(url);
+    if let Some((header, key)) = key_header {
+        request = request.header(header, key);
+    }
+    let response = request
         .call()
         .map_err(|e| format!("Attribution network error: {e}"))?;
+    if response.status().is_redirection() {
+        return Err(format!(
+            "Attribution endpoint redirected ({}); not following it with the key",
+            response.status().as_u16()
+        ));
+    }
 
     let body = response
         .into_body()
@@ -148,6 +183,8 @@ fn parse_copyright_text(body: &[u8]) -> Result<String, String> {
     // `primarySourceName` then puts on the collapsed chip.
     let cleaned: String = info
         .copyright_text
+        .filter(|text| !text.trim().is_empty())
+        .or(info.copyrights_caption)
         .unwrap_or_default()
         .chars()
         .map(|c| if is_display_hostile(c) { ' ' } else { c })
@@ -177,35 +214,72 @@ fn parse_copyright_text(body: &[u8]) -> Result<String, String> {
     Ok(text)
 }
 
-/// Resolve the attribution for `provider_name`.
+/// The attribution for an unknown provider: nothing to credit, but a
+/// well-formed answer rather than an error to render around.
+pub fn unknown_provider_attribution(provider_name: &str) -> TileAttribution {
+    TileAttribution {
+        provider: provider_name.to_string(),
+        text: String::new(),
+        notice: None,
+        notice_url: None,
+        links: Vec::new(),
+        logo: None,
+        live: false,
+    }
+}
+
+/// Resolve the attribution for one provider.
 ///
 /// Blocking: run it off the UI thread. Returns the compiled-in fallback for an
-/// unknown provider, an offline machine, or a provider with no metadata
-/// endpoint - never an error.
-pub fn get_attribution(provider_name: &str) -> TileAttribution {
-    let Some(provider) = tile_providers::get_provider(provider_name) else {
-        // Unknown provider: nothing to attribute, but the caller still gets a
-        // well-formed answer rather than an error to render around.
-        return TileAttribution {
-            provider: provider_name.to_string(),
-            text: String::new(),
-            notice: None,
-            notice_url: None,
-            live: false,
-        };
-    };
-
+/// offline machine, or a provider with no metadata endpoint - never an error.
+pub fn get_attribution(provider: &TileProvider) -> TileAttribution {
     let fallback = |live_text: Option<String>| TileAttribution {
         provider: provider.name.clone(),
         live: live_text.is_some(),
+        // A live string replaces the plain text, so the links (which spell the
+        // compiled-in text) only travel with the compiled-in text.
+        links: if live_text.is_some() {
+            Vec::new()
+        } else {
+            provider.attribution_links.clone()
+        },
         text: live_text.unwrap_or_else(|| provider.attribution.clone()),
         notice: provider.attribution_notice.clone(),
         notice_url: provider.attribution_url.clone(),
+        logo: provider.attribution_logo.clone(),
     };
 
-    let Some(url) = provider.service_info_url.as_ref() else {
+    // A provider that cannot draw imagery needs no credit refreshed, and a
+    // keyed caption request without the key would only be refused.
+    if !provider.available() {
+        return fallback(None);
+    }
+    let caption = provider.service.and_then(|s| s.caption_url);
+    let Some(url) = caption.or(provider.service_info_url.as_deref()) else {
         return fallback(None);
     };
+    // The caption is read with the tile key, and only from the tile endpoint's
+    // own origin: a key given for one host is not handed to another.
+    let key_header = provider
+        .key_header_value()
+        .filter(|_| caption.is_some() && same_origin(url, &provider.url_template));
+    let suffix = caption
+        .and(provider.service.and_then(|s| s.caption_suffix))
+        .unwrap_or_default();
+    let fallback = |live_text: Option<String>| fallback(live_text.map(|text| text + suffix));
+
+    // Keyed by provider AND endpoint: a custom provider keeps its id while the
+    // user edits it, and the old endpoint's answer must not outlive the edit.
+    // And by the key a caption is read with, so correcting a wrong one does not
+    // wait out the failure it got (a hash: this map is in memory only, but it
+    // need not hold the key itself).
+    let key_revision = key_header.map_or(0, |(_, key)| {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    });
+    let cache_key = format!("{}\n{url}\n{key_revision:016x}", provider.name);
 
     // Cache hit, or a recent failure we agreed not to retry yet.
     {
@@ -213,7 +287,7 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
         // holds nothing that cannot be re-fetched, so treat it as a miss rather
         // than propagating the panic into every future call.
         if let Ok(guard) = cache().lock() {
-            match guard.get(&provider.name) {
+            match guard.get(&cache_key) {
                 Some(CacheEntry::Live { text, fetched_at })
                     if fetched_at.elapsed() < ATTRIBUTION_TTL =>
                 {
@@ -229,11 +303,11 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
         }
     }
 
-    match fetch_copyright_text(url) {
+    match fetch_copyright_text(url, key_header) {
         Ok(text) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
-                    provider.name.clone(),
+                    cache_key,
                     CacheEntry::Live {
                         text: text.clone(),
                         fetched_at: Instant::now(),
@@ -246,7 +320,7 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
         Err(e) => {
             if let Ok(mut guard) = cache().lock() {
                 guard.insert(
-                    provider.name.clone(),
+                    cache_key,
                     CacheEntry::Failed {
                         failed_at: Instant::now(),
                     },
@@ -266,6 +340,69 @@ pub fn get_attribution(provider_name: &str) -> TileAttribution {
 #[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keyed_caption_request_does_not_follow_a_redirect() {
+        use crate::test_http::{ok, redirect_to, LoopbackServer};
+        let elsewhere = LoopbackServer::start(ok(
+            "application/json",
+            br#"{"copyrightsCaption":"(c) Elsewhere"}"#,
+        ));
+        let origin = LoopbackServer::start(redirect_to(&format!("{}/caption", elsewhere.url())));
+        let result = fetch_copyright_text(
+            &format!("{}/caption", origin.url()),
+            Some(("TomTom-Api-Key", "<your_api_key_here>")),
+        );
+        assert!(result.unwrap_err().contains("302"));
+        assert!(origin.requests()[0].contains("tomtom-api-key"));
+        assert!(elsewhere.requests().is_empty());
+
+        // Without a key there is nothing to leak, and a redirect is followed.
+        let followed = fetch_copyright_text(&format!("{}/caption", origin.url()), None);
+        assert_eq!(followed.unwrap(), "(c) Elsewhere");
+        assert!(elsewhere
+            .requests()
+            .iter()
+            .all(|head| !head.contains("tomtom-api-key")));
+    }
+
+    #[test]
+    fn an_empty_copyright_text_does_not_hide_a_caption() {
+        let body = br#"{"copyrightText":" ","copyrightsCaption":"(c) TomTom"}"#;
+        assert_eq!(parse_copyright_text(body).unwrap(), "(c) TomTom");
+    }
+
+    #[test]
+    fn parses_a_tomtom_caption() {
+        let body =
+            br#"{"formatVersion":"0.0.1","copyrightsCaption":"\u00a9TomTom, \u00a9OpenStreetMap"}"#;
+        assert_eq!(
+            parse_copyright_text(body).unwrap(),
+            "\u{a9}TomTom, \u{a9}OpenStreetMap"
+        );
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_and_host_only() {
+        assert!(same_origin(
+            "https://api.tomtom.com/maps/orbis/copyrights/caption?apiVersion=2",
+            "https://API.tomtom.com/maps/orbis/display/satellite/tile/{z}/{x}/{y}"
+        ));
+        assert!(!same_origin(
+            "https://api.tomtom.com/caption",
+            "http://api.tomtom.com/tile"
+        ));
+        assert!(!same_origin(
+            "https://caption.example.com/",
+            "https://api.tomtom.com/tile"
+        ));
+        assert!(!same_origin("not a url", "not a url"));
+        // The host is what follows any `user@`: that cannot pass for another.
+        assert!(!same_origin(
+            "https://api.tomtom.com@evil.example/caption",
+            "https://api.tomtom.com/tile"
+        ));
+    }
 
     #[test]
     fn parses_copyright_text() {
@@ -303,32 +440,55 @@ mod tests {
 
     #[test]
     fn unknown_provider_yields_empty_attribution_not_an_error() {
-        let attribution = get_attribution("no_such_provider_12345");
+        let attribution = unknown_provider_attribution("no_such_provider_12345");
         assert_eq!(attribution.provider, "no_such_provider_12345");
         assert!(attribution.text.is_empty());
         assert!(attribution.notice.is_none());
         assert!(!attribution.live);
     }
 
-    /// The fallback is the thing that renders offline, so it has to be a real
-    /// attribution on its own - not a placeholder waiting for the network.
+    /// Mapbox's credit is the fixed one it publishes: no network call, the
+    /// four links and the logo, every time.
     #[test]
-    fn esri_fallback_names_the_sources() {
-        let provider = tile_providers::get_provider("esri").unwrap();
-        assert!(provider.attribution.contains("Esri"));
-        assert!(provider.attribution.starts_with("Source:"));
-        assert_eq!(
-            provider.attribution_notice.as_deref(),
-            Some("Powered by Esri")
-        );
-        assert_eq!(
-            provider.attribution_url.as_deref(),
-            Some("https://www.esri.com")
-        );
-        assert!(provider
-            .service_info_url
-            .as_ref()
-            .is_some_and(|u| u.contains("f=json")));
+    fn mapbox_attribution_is_compiled_in_with_links_and_logo() {
+        let provider =
+            crate::tile_providers::builtin(crate::tile_providers::MAPBOX_PROVIDER).unwrap();
+        let attribution = get_attribution(provider);
+        assert!(!attribution.live);
+        assert_eq!(attribution.text, provider.attribution);
+        assert_eq!(attribution.links.len(), 4);
+        assert_eq!(attribution.logo.as_deref(), Some("mapbox"));
+        assert!(attribution.notice.is_none());
+    }
+
+    /// A custom provider with no metadata endpoint is credited with exactly
+    /// what the user typed, as plain text.
+    #[test]
+    fn a_custom_provider_is_credited_with_its_own_text() {
+        let provider =
+            crate::tile_providers::from_custom(&crate::config::CustomTileProviderConfig {
+                preset: None,
+                cache_enabled: true,
+                cache_ttl_days: None,
+                id: "custom-a".to_string(),
+                name: "Imagery".to_string(),
+                url_template: "https://t.example.com/{z}/{x}/{y}".to_string(),
+                api_key: String::new(),
+                attribution: "(c) Somebody".to_string(),
+                tile_size: 256,
+                min_zoom: 0,
+                max_zoom: 19,
+                attribution_notice: Some("Powered by Somebody".to_string()),
+                attribution_url: Some("https://somebody.example.com".to_string()),
+                service_info_url: None,
+                tilemap_url_template: None,
+            });
+        let attribution = get_attribution(&provider);
+        assert_eq!(attribution.provider, "custom-a");
+        assert_eq!(attribution.text, "(c) Somebody");
+        assert!(attribution.links.is_empty());
+        assert!(attribution.logo.is_none());
+        assert_eq!(attribution.notice.as_deref(), Some("Powered by Somebody"));
     }
 
     #[test]
@@ -338,6 +498,8 @@ mod tests {
             text: "Source: Esri".to_string(),
             notice: Some("Powered by Esri".to_string()),
             notice_url: Some("https://www.esri.com".to_string()),
+            links: Vec::new(),
+            logo: None,
             live: true,
         };
         let json = serde_json::to_value(&attribution).unwrap();

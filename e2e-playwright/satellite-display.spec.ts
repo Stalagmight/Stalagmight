@@ -240,22 +240,17 @@ test.describe('Satellite Display', () => {
      * The requirement these cover is display, not data. Every map in the app was
      * built with `attributionControl: false`, so the source string above was
      * present on the raster source and rendered nowhere - imagery drawn with no
-     * attribution at all. Esri requires the source names to be visible for as
-     * long as the imagery is, and permits "Powered by Esri" to live behind a
-     * button instead: https://developers.arcgis.com/documentation/esri-and-data-attribution/interactive-maps/
+     * attribution at all. Esri requires its data sources to be credited on any
+     * map showing its tiles. (map-providers.spec.ts covers Mapbox's logo.)
      */
-    test('shows the imagery source names on the map while satellite is on', async ({ page }) => {
+    test('shows the Esri credit on the map while satellite is on', async ({ page }) => {
       await setSatellite(page, true);
       await waitForMapLayer(page, 'satellite-tiles');
 
       await expect(page.getByTestId('map-attribution-text')).toBeVisible({ timeout: 5000 });
       // The mocked backend answers as an offline one would, so this is the
-      // compiled-in fallback - which is exactly the string that has to hold up
-      // in the field.
-      await expect(page.getByTestId('map-attribution-text')).toContainText('Esri');
-      await expect(page.getByTestId('map-attribution-text')).toContainText(
-        'and the GIS User Community',
-      );
+      // compiled-in credit - which is exactly what has to hold up in the field.
+      await expect(page.getByTestId('map-attribution-text')).toContainText('Source: Esri, Vantor');
     });
 
     test('removes the attribution when the imagery is switched off', async ({ page }) => {
@@ -268,20 +263,17 @@ test.describe('Satellite Display', () => {
       await expect(page.getByTestId('map-attribution')).toBeHidden();
     });
 
-    test('keeps the "Powered by Esri" notice off the map and in About', async ({ page }) => {
+    test('names the imagery provider and its credit in About', async ({ page }) => {
       await setSatellite(page, true);
       await expect(page.getByTestId('map-attribution')).toBeVisible({ timeout: 5000 });
-      await expect(page.getByTestId('map-attribution')).not.toContainText('Powered by');
 
       await openSettingsFromMenu(page);
       await page.getByTestId('settings-about-button').click();
       await expect(page.getByTestId('about-dialog')).toBeVisible({ timeout: 5000 });
 
-      const notice = page.getByTestId('about-imagery-notice-link');
-      await expect(notice).toBeVisible();
-      await expect(notice).toHaveText('Powered by Esri');
-      await expect(notice).toHaveAttribute('href', 'https://www.esri.com');
-      await expect(page.getByTestId('about-imagery-sources')).toContainText('Esri');
+      await expect(page.getByTestId('about-imagery-provider')).toHaveText('Esri World Imagery');
+      await expect(page.getByTestId('about-imagery-notice-link')).toHaveText('Powered by Esri');
+      await expect(page.getByTestId('about-imagery-sources')).toContainText('Vantor');
     });
 
     test('should render satellite layer below survey data (z-order)', async ({ page }) => {
@@ -302,7 +294,7 @@ test.describe('Satellite Display', () => {
       // Satellite should be near the beginning (low index = rendered first = below)
       expect(satelliteIndex).toBeGreaterThanOrEqual(0);
       // If there are survey layers, satellite should be below them
-      const surveyLayerIndex = layerOrder.findIndex((id: string) => id.includes('survey') || id.includes('section') || id.includes('shot'));
+      const surveyLayerIndex = layerOrder.findIndex((id: string) => id.includes('survey') || id.includes('line') || id.includes('shot'));
       if (surveyLayerIndex >= 0) {
         expect(satelliteIndex).toBeLessThan(surveyLayerIndex);
       }
@@ -311,7 +303,7 @@ test.describe('Satellite Display', () => {
 
   /**
    * Cache Status tests require navigating back to GlobalView and opening Settings.
-   * These tests are marked .fixme because the mock project always has sections and
+   * These tests are marked .fixme because the mock project always has lines and
    * triggers the unsaved-changes dialog with timing issues. The cache functionality
    * is tested in e2e-playwright/ui-components.spec.ts via Settings tests from GlobalView.
    */

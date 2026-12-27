@@ -4,7 +4,7 @@
  * the user already focused inside the dialog - under jsdom's ~16ms rAF the
  * callback fired mid-userEvent.type(), blurred the input between the click
  * and the keystroke, and the typed text was lost (the flaky
- * SectionAdjustDialog "can clear a typed value" failure).
+ * LineAdjustDialog "can clear a typed value" failure).
  *
  * The rAF is stubbed and fired by hand so both orderings are deterministic
  * (prove-the-guard-via-injection): with focus on an inner control the
@@ -106,5 +106,28 @@ describe('DialogWrapper initial-focus rAF (#289)', () => {
     // heuristic would run against the (inert) main content and pull focus
     // out of the confirm overlay.
     expect(alertWrapper).toHaveFocus();
+  });
+
+  it('skips aria-disabled primary action buttons when choosing initial focus', () => {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(
+      () => [{ width: 80, height: 32, top: 0, left: 0, right: 80, bottom: 32 }] as unknown as DOMRectList,
+    );
+    try {
+      render(
+        <DialogWrapper title="Read-only focus test" onClose={() => {}}>
+          <button type="button" data-testid="cancel-btn">Cancel</button>
+          <button type="button" data-primary-action="" aria-disabled="true" data-testid="save-btn">
+            Save
+          </button>
+        </DialogWrapper>,
+      );
+
+      rafCallbacks.forEach((cb) => cb(0));
+
+      expect(screen.getByTestId('save-btn')).not.toHaveFocus();
+      expect(screen.getByTestId('cancel-btn')).toHaveFocus();
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 });

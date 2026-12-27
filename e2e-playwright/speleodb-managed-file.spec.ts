@@ -151,3 +151,42 @@ test.describe('Save a Copy on a managed project', () => {
     await expect(page.getByTestId('map-canvas')).toBeVisible();
   });
 });
+
+test('Save as an unmanaged file lands on the chosen file and leaves no managed copy behind', async ({ page }) => {
+  await setupMockedPage(page);
+  await createProject(page, 'Managed Cave');
+  const managedPath = await page.evaluate(() => {
+    const w = window as unknown as {
+      __MOCK_SET_PROJECT_IS_REMOTE__: (remote: boolean) => void;
+      __MOCK_IPC_OVERRIDES__?: Record<string, unknown>;
+      __DETACHED_COPIES__?: unknown[];
+      __TAURI_INTERNALS__: { invoke: (cmd: string, args?: unknown, options?: unknown) => Promise<unknown> };
+      __E2E_TEST__: {
+        projectStore: { getState: () => { project: { file_path: string | null } | null } };
+        speleoStore: { getState: () => { setLinkOnOpen: (a: { permission: string | null }) => void } };
+        uiStore: { getState: () => { openDialog: (d: string, data?: unknown) => void } };
+      };
+    };
+    w.__MOCK_SET_PROJECT_IS_REMOTE__(true);
+    const removed: unknown[] = [];
+    w.__DETACHED_COPIES__ = removed;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.__TAURI_INTERNALS__.invoke = (cmd, args, options) => {
+      if (cmd === 'speleodb_unlink') w.__MOCK_SET_PROJECT_IS_REMOTE__(false);
+      if (cmd === 'speleodb_remove_detached_copy') removed.push(args);
+      return invoke(cmd, args, options);
+    };
+    w.__E2E_TEST__.speleoStore.getState().setLinkOnOpen({ permission: 'READ_AND_WRITE' });
+    w.__E2E_TEST__.uiStore.getState().openDialog('speleodb-divergence');
+    return w.__E2E_TEST__.projectStore.getState().project?.file_path ?? null;
+  });
+  await page.getByTestId('speleodb-divergence-save-copy').click();
+
+  const toast = page.locator('[data-testid="toast"][data-toast-key="speleodb-unlinked-copy"]');
+  await expect(toast).toHaveCount(1);
+  await expect(toast).toContainText('Saved to /mock/saved-project.stalx and opened it');
+  await expect(toast).not.toContainText('still working on');
+  await expect(page.getByTestId('speleodb-divergence-dialog')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() =>
+    (window as unknown as { __DETACHED_COPIES__: unknown[] }).__DETACHED_COPIES__)).toEqual([{ path: managedPath }]);
+});

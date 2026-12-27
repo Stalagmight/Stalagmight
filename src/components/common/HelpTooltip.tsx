@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { tooltipPosition } from './Tooltip';
+
+/** Default max width of a help tooltip bubble (`max-w-72` = 288px). */
+const HELP_TOOLTIP_MAX_WIDTH_PX = 288;
+const HELP_TOOLTIP_MARGIN_PX = 8;
 
 interface HelpTooltipProps {
   text: string;
@@ -51,42 +56,28 @@ export function HelpTooltip({
   const [isFocused, setIsFocused] = useState(false);
   const [isPinned, setIsPinned] = useState(false);
   const isVisible = isHovered || isFocused || isPinned;
-  const [position, setPosition] = useState({
-    left: 0,
-    top: 0,
-    transform: 'translate(-50%, -100%)',
-  });
+  const [position, setPosition] = useState<{
+    left: number;
+    top: number;
+    transform: string;
+    maxWidth: number;
+  } | null>(null);
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
-    if (!trigger) return;
-
-    const triggerRect = trigger.getBoundingClientRect();
     const tooltipEl = tooltipRef.current;
-    const margin = 8;
+    if (!trigger || !tooltipEl) return;
 
-    let left = triggerRect.left + triggerRect.width / 2;
-    let top = triggerRect.top - 10;
-    let transform = 'translate(-50%, -100%)';
-
-    if (tooltipEl) {
-      const tooltipRect = tooltipEl.getBoundingClientRect();
-      const halfWidth = tooltipRect.width / 2;
-
-      if (left - halfWidth < margin) {
-        left = margin + halfWidth;
-      } else if (left + halfWidth > window.innerWidth - margin) {
-        left = window.innerWidth - margin - halfWidth;
-      }
-
-      // If there isn't enough room above, place below the icon.
-      if (top - tooltipRect.height < margin) {
-        top = triggerRect.bottom + 10;
-        transform = 'translate(-50%, 0)';
-      }
-    }
-
-    setPosition({ left, top, transform });
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const maxWidth = Math.min(HELP_TOOLTIP_MAX_WIDTH_PX, Math.max(0, viewport.width - 2 * HELP_TOOLTIP_MARGIN_PX));
+    tooltipEl.style.maxWidth = `${maxWidth}px`;
+    const next = tooltipPosition(
+      'above',
+      trigger.getBoundingClientRect(),
+      tooltipEl.getBoundingClientRect(),
+      viewport,
+    );
+    setPosition({ ...next, maxWidth });
   }, []);
 
   // Deterministic full close, used by every dismiss path (Escape, outside
@@ -102,20 +93,22 @@ export function HelpTooltip({
   }, []);
 
   useLayoutEffect(() => {
-    if (!isVisible) return;
+    if (!isVisible) {
+      setPosition(null);
+      return;
+    }
 
-    const rafId = requestAnimationFrame(updatePosition);
+    updatePosition();
     const reposition = () => updatePosition();
 
     window.addEventListener('resize', reposition);
     window.addEventListener('scroll', reposition, true);
 
     return () => {
-      cancelAnimationFrame(rafId);
       window.removeEventListener('resize', reposition);
       window.removeEventListener('scroll', reposition, true);
     };
-  }, [isVisible, updatePosition]);
+  }, [isVisible, text, updatePosition]);
 
   // A pinned tooltip has no trigger/hover/focus tie left to dismiss it, so it
   // needs its own outside-dismiss: a pointerdown outside the trigger/tooltip,
@@ -168,11 +161,22 @@ export function HelpTooltip({
             ref={tooltipRef}
             id={tooltipId}
             className={`pointer-events-none fixed z-[10000] max-w-72 rounded border border-border bg-panel-90 px-3 py-2 text-sm leading-snug text-text-primary shadow-lg whitespace-pre-line ${tooltipClassName}`}
-            style={{
-              left: `${position.left}px`,
-              top: `${position.top}px`,
-              transform: position.transform,
-            }}
+            style={
+              position
+                ? {
+                    left: `${position.left}px`,
+                    top: `${position.top}px`,
+                    transform: position.transform,
+                    maxWidth: `${position.maxWidth}px`,
+                    visibility: 'visible',
+                  }
+                : {
+                    left: '0px',
+                    top: '0px',
+                    maxWidth: `min(${HELP_TOOLTIP_MAX_WIDTH_PX}px, calc(100vw - ${HELP_TOOLTIP_MARGIN_PX * 2}px))`,
+                    visibility: 'hidden',
+                  }
+            }
             role="tooltip"
             data-testid={tooltipTestId}
           >

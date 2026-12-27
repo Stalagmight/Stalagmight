@@ -8,7 +8,7 @@ import { recoveryBackupItems } from './helpers/testIds';
  * Tests the recovery flow when a project file fails integrity checks:
  * - Dialog renders with three recovery options
  * - "Attempt Repair" triggers repair IPC and shows result
- * - "Restore from Backup" lists backups and allows selection
+ * - "Restore from Backup" lists backups in words; a row only selects, Restore restores
  * - "Export Salvageable Data" triggers salvage export
  * - Cancel closes the dialog
  * - Error states in each recovery path
@@ -21,7 +21,8 @@ async function openRecoveryDialog(page: Page, errorMessage?: string): Promise<vo
       if (!e2e) return;
       e2e.uiStore.getState().openDialog('corruption-recovery', {
         corruptPath: '/mock/corrupt-project.stalx',
-        errorMessage: errorMsg ?? 'Database integrity check failed: index corruption detected.',
+        errorMessage:
+          errorMsg ?? 'The project breaks an invariant and cannot be opened normally: shot 3 of line Main ends at an unknown station.',
       });
     },
     { errorMsg: errorMessage },
@@ -36,30 +37,34 @@ function setupRecoveryMocks(page: Page): Promise<void> {
 
     overrides.attempt_repair = {
       success: true,
-      message: 'Repair complete. REINDEX and VACUUM applied successfully.',
+      message:
+        'Repair succeeded: 1 fix(es): dropped a closure to an unknown station. The damaged original is kept as corrupt-project.stalx.backup.',
     };
 
     overrides.list_backups = [
       {
-        path: '/mock/corrupt-project.stalx.bak.1',
-        modifiedAt: '2026-02-05 14:30:00',
+        path: '/mock/corrupt-project.stalx.backup.1',
+        modifiedAt: '2026-02-05T14:30:00.000Z',
         sizeBytes: 51200,
+        kind: 'backup',
       },
       {
-        path: '/mock/corrupt-project.stalx.bak.2',
-        modifiedAt: '2026-02-04 10:15:00',
+        path: '/mock/app-data/backups/corrupt-project.0123456789ab.20260204T101500.123456789Z.pre-v2.stalx',
+        modifiedAt: '2026-02-04T10:15:00.000Z',
         sizeBytes: 48000,
+        kind: 'pre_upgrade',
       },
     ];
 
     overrides.restore_from_backup = 'File restored successfully from backup.';
 
+    overrides.save_salvaged_data = null;
     overrides.export_salvageable_data = {
-      sectionCount: 3,
+      lineCount: 3,
       shotCount: 42,
       mergeCount: 2,
-      fullProjectJson: '{"sections": []}',
-      sectionsJson: '[]',
+      fullProjectJson: '{"lines": []}',
+      linesJson: '[]',
       errors: [],
     };
 
@@ -74,6 +79,8 @@ function clearRecoveryMocks(page: Page): Promise<void> {
     delete overrides.list_backups;
     delete overrides.restore_from_backup;
     delete overrides.export_salvageable_data;
+    delete overrides.save_salvaged_data;
+    delete overrides['plugin:dialog|save'];
     (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
   });
 }
@@ -93,7 +100,7 @@ test.describe('Corruption Recovery Dialog', () => {
 
     const dialog = page.getByTestId('corruption-recovery-dialog');
     await expect(dialog).toContainText('File Corruption Detected');
-    await expect(dialog).toContainText('integrity check failed');
+    await expect(dialog).toContainText('cannot be opened normally');
   });
 
   test('dialog shows three recovery action buttons', async ({ page }) => {
@@ -109,7 +116,8 @@ test.describe('Corruption Recovery Dialog', () => {
 
     const repairBtn = page.getByTestId('recovery-attempt-repair');
     await expect(repairBtn).toContainText('Attempt Repair');
-    await expect(repairBtn).toContainText('REINDEX');
+    await expect(repairBtn).toContainText('Keeps a copy of the damaged file');
+    await expect(repairBtn).not.toContainText('REINDEX');
   });
 
   test('Restore from Backup button has description text', async ({ page }) => {
@@ -147,7 +155,7 @@ test.describe('Corruption Recovery Dialog', () => {
     // Should show result with success message
     const dialog = page.getByTestId('corruption-recovery-dialog');
     await expect(dialog).toContainText('Repair Succeeded', { timeout: 5000 });
-    await expect(dialog).toContainText('REINDEX and VACUUM');
+    await expect(dialog).toContainText('The damaged original is kept');
 
     // Should have "Open Project" button on success
     await expect(dialog.getByRole('button', { name: /Open Project/i })).toBeVisible();
@@ -160,29 +168,38 @@ test.describe('Corruption Recovery Dialog', () => {
 
     // Should show backup list
     const dialog = page.getByTestId('corruption-recovery-dialog');
-    await expect(dialog).toContainText('Select a backup', { timeout: 5000 });
+    await expect(dialog).toContainText('Choose the copy to put back', { timeout: 5000 });
 
     // Should show backup items
     const backupItems = recoveryBackupItems(page);
     await expect(backupItems).toHaveCount(2);
 
-    // Should show filenames and dates
-    await expect(dialog).toContainText('.bak.1');
-    await expect(dialog).toContainText('.bak.2');
+    // Each copy in words, its file name in the row's tooltip
+    await expect(page.getByTestId('recovery-backup-row-0')).toContainText('Backup');
+    await expect(page.getByTestId('recovery-backup-row-0')).toHaveAttribute('title', 'corrupt-project.stalx.backup.1');
+    await expect(page.getByTestId('recovery-backup-row-1')).toContainText('Original before the upgrade to the new format');
+    await expect(page.getByTestId('recovery-backup-row-1')).toContainText('Feb 4, 2026');
   });
 
-  test('clicking a backup triggers restore and shows success', async ({ page }) => {
+  test('picking a backup asks first, and Restore restores it', async ({ page }) => {
     await openRecoveryDialog(page);
 
     await page.getByTestId('recovery-restore-backup').click();
 
     // Wait for backup list
     const dialog = page.getByTestId('corruption-recovery-dialog');
-    await expect(dialog).toContainText('Select a backup', { timeout: 5000 });
+    await expect(dialog).toContainText('Choose the copy to put back', { timeout: 5000 });
+    await expect(page.getByTestId('recovery-backup-restore')).toBeDisabled();
 
-    // Click first backup
+    // Click first backup: it is selected, nothing is restored yet
     const firstBackup = recoveryBackupItems(page).first();
     await firstBackup.click();
+    await expect(firstBackup).toBeChecked();
+    await expect(page.getByTestId('recovery-backup-confirm')).toContainText(
+      'Replace the damaged corrupt-project.stalx with this copy? The damaged file is kept as corrupt-project.stalx.pre-restore',
+    );
+    await expect(dialog).not.toContainText('Restore Succeeded');
+    await page.getByTestId('recovery-backup-restore').click();
 
     // Should show restore success
     await expect(dialog).toContainText('Restore Succeeded', { timeout: 5000 });
@@ -195,7 +212,7 @@ test.describe('Corruption Recovery Dialog', () => {
     await page.getByTestId('recovery-restore-backup').click();
 
     const dialog = page.getByTestId('corruption-recovery-dialog');
-    await expect(dialog).toContainText('Select a backup', { timeout: 5000 });
+    await expect(dialog).toContainText('Choose the copy to put back', { timeout: 5000 });
 
     // Click Back
     await dialog.getByRole('button', { name: /Back/i }).click();
@@ -227,7 +244,8 @@ test.describe('Corruption Recovery Dialog', () => {
       const overrides = (window as any).__MOCK_IPC_OVERRIDES__ ?? {};
       overrides.attempt_repair = {
         success: false,
-        message: 'Database corruption too severe for automatic repair.',
+        message:
+          'Repair could not rebuild the project (too severe: no line decodes). Nothing was changed. Try Restore from Backup or Export Salvageable Data instead.',
       };
       (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
     });
@@ -286,5 +304,85 @@ test.describe('Corruption Recovery Dialog', () => {
 
     const dialog = page.getByTestId('corruption-recovery-dialog');
     await expect(dialog).toContainText('UNIQUE constraint violated');
+  });
+
+  test('successful Attempt Repair refreshes recents and invalidates only the repaired project map cache', async ({ page }) => {
+    const CORRUPT = '/mock/corrupt-project.stalx';
+    const OTHER = '/projects/cave-beta.stalx';
+
+    await page.evaluate(({ corrupt, other }) => {
+      const e2e = (window as any).__E2E_TEST__;
+      const fakeGeom = {
+        origin: [-82.4584, 29.6516],
+        shots: [
+          { from: [-82.4584, 29.6516], to: [-82.457, 29.6516], kind: 'Normal', line_id: 1 },
+        ],
+      };
+      e2e.globalViewStore.setState({
+        geometryStates: new Map([
+          [corrupt, { state: 'error', error: 'Corrupt database' }],
+          [other, { state: 'loaded', geometry: fakeGeom }],
+        ]),
+        geometryData: new Map([[other, fakeGeom]]),
+      });
+
+      const overrides = (window as any).__MOCK_IPC_OVERRIDES__ ?? {};
+      overrides.list_recent_projects = [
+        {
+          name: 'Repaired Project',
+          location: 'Yucatan, Mexico',
+          file_path: corrupt,
+          modified_at: new Date().toISOString(),
+          line_count: 2,
+          total_length: 45.0,
+          gps_center: [-87.4631, 20.2137],
+          gps_bounds: null,
+        },
+        {
+          name: 'Underwater Cave Beta',
+          location: 'Florida, USA',
+          file_path: other,
+          modified_at: new Date(Date.now() - 86400000).toISOString(),
+          line_count: 3,
+          total_length: 820.0,
+          gps_center: [-82.4584, 29.6516],
+          gps_bounds: null,
+        },
+      ];
+      (window as any).__MOCK_IPC_OVERRIDES__ = overrides;
+    }, { corrupt: CORRUPT, other: OTHER });
+
+    await openRecoveryDialog(page);
+    await page.getByTestId('recovery-attempt-repair').click();
+    await expect(page.getByTestId('corruption-recovery-dialog')).toContainText('Repair Succeeded', { timeout: 5000 });
+    await page.getByTestId('recovery-result-close').click();
+
+    const stateAfter = await page.evaluate(({ corrupt, other }) => {
+      const e2e = (window as any).__E2E_TEST__;
+      const gv = e2e.globalViewStore.getState();
+      const recents = e2e.projectStore.getState().recentProjects as Array<{ file_path: string; line_count: number }>;
+      return {
+        corruptState: gv.getLoadingState(corrupt),
+        otherState: gv.getLoadingState(other),
+        otherHasData: gv.geometryData.has(other),
+        repairedEntry: recents.find((p) => p.file_path === corrupt) ?? null,
+      };
+    }, { corrupt: CORRUPT, other: OTHER });
+
+    expect(stateAfter.corruptState).toBe('idle');
+    expect(stateAfter.otherState).toBe('loaded');
+    expect(stateAfter.otherHasData).toBe(true);
+    expect(stateAfter.repairedEntry?.line_count).toBe(2);
+  });
+
+  test('exports recovered JSON and shows the chosen destination', async ({ page }) => {
+    await page.evaluate(() => {
+      (window as any).__MOCK_IPC_OVERRIDES__['plugin:dialog|save'] = '/mock/recovered.json';
+    });
+    await openRecoveryDialog(page);
+    await page.getByTestId('recovery-export-salvage').click();
+    const dialog = page.getByTestId('corruption-recovery-dialog');
+    await expect(dialog).toContainText('Data Exported');
+    await expect(dialog).toContainText('/mock/recovered.json');
   });
 });

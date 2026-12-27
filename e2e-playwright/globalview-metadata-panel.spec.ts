@@ -79,7 +79,7 @@ test.describe('GlobalView Metadata Panel', () => {
       await expect(page.locator('[data-testid="metadata-name"]')).toContainText('Cave System Alpha');
       await expect(page.locator('[data-testid="metadata-location"]')).toContainText('Yucatan, Mexico');
       await expect(page.locator('[data-testid="metadata-file-path"]')).toHaveAttribute('data-full-path', '/projects/cave-alpha.stalx');
-      await expect(page.locator('[data-testid="metadata-sections"]')).toContainText('5');
+      await expect(page.locator('[data-testid="metadata-lines"]')).toContainText('5');
       await expect(page.locator('[data-testid="metadata-length"]')).toBeVisible();
       await expect(page.locator('[data-testid="metadata-gps"]')).toBeVisible();
     });
@@ -304,8 +304,8 @@ test.describe('GlobalView Metadata Panel', () => {
     });
   });
 
-  test.describe('Project Settings button', () => {
-    test('has no Project Settings button (settings live in the open project)', async ({ page }) => {
+  test.describe('Local settings button', () => {
+    test('has no Local settings button (settings live in the open project)', async ({ page }) => {
       const card = page.getByTestId(ALPHA_CARD);
       await card.click();
       await expect(page.locator('[data-testid="metadata-name"]')).toBeVisible();
@@ -314,7 +314,7 @@ test.describe('GlobalView Metadata Panel', () => {
       await expect(open).toBeVisible();
 
       // Per-project settings require opening the project, so the recents panel
-      // no longer offers a Project Settings shortcut.
+      // no longer offers a Local settings shortcut.
       await expect(page.locator('[data-testid="metadata-project-settings-button"]')).toHaveCount(0);
     });
   });

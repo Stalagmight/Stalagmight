@@ -2,11 +2,21 @@ import { dispatchProjectSave } from '../utils/dispatchProjectSave';
 import { requestTopDialogClose } from '../utils/dialogStack';
 import { useEffect, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useUIStore } from '../store/uiStore';
+import { selectEffectiveColorMode } from '../store/displaySelectors';
+import { isEditableMode, useUIStore } from '../store/uiStore';
+import { useDataWorkspaceStore } from '../components/DataWorkspace/store';
+import { stepHeldPaste } from '../store/pastePreviewStore';
 import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
+import { useExportStore } from '../store/exportStore';
 import { useShallow } from 'zustand/react/shallow';
-import { isEditingBlockedNow } from './useEditingBlocked';
+import {
+  isEditingBlockedNow,
+  notifyIfFileReadOnly,
+  projectEditRestrictionNow,
+  projectRestrictionReason,
+} from './useEditingBlocked';
+import { showBlockedNotice } from '../utils/blockedNotice';
 import { isNonInteractiveTool, navigationToolsEnabled } from '../utils/toolUtils';
 import { normalizeShortcut, parseKeyEvent } from '../utils/shortcuts';
 import { runFileShortcutAction } from '../utils/fileShortcutActions';
@@ -16,6 +26,10 @@ import { setSource, trackNav } from '../utils/telemetry';
 import type { ShortcutsConfig, ShortcutFeedback } from '../types/config';
 import { defaultConfig } from '../types/config';
 import { TOAST_KEYS, shortcutToastKey } from '../utils/toastKeys';
+import { lineShotCount } from '../types/survey-data';
+import { findLineById, surveyDataOfStationArray } from '../types/survey-index';
+import { getDeleteShotDialog } from '../utils/contextMenuHelpers';
+import { lockedShotsRefusal } from '../utils/shotRowsDelete';
 
 /**
  * Action types that can be triggered by keyboard shortcuts.
@@ -41,7 +55,7 @@ type ShortcutAction =
   | 'toggle_satellite'
   | 'toggle_station_labels'
   | 'toggle_shot_labels'
-  | 'toggle_section_labels'
+  | 'toggle_line_labels'
   | 'fit_to_bounds'
   | 'zoom_in'
   | 'zoom_out'
@@ -83,7 +97,7 @@ const DISPLAY_TOGGLE_ACTIONS: Partial<Record<ShortcutAction, DisplayToggleKey>> 
   toggle_satellite: 'showSatellite',
   toggle_station_labels: 'showStationLabels',
   toggle_shot_labels: 'showShotData',
-  toggle_section_labels: 'showSectionNames',
+  toggle_line_labels: 'showLineNames',
 };
 
 /**
@@ -97,7 +111,7 @@ const NON_OBVIOUS_ACTIONS: Set<ShortcutAction> = new Set([
   'toggle_satellite',
   'toggle_station_labels',
   'toggle_shot_labels',
-  'toggle_section_labels',
+  'toggle_line_labels',
   // Panel toggles
   'toggle_sections_panel',
   'toggle_detail_panel',
@@ -125,7 +139,7 @@ const ACTION_LABELS: Record<ShortcutAction, string> = {
   toggle_satellite: 'Satellite',
   toggle_station_labels: 'Station IDs',
   toggle_shot_labels: 'Shot labels',
-  toggle_section_labels: 'Section labels',
+  toggle_line_labels: 'Line labels',
   fit_to_bounds: 'Fit to bounds',
   zoom_in: 'Zoom in',
   zoom_out: 'Zoom out',
@@ -153,7 +167,7 @@ const PLACEMENT_MODE_ALLOWED_SHORTCUTS: Set<ShortcutAction> = new Set([
   'toggle_satellite',
   'toggle_station_labels',
   'toggle_shot_labels',
-  'toggle_section_labels',
+  'toggle_line_labels',
   'fit_to_bounds',
   'zoom_in',
   'zoom_out',
@@ -174,6 +188,38 @@ const FULLSCREEN_TABLE_ALLOWED_SHORTCUTS: Set<ShortcutAction> = new Set([
   // Quitting the app is global and must work in every mode (matches the menu Quit).
   'quit',
 ]);
+
+/**
+ * The Data workspace's counterpart of FULLSCREEN_TABLE_ALLOWED_SHORTCUTS. While
+ * Data's map pane is closed there is no map, and while focus is inside the
+ * workspace (the grid, its toolbar, the find bar) the keys belong to the table:
+ * either way every map-aimed shortcut (tools, Display toggles, zoom, fit, the
+ * Survey docks, and Delete / Ctrl+A on the map selection) stands down. Data is
+ * an editable workspace, so the file actions, undo/redo and Export stay. The
+ * grid handles its own Delete (clear cells) and Ctrl+A and calls preventDefault,
+ * which the top-of-handler guard already honours.
+ */
+const DATA_TABLE_ALLOWED_SHORTCUTS: Set<ShortcutAction> = new Set([
+  'save',
+  'save_as',
+  'new_file',
+  'open_file',
+  'import_dmp',
+  'export',
+  'undo',
+  'redo',
+  'quit',
+]);
+
+/**
+ * Whether a key pressed now is aimed at Data's table rather than the map: in
+ * Data with the map pane closed, or with focus inside the Data workspace.
+ */
+export function dataTableOwnsKeys(target: EventTarget | null): boolean {
+  if (useUIStore.getState().appMode !== 'data') return false;
+  if (!useDataWorkspaceStore.getState().mapPaneOpen) return true;
+  return target instanceof Element && target.closest('[data-testid="data-workspace"]') !== null;
+}
 
 /**
  * Determine if a toast should be shown for an action based on feedback preference.
@@ -213,7 +259,7 @@ export function buildShortcutMap(shortcuts: ShortcutsConfig): Map<string, Shortc
     'toggle_satellite',
     'toggle_station_labels',
     'toggle_shot_labels',
-    'toggle_section_labels',
+    'toggle_line_labels',
     'fit_to_bounds',
     'zoom_in',
     'zoom_out',
@@ -299,6 +345,20 @@ function handleZoomOut(zoomStep: number, zoomMin: number): void {
   }
 }
 
+/** Transient map state an Escape clears before it may close the Export workspace. */
+function hasEscapableMapState(s: ReturnType<typeof useUIStore.getState>): boolean {
+  return (
+    s.selection !== null ||
+    s.multiSelection.length > 0 ||
+    s.measureStart !== null ||
+    s.measureEnd !== null ||
+    s.mergeStationA !== null ||
+    s.mergeStationB !== null ||
+    s.commentTarget !== null ||
+    s.moveCommentSource !== null
+  );
+}
+
 export function useKeyboardShortcuts() {
   const { t } = useTranslation();
   const {
@@ -332,7 +392,15 @@ export function useKeyboardShortcuts() {
     showStations: s.showStations,
     showToast: s.showToast,
   })));
-  const { undo, redo, project, stations, config } = useProjectStore();
+  const { undo, redo, project, stations, config } = useProjectStore(
+    useShallow((s) => ({
+      undo: s.undo,
+      redo: s.redo,
+      project: s.project,
+      stations: s.stations,
+      config: s.config,
+    })),
+  );
 
   // Ref for shortcut map - uses ref to avoid stale closures in event handlers
   // Initialize with defaults to handle first render before useEffect runs
@@ -363,6 +431,18 @@ export function useKeyboardShortcuts() {
         if (!(event.key === '?' && activeDialog === 'keyboard-shortcuts')) {
           return;
         }
+      }
+      // An export being written owns the app until it settles: no shortcut may
+      // leave Export, open or close a project, edit, or repaint the preview it
+      // exports from. Escape too (closeExport refuses anyway, and its other
+      // jobs - clearing the map selection or measurement - would change the
+      // preview); only a dialog already open may still be closed with it.
+      if (useExportStore.getState().exporting) {
+        if (event.key === 'Escape' && activeDialog) {
+          event.preventDefault();
+          if (!requestTopDialogClose()) useUIStore.getState().closeDialog();
+        }
+        return;
       }
 
       setSource('keyboard');
@@ -424,6 +504,14 @@ export function useKeyboardShortcuts() {
           event.preventDefault();
           useUIStore.getState().exitDataTableFullScreen();
           return;
+        } else if (useUIStore.getState().appMode === 'export' && !hasEscapableMapState(useUIStore.getState())) {
+          // The Export workspace is the last layer Escape peels: with no dialog,
+          // dropdown or map selection/measurement left to clear, it closes the
+          // workspace back to the mode it was entered from (as Escape closed the
+          // retired Export dialog).
+          event.preventDefault();
+          useUIStore.getState().closeExport();
+          return;
         }
 
         // Always clear tool state (existing behavior)
@@ -451,36 +539,56 @@ export function useKeyboardShortcuts() {
       // ===== RESERVED SHORTCUTS (hardcoded) =====
       // These cannot be overridden by config
 
+      // Data's table owns the map-aimed keys (see DATA_TABLE_ALLOWED_SHORTCUTS).
+      const dataTableKeys = dataTableOwnsKeys(event.target);
+
       // Handle Delete/Backspace - delete selected items
       if (event.key === 'Delete' || event.key === 'Backspace') {
-        if (placementModeActive || dataTableFullScreen) {
+        // In Data the map selection is not what the user is looking at (the pane is
+        // closed, or focus is in the table): never offer to delete it from here.
+        if (placementModeActive || dataTableFullScreen || dataTableKeys) {
           event.preventDefault();
           return;
         }
         // GUARD: read-only - no deletes in the closure-adjusted view, in Plan/Export
         // (which can fall back to geometryMode 'measured' on a no-closures project, so
         // the appMode check is load-bearing), or on a locked remote SpeleoDB project.
-        if (isEditingBlockedNow()) return;
+        // A read-only FILE says why once, as Ctrl+Z does there, instead of
+        // swallowing the key (demo finding I-10); the other reasons have their
+        // own badge or banner.
+        if (isEditingBlockedNow()) {
+          if (selection) notifyIfFileReadOnly();
+          return;
+        }
         // GUARD: No delete for pan/zoom tools
         const currentToolDel = useUIStore.getState().activeTool;
         if (isNonInteractiveTool(currentToolDel)) return;
 
         if (selection) {
-          if (selection.type === 'shot' && selection.sectionId !== undefined && selection.shotId !== undefined) {
-            openDialog('confirm-delete', {
-              type: 'shot',
-              sectionId: selection.sectionId,
-              shotId: selection.shotId,
-            });
+          if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
+            // The dialog every other way into Delete Shot opens: a shot in the
+            // middle of its line is a choice, not a plain confirm.
+            const { project, isShotFrozen } = useProjectStore.getState();
+            const line = findLineById(project?.lines, selection.lineId);
+            if (!line) return;
+            const total = lineShotCount(line);
+            const index = line.shots.findIndex((shot) => shot.id === selection.shotId);
+            const locked = lockedShotsRefusal({ start: index, end: index, total }, (i) => isShotFrozen(line.id, i));
+            if (locked !== null) {
+              showBlockedNotice(locked);
+              return;
+            }
+            const { dialog, data } = getDeleteShotDialog(line.id, selection.shotId, total);
+            openDialog(dialog, data);
           } else if (selection.type === 'station' && selection.stationRef) {
             openDialog('confirm-delete', {
               type: 'station',
               stationRef: selection.stationRef,
             });
-          } else if (selection.type === 'section' && selection.sectionId !== undefined) {
+          } else if (selection.type === 'line' && selection.lineId !== undefined) {
             openDialog('confirm-delete', {
-              type: 'section',
-              sectionId: selection.sectionId,
+              type: 'line',
+              lineId: selection.lineId,
             });
           }
         }
@@ -491,7 +599,7 @@ export function useKeyboardShortcuts() {
       if (isCtrlOrCmd && event.key.toLowerCase() === 'a') {
         // ALWAYS prevent browser select-all
         event.preventDefault();
-        if (placementModeActive || dataTableFullScreen) {
+        if (placementModeActive || dataTableFullScreen || dataTableKeys) {
           return;
         }
         // GUARD: No select all for pan/zoom tools
@@ -503,10 +611,19 @@ export function useKeyboardShortcuts() {
           return;
         }
         if (stations.length > 0) {
-          const allStations: Selection[] = stations.map((station) => ({
-            type: 'station' as const,
-            stationRef: station.station_ref,
-          }));
+          const data = surveyDataOfStationArray(stations);
+          const allStations: Selection[] = data
+            ? Array.from({ length: data.stationCount }, (_, g) => ({
+                type: 'station' as const,
+                stationRef: {
+                  line_id: data.stationLineIds[g]!,
+                  station_index: data.stationIndices[g]!,
+                },
+              }))
+            : stations.map((station) => ({
+                type: 'station' as const,
+                stationRef: station.station_ref,
+              }));
           selectAll(allStations);
         }
         return;
@@ -544,6 +661,20 @@ export function useKeyboardShortcuts() {
       }
 
       if (placementModeActive && !PLACEMENT_MODE_ALLOWED_SHORTCUTS.has(action)) {
+        event.preventDefault();
+        return;
+      }
+
+      if (dataTableKeys && !DATA_TABLE_ALLOWED_SHORTCUTS.has(action)) {
+        event.preventDefault();
+        return;
+      }
+      // Data renders neither the Details nor the bottom dock: toggling them there
+      // would only rewrite Survey's saved panel layout behind the user's back.
+      if (
+        (action === 'toggle_detail_panel' || action === 'toggle_data_table') &&
+        useUIStore.getState().appMode === 'data'
+      ) {
         event.preventDefault();
         return;
       }
@@ -611,36 +742,43 @@ export function useKeyboardShortcuts() {
           break;
 
         // Edit actions
-        // GUARD: undo/redo are survey-only (#243) - parity with the toolbar buttons,
-        // which are hidden in Plan/Export. Only appMode is checked (not geometryMode):
-        // the buttons stay available in the closure-adjusted survey view, so the
-        // shortcuts do too.
+        // GUARD: undo/redo belong to the editable modes, Survey and Data (#243) -
+        // parity with the toolbar buttons, which are hidden in Plan and Export. Only
+        // appMode is checked (not geometryMode): the buttons stay available in the
+        // closure-adjusted view, so the shortcuts do too.
         case 'undo':
+        case 'redo': {
           event.preventDefault();
-          if (useUIStore.getState().appMode !== 'survey') break;
-          undo();
+          if (!isEditableMode(useUIStore.getState().appMode)) break;
+          // A held paste on screen is undone first, also with nothing else to undo.
+          if (stepHeldPaste(action)) break;
+          const restriction = projectEditRestrictionNow();
+          if (restriction !== null) {
+            const reason = projectRestrictionReason(restriction, t);
+            if (reason !== undefined) showBlockedNotice(reason);
+            break;
+          }
+          const { canUndo, canRedo } = useProjectStore.getState();
+          if (action === 'undo' ? !canUndo : !canRedo) break;
+          if (action === 'undo') undo();
+          else redo();
           maybeShowToast(action);
           break;
-
-        case 'redo':
-          event.preventDefault();
-          if (useUIStore.getState().appMode !== 'survey') break;
-          redo();
-          maybeShowToast(action);
-          break;
-
-        // View toggle actions
+        }
         case 'toggle_depth_gradient':
         case 'toggle_grid':
         case 'toggle_satellite':
         case 'toggle_station_labels':
         case 'toggle_shot_labels':
-        case 'toggle_section_labels': {
+        case 'toggle_line_labels': {
           const toggleKey = DISPLAY_TOGGLE_ACTIONS[action];
           if (toggleKey) {
             event.preventDefault();
-            // Get current state before toggle to report new state
-            const currentState = useUIStore.getState()[toggleKey];
+            // Get current state before toggle to report new state. Depth reads
+            // the painted mode, which a Warnings-tab visit can differ from.
+            const st = useUIStore.getState();
+            const currentState =
+              toggleKey === 'showDepthGradient' ? selectEffectiveColorMode(st) === 'depth' : st[toggleKey];
             toggleDisplay(toggleKey);
             maybeShowToast(action, currentState ? 'Off' : 'On');
           }
@@ -737,11 +875,15 @@ export function useKeyboardShortcuts() {
           break;
 
         case 'export': {
+          // Export is a workspace, not a dialog: Ctrl+E enters it, and inside it
+          // closes it again, back to the mode it was entered from. The dialog,
+          // overlay, placement and fullscreen-table gates above keep it inert
+          // behind any of those.
           event.preventDefault();
-          const currentProject = useProjectStore.getState().project;
-          if (currentProject) {
-            openDialog('export');
-          }
+          if (!useProjectStore.getState().project) break;
+          const ui = useUIStore.getState();
+          if (ui.appMode === 'export') ui.closeExport();
+          else ui.enterExport();
           break;
         }
       }
@@ -765,6 +907,7 @@ export function useKeyboardShortcuts() {
       toggleSectionsPanel,
       toggleDetailPanel,
       toggleDataTable,
+      t,
     ]
   );
 

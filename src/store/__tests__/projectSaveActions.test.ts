@@ -1,6 +1,9 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createSaveProjectAction } from '../projectSaveActions';
 import { useProjectStore } from '../projectStore';
+import { useUIStore } from '../uiStore';
+import { useSpeleoStore } from '../speleoStore';
+import { OLDER_BUILDS_DROP_GPS_FIXES, resetOlderVersionsNoticeForTests } from '../../utils/gpsFixSaveNotice';
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({ invokeIpc: ipc }));
 function deferred<T>() {
@@ -11,8 +14,8 @@ const save = createSaveProjectAction(useProjectStore.setState, useProjectStore.g
 beforeEach(() => {
   ipc.mockReset();
   useProjectStore.setState({ project: { file_path: '/a.stalx', created_at: 'A' } as never,
-    projectTreeGeneration: 10, isDirty: true, integrityIssues: [],
-    refreshUndoState: vi.fn(async () => {}), checkProjectIntegrity: vi.fn(async () => []),
+    projectTreeGeneration: 10, isDirty: true,
+    refreshUndoState: vi.fn(async () => {}),
   });
 });
 it('never clears edits made after a local save started', async () => {
@@ -62,4 +65,41 @@ it('rechecks ownership after an asynchronous undo-state refresh', async () => {
   pending.resolve();
   await operation;
   expect(useProjectStore.getState().isDirty).toBe(true);
+});
+it('tells once per project that older versions drop its GPS fixes (#741)', async () => {
+  resetOlderVersionsNoticeForTests();
+  const showToast = vi.fn();
+  useUIStore.setState({ showToast } as never);
+  ipc.mockResolvedValue({
+    success: true,
+    saved_path: '/a.stalx',
+    warnings: [{ code: OLDER_BUILDS_DROP_GPS_FIXES, message: 'x', severity: 'warning' }],
+  });
+  await save();
+  await save(undefined, true);
+  expect(showToast).toHaveBeenCalledTimes(1);
+  expect(showToast.mock.calls[0]?.[2]).toBe('warning');
+});
+// S2: the save cleared the SpeleoDB copy's stale un-uploaded mark (its survey is
+// BASE's again); the exit prompt reads the store's mirror of it.
+it('mirrors an un-uploaded mark the save cleared', async () => {
+  const clearUnpushedMark = vi.fn();
+  useSpeleoStore.setState({ clearUnpushedMark } as never);
+  ipc.mockResolvedValue({ success: true, saved_path: '/a.stalx', speleodb_unpushed_cleared: true });
+  await save();
+  expect(clearUnpushedMark).toHaveBeenCalledTimes(1);
+  ipc.mockResolvedValue({ success: true, saved_path: '/a.stalx' });
+  await save();
+  expect(clearUnpushedMark).toHaveBeenCalledTimes(1);
+});
+it('leaves the mark of an edit made while the save ran', async () => {
+  const clearUnpushedMark = vi.fn();
+  useSpeleoStore.setState({ clearUnpushedMark } as never);
+  const pending = deferred<{ success: boolean; speleodb_unpushed_cleared: boolean }>();
+  ipc.mockReturnValue(pending.promise);
+  const operation = save();
+  useProjectStore.setState({ projectTreeGeneration: 11 });
+  pending.resolve({ success: true, speleodb_unpushed_cleared: true });
+  await operation;
+  expect(clearUnpushedMark).not.toHaveBeenCalled();
 });

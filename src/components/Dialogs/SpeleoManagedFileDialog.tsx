@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
-import { useSpeleoStore } from '../../store/speleoStore';
+import { noteLockHolders, useSpeleoStore } from '../../store/speleoStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useOpenRemoteProject } from '../../hooks/useOpenRemoteProject';
 import { invokeIpc } from '../../utils/ipc';
@@ -129,6 +129,7 @@ export default function SpeleoManagedFileDialog() {
     let summary: SpeleoProjectSummary | undefined;
     try {
       const projects = await invokeIpc<SpeleoProjectSummary[]>('speleodb_list_projects');
+      noteLockHolders(projects);
       if (!stillPrompting(managed)) return;
       summary = projects.find((p) => p.id === managed.projectId);
     } catch (e) {

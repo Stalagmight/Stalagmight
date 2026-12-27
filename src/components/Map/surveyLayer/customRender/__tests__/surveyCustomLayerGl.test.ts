@@ -6,21 +6,21 @@ import { emptySurveyData, type SurveyData } from '../../../../../types/survey-da
 import type { Rgba8 } from '../colorPack';
 import { FakeGl, FakeWebGLBuffer, asGl } from './fakeGl';
 
-/** One section, 3 stations, 2 valid shots -> 2 line segments + 3 circles. */
+/** One line, 3 stations, 2 valid shots -> 2 line segments + 3 circles. */
 function makeSurvey(): SurveyData {
   const d = emptySurveyData();
-  d.sections = [
+  d.lines = [
     {
-      id: 1, name: 'A', surveyor: null, date: null, color: '#ff0000',
+      id: 1, name: 'A', color: '#ff0000',
       direction: 'in' as never, quality: 0, next_shot_id: 2, shotOffset: 0, shotCount: 2,
     },
   ];
   d.shotCount = 2;
   d.shotIds = new Uint32Array([0, 1]);
-  d.shotSectionIds = new Uint32Array([1, 1]);
+  d.shotLineIds = new Uint32Array([1, 1]);
   d.shotFlags = new Uint8Array([0, 0]);
   d.stationCount = 3;
-  d.stationSectionIds = new Uint32Array([1, 1, 1]);
+  d.stationLineIds = new Uint32Array([1, 1, 1]);
   d.stationIndices = new Uint32Array([0, 1, 2]);
   d.stationCoords = new Float64Array([0, 0, 0, 10, 0, -1, 10, 10, -2]);
   d.stationFlags = new Uint8Array([0, 0, 0]);
@@ -96,6 +96,34 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
     expect(gl.count('drawElements')).toBe(6);
     expect(gl.count('useProgram')).toBe(6);
     expect(gl.count('vertexAttribPointer')).toBe(3 * 19);
+  });
+
+  // The edit path re-uploads the circle draw order outside render(). The
+  // ELEMENT_ARRAY_BUFFER binding is VAO state, so that write must go through
+  // COPY_WRITE_BUFFER, or it swaps the index buffer of whatever VAO MapLibre
+  // left bound.
+  it('re-uploads the draw orders without touching the element-array binding', () => {
+    const gl = new FakeGl();
+    const data = makeData();
+    const layer = new SurveyCustomLayer('custom-survey', data);
+    layer.onAdd(fakeMap, asGl(gl));
+    const bindsBefore = gl.bufferBinds.length;
+    data.circle.indices.reverse();
+    layer.uploadCircleIndices();
+    const binds = gl.bufferBinds.slice(bindsBefore);
+    expect(binds.some((b) => b.target === gl.ELEMENT_ARRAY_BUFFER)).toBe(false);
+    expect(binds.map((b) => b.target)).toEqual([gl.COPY_WRITE_BUFFER, gl.COPY_WRITE_BUFFER]);
+    expect(binds[0]!.buffer).toBeInstanceOf(FakeWebGLBuffer);
+    expect(binds[1]!.buffer).toBeNull(); // unbound after the write
+    expect(gl.subDataCalls).toEqual([{ target: gl.COPY_WRITE_BUFFER, offset: 0, data: data.circle.indices }]);
+
+    // The line order, the same way, into the line index buffer.
+    const before = gl.bufferBinds.length;
+    layer.uploadLineIndices();
+    const lineBinds = gl.bufferBinds.slice(before);
+    expect(lineBinds.map((b) => b.target)).toEqual([gl.COPY_WRITE_BUFFER, gl.COPY_WRITE_BUFFER]);
+    expect(lineBinds[0]!.buffer).not.toBe(binds[0]!.buffer); // not the circle buffer
+    expect(gl.subDataCalls[1]).toEqual({ target: gl.COPY_WRITE_BUFFER, offset: 0, data: data.line.indices });
   });
 
   it('frees both programs on remove, after which render draws nothing', () => {

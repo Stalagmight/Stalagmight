@@ -9,8 +9,8 @@ import { setupMockedPage } from './helpers/app';
  * Synthetic data only; the prompt is raised the way the open flow raises it.
  */
 
-async function raise(page: Page, otherOwner: string | null): Promise<void> {
-  await page.evaluate((owner) => {
+async function raise(page: Page, otherOwner: string | null, unlinked = false): Promise<void> {
+  await page.evaluate(({ owner, unlinked }) => {
     (window as unknown as {
       __E2E_TEST__: { uiStore: { getState: () => { openDialog: (name: string, data: unknown) => void } } };
     }).__E2E_TEST__.uiStore.getState().openDialog('speleodb-unpushed-local', {
@@ -18,9 +18,9 @@ async function raise(page: Page, otherOwner: string | null): Promise<void> {
         id: 'synthetic', name: 'Synthetic cave', permission: 'READ_AND_WRITE', lock_holder: null,
         type_tag: 'stalx', latest_commit_sha: null,
       },
-      unpushedLocal: { local_path: '/synthetic/cave.stalx', last_edit_at: null, other_owner: owner },
+      unpushedLocal: { local_path: '/synthetic/cave.stalx', last_edit_at: null, other_owner: owner, unlinked },
     });
-  }, otherOwner);
+  }, { owner: otherOwner, unlinked });
   await expect(page.getByTestId('speleodb-unpushed-local-dialog')).toBeVisible();
 }
 
@@ -57,6 +57,21 @@ test.describe('Unpushed local copy prompt layout', () => {
     await page.getByTestId('speleodb-unpushed-local-take-remote').click();
     await expectOneFooterLine(page, ['Cancel', 'Yes, discard their changes', 'Open it read-only']);
     await page.keyboard.press('Escape');
+    await expect(page.getByTestId('speleodb-unpushed-local-dialog')).toHaveCount(0);
+  });
+
+  test("a local file at the copy's place: its own words, the same one footer line", async ({ page }) => {
+    await raise(page, null, true);
+    await expect(page.getByTestId('speleodb-unpushed-local-dialog')).toContainText('A local file is in the way');
+    await expect(page.getByTestId('speleodb-unpushed-local-message')).toContainText('no longer linked to SpeleoDB');
+    await expectOneFooterLine(page, ['Cancel', 'Replace the file', 'Open the local file']);
+    await page.getByTestId('speleodb-unpushed-local-take-remote').click();
+    await expect(page.getByTestId('speleodb-unpushed-local-discard-warning')).toContainText('permanently deletes the local file');
+    await expectOneFooterLine(page, ['Cancel', 'Yes, replace the file', 'Open the local file']);
+
+    // Opened as the local project it is: on screen, with nothing SpeleoDB about it.
+    await page.getByTestId('speleodb-unpushed-local-open-local').click();
+    await expect(page.getByTestId('map-canvas')).toBeVisible({ timeout: 10000 });
     await expect(page.getByTestId('speleodb-unpushed-local-dialog')).toHaveCount(0);
   });
 });

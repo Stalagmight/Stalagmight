@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
@@ -8,10 +9,10 @@ import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 
 export default function NewProjectDialog() {
-  const { closeDialog } = useUIStore();
-  const { setView } = useUIStore();
-  const openDialog = useUIStore((s) => s.openDialog);
-  const { createProject } = useProjectStore();
+  const { closeDialog, setView, openDialog } = useUIStore(
+    useShallow((s) => ({ closeDialog: s.closeDialog, setView: s.setView, openDialog: s.openDialog })),
+  );
+  const { createProject } = useProjectStore(useShallow((s) => ({ createProject: s.createProject })));
   // Only offer the follow-up SpeleoDB publish when signed in.
   const loggedIn = useSpeleoStore((s) => s.session?.loggedIn ?? false);
 

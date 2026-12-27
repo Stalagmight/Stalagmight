@@ -7,7 +7,7 @@ let numberFormatLocale = 'locale';
 let dateFormatLocale = 'locale';
 
 // Cache for Intl.NumberFormat instances - construction is expensive (~0.05ms each in WebKit).
-// With hundreds of sections rendering per frame, this adds up to 20-40ms.
+// With hundreds of lines rendering per frame, this adds up to 20-40ms.
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
 
 function getCachedNumberFormat(locale: string, options?: Intl.NumberFormatOptions): Intl.NumberFormat {
@@ -71,6 +71,11 @@ export function formatNumber(
   return getCachedNumberFormat(resolvedLocale, options).format(value);
 }
 
+/**
+ * `value` with exactly `precision` decimals. A value that rounds to zero is
+ * written without a sign: "-0.00 m" (a Y of -0.0004 m in Station details)
+ * reads as a negative reading that is not there (RS-FX6, P3-19).
+ */
 export function formatFixed(
   value: number,
   locale?: string,
@@ -78,10 +83,40 @@ export function formatFixed(
 ): string {
   const resolvedLocale = getNumberLocale(locale);
   const clampedPrecision = Math.max(0, Math.min(6, Math.floor(precision)));
+  const roundsToZero = Math.abs(value) * 10 ** clampedPrecision < 0.5;
   return getCachedNumberFormat(resolvedLocale, {
     minimumFractionDigits: clampedPrecision,
     maximumFractionDigits: clampedPrecision,
+  }).format(roundsToZero ? 0 : value);
+}
+
+/**
+ * A shot length with exactly `precision` decimals, except that a positive
+ * length those decimals would write as zero keeps its own digits: a tie of
+ * 0.001 m reads "0.001", never "0.0", which is what a zero-length shot reads
+ * (#917). Every table and panel that shows one shot's length uses this.
+ */
+export function formatLength(
+  value: number,
+  locale?: string,
+  precision: number = 1
+): string {
+  const text = formatFixed(value, locale, precision);
+  if (!(value > 0 && value < 1) || text !== formatFixed(0, locale, precision)) return text;
+  // 7 digits: a length read back from a float32 array carries noise past them.
+  return getCachedNumberFormat(getNumberLocale(locale), {
+    useGrouping: false,
+    maximumSignificantDigits: 7,
   }).format(value);
+}
+
+/**
+ * A length in metres with `precision` decimals, except that a short positive
+ * one never reads as zero: a 0.04 m tie shows as `0.04`, not `0.0`, wherever
+ * its length decides what the user does next.
+ */
+export function formatShortLength(value: number, precision: number, locale?: string): string {
+  return formatLength(value, locale, precision);
 }
 
 export function formatPercent(

@@ -28,14 +28,14 @@ const SAVE_WARNING: ValidationWarning = {
   severity: 'warning',
 };
 
-// A real waypoints-only GPX import lands one section per waypoint and zero
+// A real waypoints-only GPX import lands one line per waypoint and zero
 // shots (parsers/gpx.rs) - it is NOT the #442 zero-count case (that needs
-// sections_imported: 0, which this shape never produces).
+// lines_imported: 0, which this shape never produces).
 const RECEIPT: ImportReceipt = {
   source_format: 'GPX',
   file_name: 'waypoints.gpx',
-  sections_found: 1,
-  sections_imported: 1,
+  lines_found: 1,
+  lines_imported: 1,
   shot_count: 0,
   closures_requested: 0,
   closures_created: 0,
@@ -46,13 +46,13 @@ const RECEIPT: ImportReceipt = {
 };
 
 // Synthetic: nothing landed at all. Not a shape a waypoints-only GPX import
-// produces on its own (that always yields >=1 section per waypoint) - this
+// produces on its own (that always yields >=1 line per waypoint) - this
 // stands in for whatever upstream path can report a fully empty receipt,
 // exercising the #442 guard in isolation from the waypoints-only fixture.
 const EMPTY_RECEIPT: ImportReceipt = {
   ...RECEIPT,
-  sections_found: 0,
-  sections_imported: 0,
+  lines_found: 0,
+  lines_imported: 0,
 };
 
 const waypointsOnlyGpx: GpxFile = {
@@ -63,7 +63,7 @@ const waypointsOnlyGpx: GpxFile = {
 };
 
 const ok = (warnings: ValidationWarning[], import_receipt?: ImportReceipt): CommandResult =>
-  ({ success: true, error: null, warnings, section_ids: [], import_receipt } as CommandResult);
+  ({ success: true, error: null, warnings, line_ids: [], import_receipt } as CommandResult);
 
 let executeGpxImport: ReturnType<typeof vi.fn>;
 let calculateFileHash: ReturnType<typeof vi.fn>;
@@ -140,5 +140,34 @@ describe('GpxSelectionDialog waypoints-only import (#110/#391)', () => {
 
     await waitFor(() => expect(openDialog).toHaveBeenCalledWith('import-receipt', { receipt: converted }));
     expect(showToast).not.toHaveBeenCalled();
+  });
+
+  it('sanitizes hostile and invisible-only waypoint, track, and route names in Step 1 previews', async () => {
+    const pt = { latitude: 20.1, longitude: -87.2, elevation: null, time: null };
+    const hostileGpx: GpxFile = {
+      name: 'Demo\u202EFile',
+      waypoints: [{ ...pt, name: '\uFEFF  ', comment: null }],
+      tracks: [
+        { name: '\u200B', comment: null, segments: [{ points: [pt, pt] }] },
+        { name: 'Main\u202E\nPath', comment: null, segments: [{ points: [pt, pt] }] },
+      ],
+      routes: [
+        { name: '   ', comment: null, points: [{ ...pt, name: null }, { ...pt, name: null }] },
+      ],
+    };
+
+    render(<GpxSelectionDialog gpxFile={hostileGpx} filePath="/tmp/hostile.gpx" />);
+    expect(screen.getByText('DemoFile')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByTestId('gpx-waypoints-toggle'));
+    await userEvent.click(screen.getByTestId('gpx-tracks-toggle'));
+    await userEvent.click(screen.getByTestId('gpx-routes-toggle'));
+
+    // BOM-only waypoint falls back to '-', zero-width track to Track 1, bidi/newline
+    // track to 'Main Path', and whitespace-only route to Route 1.
+    expect(screen.getAllByText('-').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText('Track 1')).toBeInTheDocument();
+    expect(screen.getByText('Main Path')).toBeInTheDocument();
+    expect(screen.getByText('Route 1')).toBeInTheDocument();
   });
 });

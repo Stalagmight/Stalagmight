@@ -34,6 +34,12 @@ test.describe('GPX Import Workflow', () => {
     await page.getByTestId('gpx-continue-button').click();
     await expect(page.getByTestId('gpx-placement-dialog')).toBeVisible({ timeout: 10000 });
 
+    // Pre-filled GPX track and route names are editable in Step 2:
+    // keep the track name untouched and override the route name inline.
+    await expect(page.getByTestId('gpx-placement-name-0')).toHaveValue('Main Line');
+    await expect(page.getByTestId('gpx-placement-name-1')).toHaveValue('Exit Route');
+    await page.getByTestId('gpx-placement-name-1').fill('North');
+
     await selectDropdownOption(page, 'gpx-placement-zero-datum-0', '1');
     await page.getByTestId('gpx-import-confirm').click();
 
@@ -59,19 +65,23 @@ test.describe('GPX Import Workflow', () => {
         __E2E_TEST__?: {
           projectStore: {
             getState: () => {
-              project: { sections: unknown[]; zero_datums: unknown[] } | null;
+              project: { lines: Array<{ name: string | null }>; zero_datums: unknown[] } | null;
             };
           };
         };
       }).__E2E_TEST__?.projectStore.getState();
 
       return {
-        sectionCount: state?.project?.sections.length ?? 0,
+        lineCount: state?.project?.lines.length ?? 0,
+        lineNames: state?.project?.lines.map((l) => l.name) ?? [],
         datumCount: state?.project?.zero_datums.length ?? 0,
       };
     });
 
-    expect(projectSummary.sectionCount).toBeGreaterThan(0);
+    expect(projectSummary.lineCount).toBeGreaterThan(0);
+    expect(projectSummary.lineNames).toContain('Main Line');
+    expect(projectSummary.lineNames).toContain('North');
+    expect(projectSummary.lineNames).not.toContain('Exit Route');
     expect(projectSummary.datumCount).toBeGreaterThan(0);
   });
 
@@ -95,14 +105,14 @@ test.describe('GPX Import Workflow', () => {
 
     // The current project is unchanged (nothing was imported into it, and the
     // project was not closed).
-    const sectionCount = await page.evaluate(() => {
+    const lineCount = await page.evaluate(() => {
       const state = (window as unknown as {
         __E2E_TEST__?: {
-          projectStore: { getState: () => { project: { sections: unknown[] } | null } };
+          projectStore: { getState: () => { project: { lines: unknown[] } | null } };
         };
       }).__E2E_TEST__?.projectStore.getState();
-      return state?.project?.sections.length ?? 0;
+      return state?.project?.lines.length ?? 0;
     });
-    expect(sectionCount).toBe(0);
+    expect(lineCount).toBe(0);
   });
 });

@@ -10,7 +10,21 @@ import { getPanelId, getTabId } from '../SettingsSidebar';
 import type { SettingsCategoryProps } from './types';
 import { isFieldChanged, createNumericHandler, createToggleHandler, createSelectHandler, parseIntRadix10 } from './types';
 import { defaultConfig } from '../../../types/config';
-import type { ShortcutFeedback } from '../../../types/config';
+import type { Config, ShortcutFeedback } from '../../../types/config';
+
+/** Shared range checks for General settings (used by GeneralSettings and SettingsDialog). */
+export function isGeneralConfigValid(general: Config['general']): boolean {
+  return !(
+    general.auto_save_interval_seconds < 10 ||
+    general.auto_save_interval_seconds > 3600 ||
+    general.recent_projects_max < 1 ||
+    general.recent_projects_max > 50 ||
+    general.undo_history_limit < 10 ||
+    general.undo_history_limit > 1000 ||
+    general.undo_persist_limit < 0 ||
+    general.undo_persist_limit > general.undo_history_limit
+  );
+}
 import type { UpdateTrack } from '../../../types/ipc/UpdateTrack';
 import { buildDefaultUpdateTrack } from '../../../utils/updateTrack';
 import { isTelemetryAvailable } from '../../../utils/telemetry';
@@ -29,45 +43,42 @@ export function GeneralSettings({
   panelIdBase,
 }: SettingsCategoryProps) {
   const { t } = useTranslation();
-  // Validation state
-  const hasErrorRef = useRef(false);
+  // Validation state (null forces initial mount to reconcile with SettingsDialog)
+  const hasErrorRef = useRef<boolean | null>(null);
 
-  // Validate on mount and when config changes
+  const autoSaveIntervalError =
+    config.general.auto_save_interval_seconds < 10 ||
+    config.general.auto_save_interval_seconds > 3600
+      ? t('settings.general.validation.autoSaveInterval')
+      : undefined;
+
+  const recentProjectsError =
+    config.general.recent_projects_max < 1 || config.general.recent_projects_max > 50
+      ? t('settings.general.validation.recentProjects')
+      : undefined;
+
+  const undoHistoryError =
+    config.general.undo_history_limit < 10 || config.general.undo_history_limit > 1000
+      ? t('settings.general.validation.undoHistory')
+      : undefined;
+
+  const undoPersistError =
+    config.general.undo_persist_limit < 0 ||
+    config.general.undo_persist_limit > config.general.undo_history_limit
+      ? t('settings.general.validation.undoPersist')
+      : undefined;
+
+  const hasError = Boolean(
+    autoSaveIntervalError || recentProjectsError || undoHistoryError || undoPersistError
+  );
+
+  // Report validation state on mount and when it flips
   useEffect(() => {
-    const errors: string[] = [];
-
-    // Validate auto_save_interval_seconds
-    if (
-      config.general.auto_save_interval_seconds < 10 ||
-      config.general.auto_save_interval_seconds > 3600
-    ) {
-      errors.push(t('settings.general.validation.autoSaveInterval'));
-    }
-
-    // Validate recent_projects_max
-    if (config.general.recent_projects_max < 1 || config.general.recent_projects_max > 50) {
-      errors.push(t('settings.general.validation.recentProjects'));
-    }
-
-    // Validate undo_history_limit
-    if (config.general.undo_history_limit < 10 || config.general.undo_history_limit > 1000) {
-      errors.push(t('settings.general.validation.undoHistory'));
-    }
-
-    // Validate undo_persist_limit
-    if (
-      config.general.undo_persist_limit < 0 ||
-      config.general.undo_persist_limit > config.general.undo_history_limit
-    ) {
-      errors.push(t('settings.general.validation.undoPersist'));
-    }
-
-    const hasError = errors.length > 0;
     if (hasError !== hasErrorRef.current) {
       hasErrorRef.current = hasError;
       onValidationError('general', hasError);
     }
-  }, [config.general, onValidationError, t]);
+  }, [hasError, onValidationError]);
 
   // --- Saving settings ---
   const handleAutoSaveToggle = createToggleHandler(onChange,
@@ -257,6 +268,7 @@ export function GeneralSettings({
         <SettingRow
           label={t('settings.general.autoSaveInterval.label')}
           helpText={t('settings.general.autoSaveInterval.help')}
+          error={autoSaveIntervalError}
           isChanged={isFieldChanged(changedFields, 'general.auto_save_interval_seconds')}
           onReset={() => onChange({ general: { ...config.general, auto_save_interval_seconds: defaultConfig.general.auto_save_interval_seconds } })}
           isDefault={config.general.auto_save_interval_seconds === defaultConfig.general.auto_save_interval_seconds}
@@ -268,8 +280,9 @@ export function GeneralSettings({
             max={3600}
             value={config.general.auto_save_interval_seconds}
             onChange={(e) => handleAutoSaveIntervalChange(e.target.value)}
-            className="w-20 px-2 py-1 bg-background border border-border rounded text-sm text-right"
+            className={`w-20 px-2 py-1 bg-background border rounded text-sm text-right ${autoSaveIntervalError ? 'border-error' : 'border-border'}`}
             aria-label={t('settings.general.autoSaveInterval.aria')}
+            aria-invalid={Boolean(autoSaveIntervalError)}
             data-testid="input-auto-save-interval"
           />
         </SettingRow>
@@ -279,6 +292,7 @@ export function GeneralSettings({
         <SettingRow
           label={t('settings.general.recentProjectsMax.label')}
           helpText={t('settings.general.recentProjectsMax.help')}
+          error={recentProjectsError}
           isChanged={isFieldChanged(changedFields, 'general.recent_projects_max')}
           onReset={() => onChange({ general: { ...config.general, recent_projects_max: defaultConfig.general.recent_projects_max } })}
           isDefault={config.general.recent_projects_max === defaultConfig.general.recent_projects_max}
@@ -290,8 +304,9 @@ export function GeneralSettings({
             max={50}
             value={config.general.recent_projects_max}
             onChange={(e) => handleRecentProjectsChange(e.target.value)}
-            className="w-20 px-2 py-1 bg-background border border-border rounded text-sm text-right"
+            className={`w-20 px-2 py-1 bg-background border rounded text-sm text-right ${recentProjectsError ? 'border-error' : 'border-border'}`}
             aria-label={t('settings.general.recentProjectsMax.aria')}
+            aria-invalid={Boolean(recentProjectsError)}
             data-testid="input-recent-max"
           />
         </SettingRow>
@@ -301,6 +316,7 @@ export function GeneralSettings({
         <SettingRow
           label={t('settings.general.undoHistoryLimit.label')}
           helpText={t('settings.general.undoHistoryLimit.help')}
+          error={undoHistoryError}
           isChanged={isFieldChanged(changedFields, 'general.undo_history_limit')}
           onReset={() => onChange({ general: { ...config.general, undo_history_limit: defaultConfig.general.undo_history_limit } })}
           isDefault={config.general.undo_history_limit === defaultConfig.general.undo_history_limit}
@@ -312,8 +328,9 @@ export function GeneralSettings({
             max={1000}
             value={config.general.undo_history_limit}
             onChange={(e) => handleUndoHistoryChange(e.target.value)}
-            className="w-20 px-2 py-1 bg-background border border-border rounded text-sm text-right"
+            className={`w-20 px-2 py-1 bg-background border rounded text-sm text-right ${undoHistoryError ? 'border-error' : 'border-border'}`}
             aria-label={t('settings.general.undoHistoryLimit.aria')}
+            aria-invalid={Boolean(undoHistoryError)}
             data-testid="input-undo-limit"
           />
         </SettingRow>
@@ -321,6 +338,7 @@ export function GeneralSettings({
         <SettingRow
           label={t('settings.general.undoPersistLimit.label')}
           helpText={t('settings.general.undoPersistLimit.help')}
+          error={undoPersistError}
           isChanged={isFieldChanged(changedFields, 'general.undo_persist_limit')}
           onReset={() => onChange({ general: { ...config.general, undo_persist_limit: defaultConfig.general.undo_persist_limit } })}
           isDefault={config.general.undo_persist_limit === defaultConfig.general.undo_persist_limit}
@@ -332,8 +350,9 @@ export function GeneralSettings({
             max={config.general.undo_history_limit}
             value={config.general.undo_persist_limit}
             onChange={(e) => handleUndoPersistChange(e.target.value)}
-            className="w-20 px-2 py-1 bg-background border border-border rounded text-sm text-right"
+            className={`w-20 px-2 py-1 bg-background border rounded text-sm text-right ${undoPersistError ? 'border-error' : 'border-border'}`}
             aria-label={t('settings.general.undoPersistLimit.aria')}
+            aria-invalid={Boolean(undoPersistError)}
             data-testid="input-undo-persist"
           />
         </SettingRow>

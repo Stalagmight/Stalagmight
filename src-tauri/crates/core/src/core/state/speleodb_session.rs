@@ -18,14 +18,16 @@
 //! - **The reclaim check** ([`AppState::speleodb_release_unless_reclaimed`]):
 //!   a release captured by a session that has since ended (the delete's
 //!   captured release, the janitor below) must stand down when a SUCCESSOR
-//!   session has meanwhile claimed the same project's mutex - the server
-//!   treats a same-account re-acquire as a no-op, so the successor inherited
-//!   the very lock the stale release would free (F8). A successor accounts for
-//!   the lock in exactly one shape: a claim. One whose probe proved the mutex
-//!   unheld records an authored claim; one that INHERITED the still-held mutex
-//!   records an unauthored one - and cannot edit without it, since the claim is
-//!   what opens its gate. (There used to be a second "live edit session without
-//!   a record" eye for the inherited case; that state no longer exists.)
+//!   session of the same account has meanwhile claimed the same project's
+//!   mutex - the server treats a same-account re-acquire as a no-op, so the
+//!   successor inherited the very lock the stale release would free (F8). A
+//!   successor accounts for the lock in exactly one shape: a claim of that
+//!   account. One whose probe proved the mutex unheld records an authored
+//!   claim; one that INHERITED the still-held mutex records an unauthored one -
+//!   and cannot edit without it, since the claim is what opens its gate. (There
+//!   used to be a second "live edit session without a record" eye for the
+//!   inherited case; that state no longer exists.) Another account's claim is
+//!   never a successor: it cannot have inherited this account's lock (F4).
 //!
 //! What makes both guards sound is the `speleodb_lock_ops` mutex, which every
 //! SpeleoDB LOCK OPERATION holds for its whole span:
@@ -70,6 +72,7 @@
 use std::sync::atomic::Ordering;
 
 use super::speleodb::local_dto;
+use super::speleodb_lock_loss::ClaimTag;
 use super::speleodb_lock_release::{HolderCheckedRelease, LockReleaseParams};
 use super::AppState;
 use crate::speleodb::auth::normalize_endpoint;
@@ -132,6 +135,10 @@ pub(super) struct LockClaim {
     /// the lock again is a new decision, and the next release is the ordinary
     /// one.
     kept: bool,
+    /// Which acquisition this is, shared by every copy of the claim: what a read of
+    /// the lock's holder is matched against, so a reply about an earlier lock can
+    /// never end a later one's claim (see `speleodb_lock_loss`).
+    tag: ClaimTag,
 }
 
 impl LockClaim {
@@ -148,12 +155,29 @@ impl LockClaim {
             kept: false,
             authored,
             editing: None,
+            tag: ClaimTag::default(),
         }
+    }
+
+    /// Which acquisition this claim is (see [`LockClaim::tag`]).
+    pub(super) fn tag(&self) -> &ClaimTag {
+        &self.tag
+    }
+
+    /// Make this claim a new acquisition's (`speleodb_renew_claim_tag`).
+    pub(super) fn renew_tag(&mut self) {
+        self.tag = ClaimTag::default();
     }
 
     /// Whether this lock is deliberately held back (see [`LockClaim::kept`]).
     pub(super) fn is_kept(&self) -> bool {
         self.kept
+    }
+
+    /// The lock is not wanted any more: the user asked for it to go by name, so an
+    /// automatic release may hand it back.
+    pub(super) fn end_keep(&mut self) {
+        self.kept = false;
     }
 
     /// Whether this process took the lock itself (see [`LockClaim::authored`]).
@@ -178,13 +202,11 @@ impl LockClaim {
     /// i.e. whether that account's token is the one that can release it.
     ///
     /// Both halves are compared the way the CREDENTIAL layer compares them, and
-    /// that is not a detail: the token this claim needs is stored under
-    /// `auth::account_key`, so any pair that key treats as one account has one
-    /// token, and a claim that refuses to recognise its own token is a lock
-    /// nothing ever hands back. Email case-insensitively (SpeleoDB may normalise
-    /// it), endpoint through [`normalize_endpoint`], which collapses a trailing
-    /// slash, host case and a default port - all three of which a user can
-    /// change simply by retyping the server on the next sign-in.
+    /// that is not a detail: a claim that refuses to recognise its own account's
+    /// token is a lock nothing ever hands back. Email case-insensitively (SpeleoDB
+    /// may normalise it), endpoint through [`normalize_endpoint`], which collapses
+    /// a trailing slash, host case and a default port - all three of which a user
+    /// can change simply by retyping the server on the next sign-in.
     pub(super) fn taken_by(&self, endpoint: Option<&str>, email: Option<&str>) -> bool {
         matches!(
             (endpoint, email),
@@ -193,14 +215,18 @@ impl LockClaim {
         )
     }
 
-    /// Whether this claim's lock lives on `endpoint`'s deployment.
+    /// Whether this claim's lock lives on `endpoint`'s deployment: the server
+    /// half of [`Self::taken_by`] and [`Self::is_same_lock`].
     ///
-    /// Separate from the account test because a captured release knows which
-    /// SERVER it is for without necessarily being the account signed in now -
-    /// and a project UUID means nothing across deployments. A cloned or restored
+    /// A project UUID means nothing across deployments. A cloned or restored
     /// deployment can hold the very same id, which is exactly how a successor
     /// check that compared ids alone stood down for an unrelated session.
-    pub(super) fn on_deployment(&self, endpoint: &str) -> bool {
+    ///
+    /// Private, because a deployment names no account: the reclaim check that
+    /// asked this alone stood a release down for ANOTHER account's claim on the
+    /// project, and the releasing account's lock stayed held (F4). Every claim
+    /// test outside this type names the account too.
+    fn on_deployment(&self, endpoint: &str) -> bool {
         normalize_endpoint(endpoint) == normalize_endpoint(&self.endpoint)
     }
 
@@ -241,6 +267,15 @@ impl AppState {
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // FC-1 / H5: check read-only atomically under the `project` mutex so
+        // Start Editing never acquires an exclusive server lock on a file open
+        // read-only (e.g. a newer Stalagmight file with unknown `requires`).
+        if self.with_file(|file| file.extras.read_only.is_some()) {
+            return Err(local_dto(SpeleoDbError::Io(format!(
+                "{}: This project was made with a newer Stalagmight; it is open read-only and cannot be edited",
+                super::open_file::READ_ONLY_FILE_CODE
+            ))));
+        }
         let generation = self.speleodb_session_generation();
         let link = self.speleodb_open_link().map_err(local_dto)?;
         super::speleodb::validate_project_id(&link.project_id).map_err(local_dto)?;
@@ -261,7 +296,7 @@ impl AppState {
         project_id: &str,
         acquired_here: bool,
     ) -> Result<(), SpeleoDbError> {
-        let _proj_guard = self
+        let proj_guard = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -281,16 +316,71 @@ impl AppState {
         if open.project_id != project_id {
             return Err(SpeleoDbError::SessionMoved);
         }
+        // FC-1 / H5: refuse to bind an edit claim onto a file open read-only.
+        if self.with_file(|file| file.extras.read_only.is_some()) {
+            return Err(SpeleoDbError::Io(format!(
+                "{}: This project was made with a newer Stalagmight; it is open read-only and cannot be edited",
+                super::open_file::READ_ONLY_FILE_CODE
+            )));
+        }
         // The claim and the gate are ONE write: there is no moment in which the
         // gate is open without the claim that holds it, or the claim exists for
         // this session without the gate being open.
         self.speleodb_bind_edit_claim(project_id, &open.endpoint, acquired_here, acquired_here)?;
         if entry_generation.is_some() {
-            let _ = self.speleodb_mutate_link(|l| {
-                l.last_verify_at = Some(chrono::Utc::now().to_rfc3339());
-            });
+            self.speleodb_stamp_verified_held(proj_guard.as_ref(), chrono::Utc::now());
         }
         Ok(())
+    }
+
+    /// Stamp the open link's `last_verify_at`, the pace of the lazy lock
+    /// re-verify, and make it durable. The caller holds the `project` guard
+    /// (`project` is its content). Losing the stamp at a close only makes
+    /// the next edit re-verify sooner, so on a 0.6.0 copy waiting for its
+    /// converting save it does not make the project unsaved (the rule on
+    /// `FileState::local_pending_asks`). Best-effort, as the stamp always was.
+    pub(super) fn speleodb_stamp_verified_held(
+        &self,
+        project: Option<&crate::models::survey::Project>,
+        at: chrono::DateTime<chrono::Utc>,
+    ) {
+        let stamped = self.with_file(|file| {
+            let mut link = file.speleo_link()?;
+            link.last_verify_at = Some(at.to_rfc3339());
+            file.set_speleo_link(Some(&link));
+            Some(())
+        });
+        if stamped.is_none() {
+            return;
+        }
+        if let Err(e) = self.persist_unasked_state_at(project.and_then(|p| p.file_path.clone())) {
+            tracing::debug!(error = %e, "the lock re-verification time is set in memory only");
+        }
+    }
+
+    /// `speleodb_mutate_link` for a caller that holds the `project` guard:
+    /// change the open project's link in memory and make it durable at once
+    /// (the local-only save, `persist_local_state_at`, with the path read
+    /// through `project`, that guard's content). The plain form would take
+    /// `project` again for the save, and the guard is not reentrant: a
+    /// deadlock. [`SpeleoDbError::NoRemoteProject`] when nothing linked is
+    /// open; a failed save is `Io` with the link changed in memory.
+    pub(super) fn speleodb_mutate_link_held(
+        &self,
+        project: Option<&crate::models::survey::Project>,
+        f: impl FnOnce(&mut crate::models::SpeleoLink),
+    ) -> Result<(), SpeleoDbError> {
+        let changed = self.with_file(|file| {
+            let mut link = file.speleo_link()?;
+            f(&mut link);
+            file.set_speleo_link(Some(&link));
+            Some(())
+        });
+        if changed.is_none() {
+            return Err(SpeleoDbError::NoRemoteProject);
+        }
+        self.persist_local_state_at(project.and_then(|p| p.file_path.clone()))
+            .map_err(|e| SpeleoDbError::Io(e.to_string()))
     }
 
     /// The unwind release for Start Editing's abort arms, now that a session
@@ -333,9 +423,19 @@ impl AppState {
     }
 
     /// The release half of [`Self::speleodb_unwind_unless_kept`].
+    ///
+    /// Every unwind runs after an acquire that landed, so the lock may be ours
+    /// whoever's claim there is. When the release cannot tell (the holder read
+    /// failed, or the POST did) and no claim was there to put back, it leaves an
+    /// UNBOUND claim, the pointer the acquire-unknown arm leaves too: the next
+    /// close or the janitor hands the lock back, holder-checked, once SpeleoDB
+    /// answers. Without one the lock stayed held with nothing in this process
+    /// pointing at it (F1-transport-1: every read lost, the acquire answered).
     pub(super) fn speleodb_unwind_release(&self, params: &LockReleaseParams, entry_gen: u64) {
         if self.speleodb_session_generation() == entry_gen {
-            self.speleodb_release_best_effort(params);
+            if !self.speleodb_release_best_effort(params) {
+                self.speleodb_record_unbound_claim(&params.project_id);
+            }
             return;
         }
         if let Err(e) = self.speleodb_release_unless_reclaimed_locked(params) {
@@ -349,11 +449,12 @@ impl AppState {
     }
 
     /// Serialized, reclaim-checked release: takes the lock-ops mutex, then
-    /// releases `params.project_id`'s mutex UNLESS a live claim for it exists -
-    /// in which case a successor session inherited the lock (a same-account
-    /// re-acquire is a server-side no-op) and releasing would free the mutex
-    /// out from under them (F8). Standing down reports `Ok`: the lock is held
-    /// by a session that accounts for it, so nothing is stranded.
+    /// releases `params.project_id`'s mutex UNLESS the releasing account holds a
+    /// claim on it - in which case a successor session of that account inherited
+    /// the lock (a same-account re-acquire is a server-side no-op) and releasing
+    /// would free the mutex out from under them (F8). Standing down reports
+    /// `Ok`: the lock is held by a session that accounts for it, so nothing is
+    /// stranded.
     ///
     /// For releases that run detached from the session that captured them (the
     /// delete's captured release, the janitor). Callers already inside a
@@ -372,34 +473,44 @@ impl AppState {
 
     /// The body of [`Self::speleodb_release_unless_reclaimed`], for callers that
     /// already hold the lock-ops mutex. Never touches `lock_acquired_here`: a
-    /// record present here is by definition a successor's (the capturing
-    /// session's own record was cleared when the release was captured), and a
-    /// record absent needs no clearing.
+    /// record of the releasing account present here is by definition a
+    /// successor's (the capturing session's own record was cleared when the
+    /// release was captured), and a record absent needs no clearing.
     ///
     /// ONE stand-down test, because a successor accounts for the lock in one
-    /// shape now: a claim. A successor whose acquire was real records an
-    /// authored claim, and one that INHERITED the still-held mutex (a same-account
-    /// re-acquire is a server-side no-op) records an unauthored one - it cannot
-    /// edit without it, since the claim is what opens the edit gate. There used to
-    /// be a second eye for the inherited, record-less live session; there is no
-    /// such session any more.
+    /// shape now: a claim of the same account. A successor whose acquire was
+    /// real records an authored claim, and one that INHERITED the still-held
+    /// mutex (a same-account re-acquire is a server-side no-op) records an
+    /// unauthored one - it cannot edit without it, since the claim is what opens
+    /// the edit gate. There used to be a second eye for the inherited,
+    /// record-less live session; there is no such session any more.
     ///
-    /// Asked about the DEPLOYMENT this release is for, not just the project id.
-    /// `params` names one server, and a project UUID is only unique on one: a
-    /// cloned or restored deployment holding the same id had a session there
-    /// answering for a mutex on a server it has never touched, so the release was
-    /// never sent and that server's lock stayed held - over a file the delete may
-    /// already have destroyed.
+    /// Asked about the ACCOUNT this release is for, on the DEPLOYMENT it is for
+    /// (`speleodb_claimed_by_releasing_account`), not just the project id:
+    ///
+    /// - A project UUID is only unique on one server: a cloned or restored
+    ///   deployment holding the same id had a session there answering for a
+    ///   mutex on a server it has never touched, so the release was never sent
+    ///   and that server's lock stayed held - over a file the delete may already
+    ///   have destroyed.
+    /// - Only the same account's session can have inherited the lock. Another
+    ///   account's claim on the project (kept across a sign-in by design) stood
+    ///   this release down too, and the account's own lock stayed held with
+    ///   nothing sent (F4). The holder check below is what protects another
+    ///   account's lock.
     pub(super) fn speleodb_release_unless_reclaimed_locked(
         &self,
         params: &LockReleaseParams,
     ) -> Result<HolderCheckedRelease, SpeleoDbError> {
-        if self.speleodb_claim_on_deployment(&params.endpoint, &params.project_id) {
+        if params.lock_is_over() {
+            return Ok(HolderCheckedRelease::NotHeldByUs);
+        }
+        if self.speleodb_claimed_by_releasing_account(params) {
             tracing::info!(
                 project_id = %params.project_id,
                 purpose = "avoid freeing a successor session's mutex",
-                "speleodb: standing down a captured release; a live session has \
-                 reclaimed this project's lock"
+                "speleodb: standing down a captured release; a later session of the \
+                 same account has reclaimed this project's lock"
             );
             // The releasing session holds nothing any more: the lock is the
             // successor's to account for.
@@ -488,6 +599,8 @@ impl AppState {
     ///
     /// Declines if the same lock has been claimed meanwhile: a successor's entry
     /// is newer and describes the same mutex, so two would say one thing twice.
+    /// Declines as well if SpeleoDB has confirmed since that this claim's lock is
+    /// gone (`speleodb_lock_loss`): it points at nothing any more.
     ///
     /// Restored UNBOUND: a claim put back for a retry is a pointer to a mutex,
     /// never an edit session. A release that failed must not reopen the gate it
@@ -500,6 +613,11 @@ impl AppState {
         let Ok(mut session) = self.speleodb_session_lock() else {
             return;
         };
+        // Asked under the session lock a loss is recorded under, so none can land
+        // between the question and the push.
+        if claim.tag().is_over() {
+            return;
+        }
         if !session
             .locks_acquired_here
             .iter()
@@ -631,6 +749,7 @@ impl AppState {
                     email: me,
                     insecure_http: self.speleodb_insecure_http(),
                     project_id: claim.project_id.clone(),
+                    claim: Some(claim.tag().clone()),
                 },
                 claim,
             )
@@ -658,22 +777,14 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if proj_guard.is_none() {
-                if let Ok(mut session) = self.speleodb_session_lock() {
-                    // Only if nothing has re-claimed THIS lock meanwhile: a
-                    // successor's entry is newer than ours and must stand.
-                    // Compared on the full identity - project, deployment AND
-                    // account - because a same-UUID claim on a cloned
-                    // deployment is a different lock entirely, and reading it
-                    // as a successor would suppress this restore and lose the
-                    // retry pointer for a mutex still held over here.
-                    if !session
-                        .locks_acquired_here
-                        .iter()
-                        .any(|live| live.is_same_lock(&claim))
-                    {
-                        session.locks_acquired_here.push(claim);
-                    }
-                }
+                // Only if nothing has re-claimed THIS lock meanwhile: a
+                // successor's entry is newer than ours and must stand.
+                // Compared on the full identity - project, deployment AND
+                // account - because a same-UUID claim on a cloned
+                // deployment is a different lock entirely, and reading it
+                // as a successor would suppress this restore and lose the
+                // retry pointer for a mutex still held over here.
+                self.speleodb_restore_lock_claim(Some(claim));
             }
         }
     }
@@ -689,9 +800,9 @@ impl AppState {
 mod tests {
     use std::path::Path;
 
+    use super::super::stalx_fixtures::write_v2;
     use super::AppState;
-    use crate::models::{Project, SpeleoLink};
-    use crate::persistence::Database;
+    use crate::models::SpeleoLink;
     use crate::speleodb::SpeleoDbError;
 
     const ID: &str = "11111111-1111-1111-1111-111111111111";
@@ -703,25 +814,25 @@ mod tests {
     /// A `.stalx` at `path` linked to `project_id` (same idiom as
     /// `speleodb_foreign`'s fixture).
     fn seed_linked(path: &Path, project_id: &str) {
-        let mut db = Database::open(path).expect("open db");
-        db.save_project(&Project::new("Linked".to_owned(), None))
-            .expect("save project");
-        db.save_speleo_link(Some(&SpeleoLink {
-            // The same dead loopback the fixtures sign in against, so a link,
-            // a claim and a captured release all name ONE deployment - which
-            // the reclaim check now compares, and a POST to port 1 still fails
-            // fast rather than waiting on a DNS lookup.
-            endpoint: UNREACHABLE.to_owned(),
-            project_id: project_id.to_owned(),
-            project_name: "Linked".to_owned(),
-            base_commit_sha: Some("abc123".to_owned()),
-            has_unpushed_edits: false,
-            last_edit_at: None,
-            last_verify_at: None,
-            // [#303] NULL exercises the legacy initialization path.
-            undo_mode: None,
-        }))
-        .expect("save link");
+        write_v2(
+            path,
+            "Linked",
+            Some(&SpeleoLink {
+                // The same dead loopback the fixtures sign in against, so a link,
+                // a claim and a captured release all name ONE deployment - which
+                // the reclaim check now compares, and a POST to port 1 still fails
+                // fast rather than waiting on a DNS lookup.
+                endpoint: UNREACHABLE.to_owned(),
+                project_id: project_id.to_owned(),
+                project_name: "Linked".to_owned(),
+                base_commit_sha: Some("abc123".to_owned()),
+                has_unpushed_edits: false,
+                last_edit_at: None,
+                last_verify_at: None,
+                // [#303] NULL exercises the legacy initialization path.
+                undo_mode: None,
+            }),
+        );
     }
 
     /// An open, linked project (read-only remote open: the gate is shut).
@@ -786,15 +897,25 @@ mod tests {
         let g1 = state.speleodb_session_generation();
         assert_ne!(g0, g1, "an open is a session boundary");
 
-        // An undo rollback restores the SAME open project (footgun 5.7).
-        let snapshot = state
-            .capture_project_snapshot()
-            .expect("snapshot the open project");
-        state.rollback_project(&snapshot);
+        // An edit, a refused edit (rolled back to the project it started from),
+        // an undo and a redo all change the SAME open project (footgun 5.7).
+        state.set_edit_enabled(true);
+        assert!(state.set_surface_elevation(Some(12.5)).success, "an edit");
+        assert!(
+            !state
+                .update_project_settings(
+                    "Renamed".to_owned(),
+                    crate::config::ValidationConfig::default()
+                )
+                .success,
+            "a linked project's name is SpeleoDB's: the edit is refused and rolled back"
+        );
+        assert!(state.undo().success, "an undo");
+        assert!(state.redo().success, "a redo");
         assert_eq!(
             state.speleodb_session_generation(),
             g1,
-            "an undo rollback is NOT a session boundary"
+            "edits, rollbacks, undo and redo are NOT session boundaries"
         );
 
         // Neither is a save - implicit or Save a Copy (the slot never moves).
@@ -986,6 +1107,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         }
     }
 
@@ -1240,9 +1362,9 @@ mod tests {
 
     #[test]
     fn a_claim_survives_a_re_login_that_spells_the_endpoint_differently() {
-        // Round 9 (P2): the credential layer keys tokens by
-        // `auth::account_key`, which collapses a trailing slash, host case and
-        // a default port - so all of these spellings share ONE token. Comparing
+        // Round 9 (P2): the credential layer compares servers through
+        // `auth::normalize_endpoint`, which collapses a trailing slash, host case
+        // and a default port - so all of these spellings share ONE token. Comparing
         // the claim's endpoint exactly meant the janitor could not recognise the
         // very account whose token it was about to release with, and the mutex
         // stayed held for good.
@@ -1293,6 +1415,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
         assert!(
             state.speleodb_release_unless_reclaimed(&elsewhere).is_err(),
@@ -1308,6 +1431,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
         state
             .speleodb_release_unless_reclaimed(&here)
@@ -1534,6 +1658,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
         state
             .speleodb_release_unless_reclaimed(&params)
@@ -1554,6 +1679,7 @@ mod tests {
             email: "diver@example.com".to_owned(),
             insecure_http: true,
             project_id: ID.to_owned(),
+            claim: None,
         };
 
         // No project open at all.
@@ -1598,7 +1724,8 @@ mod tests {
             // AppState setters write the slot freely and legitimately, and its
             // `any(test, feature = "test-support")` gate (for the root crate's
             // tests) means the truncation below no longer hides them.
-            if !name.ends_with(".rs")
+            let is_rust = entry.path().extension().is_some_and(|ext| ext == "rs");
+            if !is_rust
                 || name == "tests.rs"
                 || name == "speleodb_session.rs"
                 || name == "tests_support.rs"
@@ -1609,15 +1736,17 @@ mod tests {
             // Production code only: this tree keeps test modules at the bottom of
             // the file, so truncating at the first test gate is enough for a
             // tripwire (fixtures write the slot freely and legitimately).
-            let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+            let end = src.find("#[cfg(test)]").unwrap_or(src.len());
+            let src = &src[..end];
             if src.contains("self.bump_speleodb_session()") {
                 bumping.push(name.clone());
             }
             // The slot-commit spellings in this tree: a load/create commit
-            // (`= Some(project`), the rollback restore (`= Some(restored`), and
+            // (`= Some(project)`; with the paren, so `project_name = Some(project.name`
+            // is not one), the rollback restore (`= Some(restored`), and
             // the close clear (`*project = None`). Space-prefixed so a
             // `== Some(project_id)` comparison does not read as an assignment.
-            if src.contains(" = Some(project")
+            if src.contains(" = Some(project)")
                 || src.contains(" = Some(restored")
                 || src.contains("*project = None")
             {
@@ -1657,7 +1786,7 @@ mod tests {
     fn start_editing_holds_the_guards_in_the_right_order() {
         let src = state_source("speleodb.rs");
         let start = src
-            .find("fn speleodb_start_editing")
+            .find("fn speleodb_start_editing_flow")
             .expect("start editing is present");
         let body = &src[start..];
         let body = &body[..body.find("\n    }\n").expect("fn body terminates")];
@@ -1715,60 +1844,73 @@ mod tests {
         // Round 4: the delete's check-and-teardown holds the `project` mutex
         // and reasons "strictly before the load, or strictly after it". That
         // argument is only sound while every installer of a file-backed
-        // project commits the slot AND its companion state (database handle,
-        // undo stack, recents) inside one unbroken acquisition - a slot commit
-        // in its own span reopens the torn-middle interleaving where the
-        // delete tears down a half-built session and the loader finishes
-        // building into an empty world. `create_project` is exempt: it
-        // commits a project with no `file_path`, which the delete's identity
-        // check can never match.
-        for (file, func, database_commit, undo_commit) in [
-            (
-                "project_load.rs",
-                "fn open_project_prepared_inner",
-                " = Some(db);",
-                "load_from_persisted_with_timestamps(",
-            ),
-            (
-                "project_load.rs",
-                "pub fn do_load_project_full",
-                " = Some(db);",
-                "load_from_persisted_with_timestamps(",
-            ),
-            (
-                "project_create.rs",
-                "fn do_create_project_full",
-                " = db;",
-                ".clear();",
-            ),
-        ] {
-            let src = state_source(file);
+        // project commits the slot AND its companion state (file state, undo
+        // stack) inside one unbroken acquisition - a slot commit in its own
+        // span reopens the torn-middle interleaving where the delete tears down
+        // a half-built session and the loader finishes building into an empty
+        // world. Every open (the IPC load, the executor's open, the SpeleoDB
+        // installs) commits through `commit_opened_locked` under its caller's
+        // guard, every create through `commit_new_project`.
+        let src = state_source("project_load.rs");
+        assert_eq!(
+            src.matches(" = Some(project);").count(),
+            1,
+            "project_load.rs: the slot is committed in commit_opened_locked and nowhere else"
+        );
+        let fn_body = |func: &str| -> String {
             let start = src
                 .find(func)
-                .unwrap_or_else(|| panic!("{func} is present in {file}"));
+                .unwrap_or_else(|| panic!("{func} is present in project_load.rs"));
             let body = &src[start..];
-            let body = &body[..body.find("\n    }\n").expect("fn body terminates")];
-
-            let guard = body
-                .find("let mut proj_guard")
-                .unwrap_or_else(|| panic!("{func} takes the project guard by name"));
-            let slot = body
-                .find(" = Some(project")
-                .unwrap_or_else(|| panic!("{func} commits the project slot"));
-            let db_commit = body
-                .find(database_commit)
-                .unwrap_or_else(|| panic!("{func} commits the database handle"));
-            let undo = body
-                .find(undo_commit)
-                .unwrap_or_else(|| panic!("{func} commits the undo stack"));
-            let released = body
-                .find("drop(proj_guard)")
-                .unwrap_or_else(|| panic!("{func} releases the guard explicitly"));
+            body[..body.find("\n    }\n").expect("fn body terminates")].to_owned()
+        };
+        // The commit itself runs on the caller's guard (a `&mut` to the slot
+        // the guard derefs to, so it cannot let go of it), in this order.
+        let body = fn_body("fn commit_opened_locked(");
+        let at = |needle: &str, what: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("commit_opened_locked {what} (`{needle}`)"))
+        };
+        let guard = at(
+            "proj_guard: &mut Option<Project>",
+            "runs on the caller's guard",
+        );
+        let slot = at(" = Some(project);", "commits the project slot");
+        let file_state = at(" = file;", "commits the file state");
+        let undo = at("load_persisted(", "commits the undo stack");
+        assert!(
+            guard < slot && slot < file_state && file_state < undo,
+            "commit_opened_locked must commit slot, file state and undo history in \
+             that order (guard {guard}, slot {slot}, file state {file_state}, undo {undo})"
+        );
+        assert!(
+            !body.contains("drop(proj_guard)"),
+            "the caller releases the guard, never the commit"
+        );
+        // Every caller takes the guard, commits, and releases it once, after.
+        let callers = ["fn commit_opened(", "fn open_project_download("];
+        assert_eq!(
+            src.matches("self.commit_opened_locked(&mut proj_guard")
+                .count(),
+            callers.len(),
+            "a new caller of commit_opened_locked: add it here once it holds one guard span"
+        );
+        for func in callers {
+            let body = fn_body(func);
+            let at = |needle: &str, what: &str| {
+                body.find(needle)
+                    .unwrap_or_else(|| panic!("{func} {what} (`{needle}`)"))
+            };
+            let guard = at("let mut proj_guard", "takes the project guard by name");
+            let commit = at(
+                "self.commit_opened_locked(&mut proj_guard",
+                "commits under that guard",
+            );
+            let released = at("drop(proj_guard)", "releases the guard explicitly");
             assert!(
-                guard < slot && slot < db_commit && db_commit < undo && undo < released,
-                "{func} must commit slot, database and undo history inside one \
-                 project-guard span (guard at {guard}, slot {slot}, database \
-                 {db_commit}, undo {undo}, drop {released})"
+                guard < commit && commit < released,
+                "{func} must take the guard, commit, then release it (guard at {guard}, \
+                 commit {commit}, drop {released})"
             );
             assert_eq!(
                 body.matches("drop(proj_guard)").count(),
@@ -1776,6 +1918,46 @@ mod tests {
                 "{func}: one release, at the end of the finalization"
             );
         }
+        // The create commits in one function that takes and releases the guard.
+        let src = state_source("project_create.rs");
+        assert_eq!(
+            src.matches("*proj = Some(project);").count(),
+            1,
+            "project_create.rs: the slot is committed in commit_new_project and nowhere else"
+        );
+        let start = src
+            .find("fn commit_new_project(")
+            .expect("commit_new_project is present in project_create.rs");
+        let body = &src[start..];
+        let body = &body[..body.find("\n    }\n").expect("fn body terminates")];
+        let at = |needle: &str, what: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("commit_new_project {what} (`{needle}`)"))
+        };
+        let guard = at("let mut proj", "takes the project guard by name");
+        let slot = at("*proj = Some(project);", "commits the project slot");
+        let file_state = at("*file = file_state;", "commits the file state");
+        let undo = at("undo_stack.clear();", "commits the undo stack");
+        let deferred = at(
+            "self.initial_save_deferred",
+            "commits the deferred-save flag",
+        );
+        let released = at("drop(proj)", "releases the guard explicitly");
+        assert!(
+            guard < slot
+                && slot < file_state
+                && file_state < undo
+                && undo < deferred
+                && deferred < released,
+            "commit_new_project must commit slot, file state, undo history and deferred flag \
+             inside one project-guard span (guard at {guard}, slot {slot}, file state \
+             {file_state}, undo {undo}, deferred {deferred}, drop {released})"
+        );
+        assert_eq!(
+            body.matches("drop(proj)").count(),
+            1,
+            "commit_new_project: one release, at the end of the finalization"
+        );
     }
 
     #[test]
@@ -1974,5 +2156,43 @@ mod tests {
              before the teardown - a later clear cannot tell our record from a \
              successor's (F8)"
         );
+    }
+
+    /// FC-1 / H5: a SpeleoDB-linked file opened read-only (e.g. unknown
+    /// `requires` from a newer Stalagmight) is refused by both
+    /// `speleodb_session_snapshot` and `speleodb_commit_editing`.
+    #[test]
+    fn read_only_file_refuses_speleodb_snapshot_and_commit_editing() {
+        use crate::persistence::stalx_v2::{ReadOnly, SpeleoDbLink};
+        let state = AppState::new().expect("state");
+        let link = SpeleoDbLink {
+            endpoint: "https://speleodb.example/".to_string(),
+            project_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            project_name: "Future".to_string(),
+            undo_mode: None,
+        };
+        state.with_file(|file| {
+            file.extras.speleodb = Some(link.clone());
+            file.extras.read_only = Some(ReadOnly {
+                unknown_features: vec!["future-0.7".to_string()],
+                unknown_content: Vec::new(),
+                unknown_content_total: 0,
+            });
+        });
+        let speleo_link = state.with_file(|file| file.speleo_link());
+        state.speleodb_set_open_gate(speleo_link.as_ref());
+        assert!(!state.edit_enabled());
+        assert!(
+            state.speleodb_session_snapshot().is_err(),
+            "snapshot must refuse read-only files atomically"
+        );
+        let gen = state.speleodb_session_generation();
+        assert!(
+            state
+                .speleodb_commit_editing(Some(gen), &link.project_id, true)
+                .is_err(),
+            "commit_editing must refuse read-only files"
+        );
+        assert!(!state.edit_enabled());
     }
 }

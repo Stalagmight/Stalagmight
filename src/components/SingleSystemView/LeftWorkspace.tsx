@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useUIStore } from '../../store/uiStore';
+import { isEditableMode, useUIStore } from '../../store/uiStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { speleoReadOnlyReason, speleoReadOnlyReasonKey } from '../../utils/speleoReadOnlyReason';
 import { SpeleoWorkspace } from './SpeleoWorkspace';
@@ -13,7 +13,7 @@ export function LeftWorkspace({ sections }: { sections: ReactNode }) {
   const tab = useUIStore((s) => s.leftWorkspace);
   const mode = useUIStore((s) => s.appMode);
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
-  const tabs = mode === 'survey' ? ['sections', 'speleodb'] as const : ['speleodb'] as const;
+  const tabs = isEditableMode(mode) ? ['sections', 'speleodb'] as const : ['speleodb'] as const;
   const choose = useUIStore((s) => s.selectLeftWorkspace);
   const speleoState = useSpeleoTabState();
   const link = useSpeleoStore((s) => s.link);
@@ -60,7 +60,7 @@ export function LeftWorkspace({ sections }: { sections: ReactNode }) {
         })}
       </div>
       {speleoNote && <span id="workspace-tab-speleodb-note" className="sr-only" data-testid="workspace-tab-speleodb-note">{speleoNote}</span>}
-      <div role="tabpanel" id="workspace-panel-sections" aria-labelledby="workspace-tab-sections" hidden={mode !== 'survey' || tab !== 'sections'} className="flex-1 min-h-0">{sections}</div>
+      <div role="tabpanel" id="workspace-panel-sections" aria-labelledby="workspace-tab-sections" hidden={!isEditableMode(mode) || tab !== 'sections'} className="flex-1 min-h-0">{sections}</div>
       <div role="tabpanel" id="workspace-panel-speleodb" aria-labelledby="workspace-tab-speleodb" hidden={tab !== 'speleodb'} className="flex-1 min-h-0"><SpeleoWorkspace /></div>
     </div>
   );

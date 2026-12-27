@@ -386,7 +386,7 @@ if "$D/scripts/release.sh" 5.5.5 --no-edit --no-tag >/dev/null 2>&1 \
     bash -c 'printf "%s" "$1" | grep -q "fixture entry"' _ "$out"
   assert "the preview carries the candidate banner" \
     bash -c 'printf "%s" "$1" | grep -q "Release candidate for 5.5.5"' _ "$out"
-  # Pushing starts a paid three-platform build and, for a bare vX.Y.Z, publishes
+  # Pushing starts a three-platform build and, for a bare vX.Y.Z, publishes
   # as Latest. The script stops at the local tag and says what comes next.
   assert "it says how to push rather than pushing" \
     bash -c 'printf "%s" "$1" | grep -q "git push origin v5.5.5-rc.1"' _ "$out"

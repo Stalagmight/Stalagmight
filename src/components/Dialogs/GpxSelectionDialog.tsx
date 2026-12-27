@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
 import { extractFilename } from '../../utils/path';
@@ -13,6 +14,7 @@ import {
   surfaceImportFailure,
 } from '../../utils/saveFeedback';
 import { importButtonLabel } from '../../utils/importButtonLabel';
+import { sanitizeGpxSourceName } from '../../utils/nameValidation';
 
 interface GpxSelectionDialogProps {
   gpxFile: GpxFile;
@@ -21,8 +23,22 @@ interface GpxSelectionDialogProps {
 
 export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDialogProps) {
   const { t } = useTranslation();
-  const { calculateFileHash, checkDuplicateImport, executeGpxImport } = useProjectStore();
-  const { closeDialog, openDialog, setView, triggerFitToBounds, showToast } = useUIStore();
+  const { calculateFileHash, checkDuplicateImport, executeGpxImport } = useProjectStore(
+    useShallow((s) => ({
+      calculateFileHash: s.calculateFileHash,
+      checkDuplicateImport: s.checkDuplicateImport,
+      executeGpxImport: s.executeGpxImport,
+    })),
+  );
+  const { closeDialog, openDialog, setView, triggerFitToBounds, showToast } = useUIStore(
+    useShallow((s) => ({
+      closeDialog: s.closeDialog,
+      openDialog: s.openDialog,
+      setView: s.setView,
+      triggerFitToBounds: s.triggerFitToBounds,
+      showToast: s.showToast,
+    })),
+  );
 
   const [importWaypoints, setImportWaypoints] = useState(gpxFile.waypoints.length > 0);
   const [importTracks, setImportTracks] = useState(gpxFile.tracks.length > 0);
@@ -127,8 +143,8 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
         {/* Header info */}
         <div className="space-y-1">
           <div className="text-sm text-text-secondary">{fileName}</div>
-          {gpxFile.name && (
-            <div className="text-lg font-medium">{gpxFile.name}</div>
+          {sanitizeGpxSourceName(gpxFile.name) && (
+            <div className="text-lg font-medium">{sanitizeGpxSourceName(gpxFile.name)}</div>
           )}
         </div>
 
@@ -166,6 +182,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                 type="checkbox"
                 checked={importWaypoints}
                 onChange={(e) => setImportWaypoints(e.target.checked)}
+                disabled={isImporting}
                 data-testid="gpx-import-waypoints"
               />
               {t('dialogs.gpxSelection.importWaypoints', { count: gpxFile.waypoints.length })}
@@ -177,6 +194,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                 type="checkbox"
                 checked={importTracks}
                 onChange={(e) => setImportTracks(e.target.checked)}
+                disabled={isImporting}
                 data-testid="gpx-import-tracks"
               />
               {t('dialogs.gpxSelection.importTracks', { count: gpxFile.tracks.length })}
@@ -188,6 +206,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                 type="checkbox"
                 checked={importRoutes}
                 onChange={(e) => setImportRoutes(e.target.checked)}
+                disabled={isImporting}
                 data-testid="gpx-import-routes"
               />
               {t('dialogs.gpxSelection.importRoutes', { count: gpxFile.routes.length })}
@@ -202,6 +221,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
               type="checkbox"
               checked={depthInverted}
               onChange={(e) => setDepthInverted(e.target.checked)}
+              disabled={isImporting}
               data-testid="gpx-depth-inverted"
             />
             <span>
@@ -236,7 +256,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.waypoints.map((wpt, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{wpt.name ?? '-'}</td>
+                        <td className="px-3 py-1">{sanitizeGpxSourceName(wpt.name) ?? '-'}</td>
                         <td className="px-3 py-1">{wpt.latitude.toFixed(6)}</td>
                         <td className="px-3 py-1">{wpt.longitude.toFixed(6)}</td>
                         <td className="px-3 py-1">{wpt.elevation != null ? `${wpt.elevation.toFixed(1)}m` : '-'}</td>
@@ -273,7 +293,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.tracks.map((trk, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{trk.name ?? t('dialogs.gpxSelection.trackFallbackName', { index: i + 1 })}</td>
+                        <td className="px-3 py-1">{sanitizeGpxSourceName(trk.name) ?? t('dialogs.gpxSelection.trackFallbackName', { index: i + 1 })}</td>
                         <td className="px-3 py-1">{trk.segments.length}</td>
                         <td className="px-3 py-1">
                           {trk.segments.reduce((s, seg) => s + seg.points.length, 0)}
@@ -310,7 +330,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
                   <tbody>
                     {gpxFile.routes.map((rte, i) => (
                       <tr key={i} className="border-t border-border">
-                        <td className="px-3 py-1">{rte.name ?? t('dialogs.gpxSelection.routeFallbackName', { index: i + 1 })}</td>
+                        <td className="px-3 py-1">{sanitizeGpxSourceName(rte.name) ?? t('dialogs.gpxSelection.routeFallbackName', { index: i + 1 })}</td>
                         <td className="px-3 py-1">{rte.points.length}</td>
                       </tr>
                     ))}

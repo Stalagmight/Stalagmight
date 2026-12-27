@@ -3,9 +3,9 @@
  * Phase 1).
  *
  * `features.ts` (the stock vector-tile feature builder) and the custom label
- * tessellator both need the exact same strings ("312° 4.2m 1.8m", a station
- * index, a section name, a comment) and the exact same per-label color (depth
- * ramp vs `labelColor`, section color, comment palette). Reimplementing either
+ * tessellator both need the exact same strings ("312° 4.2m 1.8m", a Station
+ * ID, a line name, a comment) and the exact same per-label color (depth
+ * ramp vs `labelColor`, line color, comment palette). Reimplementing either
  * on the custom path would risk a subtle A/B mismatch (precision, the
  * depth-vs-flat fallback), so both paths call THESE helpers - parity by
  * construction, the same pattern `colorResolvers.ts` uses for shot/station
@@ -18,14 +18,14 @@
  */
 import type { DecimalPrecision } from '../../../../types/config';
 import type { MapThemeColors } from '../../../../utils/themeColors';
-import { formatFixed } from '../../../../i18n/format';
+import { formatFixed, formatLength } from '../../../../i18n/format';
 import { getDepthColor } from '../../../../utils/colors';
 import { displayStationName } from '../../../../utils/formatters';
+import { scaleHex, type ColorScaleInput } from '../../../../utils/palettes';
 
 /**
  * Shot-label text: azimuth (°), length (m), depth (m), each at its configured
- * decimal precision. Byte-for-byte the string `features.ts` builds for the
- * `survey-shot-labels` layer. Defaults (azimuth 0, length 1, depth 1) match the
+ * decimal precision (a tie's length keeps its digits, `formatLength`). Defaults (azimuth 0, length 1, depth 1) match the
  * stock builder. `depth` is the shot's MIDPOINT depth (`(depth_in + depth_out) /
  * 2`), computed by the caller.
  */
@@ -35,15 +35,20 @@ export function formatShotLabel(
   depth: number,
   precision?: DecimalPrecision,
 ): string {
-  return `${formatFixed(azimuthIn, undefined, precision?.azimuth ?? 0)}° ${formatFixed(length, undefined, precision?.length ?? 1)}m ${formatFixed(depth, undefined, precision?.depth ?? 1)}m`;
+  return `${formatFixed(azimuthIn, undefined, precision?.azimuth ?? 0)}° ${formatLength(length, undefined, precision?.length ?? 1)}m ${formatFixed(depth, undefined, precision?.depth ?? 1)}m`;
 }
 
-/** Station-label text: the station's index, as the stock builder emits it. */
-export function formatStationLabel(stationIndex: number): string {
-  return String(stationIndex);
+/**
+ * Station-label text in IDs mode: the station's project-unique Station ID
+ * (`SurveyData.stationIds`), the number the image export draws for the same
+ * option. Never the station's position in its line, which is an internal
+ * handle (SPEC 4.1).
+ */
+export function formatStationLabel(stationId: number): string {
+  return String(stationId);
 }
 
-/** What a station label says: its ID (the index) or its name. */
+/** What a station label says: its Station ID or its name. */
 export type StationLabelText = 'id' | 'name';
 
 /** The longest station name drawn whole. Longer names are cut to one less and
@@ -54,8 +59,9 @@ export const STATION_NAME_LABEL_MAX_CHARS = 24;
  * Station-label text in names mode. Names come from the file, so they pass the
  * same sanitizer as every other place a name is shown (no control characters or
  * bidi overrides), then are trimmed and capped by code point - never splitting
- * a surrogate pair. `null` when nothing is left: an unnamed station gets no
- * label rather than falling back to its index.
+ * a surrogate pair. `null` when nothing is left (every station of a loaded
+ * project has a name, but one made only of control characters shows as
+ * nothing): such a station gets no label rather than falling back to its ID.
  */
 export function formatStationNameLabel(name: string | null | undefined): string | null {
   const clean = displayStationName(name).trim();
@@ -65,9 +71,9 @@ export function formatStationNameLabel(name: string | null | undefined): string 
   return `${chars.slice(0, STATION_NAME_LABEL_MAX_CHARS - 1).join('').trimEnd()}\u2026`;
 }
 
-/** Section-name text. `name` is nullable (a section may be unnamed); the stock
+/** Line-name text. `name` is nullable (a line may be unnamed); the stock
  *  `['get','name']` text-field renders empty for null, so this returns `''`. */
-export function formatSectionLabel(name: string | null): string {
+export function formatLineLabel(name: string | null): string {
   return name ?? '';
 }
 
@@ -92,6 +98,15 @@ export interface LabelColorContext {
   /** Flat label color (theme `--cc-depth-text`) used when depth mode is off or
    *  the ramp declines the value. */
   labelColor: string;
+  /** The user's depth palette + Levels range; null / absent = the theme ramp
+   *  over `depthMin..depthMax` through the original getDepthColor call. */
+  depthScale?: ColorScaleInput | null;
+}
+
+function labelDepthColor(value: number, ctx: LabelColorContext): string | null {
+  if (!ctx.showDepthGradient) return null;
+  if (ctx.depthScale) return scaleHex(value, ctx.depthScale, { min: ctx.depthMin, max: ctx.depthMax });
+  return getDepthColor(value, ctx.depthShallow, ctx.depthDeep, ctx.depthMin, ctx.depthMax);
 }
 
 /**
@@ -101,10 +116,7 @@ export interface LabelColorContext {
  * midpoint depth the caller already computed for the fill.
  */
 export function resolveShotLabelColor(avgDepth: number, ctx: LabelColorContext): string {
-  const depthColor = ctx.showDepthGradient
-    ? getDepthColor(avgDepth, ctx.depthShallow, ctx.depthDeep, ctx.depthMin, ctx.depthMax)
-    : null;
-  return depthColor ?? ctx.labelColor;
+  return labelDepthColor(avgDepth, ctx) ?? ctx.labelColor;
 }
 
 /**
@@ -112,16 +124,13 @@ export function resolveShotLabelColor(avgDepth: number, ctx: LabelColorContext):
  * flat `labelColor`. Mirrors `features.ts` (`getDepthColor(z, ...) ?? labelColor`).
  */
 export function resolveStationLabelColor(z: number, ctx: LabelColorContext): string {
-  const depthColor = ctx.showDepthGradient
-    ? getDepthColor(z, ctx.depthShallow, ctx.depthDeep, ctx.depthMin, ctx.depthMax)
-    : null;
-  return depthColor ?? ctx.labelColor;
+  return labelDepthColor(z, ctx) ?? ctx.labelColor;
 }
 
-/** Section-name color: the section's own color (never depth-ramped), matching
- *  the stock `survey-labels` `['get','color']` = `section.color`. */
-export function resolveSectionLabelColor(sectionColor: string): string {
-  return sectionColor;
+/** Line-name color: the line's own color (never depth-ramped), matching
+ *  the stock `survey-labels` `['get','color']` = `line.color`. */
+export function resolveLineLabelColor(lineColor: string): string {
+  return lineColor;
 }
 
 /**
@@ -137,8 +146,10 @@ export function labelColorContextFrom(
   showDepthGradient: boolean,
   depthRange: { min: number; max: number },
   themeColors: Pick<MapThemeColors, 'depthShallow' | 'depthDeep' | 'labelColor'>,
+  depthScale: ColorScaleInput | null = null,
 ): LabelColorContext {
   return {
+    depthScale,
     showDepthGradient,
     depthShallow: themeColors.depthShallow,
     depthDeep: themeColors.depthDeep,

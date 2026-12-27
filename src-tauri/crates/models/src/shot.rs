@@ -1,25 +1,29 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use ts_rs::TS;
 
-/// Unique identifier for a shot within a section
+/// Unique identifier for a shot within a line
 pub type ShotId = u32;
 
-use super::{normalize_azimuth, AzimuthReference, SectionId, FEATURE_ID_STRIDE};
+use super::{
+    normalize_azimuth, AzimuthReference, LineId, SurveyCredit, EMPTY_CREDIT, FEATURE_ID_STRIDE,
+};
 
 /// Convert a raw ShotId to a 1-indexed display position.
 ///
-/// After database reload, shot IDs have the form `section_id * FEATURE_ID_STRIDE + sequence_order`
+/// After database reload, shot IDs have the form `line_id * FEATURE_ID_STRIDE + sequence_order`
 /// where `sequence_order` is 0-indexed. Before first save, shot IDs are plain
 /// sequential integers (0, 1, 2, …).
 ///
 /// Returns a 1-indexed position suitable for user display (e.g., "13:5").
 ///
 /// Total for every value the type admits: `Command::description()` calls this
-/// on every command path BEFORE the id is validated against the section, so an
+/// on every command path BEFORE the id is validated against the line, so an
 /// out-of-range id (e.g. `ShotId::MAX`) must saturate rather than overflow
 /// (#413 finding 24).
-pub fn shot_display_position(shot_id: ShotId, section_id: SectionId) -> u32 {
-    let base = section_id.saturating_mul(FEATURE_ID_STRIDE);
+pub fn shot_display_position(shot_id: ShotId, line_id: LineId) -> u32 {
+    let base = line_id.saturating_mul(FEATURE_ID_STRIDE);
     if shot_id >= base {
         (shot_id - base).saturating_add(1)
     } else {
@@ -47,7 +51,7 @@ pub(crate) fn horizontal_length_from_slope(length: f64, dz: f64) -> f64 {
 ///
 /// The mean of two readings exactly 180 degrees apart is undefined (both
 /// perpendiculars are equidistant); the `+540, wrap, -180` normalisation
-/// resolves that tie to `azimuth_in - 90`. Reversing a section has to cope with
+/// resolves that tie to `azimuth_in - 90`. Reversing a line has to cope with
 /// that arbitrary choice - see [`crate::reverse_shots`].
 ///
 /// Wraps with `rem_euclid`, not `%`. Rust's `%` is *truncated* - it keeps the
@@ -57,7 +61,7 @@ pub(crate) fn horizontal_length_from_slope(length: f64, dz: f64) -> f64 {
 /// azimuth, and the DMP parser stores headings verbatim where the Compass and
 /// TML importers normalise theirs. It also broke the reverse, whose helpers all
 /// use `rem_euclid`: the two disagreed, so the degenerate-pair guard missed and
-/// the bearing survived un-turned while the rest of the section flipped, moving
+/// the bearing survived un-turned while the rest of the line flipped, moving
 /// the cave by its own span. In-range readings are NOT bit-for-bit what `%`
 /// returned: the old wrap was `(x + 360.0) % 360.0` and its addend rounds, where
 /// `x.rem_euclid(360.0)` returns an in-range `x` untouched. About half of the
@@ -141,12 +145,12 @@ pub enum ShotKind {
 /// the raw value so a genuinely newer file is distinguishable from corruption.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 pub struct UnrecognisedShotKind {
-    pub section_id: SectionId,
+    pub line_id: LineId,
     /// In-memory shot id, i.e. what `set_shot_kind` expects.
     pub shot_id: ShotId,
-    /// 1-based position in the section, for display.
+    /// 1-based position in the line, for display.
     pub shot_number: u32,
-    pub section_name: Option<String>,
+    pub line_name: Option<String>,
     /// The value actually stored, rendered as text. A string rather than an
     /// integer because the column is not STRICT: a corrupt or hand-edited row
     /// can hold TEXT, REAL or a BLOB, and the case most worth showing the user
@@ -228,8 +232,8 @@ pub struct Shot {
     /// Persistent v4 UUID minted at shot creation, stable across saves
     /// and reloads.  Emitted into the TML on export so Ariane 26+ can
     /// round-trip shot identity without depending on the lossy
-    /// `(section_id, shot_index)` key (which drifts as soon as the user
-    /// inserts or deletes a shot in the same section).  `None` only for
+    /// `(line_id, shot_index)` key (which drifts as soon as the user
+    /// inserts or deletes a shot in the same line).  `None` only for
     /// shots loaded from .stalx files written before schema v6; those
     /// get a fresh UUID minted lazily on the next save.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -273,6 +277,76 @@ pub struct Shot {
     pub marker_index: Option<u32>,
     /// Water temperature in celsius
     pub temperature: Option<f64>,
+    /// Who surveyed and explored this shot, and when. Read it through
+    /// [`Shot::credit`] and write it through [`Shot::set_credit`].
+    ///
+    /// `None` and an empty credit mean the same thing, and
+    /// [`credit_absent_or_empty`] keeps BOTH off the wire: `get_project_state`
+    /// serializes every shot, so an uncredited project pays nothing for the
+    /// field. `#[ts(optional)]` is explicit because ts-rs only infers it from
+    /// the literal `Option::is_none` predicate.
+    ///
+    /// Behind an [`Arc`] so shots that share one credit share one allocation:
+    /// a line's legacy surveyor/date becomes the credit of every shot that
+    /// has no row of its own (`persistence::sqlite::shot_credits`), and a
+    /// copy per shot let a file with a long legacy list and many shots blow
+    /// up the memory of every open. The wire shape is the credit itself.
+    #[serde(
+        default,
+        skip_serializing_if = "shared_credit_absent_or_empty",
+        deserialize_with = "de_storable_credit"
+    )]
+    #[ts(optional)]
+    pub credit: Option<Arc<SurveyCredit>>,
+}
+
+/// How a shot stores a credit that may be shared: the same allocation when it
+/// already is storable (shots given one credit keep sharing it), else a
+/// normalized copy of its own ([`SurveyCredit::into_storable`]); `None` for
+/// an empty one.
+fn storable_shared(credit: Arc<SurveyCredit>) -> Option<Arc<SurveyCredit>> {
+    if credit.is_storable() {
+        return (!credit.is_empty()).then_some(credit);
+    }
+    stored_credit(SurveyCredit::clone(&credit).into_storable()).map(Arc::new)
+}
+
+/// `deserialize_with` for [`Shot::credit`]: a shot read back from a snapshot
+/// or an undo payload stores its credit as [`Shot::set_credit`] would.
+fn de_storable_credit<'de, D>(de: D) -> Result<Option<Arc<SurveyCredit>>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let credit = Option::<SurveyCredit>::deserialize(de)?;
+    Ok(credit
+        .map(SurveyCredit::into_storable)
+        .and_then(stored_credit)
+        .map(Arc::new))
+}
+
+/// `skip_serializing_if` for [`ShotData::credit`]: absent and empty are the
+/// same fact, so both leave the key off the wire.
+#[expect(
+    clippy::ref_option,
+    reason = "serde calls skip_serializing_if with &FieldType; Option<&SurveyCredit> does not typecheck there"
+)]
+fn credit_absent_or_empty(credit: &Option<Arc<SurveyCredit>>) -> bool {
+    credit.as_deref().is_none_or(SurveyCredit::is_empty)
+}
+
+/// [`credit_absent_or_empty`] for [`Shot::credit`].
+#[expect(
+    clippy::ref_option,
+    reason = "serde calls skip_serializing_if with &FieldType; Option<&Arc<_>> does not typecheck there"
+)]
+fn shared_credit_absent_or_empty(credit: &Option<Arc<SurveyCredit>>) -> bool {
+    credit.as_deref().is_none_or(SurveyCredit::is_empty)
+}
+
+/// `Some` for a credit worth storing, `None` for an empty one - the one
+/// spelling of "no credit" every writer stores.
+fn stored_credit(credit: SurveyCredit) -> Option<SurveyCredit> {
+    (!credit.is_empty()).then_some(credit)
 }
 
 /// Data for creating or updating a shot
@@ -281,21 +355,13 @@ pub struct ShotData {
     /// Persistent identity for the shot this data will become, or `None` to
     /// mint a fresh one. Set by the Ariane importer from the file's `<UUID>`
     /// (#423) and by [`Shot::to_shot_data`], so identity survives every
-    /// transform that rebuilds shots from their data - a section split, a
-    /// reverse, an undo/redo round trip. Copying a project into another
-    /// ("Merge projects", "Add .stalx") keeps it too, except where the id is
-    /// already taken - by the destination, by another copied section, or by an
-    /// earlier shot of the same section: shot uuids are unique across the
-    /// project (#693), so the later holder is renamed
-    /// ([`crate::Project::reassign_repeated_shot_uuids`], and [`crate::Section::new`]
-    /// within a section).
+    /// transform that rebuilds shots from their data - a line split, a
+    /// reverse, a project merge, an undo/redo round trip.
     ///
-    /// **Any future clone/duplicate-shot path MUST clear this field.** The
-    /// uniqueness repair ([`crate::Project::ensure_unique_shot_uuids`],
-    /// and the same rule in [`crate::Section::new`]) keeps the FIRST
-    /// occurrence, so a copy that kept its source's identity would get the
-    /// original re-minted instead of the copy - silently moving every station
-    /// cross-reference anchored on it.
+    /// Clear this field when duplicating a shot. The station graph rejects
+    /// duplicate shot UUIDs within a project. Add and Merge use
+    /// [`crate::survey::Project::append_project`] to keep existing identities
+    /// and mint new ones only for incoming shots whose UUIDs are taken.
     #[serde(default)]
     #[ts(optional)]
     pub uuid: Option<String>,
@@ -329,6 +395,17 @@ pub struct ShotData {
     pub marker_index: Option<u32>,
     #[serde(default)]
     pub temperature: Option<f64>,
+    /// The shot's survey credit (see [`Shot::credit`]). `None` and empty are the
+    /// same; a create with no credit inherits its neighbour's
+    /// (`AppState::create_shot`).
+    ///
+    /// Behind an [`Arc`] like [`Shot::credit`], so an import that gives one
+    /// credit to a whole survey (a Compass or Walls team line) hands every
+    /// shot the same allocation instead of a copy each, and the shots keep
+    /// sharing it ([`Shot::with_uuid`]).
+    #[serde(default, skip_serializing_if = "credit_absent_or_empty")]
+    #[ts(optional)]
+    pub credit: Option<Arc<SurveyCredit>>,
 }
 
 /// Accepts either the modern [`ShotKind`] string or a legacy `is_reference` /
@@ -394,19 +471,19 @@ where
 /// (`values_json`), so an un-set field must serialize as absent, not `null`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, TS)]
 pub struct ShotUpdates {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub azimuth_in: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub azimuth_out: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub length: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub depth_in: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub depth_out: Option<f64>,
     #[serde(
@@ -511,6 +588,19 @@ impl ShotUpdates {
         !nested
             .into_iter()
             .any(|o| matches!(o, Some(Some(v)) if !v.is_finite()))
+    }
+
+    /// [`ShotData::measurement_refusal`] for the fields this update sets.
+    pub fn measurement_refusal(&self) -> Option<String> {
+        measurement_refusal(&[
+            ("length", self.length),
+            ("depth in", self.depth_in),
+            ("depth out", self.depth_out),
+            ("left", self.left.flatten()),
+            ("right", self.right.flatten()),
+            ("up", self.up.flatten()),
+            ("down", self.down.flatten()),
+        ])
     }
 
     /// Returns true if this update touches any geometry fields
@@ -650,7 +740,25 @@ impl Shot {
             kind: data.kind,
             marker_index: data.marker_index,
             temperature: data.temperature,
+            credit: data.credit.and_then(storable_shared),
         }
+    }
+
+    /// This shot's survey credit; the empty credit when it has none.
+    pub fn credit(&self) -> &SurveyCredit {
+        self.credit.as_deref().unwrap_or(&EMPTY_CREDIT)
+    }
+
+    /// Replace this shot's survey credit (an empty one is stored as `None`).
+    ///
+    /// Every way a credit reaches a shot goes through here or
+    /// [`Self::set_shared_credit`] (an import's `ShotData`, an edit, an undo
+    /// or redo replayed from the file, a deserialized snapshot), and each
+    /// stores it [`SurveyCredit::into_storable`]: no control character, no
+    /// name past the length cap, no role past [`crate::MAX_PEOPLE_PER_ROLE`]
+    /// people.
+    pub fn set_credit(&mut self, credit: SurveyCredit) {
+        self.credit = stored_credit(credit.into_storable()).map(Arc::new);
     }
 
     /// Apply partial updates to this shot
@@ -712,7 +820,7 @@ impl Shot {
     /// source file carried, with no declination applied (#438).
     ///
     /// Named the long way on purpose. This is not the bearing geometry walks:
-    /// that is [`Self::average_azimuth_true`], which adds the section's
+    /// that is [`Self::average_azimuth_true`], which adds the line's
     /// correction. Use this one only where the MEASUREMENT is what is wanted -
     /// display of the raw reading, validation of the reading itself, an export
     /// that has declared the file magnetic. A bare call in a geometry path is a
@@ -722,11 +830,11 @@ impl Shot {
     }
 
     /// The true-north bearing this shot walks, in degrees: the measured mean
-    /// plus the section's declination correction (#438).
+    /// plus the line's declination correction (#438).
     ///
-    /// `reference` is the section's resolved [`AzimuthReference`] - get it from
-    /// [`Project::azimuth_reference_for`](crate::models::Project::azimuth_reference_for)
-    /// once per section, not once per shot.
+    /// `reference` is the line's resolved [`AzimuthReference`] - get it from
+    /// [`crate::survey::Project::azimuth_reference_for`]
+    /// once per line, not once per shot.
     pub fn average_azimuth_true(&self, reference: AzimuthReference) -> f64 {
         reference.to_true(self.average_azimuth_measured())
     }
@@ -752,7 +860,7 @@ impl Shot {
     /// Convert to ShotData (for undo snapshots)
     pub fn to_shot_data(&self) -> ShotData {
         ShotData {
-            // Identity travels with the record. This is what lets a section
+            // Identity travels with the record. This is what lets a line
             // split, a reverse or a merge rebuild shots from their data without
             // re-minting - see [`ShotData::uuid`] for the one path (clone /
             // duplicate) that must clear it instead.
@@ -772,11 +880,75 @@ impl Shot {
             kind: self.kind,
             marker_index: self.marker_index,
             temperature: self.temperature,
+            credit: self.credit.clone().filter(|c| !c.is_empty()),
         }
     }
 }
 
+impl Shot {
+    /// Pure split math for Split Shot at Distance: given a distance from the
+    /// shot's start, validates the distance and returns the new "head" shot's
+    /// data (to insert before this one) plus the [`ShotUpdates`] this
+    /// ("tail") shot needs applied. No mutation happens here: this is the one
+    /// place the split math and its error messages live.
+    pub(crate) fn compute_split(&self, distance: f64) -> Result<(ShotData, ShotUpdates), String> {
+        let shot = self;
+        if !distance.is_finite() {
+            return Err("Distance must be finite".to_string());
+        }
+        if distance <= 0.0 || distance >= shot.length {
+            return Err(format!(
+                "Distance must be strictly between 0 and the shot's length ({:.2}m)",
+                shot.length
+            ));
+        }
+        let tail_length = shot.length - distance;
+        use crate::MIN_SPLIT_CHILD_LENGTH_M;
+        if distance < MIN_SPLIT_CHILD_LENGTH_M || tail_length < MIN_SPLIT_CHILD_LENGTH_M {
+            return Err(format!(
+                "Both sides of the split must be at least {MIN_SPLIT_CHILD_LENGTH_M:.2}m long"
+            ));
+        }
+
+        let t = distance / shot.length;
+        let mid_depth = shot.depth_in + t * (shot.depth_out - shot.depth_in);
+        // Every field of the parent that is not geometry or identity travels to
+        // the head piece, including any per-shot field added later: the struct
+        // update copies them all, and only the fields a split must change are
+        // named here.
+        let head_data = ShotData {
+            // The head child is a NEW shot; only the tail keeps the parent's
+            // identity (see this method's doc comment - it is what makes every
+            // existing `AfterShot` anchor keep resolving without a remap).
+            // Copying the parent's uuid here would make the line hold two
+            // shots with one id, and the FIRST-wins repair would then re-mint
+            // the tail - moving every anchor. See `ShotData::uuid`.
+            uuid: None,
+            length: distance,
+            depth_out: mid_depth,
+            // A comment and a marker annotate one physical spot, so they stay on
+            // the tail (the parent's identity) and are not duplicated.
+            comment: None,
+            marker_index: None,
+            // Everything else travels, credit included: both pieces were
+            // surveyed together, by the same people.
+            ..shot.to_shot_data()
+        };
+        let tail_updates = ShotUpdates {
+            length: Some(tail_length),
+            depth_in: Some(mid_depth),
+            ..Default::default()
+        };
+        Ok((head_data, tail_updates))
+    }
+}
+
 impl ShotData {
+    /// The credit this data carries; the empty credit when it has none.
+    pub fn credit(&self) -> &SurveyCredit {
+        self.credit.as_deref().unwrap_or(&EMPTY_CREDIT)
+    }
+
     /// False if any numeric field is non-finite (NaN/±inf). Used to reject
     /// corrupt geometry at ingest before it poisons coordinate computation
     /// (NaN passes the existing zero/negative-length checks).
@@ -801,6 +973,22 @@ impl ShotData {
             self.temperature,
         ];
         !opts.into_iter().flatten().any(|v| !v.is_finite())
+    }
+
+    /// The refusal for a distance past [`crate::survey::MAX_MEASUREMENT_M`]
+    /// (length, depths, passage dimensions), in the user's words; `None`
+    /// when every one is within it. Checked at the command doors next to
+    /// [`Self::all_finite`] (review finding B-derived-solver-3).
+    pub fn measurement_refusal(&self) -> Option<String> {
+        measurement_refusal(&[
+            ("length", Some(self.length)),
+            ("depth in", Some(self.depth_in)),
+            ("depth out", Some(self.depth_out)),
+            ("left", self.left),
+            ("right", self.right),
+            ("up", self.up),
+            ("down", self.down),
+        ])
     }
 
     /// Horizontal projection of the shot length (meters).
@@ -846,8 +1034,20 @@ impl From<Shot> for ShotData {
             kind: shot.kind,
             marker_index: shot.marker_index,
             temperature: shot.temperature,
+            credit: shot.credit.filter(|c| !c.is_empty()),
         }
     }
+}
+
+/// The first of `fields` (name, value) past [`crate::survey::MAX_MEASUREMENT_M`],
+/// worded for the user.
+fn measurement_refusal(fields: &[(&str, Option<f64>)]) -> Option<String> {
+    let bound = crate::survey::MAX_MEASUREMENT_M;
+    fields.iter().find_map(|&(name, value)| {
+        value.filter(|v| v.abs() > bound).map(|v| {
+            format!("A shot's {name} of {v} m is beyond the {bound} m a survey measurement may be")
+        })
+    })
 }
 
 #[cfg(test)]
@@ -873,6 +1073,7 @@ mod tests {
             kind: ShotKind::Normal,
             marker_index: Some(3),
             temperature: Some(21.5),
+            credit: None,
         }
     }
 
@@ -1121,16 +1322,16 @@ mod tests {
         // Before save/load, shot IDs are small sequential integers (0-indexed)
         assert_eq!(shot_display_position(0, 1), 1); // first shot → position 1
         assert_eq!(shot_display_position(4, 1), 5); // fifth shot → position 5
-        assert_eq!(shot_display_position(0, 0), 1); // section 0 edge case
+        assert_eq!(shot_display_position(0, 0), 1); // line 0 edge case
     }
 
     #[test]
     fn shot_display_position_post_reload_ids() {
-        // After reload: shot_id = section_id * FEATURE_ID_STRIDE + sequence_order
-        assert_eq!(shot_display_position(FEATURE_ID_STRIDE * 13 + 4, 13), 5); // section 13, seq 4 → pos 5
-        assert_eq!(shot_display_position(FEATURE_ID_STRIDE, 1), 1); // section 1, seq 0 → pos 1
-        assert_eq!(shot_display_position(FEATURE_ID_STRIDE + 9, 1), 10); // section 1, seq 9 → pos 10
-        assert_eq!(shot_display_position(FEATURE_ID_STRIDE * 5 + 2, 5), 3); // section 5, seq 2 → pos 3
+        // After reload: shot_id = line_id * FEATURE_ID_STRIDE + sequence_order
+        assert_eq!(shot_display_position(FEATURE_ID_STRIDE * 13 + 4, 13), 5); // line 13, seq 4 → pos 5
+        assert_eq!(shot_display_position(FEATURE_ID_STRIDE, 1), 1); // line 1, seq 0 → pos 1
+        assert_eq!(shot_display_position(FEATURE_ID_STRIDE + 9, 1), 10); // line 1, seq 9 → pos 10
+        assert_eq!(shot_display_position(FEATURE_ID_STRIDE * 5 + 2, 5), 3); // line 5, seq 2 → pos 3
     }
 
     // ========================================================================
@@ -1356,5 +1557,129 @@ mod tests {
     fn pitch_from_components_pure_horizontal() {
         let p = pitch_from_components(1.0, 0.0);
         assert!(p.abs() < 1e-6);
+    }
+
+    fn credited() -> SurveyCredit {
+        SurveyCredit {
+            surveyors: vec![crate::Person::named("A").unwrap()],
+            explorers: Vec::new(),
+            date: None,
+        }
+    }
+
+    #[test]
+    fn credit_is_omitted_when_empty_and_declared_optional() {
+        use ts_rs::TS;
+
+        let mut shot = Shot::new(1, base_shot_data());
+        let wire = serde_json::to_value(&shot).unwrap();
+        assert!(
+            !wire.as_object().unwrap().contains_key("credit"),
+            "an uncredited shot must omit the key: {wire}"
+        );
+        // An empty Some is reachable through a hand-built value; it must leave
+        // the wire exactly like None does.
+        shot.credit = Some(Arc::new(SurveyCredit::default()));
+        let wire = serde_json::to_value(&shot).unwrap();
+        assert!(!wire.as_object().unwrap().contains_key("credit"), "{wire}");
+
+        shot.set_credit(credited());
+        let wire = serde_json::to_value(&shot).unwrap();
+        assert_eq!(wire["credit"]["surveyors"][0]["name"], "A");
+
+        let data = serde_json::to_value(ShotData::default()).unwrap();
+        assert!(!data.as_object().unwrap().contains_key("credit"), "{data}");
+
+        assert!(
+            Shot::decl().contains("credit?: SurveyCredit"),
+            "{}",
+            Shot::decl()
+        );
+        assert!(
+            ShotData::decl().contains("credit?: SurveyCredit"),
+            "{}",
+            ShotData::decl()
+        );
+    }
+
+    /// Review of #719, item 2: every way a credit reaches a shot stores it
+    /// normalized - control characters out, names clamped, each role capped -
+    /// whether it comes through `set_credit` (an edit, an undo replayed from
+    /// the file), `ShotData` (an import), a shared credit, or a deserialized
+    /// snapshot.
+    #[test]
+    fn every_way_in_stores_a_normalized_credit() {
+        use crate::{Person, MAX_PEOPLE_PER_ROLE, MAX_PERSON_TEXT_CHARS};
+        let raw = |name: &str| Person {
+            name: name.to_string(),
+            email: None,
+        };
+        let dirty = || SurveyCredit {
+            surveyors: (0..MAX_PEOPLE_PER_ROLE + 50)
+                .map(|i| raw(&format!("P{i}")))
+                .collect(),
+            explorers: vec![
+                raw("Bad\u{1}Name\tHere"),
+                raw(&"n".repeat(MAX_PERSON_TEXT_CHARS + 9)),
+                raw("\u{7}"),
+            ],
+            date: None,
+        };
+        let check = |credit: &SurveyCredit, path: &str| {
+            assert_eq!(credit.surveyors.len(), MAX_PEOPLE_PER_ROLE, "{path}");
+            let names: Vec<&str> = credit.explorers.iter().map(|p| p.name.as_str()).collect();
+            assert_eq!(names.len(), 2, "{path}: a name of controls only is dropped");
+            assert_eq!(names[0], "BadName Here", "{path}");
+            assert_eq!(names[1].chars().count(), MAX_PERSON_TEXT_CHARS, "{path}");
+            assert!(credit.is_storable(), "{path}");
+        };
+
+        let mut shot = Shot::new(1, ShotData::default());
+        shot.set_credit(dirty());
+        check(shot.credit(), "set_credit");
+
+        let imported = Shot::new(
+            2,
+            ShotData {
+                credit: Some(dirty().into()),
+                ..ShotData::default()
+            },
+        );
+        check(imported.credit(), "ShotData");
+
+        let mut wire = serde_json::to_value(Shot::new(4, ShotData::default())).unwrap();
+        wire["credit"] = serde_json::to_value(dirty()).unwrap();
+        let restored: Shot = serde_json::from_value(wire).unwrap();
+        check(restored.credit(), "deserialized");
+    }
+
+    #[test]
+    fn credit_travels_through_shot_data_and_empty_is_stored_as_none() {
+        let data = ShotData {
+            credit: Some(credited().into()),
+            ..base_shot_data()
+        };
+        let shot = Shot::new(1, data);
+        assert_eq!(shot.credit(), &credited());
+        assert_eq!(shot.to_shot_data().credit.as_deref(), Some(&credited()));
+        assert_eq!(
+            ShotData::from(shot.clone()).credit.as_deref(),
+            Some(&credited())
+        );
+
+        let mut shot = shot;
+        shot.set_credit(SurveyCredit::default());
+        assert!(shot.credit.is_none());
+        assert!(shot.credit().is_empty());
+
+        let shot = Shot::new(
+            2,
+            ShotData {
+                credit: Some(SurveyCredit::default().into()),
+                ..base_shot_data()
+            },
+        );
+        assert!(shot.credit.is_none());
+        assert!(shot.to_shot_data().credit.is_none());
     }
 }
