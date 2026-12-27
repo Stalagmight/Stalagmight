@@ -124,9 +124,12 @@ export type GridScrollAlign = 'auto' | 'center' | 'top';
 export interface GridScrollRequest {
   row: number;
   colKey?: string;
-  /** 'auto' = minimum scroll (default); 'center' = centre the row; 'top' = the
-   *  start of the grid, or the row under the header when it is further down. */
-  align?: GridScrollAlign;
+  /** 'auto' = minimum scroll (default); 'center' = centre the row; 'none' =
+   *  leave the scroll position alone (columns too), the cell in view or not. */
+  align?: GridScrollAlign | 'none';
+  /** Scroll here first (the browser clamps it), e.g. to where the user left the
+   *  grid; `align` then brings the cell into view from there. */
+  position?: { left: number; top?: number };
   nonce: number;
   /** Move DOM focus to the grid: `true` always, `false` never. Default: only
    *  when focus is already inside the grid or on <body>, so a host input the
@@ -180,3 +183,5 @@ export interface CellEdit {
 
 export const DEFAULT_COL_WIDTH = 120;
 export const ROW_HEIGHT = 33;
+/** The sticky column header, above the rows in the same scroller. */
+export const HEADER_HEIGHT = 33;

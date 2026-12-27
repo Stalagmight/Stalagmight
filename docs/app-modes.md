@@ -83,6 +83,22 @@ false, so the map column is always the same element.
   width minus `DATA_WORKSPACE_MIN_WIDTH`) for display only - the stored width is the
   user's, and a wider window gives it back. A drag lives in local state and reaches
   the store once, on release; the keyboard writes on a 300 ms trailing debounce.
+  MapLibre follows the container size itself.
+- **The table fits what it is given** (#926). Under 600 px it is compact
+  (`data-narrow`), and at any width `fitMeasurements` trims the default widths of
+  Length, Azimuth, Depth In and Depth Out, never below what their translated
+  heading, sort button and widest reading need, so the four stay whole beside the
+  row names. The room is the grid's `clientWidth`: the desktop webviews' vertical
+  scroll bar takes 8 px that Playwright's Chromium hides unless told not to. A width
+  the user dragged is never changed. `DataScrollBar` replaces the webview's own
+  horizontal bar whenever the columns overflow.
+- **The active cell is on screen** (`gridView.ts`). A first entry starts in the
+  leading column at the left edge; a return restores the cell and the scroll
+  position (`gridReturn`, per project); a resize, the map pane or the notice row
+  keeps a cell in view that was in view, and leaves one the user scrolled away from.
+  An explicit target (Find, the map, a link) wins over all of it.
+- **Below the rows**, in order: the scroll bar, the notice row (`DataNotices`), the
+  status bar. Toasts float above them (`useToastClearance`).
 - **What the pane shows**: the row the table is on. **Show on map** centres a
   station or a shot and fits a line. Opening the pane, entering Data with the pane
   open, or switching Follow on brings the active row onto the map at the current

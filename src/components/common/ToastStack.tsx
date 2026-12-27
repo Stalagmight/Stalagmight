@@ -21,6 +21,10 @@
  * as a re-layout. Heights are MEASURED, never assumed: a toast wraps to two or
  * three lines depending on the message and the UI scale.
  *
+ * INLINE TOASTS. A mounted view can draw some warnings in its own layout
+ * (`utils/inlineToasts`: the Data workspace's notice row). They are not in the
+ * column, but their clock, their pause and their announcement are still here.
+ *
  * Always mounted (App renders it unconditionally) so the screen-reader live
  * regions exist BEFORE their content changes - a live region injected at the same
  * moment as its text is unreliably announced.
@@ -36,6 +40,7 @@ import {
   toastStackOffsets,
   usableToastHeight,
 } from '../../utils/toastCapacity';
+import { INLINE_TOAST_SELECTOR, isInlineToast } from '../../utils/inlineToasts';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { UI_SCALE_EVENT } from '../../utils/uiScale';
 import { AlertCircleIcon, AlertTriangleIcon, CheckCircleIcon, CloseIcon, InfoIcon } from './icons';
@@ -329,6 +334,9 @@ export function ToastStack() {
   const toasts = useUIStore((s) => s.toasts);
   const dismissToast = useUIStore((s) => s.dismissToast);
   const setToastCapacity = useUIStore((s) => s.setToastCapacity);
+  const inlineToastKeys = useUIStore((s) => s.inlineToastKeys);
+  /** The toasts of the column. Everything else here runs on all of them. */
+  const stacked = toasts.filter((item) => !isInlineToast(item, inlineToastKeys));
   // F8: the largest clearance any mounted owner has registered (e.g. the DMP
   // wizard's footer), added on top of the default `bottom-6` anchor so a
   // lingering toast never covers it. 0 when nothing has registered.
@@ -410,6 +418,7 @@ export function ToastStack() {
   }, [resetClocks, syncPaused]);
 
   const beginFocus = useCallback(() => {
+    if (focusPausedRef.current) return;
     focusPausedRef.current = true;
     syncPaused();
   }, [syncPaused]);
@@ -535,7 +544,11 @@ export function ToastStack() {
       // blur that would have lifted the pause is never dispatched. Asking the
       // document where focus actually is cannot be stranded that way, and it
       // costs one `contains` per tick while a pause is live.
-      if (focusPausedRef.current) {
+      // An inline toast is outside the stack's focus events, so its focus is
+      // read here both ways.
+      const inlineFocus = document.activeElement?.closest(INLINE_TOAST_SELECTOR) != null;
+      if (inlineFocus) beginFocus();
+      else if (focusPausedRef.current) {
         const el = stackRef.current;
         if (!el || !el.contains(document.activeElement)) endFocus();
       }
@@ -591,7 +604,7 @@ export function ToastStack() {
       if (dirty) bump();
     }, TICK_MS);
     return () => window.clearInterval(handle);
-  }, [hasToasts, endFocus]);
+  }, [hasToasts, beginFocus, endFocus]);
 
 
   // The entrance. A toast renders its first frame below its slot at opacity 0,
@@ -627,7 +640,7 @@ export function ToastStack() {
   // offsetHeight || 0`, so a zero-layout environment stores a real 0 that `??`
   // waves through - and a column of zeroes stacks at one gap per toast, i.e. all
   // of them on top of each other. The geometry module applies the same rule.
-  const live = toasts.filter((item) => !item.leaving);
+  const live = stacked.filter((item) => !item.leaving);
   const liveHeights = live.map((item) => usableToastHeight(sizes.current.get(item.id)?.height));
   const offsets = toastStackOffsets(liveHeights);
   live.forEach((item, index) => lastOffsets.current.set(item.id, offsets[index] ?? 0));
@@ -694,7 +707,8 @@ export function ToastStack() {
         e.clientX <= box.right &&
         e.clientY >= box.top &&
         e.clientY <= box.bottom;
-      if (inside) beginHover();
+      const onInline = e.target instanceof Element && e.target.closest(INLINE_TOAST_SELECTOR) !== null;
+      if (inside || onInline) beginHover();
       else endHover();
     };
     // ONE listener, never a pointermove/mousemove pair. A pointer event is a
@@ -742,7 +756,7 @@ export function ToastStack() {
         ))}
       </div>
 
-      {hasToasts && (
+      {stacked.length > 0 && (
         <div
           data-testid="toast-stack"
           // Bottom-anchored, so the column grows UPWARD as toasts arrive: the
@@ -776,7 +790,7 @@ export function ToastStack() {
           onFocusCapture={beginFocus}
           onBlurCapture={endFocus}
         >
-          {toasts.map((item) => (
+          {stacked.map((item) => (
             <Toast
               key={item.id}
               item={item}

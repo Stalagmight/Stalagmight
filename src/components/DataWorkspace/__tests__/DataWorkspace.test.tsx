@@ -4,6 +4,7 @@
  * names, rail glyphs, link chips, hover card, edit dispatch, context menu
  * actions, the Back to Data chip and Open in Data.
  */
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 
@@ -597,6 +598,27 @@ describe('DataWorkspace editing', () => {
     ]);
   });
 
+  it('clearing a range says that the readings stayed, also when it cleared a comment', () => {
+    render(<DataWorkspace />);
+    // The first shot, Length through its comment.
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-length'));
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'End', shiftKey: true });
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
+    expect(actions.executeBatch).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('data-notice')).toHaveTextContent('Required readings cannot be cleared');
+  });
+
+  it('an edit that goes through ends the refusal before it', () => {
+    render(<DataWorkspace />);
+    act(() => useUIStore.getState().showToast('Refused', 'data-record-warning', 'warning'));
+    expect(screen.getByTestId('data-notice')).toHaveTextContent('Refused');
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-comment'));
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
+    expect(screen.queryByTestId('data-notice')).toBeNull();
+  });
+
   it('never edits while blocked, and says why', () => {
     blocked.value = true;
     render(<DataWorkspace />);
@@ -694,12 +716,12 @@ describe('Header menu on a search-revealed column', () => {
 });
 
 describe('Focus requests', () => {
-  it('a first entry starts on station 0 of the first line, never on its header band', () => {
+  it('a first entry starts on the first shot in the leading column, never on a header band', () => {
     render(<DataWorkspace />);
-    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:0');
-    // In the first shown column that applies to a station row (Comment: Depth
-    // is hidden by default), never a blank shot cell.
-    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-1-comment');
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:101');
+    // Length, at the table's left edge: not the first station's Comment at its
+    // far right, which scrolled the first headings away (#926).
+    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-2-length');
     expect(screen.getByTestId('data-grid-selection-overlay')).not.toHaveAttribute('data-band-focus');
   });
 
@@ -720,6 +742,55 @@ describe('Focus requests', () => {
     fireEvent.mouseUp(window);
     fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'ArrowDown' });
     expect(screen.getByTestId('data-grid-selection-overlay')).toHaveAttribute('data-band-focus', 'true');
+  });
+
+  it('returns to the column Data was left in, and to the same row', () => {
+    const active = () => document.querySelector('[data-active-cell="true"]')?.getAttribute('data-testid');
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    expect(useDataWorkspaceStore.getState().gridReturn).toMatchObject({ colKey: 'comment' });
+    render(<DataWorkspace />);
+    expect(active()).toBe('data-grid-cell-5-comment');
+  });
+
+  it('a grid gone before it chose a cell forgets nothing (StrictMode mounts twice)', () => {
+    // With a layout, choosing waits for the measured widths.
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1100);
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    render(<StrictMode><DataWorkspace /></StrictMode>);
+    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-5-comment');
+    width.mockRestore();
+  });
+
+  it('a row asked for on the way in keeps the column too; a column asked for wins', () => {
+    const active = () => document.querySelector('[data-active-cell="true"]')?.getAttribute('data-testid');
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:1:103' });
+    const second = render(<DataWorkspace />);
+    expect(active()).toBe('data-grid-cell-6-comment');
+    second.unmount();
+    useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:1:103', colKey: 'azimuth' });
+    render(<DataWorkspace />);
+    expect(active()).toBe('data-grid-cell-6-azimuth');
+  });
+
+  it('another project starts afresh: nothing of the last position is kept', () => {
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    // Closing the project resets the store, then takes the grid down.
+    act(() => useDataWorkspaceStore.getState().resetForProject());
+    useDataWorkspaceStore.setState({ activeRowKey: null });
+    first.unmount();
+    expect(useDataWorkspaceStore.getState().gridReturn).toBeNull();
   });
 
   it('a pending focus request beats the remembered active row on entry', () => {

@@ -13,6 +13,7 @@ import {
   type Rect,
   collapseAfterRowDelete,
   reconcileSelection,
+  revealOffset,
 } from '../gridGeometry';
 
 const cols = ['id', 'a', 'b', 'c'];
@@ -283,5 +284,22 @@ describe('reconcileSelection', () => {
 
   it('clamps to row 0 when every row is gone', () => {
     expect(reconcileSelection(sel(4, 'a'), 0, ['a']).active.row).toBe(0);
+  });
+});
+
+describe('revealOffset', () => {
+  it('leaves a range that is in view alone', () => {
+    expect(revealOffset(100, 200, 100, 300)).toBe(100);
+    expect(revealOffset(100, 200, 150, 200)).toBe(100);
+  });
+
+  it('scrolls by exactly what is missing, on either side', () => {
+    expect(revealOffset(100, 200, 250, 340)).toBe(140);
+    expect(revealOffset(100, 200, 60, 160)).toBe(60);
+  });
+
+  it('shows the start of a range longer than the view', () => {
+    expect(revealOffset(0, 200, 300, 900)).toBe(300);
+    expect(revealOffset(500, 200, 300, 900)).toBe(300);
   });
 });
