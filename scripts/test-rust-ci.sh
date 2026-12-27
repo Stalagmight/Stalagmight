@@ -25,6 +25,7 @@ case "${1:-}" in
           commands::launch::tests::urls_are_filtered_and_deduped
           commands::app_update::tests::the_exit_install_
           commands::app_update::tests::only_self_replaceable_installs_may_check
+          commands::app_update::tests::only_installed_copies_query_the_manifest
           commands::mnemo::port::tests::
         )
         required=(macos_lists_only_the_callout_device_for_each_serial_port)

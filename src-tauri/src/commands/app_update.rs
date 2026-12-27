@@ -748,15 +748,36 @@ pub async fn check_for_app_update(
         return Err(updater_not_configured());
     }
     let running = running_version(&app.package_info().version, BAKED_PRERELEASE);
-    let current_version = running.to_string();
-    // An answer, not a refusal, so About can say what to do about it.
-    if run_location() != RunLocation::Installed {
-        return Ok(AppUpdateCheck {
+    check_at_location(run_location(), running, |version| {
+        check_installed(&app, &state, &update_state, version)
+    })
+    .await
+}
+
+/// Keep the manifest lookup lazy. About needs an actionable answer even
+/// after the user has dismissed the banner.
+async fn check_at_location<F: Future<Output = Result<AppUpdateCheck, String>>>(
+    location: RunLocation,
+    running: Version,
+    lookup: impl FnOnce(Version) -> F,
+) -> Result<AppUpdateCheck, String> {
+    match location {
+        RunLocation::Installed => lookup(running).await,
+        RunLocation::ReadOnlyVolume | RunLocation::Translocated => Ok(AppUpdateCheck {
             status: AppUpdateStatus::NotInstalled,
-            current_version,
+            current_version: running.to_string(),
             installs_on_quit: false,
-        });
+        }),
     }
+}
+
+async fn check_installed(
+    app: &AppHandle,
+    state: &AppState,
+    update_state: &AppUpdateState,
+    running: Version,
+) -> Result<AppUpdateCheck, String> {
+    let current_version = running.to_string();
     // A development build never asks the real manifest (#644). Before any
     // state is touched, like the bundle gate below.
     if let Some(refusal) = this_build_refusal() {
@@ -1734,6 +1755,27 @@ mod tests {
             pubkey_present(conf),
             "the cached gate disagrees with tauri.conf.json"
         );
+    }
+
+    #[test]
+    fn only_installed_copies_query_the_manifest() {
+        let version = Version::new(0, 5, 0);
+        let mut lookups = 0;
+        let mut check = |location| {
+            tauri::async_runtime::block_on(check_at_location(location, version.clone(), |_| {
+                lookups += 1;
+                std::future::ready(Err("manifest lookup".to_owned()))
+            }))
+        };
+        for location in [RunLocation::ReadOnlyVolume, RunLocation::Translocated] {
+            let answer = check(location).expect("a location warning");
+            assert!(matches!(answer.status, AppUpdateStatus::NotInstalled));
+            assert_eq!(answer.current_version, "0.5.0");
+            assert!(!answer.installs_on_quit);
+        }
+        let error = check(RunLocation::Installed).expect_err("the lookup ran");
+        assert_eq!(error, "manifest lookup");
+        assert_eq!(lookups, 1);
     }
 
     /// Only the installs the manifest's artifacts can replace may check; every
