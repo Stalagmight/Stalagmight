@@ -23,11 +23,20 @@ test.describe('An app opened from its disk image', () => {
   });
 
   test('says so until it is dismissed', async ({ page }) => {
+    await page.setViewportSize({ width: 1024, height: 656 });
     const banner = page.getByTestId('run-location-banner');
     await expect(banner).toContainText('read-only volume');
 
+    const startFooterBox = await page.locator('[data-testid="global-view"] > footer').boundingBox();
+    expect(startFooterBox).not.toBeNull();
+    expect(startFooterBox!.y + startFooterBox!.height).toBeLessThanOrEqual(656);
+
     await createProject(page, 'Opened From The Image');
     await expect(banner).toBeVisible();
+
+    const projectFooterBox = await page.getByTestId('status-bar').boundingBox();
+    expect(projectFooterBox).not.toBeNull();
+    expect(projectFooterBox!.y + projectFooterBox!.height).toBeLessThanOrEqual(656);
 
     await page.getByTestId('run-location-dismiss-button').click();
     await expect(banner).toHaveCount(0);
