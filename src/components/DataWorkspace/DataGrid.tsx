@@ -46,7 +46,7 @@ import { isBlank, missingColumns, requiredColumns, showsCarriedDepth } from './m
 import { useDraftEntry } from './useDraftEntry';
 import { DataHeaderMenu, type HeaderMenuState } from './DataHeaderMenu';
 import { DATA_GRID_PREFIX, dataCellTestId, dataRowTestId } from './dataTestIds';
-import { centredTop, columnsInView, gridScroller, rowsPerPage, useActiveCellInView, type ActiveCell } from './gridView';
+import { columnsInView, gridScroller, rowsPerPage, useActiveCellInView, type ActiveCell } from './gridView';
 import { useMeasurementWidths } from './useMeasurementWidths';
 import { DATA_SCROLL_BAR_HEIGHT, DataScrollBar } from './DataScrollBar';
 import { selectionRectFromDom, summarizeSelection, type GridSelectionInfo, type SelectionSummary } from './selectionSummary';
@@ -390,14 +390,14 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       return;
     }
     const el = gridScroller(containerRef.current);
-    if (key && back && el) {
+    if (key && back && el && back.rowsVersion === rowsVersion && shownCols.some((c) => c.key === back.colKey)) {
       // Back in Data: the same cell, and the grid where it was left. A cell that
       // was in view stays in view when the window has shrunk since.
       lastActive.current = { key, idx, colKey: back.colKey };
       setScrollReq({
         row: idx,
         colKey: back.colKey,
-        position: { left: back.left, top: back.rowsVersion === rowsVersion ? back.top : centredTop(el, idx) },
+        position: { left: back.left, top: back.top },
         align: back.cellInView ? 'auto' : 'none',
         nonce: ++scrollNonce,
       });

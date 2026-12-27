@@ -600,8 +600,8 @@ describe('DataWorkspace editing', () => {
 
   it('clearing a range says that the readings stayed, also when it cleared a comment', () => {
     render(<DataWorkspace />);
-    // The first shot, Length through its comment.
-    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-length'));
+    // The first shot, Azimuth through its comment.
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-azimuth'));
     fireEvent.mouseUp(window);
     fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'End', shiftKey: true });
     fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
