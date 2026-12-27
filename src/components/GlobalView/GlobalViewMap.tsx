@@ -17,6 +17,7 @@ import { formatFixed, formatNumber } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { testIdPart } from '../../utils/testId';
 import { MapAttribution } from '../Map/MapAttribution';
+import { OfflineIndicator } from '../common/OfflineIndicator';
 import { createMap } from '../Map/createMap';
 import { MapUnavailable } from '../Map/MapUnavailable';
 
@@ -1243,6 +1244,9 @@ const GlobalViewMap = forwardRef<GlobalViewMapHandle, GlobalViewMapProps>(functi
       >
         {t('globalView.map.fitAll')}
       </button>
+
+      {/* Offline / blocked-imagery indicator - mirrors SingleSystemView placement */}
+      <OfflineIndicator className="absolute top-2 right-14 z-10" />
 
       {/* View mode toggle - positioned below navigation controls */}
       <div className="absolute top-24 right-2">

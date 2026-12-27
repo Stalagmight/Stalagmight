@@ -5,29 +5,38 @@ import i18n from '../i18n';
 import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
 import { TOAST_KEYS } from '../utils/toastKeys';
-import { useNetworkStore } from '../store/networkStore';
+import {
+  parseTileTransportCause,
+  useNetworkStore,
+  type OfflineReason,
+} from '../store/networkStore';
 
 /**
  * Event-driven network status orchestrator.
  *
  * Uses tile fetch outcomes as the primary connectivity signal:
- * - Tauri `tile-transport-error` event → offline
- * - Tauri `tile-transport-success` event → online
+ * - Tauri `tile-transport-error` event -> offline (with typed cause when
+ *   the browser itself is online, so blocked imagery surfaces firewall/AV/TLS
+ *   hints instead of a generic "Offline" pill, #833)
+ * - Tauri `tile-transport-success` event -> online
  *
  * Only probes the selected imagery provider's host when offline (to detect
  * recovery).
- * On offline→online transition, triggers tile reload for stale tiles.
+ * On offline -> online transition, triggers tile reload for stale tiles.
  *
  * Mount once at app root. Consumers read from `useNetworkStore`.
  */
 export function useNetworkStatus() {
   const isOnline = useNetworkStore((s) => s.isOnline);
+  const offlineReason = useNetworkStore((s) => s.offlineReason);
   const setOnline = useNetworkStore((s) => s.setOnline);
   const triggerTileReload = useNetworkStore((s) => s.triggerTileReload);
 
-  // Ref to avoid stale closures in event handlers
+  // Refs to avoid stale closures in event handlers
   const isOnlineRef = useRef(isOnline);
   isOnlineRef.current = isOnline;
+  const offlineReasonRef = useRef(offlineReason);
+  offlineReasonRef.current = offlineReason;
 
   const goOnline = useCallback(() => {
     if (!isOnlineRef.current) {
@@ -37,10 +46,10 @@ export function useNetworkStatus() {
     }
   }, [setOnline, triggerTileReload]);
 
-  const goOffline = useCallback(() => {
-    if (isOnlineRef.current) {
-      setOnline(false);
-      console.info('[useNetworkStatus] Offline');
+  const goOffline = useCallback((reason: OfflineReason) => {
+    if (isOnlineRef.current || offlineReasonRef.current !== reason) {
+      setOnline(false, reason);
+      console.info(`[useNetworkStatus] Offline (${reason})`);
     }
   }, [setOnline]);
 
@@ -48,7 +57,17 @@ export function useNetworkStatus() {
   useEffect(() => {
     const unlisteners: Promise<UnlistenFn>[] = [];
 
-    unlisteners.push(listen('tile-transport-error', () => goOffline()));
+    unlisteners.push(
+      listen<unknown>('tile-transport-error', ({ payload }) => {
+        // When the OS/browser itself reports offline (airplane mode, Wi-Fi off),
+        // keep the generic offline reason instead of blaming a firewall/AV.
+        const browserOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
+        const reason: OfflineReason = browserOnline
+          ? parseTileTransportCause(payload)
+          : 'browser-offline';
+        goOffline(reason);
+      })
+    );
     unlisteners.push(listen('tile-transport-success', () => goOnline()));
 
     // A viewport requests many tiles at once. Warn once per selection, and
@@ -67,12 +86,20 @@ export function useNetworkStatus() {
     }));
 
     const handleBrowserOnline = () => {
-      // Browser reports online - verify with backend
+      // Browser reports online - verify with backend. If the browser came back
+      // online while the tile host is still unreachable, upgrade the reason
+      // from browser-offline so the user sees the blocked-imagery hint.
       invokeIpc<boolean>('get_network_status', undefined, { purpose: 'check network status' })
-        .then((online) => { if (online) goOnline(); })
+        .then((online) => {
+          if (online) {
+            goOnline();
+          } else if (offlineReasonRef.current === 'browser-offline') {
+            goOffline('unknown');
+          }
+        })
         .catch(() => { /* ignore - tile events will confirm */ });
     };
-    const handleBrowserOffline = () => goOffline();
+    const handleBrowserOffline = () => goOffline('browser-offline');
 
     window.addEventListener('online', handleBrowserOnline);
     window.addEventListener('offline', handleBrowserOffline);
