@@ -125,8 +125,8 @@ function validateListChange(value: unknown, issues: string[], ctx: string): bool
     issues.push(`${ctx}: ListChange.n must be a [beforeLen, afterLen] pair of non-negative integers`);
     return false;
   }
-  if (!Array.isArray(value.h)) {
-    issues.push(`${ctx}: ListChange.h must be an array of hunks`);
+  if (!Array.isArray(value.h) || value.h.length === 0) {
+    issues.push(`${ctx}: ListChange.h must be a non-empty array of hunks`);
     return false;
   }
   for (let i = 0; i < value.h.length; i++) {
@@ -192,9 +192,30 @@ function validateFieldCol(value: unknown, issues: string[], ctx: string): boolea
     !Array.isArray(value[0]) ||
     !Array.isArray(value[1]) ||
     !Array.isArray(value[2]) ||
+    value[1].length === 0 ||
     value[1].length !== value[2].length
   ) {
-    issues.push(`${ctx}: FieldCol must be [idRuns[], before[], after[]] with matching value lengths`);
+    issues.push(`${ctx}: FieldCol must be [idRuns[], before[], after[]] with non-empty matching lengths`);
+    return false;
+  }
+  let count = 0;
+  for (let i = 0; i < value[0].length; i++) {
+    const run = value[0][i];
+    if (
+      !Array.isArray(run) ||
+      run.length !== 2 ||
+      !isNonNegativeInt(run[0]) ||
+      typeof run[1] !== 'number' ||
+      !Number.isInteger(run[1]) ||
+      run[1] < 1
+    ) {
+      issues.push(`${ctx}[0][${i}]: IdRun must be [start, len] with len >= 1`);
+      return false;
+    }
+    count += run[1];
+  }
+  if (count !== value[1].length) {
+    issues.push(`${ctx}: IdRuns count ${count} does not match value length ${value[1].length}`);
     return false;
   }
   return true;
@@ -398,14 +419,15 @@ function inspectEntry(
         if (lc.meta !== undefined) {
           if (!isPlainObject(lc.meta)) {
             issues.push(`${lctx}.meta: must be an object`);
-          } else if (Object.keys(lc.meta).length > 0) {
-            add('ops:lines.meta');
-            if (lc.meta.hand !== undefined && validatePair(lc.meta.hand, issues, `${lctx}.meta.hand`)) {
-              add('ops:lines.meta.hand');
+          } else {
+            let validMetaCount = 0;
+            for (const [field, pair] of Object.entries(lc.meta)) {
+              if (!validatePair(pair, issues, `${lctx}.meta.${field}`)) continue;
+              validMetaCount += 1;
+              if (field === 'hand') add('ops:lines.meta.hand');
+              if (field === 'sec') add('ops:lines.meta.sec');
             }
-            if (lc.meta.sec !== undefined && validatePair(lc.meta.sec, issues, `${lctx}.meta.sec`)) {
-              add('ops:lines.meta.sec');
-            }
+            if (validMetaCount > 0) add('ops:lines.meta');
           }
         }
         if (lc.before !== undefined) {

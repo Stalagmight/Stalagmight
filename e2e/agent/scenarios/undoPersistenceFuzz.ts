@@ -562,7 +562,7 @@ async function ensurePersistLimit(
   return ctx.eval<{ previous: PersistConfigRestore | null; effective: number }>(
     `
     const store = window.__E2E_TEST__.projectStore;
-    if (!store.getState().config && typeof store.getState().loadConfig === 'function') {
+    if (typeof store.getState().loadConfig === 'function') {
       await store.getState().loadConfig();
     }
     const config = store.getState().config;
@@ -608,6 +608,9 @@ async function restorePersistLimit(
     .eval<void>(
       `
       const store = window.__E2E_TEST__.projectStore;
+      if (typeof store.getState().loadConfig === 'function') {
+        await store.getState().loadConfig();
+      }
       const config = store.getState().config;
       if (!config || !config.general) return;
       await store.getState().updateConfig({

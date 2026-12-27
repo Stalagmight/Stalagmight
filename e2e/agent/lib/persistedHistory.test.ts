@@ -159,14 +159,18 @@ describe('inspectPersistedHistoryPayload', () => {
           makeEntry({
             ops: {
               order: { at: 0, del: [], ins: [1] }, // wrong ListChange shape
+              datums: { n: [1, 1], h: [] }, // empty hunk list rejected by Rust ListChange::shape_ok
               counters: [[1, 2, 3, 4], [1, 2, 3, 4]], // wrong CounterChange arity
               stations: {
                 add: [{ id: 1, name: '0' }], // wrong StationRow shape
                 name: ['not-a-fieldcol'],
+                comment: [[['bad']], ['a'], ['b']], // bad IdRun entry
+                archived: [[], [], []], // empty FieldCol
               },
               lines: [
                 {
                   id: -1,
+                  meta: { hand: 'not-a-pair' },
                   after: { n: 1, h: -5, s: [[1, 0, 1, 99, null]] },
                 },
               ],
@@ -184,18 +188,25 @@ describe('inspectPersistedHistoryPayload', () => {
     expect(report.issues.some((m) => m.includes('invalid RFC 3339 timestamp'))).toBe(true);
     expect(report.issues.some((m) => m.includes('ops (Changeset) is empty'))).toBe(true);
     expect(report.issues.some((m) => m.includes('ListChange.n'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('ListChange.h must be a non-empty array'))).toBe(true);
     expect(report.issues.some((m) => m.includes('CounterChange side must be 3'))).toBe(true);
     expect(report.issues.some((m) => m.includes('StationRow must be'))).toBe(true);
     expect(report.issues.some((m) => m.includes('FieldCol must be'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('IdRun must be'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('meta.hand: expected a [before, after] pair'))).toBe(true);
     expect(report.issues.some((m) => m.includes('ShotSide.h'))).toBe(true);
     expect(report.issues.some((m) => m.includes('unknown CopyRun mode 99'))).toBe(true);
     expect(report.issues.some((m) => m.includes('ops.lines: must be an array'))).toBe(true);
     expect(report.issues.some((m) => m.includes('history.redo is present but not an array'))).toBe(true);
     // Malformed shapes must not be credited.
     expect(report.shapeCounts.get('ops:order')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:datums')).toBeUndefined();
     expect(report.shapeCounts.get('ops:counters')).toBeUndefined();
     expect(report.shapeCounts.get('ops:stations.add')).toBeUndefined();
     expect(report.shapeCounts.get('ops:stations.name')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:stations.comment')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:stations.archived')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:lines.meta')).toBeUndefined();
   });
 
   it('reads a real .stalx v2 file from disk and enforces the file-size cap', () => {
