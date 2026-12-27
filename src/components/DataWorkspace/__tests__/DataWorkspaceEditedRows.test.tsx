@@ -210,7 +210,7 @@ describe('narrowing the list', () => {
   it('starts at the top, in the same column, when the active row is not in it', () => {
     render(<DataWorkspace />);
     click('data-cell-sh-1-2-azimuth');
-    act(() => store().setFilters({ lineIds: [3] }));
+    act(() => store().setFilters({ scope: { groupIds: [], lineIds: [3], heldLineIds: [] } }));
     expect(activeCell()).toEqual(['sh:3:301', 'azimuth']);
     // The header and the first station above it are on screen too.
     expect(scrollToIndex).toHaveBeenLastCalledWith(0, { align: 'start' });
@@ -220,7 +220,7 @@ describe('narrowing the list', () => {
     render(<DataWorkspace />);
     click('data-cell-sh-1-2-azimuth');
     scrollToIndex.mockClear();
-    act(() => store().setFilters({ lineIds: [1] }));
+    act(() => store().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } }));
     expect(activeCell()).toEqual(['sh:1:102', 'azimuth']);
     expect(scrollToIndex).toHaveBeenLastCalledWith(4, { align: 'center' });
   });
@@ -247,7 +247,7 @@ describe('narrowing the list', () => {
 
   it('Clear all keeps the row, as removing the chip does', async () => {
     render(<DataWorkspace />);
-    act(() => store().setFilters({ lineIds: [3] }));
+    act(() => store().setFilters({ scope: { groupIds: [], lineIds: [3], heldLineIds: [] } }));
     click('data-cell-sh-3-2-length');
     fireEvent.click(screen.getByTestId('data-chips-clear-all'));
     await frame();

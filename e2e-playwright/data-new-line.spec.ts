@@ -200,7 +200,7 @@ test.describe('Adding a line from Data', () => {
     await start(page, [lineSeed('Main'), lineSeed('Side')]);
     const main = (await lineId(page, 'Main'))!;
     await enterData(page);
-    await page.evaluate((id) => (window as unknown as E2E).__E2E_TEST__.dataWorkspaceStore.getState().setFilters({ lineIds: [id] }), main);
+    await page.evaluate((id) => (window as unknown as E2E).__E2E_TEST__.dataWorkspaceStore.getState().setFilters({ scope: { groupIds: [], lineIds: [id], heldLineIds: [] } }), main);
     await page.getByTestId('data-add-line').click();
     await typeLine(page, 'Loft', '3');
     await page.getByTestId('line-start-input').fill('side / 1');

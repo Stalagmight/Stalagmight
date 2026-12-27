@@ -639,7 +639,6 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const closeHeaderMenu = useCallback(() => setHeaderMenu(null), []);
 
   // ── Selection summary ─────────────────────────────────────────────────
-  const selRef = useRef<GridSelectionInfo | null>(null);
   // A right-click moves the active cell without the grid reporting it as such;
   // the row it opens the menu for is the active row all the same (Alt+M, the
   // map and the Sections panel go by it).

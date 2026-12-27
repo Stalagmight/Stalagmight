@@ -1166,7 +1166,7 @@ describe('Entering Data with something selected elsewhere', () => {
   it('keeps a line selected that the filters hide, though its first station stands in for it', () => {
     const line: Selection = { type: 'line', lineId: 3 };
     leaveAndSelect(line);
-    act(() => useDataWorkspaceStore.getState().setFilters({ lineIds: [1] }));
+    act(() => useDataWorkspaceStore.getState().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } }));
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:0');
     // The first opening, and any later one.

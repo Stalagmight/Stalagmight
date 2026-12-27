@@ -380,7 +380,7 @@ describe('filters, chips and menus', () => {
     it('shows whole despite the Lines filter, and its chip names that filter', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
       });
       expect(rowsShown()).toEqual(expect.arrayContaining(SIDE));
@@ -395,7 +395,7 @@ describe('filters, chips and menus', () => {
     it('names every filter that would hide it, and only those', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1, 2], rowTypes: 'shots' });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1, 2], heldLineIds: [] }, rowTypes: 'shots' });
         st().addCondition({ id: 'c1', colKey: 'length', op: 'gt', value: '100' });
         st().showAddedLine(2, 'st:2:0');
       });
@@ -423,7 +423,7 @@ describe('filters, chips and menus', () => {
     it('goes back under the filters when they change, and with Clear all', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
       });
       act(() => st().setFilters({ rowTypes: 'shots' }));
@@ -437,7 +437,7 @@ describe('filters, chips and menus', () => {
     it('gives way to a find that starts to narrow the rows, not to one that only searches', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
       });
       act(() => st().setSearch({ open: true, query: 'dry' }));
@@ -460,7 +460,7 @@ describe('filters, chips and menus', () => {
     it('still collapses, and expands again, under a filter that would hide it', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
         st().toggleLineCollapsed(2);
       });

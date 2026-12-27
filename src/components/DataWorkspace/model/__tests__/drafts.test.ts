@@ -182,11 +182,11 @@ describe('drafts in the view', () => {
   it('show on a line that is collapsed or filtered out, under its header', () => {
     expect(around(shown([end], { collapsedLines: [1] }), end.key)).toEqual(['sec:1', 'sec:2']);
     const middle = draft(2, { kind: 'end' });
-    const others = { ...EMPTY_FILTERS, lineIds: [1, 3] };
+    const others = { ...EMPTY_FILTERS, scope: { groupIds: [], lineIds: [1, 3], heldLineIds: [] } };
     expect(around(shown([middle], { filters: others }), middle.key)).toEqual(['sec:2', 'sec:3']);
     expect(around(shown([middle], { filters: others }, false), middle.key)).toEqual(['st:1:4', 'st:3:0']);
     const last = draft(3, { kind: 'end' });
-    expect(around(shown([last], { filters: { ...EMPTY_FILTERS, lineIds: [1] } }), last.key)).toEqual(['sec:3', null]);
+    expect(around(shown([last], { filters: { ...EMPTY_FILTERS, scope: { groupIds: [], lineIds: [1], heldLineIds: [] } } }), last.key)).toEqual(['sec:3', null]);
   });
 
   it('have no place in a sorted table', () => {
