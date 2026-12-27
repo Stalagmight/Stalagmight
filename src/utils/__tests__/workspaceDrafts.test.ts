@@ -154,7 +154,7 @@ describe('a paste still held in a survey table (#917)', () => {
     setPublishContinuation({ description: 'Synthetic system', country: '', latitude: '', longitude: '' });
     const pending = confirmWorkspaceDrafts();
     const message = (await answer(true))?.message ?? '';
-    expect(message).toMatch(/You have not sent the SpeleoDB project form to SpeleoDB yet\..*The values you pasted/);
+    expect(message).toMatch(/You have not finished the SpeleoDB project form yet\..*The values you pasted/);
     await pending;
   });
 

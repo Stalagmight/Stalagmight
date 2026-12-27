@@ -197,7 +197,7 @@ test.describe('A paste with a bad value: Data', () => {
     });
     await expect(page.getByTestId('data-readonly-banner')).toBeVisible();
     await pasteAt(page, cell(1, 'length'), '3\n0');
-    await expect(page.getByTestId('toast').getByText(/newer version/)).toBeVisible();
+    await expect(page.getByTestId('data-notice').getByText(/newer version/)).toBeVisible();
     await expect(page.getByTestId('data-grid-paste-strip')).toHaveCount(0);
     expect(await stored(page)).toEqual(before);
   });
@@ -286,6 +286,8 @@ test.describe('A paste with a bad value: Add line', () => {
     await seed(page);
     await page.getByTestId('mode-data').click();
     await page.getByTestId('data-add-line').click();
+    await page.getByTestId('line-start-field').click();
+    await page.getByTestId('line-start-map').click();
     await pasteAt(page, 'new-line-cell-0-length', '10\t90\t5\t6\n0\t95\t6\t7\n0.001\t100\t7\t7');
     await expect(page.getByTestId('new-line-cell-1-length')).toHaveText('0');
     await expect(page.getByTestId('new-line-cell-2-length')).toHaveText('0.001');

@@ -628,6 +628,14 @@ describe('DataWorkspace editing', () => {
       actions.executeBatch.mockImplementation(() => Promise.resolve({ success: true }));
     });
 
+    it('keeps Insert inside the paste preview instead of starting another shot', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', 'x');
+      fireEvent.keyDown(editor(), { key: 'Insert' });
+      expect(useDataWorkspaceStore.getState().drafts).toHaveLength(0);
+      expect(strip()).not.toBeNull();
+    });
+
     it('is held: no command leaves, the strip says where, and one batch writes it once fixed', async () => {
       render(<DataWorkspace />);
       pasteAt('data-cell-sh-1-1-length', '3.2\t80\n0\t90');
@@ -685,7 +693,7 @@ describe('DataWorkspace editing', () => {
       expect(rowIds().filter((id) => id.includes('-1-'))).toEqual(['data-row-sh-1-1', 'data-row-sh-1-2']);
       expect(screen.getByTestId('data-row-revealed-sh-1-1')).toHaveAttribute('title', 'Shown because your paste changes it');
       act(() => useDataWorkspaceStore.setState({ collapsedLines: [], filters: { ...useDataWorkspaceStore.getState().filters, scope: { groupIds: [], lineIds: [2], heldLineIds: [] } } }));
-      expect(cellText('data-cell-sh-1-2-length')).toBe('x');
+      expect(editor()).toHaveValue('x');
       act(() => useDataWorkspaceStore.getState().setSort({ colKey: 'length', dir: 'desc' }));
       expect(cellText('data-cell-sh-1-1-length')).toBe('3.0');
     });

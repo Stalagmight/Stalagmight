@@ -41,6 +41,7 @@ export type CellVerdict =
 export const isProblem = (v: { state: string }): boolean => v.state === 'invalid' || v.state === 'locked';
 
 export interface JudgeDeps<Row> {
+  unsavedAt?: (rowIdx: number) => boolean;
   rowAt: (rowIdx: number) => Row | undefined;
   /** The column applies to this row at all. */
   applicable: (rowIdx: number, col: GridColumn<Row>) => boolean;
@@ -111,8 +112,11 @@ export function judgeCell<Row>(deps: JudgeDeps<Row>, col: GridColumn<Row>, rowId
       ? source.value
       : parseCell(col, source ? formatEditValue(source.value, locale) : text, row, locale);
   const stored = col.getValue(row, rowIdx);
+  // A displayed carry in a draft has not been entered yet. Pasting that
+  // same reading explicitly accepts it.
+  const acceptDraft = !blank && deps.unsavedAt?.(rowIdx) && deps.editable(rowIdx, col);
   // Text columns: a blank the parser refuses (a station's name) keeps the cell.
-  if (value === undefined ? blank && (isBlankValue(stored) || !isNumberColumn(col)) : sameValue(value, stored)) {
+  if (value === undefined ? blank && (isBlankValue(stored) || !isNumberColumn(col)) : !acceptDraft && sameValue(value, stored)) {
     return { state: 'same' };
   }
   const editable = deps.editable(rowIdx, col);
@@ -121,7 +125,7 @@ export function judgeCell<Row>(deps: JudgeDeps<Row>, col: GridColumn<Row>, rowId
   // The text the cell shows, back on the cell it came from (a row that went
   // through a spreadsheet): no change either. Taking the rounded text for a new
   // reading would cost the digits behind it, and for an average turn its legs.
-  if ((!editable || (!input.typed && !source)) && text.trim() === storedText(col, row, rowIdx).trim()) return { state: 'same' };
+  if (!acceptDraft && (!editable || (!input.typed && !source)) && text.trim() === storedText(col, row, rowIdx).trim()) return { state: 'same' };
   if (!editable) return { state: 'locked', reason: col.lockedReason?.(row, rowIdx) ?? labels.problem.locked };
   if (value === undefined) {
     const reason = blank ? labels.problem.missing : (col.unreadable ?? (isNumberColumn(col) ? labels.problem.notANumber : labels.problem.unreadable));
