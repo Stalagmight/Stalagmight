@@ -1,4 +1,3 @@
-import { currentProse } from '../../hooks/useProse';
 import { SHOT_ARROW } from '../../utils/formatters';
 /**
  * The Data workspace's SpreadsheetGrid, wired: column defs -> grid columns,
@@ -14,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
-import type { CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
+import type { CellMarks, GridScrollRequest } from '../common/SpreadsheetGrid/types';
 import { editingBlockedNoticeNow, notifyIfEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { currentProse } from '../../hooks/useProse';
@@ -35,7 +34,7 @@ import { StationLinkChips } from './StationLinkChips';
 import { orderColumns } from './model/search';
 import { sameFilters } from './model/filter';
 import { columnFits, columnOn, nextListedRow } from './activeCell';
-import { isEntityRow, parseRowKey, lineRowKey } from './model/rows';
+import { isEntityRow, parseRowKey } from './model/rows';
 import { dataRowDelete } from './model/rowDelete';
 import { DataRowLabel, DATA_GUTTER_WIDTH, GUTTER_RAIL_LANE, type RevealReason } from './DataRowLabel';
 import { DataLineCorner, DataLineHeader } from './DataLineHeader';
@@ -355,7 +354,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
 
     // After a delete keep the place even when a split gave the tail a new line id.
     const was = lastActive.current;
-    if (key && was?.key === key && !model.rowByKey.has(key)) {
+    if (idx === undefined && key && was?.key === key && !model.rowByKey.has(key)) {
       const next = rowInPlaceOf(viewRows, was.idx, parseRowKey(key)?.lineId);
       if (next !== null) goTo(next, columnOn(viewRows[next]!, wantedCol, shownCols), { align: 'auto' });
       return;
@@ -602,11 +601,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   // ── Deleting rows ──────────────────────────────────────────────────────
   const describeRowDelete = useCallback(
     (from: number, to: number) => {
+      if (from === to && view.rows[from]?.kind === 'draft') return { label: t('dataWorkspace.menu.discardDraft') };
       const row = dataRowDelete(view.rows.slice(from, to + 1), ctx);
       const blocked = ctx.editingBlocked ? editingBlockedNoticeNow() : null;
       return { ...row, ...(blocked === null ? {} : { refusal: blocked }), asks: true };
     },
-    [view.rows, ctx],
+    [view.rows, ctx, t],
   );
   const onRowDeleteRefused = useCallback((reason: string) => {
     if (!notifyIfEditingBlocked()) useUIStore.getState().showToast(reason, TOAST_KEYS.DATA_TABLE_DELETE, 'info');
@@ -615,6 +615,10 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const onDeleteRows = useCallback(
     (from: number, to: number) => {
       const rows = view.rows.slice(from, to + 1);
+      if (rows.length === 1 && rows[0]?.kind === 'draft') {
+        discardDraft(rows[0].key);
+        return false;
+      }
       const row = dataRowDelete(rows, ctx);
       if ('request' in row && !notifyIfEditingBlocked()) {
         // The place to come back to once the rows are gone (`rowInPlaceOf`),

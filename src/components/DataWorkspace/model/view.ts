@@ -122,7 +122,7 @@ export function buildDataView(
   const navKeys = new Set(state.revealRowKeys);
   const addedLineId = state.addedLineId ?? null;
   // Collapsing the added line is the user's own doing, so it still collapses.
-  const askedFor = (row: DataRow): boolean =>
+  const askedFor = (row: StoredRow): boolean =>
     navKeys.has(row.key) || (row.lineId === addedLineId && !collapsed.has(row.lineId));
   const navReveal = new Uint8Array(n);
   if (navKeys.size > 0 || addedLineId !== null) {

@@ -555,6 +555,7 @@
 .sg-context-menu .sg-context-danger:focus-visible,
 .sg-context-menu .sg-context-danger:hover:not(:disabled) {
   background: var(--cc-error);
+}
   color: var(--cc-panel);
 /* Off, with the reason under the name: the name dims, the reason stays readable. */
 .sg-context-menu button[aria-disabled="true"] {

@@ -18,6 +18,7 @@ const blocked = vi.hoisted(() => ({ value: false, notified: 0 }));
 vi.mock('../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => blocked.value,
   isEditingBlockedNow: () => blocked.value,
+  editingBlockedNoticeNow: () => (blocked.value ? 'Read-only' : null),
   useEditingBlockedNotice: () => (blocked.value ? 'Read-only' : null),
   notifyIfEditingBlocked: () => {
     if (blocked.value) blocked.notified++;
@@ -626,12 +627,12 @@ describe('the menus', () => {
     expect(drafts()[0]).toMatchObject({ lineId: 3, place: { kind: 'end' } });
   });
 
-  it('a shot starts with Insert before and after, and ends with Delete', () => {
+  it('a shot starts with Insert before and after, and offers Delete', () => {
     open();
     fireEvent.contextMenu(screen.getByTestId('data-row-sh-1-2'));
     const all = texts();
     expect(all.slice(0, 3)).toEqual(['Insert shot beforeAlt+Up', 'Insert shot afterIns / Alt+Down', 'Edit Line...']);
-    expect(all[all.length - 1]).toContain('Delete row');
+    expect(screen.getByTestId('data-grid-context-delete-rows')).toBeEnabled();
     fireEvent.click(screen.getByTestId('data-ctx-insert-before'));
     expect(drafts()[0]!.place).toEqual({ kind: 'between', after: 101, before: 102 });
   });
@@ -641,6 +642,7 @@ describe('the menus', () => {
     click('data-cell-sh-1-2-length');
     keys('Insert', '1', 'Tab', '10', 'Tab', 'Tab', '3', 'Tab');
     fireEvent.contextMenu(draftRow()!.querySelector('[role="gridcell"]')!);
+    expect(screen.getAllByText('Discard shot')).toHaveLength(1);
     fireEvent.click(screen.getByTestId('data-ctx-draft-save'));
     await settled();
     expect(lengths(1)).toEqual([8.25, 6.5, 1, 11, 7.25]);
