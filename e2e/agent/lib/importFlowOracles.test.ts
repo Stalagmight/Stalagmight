@@ -315,10 +315,17 @@ describe('leftoverTempNames', () => {
     try {
       fs.writeFileSync(path.join(dir, 'p.stalx'), '');
       fs.writeFileSync(path.join(dir, 'p.stalx.tmp'), '');
+      fs.writeFileSync(path.join(dir, 'p.stalx.4242.0.a1b2c3d4.tmp'), '');
+      fs.writeFileSync(path.join(dir, '.p.tmlu.0123456789abcdef0123456789abcdef.stalagmight-export.tmp'), '');
+      fs.writeFileSync(path.join(dir, 'scratch.tmp'), '');
       fs.writeFileSync(path.join(dir, 'notes.txt'), '');
       const got = leftoverTempNames(path.join(dir, 'p.stalx'));
       expect(got.dir).toBe(dir);
-      expect(got.names).toEqual(['p.stalx.tmp']);
+      expect(got.names.sort()).toEqual([
+        '.p.tmlu.0123456789abcdef0123456789abcdef.stalagmight-export.tmp',
+        'p.stalx.4242.0.a1b2c3d4.tmp',
+        'p.stalx.tmp',
+      ]);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

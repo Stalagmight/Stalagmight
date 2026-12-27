@@ -690,11 +690,12 @@ export function newToastKeys(before: ToastSnapshot, after: ToastSnapshot): strin
  *
  * Three claims, and the third is the one the app did not used to honour:
  *
- *  a. success => the file exists and is NON-EMPTY. A zero-byte artifact is the
- *     shape a truncating writer leaves when it fails after `File::create` and
- *     before the first row - and every export writer truncates in place
- *     (`lib/oracles.ts` records the audit), so there is no staging file to look
- *     for instead.
+ *  a. success => the file exists and is NON-EMPTY. Every exporter now writes
+ *     through `export::atomic_write::write_atomic` (`.<name>.<uuid>.stalagmight-export.tmp`
+ *     then rename, #570), so a failed write should leave neither a zero-byte
+ *     destination nor a stray staging file (`attempt.strays` catches any
+ *     stray in the move's directory, and `lib/oracles.ts::isLeftoverTempName`
+ *     catches export temps beside the project).
  *  b. failure => the file is ABSENT. Not "absent or empty": every reachable
  *     refusal in the stack happens before the destination is opened (the
  *     project-owned guard, `export_png`'s DPI and size bails, the usvg parse),
@@ -725,8 +726,7 @@ export function checkFileResult(attempt: ExportAttempt, reproduce: string): void
     if (attempt.size === 0) {
       throw new ExportOracleError(
         `X1 an export reported SUCCESS and left a ZERO-BYTE file\n  ${where}\n` +
-          `    every writer truncates in place, so this is what a write that died after\n` +
-          `    File::create looks like\n  ${reproduce}`,
+          `    an empty output file indicates the exporter wrote nothing before renaming into place\n  ${reproduce}`,
       );
     }
   } else {

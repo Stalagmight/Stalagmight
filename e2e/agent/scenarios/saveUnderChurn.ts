@@ -1,7 +1,8 @@
 /**
  * save-under-churn: repeatedly mutate then save to a real temp path, asserting
  * the atomic-write invariants from docs/saving.md hold every time: isDirty flips
- * false on success and no leftover *.stalx.tmp remains beside the file. Finally
+ * false on success and no leftover write-staging temp file (legacy `*.stalx.tmp`
+ * or unique `<prefix>.<pid>.<seq>.<rand>.tmp`) remains beside the file. Finally
  * reopens the saved file to prove it round-trips clean.
  */
 import * as fs from 'fs';
@@ -9,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { Scenario } from './framework';
 import { ensureProjectLoaded, makeLine } from './common';
+import { isLeftoverTempName } from '../lib/oracles';
 
 export const saveUnderChurn: Scenario = {
   name: 'save-under-churn',
@@ -48,7 +50,7 @@ export const saveUnderChurn: Scenario = {
         const dirty = await ctx.eval<boolean>('return window.__E2E_TEST__.projectStore.getState().isDirty;');
         if (dirty) throw new Error(`isDirty still true after save ${i}`);
 
-        const leftovers = fs.readdirSync(dir).filter((n) => n.endsWith('.stalx.tmp'));
+        const leftovers = fs.readdirSync(dir).filter(isLeftoverTempName);
         if (leftovers.length) throw new Error(`leftover temp file(s) after save ${i}: ${leftovers.join(', ')}`);
       }
 
