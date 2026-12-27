@@ -311,3 +311,8 @@ export function useDataNavigation(
     [goToRow, showOnMap, openInSurvey, copyRowNames, filterToLine, setPartners],
   );
 }
+/** A pane that just opened is still being laid out and MapLibre resizes its
+ *  canvas on the next observer tick; panning before that centres the row on
+ *  the OLD (full-width) viewport, i.e. at the pane's right edge. Same settle
+ *  idea as LINE_FOCUS_REFIT_DELAY_MS in SingleSystemView. */
+export const PANE_OPEN_SETTLE_MS = 320;

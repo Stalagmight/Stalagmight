@@ -1119,6 +1119,7 @@ fn open_single_line_survey(shots: usize) -> (AppState, TempDir, PathBuf, LineId)
         direction: Some(crate::models::SurveyDirection::In),
         shots: shot_data,
         cave_section_id: None,
+        placement: None,
     });
     assert!(created.success, "create line: {:?}", created.error);
     let line_id = created.line_id.expect("line id");

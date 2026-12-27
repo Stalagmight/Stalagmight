@@ -2096,6 +2096,114 @@
       "editingDisabled": "Editing is disabled in the current view.",
       "commentHidden": "{{station}}'s comment (\"{{comment}}\") is hidden. Undo brings it back."
     },
+    "deleteShots": {
+      "title_one": "Delete Shot",
+      "title_other": "Delete Shots",
+      "facts": "{{length}} m, azimuth {{azimuth}}",
+      "lead": {
+        "shotInterior": "Shot {{shot}} ({{facts}}) is in the middle of the line. Choose what happens to the stations after it.",
+        "shotStart": "Shot {{shot}} ({{facts}}) is the first of its line.",
+        "shotEnd": "Shot {{shot}} ({{facts}}) is the last of its line.",
+        "rangeInterior": "{{count}} shots, stations {{from}} to {{to}} of {{line}} ({{length}} m), are in the middle of the line. Choose what happens to the stations after them.",
+        "rangeStart": "{{count}} shots, stations {{from}} to {{to}} of {{line}} ({{length}} m), are at the start of the line.",
+        "rangeEnd": "{{count}} shots, stations {{from}} to {{to}} of {{line}} ({{length}} m), are at the end of the line.",
+        "zero": "Shot {{shot}} has a length of exactly 0 and no depth change, so deleting it moves nothing.",
+        "zeroStation": "Station {{station}} goes. Nothing else is connected to it. {{line}} stays one line, and {{next}} follows {{previous}}.",
+        "gone": "This shot is no longer in the project."
+      },
+      "choices": "What happens to the stations after the deleted shots",
+      "split": {
+        "title": "Split into two lines",
+        "key": "S",
+        "confirm": "Delete and Split",
+        "unavailable": "The line cannot be split here."
+      },
+      "shift": {
+        "title": "Close the gap",
+        "key": "G",
+        "confirm": "Delete and Close Gap"
+      },
+      "confirm_one": "Delete Shot",
+      "confirm_other": "Delete Shots",
+      "deleting": "Deleting...",
+      "chooseFirst": "Choose what happens to the stations first.",
+      "undo_one": "One Undo restores the shot.",
+      "undo_other": "One Undo restores the shots.",
+      "nameA": "First line, up to station {{station}}",
+      "nameB": "Second line, from station {{station}}",
+      "gap": "gap {{width}} m",
+      "noDrawing": "Nothing to draw: these stations lie straight over one another.",
+      "checking": "Checking what the delete changes...",
+      "checkFailed": "The delete is off until its consequences are known.",
+      "retry": "Retry",
+      "shiftBlocked": "Not available here.",
+      "rangeBlocked": "These shots cannot be deleted on their own. Remove the zero datum first, or delete the whole line.",
+      "blockingDatums_one": "Zero datum on {{stations}}.",
+      "blockingDatums_other": "Zero datums on {{stations}}.",
+      "compass": {
+        "north": "north",
+        "northEast": "north-east",
+        "east": "east",
+        "southEast": "south-east",
+        "south": "south",
+        "southWest": "south-west",
+        "west": "west",
+        "northWest": "north-west"
+      },
+      "rows": {
+        "station": "Station {{name}}",
+        "stations": "Stations {{first}} to {{last}}",
+        "stay_one": "Stays where it is",
+        "stay_other": "Stay where they are",
+        "move_one": "Moves {{distance}} m {{direction}}",
+        "move_other": "Move {{distance}} m {{direction}}",
+        "moveUpTo_one": "Moves by up to {{distance}} m",
+        "moveUpTo_other": "Move by up to {{distance}} m",
+        "linesAlong_one": "{{count}} other line",
+        "linesAlong_other": "{{count}} other lines",
+        "connected": "Stays connected at {{station}}",
+        "disconnected": "No longer connected at {{station}}",
+        "closure": "Loop closure {{a}} to {{b}}",
+        "removed": "Removed",
+        "kept": "Stays",
+        "acrossOneShot": "Removed: it would span a single shot",
+        "junction": "Becomes a junction",
+        "datums": "Zero datum on {{station}}",
+        "comments": "Comment on {{station}}",
+        "depth": "Depth at {{station}}",
+        "depthChanges": "Changes from {{from}} to {{to}} m",
+        "depthStays": "Stays {{from}} m",
+        "names": "Station names",
+        "namesStay": "Stay as they are",
+        "lines": "Lines",
+        "oneLine": "{{line}} ({{length}} m)",
+        "twoLines": "{{a}} ({{lengthA}} m), {{b}} ({{lengthB}} m)",
+        "without_one": "{{lines}}, without station {{first}}",
+        "without_other": "{{lines}}, without stations {{first}} to {{last}}",
+        "more": {
+          "connections_one": "{{count}} more connection",
+          "connections_other": "{{count}} more connections",
+          "closures_one": "{{count}} more loop closure",
+          "closures_other": "{{count}} more loop closures",
+          "datums_one": "{{count}} more zero datum",
+          "datums_other": "{{count}} more zero datums",
+          "comments_one": "{{count}} more comment",
+          "comments_other": "{{count}} more comments"
+        },
+        "moreStay": {
+          "connections": "Stay connected",
+          "closures": "Stay",
+          "datums": "Stay",
+          "comments": "Stay"
+        },
+        "moreGone": {
+          "connections": "{{count}} no longer connected",
+          "closures": "{{count}} removed or turned into a junction",
+          "datums": "{{count}} removed",
+          "comments": "{{count}} removed"
+        }
+      }
+    },
     "closure": {
       "keepLead": "Both ends show:",
       "keepBoth": "Keep both names",
@@ -2275,7 +2383,6 @@
     "selectSectionPill": "Select this line on the map",
     "sectionMenu": "Choose line",
     "rawTableMenu": "Choose a part of the saved file",
-    "multiDeleteUnsupported": "Deleting multiple shots at once isn't supported yet - delete one shot at a time.",
     "removeDraft_one": "Remove draft row",
     "removeDraft_other": "Remove {{count}} draft rows",
     "shotNoun_one": "shot",
@@ -2335,6 +2442,20 @@
       "pager": "Rows {{from}}-{{to}} of {{total}}"
     }
   },
+  "deleteRows": {
+    "shot": "Delete shot {{name}}...",
+    "shots_one": "Delete {{count}} shot...",
+    "shots_other": "Delete {{count}} shots...",
+    "line": "Delete line {{name}}...",
+    "stations_one": "Delete station",
+    "stations_other": "Delete stations",
+    "rows": "Delete rows",
+    "stationReason": "A station goes when you delete a shot next to it",
+    "oneLine": "Delete from one line at a time",
+    "othersBetween": "The line has other shots between these",
+    "locked_one": "Its geometry is locked: it is part of an adjusted network",
+    "locked_other": "The geometry of one is locked: it is part of an adjusted network"
+  },
   "dataWorkspace": {
     "overflow_one": "Nothing pasted. One row falls outside {{line}}. Paste one line at a time.",
     "overflow_other": "Nothing pasted. {{count}} rows fall outside {{line}}. Paste one line at a time.",
@@ -2361,7 +2482,7 @@
       "pick": "Pick"
     },
     "addLine": "+ Add line",
-    "selectOneShot": "Select one shot row to delete it. No cells were cleared.",
+    "scrollBar": "Scroll the columns sideways",
     "title": "Data",
     "rowNoun_one": "row",
     "rowNoun_other": "rows",
@@ -2598,7 +2719,14 @@
     },
     "empty": {
       "noProject": "Open or create a project to see its data here.",
-      "noLines": "This project has no lines yet. Choose Add line to enter shots.",
+      "noLines": "No lines yet",
+      "noLinesReadOnly": "This project has no lines.",
+      "typeTitle": "Type in a survey",
+      "typeText": "Enter shots by hand, or paste them from a spreadsheet.",
+      "fileTitle": "Open a survey file",
+      "fileText": "MNemo dives are added to this project. An Ariane, Compass, Walls or GPX file becomes a project of its own.",
+      "importFile": "Import file...",
+      "importFailed": "Import Failed",
       "noRows": "No rows match the current filters.",
       "noMatches": "No rows contain “{{query}}”.",
       "noMatchesFiltered": "No rows the filters show contain “{{query}}”.",
@@ -2654,7 +2782,12 @@
       "copy": "Copy{{suffix}}",
       "cut": "Cut{{suffix}}",
       "paste": "Paste",
-      "clear": "Clear{{suffix}}",
+      "clearCells_one": "Clear cell",
+      "clearCells_other": "Clear cells",
+      "clearInRows_one": "Clear cells in row",
+      "clearInRows_other": "Clear cells in rows",
+      "nothingToClear": "Nothing to clear",
+      "requiredStay": "Required values cannot be cleared",
       "fillDown": "Fill down",
       "insertAbove": "Insert {{rows}} before",
       "insertBelow": "Insert {{rows}} after",
@@ -2930,6 +3063,11 @@
       "revealedBoth_other": "{{n}} rows shown by search and navigation",
       "revealedColumns_one": "{{n}} hidden column shown by search",
       "revealedColumns_other": "{{n}} hidden columns shown by search",
+      "addedHidden_one": "{{line}} just added - the {{filters}} filter would hide it",
+      "addedHidden_other": "{{line}} just added - these filters would hide it: {{filters}}",
+      "addedPartly_one": "{{line}} just added - the {{filters}} filter would hide some of its rows",
+      "addedPartly_other": "{{line}} just added - these filters would hide some of its rows: {{filters}}",
+      "addedHideTitle": "Let the filters apply to it",
       "hide": "Hide",
       "hideTitle": "Hide them again",
       "remove": "Remove",
@@ -3604,8 +3742,11 @@
     "placement": {
       "title": "Placement",
       "instructions": "Click to place line. Esc for more placement options and metadata changes.",
+      "placeLine": "Place {{name}}",
+      "newLine": "click a station to join it, or open space.",
+      "backToForm": "Back to the form (shots are kept)",
       "committing": "Adding to the project...",
-      "snapped": "Snapped to station"
+      "joins": "click to join {{station}}."
     },
     "merge": {
       "title": "Merge",
@@ -3728,12 +3869,11 @@
   "editSection": {
     "title": "Edit Line",
     "notFound": "Line not found",
-    "midShot": "This is a mid-line shot.",
-    "midShotExplain": "Split Line keeps geometry fixed but discards other unsaved edits. Shift Geometry deletes the shot and allows downstream stations to move.",
-    "shiftUnavailable": "Shift Geometry is not available for this shot.",
-    "shiftImpactTitle": "If you choose Shift Geometry, these relationships will update:",
-    "splitSection": "Split Line",
-    "shiftGeometry": "Shift Geometry",
+    "midShot": "This shot is in the middle of the line.",
+    "midShotExplain": "Split into two lines opens Delete Shot and discards your other unsaved edits here. Close the gap takes effect when you save:",
+    "shiftUnavailable": "The gap cannot be closed here.",
+    "splitSection": "Split into Two Lines...",
+    "shiftGeometry": "Close the Gap",
     "reverseSection": "Reverse Line",
     "saving": "Saving...",
     "save": "Save",
@@ -3745,7 +3885,7 @@
     "frozenNotDeleted_other": "{{count}} shots were kept: their geometry is locked by the closure solve.",
     "incompleteBlocked_one": "1 shot is missing required values. Fill it in or clear the row.",
     "incompleteBlocked_other": "{{count}} shots are missing required values. Fill them in or clear the rows.",
-    "midRunDelete": "Only shots at the start or end of a line can be deleted together. Delete a mid-line shot on its own to choose split or shift."
+    "midRunDelete": "Only shots at the start or end of a line can be deleted together here. Delete a shot in the middle on its own to choose between splitting the line and closing the gap."
   },
   "dmpWizard": {
     "toasts": {
@@ -3845,13 +3985,41 @@
   "newSection": {
     "collapse": "Shrink the table",
     "create": "Create Line",
+    "createShortcut": "Create the line ({{shortcut}})",
+    "creating": "Creating...",
+    "placeOnMap": "Place on map...",
     "empty": "Enter at least one shot to create a line.",
     "expand": "Enlarge the table",
     "incomplete_one": "Row {{rows}} is missing required values. Fill it in or delete the row to continue.",
     "incomplete_other": "Rows {{rows}} are missing required values. Fill them in or delete the rows to continue.",
     "labels": {
       "color": "Color",
-      "name": "Line Name"
+      "name": "Line Name",
+      "start": "Starts at"
+    },
+    "start": {
+      "placeholder": "Type a station or line name",
+      "center": "Map center",
+      "firstLine": "First line: nothing to join yet. Move it or give it GPS later.",
+      "notJoined": "Not joined - near the map center",
+      "onMap": "Choose on the map...",
+      "hint": "Type a station or line name, for example \"{{example}}\".",
+      "more_one": "{{count}} more. Keep typing.",
+      "more_other": "{{count}} more. Keep typing.",
+      "deep": "{{depth}} m deep",
+      "sameDepth": "same depth - {{depth}} m",
+      "noMatch": "No station matches \"{{query}}\".",
+      "pickOne": "\"{{query}}\" could be several stations. Pick one from the list.",
+      "missing": "Choose where the line starts.",
+      "joins": "Joins station 0 to {{station}}.",
+      "depths": {
+        "same": "Depths agree: {{station}} m and {{shot}} m.",
+        "close": "Depths differ by {{difference}} m: the station is at {{station}} m, the first Depth In is {{shot}} m.",
+        "apart": "Depths differ by {{difference}} m: the station is at {{station}} m, the first Depth In is {{shot}} m. Check that this is the right station."
+      },
+      "centerNote": "Joined to nothing. You can move or merge it later.",
+      "mapNote": "Next: click where it starts on the map.",
+      "mapNoteFromData": "Next: click where it starts on the map. Then you come back to Data."
     },
     "pasteCapped_one": "{{count}} pasted cell was dropped: the table cannot grow any further.",
     "pasteCapped_other": "{{count}} pasted cells were dropped: the table cannot grow any further.",
@@ -3860,7 +4028,7 @@
     },
     "readOnly": "Editing is disabled in this mode, so a line cannot be created.",
     "shots": "Shots",
-    "title": "Import / Create Line"
+    "title": "New line"
   },
   "sectionMetadata": {
     "direction": {
@@ -3895,7 +4063,7 @@
     "ariaList": "Lines list",
     "confirmDelete": "Delete this line?",
     "empty": {
-      "action": "Import data",
+      "action": "Add line",
       "message": "No lines yet."
     },
     "focus": {
@@ -3941,6 +4109,7 @@
     "hiddenLineHint": "Its section is hidden on the map. Selecting the line shows it until you select something else.",
     "hiddenState": "hidden on the map",
     "menu": {
+      "addLine": "Add Line to Section...",
       "alreadyThere_one": "The line is already in this section",
       "alreadyThere_other": "The lines are already in this section",
       "alreadyUngrouped_one": "The line is in no section",
@@ -4472,7 +4641,7 @@
             "description": "Click the map to drop the line; position can be refined later. Hovering near an existing station snaps and merges the two at placement time.",
             "descriptionItems": [
               "Ctrl+drag or middle-drag to pan, scroll to zoom.",
-              "Once this guide closes, Esc reopens the placement options and metadata."
+              "Once this guide closes, Esc goes back to where the placement started, with everything you entered."
             ]
           }
         }

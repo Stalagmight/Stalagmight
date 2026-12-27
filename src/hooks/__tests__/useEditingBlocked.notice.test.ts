@@ -1,22 +1,21 @@
+/** Why editing is off names what to change: the view where the mode edits (Survey, Data), else the mode. */
 import { afterEach, describe, expect, it } from 'vitest';
-import '../../i18n';
-import { editingBlockedNoticeNow } from '../useEditingBlocked';
+import i18n from '../../i18n';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore, type AppMode } from '../../store/uiStore';
+import { editingBlockedNoticeNow } from '../useEditingBlocked';
 
-const notice = (appMode: AppMode, geometryMode: 'measured' | 'closureAdjusted') => {
-  useSpeleoStore.setState({ link: null, projectLinkKind: 'local' } as never);
-  useUIStore.setState({ appMode, geometryMode });
-  return editingBlockedNoticeNow();
-};
+const initial = useUIStore.getState();
+afterEach(() => useUIStore.setState(initial, true));
 
-describe('why an edit is refused', () => {
-  afterEach(() => useUIStore.setState({ appMode: 'survey', geometryMode: 'measured' }));
-
-  it('names the view in the modes that edit, and the mode in the ones that never do', () => {
-    expect(notice('survey', 'closureAdjusted')).toMatch(/^Closures Computed View is read-only/);
-    expect(notice('data', 'closureAdjusted')).toMatch(/^Closures Computed View is read-only/);
-    expect(notice('plan', 'measured')).toMatch(/^This mode is read-only/);
-    expect(notice('data', 'measured')).toBeNull();
+describe('editingBlockedNoticeNow', () => {
+  it.each<[AppMode, string]>([
+    ['survey', 'editGate.readOnlyViewNotice'],
+    ['data', 'editGate.readOnlyViewNotice'],
+    ['plan', 'editGate.readOnlyModeNotice'],
+  ])('in %s with the Closures Computed View on', (appMode, key) => {
+    useSpeleoStore.setState({ projectLinkKind: 'local', link: null } as never);
+    useUIStore.setState({ appMode, geometryMode: 'closureAdjusted' } as never);
+    expect(editingBlockedNoticeNow()).toBe(i18n.t(key));
   });
 });

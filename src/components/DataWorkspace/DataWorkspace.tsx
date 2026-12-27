@@ -6,14 +6,16 @@
  * collapse, search, sort - `buildDataView`), provides both to its children
  * (toolbar, sort bar, map pane header) through DataModelContext /
  * DataViewContext, and lays out: toolbar, sort bar, read-only banner, the grid
- * (sized to its body by a ResizeObserver) and the status bar. Workspace-local
- * shortcuts: Alt+M shows the active row on the map, Alt+S opens it in Survey.
+ * (sized to its body by a ResizeObserver), the notice row and the status bar;
+ * toasts float above those two. Workspace-local shortcuts: Alt+M shows the
+ * active row on the map, Alt+S opens it in Survey.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
+import { useToastClearance } from '../../hooks/useToastClearance';
 import { DataModelContext, DataViewContext } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
 import { buildDataView, type DataViewInput } from './model/view';
@@ -28,8 +30,10 @@ import { DataNavContext, useDataNavigation } from './useDataNavigation';
 import { useDataEditing } from './useDataEditing';
 import { DataTintContext, useDataTint } from './useDataTint';
 import { DataWorkspaceToolbar } from './DataWorkspaceToolbar';
+import { DataEmptyProject } from './DataEmptyProject';
 import { DataSortBar } from './DataSortBar';
 import { DataReadOnlyBanner } from './DataReadOnlyBanner';
+import { DataNotices } from './DataNotices';
 import { DataStatusBar } from './DataStatusBar';
 import { DataGrid } from './DataGrid';
 import { unmatchedText } from './editedRows';
@@ -119,6 +123,7 @@ export function DataWorkspace() {
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
       revealRowKeys: s.revealRowKeys,
+      addedLineId: s.addedLineId,
       filterRun: s.filterRun,
       sortRun: s.sortRun,
     })),
@@ -165,11 +170,16 @@ export function DataWorkspace() {
   const tint = useDataTint(model);
   const [selection, setSelection] = useState<SelectionSummary | null>(null);
 
+  const footRef = useRef<HTMLDivElement | null>(null);
+  useToastClearance(footRef, 'data-workspace');
+
   // The grid must fit its body exactly (it scrolls internally).
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [narrow, setNarrow] = useState(false);
   const [height, setHeight] = useState(400);
-  useEffect(() => {
+  // Before paint, with the grid's own first measurement: it picks its first
+  // cell from what fits, so the narrow layout has to be known by then.
+  useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return undefined;
     const measure = () => {
@@ -230,7 +240,7 @@ export function DataWorkspace() {
   if (!project || !model || !view) {
     body = <EmptyState message={t('dataWorkspace.empty.noProject')} />;
   } else if (model.rows.length === 0) {
-    body = <EmptyState message={t('dataWorkspace.empty.noLines')} />;
+    body = <DataEmptyProject />;
   } else if (view.rows.length === 0 || (viewInput.collapsedLines.length === 0 && !viewHasEntities)) {
     const why = emptyViewReason(view, viewInput);
     const query = viewInput.search.query;
@@ -305,7 +315,10 @@ export function DataWorkspace() {
               <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
                 {body}
               </div>
-              {model && view && <DataStatusBar rows={model.rows} view={view} ctx={model.ctx} selection={selection} />}
+              <div ref={footRef} className="flex shrink-0 flex-col" data-testid="data-foot">
+                <DataNotices />
+                {model && view && <DataStatusBar rows={model.rows} view={view} ctx={model.ctx} selection={selection} />}
+              </div>
             </div>
           </DataNavContext.Provider>
         </DataTintContext.Provider>

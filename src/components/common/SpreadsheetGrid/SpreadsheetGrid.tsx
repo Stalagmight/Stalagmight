@@ -24,7 +24,7 @@ import {
   type GridExtraMenuItem,
   type GridScrollAlign,
   type GridScrollRequest,
-  ROW_HEIGHT, EDIT_HELD,
+  HEADER_HEIGHT, ROW_HEIGHT, EDIT_HELD,
 } from './types';
 import { parseLocaleNumber, parseTSV, serializeRangeToTSV } from './gridClipboard';
 import {
@@ -37,9 +37,10 @@ import {
 import { DEFAULT_GRID_LABELS, type GridLabels } from './gridLabels';
 import { GridContextMenu } from './GridContextMenu';
 import { GridHeaderRow } from './GridHeaderRow';
-import { activateCellIn, directTypedValue, openEditorIn } from './gridActivate';
+import { activateCellIn, directTypedValue, openEditorIn, whenDrawn } from './gridActivate';
 import { measureColumnWidth, fillExtent } from './gridAutoFit';
-import { planClear } from './gridClear';
+import { clearVerdict, planClear } from './gridClear';
+import { deleteActionFor, type RowDelete } from './gridDelete';
 import { NOT_APPLICABLE, columnApplies, groupFlagCache } from './gridApplicable';
 import { GridRow, type GridRowHandlers } from './GridRow';
 import {
@@ -63,6 +64,7 @@ import {
   isInRect,
   placePaste,
   reconcileSelection,
+  revealOffset,
   rectIsSingleCell,
   selectionRect,
   tabTargetWhere,
@@ -70,7 +72,6 @@ import {
   type Rect,
 } from './gridGeometry';
 
-const HEADER_HEIGHT = 33;
 const EDGE_SCROLL_ZONE = 26;
 const GUTTER_WIDTH = 48; // frozen row-number gutter on the left
 
@@ -144,15 +145,19 @@ export interface SpreadsheetGridProps<Row> {
    *  on a gutter drag that swept the blank names, inserts and deletes the same
    *  two rows the host can actually act on. Default 0 (no placeholder). */
   trailingPlaceholderRows?: number;
-  /** Delete the contiguous data rows [fromRow..toRow] (host owns the row set).
-   *  Enables "Delete N rows" in the context menu. */
-  /** Delete rows. Return `false` when the delete did NOT happen - refused, or
-   *  deferred behind a confirm - and the selection is left alone; anything else
-   *  (including `void`) counts as done. Without that the grid would clear a
-   *  selection the user still has rows for, and clear it BEFORE they answer a
-   *  confirm about those very rows. */
-  canDeleteRows?: (fromRow: number, toRow: number) => boolean;
+  /** Delete the contiguous rows [fromRow..toRow] (host owns the row set).
+   *  Enables the Delete entry of the context menu, and the Delete key on
+   *  picked rows (`deleteActionFor`). Return `false` when the delete did NOT happen -
+   *  refused, or deferred behind a confirm - and the selection is left alone;
+   *  anything else (including `void`) counts as done. Without that the grid
+   *  would clear a selection the user still has rows for, and clear it BEFORE
+   *  they answer a confirm about those very rows. */
   onDeleteRows?: (fromRow: number, toRow: number) => boolean | void;
+  /** What deleting these rows is called, whether the host asks first, or why
+   *  it can't be done. */
+  describeRowDelete?: (fromRow: number, toRow: number) => RowDelete;
+  /** The Delete key was pressed on rows `describeRowDelete` refuses. */
+  onRowDeleteRefused?: (reason: string) => void;
   /** Called after a paste that couldn't be applied in full: `written` cells were
    *  committed, `clipped` fell past the grid's last row/column, `skipped` landed
    *  on read-only/unparseable cells. Let the host surface a notice. */
@@ -307,8 +312,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     onMoveRows,
     onInsertRows, pasteGrowsRows,
     trailingPlaceholderRows = 0,
-    onDeleteRows, canDeleteRows,
-    recordPolicy, onPasteReport, onLockedEdit, entry,
+    onDeleteRows, describeRowDelete, onRowDeleteRefused,
+    recordPolicy, onPasteReport, onLockedEdit,
     onRowHover,
     selectedRow,
     hoveredRow,
@@ -674,13 +679,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const left = offsets[colIdx];
       const right = offsets[colIdx + 1];
       if (left === undefined || right === undefined) return;
-      if (gutterWidth + right > el.scrollLeft + el.clientWidth) {
-        el.scrollLeft = gutterWidth + right - el.clientWidth;
-      }
-      // Left check last: a column wider than the viewport shows its left edge.
-      if (left < el.scrollLeft) {
-        el.scrollLeft = left;
-      }
+      el.scrollLeft = revealOffset(el.scrollLeft, el.clientWidth - gutterWidth, left, right);
     },
     [offsets, gutterWidth],
   );
@@ -716,7 +715,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       if (key === undefined) return;
       const r = clamp(row, 0, Math.max(0, rowCount - 1));
       const cell = { row: r, colKey: key };
-      rowSelectIntent.current = false;
+      if (!extend) rowSelectIntent.current = false;
       tabRun.current = null; // Tab, which continues one, sets it again
       setSelection((prev) => ({
         anchor: extend ? prev.anchor : cell,
@@ -753,27 +752,43 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [rowCount, colCount, colAt, rows, cellApplicable],
   );
 
+  // An edit never starts out of sight: the active cell stays behind when the
+  // user scrolls away, and the next key would write into it unseen.
+  const revealCell = useCallback(
+    (rowIdx: number, colIdx: number) => {
+      virtualizer.scrollToIndex(rowIdx, { align: 'auto' });
+      scrollColIntoView(colIdx);
+    },
+    [virtualizer, scrollColIntoView],
+  );
   const activateCell = useCallback(
     (rowIdx: number, colIdx: number, dir: 1 | -1): boolean => {
       const col = colAt(colIdx);
-      return activateCellIn(col, rows[rowIdx], rowIdx, dir, col ? cellEditable(rowIdx, col) : false);
+      const done = activateCellIn(col, rows[rowIdx], rowIdx, dir, col ? cellEditable(rowIdx, col) : false);
+      if (done) revealCell(rowIdx, colIdx);
+      return done;
     },
-    [colAt, rows, cellEditable],
+    [colAt, rows, cellEditable, revealCell],
   );
   const openCellEditor = useCallback(
     (rowIdx: number, colIdx: number, seed: string): boolean => {
       const col = colAt(colIdx);
-      return openEditorIn(col, rows[rowIdx], rowIdx, seed, col ? cellEditable(rowIdx, col) : false);
+      if (!col?.openEditor || !cellEditable(rowIdx, col)) return false;
+      revealCell(rowIdx, colIdx);
+      const open = () => openEditorIn(col, rows[rowIdx], rowIdx, seed, true);
+      whenDrawn(scrollRef.current, `[data-testid="${testIdPrefix}-cell-${rowIdx}-${col.key}"]`, open);
+      return true;
     },
-    [colAt, rows, cellEditable],
+    [colAt, rows, cellEditable, revealCell, testIdPrefix],
   );
 
   // --- Editing --------------------------------------------------------------
   const beginEdit = useCallback(
     (rowIdx: number, colIdx: number, seed: string | null) => {
+      const col = colAt(colIdx);
+      if (col && cellEditable(rowIdx, col)) revealCell(rowIdx, colIdx);
       // A popover-edited cell opens the host's editor from every way in.
       if (openCellEditor(rowIdx, colIdx, seed ?? '')) return;
-      const col = colAt(colIdx);
       // `noInlineEdit` blocks every way in (double-click, F2, type-to-edit)
       // without touching cellEditable, so paste/fill/clear still write it.
       if (col && !cellEditable(rowIdx, col)) onLockedEdit?.();
@@ -792,7 +807,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       suppressBlurCommitRef.current = false; // a stale flag must not eat this session's blur-commit
       setEditing({ row: rowIdx, colKey: col.key, draft: seed ?? initial, initial, typed: seed !== null });
     },
-    [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit],
+    [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit, revealCell],
   );
 
   const tabRun = useRef<TabRun | null>(null);
@@ -1209,13 +1224,19 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   );
   const doFill = useCallback((down: boolean) => applyEdits(fillEdits(fillTargets(rect, down))), [rect, fillEdits, applyEdits]);
 
-  const doClear = useCallback(() => {
-    const { edits, missing, restored, cleared } = planClear({
+  const clearOptions = useMemo(
+    () => ({
       rect, colAt, cellEditable, parseForColumn, missKey, missingCells,
-      valueAt: (r, col) => { const data = rows[r]; return data === undefined ? undefined : col.getValue(data, r); },
-    });
-    if (recordPolicy) markMissing(cleared);
-    else if (missing.length || restored.length) {
+      valueAt: (r: number, col: GridColumn<Row>) => {
+        const data = rows[r];
+        return data === undefined ? undefined : col.getValue(data, r);
+      },
+    }),
+    [rect, colAt, cellEditable, parseForColumn, missKey, missingCells, rows],
+  );
+  const doClear = useCallback(() => {
+    const { edits, missing, restored, cleared } = planClear(clearOptions);
+    if (!recordPolicy && (missing.length || restored.length)) {
       setMissingCells((prev) => {
         const next = new Set(prev);
         for (const k of missing) next.add(k);
@@ -1225,7 +1246,41 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }
     if (onClearMissing) for (const c of cleared) onClearMissing(c.row, c.colKey);
     applyEdits(edits);
-  }, [recordPolicy, markMissing, rect, colAt, cellEditable, parseForColumn, rows, applyEdits, missKey, missingCells, onClearMissing]);
+    // Last, so what was cleared does not read as having put it right.
+    if (recordPolicy && missing.length) recordPolicy.required();
+  }, [recordPolicy, clearOptions, applyEdits, onClearMissing]);
+
+  // --- Delete ---------------------------------------------------------------
+  // The row entries stop at the last REAL row: a selection dragged over the
+  // host's trailing blank must not promise a row nobody can insert or delete.
+  // A selection that is only the blank keeps a count of one, so "Insert shot
+  // above" there still means "append one" rather than nothing at all.
+  const lastDataRow = Math.min(rect.r1, Math.max(rect.r0, rowCount - 1 - trailingPlaceholderRows));
+  // An edit can take rows from under a selection, or an open menu, one render
+  // before the selection follows: there is nothing to delete then.
+  const deletesRows = !!onDeleteRows && rect.r0 < rowCount;
+  const planDelete = useCallback(() => {
+    const rowDelete: RowDelete | null = deletesRows ? (describeRowDelete?.(rect.r0, lastDataRow) ?? {}) : null;
+    let bandsOnly = deletesRows;
+    for (let r = rect.r0; bandsOnly && r <= rect.r1; r++) bandsOnly = isGroupAt(r);
+    return { rowDelete, action: deleteActionFor({ rect, colCount, rowsPicked: rowSelectIntent.current, bandsOnly, rowDelete }) };
+  }, [rect, lastDataRow, colCount, isGroupAt, deletesRows, describeRowDelete]);
+  const pressDelete = useCallback(() => {
+    const { rowDelete, action } = planDelete();
+    if (action === 'rows') {
+      const refusal = rowDelete?.refusal;
+      if (refusal === undefined) deleteRowsCollapsing(rect.r0, lastDataRow);
+      else onRowDeleteRefused?.(refusal);
+      return;
+    }
+    // Still clears the writable cells of a range whose active cell is locked.
+    const activeCol = colAt(colIndexOf(selection.active.colKey));
+    if (!(activeCol && cellEditable(selection.active.row, activeCol))) onLockedEdit?.();
+    doClear();
+  }, [
+    planDelete, rect, lastDataRow, deleteRowsCollapsing, onRowDeleteRefused,
+    colAt, colIndexOf, selection.active, cellEditable, onLockedEdit, doClear,
+  ]);
 
   // --- Keyboard -------------------------------------------------------------
   // Tab order: writable columns, minus the cells that don't apply to their row.
@@ -1313,6 +1368,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       // Ctrl+Space → select the active cell's column; Shift+Space → its row.
       if (e.key === ' ' && ctrl) {
         e.preventDefault();
+        rowSelectIntent.current = false;
         const key = colKeys[colIdx];
         if (key !== undefined && rowCount > 0) {
           setSelection((prev) => ({
@@ -1325,6 +1381,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       }
       if (e.key === ' ' && e.shiftKey) {
         e.preventDefault();
+        rowSelectIntent.current = true;
         const firstKey = colKeys[0];
         const lastKey = colKeys[colCount - 1];
         if (firstKey !== undefined && lastKey !== undefined) {
@@ -1409,6 +1466,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         if (ctrl || e.altKey || !PRINTABLE.test(e.key) || e.nativeEvent.isComposing) return;
         const col = colAt(colIdx);
         if (!col || !cellEditable(row, col)) return void (col && onLockedEdit?.());
+        revealCell(row, colIdx);
         // Consumed by the grid, so it must not ALSO fire a host shortcut bound
         // to that character (a reserved `?` overlay), as Delete / Ctrl+A do.
         if (col.openEditor) {
@@ -1485,14 +1543,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           // The grid owns Delete here - without this the app's global
           // delete-selected-entity shortcut would fire on a plain cell clear.
           e.stopPropagation();
-          const fullRows = rect.c0 === 0 && rect.c1 === colCount - 1;
-          const activeCol = colAt(colIdx);
-          if (onDeleteRows && rowSelectIntent.current && fullRows) deleteRowsCollapsing(rect.r0, rect.r1);
-          else {
-            // Still clears the writable cells of a range whose active cell is locked.
-            if (!(activeCol && cellEditable(row, activeCol))) onLockedEdit?.();
-            doClear();
-          }
+          pressDelete();
           return;
         }
         case 'Escape': {
@@ -1511,9 +1562,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [
       editing, selection.focus.row, focusColIdx, colKeys, colCount, rowCount, height, tabFrom, cellApplicable,
       colIndexOf, moveFocusTo, dataEdgeTarget, beginEdit, commitEdit, cancelEdit,
-      doCopy, doCut, schedulePasteFallback, doFill, doClear, onDeleteRows, deleteRowsCollapsing, colAt, cellEditable,
+      doCopy, doCut, schedulePasteFallback, doFill, pressDelete, colAt, cellEditable,
       rect, selection.active, onActiveCellChange, showRow, scrollColIntoView, copiedRect, cutRect, openCellEditor,
-      onLockedEdit, entry, enterFrom, openMenuAtActive,
+      onLockedEdit, revealCell, entry, enterFrom, openMenuAtActive,
     ],
   );
 
@@ -1636,9 +1687,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [selectColumnRange],
   );
 
-  // True while the current selection was made via the row-number gutter -
-  // Delete then means "delete these rows" (when the host wires onDeleteRows),
-  // not "clear these cells". Any other selection gesture resets it.
+  // True while the current selection was picked as rows: the row-number gutter
+  // or Shift+Space, also once extended. Part of what Delete means
+  // (`deleteActionFor`). Any other selection gesture resets it.
   const rowSelectIntent = useRef(false);
   const selectRowRange = useCallback(
     (anchorRow: number, focusRow: number) => {
@@ -1691,7 +1742,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       e.preventDefault();
       scrollRef.current?.focus({ preventScroll: true });
       const fullRows = rect.c0 === 0 && rect.c1 === colCount - 1;
-      if (!(fullRows && rowSelectIntent.current && rowIdx >= rect.r0 && rowIdx <= rect.r1)) {
+      if (!(fullRows && rowIdx >= rect.r0 && rowIdx <= rect.r1)) {
         selectRowRange(rowIdx, rowIdx);
       }
       setCtxMenu({ x: e.clientX, y: e.clientY });
@@ -2227,12 +2278,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   const totalHeight = virtualizer.getTotalSize();
   // Context-menu labels speak the host's language: full-row selections name
   // the domain rows ("3 shots"), full-column selections name columns.
-  // The row entries stop at the last REAL row: a selection dragged over the
-  // host's trailing blank must not promise a row nobody can insert or delete.
-  // A selection that is only the blank keeps a count of one, so "Insert shot
-  // above" there still means "append one" rather than nothing at all.
-  const ctxLastRow = Math.min(rect.r1, Math.max(rect.r0, rowCount - 1 - trailingPlaceholderRows));
-  const ctxRowCount = ctxLastRow - rect.r0 + 1;
+  const ctxRowCount = lastDataRow - rect.r0 + 1;
   const ctxColCount = rect.c1 - rect.c0 + 1;
   const ctxFullRows = rect.c0 === 0 && rect.c1 === colCount - 1;
   const ctxFullCols = rect.r0 === 0 && rect.r1 === rowCount - 1 && rowCount > 1;
@@ -2246,7 +2292,14 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       : ctxFullCols && !ctxFullRows
         ? ` ${ctxColsLabel}`
         : '';
-  // Host entries for the selection the menu opened on (only while it's open).
+  // What the menu offers to remove from the selection (only while it's open).
+  const ctxOpen = ctxMenu !== null;
+  const ctxClearVerdict = useMemo(
+    () => (ctxOpen ? clearVerdict(clearOptions, !!recordPolicy) : 'clears'),
+    [ctxOpen, clearOptions, recordPolicy],
+  );
+  const { action: ctxDeleteAction, rowDelete: ctxRowDelete } = ctxOpen ? planDelete() : { action: 'cells' as const, rowDelete: null };
+  // Host entries for the selection the menu opened on.
   const ctxExtraItems = (ctxMenu && extraContextMenuItems?.({ fromRow: rect.r0, toRow: rect.r1 })) || [];
   // The editor's column must still be visible (a host may hide it mid-edit).
   const editingCol = editing && colIndexOf(editing.colKey) >= 0 ? columnByKey.get(editing.colKey) : undefined;
@@ -2429,20 +2482,27 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           shapeSuffix={ctxShapeSuffix}
           rowsLabel={ctxRowsLabel}
           fromRow={rect.r0}
-          toRow={ctxLastRow}
+          toRow={lastDataRow}
           testIdPrefix={testIdPrefix}
           onCopy={() => void doCopy()}
           onCut={() => void doCut()}
           onPaste={() => void doPaste()}
-          onClear={doClear}
+          clear={{
+            label: ctxDeleteAction === 'rows' ? labels.clearInRows(rect.r1 - rect.r0 + 1) : labels.clearCells((rect.r1 - rect.r0 + 1) * ctxColCount),
+            refusal: ctxClearVerdict === 'clears' ? undefined : ctxClearVerdict === 'required' ? labels.requiredStay : labels.nothingToClear,
+            run: doClear,
+          }}
+          rowDelete={ctxRowDelete && {
+            label: ctxRowDelete.label ?? labels.deleteRows(ctxRowsLabel),
+            refusal: ctxRowDelete.refusal,
+            run: () => deleteRowsCollapsing(rect.r0, lastDataRow),
+          }}
+          deleteAction={ctxDeleteAction}
           onFillDown={() => doFill(true)}
           {...(onInsertRows ? { onInsertRows: insertRows } : {})}
           cellActions={!(rect.r0 === rect.r1 && isGroupAt(rect.r0))}
           openedByKey={!!ctxMenu.byKey}
           refocusGrid={refocusGrid}
-          deleteKeyRemovesRows={!!onDeleteRows && ctxFullRows && rowSelectIntent.current}
-          {...(onDeleteRows && (canDeleteRows?.(rect.r0, ctxLastRow) ?? true)
-            ? { onDeleteRows: deleteRowsCollapsing } : {})}
           extraItems={ctxExtraItems}
           onClose={() => setCtxMenu(null)}
         />

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 
 vi.mock('@tanstack/react-virtual', () => ({
   useVirtualizer: ({ count }: { count: number }) => ({
@@ -151,5 +151,181 @@ describe('SpreadsheetGrid row deletion the host refuses', () => {
     selectRowRun(3, 5);
     deleteViaContextMenu(4);
     expect(selectedRowCount()).toBeLessThanOrEqual(1);
+  });
+});
+
+/** One rule for the key, the menu and the shortcut the menu prints. */
+describe('SpreadsheetGrid Delete on whole rows', () => {
+  interface Mixed { id: number; band?: boolean; a: number | null; b: string }
+  const mixedColumns: GridColumn<Mixed>[] = [
+    { key: 'a', header: 'A', getValue: (r) => r.a, editable: true, kind: 'number-nullable' },
+    { key: 'b', header: 'B', getValue: (r) => r.b, editable: true },
+  ];
+  const mixedRows: Mixed[] = [
+    { id: 0, band: true, a: null, b: '' },
+    { id: 1, a: 1, b: 'one' },
+    { id: 2, a: 2, b: 'two' },
+    { id: 3, a: 3, b: 'three' },
+  ];
+
+  function renderMixed(props: Partial<React.ComponentProps<typeof SpreadsheetGrid<Mixed>>> = {}) {
+    const spies = { onDeleteRows: vi.fn(() => false), onBatchEdit: vi.fn(), onEdit: vi.fn(), onRowDeleteRefused: vi.fn() };
+    render(
+      <SpreadsheetGrid<Mixed>
+        columns={mixedColumns}
+        rows={mixedRows}
+        rowKey={(row) => row.id}
+        cellTestId={(_row, index, colKey) => `cell-${index}-${colKey}`}
+        groupRowContent={(row) => (row.band ? <span>Band</span> : undefined)}
+        height={300}
+        {...spies}
+        {...props}
+      />
+    );
+    return spies;
+  }
+  const press = (key: string, init: Record<string, unknown> = {}) =>
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key, ...init });
+  const click = (testId: string) => {
+    const cell = screen.getByTestId(testId).parentElement!;
+    fireEvent.mouseDown(cell, { button: 0 });
+    fireEvent.mouseUp(cell);
+  };
+  const edited = (spies: ReturnType<typeof renderMixed>) => spies.onEdit.mock.calls.length + spies.onBatchEdit.mock.calls.length;
+  /** The menu's removal entries in order, `*` on the one with the shortcut. */
+  const removals = () =>
+    [...document.querySelectorAll<HTMLElement>('[data-testid="grid-context-clear"],[data-testid="grid-context-delete-rows"]')].map(
+      (el) => `${el.querySelector('.sg-context-label > span')!.textContent}${el.querySelector('.sg-shortcut') ? '*' : ''}`,
+    );
+
+  it('Shift+Space then Delete deletes the row, and never empties it', () => {
+    const spies = renderMixed();
+    click('cell-2-a');
+    press(' ', { shiftKey: true });
+    press('Delete');
+    expect(spies.onDeleteRows).toHaveBeenCalledWith(2, 2);
+    expect(edited(spies)).toBe(0);
+  });
+
+  it('Shift+Arrow extends the rows, and Delete still deletes them', () => {
+    const spies = renderMixed();
+    fireEvent.mouseDown(document.querySelectorAll('.sg-gutter')[1]!, { button: 0 });
+    fireEvent.mouseUp(document.querySelectorAll('.sg-gutter')[1]!);
+    press('ArrowDown', { shiftKey: true });
+    press('Backspace');
+    expect(spies.onDeleteRows).toHaveBeenCalledWith(1, 2);
+    expect(edited(spies)).toBe(0);
+  });
+
+  it('Delete on one cell clears it', () => {
+    const spies = renderMixed();
+    click('cell-2-a');
+    press('Delete');
+    expect(spies.onDeleteRows).not.toHaveBeenCalled();
+    expect(edited(spies)).toBe(1);
+  });
+
+  it('a drag across every column deletes the rows only where the host asks first', () => {
+    const drag = () => {
+      click('cell-2-a');
+      press('ArrowRight', { shiftKey: true });
+      press('Delete');
+    };
+    const atOnce = renderMixed();
+    drag();
+    expect(atOnce.onDeleteRows).not.toHaveBeenCalled();
+    expect(edited(atOnce)).toBe(1);
+    cleanup();
+    const asks = renderMixed({ describeRowDelete: () => ({ asks: true }) });
+    drag();
+    expect(asks.onDeleteRows).toHaveBeenCalledWith(2, 2);
+    expect(edited(asks)).toBe(0);
+  });
+
+  it('never asks the host about rows an edit has taken from under the open menu', () => {
+    const describeRowDelete = vi.fn((from: number) => ({ label: `Delete ${mixedRows[from]!.b}` }));
+    const grid = (rows: Mixed[]) => (
+      <SpreadsheetGrid<Mixed>
+        columns={mixedColumns}
+        rows={rows}
+        rowKey={(row) => row.id}
+        cellTestId={(_row, index, colKey) => `cell-${index}-${colKey}`}
+        onEdit={vi.fn()}
+        onDeleteRows={() => false}
+        describeRowDelete={describeRowDelete}
+        height={300}
+      />
+    );
+    const { rerender } = render(grid(mixedRows));
+    click('cell-3-a');
+    fireEvent.contextMenu(screen.getByTestId('cell-3-a'));
+    expect(screen.getByTestId('grid-context-delete-rows')).toHaveTextContent('Delete three');
+    describeRowDelete.mockClear();
+    rerender(grid(mixedRows.slice(0, 2)));
+    expect(describeRowDelete.mock.calls.every(([from]) => from < 2)).toBe(true);
+  });
+
+  it('Delete on a header band is a row delete, from any of its columns', () => {
+    const spies = renderMixed();
+    click('cell-1-b');
+    press('ArrowUp');
+    press('Delete');
+    expect(spies.onDeleteRows).toHaveBeenCalledWith(0, 0);
+  });
+
+  it('a refused row delete reports the reason and changes nothing', () => {
+    const spies = renderMixed({ describeRowDelete: () => ({ label: 'Delete station', refusal: 'It goes with a shot' }) });
+    click('cell-2-a');
+    press(' ', { shiftKey: true });
+    press('Delete');
+    expect(spies.onRowDeleteRefused).toHaveBeenCalledWith('It goes with a shot');
+    expect(spies.onDeleteRows).not.toHaveBeenCalled();
+    expect(edited(spies)).toBe(0);
+
+    // The menu says so before it is picked, and a click on it does nothing.
+    fireEvent.contextMenu(screen.getByTestId('cell-2-a'));
+    const entry = screen.getByTestId('grid-context-delete-rows');
+    expect(entry).toHaveAttribute('aria-disabled', 'true');
+    expect(screen.getByTestId('grid-context-delete-rows-reason')).toHaveTextContent('It goes with a shot');
+    expect(entry.querySelector('.sg-shortcut')).toBeNull();
+    fireEvent.click(entry);
+    expect(spies.onDeleteRows).not.toHaveBeenCalled();
+    expect(screen.getByTestId('grid-context-menu')).toBeInTheDocument();
+  });
+
+  it('the menu puts what the key does first, with the shortcut beside it', () => {
+    renderMixed({ describeRowDelete: (from, to) => ({ label: `Delete ${from}-${to}...` }) });
+    click('cell-2-a');
+    fireEvent.contextMenu(screen.getByTestId('cell-2-a'));
+    expect(removals()).toEqual(['Clear cell*', 'Delete 2-2...']);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    press(' ', { shiftKey: true });
+    press('ArrowDown', { shiftKey: true });
+    fireEvent.contextMenu(screen.getByTestId('cell-3-b'));
+    expect(removals()).toEqual(['Delete 2-3...*', 'Clear cells in rows']);
+  });
+
+  it('a press in the menu leaves the focus in the grid, for the key after it', () => {
+    renderMixed();
+    click('cell-2-a');
+    fireEvent.contextMenu(screen.getByTestId('cell-2-a'));
+    // fireEvent returns false when the default (moving the focus) is prevented.
+    expect(fireEvent.mouseDown(screen.getByTestId('grid-context-delete-rows'))).toBe(false);
+  });
+
+  it('says why there is nothing to clear', () => {
+    const required: GridColumn<Mixed>[] = [
+      { key: 'a', header: 'A', getValue: (r) => r.a, editable: true, kind: 'number' },
+      { key: 'b', header: 'B', getValue: () => '', editable: true },
+    ];
+    const recordPolicy = { group: () => 1, overflow: vi.fn(), invalid: vi.fn(), required: vi.fn() };
+    const spies = renderMixed({ columns: required, recordPolicy });
+    click('cell-2-a');
+    fireEvent.contextMenu(screen.getByTestId('cell-2-a'));
+    expect(screen.getByTestId('grid-context-clear-reason')).toHaveTextContent('Required values cannot be cleared');
+    fireEvent.click(screen.getByTestId('grid-context-clear'));
+    expect(edited(spies)).toBe(0);
+    fireEvent.contextMenu(screen.getByTestId('cell-2-b'));
+    expect(screen.getByTestId('grid-context-clear-reason')).toHaveTextContent('Nothing to clear');
   });
 });

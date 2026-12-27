@@ -35,7 +35,6 @@ import type {
   ProjectMetadata,
   Station,
   ProjectStats,
-  LineData,
   LineUpdates,
   ShotData,
   ShotUpdates,
@@ -424,7 +423,6 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   deleteProject: (path: string) => Promise<CommandResult>;
   mergeProjects: (sourcePaths: string[], outputPath: string, outputName: string, archiveOriginals: boolean) => Promise<CommandResult>;
 
-  createLine: (data: LineData, caveSectionId?: number | null) => Promise<CommandResult>;
   updateLine: (lineId: LineId, updates: LineUpdates) => Promise<CommandResult>;
   deleteLine: (lineId: LineId) => Promise<CommandResult>;
   /**
@@ -1561,27 +1559,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     }
   }),
 
-  // Line operations
-  createLine: async (data: LineData, caveSectionId?: number | null) => {
-    return executeCommand(
-      'create_line',
-      {
-        name: data.name,
-        surveyor: data.surveyor,
-        date: data.date,
-        color: data.color,
-        direction: data.direction,
-        quality: data.quality,
-        shots: data.shots,
-        caveSectionId: caveSectionId ?? null, // the New Line dialog's target Section (#327)
-      },
-      {
-        purpose: 'add line to project',
-        fields: { name: data.name ?? 'unnamed', shot_count: data.shots?.length ?? 0 },
-      }
-    );
-  },
-
+  // Line operations (create, split and combine: createLineStructureActions)
   updateLine: async (lineId: LineId, updates: LineUpdates) => {
     return executeCommand(
       'update_line',

@@ -31,7 +31,9 @@ drag-to-reorder + `constrainColumnOrder`).
   the end of a run of Tabs back to the column the run began in. At the last row
   it waits: when the host then appends a row, the active cell moves there.
 - **Type-to-edit** (printable key seeds the editor), **F2** / double-click to
-  edit in place, **Esc** cancels, **Enter** commits + advances.
+  edit in place, **Esc** cancels, **Enter** commits + advances. A cell the user
+  has scrolled away from is brought back into view when an editor opens on it,
+  the host's popover (`openEditor`) included, or its `activate` runs.
 - **Rectangular selection**: click, Shift+click, Shift+Arrow, mouse drag,
   Ctrl/Cmd+A. The selection rectangle is drawn as a single **overlay** computed
   from row height + column-width offsets, so it survives row virtualization
@@ -44,8 +46,14 @@ drag-to-reorder + `constrainColumnOrder`).
 - **Fill** down (Ctrl/Cmd+D), right (Ctrl/Cmd+R), and via the drag fill-handle -
   copy-fill only (the selection block is tiled across the extension; no numeric
   auto-series, deliberate for survey data).
-- **Delete/Backspace** clears the selection (never writes 0 into a required
-  numeric column).
+- **Delete/Backspace** clears the selected cells (never writes 0 into a required
+  numeric column). On rows picked as rows (the gutter, Shift+Space) it deletes
+  them when the host wires `onDeleteRows`, and never empties them instead. A
+  drag across every column or select-all counts as rows too where the host asks
+  before it deletes (`RowDelete.asks`); where it deletes at once they stay cells.
+  One function (`gridDelete.ts`) decides it for the key, the menu's order and
+  the shortcut the menu prints. `describeRowDelete` names the delete or refuses it
+  with a reason, which the menu shows and `onRowDeleteRefused` reports.
 - **Column hiding** (controlled `hiddenColumns`, read-only to the grid - hosts
   own the Columns menu) and **reordering** (controlled `columnOrder`, header
   drag).
@@ -143,14 +151,15 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   `14%`) sets how much of it is mixed in. The tint is a translucent layer over
   every cell state (normal, N/A, locked, frozen, hover) and under the find-match
   layer and the selection fill; group bands take it too.
-- **`scrollTo: { row, colKey?, align?: 'auto' | 'center' | 'top', nonce, focus? }`**:
+- **`scrollTo: { row, colKey?, align?: 'auto' | 'center' | 'top' | 'none', position?, nonce, focus? }`**:
   acts once per new `nonce` (re-send the same row with a new nonce to re-fire).
   Scrolls the row into view with `align` (`top`: to the start of the grid, or
   with the row under the header when it is further down), the column too when `colKey` names a
   visible column (otherwise the active column is kept), and makes that one cell
-  the active cell and the whole selection. Never calls `onActiveCellChange`. An
-  out-of-range row is ignored (the nonce is still consumed). A request for the
-  cell being edited only scrolls. DOM focus moves to
+  the active cell and the whole selection. `position: { left, top? }` scrolls
+  there first (clamped by the browser), for a host that remembers where the user
+  left the grid; `align: 'none'` then stays there, whether the cell shows or not. Never calls `onActiveCellChange`. An
+  out-of-range row is ignored (the nonce is still consumed). DOM focus moves to
   the grid only when `focus: true`, or (default) when focus is already in the
   grid or on `<body>`; `focus: false` never moves it. A host input (find box)
   therefore keeps focus by default.

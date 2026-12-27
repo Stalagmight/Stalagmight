@@ -3,7 +3,7 @@
  * view (row type, lines, each quick filter, each condition, the find's
  * "Show only rows with matches" while it narrows), a chip for edited rows that
  * no longer match, with [Reapply filter], a chip for rows / columns shown only
- * temporarily (search or navigation) with [Hide], and "Clear all".
+ * temporarily (search or navigation) with [Hide], one for a newly added line, and "Clear all".
  * Hidden when nothing is active. The sort is not a chip: the sort
  * bar right under the toolbar already says it and undoes it.
  */
@@ -11,6 +11,7 @@ import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import { DATA_COLUMN_BY_KEY } from '../columnsMeta';
 import { filtersActive } from '../model/filter';
+import { filtersHidingLine } from '../model/hidingFilters';
 import type { DataModel } from '../DataModelContext';
 import type { DataView } from '../types';
 import { CloseIcon } from '../../common/icons';
@@ -28,6 +29,7 @@ function Chip({
   removeLabel,
   testId,
   tone = 'normal',
+  wide = false,
   action,
 }: {
   label: string;
@@ -35,11 +37,13 @@ function Chip({
   removeLabel?: string;
   testId: string;
   tone?: 'normal' | 'reveal';
+  /** Room for a sentence. */
+  wide?: boolean;
   action?: { label: string; title: string; onClick: () => void; testId: string };
 }) {
   return (
     <span
-      className={`inline-flex max-w-[22rem] items-center gap-1 rounded-full border py-0.5 pl-2 ${
+      className={`inline-flex ${wide ? 'max-w-full' : 'max-w-[22rem]'} items-center gap-1 rounded-full border py-0.5 pl-2 ${
         onRemove || action ? 'pr-1' : 'pr-2'
       } ${tone === 'reveal' ? 'border-accent-30 bg-accent-10' : 'border-border bg-background'}`}
       data-testid={testId}
@@ -84,18 +88,25 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
   const { t, i18n } = useTranslation();
   const filters = useDataWorkspaceStore((s) => s.filters);
   const revealRowKeys = useDataWorkspaceStore((s) => s.revealRowKeys);
+  const addedLineId = useDataWorkspaceStore((s) => s.addedLineId);
   const search = useDataWorkspaceStore((s) => s.search);
   const store = useDataWorkspaceStore.getState;
 
+  // The line just added has a chip of its own, so its rows are not counted here.
+  const hiding = addedLineId === null ? [] : filtersHidingLine(addedLineId, model.rows, model.columns, model.ctx, filters, view);
   const navKeys = new Set(revealRowKeys);
   let byNav = 0;
-  for (const k of view.revealedRowKeys) if (navKeys.has(k)) byNav++;
-  const bySearch = view.revealedRowKeys.size - byNav;
+  let bySearch = 0;
+  for (const k of view.revealedRowKeys) {
+    if (navKeys.has(k)) byNav++;
+    else if (model.rowByKey.get(k)?.lineId !== addedLineId) bySearch++;
+  }
+  const revealedRows = byNav + bySearch;
   const revealedCols = view.revealedColumns.size;
 
   const narrowing = view.searchNarrowing === true;
   const edited = unmatchedText(t, view);
-  const anything = filtersActive(filters) || narrowing || edited !== null || view.revealedRowKeys.size > 0 || revealedCols > 0;
+  const anything = filtersActive(filters) || narrowing || edited !== null || revealedRows > 0 || hiding.length > 0 || revealedCols > 0;
   if (!anything) return null;
 
   const remove = t('dataToolbar.chips.remove');
@@ -166,6 +177,35 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
       />,
     );
   }
+  if (hiding.length > 0) {
+    const names = hiding.map((h) => {
+      if (h.kind === 'lines') return t('dataToolbar.lines.button');
+      if (h.kind === 'rowType') return t(`dataToolbar.chips.${h.rowTypes}`);
+      if (h.kind === 'quick') return t(`dataToolbar.chips.quick.${h.key}`);
+      if (h.kind === 'search') return t('dataToolbar.chips.onlyMatching');
+      const meta = DATA_COLUMN_BY_KEY.get(h.condition.colKey);
+      return meta ? conditionText(t, i18n, h.condition, meta) : h.condition.colKey;
+    });
+    chips.push(
+      <Chip
+        key="added"
+        tone="reveal"
+        wide
+        label={t(hiding.some((h) => h.hidesAll) ? 'dataToolbar.chips.addedHidden' : 'dataToolbar.chips.addedPartly', {
+          count: names.length,
+          line: model.ctx.lineNames.get(addedLineId!) ?? '',
+          filters: names.join(', '),
+        })}
+        testId="data-chip-added-line"
+        action={{
+          label: t('dataToolbar.chips.hide'),
+          title: t('dataToolbar.chips.addedHideTitle'),
+          testId: 'data-chip-added-line-hide',
+          onClick: () => useDataWorkspaceStore.setState({ addedLineId: null }),
+        }}
+      />,
+    );
+  }
   if (edited !== null) {
     chips.push(
       <Chip
@@ -182,13 +222,13 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
       />,
     );
   }
-  if (view.revealedRowKeys.size > 0) {
+  if (revealedRows > 0) {
     const key = byNav > 0 && bySearch > 0 ? 'revealedBoth' : byNav > 0 ? 'revealedNav' : 'revealedSearch';
     chips.push(
       <Chip
         key="revealed"
         tone="reveal"
-        label={tCount(t, `dataToolbar.chips.${key}`, view.revealedRowKeys.size)}
+        label={tCount(t, `dataToolbar.chips.${key}`, revealedRows)}
         testId="data-chip-revealed"
         action={{
           label: t('dataToolbar.chips.hide'),

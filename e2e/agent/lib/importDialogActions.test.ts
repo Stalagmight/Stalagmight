@@ -205,7 +205,7 @@ describe('import fuzzer testid allowlists', () => {
       'speleodb-push',
       'save-as-button',
       'project-save-path-browse-button',
-      'bulk-delete-confirm',
+      'delete-shots-confirm',
       'unsaved-changes-discard',
       'debug-trigger-panic',
     ];

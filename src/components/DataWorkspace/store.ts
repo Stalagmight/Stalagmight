@@ -8,6 +8,7 @@
  */
 import { create } from 'zustand';
 import { DATA_DEFAULT_HIDDEN } from './columnsMeta';
+import type { GridReturn } from './gridView';
 import type {
   DataColumnKey,
   FilterCondition,
@@ -99,6 +100,8 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   applied: AppliedList | null;
   /** The cell the grid is on (survives mode switches / rebuilds). */
   activeRowKey: string | null;
+  /** The active column and the scroll position when Data was last left. */
+  gridReturn: GridReturn | null;
   activeColKey: DataColumnKey | null;
   /** One-shot request for the grid to scroll to + activate a row. */
   focusRequest: FocusRequest | null;
@@ -114,6 +117,9 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   /** Line whose section menu is open; `toGrid` when a grid key or menu opened
    *  it, so closing it gives the keyboard back to the grid. */
   sectionMenu: { lineId: number; toGrid?: boolean } | null;
+  /** The line New Line just added (#920): every row of it shows, whatever the
+   *  filters / collapse / find would hide, for as long as `revealRowKeys` do. */
+  addedLineId: number | null;
   /** Follow the active row in the map pane (centre the map on it). */
   mapFollow: boolean;
   /** Set by "Open in Survey": Survey shows a "Back to Data" chip that
@@ -148,16 +154,20 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   closeSearch: () => void;
   // navigation
   setActiveRowKey: (key: string | null) => void;
+  setGridReturn: (at: GridReturn | null) => void;
   setActiveCell: (rowKey: string, colKey: DataColumnKey | null) => void;
   requestFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
   /** Reveal a row the filters hide (see revealRowKeys) and focus it. */
   revealAndFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
+  /** Dismiss every navigation reveal, the added line's rows included. */
   clearRevealed: () => void;
   setSectionMenu: (menu: { lineId: number; toGrid?: boolean } | null) => void;
+  /** Show all of a line just added and make its first row the active one. */
+  showAddedLine: (lineId: number, firstRowKey: string) => void;
   setMapFollow: (on: boolean) => void;
   setReturnToData: (v: { rowKey: string } | null) => void;
   /** Clear everything project-specific (filters, search, sort, collapse,
-   *  active cell, return chip). The persisted view is kept. */
+   *  active row and position, return chip). The persisted view is kept. */
   resetForProject: () => void;
 }
 
@@ -176,12 +186,14 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   sortRun: 0,
   applied: null,
   activeRowKey: null,
+  gridReturn: null,
   activeColKey: null,
   focusRequest: null,
   revealRowKeys: [],
   drafts: [],
   savedRowKeys: [],
   sectionMenu: null,
+  addedLineId: null,
   mapFollow: true,
   returnToData: null,
 
@@ -225,6 +237,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   closeSearch: () => set((s) => ({ search: { ...s.search, open: false, replaceOpen: false }, currentMatch: -1 })),
 
   setActiveRowKey: (activeRowKey) => set({ activeRowKey }),
+  setGridReturn: (gridReturn) => set({ gridReturn }),
   setActiveCell: (activeRowKey, activeColKey) => set({ activeRowKey, activeColKey }),
   requestFocus: (req) => set({ focusRequest: { ...req, nonce: ++focusNonce } }),
   revealAndFocus: (req) =>
@@ -232,7 +245,14 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       revealRowKeys: s.revealRowKeys.includes(req.rowKey) ? s.revealRowKeys : [...s.revealRowKeys, req.rowKey],
       focusRequest: { ...req, nonce: ++focusNonce },
     })),
-  clearRevealed: () => set({ revealRowKeys: [] }),
+  clearRevealed: () => set({ revealRowKeys: [], addedLineId: null }),
+  showAddedLine: (lineId, firstRowKey) =>
+    set((s) => ({
+      addedLineId: lineId,
+      activeRowKey: firstRowKey,
+      // An id an undone line left behind may still be on the collapsed list.
+      collapsedLines: s.collapsedLines.filter((id) => id !== lineId),
+    })),
   setSectionMenu: (sectionMenu) => set({ sectionMenu }),
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
@@ -246,12 +266,14 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       findLeftAt: null,
       applied: null,
       activeRowKey: null,
+      gridReturn: null,
       activeColKey: null,
       focusRequest: null,
       revealRowKeys: [],
       drafts: [],
       savedRowKeys: [],
       sectionMenu: null,
+      addedLineId: null,
       returnToData: null,
     }),
 }));

@@ -36,6 +36,8 @@ export interface GridColumnDeps {
   draftColumns: ReadonlySet<DataColumnKey>;
   /** The columns a new shot cannot be saved without. */
   requiredKeys: readonly DataColumnKey[];
+  /** Default widths fitted to the table (`fitMeasurements`), by column key. */
+  widths: ReadonlyMap<string, number>;
   onCycleKind: (row: ShotRow, dir: 1 | -1) => void;
   onOpenCredit: (row: DataRow, colKey: DataColumnKey, seed: string) => void;
 }
@@ -79,14 +81,14 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
 }
 
 export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColumnDeps): GridColumn<DataRow>[] {
-  const { t, ctx, view, draftColumns, requiredKeys } = deps;
+  const { t, ctx, view, widths, draftColumns, requiredKeys } = deps;
   return defs.map((def): GridColumn<DataRow> => {
     const key = def.key;
     const revealed = view.revealedColumns.has(key) || draftColumns.has(key);
     const col: GridColumn<DataRow> = {
       key,
       header: t(`dataWorkspace.headers.${key}`),
-      width: def.width,
+      width: widths.get(key) ?? def.width,
       grow: key === 'comment',
       align: def.align,
       getValue: (row) => (isEntityRow(row) ? def.value(row, ctx) : row.kind === 'draft' ? draftCellValue(key, row, ctx) : null),

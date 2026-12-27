@@ -13,8 +13,11 @@ and **Redo** work as usual.
 
 ## Enter and correct shots
 
-Choose **+ Add line** to enter a line. Placement opens the Survey map.
-To change connections, use **Open in Survey**.
+Choose **+ Add line** to enter a line. Say which station it starts at in the
+[New line dialog](create-section-dialog.md#where-the-line-starts) and you never
+leave the table: it opens on the new line. In a project without lines, **Add
+line** and **Import file...** are in the middle of the table.
+For an existing line, use **Open in Survey** to add shots or change connections.
 
 ### Add a shot you missed
 
@@ -59,9 +62,17 @@ key or **Shift+F10** opens the menu of the row you are on.
 
 ### Remove and paste
 
-To remove a shot, select its row label and press **Delete**. Review the
-confirmation before committing. Removing the only shot removes the line.
-Press **Delete** on a cell to clear an optional field. Required readings stay visible.
+To delete a shot, select its row label (or press **Shift+Space** on its row)
+and press **Delete**. Select several rows to delete the shots between them, or
+a line's header row to delete the line. A dialog shows what each way of
+deleting does before anything changes; see
+[Deleting a shot and splitting](../workflows/combining-and-splitting-sections.md#deleting-a-shot-and-splitting).
+Deleting the only shot deletes the line.
+
+On cells, **Delete** clears optional fields instead. Required readings stay
+visible. The right-click menu puts what **Delete** will do first, and says why
+when something can't be deleted: a station, for example, goes with a shot next
+to it.
 
 Paste one line at a time. When pasting lengths, the table skips station rows.
 If the paste would extend beyond the line or a reading is invalid, nothing
@@ -112,8 +123,23 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 - The map button on a row shows that station or shot on the map.
 - Rows are tinted like the map: by line colour, by survey issue (errors and
   warnings), by depth, by distance or by row type.
-- Edit a cell as in the data table of the Survey view. **Delete** clears the
-  selected cells.
+- Edit a cell as in the data table of the Survey view.
+
+## Fitting the window
+
+- In a narrow table, such as beside the map, **Len**, **Az**, **Depth In** and
+  **Depth Out** take less room so that all four stay in view. In the smallest
+  window the first three do. A heading or a reading is never cut for it, and a
+  column you have resized keeps your width.
+- When the columns are wider than the table, a scroll bar under the rows moves
+  them sideways. **End** goes to the last column (**Comment**, unless you moved
+  it) and **Home** back to the first.
+- Data opens on the first shot's length. When you leave and come back, you are
+  on the same cell, with the table scrolled as you left it.
+- What the table could not do, such as a paste it refused, is said in a row
+  above the counts, and goes away after a few seconds or when you close it.
+  Counts and selection totals stay readable below it, on two lines when they
+  need them.
 
 ## Finding and changing data
 

@@ -29,7 +29,7 @@
  * adjusted/Plan view must therefore be gated here at every entry point; there
  * is no server backstop to catch a miss.
  */
-import { useUIStore, isMapReadOnly, type AppMode } from '../store/uiStore';
+import { useUIStore, isEditableMode, isMapReadOnly, type AppMode } from '../store/uiStore';
 import { useSpeleoStore, selectSpeleoReadOnly } from '../store/speleoStore';
 import { useProjectStore } from '../store/projectStore';
 import i18n from '../i18n';
@@ -178,8 +178,8 @@ function blockedNotice(
     return READ_ONLY_EDIT_NOTICE();
   }
   if (mapReadOnly) {
-    // Survey and Data both edit: there it is the Closures Computed View.
-    return appMode === 'survey' || appMode === 'data'
+    // Data edits as Survey does: there it is the Closures Computed View too.
+    return isEditableMode(appMode)
       ? i18n.t('editGate.readOnlyViewNotice')
       : i18n.t('editGate.readOnlyModeNotice');
   }

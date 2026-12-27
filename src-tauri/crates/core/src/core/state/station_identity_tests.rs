@@ -261,6 +261,7 @@ fn undo_redo_of_create_line_keeps_its_ids() {
             direction: None,
             shots: shots(2),
             cave_section_id: None,
+            placement: None,
         },
     );
     let after = identity_snapshot(state);
@@ -380,6 +381,7 @@ fn a_user_line_rename_must_be_unique_and_non_empty() {
             direction: None,
             shots: shots(1),
             cave_section_id: None,
+            placement: None,
         },
     );
     assert!(project(state)

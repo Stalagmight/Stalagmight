@@ -28,6 +28,7 @@ import { BackendProse } from '../common/Prose';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { findLineById, findStation, getLineDepthRange, getStationDepthRange, hasStation } from '../../utils/findStation';
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
+import { lockedShotsRefusal } from '../../utils/shotRowsDelete';
 import { formatFixed, formatPercent, formatNumber, formatDate } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
@@ -954,19 +955,12 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
     await setShotKind(line.id, shot.id, nextShotKind(shot.kind));
   };
 
+  const deleteRefusal = useProjectStore((s) =>
+    lockedShotsRefusal({ start: shotIndex, end: shotIndex, total: line.shots.length }, (i) => s.isShotFrozen(line.id, i)),
+  );
   const handleDelete = () => {
     setSource('detail-panel');
-    const totalShots = line.shots.length;
-    const isFirst = shotIndex === 0;
-    const isLast = shotIndex === totalShots - 1;
-    const { dialog, data } = getDeleteShotDialog(
-      line.id,
-      shot.id,
-      isFirst,
-      isLast,
-      totalShots,
-      labels.lineName(line.id),
-    );
+    const { dialog, data } = getDeleteShotDialog(line.id, shot.id, line.shots.length);
     openDialog(dialog, data);
   };
 
@@ -1128,9 +1122,19 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
         >
           {t('detailPanel.shot.markAs', { kind: t(SHOT_KIND_LABEL_KEY[nextShotKind(shot.kind)]) })}
         </Button>
-        <Button size="sm" variant="danger" className="w-full" onClick={handleDelete} disabled={editingBlocked} data-testid="shot-delete-button">
+        <Button
+          size="sm"
+          variant="danger"
+          className="w-full"
+          onClick={handleDelete}
+          disabled={editingBlocked || deleteRefusal !== null}
+          data-testid="shot-delete-button"
+        >
           {t('common.actions.delete')}
         </Button>
+        {deleteRefusal !== null && !editingBlocked && (
+          <p className="text-xs text-text-secondary" data-testid="shot-delete-refusal">{deleteRefusal}</p>
+        )}
       </div>
     </div>
   );
