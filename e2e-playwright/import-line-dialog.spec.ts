@@ -5,7 +5,7 @@ import { setupMockedPage, createProject, seedProjectWithLines, waitForNoDialogs 
  * Coverage ported from the retired WDIO `import-line-dialog` spec (#120),
  * extended when the dialog's hand-rolled shot table became a SpreadsheetGrid.
  *
- * The manual "Import / Create Line" dialog (`ImportDialog`, rendered for the
+ * The "New line" dialog (`ImportDialog`, rendered for the
  * `import` dialog type - see App.tsx) has no other Playwright twin, so this is
  * its only mocked-tier coverage: the metadata fields and Create / Cancel
  * actions, plus the grid behaviours the old table could not do (paste a block
@@ -67,7 +67,7 @@ async function waitForViewSave(page: Page): Promise<Record<string, unknown>> {
   return calls[calls.length - 1]!;
 }
 
-test.describe('Import / Create Line dialog', () => {
+test.describe('New line dialog', () => {
   test.beforeEach(async ({ page }) => {
     await setupMockedPage(page);
     await createProject(page, 'Import Line Test');
@@ -297,12 +297,15 @@ test.describe('Import / Create Line dialog', () => {
     await expect(page.getByTestId('import-line-create')).toBeDisabled();
   });
 
-  test('Create hands off to map placement mode', async ({ page }) => {
+  test('"Choose on the map..." hands off to map placement mode', async ({ page }) => {
     await openImportLineDialog(page);
     await page.getByTestId('line-name-input').fill('Placement Line');
     await fillShotRow(page, 0, '10');
+    await page.getByTestId('line-start-field').click();
+    await page.getByTestId('line-start-map').click();
+    await expect(page.getByTestId('line-start-note')).toHaveText('Next: click where it starts on the map.');
 
-    await page.getByTestId('import-line-create').click();
+    await page.getByRole('button', { name: 'Place on map...' }).click();
 
     // The dialog closes and the line preview follows the cursor until the
     // user clicks the map (placement is confirmed in MapCanvas, not here).

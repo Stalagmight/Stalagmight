@@ -7,9 +7,7 @@ import { invokeIpc, getErrorMessage } from '../../utils/ipc';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
-import type { DeleteShotImpact, LineRelationships } from '../../types/commands';
-import DeleteShotImpactDetails from './DeleteShotImpactDetails';
-import { SplitNameFields, useSplitNames } from './SplitNameFields';
+import type { LineRelationships } from '../../types/commands';
 import { lineDisplayName } from '../../utils/stationIdentity';
 import { formatFixed } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
@@ -35,50 +33,35 @@ export function describeLineForDelete(
 }
 
 export default function ConfirmDialog() {
-  const { closeDialog, dialogData, clearSelection, setSelection } = useUIStore(
+  const { closeDialog, dialogData, clearSelection } = useUIStore(
     useShallow((s) => ({
       closeDialog: s.closeDialog,
       dialogData: s.dialogData,
       clearSelection: s.clearSelection,
-      setSelection: s.setSelection,
     })),
   );
-  const { deleteShot, deleteLine, deleteLastShotAndLine, deleteShotAndSplit } = useProjectStore(
+  const { deleteLine, deleteLastShotAndLine } = useProjectStore(
     useShallow((s) => ({
-      deleteShot: s.deleteShot,
       deleteLine: s.deleteLine,
       deleteLastShotAndLine: s.deleteLastShotAndLine,
-      deleteShotAndSplit: s.deleteShotAndSplit,
     })),
   );
   const precision = useDecimalPrecision();
   // The line the default message names, as a line pill (RS-PROSE).
   const prose = useProse();
 
-  const type = dialogData.type as 'station' | 'shot' | 'line' | 'last-shot' | undefined;
+  const type = dialogData.type as 'station' | 'line' | 'last-shot' | undefined;
   // A caller may pass null for "no message of mine": the default then.
   const message = dialogData.message as string | null | undefined;
   const lineId = dialogData.lineId as number | undefined;
   const line = useProjectStore((s) => findLineById(s.project?.lines, lineId));
   const shotId = dialogData.shotId as number | undefined;
-  const totalShots = dialogData.totalShots as number | undefined;
-  const splitRequired = dialogData.splitRequired as boolean | undefined;
-
-  // Split line names for mid-shot deletion: unique `<name> A` / `<name> B`.
-  const split = useSplitNames(lineId, type === 'shot' && splitRequired === true);
 
   const [relationships, setRelationships] = useState<LineRelationships | null>(null);
-  const [shotImpact, setShotImpact] = useState<DeleteShotImpact | null>(null);
-  const [shotImpactError, setShotImpactError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Whether this deletion removes an entire line (explicit last-shot type
-  // or legacy shot type with totalShots === 1)
-  const removesLine =
-    type === 'last-shot' ||
-    type === 'line' ||
-    (type === 'shot' && totalShots === 1);
+  const removesLine = type === 'last-shot' || type === 'line';
 
   // Fetch relationships when dialog opens for any deletion that removes a line
   useEffect(() => {
@@ -91,72 +74,16 @@ export default function ConfirmDialog() {
     }
   }, [removesLine, lineId]);
 
-  // Fetch delete impact for shot deletions (edge shots)
-  useEffect(() => {
-    if (type === 'shot' && !removesLine && !splitRequired && lineId !== undefined && shotId !== undefined) {
-      invokeIpc<DeleteShotImpact>('preview_delete_shot', { lineId, shotId }, { purpose: 'preview shot deletion impact' })
-        .then((result) => {
-          setShotImpact(result);
-          setShotImpactError(null);
-        })
-        .catch((e) => {
-          setShotImpact(null);
-          setShotImpactError(getErrorMessage(e, 'Failed to load shot impacts'));
-        });
-    } else {
-      setShotImpact(null);
-      setShotImpactError(null);
-    }
-  }, [type, removesLine, splitRequired, lineId, shotId]);
-
   // Run the delete for the current dialog type. Returns true if it completed and
-  // the dialog should close; false if the backend REFUSED (a frozen shot, an edge
-  // shot in an adjusted network, a read-only/SpeleoDB-locked project) -- in which
-  // case the error is surfaced via setDeleteError and the dialog stays open. Every
-  // delete path (not just split) checks result.success, so a backend refusal is
-  // never silently closed as a success (#241). Thrown transport errors are handled
+  // the dialog should close; false if the backend REFUSED (a read-only or
+  // SpeleoDB-locked project) -- in which case the error is surfaced via
+  // setDeleteError and the dialog stays open, so a refusal is never silently
+  // closed as a success. Thrown transport errors are handled
   // by the caller.
   const runDelete = async (): Promise<boolean> => {
     if (type === 'last-shot' && lineId !== undefined && shotId !== undefined) {
       // Last remaining shot: delete shot + entire line
       const result = await deleteLastShotAndLine(lineId, shotId);
-      if (!result.success) {
-        setDeleteError(result.error ?? 'Failed to delete shot');
-        return false;
-      }
-      clearSelection();
-      return true;
-    }
-    if (type === 'shot' && lineId !== undefined && shotId !== undefined) {
-      if (splitRequired) {
-        // Mid-line shot: delete and split line
-        if (!split.valid) return false;
-        const result = await deleteShotAndSplit(
-          lineId,
-          shotId,
-          split.nameA,
-          split.nameB,
-        );
-        if (!result.success) {
-          setDeleteError(result.error ?? 'Failed to split line');
-          return false;
-        }
-        // Select line A (keeps original ID) after split
-        setSelection({ type: 'line', lineId });
-        return true;
-      }
-      if (totalShots === 1) {
-        // Last remaining shot: delete shot + line
-        const result = await deleteLastShotAndLine(lineId, shotId);
-        if (!result.success) {
-          setDeleteError(result.error ?? 'Failed to delete shot');
-          return false;
-        }
-        clearSelection();
-        return true;
-      }
-      // Edge shot (or legacy caller without position data): simple delete
-      const result = await deleteShot(lineId, shotId);
       if (!result.success) {
         setDeleteError(result.error ?? 'Failed to delete shot');
         return false;
@@ -208,8 +135,6 @@ export default function ConfirmDialog() {
     switch (type) {
       case 'station':
         return 'Delete Station';
-      case 'shot':
-        return splitRequired ? 'Delete Shot & Split Line' : 'Delete Shot';
       case 'last-shot':
         return 'Delete Shot & Line';
       case 'line':
@@ -219,15 +144,14 @@ export default function ConfirmDialog() {
     }
   };
 
+  const shot = lineId !== undefined && shotId !== undefined ? prose.shot(lineId, shotId) : null;
   const getDefaultMessage = () => {
     switch (type) {
       case 'station':
         return 'Deleting a station will delete all connected shots. Are you sure?';
-      case 'shot':
-        return 'Are you sure you want to delete this shot?';
       case 'last-shot':
         return line
-          ? `Deleting the last shot will remove the entire line ${prose.line(line.id, true)}. Continue?`
+          ? `${shot ? `Shot ${shot}` : 'This shot'} is the only shot of its line. Deleting it will remove the entire line ${prose.line(line.id, true)}.`
           : 'Deleting the last shot will remove the entire line. Continue?';
       case 'line':
         return line
@@ -258,15 +182,6 @@ export default function ConfirmDialog() {
           <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
             Note: To delete a station, delete the shots connected to it instead.
           </div>
-        )}
-
-        {type === 'shot' && splitRequired && (
-          <SplitNameFields
-            {...split.fieldsProps}
-            labelA="Line A name (first half)"
-            labelB="Line B name (second half)"
-            disabled={isSubmitting}
-          />
         )}
 
         {removesLine && hasRelationships && (
@@ -304,20 +219,6 @@ export default function ConfirmDialog() {
           </div>
         )}
 
-        {type === 'shot' && !removesLine && !splitRequired && (
-          <>
-            {shotImpactError && (
-              <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
-                {shotImpactError}
-              </div>
-            )}
-            <DeleteShotImpactDetails
-              impact={shotImpact}
-              title="Deleting this shot will update station relationships:"
-            />
-          </>
-        )}
-
         {deleteError && (
           <div
             className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm"
@@ -328,16 +229,15 @@ export default function ConfirmDialog() {
         )}
 
         <div className="flex justify-end gap-2 pt-4 border-t border-border">
-          <Button onClick={closeDialog} data-testid="confirm-dialog-cancel">Cancel</Button>
+          {/* The focus starts here, so Delete and Enter removes nothing. */}
+          <Button data-autofocus onClick={closeDialog} data-testid="confirm-dialog-cancel">Cancel</Button>
           <Button
             data-testid="confirm-dialog-confirm"
             variant="danger"
             onClick={handleConfirm}
-            disabled={type === 'station' || isSubmitting || (splitRequired === true && !split.valid)}
-            title={splitRequired ? split.error ?? undefined : undefined}
-            data-primary-action=""
+            disabled={type === 'station' || isSubmitting}
           >
-            {splitRequired ? 'Delete & Split' : 'Delete'}
+            Delete
           </Button>
         </div>
       </div>

@@ -6,7 +6,7 @@
  */
 import type { SurveyData } from '../../../types/survey-data';
 import { occurrenceIds } from '../../common/SpreadsheetGrid/pastePreview';
-import type { DataEntityRow, DataRow, ShotRow, StationRow } from '../types';
+import type { DataEntityRow, DataRow, ShotRow, StationRow, StoredRow } from '../types';
 
 export const lineRowKey = (lineId: number) => `sec:${lineId}`;
 export const stationRowKey = (lineId: number, stationIndex: number) => `st:${lineId}:${stationIndex}`;
@@ -44,9 +44,9 @@ export function heldRowId(data: SurveyData, row: DataRow): string {
   return ids[row.g]!;
 }
 
-export function buildDataRows(data: SurveyData, opts: { showLineHeaders: boolean }): DataRow[] {
+export function buildDataRows(data: SurveyData, opts: { showLineHeaders: boolean }): StoredRow[] {
   const stationG = stationGlobalIndex(data);
-  const rows: DataRow[] = [];
+  const rows: StoredRow[] = [];
   data.lines.forEach((sec, lineOrder) => {
     const lineId = sec.id;
     if (opts.showLineHeaders) {
@@ -89,7 +89,7 @@ export function buildDataRows(data: SurveyData, opts: { showLineHeaders: boolean
 }
 
 export function isEntityRow(row: DataRow | undefined): row is DataEntityRow {
-  return row !== undefined && row.kind !== 'line';
+  return row !== undefined && (row.kind === 'station' || row.kind === 'shot');
 }
 
 /** Position of an entity inside its line's interleaved run: station i -> 2i,

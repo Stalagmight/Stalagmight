@@ -17,7 +17,6 @@ import { getMapThemeColors } from '../../../utils/themeColors';
 import { syntacticVarName } from '../../../theme/syntacticPalette';
 import { formatFixed } from '../../../i18n/format';
 import type { DataModelCtx, TintMode } from '../types';
-import { lineEntries } from './LinesPicker';
 
 const LINE_SAMPLE = 6;
 const ISSUE_STOPS = 12;
@@ -74,24 +73,22 @@ export function TintLegend({ mode, ctx }: { mode: TintMode; ctx: DataModelCtx })
   switch (mode) {
     case 'none':
       return null;
-    case 'line': {
-      const entries = lineEntries(ctx);
+    case 'line':
       return (
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="data-tint-legend">
-          {entries.slice(0, LINE_SAMPLE).map((e) => (
-            <span key={e.id} className="inline-flex max-w-[8rem] items-center gap-1">
-              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: e.color }} aria-hidden="true" />
-              <span className="truncate">{e.name}</span>
+          {ctx.data.lines.slice(0, LINE_SAMPLE).map((line) => (
+            <span key={line.id} className="inline-flex max-w-[8rem] items-center gap-1">
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: line.color }} aria-hidden="true" />
+              <span className="truncate">{ctx.lineNames.get(line.id) ?? ''}</span>
             </span>
           ))}
-          {entries.length > LINE_SAMPLE && (
+          {ctx.data.lines.length > LINE_SAMPLE && (
             <span className="text-text-secondary">
-              {t('dataToolbar.tint.legend.more', { count: entries.length - LINE_SAMPLE })}
+              {t('dataToolbar.tint.legend.more', { count: ctx.data.lines.length - LINE_SAMPLE })}
             </span>
           )}
         </div>
       );
-    }
     case 'issues': {
       const theme = getMapThemeColors();
       const palette = issuePaletteFor(issueChoice);

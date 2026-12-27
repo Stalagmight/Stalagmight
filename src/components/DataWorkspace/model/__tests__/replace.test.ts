@@ -3,7 +3,7 @@ import { compileSearch, execAll } from '../search';
 import { expandReplacement, planReplace, replaceInText, type ReplaceSpec } from '../replace';
 import { buildDataView } from '../view';
 import { EMPTY_SEARCH } from '../../store';
-import { ROW_NAME_KEY, type DataColumnKey, type DataRow, type SearchMatch } from '../../types';
+import { ROW_NAME_KEY, type DataColumnKey, type StoredRow, type SearchMatch } from '../../types';
 import { makeColumns, makeCtx, makeData, makeRows, viewState, type LineSeed } from './fixtures';
 
 const spec = (query: string, replacement: string, o: Partial<ReplaceSpec> = {}): ReplaceSpec => ({
@@ -91,7 +91,7 @@ describe('planReplace', () => {
     const ctx = makeCtx(data, ctxOpts);
     const columns = makeColumns();
     const model = {
-      rowByKey: new Map<string, DataRow>(rows.map((r) => [r.key, r])),
+      rowByKey: new Map<string, StoredRow>(rows.map((r) => [r.key, r])),
       columnByKey: new Map<DataColumnKey, (typeof columns)[number]>(columns.map((c) => [c.key, c])),
     };
     const matchesFor = (query: string, o: Partial<typeof EMPTY_SEARCH> = {}) =>
@@ -170,7 +170,7 @@ describe('planReplace', () => {
     const ctx = makeCtx(data, { precision: 1 });
     const columns = makeColumns();
     const model = {
-      rowByKey: new Map<string, DataRow>(rows.map((r) => [r.key, r])),
+      rowByKey: new Map<string, StoredRow>(rows.map((r) => [r.key, r])),
       columnByKey: new Map<DataColumnKey, (typeof columns)[number]>(columns.map((c) => [c.key, c])),
     };
     const matches = buildDataView(rows, columns, ctx, viewState({ search: { ...EMPTY_SEARCH, open: true, query: '1', columnScope: 'custom', columns: ['length'] } })).matches;

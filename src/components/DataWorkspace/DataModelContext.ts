@@ -3,12 +3,12 @@
  * sort bar, map pane header): the built model and the current view.
  */
 import { createContext, useContext } from 'react';
-import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow, DataView } from './types';
+import type { DataColumnDef, DataColumnKey, DataModelCtx, DataView, StoredRow } from './types';
 
 export interface DataModel {
   /** Every row in survey order (headers included when enabled), unfiltered. */
-  rows: DataRow[];
-  rowByKey: Map<string, DataRow>;
+  rows: StoredRow[];
+  rowByKey: Map<string, StoredRow>;
   /** Every column with its logic, in default order. */
   columns: DataColumnDef[];
   columnByKey: Map<DataColumnKey, DataColumnDef>;

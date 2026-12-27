@@ -1925,6 +1925,7 @@ fn create_line_command(name: String, color: &str, shots: Vec<ShotData>) -> Comma
         direction: None,
         shots,
         cave_section_id: None,
+        placement: None,
     }
 }
 

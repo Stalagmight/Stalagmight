@@ -1,6 +1,6 @@
 /**
  * The Sections panel's two row kinds (#327): a line row (as it always was,
- * now a tree item) and a group header (a Section, or "Ungrouped").
+ * now a tree item) and a group header (a Section, or "Unassigned").
  * Split out of `SectionsPanel.tsx`, which keeps the list, the keyboard model
  * and the actions.
  */
@@ -22,6 +22,7 @@ import { useLongPress } from '../../hooks';
 import { countsTowardLength } from '../../utils/shotKind';
 import type { TreeRow } from './sectionsTree';
 import { dropGroupAttr } from './sectionsTree';
+import { MiddleEllipsis } from '../DataWorkspace/MiddleEllipsis';
 
 /**
  * Compute total length + reference-shot count for the line row. The length
@@ -264,6 +265,16 @@ function ColorDot({
   );
 }
 
+/** "in table": where the Data table is, in the row that stands for its line. */
+function InTableMark({ title, testId }: { title: string; testId: string }) {
+  const { t } = useTranslation();
+  return (
+    <span className="shrink-0 text-accent" title={title} data-testid={testId}>
+      {t('sections.inTable')}
+    </span>
+  );
+}
+
 interface LineRowProps extends RowBaseProps {
   line: Line;
   /** Tree depth: 1 in the flat list, 2 under a group header. */
@@ -280,7 +291,11 @@ interface LineRowProps extends RowBaseProps {
   meta: LineMetadata | undefined;
   surveyData: SurveyData | null;
   isSelected: boolean;
+  /** One of several selected lines: framed like the others, clicked or not. */
+  inMultiSelection: boolean;
   isHovered: boolean;
+  /** The Data table is on this line: marked, whether or not it is selected. */
+  inTable: boolean;
   precision: number;
   onMouseDown: (line: Line, e?: MouseEvent) => void;
   /** Completes a plain click deferred by `onMouseDown` (a press on a row of a
@@ -299,6 +314,13 @@ interface LineRowProps extends RowBaseProps {
   onLongPress: (lineId: number, x: number, y: number) => void;
 }
 
+/** The frame of a row in a selection of several. Not the ring: a click takes that
+ *  off the row it focuses (index.css, keyboard-only focus rings), and the last
+ *  line picked would look unlike the rest of the selection. The row the keyboard
+ *  is on is a shade stronger, for Ctrl+Space. */
+const MULTI_SELECTED_FRAME =
+  "focus-visible:bg-accent-30 after:pointer-events-none after:absolute after:inset-0 after:border-2 after:border-accent after:content-['']";
+
 export const LineRow = memo(function LineRow({
   line,
   level,
@@ -311,7 +333,9 @@ export const LineRow = memo(function LineRow({
   meta,
   surveyData,
   isSelected,
+  inMultiSelection,
   isHovered,
+  inTable,
   isFocused,
   isDefaultFocus,
   precision,
@@ -354,6 +378,7 @@ export const LineRow = memo(function LineRow({
   const colorRef = useRef<HTMLInputElement>(null);
   useColorInputCommit(colorRef, line.id, line.color, onColorChange);
   const refCallback = useRowRef(index, optionRefs, measureElement, pendingFocusIndexRef);
+  const name = line.name ?? t('detailPanel.section.unnamed');
 
   return (
     <li
@@ -361,6 +386,7 @@ export const LineRow = memo(function LineRow({
       data-index={index}
       role="treeitem"
       aria-level={level}
+      aria-current={inTable ? 'true' : undefined}
       aria-posinset={posinset}
       aria-setsize={setsize}
       aria-selected={isSelected}
@@ -368,12 +394,12 @@ export const LineRow = memo(function LineRow({
       data-testid={`line-row-${line.id}`}
       data-drop-group={dropGroup === null ? undefined : dropGroupAttr(dropGroup)}
       data-hidden-on-map={dimmed ? 'true' : undefined}
-      title={dimmed ? t('caveSections.hiddenLineHint') : t('sections.actions.zoom')}
+      title={`${name}\n${t(dimmed ? 'caveSections.hiddenLineHint' : 'sections.actions.zoom')}`}
       style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${virtualStart}px)` }}
-      className={`${level === 2 ? 'pl-7 pr-3' : 'px-3'} py-2 border-l-2 border-transparent cursor-pointer group transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+      className={`${level === 2 ? 'pl-7 pr-3' : 'px-3'} py-2 border-l-2 ${inTable ? 'border-accent' : 'border-transparent'} cursor-pointer group transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
         isSelected
-          ? 'bg-accent-20 ring-2 ring-accent ring-inset'
-          : (isHovered ? 'bg-accent-10 border-accent' : (inDropTarget ? 'bg-accent-10' : 'hover:bg-accent-10'))
+          ? `bg-accent-20 ${inMultiSelection ? MULTI_SELECTED_FRAME : 'ring-2 ring-accent ring-inset'}`
+          : (isHovered || inTable ? 'bg-accent-10 border-accent' : (inDropTarget ? 'bg-accent-10' : 'hover:bg-accent-10'))
       }`}
       onMouseDown={(e) => onMouseDown(line, e)}
       onClick={(e) => onClick(line, e)}
@@ -406,7 +432,7 @@ export const LineRow = memo(function LineRow({
           inputTestId={`line-color-${line.id}`}
         />
         <span className="flex-1 truncate">
-          {line.name ?? t('detailPanel.section.unnamed')}
+          {name}
         </span>
         <IconButton
           onClick={(e) => onEnterFocus(line, e)}
@@ -423,11 +449,14 @@ export const LineRow = memo(function LineRow({
           data-testid={`line-focus-${line.id}`}
         />
       </div>
-      <div className={`text-xs text-text-secondary mt-1 ml-5 ${dimmed ? 'opacity-50' : ''}`}>
-        {t('sections.stats', {
-          shots: formatNumber(stats.shotCount),
-          length: `${formatFixed(stats.length, undefined, precision)}${t('common.units.meters')}`,
-        })}
+      <div className="mt-1 ml-5 flex items-baseline gap-2 text-xs text-text-secondary">
+        <span className={`min-w-0 flex-1 truncate ${dimmed ? 'opacity-50' : ''}`}>
+          {t('sections.stats', {
+            shots: formatNumber(stats.shotCount),
+            length: `${formatFixed(stats.length, undefined, precision)}${t('common.units.meters')}`,
+          })}
+        </span>
+        {inTable && <InTableMark title={t('sections.inTableTitle')} testId={`line-in-table-${line.id}`} />}
       </div>
     </li>
   );
@@ -442,6 +471,10 @@ interface GroupHeaderRowProps extends RowBaseProps {
   precision: number;
   /** A drag is over this group and dropping would move something. */
   isDropTarget: boolean;
+  /** Collapsed, with the line the Data table is on inside. */
+  inTable: boolean;
+  /** How many of its lines are selected but out of sight (it is collapsed). */
+  selectedCount: number;
   /** The inline rename is open on this header. */
   renaming: boolean;
   /** Why the typed name cannot be used, shown under the field. */
@@ -461,12 +494,15 @@ interface GroupHeaderRowProps extends RowBaseProps {
 }
 
 /** A group header: a Section (colour dot, name, line count and length, eye,
- *  collapse chevron) or the "Ungrouped" lines (no dot, no eye). */
+ *  collapse chevron) or the "Unassigned" lines (no dot, no eye). The name has
+ *  its line to itself, the counts go under it. */
 export const GroupHeaderRow = memo(function GroupHeaderRow({
   row,
   length,
   precision,
   isDropTarget,
+  inTable,
+  selectedCount,
   renaming,
   renameError,
   onRenameCommit,
@@ -509,8 +545,10 @@ export const GroupHeaderRow = memo(function GroupHeaderRow({
   );
   const longPressHandlers = useLongPress(handleLongPress, { enabled: section !== null });
 
-  const name = section ? section.name : t('caveSections.ungrouped');
+  const name = section ? section.name : t('caveSections.unassigned');
   const testId = section ? `section-header-${section.id}` : 'sections-ungrouped-header';
+  const nameTestId = section ? `section-name-${section.id}` : 'sections-ungrouped-name';
+  const nameClass = `text-sm font-medium ${section ? '' : 'text-text-secondary'}`;
   const stats = t('caveSections.stats', {
     count: row.lineIds.length,
     lines: formatNumber(row.lineIds.length),
@@ -532,7 +570,8 @@ export const GroupHeaderRow = memo(function GroupHeaderRow({
       data-drop-group={dropGroupAttr(row.group)}
       data-drop-target={isDropTarget ? 'true' : undefined}
       data-hidden-on-map={row.hidden ? 'true' : undefined}
-      title={t(section ? (row.hidden ? 'caveSections.headerHintHidden' : 'caveSections.headerHint') : 'caveSections.ungroupedHint')}
+      aria-current={inTable ? 'true' : undefined}
+      title={`${name}\n${t(section ? (row.hidden ? 'caveSections.headerHintHidden' : 'caveSections.headerHint') : 'caveSections.unassignedHint')}`}
       style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${virtualStart}px)` }}
       className={`pl-1 pr-2 py-1.5 ${index > 0 ? 'border-t border-border' : ''} cursor-pointer group outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
         isDropTarget ? 'bg-accent-20 ring-2 ring-accent ring-inset' : (isFocused ? 'bg-background-50' : 'hover:bg-accent-10')
@@ -591,20 +630,22 @@ export const GroupHeaderRow = memo(function GroupHeaderRow({
               onInput={onRenameInput}
             />
           ) : (
-            <div className="flex items-baseline gap-2 min-w-0">
-              <span
-                className={`truncate text-sm font-medium ${section ? '' : 'text-text-secondary'}`}
-                data-testid={section ? `section-name-${section.id}` : 'sections-ungrouped-name'}
-              >
-                {name}
-              </span>
-              <span
-                className="flex-shrink-0 text-xs text-text-secondary"
-                data-testid={section ? `section-stats-${section.id}` : 'sections-ungrouped-stats'}
-              >
-                {stats}
-              </span>
-            </div>
+            <>
+              {isFocused ? (
+                <div className={`${nameClass} break-words`} data-testid={nameTestId}>{name}</div>
+              ) : (
+                <MiddleEllipsis name={name} className={nameClass} testId={nameTestId} />
+              )}
+              <div className="flex flex-wrap items-baseline gap-x-2 text-xs text-text-secondary">
+                <span data-testid={section ? `section-stats-${section.id}` : 'sections-ungrouped-stats'}>{stats}</span>
+                {selectedCount > 0 && (
+                  <span className="text-text-primary" data-testid={`${testId}-selected`}>
+                    {t('sections.selected', { count: selectedCount, n: formatNumber(selectedCount) })}
+                  </span>
+                )}
+                {inTable && <InTableMark title={t('sections.inTableTitleGroup')} testId={`${testId}-in-table`} />}
+              </div>
+            </>
           )}
         </div>
         {section && (

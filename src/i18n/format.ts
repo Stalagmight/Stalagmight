@@ -110,6 +110,15 @@ export function formatLength(
   }).format(value);
 }
 
+/**
+ * A length in metres with `precision` decimals, except that a short positive
+ * one never reads as zero: a 0.04 m tie shows as `0.04`, not `0.0`, wherever
+ * its length decides what the user does next.
+ */
+export function formatShortLength(value: number, precision: number, locale?: string): string {
+  return formatLength(value, locale, precision);
+}
+
 export function formatPercent(
   value: number,
   locale?: string,

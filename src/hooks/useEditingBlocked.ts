@@ -178,7 +178,7 @@ function blockedNotice(
     return READ_ONLY_EDIT_NOTICE();
   }
   if (mapReadOnly) {
-    // Data edits as Survey does: there it is the view that is read-only.
+    // Data edits as Survey does: there it is the Closures Computed View too.
     return isEditableMode(appMode)
       ? i18n.t('editGate.readOnlyViewNotice')
       : i18n.t('editGate.readOnlyModeNotice');

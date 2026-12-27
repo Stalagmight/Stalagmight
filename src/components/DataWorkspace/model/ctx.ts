@@ -12,7 +12,7 @@ import type { Line, SurveyCredit } from '../../../types/ipc.generated';
 import type { Project } from '../../../types/project';
 import type { SurveyData } from '../../../types/survey-data';
 import { lazyLineHasNoCredits } from '../../../utils/projectPeople';
-import { formatFixed, formatLength as formatShotLength } from '../../../i18n/format';
+import { formatFixed, formatShortLength } from '../../../i18n/format';
 import type { DataModelCtx, ShotRow } from '../types';
 
 export function decimalsOf(ctx: DataModelCtx): DecimalPrecision {
@@ -26,9 +26,9 @@ export function fmt(ctx: DataModelCtx, value: number, places: number): string {
   return Number.isFinite(value) ? formatFixed(value, ctx.locale, places) : '';
 }
 
-/** A shot's length in the ctx locale; a tie never reads as zero (`i18n/format`). */
+/** `formatShortLength` in the ctx locale; '' for a non-finite value. */
 export function formatLength(ctx: DataModelCtx, value: number, digits: number): string {
-  return Number.isFinite(value) ? formatShotLength(value, ctx.locale, digits) : '';
+  return Number.isFinite(value) ? formatShortLength(value, digits, ctx.locale) : '';
 }
 
 /** `t(key, opts)` when the ctx has a translator, else the English fallback with

@@ -16,6 +16,7 @@ import type {
   DataLockReason,
   DataModelCtx,
   DataRow,
+  StoredRow,
 } from '../../types';
 import type { DataViewInput } from '../view';
 import { EMPTY_FILTERS, EMPTY_SEARCH } from '../../store';
@@ -36,6 +37,28 @@ export interface LineSeed {
   z?: number[];
   stationComments?: Record<number, string>;
   stationNames?: Record<number, string>;
+  /** The Section it is in; none = unassigned. */
+  section?: number;
+}
+
+/** Sections 7 "Upper level" and 8 "Lower level", and the lines' memberships. */
+export const SECTIONS = [
+  { id: 7, name: 'Upper level', color: '#ff0000' },
+  { id: 8, name: 'Lower level', color: '#00ff00' },
+];
+
+export function makeProject(
+  lines: readonly { id: number; name?: string | null; section?: number }[],
+  sections: readonly { id: number; name: string; color: string }[] = [],
+): Project {
+  return {
+    lines: lines.map(({ id, name, section }) => ({
+      id,
+      name: name ?? null,
+      ...(section === undefined ? {} : { cave_section_id: section }),
+    })),
+    cave_sections: sections,
+  } as unknown as Project;
 }
 
 export function makeData(lines: LineSeed[]): SurveyData {
@@ -92,8 +115,8 @@ export function makeData(lines: LineSeed[]): SurveyData {
 }
 
 /** Survey-order rows: optional header, station 0, shot 1, station 1, ... */
-export function makeRows(data: SurveyData, opts: { headers?: boolean } = {}): DataRow[] {
-  const rows: DataRow[] = [];
+export function makeRows(data: SurveyData, opts: { headers?: boolean } = {}): StoredRow[] {
+  const rows: StoredRow[] = [];
   let sg = 0;
   data.lines.forEach((sec, lineOrder) => {
     const lineId = sec.id;
@@ -134,6 +157,8 @@ export interface CtxOpts {
   editingBlocked?: boolean;
   precision?: number;
   locale?: string;
+  /** Default: the data's lines, no Sections. */
+  project?: Project;
 }
 
 export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
@@ -144,7 +169,7 @@ export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
   }
   return {
     data,
-    project: {} as Project,
+    project: opts.project ?? ({ lines: data.lines } as unknown as Project),
     linesById: new Map(data.lines.map((s) => [s.id, s])),
     lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? ''])),
     warningsByShot,
@@ -236,6 +261,8 @@ export function viewState(patch: Partial<DataViewInput> = {}): DataViewInput {
     hiddenColumns: [],
     columnOrder: [],
     revealRowKeys: [],
+    filterRun: 0,
+    sortRun: 0,
     ...patch,
   };
 }

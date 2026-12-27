@@ -28,10 +28,9 @@ import DrawShotDialog from '../DrawShotDialog';
 import EditShotDialog from '../EditShotDialog';
 import RemoveClosureDialog from '../RemoveClosureDialog';
 import UnmergeStationsDialog from '../UnmergeStationsDialog';
-import DeleteShotChoiceDialog from '../DeleteShotChoiceDialog';
+import DeleteShotsDialog from '../DeleteShotsDialog';
 import SwapCommentsDialog from '../SwapCommentsDialog';
 import ReverseLineDialog from '../ReverseLineDialog';
-import BulkDeleteDialog from '../BulkDeleteDialog';
 import { said as spoken } from './proseSentence';
 import { accessibleText } from '../../../test/accessibleText';
 
@@ -68,8 +67,8 @@ beforeEach(() => {
   useProjectStore.setState({
     project: {
       lines: [
-        { id: MAIN, name: 'Main Line', shots: [shot(30), shot(31), shot(32)] },
-        { id: SIDE, name: 'Side', shots: [shot(80), shot(81)] },
+        { id: MAIN, name: 'Main Line', color: '#3b82f6', shots: [shot(30), shot(31), shot(32)] },
+        { id: SIDE, name: 'Side', color: '#f97316', shots: [shot(80), shot(81)] },
       ],
       station_merges: [],
     },
@@ -156,30 +155,21 @@ describe('dialog identity labels', () => {
   });
 
   it('Delete Shot names the shot it deletes', () => {
-    open({ lineId: MAIN, shotId: 31, lineName: 'Main Line' });
-    render(<DeleteShotChoiceDialog />);
-    expect(said('delete-shot-choice-lead')).toEqual({
+    open({ lineId: MAIN, shotId: 31 });
+    render(<DeleteShotsDialog />);
+    expect(said('delete-shots-lead')).toEqual({
       pills: ['shot'],
-      text: 'Shot Main Line: M1 → M2 is in the middle of the line. Choose whether to split the line or shift geometry.',
+      text: 'Shot Main Line: M1 → M2 (5.0 m, azimuth 90.0) is in the middle of the line. Choose what happens to the stations after it.',
     });
     expectNoHandles();
   });
 
-  it('Bulk Delete names the range by its station names', () => {
-    open({
-      lineId: MAIN,
-      startShotId: 30,
-      endShotId: 31,
-      shotCount: 2,
-      kind: 'interior',
-      lineName: 'Main Line',
-      startStationIndex: 0,
-      endStationIndex: 2,
-    });
-    render(<BulkDeleteDialog />);
-    expect(said('bulk-delete-summary')).toEqual({
+  it('Delete Shots names the range by its station names', () => {
+    open({ lineId: MAIN, startShotId: 30, endShotId: 31 });
+    render(<DeleteShotsDialog />);
+    expect(said('delete-shots-lead')).toEqual({
       pills: ['station', 'station', 'line'],
-      text: 'Delete 2 shots (stations M0 to M2 in Main Line).',
+      text: '2 shots, stations M0 to M2 of Main Line (10.0 m), are at the start of the line.',
     });
     expectNoHandles();
   });

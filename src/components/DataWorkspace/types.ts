@@ -7,18 +7,21 @@
  * toolbar all meet here.
  */
 import type { SurveyData, LineMetadata } from '../../types/survey-data';
+import type { ShotData } from '../../types/project';
 import type { Project } from '../../types/project';
 import type { ProjectWarning, BatchCommand } from '../../types/commands';
 import type { DecimalPrecision } from '../../types/config';
 import type { TFunction } from 'i18next';
+import type { AppliedList } from './model/applied';
 
 // ─── Rows ──────────────────────────────────────────────────────────────────
 
-export type DataRowKind = 'line' | 'station' | 'shot';
+export type DataRowKind = 'line' | 'station' | 'shot' | 'draft';
 
 interface DataRowBase {
   /** Unique across kinds and stable while the topology is unchanged:
-   *  `sec:<lineId>`, `st:<lineId>:<stationIndex>`, `sh:<lineId>:<shotId>`. */
+   *  `sec:<lineId>`, `st:<lineId>:<stationIndex>`, `sh:<lineId>:<shotId>`,
+   *  `new:<n>` for an unsaved shot. */
   key: string;
   kind: DataRowKind;
   lineId: number;
@@ -54,7 +57,62 @@ export interface ShotRow extends DataRowBase {
   g: number;
 }
 
-export type DataRow = LineHeaderRow | StationRow | ShotRow;
+/** Where an unsaved shot goes in its line. The shots beside it are named by id,
+ *  so it keeps its place when others are added or removed. */
+export type DraftPlace =
+  /** Before the line's first station. */
+  | { kind: 'start' }
+  /** After the line's last station. */
+  | { kind: 'end' }
+  /** Between two stored shots; one of the two is enough to find the place. */
+  | { kind: 'between'; after: number | null; before: number | null }
+  /** Right after a new shot that is still being saved, so has no id yet. */
+  | { kind: 'behind'; draft: string };
+
+/** A new shot typed into the grid and not saved yet (model/drafts.ts). */
+export interface ShotDraft {
+  /** Its row key, `new:<n>`; never reused. */
+  key: string;
+  lineId: number;
+  place: DraftPlace;
+  /** What was typed. A field that is absent is still empty. */
+  data: Partial<ShotData>;
+  /** Depth In starts at the depth the shot above ends at: shown muted until the
+   *  user goes past it, gone once they clear it. */
+  carry: 'offered' | 'accepted' | 'cleared';
+  /** Sent to the backend: the row is locked until it comes back. */
+  saving: boolean;
+  /** How many shots the line had when it was sent. Once it has more, the stored
+   *  shot is in the table and this row is no longer drawn. */
+  shotsWhenSent?: number;
+  /** Where the cursor goes back to when the row is given up. */
+  origin: { rowKey: string; colKey?: DataColumnKey } | null;
+}
+
+/** An unsaved shot in the grid. Only a view holds these (`withDrafts`); the
+ *  model, the filters and the find know stored rows only. */
+export interface DraftRow extends DataRowBase {
+  kind: 'draft';
+  draft: ShotDraft;
+  /** The two stations it will run between, named as the backend will name them. */
+  from: string;
+  to: string;
+  /** The depth its Depth In starts at, null when there is no shot above. */
+  carriedDepth: number | null;
+  /** Where the shot below it starts, null when there is none. */
+  nextDepth: number | null;
+  /** The stored shot whose survey credit it will take. */
+  creditFrom: { shotId: number; shotIndex: number } | null;
+  /** First of a run of unsaved rows. */
+  first: boolean;
+  /** Key of the unsaved row this one goes on from, null when it is a stored shot. */
+  follows: string | null;
+}
+
+/** A row of the survey itself: what the model holds. */
+export type StoredRow = LineHeaderRow | StationRow | ShotRow;
+/** A row the grid shows: a stored one, or an unsaved shot. */
+export type DataRow = StoredRow | DraftRow;
 export type DataEntityRow = StationRow | ShotRow;
 
 // ─── Columns ───────────────────────────────────────────────────────────────
@@ -116,6 +174,8 @@ export interface DataColumnMeta {
   valueType: DataValueType;
   align: 'left' | 'right' | 'center';
   width: number;
+  /** The default width in a narrow table, when it differs (`fitMeasurements`). */
+  compactWidth?: number;
   /** Can a user ever edit this column (some row kind, some state)? */
   editable: boolean;
   sortable: boolean;
@@ -163,6 +223,9 @@ export interface DataModelCtx {
   /** Per-category decimal places (`useDecimalPrecision`). Optional for
    *  backward compatibility: absent = `precision` everywhere, 6 for GPS. */
   decimals?: DecimalPrecision;
+  /** What the values are read through (geometry, decimal places, locale). When
+   *  it changes, values change without an edit (see model/applied.ts). */
+  basis?: string;
   /** Translator for the few localized cell texts (row type, links, issues).
    *  Optional: absent = English fallbacks. */
   t?: TFunction;
@@ -216,10 +279,23 @@ export interface QuickFilters {
   virtualShots: boolean;
 }
 
+/**
+ * Which lines show (`model/lineScope.ts`): those of the groups in `groupIds` -
+ * a Section's id, or `UNGROUPED_GROUP_ID` for the unassigned lines - read live,
+ * plus the ones in `lineIds`. Both empty: none.
+ */
+export interface LineScope {
+  groupIds: number[];
+  lineIds: number[];
+  /** Every line the groups have held since the scope was set: one that has left
+   *  its group still shows, marked, until the scope changes. */
+  heldLineIds: number[];
+}
+
 export interface FilterState {
   rowTypes: RowTypeFilter;
   /** null = every line. */
-  lineIds: number[] | null;
+  scope: LineScope | null;
   quick: QuickFilters;
   /** ANDed. */
   conditions: FilterCondition[];
@@ -317,6 +393,23 @@ export interface FocusRequest {
 
 // ─── View pipeline output ──────────────────────────────────────────────────
 
+/** A cell as it read before an edit. '' = it was empty. */
+export interface EditedValue {
+  colKey: DataColumnKey;
+  text: string;
+}
+
+/** Why a row still shows, or still stands where it does, after an edit. */
+export interface EditedRow {
+  /** It no longer matches the filters or the find. 'self': its own values say
+   *  so; 'beside': it shows only with the edited row next to it. */
+  unmatched: 'self' | 'beside' | null;
+  /** Sorted: it keeps the place its old value gave it. */
+  misplaced: boolean;
+  /** The values that changed, the filtered ones first. */
+  was: readonly EditedValue[];
+}
+
 export interface DataView {
   /** The rows the grid shows, in display order. */
   rows: DataRow[];
@@ -327,9 +420,14 @@ export interface DataView {
   matchIndex: Map<string, Map<SearchColKey, number[]>>;
   /** Rows shown only because they hold a match (filtered out / collapsed). */
   revealedRowKeys: Set<string>;
+  /** Lines that show although they have left the line scope since it was set
+   *  (some of their rows pass the other filters). Their rows are no filter
+   *  result: `filteredCount` leaves them out. */
+  leftLineIds: Set<number>;
   /** Hidden columns shown only because they hold a match. */
   revealedColumns: Set<DataColumnKey>;
-  /** Entity rows before search narrowing (for "N of M rows" in the status bar). */
+  /** Entity rows the filters show, kept edited ones included, before search
+   *  narrowing (for "N of M rows" in the status bar). */
   filteredCount: number;
   /** Entity rows in the project. */
   totalCount: number;
@@ -341,4 +439,10 @@ export interface DataView {
   /** "Show only rows with matches" is narrowing the rows now (the find bar is
    *  open with a valid query and the option on). Optional for older producers. */
   searchNarrowing?: boolean;
+  /** Rows shown that running the filters, the find or the sort again would hide
+   *  or move, by row key. */
+  editedRows: ReadonlyMap<string, EditedRow>;
+  /** What this list was run on: `buildDataView`'s `before` for the next data.
+   *  null when nothing filters, narrows or sorts. */
+  applied: AppliedList | null;
 }

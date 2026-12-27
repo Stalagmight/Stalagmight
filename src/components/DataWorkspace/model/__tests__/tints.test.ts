@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { buildDataRows } from '../rows';
 import { buildDistanceIndex, depthExtent, rowTint, tintLegend, TYPE_TINT, type TintInputs } from '../tints';
 import { COLORS, makeCtx, ref } from '../../__tests__/dataFixtures';
-import type { DataRow } from '../../types';
+import type { StoredRow } from '../../types';
 
 const ctx = makeCtx();
 const rows = buildDataRows(ctx.data, { showLineHeaders: true });
-const row = (key: string): DataRow => rows.find((r) => r.key === key)!;
+const row = (key: string): StoredRow => rows.find((r) => r.key === key)!;
 const base = (mode: TintInputs['mode'], extra: Partial<TintInputs> = {}): TintInputs => ({ mode, ctx, ...extra });
 
 describe('rowTint', () => {

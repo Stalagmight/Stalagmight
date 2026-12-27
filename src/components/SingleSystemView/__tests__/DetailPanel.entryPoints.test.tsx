@@ -9,7 +9,7 @@
  * "opens" case.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 const invokeIpc = vi.fn();
 vi.mock('../../../utils/ipc', async (importOriginal) => ({
@@ -212,5 +212,22 @@ describe('the stations stat (RS 6, U-P3-11)', () => {
       'title',
       'Every surveyed point counts once. The two ends of a loop closure count as two, even when they show one name.',
     );
+  });
+});
+
+describe('Delete in Shot details', () => {
+  const open = (frozenShots: { line_id: number; shot_index: number }[]) => {
+    useProjectStore.setState({ frozenShots } as never);
+    useUIStore.getState().setSelection({ type: 'shot', lineId: MAIN, shotId: 102 } as never);
+    render(<DetailPanel />);
+    return screen.getByTestId('shot-delete-button');
+  };
+
+  it("opens Delete Shot, unless the shot's geometry is locked: then it says why", () => {
+    fireEvent.click(open([]));
+    expect(openDialog).toHaveBeenCalledWith('delete-shot-choice', { lineId: MAIN, shotId: 102 });
+    cleanup();
+    expect(open([{ line_id: MAIN, shot_index: 1 }])).toBeDisabled();
+    expect(screen.getByTestId('shot-delete-refusal')).toHaveTextContent('Its geometry is locked: it is part of an adjusted network');
   });
 });

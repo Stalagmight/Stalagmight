@@ -186,6 +186,15 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-error) 60%, transparent);
 }
 
+/* GridColumn.placeholder: what an empty cell still needs. */
+.sg-grid .sg-cell-hint {
+  color: var(--cc-text-secondary);
+  font-size: 11px;
+}
+.sg-grid .sg-cell-missing .sg-cell-hint {
+  color: color-mix(in srgb, var(--cc-error) 75%, var(--cc-text-primary));
+}
+
 /* The selection rectangle glides when moved by keyboard; the glide is disabled
    mid-drag (.sg-no-anim) so it tracks the pointer 1:1. */
 .sg-selection-overlay {
@@ -598,8 +607,8 @@
   opacity: 0.55;
 }
 
-/* Header sort affordance: after the label, shown on hover / focus, always on
-   the sorted column. */
+/* Header sort affordance: after the label, faint until the header is hovered
+   or the button focused, full on the sorted column. */
 .sg-grid .sg-sort-btn,
 .sg-grid .sg-sort-indicator {
   display: inline-flex;
@@ -617,7 +626,7 @@
 }
 .sg-grid .sg-sort-btn {
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.45;
   transition: opacity 90ms ease-out;
 }
 .sg-grid .sg-header:hover .sg-sort-btn,
@@ -662,13 +671,45 @@
   border: 0;
   cursor: pointer;
 }
-.sg-context-menu button:hover:not(:disabled) {
+.sg-context-menu button:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cc-accent);
   color: var(--cc-accent-on);
 }
 .sg-context-menu button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+.sg-context-menu:focus {
+  outline: none;
+}
+.sg-context-menu button:focus-visible {
+  outline: none;
+  background: var(--cc-accent);
+  color: var(--cc-accent-on);
+}
+.sg-context-menu .sg-context-danger {
+  color: var(--cc-error);
+}
+.sg-context-menu .sg-context-danger:focus-visible,
+.sg-context-menu .sg-context-danger:hover:not(:disabled) {
+  background: var(--cc-error);
+}
+  color: var(--cc-panel);
+/* Off, with the reason under the name: the name dims, the reason stays readable. */
+.sg-context-menu button[aria-disabled="true"] {
+  cursor: default;
+  color: color-mix(in srgb, var(--cc-text-primary) 45%, var(--cc-panel));
+}
+.sg-context-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sg-context-reason {
+  max-width: 200px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--cc-text-secondary);
 }
 .sg-context-menu .sg-shortcut {
   font-size: 11px;
