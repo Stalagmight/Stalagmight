@@ -130,7 +130,7 @@ None of these builds are notarized, so the first launch is blocked on every
 platform and you have to allow it once. The macOS app is ad-hoc signed, which is
 what lets it launch at all once allowed; Windows and Linux are unsigned.
 
-- **macOS**: clear the quarantine flag, which works on every macOS version: `xattr -dr com.apple.quarantine /Applications/Stalagmight.app`. Alternatively, open it once from **System Settings > Privacy & Security**, where a blocked app appears with an **Open Anyway** button. On macOS 14 and earlier you can instead right-click the app and choose **Open**; that shortcut no longer works on macOS 15+.
+- **macOS**: open the DMG and drag Stalagmight to Applications; do not run it from the disk image. Then clear the quarantine flag, which works on every macOS version: `xattr -dr com.apple.quarantine /Applications/Stalagmight.app`. Alternatively, open it once from **System Settings > Privacy & Security**, where a blocked app appears with an **Open Anyway** button. On macOS 14 and earlier you can instead right-click the app and choose **Open**; that shortcut no longer works on macOS 15+.
 MACOS
 fi
 

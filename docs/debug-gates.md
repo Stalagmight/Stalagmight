@@ -238,13 +238,14 @@ bridge. None of this exists in a production build.
 
 ## Development-build-only options
 
-A few user-facing options exist only in a development build. Each is gated on both
-sides, so the backend never relies on the frontend hiding a control. Release builds
+A few user-facing options exist only in a development build. Each is gated in
+the backend, which never relies on the frontend hiding a control. Release builds
 include betas and release candidates: they are all built with the release profile.
 
 | Option | Backend gate | Frontend gate |
 |--------|--------------|---------------|
 | SpeleoDB "Allow insecure HTTP" (`speleodb.insecure_http`, [configuration](configuration.md)) | `INSECURE_HTTP_HONOURED` = `cfg!(debug_assertions)` in `src-tauri/crates/speleodb/src/speleodb/tls.rs`: the transport policy (`validate_endpoint`, and the client's `enforce`) ignores a stored or requested value in a release build | `import.meta.env.DEV` in `src/components/Dialogs/settings/SpeleoDbSettings.tsx`: no switch is rendered, and Connect sends no choice |
+| Pretend the app runs from a disk image or a temporary copy (`STALAGMIGHT_RUN_LOCATION`, [releasing](releasing.md#copies-that-are-not-installed-macos)) | `pretended_location(value, cfg!(debug_assertions))` in `src-tauri/src/commands/run_location.rs` | none: the banner shows what the backend answers |
 
 The config field stays in the schema, so a file a development build wrote loads in
 every build. Write the build decision as a pure function of the build flag

@@ -8353,6 +8353,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'check_for_app_update':
             return { status: { kind: 'up_to_date' }, current_version: '0.5.0', installs_on_quit: true };
 
+          // Installed, so no spec starts under the banner that says otherwise.
+          case 'get_run_location':
+            return 'installed';
+
           case 'arm_forced_exit':
             // The explicit "Quit now" past a running SpeleoDB transfer: the
             // backend half (cut instead of wait) is covered in Rust.

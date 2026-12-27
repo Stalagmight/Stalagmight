@@ -739,6 +739,13 @@ assert "footer says macOS is ad-hoc signed" \
 assert "footer gives the version-independent quarantine command" \
   bash -c 'CHANGELOG="$1" bash "$2" v0.4.0 2>/dev/null | grep -q "xattr -dr com.apple.quarantine"' _ "$FIXTURE" "$NOTES"
 
+# Run from the DMG the app cannot update itself, and the quarantine command names
+# the copy in Applications, so both kinds of build say to put it there first.
+for signing in adhoc developer-id; do
+  assert "the $signing macOS build says to drag the app to Applications" \
+    bash -c 'MACOS_SIGNING="$3" CHANGELOG="$1" bash "$2" v0.4.0 2>/dev/null | grep -q "drag Stalagmight to Applications"' _ "$FIXTURE" "$NOTES" "$signing"
+done
+
 # A Developer ID signed + notarized macOS build (release.yml passes the build's
 # MACOS-SIGNED marker as MACOS_SIGNING) gets the plain install text: no
 # quarantine-stripping advice, which would be needless for a notarized app.

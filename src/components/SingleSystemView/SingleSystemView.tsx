@@ -783,14 +783,14 @@ export default function SingleSystemView() {
 
   if (!project) {
     return (
-      <div className="h-full flex items-center justify-center">
+      <div className="flex-1 min-h-0 flex items-center justify-center">
         <div className="text-text-secondary">{t('singleView.empty')}</div>
       </div>
     );
   }
 
   return (
-    <div ref={rootRef} className="h-full flex flex-col" data-testid="single-system-view">
+    <div ref={rootRef} className="flex-1 min-h-0 flex flex-col" data-testid="single-system-view">
       {/* Page heading for screen readers. The toolbar center now shows the
           active tool name (#51), so the project/focused-line name - the real
           page heading - lives here, visually hidden but still in the heading
@@ -821,7 +821,7 @@ export default function SingleSystemView() {
       {/* Main content - the `relative` here is the positioning context for the
           side Docks' overlays + tabs. Each Dock renders a flow spacer (the only
           thing that reflows the map) plus a single absolute panel instance. */}
-      <div ref={setMainEl} className="relative flex-1 flex overflow-hidden">
+      <div ref={setMainEl} className="relative flex-1 min-h-0 flex overflow-hidden">
         <div className="contents" style={!sectionsPresent ? { display: 'none' } : undefined}>
         <Dock
           reveal={sectionsReveal}

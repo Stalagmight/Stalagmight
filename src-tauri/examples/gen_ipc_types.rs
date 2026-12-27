@@ -17,6 +17,7 @@ use stalagmight_lib::commands::history::{FieldChange, PreviewData, UndoHistoryIt
 use stalagmight_lib::commands::line::{SegmentGeometry, SegmentLineGeometry};
 use stalagmight_lib::commands::memory::{MemoryStats, ProcessMemory};
 use stalagmight_lib::commands::mnemo::{MnemoError, MnemoPort, MnemoPullProgress, MnemoPullResult};
+use stalagmight_lib::commands::run_location::RunLocation;
 use stalagmight_lib::commands::survey_geometry::{
     GeometryShot, SurveyGeometry, SurveyGeometryError,
 };
@@ -537,6 +538,7 @@ fn main() {
     export::<AppUpdateStatus>(&out_dir);
     export::<AppUpdateProgress>(&out_dir);
     export::<AppUpdateInstallError>(&out_dir);
+    export::<RunLocation>(&out_dir);
     // Import from MNemo over USB (#725).
     export::<MnemoPort>(&out_dir);
     export::<MnemoPullProgress>(&out_dir);
@@ -874,6 +876,7 @@ fn main() {
         "AppUpdateStatus",
         "AppUpdateProgress",
         "AppUpdateInstallError",
+        "RunLocation",
         "MnemoPort",
         "MnemoPullProgress",
         "MnemoPullResult",

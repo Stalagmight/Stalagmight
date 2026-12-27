@@ -906,6 +906,8 @@ pub const EVENT_NAMES: &[&str] = &[
     // refreshes and closure-adjusted geometry off JSON and lazy in memory.
     "command.get_project_state_binary",
     "command.get_adjusted_stations_binary",
+    // Where the running copy is, for the banner that says it is not installed.
+    "command.get_run_location",
     "action.dialog.save-conflict",
     "dialog-cancel.save-conflict",
     "dwell.dialog.save-conflict",
@@ -1294,7 +1296,9 @@ mod tests {
         //   + 1 the Data workspace view preferences = 777.
         //   - 4 the Delete Shot + Split dialog, now one of the two choices the
         //       delete dialog draws: the per-dialog set for split-line = 773.
-        assert_eq!(EVENT_NAMES.len(), 773);
+        //   + 1 where the running copy is, for the banner that says it is not
+        //       installed: command.get_run_location = 774.
+        assert_eq!(EVENT_NAMES.len(), 774);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there
