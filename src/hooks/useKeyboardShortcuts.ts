@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { selectEffectiveColorMode } from '../store/displaySelectors';
 import { isEditableMode, useUIStore } from '../store/uiStore';
 import { useDataWorkspaceStore } from '../components/DataWorkspace/store';
+import { takeBackStagedPaste } from '../components/DataWorkspace/takeBackStagedPaste';
 import { stepHeldPaste } from '../store/pastePreviewStore';
 import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
@@ -750,6 +751,7 @@ export function useKeyboardShortcuts() {
         case 'redo': {
           event.preventDefault();
           if (!isEditableMode(useUIStore.getState().appMode)) break;
+          if (action === 'undo' && takeBackStagedPaste()) break;
           // A held paste on screen is undone first, also with nothing else to undo.
           if (stepHeldPaste(action)) break;
           const restriction = projectEditRestrictionNow();

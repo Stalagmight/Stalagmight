@@ -33,6 +33,10 @@ export interface GridColumnDeps {
   t: TFunction;
   ctx: DataModelCtx;
   view: DataView;
+  /** Hidden columns shown because new shots need them. */
+  stageRevealed?: readonly DataColumnKey[];
+  /** A paste is staged: a click changes nothing. */
+  inert?: boolean;
   /** Hidden columns shown because a new shot needs them. */
   draftColumns: ReadonlySet<DataColumnKey>;
   /** The columns a new shot cannot be saved without. */
@@ -55,7 +59,7 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
   if (row.kind !== 'shot' && row.kind !== 'draft') return null;
   const { ctx, t } = deps;
   const kind = row.kind === 'draft' ? (row.draft.data.kind ?? 'Normal') : shotKindOf(ctx, row);
-  const readOnly = row.kind === 'draft' ? !draftCellEditable('kind', row, ctx) : ctx.editingBlocked;
+  const readOnly = !!deps.inert || (row.kind === 'draft' ? !draftCellEditable('kind', row, ctx) : ctx.editingBlocked);
   const glyph = kind === 'Jump' ? 'J' : kind === 'Reference' ? 'R' : '';
   return (
     <span
@@ -65,7 +69,7 @@ function KindCell({ row, deps }: { row: DataRow; deps: GridColumnDeps }) {
       tabIndex={readOnly ? undefined : -1}
       aria-label={t(SHOT_KIND_LABEL_KEY[kind])}
       className={`group flex h-full w-full items-center justify-center font-semibold ${SHOT_KIND_CLASS[kind]} ${
-        readOnly ? 'cursor-default opacity-60' : 'cursor-pointer'
+        !readOnly ? 'cursor-pointer' : ctx.editingBlocked ? 'cursor-default opacity-60' : 'cursor-default'
       }`}
       onClick={(e) => {
         e.stopPropagation();
@@ -85,7 +89,8 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
   const { t, ctx, view, widths, draftColumns, requiredKeys } = deps;
   return defs.map((def): GridColumn<DataRow> => {
     const key = def.key;
-    const revealed = view.revealedColumns.has(key) || draftColumns.has(key);
+    const forStage = !!deps.stageRevealed?.includes(key);
+    const revealed = forStage || draftColumns.has(key) || view.revealedColumns.has(key);
     const col: GridColumn<DataRow> = {
       key,
       header: t(`dataWorkspace.headers.${key}`),
@@ -97,7 +102,7 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
       isApplicable: (row) =>
         row.kind !== 'line' && (def.appliesTo === 'both' || def.appliesTo === (row.kind === 'draft' ? 'shot' : row.kind)),
       sortable: def.sortable,
-      ...(revealed ? { headerClassName: 'dw-header-revealed', headerTitle: t(draftColumns.has(key) ? 'dataWorkspace.draft.columnShown' : 'dataWorkspace.gutter.revealedColumn') } : {}),
+      ...(revealed ? { headerClassName: 'dw-header-revealed', headerTitle: t(forStage ? 'dataWorkspace.staged.revealedColumn' : 'dataWorkspace.gutter.revealedColumn') } : {}),
     };
     if (def.editable) {
       col.editable = true;

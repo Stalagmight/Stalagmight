@@ -115,6 +115,27 @@ export type StoredRow = LineHeaderRow | StationRow | ShotRow;
 export type DataRow = StoredRow | DraftRow;
 export type DataEntityRow = StationRow | ShotRow;
 
+/**
+ * A shot (or the station it makes) that a staged paste would add after a
+ * line's last one. In the grid only: never in the model or the view, so no
+ * filter, search, count or map selection meets one.
+ */
+export interface AppendRow {
+  kind: 'append';
+  /** `draft:<slot>:<step>`. */
+  key: string;
+  lineId: number;
+  slot: 'shot' | 'station';
+  /** 1 = the first new shot of the line. */
+  step: number;
+  /** The stations the new shot runs between, by the names they will get. */
+  from: string;
+  to: string;
+}
+
+/** What the grid shows: the view's rows, and a staged paste's drafts. */
+export type DataGridRow = DataRow | AppendRow;
+
 // ─── Columns ───────────────────────────────────────────────────────────────
 
 export type DataColumnKey =
@@ -388,6 +409,8 @@ export interface FocusRequest {
    *  grid (the find box keeps the keyboard while the user types). Default true.
    *  Optional, so older requests keep their meaning. */
   takeFocus?: boolean;
+  /** Open the cell's editor too (a staged paste's next reading). */
+  edit?: boolean;
   nonce: number;
 }
 

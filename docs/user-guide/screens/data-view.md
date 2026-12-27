@@ -74,10 +74,39 @@ visible. The right-click menu puts what **Delete** will do first, and says why
 when something can't be deleted: a station, for example, goes with a shot next
 to it.
 
-Copy rows from a spreadsheet and paste them on the first shot. The readings go
-to the shots and skip the station rows between them. Paste one line at a time:
-if the paste would extend beyond the line, nothing is pasted.
+Paste readings at the first cell they belong to. Lengths and whole shots with
+comments land on consecutive shots, skipping the station rows between them.
 Small positive lengths that would round to zero show extra digits.
+
+### When a paste is longer than its line
+
+If a paste has more rows than are left on the line, nothing is written yet. The
+table shows what would change, the old value struck through beside the new one,
+with a line under the last row that belongs to the line. A bar above the table
+says how many rows do not fit. Choose where they go:
+
+| Key | Choice | What happens |
+|-----|--------|--------------|
+| **1** | **Fit** | Only the rows that fit are written. The rest are left out. |
+| **2** | **Append shots** | The rest become new shots at the end of the line, shown as draft rows. |
+| **3** | **Spill** | The rest replace readings on the next rows of the table, on other lines. The bar names those lines and how many rows change on each. |
+
+Then press **Enter** to apply, or **Esc** to cancel. A cancelled paste changes
+nothing. An applied one is a single step for **Undo**.
+
+- A new shot needs a length, an azimuth and both depths. Cells still missing
+  one say **req**. **Enter** goes to the next one: type the reading and press
+  **Enter** again. You can also paste a block of readings into the draft rows.
+- To correct any other pasted value first, press **F2** on it or double-click it.
+- Did the paste start on the wrong row? Click the right cell and paste again.
+  That replaces the paste that is waiting.
+- **Append shots** needs the survey order and all shots of the line from that row
+  on, so it is not available in a sorted table or when a filter hides some.
+- **Undo** while a paste is waiting takes back the paste, not your last edit.
+- **Replace** waits until the paste is applied or cancelled.
+- Columns the paste writes into are shown while it waits, also ones you hid.
+- Sorting, filtering or collapsing lines drops a waiting paste, because it was
+  placed on the rows you saw. Switching to Survey and back keeps it.
 
 ### When a pasted value cannot be used
 
@@ -85,8 +114,8 @@ A value that matches what its cell shows changes nothing, so rows can go to a
 spreadsheet and back without losing the digits the table rounds away. To store
 the rounded value, type it.
 
-If every value is fine, the paste is done at once. If one is not, nothing is
-changed yet: the table shows a **paste preview**.
+A paste that fits on its line is written at once if every value is valid.
+Otherwise the table shows a **paste preview** before changing any readings.
 
 - The pasted values are in their cells, in the accent colour, inside a dashed
   frame. A cell to fix is red and shows what you pasted. A cell with a lock

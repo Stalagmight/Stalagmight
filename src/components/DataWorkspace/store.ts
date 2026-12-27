@@ -20,6 +20,7 @@ import type {
   SortState,
   TintMode,
 } from './types';
+import type { StagedPaste } from './model/stagedPaste';
 import type { AppliedList } from './model/applied';
 import type { MatchSpot } from './toolbar/matchNav';
 
@@ -125,6 +126,9 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   /** Set by "Open in Survey": Survey shows a "Back to Data" chip that
    *  returns here and re-focuses this row. */
   returnToData: { rowKey: string } | null;
+  /** A paste held back until the user says where its extra rows go. Nothing of
+   *  it is in the project. */
+  stagedPaste: StagedPaste | null;
 
   // view
   applyView: (view: Partial<DataWorkspaceViewState>, opts?: { fromConfig?: boolean }) => void;
@@ -166,6 +170,7 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   showAddedLine: (lineId: number, firstRowKey: string) => void;
   setMapFollow: (on: boolean) => void;
   setReturnToData: (v: { rowKey: string } | null) => void;
+  setStagedPaste: (paste: StagedPaste | null) => void;
   /** Clear everything project-specific (filters, search, sort, collapse,
    *  active row and position, return chip). The persisted view is kept. */
   resetForProject: () => void;
@@ -196,6 +201,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   addedLineId: null,
   mapFollow: true,
   returnToData: null,
+  stagedPaste: null,
 
   applyView: (view, opts) => set({ ...view, ...(opts?.fromConfig ? { viewLoaded: true } : {}) }),
   setColumnOrder: (columnOrder) => set({ columnOrder }),
@@ -256,6 +262,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   setSectionMenu: (sectionMenu) => set({ sectionMenu }),
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
+  setStagedPaste: (stagedPaste) => set({ stagedPaste }),
   resetForProject: () =>
     set({
       filters: EMPTY_FILTERS,
@@ -275,5 +282,6 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       sectionMenu: null,
       addedLineId: null,
       returnToData: null,
+      stagedPaste: null,
     }),
 }));

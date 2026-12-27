@@ -151,6 +151,8 @@ export interface GridScrollRequest {
    *  when focus is already inside the grid or on <body>, so a host input the
    *  user is typing in (a find box) keeps it. */
   focus?: boolean;
+  /** Open the cell's editor too. */
+  edit?: boolean;
 }
 
 /** A host entry appended to the grid's right-click menu. */
@@ -246,6 +248,49 @@ export interface PasteReport {
   invalid: number;
   /** Locked cells whose value the paste would have changed, left alone. */
   locked: number;
+}
+
+/** What a cell would hold if a {@link GridStaging} were applied. */
+export interface StagedCell {
+  /** What it holds now, struck through before the new text. Left out for a row
+   *  that does not exist yet, or when nothing changes. */
+  from?: string;
+  to: string;
+  /** `change`: an ordinary edit. `warning`: one outside the rows the paste
+   *  started on. `new`: a cell of a new row. `missing`: a reading it still
+   *  needs. `error`: a pasted value the cell cannot take. */
+  tone: 'change' | 'warning' | 'new' | 'missing' | 'error';
+  title?: string;
+}
+
+/** Rows the host put among `rows` for a staging only. */
+export interface InsertedRows {
+  at: number;
+  count: number;
+  /** Where the selection goes when it was on one of them and they are gone. */
+  home: number;
+}
+
+/**
+ * Edits the host holds back for a decision (a paste that runs past the rows it
+ * started on). The grid draws them in place and stays navigable; the host says
+ * which cells may be corrected (`isEditable`) and takes the keys that decide.
+ */
+export interface GridStaging<Row> {
+  /** Finish an open correction before the host acts on the staged values. */
+  commitEditor?: { current: (() => boolean) | null };
+  cell: (row: Row, rowIndex: number, colKey: string) => StagedCell | undefined;
+  /** Draw a fence under this row: the end of the rows the paste started on. */
+  fenceAfterRow: number;
+  inserted: InsertedRows | null;
+  /** Scroll this row into view, once per `nonce`. */
+  reveal: { row: number; nonce: number };
+  /** Drop the staging: a paste elsewhere starts over. */
+  release: () => void;
+  /** Enter on a cell, or closing its editor (`corrected`): the host acts, and
+   *  returns the cell to open next, if any. The grid opens it within the same
+   *  key press, so nothing typed right after it is lost. */
+  enter: (cell: CellCoord, corrected: boolean) => CellCoord | null;
 }
 
 export const DEFAULT_COL_WIDTH = 120;

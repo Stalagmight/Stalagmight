@@ -65,6 +65,7 @@ mod layout_change;
 mod lines;
 mod ranges;
 mod reverse;
+mod shot_append;
 mod shot_run;
 mod shots;
 mod split;

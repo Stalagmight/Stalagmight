@@ -1,3 +1,5 @@
+import type { GridStaging } from './types';
+import type { PasteOverflow } from './gridPasteOverflow';
 import type { PastePreviewConfig } from './usePastePreview';
 import type { PasteReport } from './types';
 import type { CSSProperties, ReactNode } from 'react';
@@ -103,12 +105,14 @@ export interface SpreadsheetGridProps<Row> {
   /** Stored records can require atomic, group-bounded paste and forbid visual blanks. */
   recordPolicy?: {
     group: (row: Row) => number | string;
-    overflow: (row: Row, count: number) => void;
+    overflow: (paste: PasteOverflow) => void;
+    tooWide: () => void;
     required: () => void;
   };
   /** A key meant to edit a cell the grid will not write (typing, F2, a
    *  double-click, Delete) - for a host whose whole grid is read-only to say
    *  why instead of swallowing the key. */
+  staging?: GridStaging<Row> | null;
   entry?: GridEntryFlow<Row>;
   /** A key meant to edit a cell the grid will not write (typing, F2, a
    *  double-click, Delete) - for a host whose whole grid is read-only to say

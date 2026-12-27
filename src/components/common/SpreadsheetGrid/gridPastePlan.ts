@@ -241,3 +241,20 @@ export function cutSourceEdits<Row>(
   }
   return { edits, missing };
 }
+
+/** Clear previously refused text when a paste restores the stored value. */
+export function restoredCells<Row>(
+  plan: readonly PlannedCell[],
+  rows: readonly Row[],
+  columnByKey: ReadonlyMap<string, GridColumn<Row>>,
+  refusedAt?: (row: number, colKey: string) => unknown,
+): CellEdit[] {
+  if (!refusedAt) return [];
+  return plan.flatMap((c): CellEdit[] => {
+    if (c.verdict.state !== 'same' || !refusedAt(c.row, c.colKey)) return [];
+    const col = columnByKey.get(c.colKey);
+    if (!col) return [];
+    const stored = col.getValue(rows[c.row]!, c.row);
+    return [{ row: c.row, colKey: c.colKey, value: isBlankValue(stored) ? undefined : stored }];
+  });
+}

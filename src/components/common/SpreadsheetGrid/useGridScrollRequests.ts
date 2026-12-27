@@ -17,6 +17,8 @@
  * A `scrollTo` at the cell being edited only scrolls: moving the focus would
  * commit what is being typed.
  *
+ * `edit: true` on a `scrollTo` also opens the cell's editor.
+ *
  * Out-of-range rows are ignored (a `scrollTo` nonce is still consumed).
  */
 import { useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
@@ -36,6 +38,7 @@ export interface GridScrollRequestDeps {
   scrollRowIntoView: (row: number, align: GridScrollAlign) => void;
   scrollColIntoView: (colIdx: number) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
+  beginEdit: (row: number, colIdx: number, seed: string | null) => void;
   editingRef: RefObject<{ row: number; colKey: string } | null>;
   /** The row count rows were just inserted at (null otherwise). `selectedRow` then
    *  moves only because its row did, and must not take the active cell off the new one. */
@@ -45,7 +48,7 @@ export interface GridScrollRequestDeps {
 export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
   const {
     selectedRow, scrollTo, rowCount, colKeys, activeColKey, colIndexOf,
-    setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef, editingRef, holdSelectedRow,
+    setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef, beginEdit, editingRef, holdSelectedRow,
   } = deps;
 
   // External row selection: react only when the prop CHANGES (prev ref), so the
@@ -109,6 +112,7 @@ export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
     const ae = document.activeElement;
     const focus = scrollTo.focus ?? (!ae || ae === document.body || el.contains(ae));
     if (focus && ae !== el) el.focus({ preventScroll: true });
+    if (scrollTo.edit) beginEdit(row, colIndexOf(colKey), null);
     // Deliberately keyed on the request only: a later rows/columns change must
     // not replay an old request.
     // eslint-disable-next-line react-hooks/exhaustive-deps

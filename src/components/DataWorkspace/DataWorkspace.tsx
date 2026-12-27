@@ -29,10 +29,12 @@ import type { DataView } from './types';
 import { useDataWorkspaceModel } from './useDataWorkspaceModel';
 import { DataNavContext, useDataNavigation } from './useDataNavigation';
 import { useDataEditing } from './useDataEditing';
+import { useStagedPaste } from './useStagedPaste';
 import { DataTintContext, useDataTint } from './useDataTint';
 import { DataWorkspaceToolbar } from './DataWorkspaceToolbar';
 import { DataEmptyProject } from './DataEmptyProject';
 import { DataSortBar } from './DataSortBar';
+import { DataPasteBar } from './DataPasteBar';
 import { DataReadOnlyBanner } from './DataReadOnlyBanner';
 import { DataNotices } from './DataNotices';
 import { DataStatusBar } from './DataStatusBar';
@@ -169,6 +171,7 @@ export function DataWorkspace() {
   }, []);
   const nav = useDataNavigation(model, view, setHoveredPartners);
   const editing = useDataEditing(model, view);
+  const staged = useStagedPaste(model, view, editing.reportSkipped);
   const tint = useDataTint(model);
   const [selection, setSelection] = useState<SelectionSummary | null>(null);
 
@@ -286,6 +289,7 @@ export function DataWorkspace() {
         narrow={narrow}
         nav={nav}
         editing={editing}
+        staged={staged}
         tint={tint}
         partners={partners}
         pasteRowKeys={pasteRowKeys}
@@ -314,6 +318,7 @@ export function DataWorkspace() {
               </div>
               <DataSortBar />
               {editingBlocked && project && <DataReadOnlyBanner />}
+              {model && <DataPasteBar control={staged} ctx={model.ctx} />}
               <DataDraftBar />
               <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
                 {body}

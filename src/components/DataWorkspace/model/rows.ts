@@ -6,7 +6,7 @@
  */
 import type { SurveyData } from '../../../types/survey-data';
 import { occurrenceIds } from '../../common/SpreadsheetGrid/pastePreview';
-import type { DataEntityRow, DataRow, ShotRow, StationRow, StoredRow } from '../types';
+import type { DataEntityRow, DataGridRow, DataRow, ShotRow, StationRow, StoredRow } from '../types';
 
 export const lineRowKey = (lineId: number) => `sec:${lineId}`;
 export const stationRowKey = (lineId: number, stationIndex: number) => `st:${lineId}:${stationIndex}`;
@@ -34,7 +34,7 @@ const heldRowIdsCache = new WeakMap<SurveyData, string[]>();
 /** What a held paste calls a row (`PastePreviewConfig.rowId`): a station by its
  *  Station ID, since its key is its place in the line and moves on when a shot
  *  is added or deleted before it. */
-export function heldRowId(data: SurveyData, row: DataRow): string {
+export function heldRowId(data: SurveyData, row: DataGridRow): string {
   if (row.kind !== 'station') return row.key;
   let ids = heldRowIdsCache.get(data);
   if (!ids) {
@@ -88,8 +88,8 @@ export function buildDataRows(data: SurveyData, opts: { showLineHeaders: boolean
   return rows;
 }
 
-export function isEntityRow(row: DataRow | undefined): row is DataEntityRow {
-  return row !== undefined && (row.kind === 'station' || row.kind === 'shot');
+export function isEntityRow(row: DataGridRow | undefined): row is DataEntityRow {
+  return row?.kind === 'station' || row?.kind === 'shot';
 }
 
 /** Position of an entity inside its line's interleaved run: station i -> 2i,
@@ -125,4 +125,33 @@ export function parseRowKey(key: string): ParsedRowKey | null {
   if (parts[0] === 'st' && nums.length === 2) return { kind: 'station', lineId: nums[0]!, stationIndex: nums[1]! };
   if (parts[0] === 'sh' && nums.length === 2) return { kind: 'shot', lineId: nums[0]!, shotId: nums[1]! };
   return null;
+}
+
+/**
+ * {@link rowsVersionOf}, and the stations the rows stand on. A row key is a
+ * place in its line: when the line is reversed the keys stay (stations only, or
+ * a line of one shot) and name other stations.
+ */
+export function placedRowsVersion(rows: readonly DataRow[], data: SurveyData): string {
+  const stations = stationGlobalIndex(data);
+  let h = 0x811c9dc5;
+  for (const r of rows) {
+    const g = r.kind === 'station' ? r.g : r.kind === 'shot' ? stations.get(r.lineId)?.get(r.shotIndex) : undefined;
+    h = Math.imul(h ^ (g === undefined ? 0 : data.stationIds[g]! + 1), 0x01000193);
+  }
+  return `${rowsVersionOf(rows)}:${(h >>> 0).toString(36)}`;
+}
+
+/** FNV-1a over the row keys: changes whenever the rows or their order do. */
+export function rowsVersionOf(rows: readonly DataRow[]): string {
+  let h = 0x811c9dc5;
+  for (const r of rows) {
+    const k = r.key;
+    for (let i = 0; i < k.length; i++) {
+      h ^= k.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    h ^= 0x7c;
+  }
+  return `${rows.length}:${(h >>> 0).toString(36)}`;
 }

@@ -707,51 +707,50 @@ fn create_shot_cannot_name_an_existing_shots_identity() {
     assert_unique(&after);
 }
 
-/// The same attack through the other doors: the batch allowlist refuses
-/// `CreateShot` outright, and a directly executed one is cleared.
+/// The same attack through every door a new shot comes in by: alone, in a
+/// batch, and in the run of appends a batch makes as one edit.
 #[test]
 fn client_named_identities_are_stripped_at_the_shot_doors() {
     const IDS: [&str; 2] = [
         "ffffffff-0000-4000-8000-000000000011",
         "ffffffff-0000-4000-8000-000000000012",
     ];
-    let (p, line) = survey_with_uuids(&IDS);
-    let victim = p.line(line).unwrap().shots[1].id;
-    let state = state_with(p);
-    let smuggling = ShotData {
-        length: 4.0,
-        ..shot_u(IDS[1])
+    let (survey, line) = survey_with_uuids(&IDS);
+    let victim = survey.line(line).unwrap().shots[1].id;
+    let smuggle = |before_shot_id: Option<u32>| Command::CreateShot {
+        line_id: line,
+        shot: ShotData {
+            length: 4.0,
+            ..shot_u(IDS[1])
+        },
+        after_shot_id: None,
+        before_shot_id,
+    };
+    let batch = |commands: Vec<Command>| Command::Batch {
+        commands,
+        label: None,
     };
 
-    let result = state.execute(Command::Batch {
-        commands: vec![Command::CreateShot {
-            line_id: line,
-            shot: smuggling.clone(),
-            after_shot_id: None,
-            before_shot_id: Some(victim),
-        }],
-        label: None,
-    });
-    assert!(!result.success, "CreateShot inside a batch is refused");
-    assert_eq!(state.get_undo_stack().len(), 0);
-
-    let result = state.execute(Command::CreateShot {
-        line_id: line,
-        shot: smuggling,
-        after_shot_id: None,
-        before_shot_id: Some(victim),
-    });
-    assert!(result.success, "{:?}", result.error);
-    let after = project(&state);
-    let holders = after
-        .line(line)
-        .unwrap()
-        .shots
-        .iter()
-        .filter(|s| s.uuid == IDS[1])
-        .count();
-    assert_eq!(holders, 1);
-    assert_unique(&after);
+    for (command, added) in [
+        (smuggle(Some(victim)), 1),
+        (batch(vec![smuggle(Some(victim))]), 1),
+        (batch(vec![smuggle(None)]), 1),
+        (batch(vec![smuggle(None), smuggle(None)]), 2),
+    ] {
+        let state = state_with(survey.clone());
+        let result = state.execute(command);
+        assert!(result.success, "{:?}", result.error);
+        let after = project(&state);
+        let shots = &after.line(line).unwrap().shots;
+        assert_eq!(shots.len(), IDS.len() + added);
+        let holders: Vec<u32> = shots
+            .iter()
+            .filter(|s| s.uuid == IDS[1])
+            .map(|s| s.id)
+            .collect();
+        assert_eq!(holders, vec![victim]);
+        assert_unique(&after);
+    }
 }
 
 /// `CreateLine` carries a whole `Vec<ShotData>` off IPC, alone and in a

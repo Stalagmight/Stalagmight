@@ -73,6 +73,8 @@ export const TOAST_KEYS = {
   /** Paste outcome on the Plan-mode Segments/Cylinders grids (#590). */
   PLAN_SEGMENTS_PASTE: 'plan-segments-paste',
   PLAN_CYLINDERS_PASTE: 'plan-cylinders-paste',
+  /** A paste the Data workspace holds back (it runs past its line), or refused. */
+  DATA_STAGED_PASTE: 'data-staged-paste',
   /** The Data workspace refused a typed, pasted or cleared value: nothing was written. */
   DATA_RECORD_WARNING: 'data-record-warning',
   /** Find / replace outcome in the Data workspace (replace one / replace all). */
@@ -198,6 +200,7 @@ export const DATA_REFUSAL_KEYS: readonly string[] = [
  */
 export const DATA_NOTICE_KEYS: readonly string[] = [
   ...DATA_REFUSAL_KEYS,
+  TOAST_KEYS.DATA_STAGED_PASTE,
   TOAST_KEYS.COMMAND_FAILED,
   TOAST_KEYS.UNDO_FAILED,
   TOAST_KEYS.REDO_FAILED,

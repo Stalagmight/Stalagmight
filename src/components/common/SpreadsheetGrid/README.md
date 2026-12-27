@@ -280,6 +280,24 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   The moved block stays selected (leftmost to rightmost of its keys in the new
   order). Without the prop the drag behaves as before (line at the pointer,
   release always reports the order).
+- **`recordPolicy`**: rows come in groups (`group(row)`) a paste must not run
+  across. A paste that stays in the group it starts in is written as usual. One
+  that leaves it is not: `overflow(paste)` gets every clipboard line that has a
+  value, the rows of the group it fits on (`inside`), the rows of other groups
+  it would land on (`outside`) and the cut cells behind it, and the host
+  decides. `settle()` drops the copy / cut marquee once it is written. Double-
+  clicking the fill handle stops at the end of the group too.
+- **`staging`**: edits the host holds back, drawn in place. `cell(row, i, key)`
+  gives a `StagedCell` (old text struck through, new text, a tone), also on a
+  cell its column does not apply to; `fenceAfterRow` draws a line under a row.
+  Rows the host added to `rows` for the staging are named in `inserted`, so the
+  selection stays on the same cells while they come and go and a cancelled
+  staging leaves the copy or cut as it was (keep `rowsVersion` on the host's own
+  rows). While it is set the grid offers no context menu, move or fill handle;
+  `isEditable` says which cells can be corrected. Enter calls `enter(cell,
+  corrected)` and opens the cell it returns within the same key press, so a
+  digit typed right after it is never lost. A paste outside `inserted` calls
+  `release()` first and then runs on the rows without it.
 - **`GridExtraMenuItem`**: `testId` (default `${prefix}-context-extra-${i}`),
   `disabled` (rendered, not clickable), `separatorBefore`, `first` (above the
   built-in entries), `shortcut` (key hint), `danger` (error colour); duplicate
@@ -346,6 +364,8 @@ Pure logic is unit-tested (Vitest, node env):
   pasted value, the plan of a paste, and which corrections repeat.
 - `__tests__/gridGeometry.test.ts` - selection math, nav (incl. read-only skip),
   paste placement (fill/tile/clip, gap rows passed over), fill targets.
+- `__tests__/gridPasteOverflow.test.ts` - a paste split at the end of its group,
+  line fitting, the selection across inserted rows.
 - `__tests__/gridMarksAndApplicable.test.ts` - mark segmentation, applicability,
   N/A-skipping Tab order, fill extent, the sort cycle.
 - `__tests__/gridNavigation.test.ts` - Enter targets, Tab runs, the insert keys,

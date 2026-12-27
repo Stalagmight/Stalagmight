@@ -2,18 +2,18 @@
  * Where the Data grid's active cell goes when the list around it changes:
  * the helpers DataGrid's one focus effect chooses from.
  */
-import type { DataColumnDef, DataColumnKey, DataRow } from './types';
+import type { DataColumnDef, DataColumnKey, DataGridRow, DataRow } from './types';
 import { isEntityRow, lineRowKey, parseRowKey } from './model/rows';
 
 type ColumnKind = Pick<DataColumnDef, 'key' | 'appliesTo'>;
 
-export const columnFits = (col: ColumnKind, row: DataRow): boolean =>
+export const columnFits = (col: ColumnKind, row: DataGridRow): boolean =>
   isEntityRow(row) && (col.appliesTo === 'both' || col.appliesTo === row.kind);
 
 /** The wanted column while it is shown (even on a row it has no value for: the
  *  user was there), else the first shown one the row has a value for. */
 export function columnOn(
-  row: DataRow,
+  row: DataGridRow,
   wanted: DataColumnKey | null | undefined,
   shown: readonly ColumnKind[],
 ): DataColumnKey | undefined {

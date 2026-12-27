@@ -183,7 +183,7 @@ const DISTANCES = new Set<DataColumnKey>(['length', 'depth_in', 'depth_out', 'le
 
 /** Why a parsed value is rejected (an i18n key under dataTable.validation),
  *  or null. Mirrors the DataTable column validators. */
-export function validationError(key: DataColumnKey, value: unknown, row: DataEntityRow | DraftRow, ctx: DataModelCtx): string | null {
+export function validationError(key: DataColumnKey, value: unknown, row: DataEntityRow | DraftRow | null, ctx: DataModelCtx): string | null {
   if (typeof value !== 'number') return null;
   if (DISTANCES.has(key) && Math.abs(value) > MAX_MEASUREMENT_M) return 'dataTable.validation.tooFar';
   switch (key) {
@@ -198,7 +198,7 @@ export function validationError(key: DataColumnKey, value: unknown, row: DataEnt
       return value < -90 || value > 90 ? 'dataTable.validation.pitchRange' : null;
     case 'inclination': {
       if (value < -90 || value > 90) return 'dataTable.validation.pitchRange';
-      if (row.kind === 'station') return null;
+      if (!row || row.kind === 'station') return null;
       // A shift of both legs must keep each inside +-90 (pitch doesn't wrap).
       const { pitch_in: a = null, pitch_out: b = null } = row.kind === 'draft' ? row.draft.data : shotLegs(ctx, row);
       if (a !== null && b !== null) {
@@ -239,7 +239,7 @@ interface Logic {
   /** A number of this column as `text` writes it. */
   format?(value: number, ctx: DataModelCtx): string;
   /** Coerce raw text (no range checks); `validationError` adds those. */
-  coerce?(raw: string, row: DataEntityRow | DraftRow, ctx: DataModelCtx): unknown;
+  coerce?(raw: string, row: DataEntityRow | DraftRow | null, ctx: DataModelCtx): unknown;
   /** Extra lock beyond row kind / computed / blocked (frozen geometry). */
   frozenLocks?: boolean;
 }
@@ -423,7 +423,7 @@ function lockReasonFor(meta: DataColumnMeta, logic: Logic, row: DataEntityRow, c
 
 /** Coerce only (no range checks): the grid adapter pairs it with
  *  `validationError` so an interactive edit flashes the reason. */
-export function coerceCell(key: DataColumnKey, raw: string, row: DataEntityRow | DraftRow, ctx: DataModelCtx): unknown {
+export function coerceCell(key: DataColumnKey, raw: string, row: DataEntityRow | DraftRow | null, ctx: DataModelCtx): unknown {
   return LOGIC[key].coerce?.(raw, row, ctx);
 }
 
@@ -455,3 +455,4 @@ export function buildColumnDefs(): DataColumnDef[] {
     return def;
   });
 }
+export const valueText = pastedCellText;
