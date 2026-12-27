@@ -159,6 +159,19 @@ for (const where of ['Data', 'Survey'] as const) {
       expect(await lengths(page)).toEqual([8, 8.4, 7.9, 10.3]);
     });
 
+    test('Undo cancels a replacement even when there is no previous edit', async ({ page }) => {
+      const table = await openTable(page, where);
+      const undo = page.getByTestId('toolbar-undo-button');
+      await expect(undo).toBeDisabled();
+      await deleteLength(page, table);
+      await page.keyboard.type('7.4');
+      await undo.click();
+      await expect(table.editor).toHaveCount(0);
+      await expect(table.cell(TARGET, 'length')).toHaveText('7.9');
+      await expect(undo).toBeDisabled();
+      expect(await lengths(page)).toEqual([8, 7.8, 7.9, 10.3]);
+    });
+
     test("the toolbar's Undo closes an open or refused editor first", async ({ page }) => {
       const table = await openTable(page, where);
       await earlierEdit(page, table);

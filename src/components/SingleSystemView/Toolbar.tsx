@@ -1,3 +1,4 @@
+import { useOpenCellEdit } from '../common/SpreadsheetGrid/openCellEdit';
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isEditableMode, useUIStore, type ToolType } from '../../store/uiStore';
@@ -256,6 +257,7 @@ export default function Toolbar({
   dataTableFullScreen,
 }: ToolbarProps) {
   const { t } = useTranslation();
+  const editingCell = useOpenCellEdit();
   const activeTool = useUIStore((s) => s.activeTool);
   const setActiveTool = useUIStore((s) => s.setActiveTool);
   const exitDataTableFullScreen = useUIStore((s) => s.exitDataTableFullScreen);
@@ -534,7 +536,7 @@ export default function Toolbar({
             <div className={`w-px h-6 bg-border ${tight ? 'mx-1' : 'mx-2'}`} />
             <UndoHistoryDropdown
               mode="undo"
-              disabled={placementModeActive || projectReadOnly || !canUndo}
+              disabled={placementModeActive || projectReadOnly || (!canUndo && !editingCell)}
               // [#303] An empty undo stack still has something to show on a linked
               // project: the Unwind entry that continues the walk past the commit
               // boundary. The button stays disabled (Undo / Ctrl+Z must keep doing

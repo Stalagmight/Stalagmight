@@ -12,6 +12,24 @@
  * At most one editor is open at a time: it holds the keyboard focus, and losing
  * the focus closes it.
  */
+import { useSyncExternalStore } from 'react';
+
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function setEditor(cancel: (() => void) | null): void {
+  cancelOpen = cancel;
+  for (const listener of listeners) listener();
+}
+
+/** The first edit of a project can be cancelled even with no undo history. */
+export function useOpenCellEdit(): boolean {
+  return useSyncExternalStore(subscribe, hasOpenCellEdit);
+}
+
 let cancelOpen: (() => void) | null = null;
 let undoHeld = false;
 
@@ -28,9 +46,9 @@ export function isHeldUndoRepeat(event: { repeat: boolean }): boolean {
 
 /** Register the open editor's cancel; returns the unregister. */
 export function trackOpenCellEdit(cancel: () => void): () => void {
-  cancelOpen = cancel;
+  setEditor(cancel);
   return () => {
-    if (cancelOpen === cancel) cancelOpen = null;
+    if (cancelOpen === cancel) setEditor(null);
   };
 }
 
@@ -42,7 +60,7 @@ export function hasOpenCellEdit(): boolean {
 export function cancelOpenCellEdit(): boolean {
   const cancel = cancelOpen;
   if (!cancel) return false;
-  cancelOpen = null;
+  setEditor(null);
   cancel();
   return true;
 }
