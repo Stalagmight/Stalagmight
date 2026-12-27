@@ -145,7 +145,8 @@ saved un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock
 the lock), or Cancel; without the lock, unsaved survey edits get the
 unsaved-changes prompt (Save on this computer / Discard / Cancel) and unsent
 SpeleoDB form drafts (including an active upload description, though not one
-parked with Resolve now) are asked about first, in-app. A release that fails or is uncertain never
+parked with Resolve now) are asked about first, in-app, as is a paste still held
+in a survey table (7.6). A release that fails or is uncertain never
 leaves silently: Close, project switches and Quit stay put and ask "Couldn't hand
 back the lock" (Retry / Close and keep the lock / Cancel), saying what went wrong in
 the words of its cause, never the raw network diagnostic. Dirtiness is independent of validity.
@@ -2314,6 +2315,55 @@ Lines' "Both" joins) shows its lines separated by " / " in its one-line cell
 ("T-junction, line arrow points out / Silt bank, low visibility"); hovering
 the cell shows it whole, and the comment editor, the Station details and a
 copy keep its line breaks (demo finding N-9).
+
+**A paste is written whole or not at all (#917).** In the Data workspace and
+Survey's data table every pasted value is checked against its cell first.
+When all of them fit, the paste is written at once. When one does not, nothing
+is written and the table shows a preview: the pasted values in place in the
+accent colour inside a dashed frame, and each problem in red with the pasted
+text in the cell. A strip above the table names the line and the rows, counts
+the values and the problems, and holds **Next problem** (F8, Shift+F8 back),
+**Paste** (Ctrl+Enter; off while a problem is left) and **Cancel** (Esc). The
+first problem opens for editing with its reason beside it; Enter on a fix goes
+to the next, and the last fix puts the keyboard on Paste.
+
+- *Not valid*: text that is no number, a length that is not positive, an
+  azimuth outside 0 to 360, an inclination past 90, a negative L/R/U/D, a
+  distance past 1,000 km, or an empty cell where a reading is required.
+- *Locked*: a frozen shot's geometry, a calculated column, or a column the row
+  has no value in, when the pasted value differs from what the cell shows. Its
+  only way out is **Keep**, which leaves that cell as it is.
+- *Neither*: station rows between the shots of a paste (a line of readings goes
+  to the next row that can hold it), and a value the cell already holds or the
+  text it shows. So a row that went through a spreadsheet and comes back
+  unchanged changes nothing, rounded digits and an old zero length included.
+- After one cell is corrected, the same change is offered for the others
+  written that way (F9): a unit after the number, a decimal comma, a dash for
+  "not measured", keeping what is locked. A corrected reading is never offered
+  for another cell.
+- While the preview is open only its cells can be edited; sorting, filters and
+  hidden columns keep its rows and columns on screen; Undo steps back through
+  the corrections and then drops the paste; saving saves the project without
+  it. Leaving the table keeps it and says so, and closing the project asks. A
+  shot added or deleted meanwhile moves the pasted values with their rows; a
+  newer copy loaded from SpeleoDB closes the preview and says so.
+- Paste writes one batch, one undo step. (In Survey's table, rows a paste adds
+  below the last shot are new shots, each created as it is when typed.) The
+  preview closes once all of it is written: a refusal by the backend, or Cancel
+  at the question whose station it is, keeps it open.
+- An average pasted beside a change to one of its own legs gives way to the
+  leg, and a message says so.
+
+Refused text in **Add line** and in the shot editor (Edit Line, the import
+tables) stays in its cell instead, since nothing there is saved yet: the cell is
+red, the reason is beside it, and Create or Save waits. Add line's footer names
+the row, column, text and rule, with **Go to cell**.
+
+A typed value that is refused keeps its editor open with the rule beside it
+until the value changes, also when the pointer or the focus goes elsewhere; Esc
+brings the stored value back. A zero length says how to write a tie (0.001 m),
+and a length that its decimals would show as zero keeps its digits everywhere a
+shot's length is shown.
 
 **Via Map:**
 1. User clicks station/shot with Select tool
