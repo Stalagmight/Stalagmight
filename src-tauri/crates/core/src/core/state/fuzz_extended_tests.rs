@@ -14,7 +14,7 @@
 //! | Edit Shot Credit, one line or a multi-shot selection | `Command::EditShotCredit` |
 //! | Unmerge a whole station (every line but the first leaves the junction) | `Command::UnmergeStations` |
 //! | Move Comment, station or shot holders, with swap | `Command::MoveComment` |
-//! | Project Settings (name, validation) | `AppState::update_project_settings` |
+//! | Local settings (name, validation) | `AppState::update_project_settings` |
 //! | Entrance elevation, including back to unknown | `AppState::set_surface_elevation` |
 //! | Untrack Import, alone and batched with a line delete (the DMP withdrawal) | `Command::UntrackImport`, `Command::Batch` |
 //! | a synthetic import, placed at the origin or on a live station | `AppState::execute_import_lines`, the route every importer ends in |

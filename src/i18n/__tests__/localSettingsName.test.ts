@@ -9,7 +9,7 @@ import en from '../locales/en.json';
  */
 const NAME = 'Local settings';
 
-/** A different place: the project's settings on the SpeleoDB server. */
+/** Names the project's settings on the SpeleoDB server, not this dialog (nothing draws it today). */
 const OTHER_PLACES = ['speleodb.projectDialog.open'];
 
 function strings(node: unknown, path: string): [string, string][] {
