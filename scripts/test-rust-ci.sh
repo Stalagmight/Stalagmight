@@ -18,6 +18,7 @@ case "${1:-}" in
           test_delete_project_partial_failure_still_prunes_recents
           test_delete_project_tears_down_before_removing_the_file
           log_directory_uses_macos_library_path
+          commands::run_location::tests::
           commands::launch::tests::decodes_file_urls
           commands::launch::tests::rejects_non_file_urls
           commands::launch::tests::rejects_file_urls_with_a_remote_host
