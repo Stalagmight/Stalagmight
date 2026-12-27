@@ -3,11 +3,13 @@
  *
  * Where `undo-redo-fuzz` draws random moves and crosses the persistence boundary
  * occasionally, this scenario does one thing on purpose, every iteration:
- * build an undo stack that carries EVERY UndoData variant a live command can
- * produce, make the shot ids diverge from positional order, leave the redo stack
- * non-empty, save/close/reopen, and then walk the whole RESTORED history down to
- * depth 0 and all the way back up - including through the restored REDO entries,
- * which nothing else in the harness has ever exercised.
+ * build an undo stack that carries EVERY reachable live `HistoryEntry` /
+ * `Changeset` wire shape and command category, make the shot ids diverge from
+ * positional order, leave the redo stack non-empty, save/close/reopen (while
+ * white-box inspecting the saved `.stalx` v2 `history` JSON on disk), and then
+ * walk the whole RESTORED history down to depth 0 and all the way back up -
+ * including through the restored REDO entries, which nothing else in the
+ * harness exercises.
  *
  * ## Why
  *
@@ -37,9 +39,11 @@
  *    (`loadFixtureWithoutUndoHistory`), so depth is measured from a known floor.
  *    `STALAGMIGHT_FUZZ_FIXTURE` picks the fixture, exactly as the main fuzzer.
  * 2. Run the COVERAGE PLAN (`undoPersistenceCoverage.ts`): a fixed sequence of
- *    mutations, with seeded targets and values, that puts every reachable
- *    `UndoData` variant on the stack. The plan is then CHECKED against
- *    `get_undo_stack`, not assumed.
+ *    mutations, with seeded targets and values, that exercises every reachable
+ *    live `HistoryEntry` / `Changeset` shape and command category. After save,
+ *    the scenario parses the `.stalx` v2 `history` JSON on disk
+ *    (`lib/persistedHistory.ts`) and cross-checks it against `get_undo_stack` /
+ *    `get_redo_stack`, rather than trusting a hand-transcribed map alone.
  * 3. Assert the id-vs-position divergence really happened. A line whose ids
  *    still equal `line_id * STRIDE + position` would survive the reload
  *    unchanged, and the whole collision precondition would be absent.
@@ -179,8 +183,9 @@
  *     `ZeroDatumInfo` name lines and line ids ARE persisted; `ClosureInfo`
  *     and every stored station reference use `StationKey`
  *     (`LineStart` / `AfterShot(uuid)`, models/station.rs), which is
- *     uuid-anchored on purpose. `ProjectSnapshotPair` has restore arms but no
- *     live entry holds one - see `UNREACHABLE_VARIANTS`.
+ *     uuid-anchored on purpose. (Historically, the retired `UndoData` engine
+ *     also had `ProjectSnapshotPair` arms; the station-graph engine replaced
+ *     all of them with the uniform `HistoryEntry` / `Changeset` model.)
  *
  * 13. WEDGED HISTORY. Same mechanism, opposite outcome. A line that has had a
  *     shot DELETED has handed out more ids than it has shots, so the newest
@@ -306,17 +311,25 @@ import {
   type SnapshotDiff,
 } from '../lib/projectSnapshot';
 import type { TargetingDigest } from '../lib/fuzzOracleCore';
+import { isLeftoverTempName } from '../lib/oracles';
 import {
+  OUT_OF_SCOPE_CHANGESET_FIELDS,
+  inspectPersistedHistoryFile,
+  type HistoryShape,
+  type PersistedHistoryReport,
+} from '../lib/persistedHistory';
+import {
+  CATEGORY_BY_COMMAND_TYPE,
   COVERAGE_STEPS,
   FEATURE_ID_STRIDE,
-  GUARANTEED_VARIANTS,
-  PLANNED_VARIANTS,
-  UNREACHABLE_VARIANTS,
-  VARIANT_BY_COMMAND_TYPE,
+  GUARANTEED_CATEGORIES,
+  GUARANTEED_HISTORY_SHAPES,
+  PLANNED_CATEGORIES,
+  PLANNED_HISTORY_SHAPES,
   idsDivergeFromPosition,
   newCoverageMemo,
+  type CommandCategory,
   type CoverageAction,
-  type UndoVariant,
 } from './undoPersistenceCoverage';
 import {
   TraceRecorder,
@@ -523,38 +536,100 @@ async function readStack(ctx: ScenarioContext, which: 'getUndoStack' | 'getRedoS
   return Array.isArray(res.result) ? (res.result as HistoryItem[]) : [];
 }
 
+interface IterationCoverage {
+  categories: Map<CommandCategory, number>;
+  shapes: Map<HistoryShape, number>;
+}
+
+async function readCaveSectionIds(ctx: ScenarioContext): Promise<number[]> {
+  return ctx.eval<number[]>(`
+    const sections = window.__E2E_TEST__.projectStore.getState().project?.cave_sections;
+    return Array.isArray(sections) ? sections.map((s) => Number(s.id)) : [];
+  `);
+}
+
+async function ensurePersistLimit(
+  ctx: ScenarioContext,
+  minLimit: number,
+): Promise<{ previous: number | null; effective: number }> {
+  return ctx.eval<{ previous: number | null; effective: number }>(
+    `
+    const store = window.__E2E_TEST__.projectStore;
+    const config = store.getState().config;
+    const current =
+      config && config.general && typeof config.general.undo_persist_limit === 'number'
+        ? config.general.undo_persist_limit
+        : 20;
+    if (!config || current >= args[0]) {
+      return { previous: null, effective: current };
+    }
+    const target = Math.min(
+      Math.max(args[0], current),
+      typeof config.general?.undo_history_limit === 'number' ? config.general.undo_history_limit : 100,
+    );
+    await store.getState().updateConfig({
+      ...config,
+      general: { ...config.general, undo_persist_limit: target },
+    });
+    const updated = store.getState().config?.general?.undo_persist_limit ?? current;
+    return { previous: current, effective: updated };
+    `,
+    [minLimit],
+  );
+}
+
+async function restorePersistLimit(ctx: ScenarioContext, previous: number | null): Promise<void> {
+  if (previous === null) return;
+  await ctx
+    .eval<void>(
+      `
+      const store = window.__E2E_TEST__.projectStore;
+      const config = store.getState().config;
+      if (!config || !config.general) return;
+      await store.getState().updateConfig({
+        ...config,
+        general: { ...config.general, undo_persist_limit: args[0] },
+      });
+      `,
+      [previous],
+    )
+    .catch(() => undefined);
+}
+
 export const undoPersistenceFuzz: Scenario = {
   name: 'undo-persistence-fuzz',
   description:
-    'Builds an undo stack covering every reachable UndoData variant, saves/reopens it, then ' +
-    'walks the whole restored history down and back up - hunting bug 8s stale-id siblings.',
+    'Builds an undo stack covering every reachable live HistoryEntry/Changeset shape and command ' +
+    'category, inspects the saved .stalx v2 history JSON, reopens, and walks the restored history.',
   defaultIterations: 12,
   async run(ctx, { iterations }) {
     // Resolved once per RUN, not once per process - see the env-knob rule above.
     const fixture = fuzzFixture();
     ctx.setMetric(`fixture:${fixture}`, 1);
-    ctx.setMetric('plannedVariants', PLANNED_VARIANTS.length);
+    ctx.setMetric('plannedCategories', PLANNED_CATEGORIES.length);
+    ctx.setMetric('plannedShapes', PLANNED_HISTORY_SHAPES.length);
     const saveDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stalagmight-persist-fuzz-'));
 
-    // Not reachable from a stripped project, so out of scope by construction.
-    // Logged once per run rather than asserted: the day a command starts
-    // producing one of these again, the coverage report is where it will show up.
     ctx.log(
-      `UndoData variants no live command produces (out of scope): ` +
-        Object.entries(UNREACHABLE_VARIANTS)
+      `Changeset fields outside this scenario's in-session plan: ` +
+        Object.entries(OUT_OF_SCOPE_CHANGESET_FIELDS)
           .map(([name, why]) => `${name} (${why})`)
           .join('; '),
     );
 
-    const seen = new Map<UndoVariant, number>();
+    const seenCategories = new Map<CommandCategory, number>();
+    const seenShapes = new Map<HistoryShape, number>();
     let totalEntries = 0;
 
     try {
       for (let iteration = 1; iteration <= iterations; iteration++) {
         const covered = await runIteration(ctx, iteration, iterations, saveDir);
-        for (const [variant, count] of covered) {
-          seen.set(variant, (seen.get(variant) ?? 0) + count);
+        for (const [category, count] of covered.categories) {
+          seenCategories.set(category, (seenCategories.get(category) ?? 0) + count);
           totalEntries += count;
+        }
+        for (const [shape, count] of covered.shapes) {
+          seenShapes.set(shape, (seenShapes.get(shape) ?? 0) + count);
         }
       }
     } finally {
@@ -565,25 +640,28 @@ export const undoPersistenceFuzz: Scenario = {
       }
     }
 
-    for (const [variant, count] of seen) ctx.setMetric(`variant:${variant}`, count);
+    for (const [category, count] of seenCategories) ctx.setMetric(`category:${category}`, count);
+    for (const [shape, count] of seenShapes) ctx.setMetric(`shape:${shape}`, count);
     ctx.log(
       `fixture=${fixture} seed=${ctx.seed}: ${iterations} save/reload cycle(s), ` +
-        `${totalEntries} persisted undo entries walked in both directions; variant coverage ` +
-        `${[...seen.entries()].map(([v, c]) => `${v}=${c}`).sort().join(' ')}`,
+        `${totalEntries} persisted undo entries walked in both directions; categories ` +
+        `${[...seenCategories.entries()].map(([v, c]) => `${v}=${c}`).sort().join(' ')}; ` +
+        `shapes=${seenShapes.size}/${PLANNED_HISTORY_SHAPES.length}`,
     );
   },
 };
 
 /**
- * One complete cycle: open, build, diverge, undo a few, save/reopen, unwind,
- * rewind. Returns how many entries of each variant the restored stack held.
+ * One complete cycle: open, build, diverge, undo a few, save/inspect/reopen,
+ * unwind, rewind. Returns how many entries of each command category and
+ * persisted HistoryShape the saved/restored stack held.
  */
 async function runIteration(
   ctx: ScenarioContext,
   iteration: number,
   iterations: number,
   saveDir: string,
-): Promise<Map<UndoVariant, number>> {
+): Promise<IterationCoverage> {
   const tag = `#${iteration}`;
   const fixture = fuzzFixture();
   const history: string[] = [];
@@ -664,19 +742,16 @@ async function runIteration(
   };
 
   const { stripped } = await loadFixtureWithoutUndoHistory(ctx, fixture);
-  if (!(await disableAutoSave(ctx))) {
-    throw new Error(
-      'could not disable auto-save; a save mutates live state with no undo entry and would ' +
-        'desync the model (see disableAutoSave in scenarios/common.ts)',
-    );
-  }
-
-  const persistLimit = await ctx.eval<number>(`
-    const config = window.__E2E_TEST__.projectStore.getState().config;
-    return config && config.general && typeof config.general.undo_persist_limit === 'number'
-      ? config.general.undo_persist_limit
-      : 20;
-  `);
+  const minPersistLimit = Math.max(COVERAGE_STEPS.length, replay?.steps.length ?? 0);
+  const persistConfig = await ensurePersistLimit(ctx, minPersistLimit);
+  const persistLimit = persistConfig.effective;
+  try {
+    if (!(await disableAutoSave(ctx))) {
+      throw new Error(
+        'could not disable auto-save; a save mutates live state with no undo entry and would ' +
+          'desync the model (see disableAutoSave in scenarios/common.ts)',
+      );
+    }
 
   await injectOracle(ctx);
   const init = await initModel(ctx);
@@ -919,7 +994,12 @@ async function runIteration(
   // Empty when replaying: the trace supplies every move, and running the plan as
   // well would make the replay something other than the cycle it came from.
   for (const plan of replay ? [] : COVERAGE_STEPS) {
-    const lineIdsBefore = plan.remembers ? digest.s.map((entry) => entry[0]) : [];
+    const lineIdsBefore =
+      plan.remembers === 'target' || plan.remembers === 'spare'
+        ? digest.s.map((entry) => entry[0])
+        : [];
+    const sectionIdsBefore =
+      plan.remembers === 'caveSection' ? await readCaveSectionIds(ctx) : [];
     const built = plan.build(ctx, digest, memo);
     if (built === null) {
       note(`${tag} ${plan.name} -> NOT BUILDABLE`);
@@ -927,7 +1007,7 @@ async function runIteration(
       if (plan.guaranteed) {
         fail(
           `coverage step ${plan.name} could not be built, so the plan cannot promise ` +
-            `${plan.variant}`,
+            `${plan.category} (${plan.shapes.join(', ')})`,
           `  purpose: ${plan.purpose}`,
         );
       }
@@ -938,17 +1018,30 @@ async function runIteration(
     // Only after a step that actually pushed an entry - which is what the
     // `continue`s in the extracted body used to guarantee positionally.
     if (plan.remembers && pushed === 1) {
-      const fresh = digest.s.map((entry) => entry[0]).filter((id) => !lineIdsBefore.includes(id));
-      const created = fresh[0];
-      if (fresh.length !== 1 || created === undefined) {
-        fail(
-          `${plan.name} added ${fresh.length} line(s); the plan needs exactly one to hold on to`,
-          `  before=${JSON.stringify(lineIdsBefore.slice(-8))} ` +
-            `after=${JSON.stringify(digest.s.map((entry) => entry[0]).slice(-8))}`,
-        );
+      if (plan.remembers === 'caveSection') {
+        const after = await readCaveSectionIds(ctx);
+        const fresh = after.filter((id) => !sectionIdsBefore.includes(id));
+        const created = fresh[0];
+        if (fresh.length !== 1 || created === undefined) {
+          fail(
+            `${plan.name} added ${fresh.length} cave section(s); the plan needs exactly one to hold on to`,
+            `  before=${JSON.stringify(sectionIdsBefore)} after=${JSON.stringify(after)}`,
+          );
+        }
+        memo.caveSectionId = created;
+      } else {
+        const fresh = digest.s.map((entry) => entry[0]).filter((id) => !lineIdsBefore.includes(id));
+        const created = fresh[0];
+        if (fresh.length !== 1 || created === undefined) {
+          fail(
+            `${plan.name} added ${fresh.length} line(s); the plan needs exactly one to hold on to`,
+            `  before=${JSON.stringify(lineIdsBefore.slice(-8))} ` +
+              `after=${JSON.stringify(digest.s.map((entry) => entry[0]).slice(-8))}`,
+          );
+        }
+        if (plan.remembers === 'target') memo.createdLineId = created;
+        else memo.spareLineId = created;
       }
-      if (plan.remembers === 'target') memo.createdLineId = created;
-      else memo.spareLineId = created;
     }
   }
 
@@ -1053,6 +1146,8 @@ async function runIteration(
    * indivisible move. Splitting it would let a shrink produce a candidate that
    * saved without reopening, which is not a state the app can be in.
    */
+  const persisted: { report: PersistedHistoryReport | null } = { report: null };
+
   const crossBoundary = async (): Promise<void> => {
     const savePath = path.join(saveDir, `cycle-${iteration}.stalx`);
     await bumpEpoch(ctx);
@@ -1075,6 +1170,32 @@ async function runIteration(
     }
     record(saveRes);
     ctx.metric('saves');
+
+    // Check that the atomic writer left no staging temp beside the saved file.
+    const leftovers = fs.readdirSync(saveDir).filter(isLeftoverTempName);
+    if (leftovers.length > 0) {
+      fail(
+        'saveProject left write-staging temp file(s) behind',
+        `  dir=${saveDir} files=${JSON.stringify(leftovers)}`,
+      );
+    }
+
+    // White-box inspect the saved `.stalx` v2 history JSON on disk.
+    const report = inspectPersistedHistoryFile(savePath);
+    persisted.report = report;
+    if (report.issues.length > 0) {
+      fail(
+        'persisted .stalx v2 history entries have wire-format issue(s)',
+        report.issues.map((issue) => `  ${issue}`).join('\n'),
+      );
+    }
+    if (report.undoCount !== cursor || report.redoCount !== top - cursor) {
+      fail(
+        'saved .stalx v2 history counts do not match the in-session stacks',
+        `  on disk: undo=${report.undoCount} redo=${report.redoCount}; ` +
+          `expected undo=${cursor} redo=${top - cursor}`,
+      );
+    }
 
     startingMove(`${tag} close/reopen`);
     const closed = (await ctx.callAction('project', 'closeProject', [])) as {
@@ -1203,7 +1324,7 @@ async function runIteration(
   if (!replay) ctx.metric('renumberedLines');
 
   // -----------------------------------------------------------------------
-  // 5. Read the restored stacks: which entry sits at which depth.
+  // 5. Read the restored stacks and cross-check against the persisted .stalx v2 JSON.
   // -----------------------------------------------------------------------
   const restoredUndo = await readStack(ctx, 'getUndoStack');
   const restoredRedo = await readStack(ctx, 'getRedoStack');
@@ -1216,55 +1337,89 @@ async function runIteration(
   }
   fillEntryTypes(restoredUndo, restoredRedo);
 
-  const covered = new Map<UndoVariant, number>();
+  // `get_undo_stack` / `get_redo_stack` list index 0 = next-to-consume, while
+  // `.stalx` v2 `history.{undo,redo}` store oldest-first / furthest-first.
+  const savedReport = persisted.report;
+  if (savedReport !== null) {
+    const restoredUndoKinds = [...restoredUndo].reverse().map((item) => item.commandType);
+    const restoredRedoKinds = [...restoredRedo].reverse().map((item) => item.commandType);
+    if (
+      JSON.stringify(restoredUndoKinds) !== JSON.stringify(savedReport.undoKinds) ||
+      JSON.stringify(restoredRedoKinds) !== JSON.stringify(savedReport.redoKinds)
+    ) {
+      fail(
+        'restored IPC stack commandTypes disagree with the persisted .stalx v2 history entries',
+        `  disk undo=${JSON.stringify(savedReport.undoKinds)} vs ipc=${JSON.stringify(restoredUndoKinds)}\n` +
+          `  disk redo=${JSON.stringify(savedReport.redoKinds)} vs ipc=${JSON.stringify(restoredRedoKinds)}`,
+      );
+    }
+  }
+
+  const coveredCategories = new Map<CommandCategory, number>();
   const unmapped: string[] = [];
   for (let depth = 1; depth <= top; depth++) {
     const commandType = entryType[depth];
     if (!commandType) fail(`no restored history item for depth ${depth}`);
-    const variant = VARIANT_BY_COMMAND_TYPE[commandType];
-    if (!variant) {
+    const category = CATEGORY_BY_COMMAND_TYPE[commandType];
+    if (!category) {
       unmapped.push(commandType);
       continue;
     }
-    covered.set(variant, (covered.get(variant) ?? 0) + 1);
+    coveredCategories.set(category, (coveredCategories.get(category) ?? 0) + 1);
   }
   if (unmapped.length > 0) {
     fail(
-      `restored undo entries carry commandType(s) VARIANT_BY_COMMAND_TYPE does not know: ` +
+      `restored undo entries carry commandType(s) CATEGORY_BY_COMMAND_TYPE does not know: ` +
         `${JSON.stringify([...new Set(unmapped)])}`,
-      '  the map is transcribed from src-tauri/src/core/state/undo_capture.rs; re-check it',
+      '  the map is pinned against src-tauri/crates/core/src/core/undo/history_item.rs::command_kind',
     );
   }
+
+  const coveredShapes: Map<HistoryShape, number> =
+    savedReport !== null ? new Map(savedReport.shapeCounts) : new Map();
+
   // The COVERAGE oracle asserts the PLAN's promise, so it does not apply to a
   // replayed subsequence - a shrink's whole job is to remove steps it can.
-  const missingGuaranteed = replay
-    ? []
-    : GUARANTEED_VARIANTS.filter((variant) => !covered.has(variant));
-  if (missingGuaranteed.length > 0) {
-    fail(
-      `the restored stack is missing UndoData variant(s) the plan guarantees: ` +
-        `${JSON.stringify(missingGuaranteed)}`,
-      `  present: ${JSON.stringify([...covered.keys()])}\n` +
-        '  a guaranteed step either failed or no-opped; see the action history above',
-    );
+  if (!replay) {
+    const missingCategories = GUARANTEED_CATEGORIES.filter((cat) => !coveredCategories.has(cat));
+    if (missingCategories.length > 0) {
+      fail(
+        `the restored stack is missing live command category(ies) the plan guarantees: ` +
+          `${JSON.stringify(missingCategories)}`,
+        `  present: ${JSON.stringify([...coveredCategories.keys()])}\n` +
+          '  a guaranteed step either failed or no-opped; see the action history above',
+      );
+    }
+    const missingShapes = GUARANTEED_HISTORY_SHAPES.filter((shape) => !coveredShapes.has(shape));
+    if (missingShapes.length > 0) {
+      fail(
+        `the saved .stalx v2 history JSON is missing guaranteed HistoryEntry/Changeset shape(s): ` +
+          `${JSON.stringify(missingShapes)}`,
+        `  present: ${JSON.stringify([...coveredShapes.keys()].sort())}\n` +
+          '  check persistedHistory.ts against the saved history entries',
+      );
+    }
   }
-  for (const variant of PLANNED_VARIANTS) {
-    if (covered.has(variant)) continue;
-    ctx.metric(`variantMissing:${variant}`);
-    ctx.log(`${tag} variant ${variant} was not reachable on ${fixture} this iteration`);
+  for (const category of PLANNED_CATEGORIES) {
+    if (coveredCategories.has(category)) continue;
+    ctx.metric(`categoryMissing:${category}`);
+    ctx.log(`${tag} category ${category} was not reachable on ${fixture} this iteration`);
+  }
+  for (const shape of PLANNED_HISTORY_SHAPES) {
+    if (coveredShapes.has(shape)) continue;
+    ctx.metric(`shapeMissing:${shape}`);
+    ctx.log(`${tag} shape ${shape} was not reachable on ${fixture} this iteration`);
   }
   note(
     `${tag} restored stacks: undo=${restoredUndo.length} redo=${restoredRedo.length}, ` +
-      `entries=${JSON.stringify(entryType.slice(1))}`,
+      `entries=${JSON.stringify(entryType.slice(1))}, shapes=${coveredShapes.size}`,
   );
 
   // -----------------------------------------------------------------------
   // 6. Walk the whole RESTORED history: all the way down, all the way back up.
   // -----------------------------------------------------------------------
   // No wedge escape any more: `walk` throws on a refused move, so the unwind
-  // reaches depth 0 and the rewind reaches the summit, or the run fails. The
-  // `unwindWedged` / `deepestWedge` / `rewindWedged` metrics went with finding
-  // 13's tolerance.
+  // reaches depth 0 and the rewind reaches the summit, or the run fails.
   const summit = top;
   while (cursor > 0) await walk('undo', 'unwind');
   while (cursor < summit) await walk('redo', 'rewind');
@@ -1279,5 +1434,8 @@ async function runIteration(
   // cycles are independent has nothing useful in the earlier ones.
   if (traceOut) dumpTrace(null, traceOut);
 
-  return covered;
+  return { categories: coveredCategories, shapes: coveredShapes };
+  } finally {
+    await restorePersistLimit(ctx, persistConfig.previous);
+  }
 }
