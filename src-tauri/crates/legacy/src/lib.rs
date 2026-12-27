@@ -27,6 +27,9 @@
 //!   planned. `models/project/shots.rs` is release/0.6.0 1f41128eb's
 //!   (`tests/delete_closure_promotion.rs` carries its model tests).
 //!
+//! Removed since: the open for the app's own files, which memory-mapped them.
+//! Only [`open_path`] and [`open_bytes`] open files here, always as untrusted.
+//!
 //! The load heal also reports what it changed: the frozen
 //! `demote_double_anchoring_merges` and `redrive_offsets_after_load_reporting`
 //! return the merges they turned into loop closures, for

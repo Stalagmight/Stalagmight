@@ -10,7 +10,8 @@
 
 use libc::{c_int, SA_NODEFER, SA_ONSTACK, SA_RESETHAND, SA_SIGINFO, SIG_DFL, SIG_IGN};
 
-/// The flags std installs its handler with; anything else is not std's.
+/// The flags std installs its handler with. A handler missing either is not
+/// std's; any flag beyond them is kept.
 const STD_FLAGS: c_int = SA_SIGINFO | SA_ONSTACK;
 
 /// The two signals a bad memory access raises.
@@ -41,7 +42,7 @@ pub enum LeftAlone {
     NoHandler(FaultSignal),
     /// SIGSEGV and SIGBUS go to different handlers.
     TwoHandlers,
-    /// Installed without std's flags.
+    /// Installed without one of std's flags.
     OtherFlags(FaultSignal, c_int),
     /// Blocks more signals than std's handler does.
     BlocksMore(FaultSignal),
@@ -318,6 +319,18 @@ mod tests {
                 assert_eq!(writes, [], "{outcome:?} must not write");
             }
         }
+    }
+
+    #[test]
+    fn flags_beyond_stds_are_kept() {
+        let more = Disposition {
+            flags: STD_FLAGS | libc::SA_RESTART,
+            ..STD
+        };
+        let (_, writes) = run(Ok(more), Ok(more), |_| Ok(()));
+        let wanted = more.flags | SA_NODEFER | SA_RESETHAND;
+        assert_eq!(writes.len(), 2);
+        assert!(writes.iter().all(|(_, d)| d.flags == wanted), "{writes:?}");
     }
 
     #[test]

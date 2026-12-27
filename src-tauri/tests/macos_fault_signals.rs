@@ -6,6 +6,8 @@
 //! `SA_RESETHAND` back, so how the child ends is the only proof there is.
 //! Without libtest, because libtest runs tests on spawned threads and one case
 //! has to overflow the main thread's stack.
+//!
+//! The last case starts the app itself, to prove that it makes the call.
 
 fn main() {
     #[cfg(target_os = "macos")]
@@ -20,8 +22,10 @@ fn main() {
     reason = "the cases crash on purpose, and the parent is a small test runner"
 )]
 mod macos {
+    use std::io::{BufRead, BufReader};
     use std::os::unix::process::ExitStatusExt;
     use std::process::{Command, ExitStatus, Stdio};
+    use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
     use stalagmight_lib::fault_signals::{harden, FaultSignal, LeftAlone, Outcome};
@@ -118,25 +122,35 @@ mod macos {
                 _ => filters.push(arg),
             }
         }
-        let selected = CASES.iter().filter(|case| {
+        let selected = |name: &str| {
             !ignored
-                && (filters.is_empty() || filters.iter().any(|f| case.name.contains(f.as_str())))
-                && !skips.iter().any(|s| case.name.contains(s.as_str()))
-        });
+                && (filters.is_empty() || filters.iter().any(|f| name.contains(f.as_str())))
+                && !skips.iter().any(|s| name.contains(s.as_str()))
+        };
         let mut passed = true;
-        for case in selected {
-            if list {
-                println!("{}: test", case.name);
-                continue;
+        let mut test = |name: &str, run: &dyn Fn() -> Result<String, String>| {
+            if !selected(name) {
+                return;
             }
-            match run(case) {
-                Ok(how) => println!("test {} ... ok ({how})", case.name),
+            if list {
+                println!("{name}: test");
+                return;
+            }
+            match run() {
+                Ok(how) => println!("test {name} ... ok ({how})"),
                 Err(why) => {
                     passed = false;
-                    println!("test {} ... FAILED\n{why}", case.name);
+                    println!("test {name} ... FAILED\n{why}");
                 }
             }
+        };
+        for case in &CASES {
+            test(case.name, &|| run(case));
         }
+        test(
+            "the_app_hardens_its_handler_as_it_starts",
+            &app_hardens_on_start,
+        );
         passed
     }
 
@@ -174,6 +188,36 @@ mod macos {
         let ended = child.wait_with_output().expect("collect the child");
         let stderr = String::from_utf8_lossy(&ended.stderr).into_owned();
         Some((ended.status, stderr))
+    }
+
+    /// Start the real app in an empty home folder and wait for the line it logs
+    /// about its handler, which comes before it opens a window.
+    fn app_hardens_on_start() -> Result<String, String> {
+        let home = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let mut app = Command::new(env!("CARGO_BIN_EXE_stalagmight"))
+            .env("HOME", home.path())
+            .env_remove("RUST_LOG")
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let stderr = app.stderr.take().ok_or("no stderr")?;
+        let (send, lines) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if line.contains("Fault signals:") && send.send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        let line = lines.recv_timeout(DEADLINE);
+        // Its home folder is thrown away with it.
+        app.kill().map_err(|e| e.to_string())?;
+        app.wait().map_err(|e| e.to_string())?;
+        match line {
+            Ok(line) if line.contains("ends the app") => Ok("logged".to_owned()),
+            Ok(line) => Err(format!("the app did not harden its handler: {line}")),
+            Err(_) => Err("the app never said what it did about its handler".to_owned()),
+        }
     }
 
     fn died_of(status: ExitStatus, signal: i32) -> Result<(), String> {

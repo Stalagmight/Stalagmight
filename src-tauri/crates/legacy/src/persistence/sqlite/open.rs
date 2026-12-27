@@ -60,8 +60,8 @@ impl Database {
         Ok(db)
     }
 
-    /// [`Self::open_existing`] for a file from an untrusted source, e.g. a server
-    /// upload. Callers must pass a private COPY: this runs the same forward
+    /// Open an existing file from an untrusted source, e.g. a server upload.
+    /// Callers must pass a private COPY: this runs the same forward
     /// migrations, which write to the file.
     ///
     /// The file can carry its own schema, so before anything reads it the

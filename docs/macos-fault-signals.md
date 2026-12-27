@@ -34,11 +34,12 @@ or SIGSEGV. A stack overflow is still reported as before, because the handler ru
 then. The app cannot be kept alive in this state, since its own code is gone; unsaved work
 is lost either way.
 
-`harden()` changes both handlers or neither. It leaves them alone, and logs a warning, when
-either one is not std's: not installed, different for the two signals, missing std's flags,
-blocking other signals, or belonging to a library (`dladdr` compares the binary the handler
-is in with ours, which works in a stripped build). The result is logged once logging runs,
-as a line starting `Fault signals:`.
+`harden()` writes nothing unless both handlers are std's. It leaves them alone, and logs a
+warning, when either one is not: not installed, different for the two signals, missing std's
+flags, blocking other signals, or belonging to a library (`dladdr` compares the binary the
+handler is in with ours, which works in a stripped build). If the kernel then refuses one of
+the two writes, the other still stands, and that is a warning too. The result is logged once
+logging runs, as a line starting `Fault signals:`.
 
 Windows has no such signals, and Linux does not loop.
 
@@ -48,8 +49,9 @@ Windows has no such signals, and Linux does not loop.
   with unit tests that run on Linux and macOS.
 - `src-tauri/tests/macos_fault_signals.rs` crashes real child processes on macOS and checks
   how each one ended. It has its own `main` (`harness = false`), because libtest runs tests
-  on spawned threads and one case overflows the main thread's stack. The macOS CI job runs
-  it through `scripts/test-rust-ci.sh focused`.
+  on spawned threads and one case overflows the main thread's stack. One case starts the
+  app itself and waits for its `Fault signals:` line, so `run()` cannot lose the call
+  unnoticed. The macOS CI job runs it through `scripts/test-rust-ci.sh focused`.
 
   ```bash
   TELEMETRY_ENDPOINT=http://localhost/dummy cargo test --manifest-path src-tauri/Cargo.toml \

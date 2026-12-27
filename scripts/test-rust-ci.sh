@@ -35,6 +35,7 @@ case "${1:-}" in
           a_worker_thread_stack_overflow_is_still_reported
           a_library_handler_is_left_alone
           a_handler_that_blocks_other_signals_is_left_alone
+          the_app_hardens_its_handler_as_it_starts
         )
         ;;
       Windows)
