@@ -119,7 +119,17 @@ export function useNetworkStatus() {
     const poll = async () => {
       try {
         const online = await invokeIpc<boolean>('get_network_status', undefined, { purpose: 'check network status' });
-        if (online) goOnline();
+        if (online) {
+          goOnline();
+        } else if (
+          (typeof navigator === 'undefined' || navigator.onLine) &&
+          offlineReasonRef.current === 'browser-offline'
+        ) {
+          // Mirror handleBrowserOnline: if the OS is online (e.g. reconnected
+          // without a window 'online' event) while the backend probe still fails,
+          // upgrade from generic "Offline" to the blocked-imagery hint.
+          goOffline('unknown');
+        }
       } catch {
         // Still offline
       }
@@ -129,5 +139,5 @@ export function useNetworkStatus() {
     const intervalId = setInterval(poll, 10000);
 
     return () => clearInterval(intervalId);
-  }, [isOnline, goOnline]);
+  }, [isOnline, goOnline, goOffline]);
 }

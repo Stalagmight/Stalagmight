@@ -12,7 +12,14 @@ vi.mock('../../utils/uiScale', () => ({
 
 function Harness() {
   useUiScale();
-  return <div data-testid="ui-surface" />;
+  return (
+    <div>
+      <div data-testid="ui-surface" />
+      <div className="maplibregl-canvas-container">
+        <canvas data-testid="map-canvas" />
+      </div>
+    </div>
+  );
 }
 
 describe('useUiScale', () => {
@@ -39,6 +46,25 @@ describe('useUiScale', () => {
     expect(pinchEvent.defaultPrevented).toBe(true);
   });
 
+  it('prevents ctrl+wheel on non-map elements even when a child calls stopPropagation (#833)', () => {
+    const { getByTestId } = render(<Harness />);
+    const surface = getByTestId('ui-surface');
+
+    const stopWheel = (e: WheelEvent) => e.stopPropagation();
+    surface.addEventListener('wheel', stopWheel);
+
+    const pinchEvent = new WheelEvent('wheel', {
+      deltaY: -8,
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    surface.dispatchEvent(pinchEvent);
+    surface.removeEventListener('wheel', stopWheel);
+
+    expect(pinchEvent.defaultPrevented).toBe(true);
+  });
+
   it('leaves plain wheel events unprevented so panels and tables still scroll', () => {
     const { getByTestId } = render(<Harness />);
     const surface = getByTestId('ui-surface');
@@ -54,15 +80,15 @@ describe('useUiScale', () => {
     expect(scrollEvent.defaultPrevented).toBe(false);
   });
 
-  it('runs in bubble phase so a map child listener sees the pinch before window prevents it', () => {
+  it('lets MapLibre canvas listeners see ctrl+wheel unprevented first, then prevents on bubble', () => {
     const order: string[] = [];
     const { getByTestId } = render(<Harness />);
-    const surface = getByTestId('ui-surface');
+    const canvas = getByTestId('map-canvas');
 
     const onChildWheel = (e: WheelEvent) => {
       order.push(`child:${e.defaultPrevented}`);
     };
-    surface.addEventListener('wheel', onChildWheel, { passive: false });
+    canvas.addEventListener('wheel', onChildWheel, { passive: false });
 
     const pinchEvent = new WheelEvent('wheel', {
       deltaY: -6,
@@ -70,8 +96,8 @@ describe('useUiScale', () => {
       bubbles: true,
       cancelable: true,
     });
-    surface.dispatchEvent(pinchEvent);
-    surface.removeEventListener('wheel', onChildWheel);
+    canvas.dispatchEvent(pinchEvent);
+    canvas.removeEventListener('wheel', onChildWheel);
 
     expect(order).toEqual(['child:false']);
     expect(pinchEvent.defaultPrevented).toBe(true);

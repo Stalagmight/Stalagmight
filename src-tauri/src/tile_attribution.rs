@@ -136,7 +136,11 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
 /// Read the credit from a provider's service-metadata or caption endpoint,
 /// sending `key_header` (name, key) with the request when given.
 fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<String, String> {
-    tracing::debug!(url = %url, "Fetching tile attribution");
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    tracing::debug!(host = %host, "Fetching tile attribution");
 
     // A key in a header rides along on a redirect, to whatever host it names
     // (reqwest strips only `Authorization` and `Cookie`), so a keyed request
@@ -166,11 +170,19 @@ fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<S
             ));
         }
 
-        response
-            .bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| format!("Failed to read attribution response: {}", e.without_url()))
+        crate::tile_network::read_body_limited(
+            response,
+            crate::tile_network::MAX_ATTRIBUTION_BODY_BYTES,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::tile_network::BodyReadError::Oversized { limit } => {
+                format!("Attribution response exceeded maximum size ({limit} bytes)")
+            }
+            crate::tile_network::BodyReadError::Transport(err) => {
+                format!("Failed to read attribution response: {}", err.without_url())
+            }
+        })
     })?;
 
     parse_copyright_text(&body)
@@ -575,5 +587,17 @@ mod tests {
             text.ends_with('\u{2026}'),
             "a clipped credit must not present itself as the whole list"
         );
+    }
+
+    #[test]
+    fn an_oversized_attribution_response_is_rejected() {
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            crate::tile_network::MAX_ATTRIBUTION_BODY_BYTES + 1
+        )
+        .into_bytes();
+        let server = crate::test_http::LoopbackServer::start(resp);
+        let err = fetch_copyright_text(&format!("{}/info?f=json", server.url()), None).unwrap_err();
+        assert!(err.contains("maximum size"), "unexpected error: {err}");
     }
 }

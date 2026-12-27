@@ -45,22 +45,32 @@ export function useUiScale(): void {
 
     // Windows WebView2 enables `IsPinchZoomEnabled` (#833) so precision-touchpad
     // pinch gestures reach MapLibre as synthetic `ctrlKey` wheel events. Any
-    // `ctrlKey` wheel event that reaches `window` unconsumed (e.g. pinching over
-    // sidebars, toolbars, or dialogs) must be prevented here so WebView2 does
-    // not apply native page-scale zoom to the app chrome. Registered in bubble
-    // phase without `stopPropagation` so MapLibre's `.maplibregl-canvas-container`
-    // listener handles map pinches first.
-    const onWheel = (event: WheelEvent) => {
+    // `ctrlKey` wheel event outside MapLibre's `.maplibregl-canvas-container`
+    // (sidebars, toolbars, dialogs, or wheel-stopping popovers like
+    // `LegendCogPopover`) is prevented in capture phase so a child's
+    // `stopPropagation()` cannot leak page-scale zoom to WebView2. Events
+    // inside `.maplibregl-canvas-container` reach MapLibre untouched first,
+    // with the bubble-phase listener as a safety net if unconsumed.
+    const onWheelCapture = (event: WheelEvent) => {
+      if (!event.ctrlKey) return;
+      if (event.target instanceof Element && event.target.closest('.maplibregl-canvas-container')) {
+        return;
+      }
+      event.preventDefault();
+    };
+    const onWheelBubble = (event: WheelEvent) => {
       if (event.ctrlKey) {
         event.preventDefault();
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('wheel', onWheelCapture, { capture: true, passive: false });
+    window.addEventListener('wheel', onWheelBubble, { passive: false });
     return () => {
       window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('wheel', onWheel);
+      window.removeEventListener('wheel', onWheelCapture, { capture: true });
+      window.removeEventListener('wheel', onWheelBubble);
       window.removeEventListener('resize', onResize);
     };
   }, []);

@@ -45,9 +45,11 @@ pub mod tile_attribution;
 mod tile_network;
 pub use stalagmight_core::tile_providers;
 pub use stalagmight_persistence::tilemap_cache;
-pub(crate) use tile_network::{fetch_tile_from_network, fetch_tilemap, TileTransportCause};
 #[cfg(test)]
-use tile_network::{is_retryable_cause, read_cache_policy};
+use tile_network::read_cache_policy;
+pub(crate) use tile_network::{
+    fetch_tile_from_network, fetch_tilemap, is_retryable_cause, TileTransportCause,
+};
 /// Linux-only WebKit memory-pressure wiring (see the module docs and the
 /// patched wry fork: <https://github.com/Stalagmight/wry>).
 #[cfg(target_os = "linux")]
@@ -391,6 +393,9 @@ pub(crate) struct TileFetchError {
     status: Option<u16>,
     /// Typed cause when `status` is `None`.
     cause: Option<TileTransportCause>,
+    /// Whether this failure is worth retrying (false for HTTP statuses, TLS
+    /// failures, redirect loops, and request builder errors).
+    retryable: bool,
 }
 
 impl TileFetchError {
@@ -399,10 +404,19 @@ impl TileFetchError {
     }
 
     pub(crate) fn transport_with_cause(cause: TileTransportCause, message: String) -> Self {
+        Self::transport_with_cause_retryable(cause, is_retryable_cause(cause), message)
+    }
+
+    pub(crate) fn transport_with_cause_retryable(
+        cause: TileTransportCause,
+        retryable: bool,
+        message: String,
+    ) -> Self {
         Self {
             message,
             status: None,
             cause: Some(cause),
+            retryable,
         }
     }
 
@@ -411,6 +425,7 @@ impl TileFetchError {
             message,
             status: Some(code),
             cause: None,
+            retryable: false,
         }
     }
 
@@ -426,12 +441,17 @@ impl TileFetchError {
         self.cause
     }
 
+    pub(crate) fn is_retryable(&self) -> bool {
+        self.retryable
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(status: Option<u16>) -> Self {
         Self {
             message: format!("test failure {status:?}"),
             status,
             cause: status.is_none().then_some(TileTransportCause::Unknown),
+            retryable: status.is_none(),
         }
     }
 
@@ -1524,7 +1544,9 @@ pub fn run() {
                         TileContact::Online | TileContact::Refused if tile_fetch_stats_notify.transition_to_online() => {
                             let _ = app_handle.emit("tile-transport-success", ());
                         }
-                        TileContact::TransportFailure(cause) if tile_fetch_stats_notify.transition_to_offline() => {
+                        TileContact::TransportFailure(cause)
+                            if tile_fetch_stats_notify.transition_to_offline(cause.code()) =>
+                        {
                             let _ = app_handle.emit(
                                 "tile-transport-error",
                                 tile_network::TileTransportErrorPayload { cause },
@@ -4171,6 +4193,22 @@ mod tests {
             output_content_type_for_format(ImageFormat::Jpeg),
             "image/jpeg"
         );
+    }
+
+    #[test]
+    fn test_tile_fetch_stats_offline_latch_emits_cause_upgrades_and_dedupes_repeats() {
+        let stats = TileFetchStats::new();
+        // Online -> Timeout emits once; repeated Timeout is deduped.
+        assert!(stats.transition_to_offline(TileTransportCause::Timeout.code()));
+        assert!(!stats.transition_to_offline(TileTransportCause::Timeout.code()));
+        // Cause change while already offline (e.g. Timeout -> Tls) re-emits so
+        // the UI can upgrade to the HTTPS-scanning hint, then dedupes repeats.
+        assert!(stats.transition_to_offline(TileTransportCause::Tls.code()));
+        assert!(!stats.transition_to_offline(TileTransportCause::Tls.code()));
+        // Recovery re-arms online -> offline; repeated online is deduped.
+        assert!(stats.transition_to_online());
+        assert!(!stats.transition_to_online());
+        assert!(stats.transition_to_offline(TileTransportCause::Timeout.code()));
     }
 
     // === is_retryable_cause tests ===

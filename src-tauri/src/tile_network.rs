@@ -38,6 +38,19 @@ pub(crate) const TILE_FETCH_MAX_RETRIES: u32 = 2;
 pub(crate) const TILE_FETCH_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(200), Duration::from_millis(500)];
 
+/// Maximum response body size for a single raster tile (10 MiB, matching the
+/// previous `ureq` cap so a misbehaving proxy or endpoint cannot OOM the app).
+pub(crate) const MAX_TILE_BODY_BYTES: usize = 10 * 1024 * 1024;
+
+/// Maximum response body size for tilemap JSON (128x128 grid is ~33 KiB).
+pub(crate) const MAX_TILEMAP_BODY_BYTES: usize = 1024 * 1024;
+
+/// Maximum response body size for service-info / attribution JSON (a few KiB).
+pub(crate) const MAX_ATTRIBUTION_BODY_BYTES: usize = 1024 * 1024;
+
+/// Maximum redirects followed by unkeyed requests.
+const MAX_UNKEYED_REDIRECTS: usize = 10;
+
 /// Typed cause of a tile transport failure, emitted on `tile-transport-error`
 /// so the UI can distinguish browser-offline from TLS/firewall/antivirus blocks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -49,6 +62,52 @@ pub(crate) enum TileTransportCause {
     Refused,
     Dropped,
     Unknown,
+}
+
+impl TileTransportCause {
+    /// Non-zero discriminant stored in `TileFetchStats`'s atomic offline latch.
+    pub(crate) const fn code(self) -> u8 {
+        match self {
+            Self::Timeout => 1,
+            Self::Tls => 2,
+            Self::Dns => 3,
+            Self::Refused => 4,
+            Self::Dropped => 5,
+            Self::Unknown => 6,
+        }
+    }
+}
+
+/// Failure reading a bounded HTTP response body.
+pub(crate) enum BodyReadError {
+    Oversized { limit: usize },
+    Transport(reqwest::Error),
+}
+
+/// Stream a `reqwest::Response` body up to `max_bytes`, rejecting oversized
+/// responses upfront via `Content-Length` and while reading chunks.
+pub(crate) async fn read_body_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, BodyReadError> {
+    if let Some(len) = response.content_length() {
+        if len > max_bytes as u64 {
+            return Err(BodyReadError::Oversized { limit: max_bytes });
+        }
+    }
+
+    let initial_cap = response
+        .content_length()
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(max_bytes));
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = response.chunk().await.map_err(BodyReadError::Transport)? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(BodyReadError::Oversized { limit: max_bytes });
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// Event payload emitted on `tile-transport-error`.
@@ -74,9 +133,29 @@ pub(crate) fn tile_http_runtime() -> Result<&'static tokio::runtime::Runtime, St
         .map_err(Clone::clone)
 }
 
+fn is_https_downgrade(previous_scheme: &str, next_scheme: &str) -> bool {
+    previous_scheme.eq_ignore_ascii_case("https") && next_scheme.eq_ignore_ascii_case("http")
+}
+
+fn unkeyed_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= MAX_UNKEYED_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        if attempt
+            .previous()
+            .last()
+            .is_some_and(|prev| is_https_downgrade(prev.scheme(), attempt.url().scheme()))
+        {
+            return attempt.error("refusing https to http redirect downgrade");
+        }
+        attempt.follow()
+    })
+}
+
 fn build_tile_http_client(follow_redirects: bool) -> Result<reqwest::Client, String> {
     let redirect = if follow_redirects {
-        reqwest::redirect::Policy::limited(10)
+        unkeyed_redirect_policy()
     } else {
         reqwest::redirect::Policy::none()
     };
@@ -95,9 +174,14 @@ fn build_tile_http_client(follow_redirects: bool) -> Result<reqwest::Client, Str
 /// reachability requests.
 ///
 /// Two clients exist because redirect policy is per-client:
-/// - `follow_redirects = true`: unkeyed requests (Esri, public endpoints).
+/// - `follow_redirects = true`: unkeyed requests (Esri, public endpoints);
+///   follows up to 10 hops while refusing `https -> http` downgrades.
 /// - `follow_redirects = false`: header-keyed requests (e.g. TomTom), because
 ///   `reqwest` strips only `Authorization` and `Cookie` across redirects.
+///
+/// Note: OS system-proxy configuration and root CAs are snapshotted when the
+/// client is first initialized (standard trade-off for connection pooling);
+/// system proxy or CA changes take effect on next app launch.
 pub(crate) fn tile_http_client(follow_redirects: bool) -> Result<&'static reqwest::Client, String> {
     static UNKEYED: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
     static KEYED: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -158,8 +242,9 @@ fn any_in_tree(
             .and_then(std::io::Error::get_ref)
         {
             pending.push(wrapped);
+        } else {
+            pending.extend(link.source());
         }
-        pending.extend(link.source());
     }
     false
 }
@@ -254,8 +339,11 @@ fn classify_reqwest_error(
     provider: &tile_providers::TileProvider,
 ) -> TileFetchError {
     let cause = transport_cause(&err);
+    // Redirect loops / downgrade refusals and builder errors are deterministic
+    // and must not trigger retry amplification.
+    let retryable = !err.is_redirect() && !err.is_builder() && is_retryable_cause(cause);
     let message = provider.redact(&format!("Network error: {}", err.without_url()));
-    TileFetchError::transport_with_cause(cause, message)
+    TileFetchError::transport_with_cause_retryable(cause, retryable, message)
 }
 
 /// The HTTP status an ArcGIS error body stands for, `None` for anything else.
@@ -399,11 +487,15 @@ pub(crate) fn fetch_tile_from_network(
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string);
 
-            let body = response
-                .bytes()
+            let body = read_body_limited(response, MAX_TILE_BODY_BYTES)
                 .await
-                .map(|b| b.to_vec())
-                .map_err(|e| classify_reqwest_error(e, tile_provider))?;
+                .map_err(|e| match e {
+                    BodyReadError::Oversized { limit } => TileFetchError::status(
+                        502,
+                        format!("Tile response exceeded maximum size ({limit} bytes)"),
+                    ),
+                    BodyReadError::Transport(err) => classify_reqwest_error(err, tile_provider),
+                })?;
 
             if let Some(err_status) = arcgis_error_status(&body) {
                 // Logged by code only: the body is the service's text.
@@ -442,8 +534,7 @@ pub(crate) fn fetch_tile_from_network(
                 return Ok(TileFetchResponse::Fetched(fetched));
             }
             Err(err) => {
-                let retryable = err.transport_cause().is_some_and(is_retryable_cause);
-                if attempt < TILE_FETCH_MAX_RETRIES && retryable {
+                if attempt < TILE_FETCH_MAX_RETRIES && err.is_retryable() {
                     tracing::debug!(
                         error = %err,
                         cause = ?err.transport_cause(),
@@ -511,11 +602,17 @@ pub(crate) fn fetch_tilemap(
             ));
         }
 
-        response
-            .bytes()
+        read_body_limited(response, MAX_TILEMAP_BODY_BYTES)
             .await
-            .map(|b| b.to_vec())
-            .map_err(|e| format!("Failed to read tilemap response: {}", e.without_url()))
+            .map_err(|e| match e {
+                BodyReadError::Oversized { limit } => {
+                    format!("Tilemap response exceeded maximum size ({limit} bytes)")
+                }
+                BodyReadError::Transport(err) => provider.redact(&format!(
+                    "Failed to read tilemap response: {}",
+                    err.without_url()
+                )),
+            })
     })?;
 
     let tilemap_response: TilemapResponse =
@@ -866,5 +963,65 @@ mod tests {
             cause_of_tree(&other_io, TransportFlags::default()),
             TileTransportCause::Unknown
         );
+    }
+
+    #[test]
+    fn https_downgrade_redirect_predicate_blocks_only_https_to_http() {
+        assert!(is_https_downgrade("https", "http"));
+        assert!(is_https_downgrade("HTTPS", "HTTP"));
+        assert!(!is_https_downgrade("https", "https"));
+        assert!(!is_https_downgrade("http", "http"));
+        assert!(!is_https_downgrade("http", "https"));
+    }
+
+    #[test]
+    fn redirect_loop_is_not_retried() {
+        let server = LoopbackServer::start(
+            b"HTTP/1.1 302 Found\r\nLocation: /loop\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                .to_vec(),
+        );
+        let provider = unkeyed_provider(&server.url());
+        let result = fetch_tile_from_network(&provider, 1, 0, 0, None, None);
+        assert!(result.is_err());
+        let seen = server.requests();
+        // 1 initial + up to MAX_UNKEYED_REDIRECTS hops = 11 max; retrying would
+        // amplify to 33 requests.
+        assert!(
+            seen.len() <= MAX_UNKEYED_REDIRECTS + 1,
+            "redirect loop should not be retried, got {} requests",
+            seen.len()
+        );
+    }
+
+    #[test]
+    fn oversized_tile_response_is_rejected_without_retries() {
+        // Test Content-Length upfront rejection (without having to send 10 MiB over loopback).
+        let cl_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            MAX_TILE_BODY_BYTES + 1
+        )
+        .into_bytes();
+        let cl_server = LoopbackServer::start(cl_resp);
+        let cl_provider = unkeyed_provider(&cl_server.url());
+        let cl_res = fetch_tile_from_network(&cl_provider, 1, 0, 0, None, None);
+        assert!(matches!(cl_res, Err(ref e) if e.to_string().contains("maximum size")));
+        assert_eq!(cl_server.requests().len(), 1);
+
+        // Also verify streaming rejection when Content-Length is omitted (EOF-delimited body).
+        let runtime = tile_http_runtime().unwrap();
+        let client = tile_http_client(true).unwrap();
+        let stream_server = LoopbackServer::start(
+            b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nConnection: close\r\n\r\n0123456789abcdef"
+                .to_vec(),
+        );
+        let res = runtime.block_on(async {
+            let resp = client
+                .get(format!("{}/stream", stream_server.url()))
+                .send()
+                .await
+                .unwrap();
+            read_body_limited(resp, 8).await
+        });
+        assert!(matches!(res, Err(BodyReadError::Oversized { limit: 8 })));
     }
 }

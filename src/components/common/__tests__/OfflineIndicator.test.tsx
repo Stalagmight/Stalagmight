@@ -86,4 +86,30 @@ describe('OfflineIndicator', () => {
     fireEvent.mouseLeave(indicator);
     expect(screen.queryByTestId('offline-indicator-tooltip')).toBeNull();
   });
+
+  it('wires aria-describedby, ignores prevented Escape, and closes immediately on unpin while hovered', () => {
+    useNetworkStore.setState({ isOnline: false, offlineReason: 'tls' });
+    render(<OfflineIndicator />);
+
+    const indicator = screen.getByTestId('offline-indicator');
+    const trigger = screen.getByTestId('offline-indicator-trigger');
+    expect(trigger).not.toHaveAttribute('aria-describedby');
+
+    fireEvent.mouseEnter(indicator);
+    fireEvent.click(trigger);
+    const tooltip = screen.getByTestId('offline-indicator-tooltip');
+    expect(tooltip.id).toBeTruthy();
+    expect(trigger).toHaveAttribute('aria-describedby', tooltip.id);
+
+    // An Escape already consumed by an upper modal/dialog must not unpin the tooltip.
+    const preventedEsc = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    preventedEsc.preventDefault();
+    window.dispatchEvent(preventedEsc);
+    expect(screen.getByTestId('offline-indicator-tooltip')).toBeInTheDocument();
+
+    // Clicking again while still hovered closes immediately instead of staying stuck on hover.
+    fireEvent.click(trigger);
+    expect(screen.queryByTestId('offline-indicator-tooltip')).toBeNull();
+    expect(trigger).not.toHaveAttribute('aria-describedby');
+  });
 });

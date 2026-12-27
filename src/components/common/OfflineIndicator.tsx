@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNetworkStore, type OfflineReason } from '../../store/networkStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
@@ -54,6 +54,7 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
   const { t } = useTranslation();
   const isOnline = useNetworkStore((s) => s.isOnline);
   const offlineReason = useNetworkStore((s) => s.offlineReason);
+  const detailId = useId();
   const [pinned, setPinned] = useState(false);
   const [hovered, setHovered] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -62,12 +63,15 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
     open: pinned,
     onDismiss: () => setPinned(false),
     contains: [wrapperRef],
+    survivesUnrelatedScroll: true,
   });
 
   useEffect(() => {
     if (!pinned) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPinned(false);
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setPinned(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -106,8 +110,16 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
         <button
           type="button"
           data-testid="offline-indicator-trigger"
-          onClick={() => setPinned((v) => !v)}
+          onClick={() => {
+            if (pinned) {
+              setPinned(false);
+              setHovered(false);
+            } else {
+              setPinned(true);
+            }
+          }}
           aria-expanded={showDetail}
+          aria-describedby={showDetail ? detailId : undefined}
           aria-label={isBlocked ? `${label} - ${t('map.imageryStatus.detailsAria')}` : label}
           className="flex items-center gap-2 px-3 py-1.5 bg-panel-90 border border-warning rounded text-warning-text text-sm shadow-sm hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
         >
@@ -125,6 +137,7 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
 
         {showDetail && (
           <div
+            id={detailId}
             role="tooltip"
             data-testid="offline-indicator-tooltip"
             className="pointer-events-none absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-4rem)] z-30 rounded border border-border bg-panel px-3 py-2 text-sm leading-snug text-text-primary shadow-lg"

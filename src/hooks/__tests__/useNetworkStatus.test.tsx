@@ -139,4 +139,24 @@ describe('useNetworkStatus', () => {
     expect(useNetworkStore.getState().isOnline).toBe(false);
     expect(useNetworkStore.getState().offlineReason).toBe('unknown');
   });
+
+  it('upgrades browser-offline to blocked-imagery during polling when browser is online but probe fails', async () => {
+    // Simulate OS already online while store still holds browser-offline (e.g.
+    // reconnected without a window 'online' event).
+    setBrowserOnline(true);
+    useNetworkStore.setState({
+      isOnline: false,
+      offlineReason: 'browser-offline',
+      tileReloadGeneration: 0,
+    });
+    mockInvokeIpc.mockResolvedValueOnce(false);
+
+    await act(async () => {
+      render(<Harness />);
+      await Promise.resolve();
+    });
+
+    expect(useNetworkStore.getState().isOnline).toBe(false);
+    expect(useNetworkStore.getState().offlineReason).toBe('unknown');
+  });
 });

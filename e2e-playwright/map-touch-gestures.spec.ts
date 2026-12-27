@@ -296,6 +296,28 @@ test.describe('Map touch gestures', () => {
       });
     });
 
+    // First prove React's invert_scroll effect is active: a plain wheel event
+    // (ctrlKey: false) with negative deltaY must now zoom OUT instead of in.
+    const beforePlainInverted = await getMapCamera(page);
+    await expect(async () => {
+      await page.evaluate(({ x, y }) => {
+        const canvas = document.querySelector('canvas.maplibregl-canvas');
+        if (!canvas) throw new Error('map canvas missing');
+        canvas.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: -120,
+          deltaMode: 0,
+          ctrlKey: false,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }));
+      }, { x: cx, y: cy });
+      await waitForMapIdle(page);
+      const afterPlain = await getMapCamera(page);
+      expect(afterPlain.zoom, 'plain wheel zooms out when invert_scroll is active').toBeLessThan(beforePlainInverted.zoom - 0.05);
+    }).toPass({ timeout: 5000 });
+
     const beforeInverted = await getMapCamera(page);
     await page.evaluate(({ x, y }) => {
       const canvas = document.querySelector('canvas.maplibregl-canvas');
