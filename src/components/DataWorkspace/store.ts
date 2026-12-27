@@ -8,6 +8,7 @@
  */
 import { create } from 'zustand';
 import { DATA_DEFAULT_HIDDEN } from './columnsMeta';
+import type { GridReturn } from './gridView';
 import type {
   DataColumnKey,
   FilterCondition,
@@ -15,9 +16,12 @@ import type {
   FocusRequest,
   QuickFilters,
   SearchState,
+  ShotDraft,
   SortState,
   TintMode,
 } from './types';
+import type { AppliedList } from './model/applied';
+import type { MatchSpot } from './toolbar/matchNav';
 
 export const MAP_PANE_MIN_WIDTH = 360;
 export const MAP_PANE_DEFAULT_WIDTH = 480;
@@ -84,14 +88,38 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   search: SearchState;
   /** Index into the current view's `matches` (-1 = none). */
   currentMatch: number;
-  /** Row the grid's active cell is on (survives mode switches / rebuilds). */
+  /** The find as it stood when Data was left: its pattern and the match it was
+   *  on (an edit made elsewhere gives that match another index). */
+  findLeftAt: { pattern: string; spot: MatchSpot | null } | null;
+  /** Bumped by Reapply: the filters (with the find's narrowing) and the sort run
+   *  when they are set, not after each edit (see model/applied.ts). */
+  filterRun: number;
+  sortRun: number;
+  /** What the shown list was last run on. Kept here so it also outlasts a mode
+   *  switch: an edit made in Survey does not empty the list left in Data. */
+  applied: AppliedList | null;
+  /** The cell the grid is on (survives mode switches / rebuilds). */
   activeRowKey: string | null;
+  /** The active column and the scroll position when Data was last left. */
+  gridReturn: GridReturn | null;
+  activeColKey: DataColumnKey | null;
   /** One-shot request for the grid to scroll to + activate a row. */
   focusRequest: FocusRequest | null;
   /** Rows the user navigated to (a link chip, the map, Back to Data) that the
    *  filters / collapse would hide: shown anyway, marked as revealed, until
    *  the filters change or the user dismisses them. */
   revealRowKeys: string[];
+  /** New shots typed into the grid and not saved yet (`draftActions.ts` is the
+   *  one writer). They outlive a mode switch, like the active row. */
+  drafts: ShotDraft[];
+  /** Shots just saved from the grid: the ones the filters hide are revealed. */
+  savedRowKeys: string[];
+  /** Line whose section menu is open; `toGrid` when a grid key or menu opened
+   *  it, so closing it gives the keyboard back to the grid. */
+  sectionMenu: { lineId: number; toGrid?: boolean } | null;
+  /** The line New Line just added (#920): every row of it shows, whatever the
+   *  filters / collapse / find would hide, for as long as `revealRowKeys` do. */
+  addedLineId: number | null;
   /** Follow the active row in the map pane (centre the map on it). */
   mapFollow: boolean;
   /** Set by "Open in Survey": Survey shows a "Back to Data" chip that
@@ -115,6 +143,9 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   removeCondition: (id: string) => void;
   clearFilters: () => void;
   setSort: (sort: SortState | null) => void;
+  reapplyFilters: () => void;
+  reapplySort: () => void;
+  setApplied: (applied: AppliedList | null) => void;
   toggleLineCollapsed: (lineId: number) => void;
   setCollapsedLines: (ids: number[]) => void;
   // search
@@ -123,14 +154,20 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   closeSearch: () => void;
   // navigation
   setActiveRowKey: (key: string | null) => void;
+  setGridReturn: (at: GridReturn | null) => void;
+  setActiveCell: (rowKey: string, colKey: DataColumnKey | null) => void;
   requestFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
   /** Reveal a row the filters hide (see revealRowKeys) and focus it. */
   revealAndFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
+  /** Dismiss every navigation reveal, the added line's rows included. */
   clearRevealed: () => void;
+  setSectionMenu: (menu: { lineId: number; toGrid?: boolean } | null) => void;
+  /** Show all of a line just added and make its first row the active one. */
+  showAddedLine: (lineId: number, firstRowKey: string) => void;
   setMapFollow: (on: boolean) => void;
   setReturnToData: (v: { rowKey: string } | null) => void;
   /** Clear everything project-specific (filters, search, sort, collapse,
-   *  active row, return chip). The persisted view is kept. */
+   *  active row and position, return chip). The persisted view is kept. */
   resetForProject: () => void;
 }
 
@@ -144,9 +181,19 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   collapsedLines: [],
   search: EMPTY_SEARCH,
   currentMatch: -1,
+  findLeftAt: null,
+  filterRun: 0,
+  sortRun: 0,
+  applied: null,
   activeRowKey: null,
+  gridReturn: null,
+  activeColKey: null,
   focusRequest: null,
   revealRowKeys: [],
+  drafts: [],
+  savedRowKeys: [],
+  sectionMenu: null,
+  addedLineId: null,
   mapFollow: true,
   returnToData: null,
 
@@ -172,7 +219,11 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   removeCondition: (id) =>
     set((s) => ({ filters: { ...s.filters, conditions: s.filters.conditions.filter((c) => c.id !== id) } })),
   clearFilters: () => set({ filters: EMPTY_FILTERS }),
-  setSort: (sort) => set({ sort }),
+  // Picking a sort always sorts, also the one that is on already.
+  setSort: (sort) => set((s) => ({ sort, sortRun: s.sortRun + 1 })),
+  reapplyFilters: () => set((s) => ({ filterRun: s.filterRun + 1 })),
+  reapplySort: () => set((s) => ({ sortRun: s.sortRun + 1 })),
+  setApplied: (applied) => set({ applied }),
   toggleLineCollapsed: (id) =>
     set((s) => ({
       collapsedLines: s.collapsedLines.includes(id)
@@ -186,13 +237,23 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   closeSearch: () => set((s) => ({ search: { ...s.search, open: false, replaceOpen: false }, currentMatch: -1 })),
 
   setActiveRowKey: (activeRowKey) => set({ activeRowKey }),
+  setGridReturn: (gridReturn) => set({ gridReturn }),
+  setActiveCell: (activeRowKey, activeColKey) => set({ activeRowKey, activeColKey }),
   requestFocus: (req) => set({ focusRequest: { ...req, nonce: ++focusNonce } }),
   revealAndFocus: (req) =>
     set((s) => ({
       revealRowKeys: s.revealRowKeys.includes(req.rowKey) ? s.revealRowKeys : [...s.revealRowKeys, req.rowKey],
       focusRequest: { ...req, nonce: ++focusNonce },
     })),
-  clearRevealed: () => set({ revealRowKeys: [] }),
+  clearRevealed: () => set({ revealRowKeys: [], addedLineId: null }),
+  showAddedLine: (lineId, firstRowKey) =>
+    set((s) => ({
+      addedLineId: lineId,
+      activeRowKey: firstRowKey,
+      // An id an undone line left behind may still be on the collapsed list.
+      collapsedLines: s.collapsedLines.filter((id) => id !== lineId),
+    })),
+  setSectionMenu: (sectionMenu) => set({ sectionMenu }),
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
   resetForProject: () =>
@@ -202,9 +263,17 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       collapsedLines: [],
       search: EMPTY_SEARCH,
       currentMatch: -1,
+      findLeftAt: null,
+      applied: null,
       activeRowKey: null,
+      gridReturn: null,
+      activeColKey: null,
       focusRequest: null,
       revealRowKeys: [],
+      drafts: [],
+      savedRowKeys: [],
+      sectionMenu: null,
+      addedLineId: null,
       returnToData: null,
     }),
 }));

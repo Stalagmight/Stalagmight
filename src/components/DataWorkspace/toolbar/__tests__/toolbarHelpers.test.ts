@@ -3,7 +3,7 @@ import { exactMatchIndex, firstAtOrAfter, firstFromRow, reconcileCurrent, type M
 import { findShortcutOf } from '../useFindShortcuts';
 import { settleOutcome } from '../useReplace';
 import { patternKey } from '../useFindNavigation';
-import { sameFilters } from '../revealPolicy';
+import { sameFilters } from '../../model/filter';
 import { EMPTY_FILTERS } from '../../store';
 import type { ReplacePlan } from '../../model/replace';
 import type { DataCellEdit, DataColumnKey, SearchMatch } from '../../types';

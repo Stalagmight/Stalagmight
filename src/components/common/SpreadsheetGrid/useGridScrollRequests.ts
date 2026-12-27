@@ -8,15 +8,20 @@
  *  - `selectedRow` reacts when the number CHANGES (minimum scroll, active
  *    column kept), so it can't fight the grid's own navigation.
  *  - `scrollTo` reacts to a new `nonce` (so the same target can be re-fired),
- *    can name a column and centre the row, and makes that one cell the whole
- *    selection. It moves DOM focus to the grid only when nothing else is
- *    typing: `focus: true` forces it, `false` never, and by default only when
- *    focus is already in the grid or on <body> - a host find box keeps focus.
+ *    can name a column, centre the row or start from a scroll position the
+ *    host remembered, and makes that one cell the whole selection. It moves
+ *    DOM focus to the grid only when nothing else is typing: `focus: true`
+ *    forces it, `false` never, and by default only when focus is already in
+ *    the grid or on <body> - a host find box keeps focus.
+ *
+ * A `scrollTo` at the cell being edited only scrolls: moving the focus would
+ * commit what is being typed.
  *
  * Out-of-range rows are ignored (a `scrollTo` nonce is still consumed).
  */
-import { useEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
-import type { GridScrollRequest, GridSelection } from './types';
+import { useEffect, useLayoutEffect, useRef, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react';
+import { HEADER_HEIGHT, ROW_HEIGHT, type GridScrollAlign, type GridScrollRequest, type GridSelection } from './types';
+import { revealOffset } from './gridGeometry';
 
 export interface GridScrollRequestDeps {
   selectedRow: number | null | undefined;
@@ -28,15 +33,19 @@ export interface GridScrollRequestDeps {
   setSelection: Dispatch<SetStateAction<GridSelection>>;
   /** Drop the "selected via the gutter" intent (Delete = clear, not delete rows). */
   clearRowIntent: () => void;
-  scrollRowIntoView: (row: number, align: 'auto' | 'center') => void;
+  scrollRowIntoView: (row: number, align: GridScrollAlign) => void;
   scrollColIntoView: (colIdx: number) => void;
   scrollRef: RefObject<HTMLDivElement | null>;
+  editingRef: RefObject<{ row: number; colKey: string } | null>;
+  /** The row count rows were just inserted at (null otherwise). `selectedRow` then
+   *  moves only because its row did, and must not take the active cell off the new one. */
+  holdSelectedRow: MutableRefObject<number | null>;
 }
 
 export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
   const {
     selectedRow, scrollTo, rowCount, colKeys, activeColKey, colIndexOf,
-    setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef,
+    setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef, editingRef, holdSelectedRow,
   } = deps;
 
   // External row selection: react only when the prop CHANGES (prev ref), so the
@@ -45,7 +54,9 @@ export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
   useEffect(() => {
     const prev = prevSelectedRow.current;
     prevSelectedRow.current = selectedRow;
-    if (selectedRow == null || selectedRow === prev) return;
+    const held = holdSelectedRow.current !== null && rowCount > holdSelectedRow.current;
+    holdSelectedRow.current = null;
+    if (held || selectedRow == null || selectedRow === prev) return;
     if (selectedRow < 0 || selectedRow >= rowCount) return;
     setSelection((prevSel) => {
       if (prevSel.active.row === selectedRow) return prevSel;
@@ -60,10 +71,11 @@ export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
     // active column, or the first one when it no longer exists).
     const key = colKeys.includes(activeColKey) ? activeColKey : colKeys[0];
     if (key !== undefined) scrollColIntoView(colIndexOf(key));
-  }, [selectedRow, rowCount, colKeys, activeColKey, colIndexOf, scrollColIntoView, scrollRowIntoView, setSelection, clearRowIntent]);
+  }, [selectedRow, rowCount, colKeys, activeColKey, colIndexOf, scrollColIntoView, scrollRowIntoView, setSelection, clearRowIntent, holdSelectedRow]);
 
+  // Before the next key is read, so it lands in the requested cell.
   const lastNonce = useRef<number | undefined>(undefined);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!scrollTo || scrollTo.nonce === lastNonce.current) return;
     lastNonce.current = scrollTo.nonce;
     const { row } = scrollTo;
@@ -71,12 +83,28 @@ export function useGridScrollRequests(deps: GridScrollRequestDeps): void {
     const named = scrollTo.colKey !== undefined && colKeys.includes(scrollTo.colKey);
     const colKey = named ? scrollTo.colKey : colKeys.includes(activeColKey) ? activeColKey : colKeys[0];
     if (colKey === undefined) return;
+    const editing = editingRef.current;
+    if (editing?.row === row && editing.colKey === colKey) {
+      scrollRowIntoView(row, scrollTo.align === 'center' ? 'center' : 'auto');
+      return;
+    }
     clearRowIntent();
     const cell = { row, colKey };
     setSelection({ anchor: cell, focus: cell, active: cell });
-    scrollRowIntoView(row, scrollTo.align === 'center' ? 'center' : 'auto');
-    if (named) scrollColIntoView(colIndexOf(colKey));
     const el = scrollRef.current;
+    const { align = 'auto', position } = scrollTo;
+    if (el && position) {
+      el.scrollLeft = position.left;
+      if (position.top !== undefined) el.scrollTop = position.top;
+    }
+    if (align !== 'none') {
+      // The virtualizer learns of the new `scrollTop` from the scroll event, too
+      // late for its own "is the row in view": ask the scroller itself.
+      if (el && position?.top !== undefined && align === 'auto') {
+        el.scrollTop = revealOffset(el.scrollTop, el.clientHeight - HEADER_HEIGHT, row * ROW_HEIGHT, (row + 1) * ROW_HEIGHT);
+      } else scrollRowIntoView(row, align);
+      if (named) scrollColIntoView(colIndexOf(colKey));
+    }
     if (!el) return;
     const ae = document.activeElement;
     const focus = scrollTo.focus ?? (!ae || ae === document.body || el.contains(ae));

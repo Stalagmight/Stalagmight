@@ -162,8 +162,24 @@ split; the dialog says so.
 
 ## Deleting a shot and splitting
 
-Deleting a shot in the middle of a line (one with at least three shots)
-opens the **Delete Shot** dialog. **Split Line** there opens **Delete Shot &
-Split Line**: name the two halves and click **Delete & Split**. **Shift
-Geometry** instead deletes the shot and shifts the rest of the line after
-it. Either way, one **Undo** brings the shot back.
+Deleting a shot in the middle of a line leaves a choice, so the **Delete Shot**
+dialog draws both results side by side:
+
+- **Split into two lines** (press **S**): the stations after the shot stay
+  where they are and become a line of their own. Name the two lines in the same
+  dialog.
+- **Close the gap** (press **G**): the line stays in one piece, and one side
+  moves up by the length of the shot. The station at the end of the shot leaves
+  the line, so a branch that starts there is no longer connected to it.
+
+Under each sketch the dialog lists what stays, what moves and how far, and
+which connections, loop closures, zero datums and comments go. Pick one and
+press **Enter**, or click **Delete and Split** or **Delete and Close Gap**.
+Several shots next to each other work the same way.
+
+There is nothing to choose for a shot at either end of the line, or for one
+that is exactly 0 m long with nothing else at its station. In a loop the gap
+cannot be closed; the dialog says so. A shot marked with a lock is part of an
+adjusted survey network and can't be deleted on its own: the menu, the
+**Delete** key and the shot's details say so. Either way, one **Undo** brings
+the shots back.

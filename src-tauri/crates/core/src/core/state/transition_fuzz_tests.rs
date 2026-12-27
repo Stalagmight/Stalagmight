@@ -341,6 +341,9 @@ fn operate(
                     shots,
                     cave_section_id: (!p.sections.is_empty() && rng.chance(0.3))
                         .then(|| p.sections[rng.below(p.sections.len())].id),
+                    // From the tag, not the stream: a draw here would shift
+                    // every later draw of a recorded seed.
+                    placement: tag.is_multiple_of(3).then_some([12.5, -40.25]),
                 },
             )
         }

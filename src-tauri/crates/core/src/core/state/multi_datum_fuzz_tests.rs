@@ -607,6 +607,7 @@ impl Chain {
                 direction: Some(SurveyDirection::In),
                 shots: shots(&mut rng, n),
                 cave_section_id: None,
+                placement: None,
             });
             assert!(r.success, "{:?}", r.error);
         }

@@ -13,12 +13,66 @@ and **Redo** work as usual.
 
 ## Enter and correct shots
 
-Choose **+ Add line** to enter a line. Placement opens the Survey map.
+Choose **+ Add line** to enter a line. Say which station it starts at in the
+[New line dialog](create-section-dialog.md#where-the-line-starts) and you never
+leave the table: it opens on the new line. In a project without lines, **Add
+line** and **Import file...** are in the middle of the table.
 For an existing line, use **Open in Survey** to add shots or change connections.
 
-To remove a shot, select its row label and press **Delete**. Review the
-confirmation before committing. Removing the only shot removes the line.
-Press **Delete** on a cell to clear an optional field. Required readings stay visible.
+### Add a shot you missed
+
+1. Go to the shot before the gap and press **Insert**, or **Alt+Down** on a
+   keyboard without that key. **Alt+Up** opens the new shot before it instead.
+   Both are also in the right-click menu.
+2. Type the readings, with **Tab** between them. **Depth In** already holds the
+   depth the shot above ends at, in grey italics: **Tab** past it to keep it, or
+   type over it. The cells marked `req` are needed.
+3. Press **Enter**. The shot is saved as one step for **Undo**, and the cursor
+   stays on it.
+
+**Enter** in a row that is not complete goes to the next reading it needs.
+**Insert** in a complete row saves it and opens another one right after it.
+**Escape** gives the row up; a row you typed nothing in goes away when you leave
+it.
+
+The new shot shows the names its stations will get: a station added inside a
+line takes the name before it and a letter (`7a`), so the stations after it keep
+their notebook names. The bar above the table says where the shot goes, what it
+still needs and, inside a line, the depth the next shot starts at. If you leave a
+row unfinished, the bar stays and leads back to it, also after a visit to another
+view. An unfinished row is not part of the project, so closing the project asks
+before it is dropped.
+
+### Copy a page of the notebook
+
+Press **Enter** after typing a reading of the last shot of a line, or choose
+**Add shots at end** in the line's menu. Each **Enter** then saves the shot and
+opens the next one. **Enter** on an empty row ends the line.
+
+In the rest of the table **Enter** goes to the next row that has the column you
+are in, so from a length to the next length, and after a run of **Tab** presses
+back to the column the run began in. It never goes on into the next line. The
+arrow keys still move one cell at a time.
+
+### Work on a whole line
+
+Right-click a line's header row, or use the button at its end, to add shots, open
+**Edit Line**, move the line to a section or delete it. On the keyboard, the menu
+key or **Shift+F10** opens the menu of the row you are on.
+
+### Remove and paste
+
+To delete a shot, select its row label (or press **Shift+Space** on its row)
+and press **Delete**. Select several rows to delete the shots between them, or
+a line's header row to delete the line. A dialog shows what each way of
+deleting does before anything changes; see
+[Deleting a shot and splitting](../workflows/combining-and-splitting-sections.md#deleting-a-shot-and-splitting).
+Deleting the only shot deletes the line.
+
+On cells, **Delete** clears optional fields instead. Required readings stay
+visible. The right-click menu puts what **Delete** will do first, and says why
+when something can't be deleted: a station, for example, goes with a shot next
+to it.
 
 Paste one line at a time. When pasting lengths, the table skips station rows.
 If the paste would extend beyond the line or a reading is invalid, nothing
@@ -69,8 +123,23 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 - The map button on a row shows that station or shot on the map.
 - Rows are tinted like the map: by line colour, by survey issue (errors and
   warnings), by depth, by distance or by row type.
-- Edit a cell as in the data table of the Survey view. **Delete** clears the
-  selected cells.
+- Edit a cell as in the data table of the Survey view.
+
+## Fitting the window
+
+- In a narrow table, such as beside the map, **Len**, **Az**, **Depth In** and
+  **Depth Out** take less room so that all four stay in view. In the smallest
+  window the first three do. A heading or a reading is never cut for it, and a
+  column you have resized keeps your width.
+- When the columns are wider than the table, a scroll bar under the rows moves
+  them sideways. **End** goes to the last column (**Comment**, unless you moved
+  it) and **Home** back to the first.
+- Data opens on the first shot's length. When you leave and come back, you are
+  on the same cell, with the table scrolled as you left it.
+- What the table could not do, such as a paste it refused, is said in a row
+  above the counts, and goes away after a few seconds or when you close it.
+  Counts and selection totals stay readable below it, on two lines when they
+  need them.
 
 ## Finding and changing data
 
@@ -80,15 +149,26 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
   Replace leaves alone.
 - Search only the rows and columns you see, or all of them: hidden matches are
   then shown for as long as you need them.
-- Filter by row type, by section or line, by quick filters (issues, comments,
-  links and more) or by your own conditions. Active filters show as chips you can
-  remove.
+- Filter by row type, by line, by quick filters (issues, comments, links and
+  more) or by your own conditions. Active filters show as chips you can remove.
+  The row you are on stays in view when it is still listed; otherwise the list
+  starts at its top.
+- A row you edit stays where it is, even when its new value no longer matches
+  the filter. Filter for lengths over 50 m and correct a 320 m typo to 12 m: the
+  shot and its two stations stay, marked with a dashed edge and "was 320.0", so
+  you can check the new value or undo it. The chip **1 edited shot no longer
+  matches** counts these rows; **Reapply filter** hides them.
 - Show or hide columns, and line header rows. The station name, Station ID and
   station depth columns are hidden at first.
 - Drag a column header to move a column. The shot columns stay together: other
   columns, such as Comment or the station columns, go before or after them.
-- Click a column header to sort. While sorted, a bar says the survey order and
-  the link rail are off; **Back to survey order** restores them.
+- Click the arrow in a column header to sort by that column: ascending, then
+  descending, then back. Right-click the header to choose directly. The table
+  opens on the first row of the sort; rows without a value come last.
+- While sorted, a bar says the survey order and the link rail are off; **Back to
+  survey order** restores them and keeps you on your row. A row you edit keeps
+  its place too, with its old value beside its name, until you choose **Reapply
+  sort**.
 
 ## Working on one section
 
@@ -115,13 +195,18 @@ with a click. Several lines selected in the panel stay selected.
 
 ## The map
 
-- Open the **map pane** to see the map beside the table. It follows the row you
-  are on. Drag the divider, or focus it and use the arrow keys, to resize it;
-  double-click it to reset its width.
+- Open the **map pane** to see the map beside the table. It opens on the row you
+  are on and follows it. Turn **Follow** off to look around the map on your own.
+- **Show on map** (the pin on a row, its menu, or Alt+M) opens the pane if needed
+  and zooms to that station or shot, or to the whole line from a line's header.
+- Drag the divider, or focus it and use the arrow keys, to resize the pane;
+  double-click it to reset its width. If what you have selected is on the map, it
+  stays there.
 - The map tools and the [Display menu](display-menu.md) appear in the top bar
   while the map pane is open.
 - **Open in Survey** switches to the Survey view at that station or shot. A
-  **Back to Data** chip there takes you back to the same row.
+  **Back to Data** chip there takes you back to the same cell, in the list you
+  left.
 - In the Survey view, **Open in Data** on the data table opens this view
   filtered to that line, at the same row.
 

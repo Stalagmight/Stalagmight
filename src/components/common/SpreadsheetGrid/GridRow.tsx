@@ -205,8 +205,9 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
                   : col.format
                     ? col.format(col.getValue(row, rowIdx), row)
                     : String(col.getValue(row, rowIdx) ?? '');
+                const hint = text === '' ? col.placeholder?.(row, rowIdx) : undefined;
                 // Plain text truncates with an ellipsis + tooltip.
-                content = (
+                content = hint ? <span className="sg-cell-hint">{hint}</span> : (
                   <span className="sg-cell-text" title={text || undefined}>
                     {marks && text ? <MarkedText text={text} marks={marks} /> : col.multiline && text ? oneLineCellText(text) : text}
                   </span>

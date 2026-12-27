@@ -190,6 +190,24 @@ describe('CylindersTable rows', () => {
   });
 });
 
+describe('CylindersTable Delete key', () => {
+  const grid = () => document.querySelector('.sg-grid [tabindex="0"]')!;
+
+  it('removes a tank only when its row was picked: there is no undo here', () => {
+    seed([tank(), tank({ label: 'AL40' })]);
+    render(<CylindersTable />);
+    fireEvent.keyDown(grid(), { key: 'a', ctrlKey: true });
+    fireEvent.keyDown(grid(), { key: 'a', ctrlKey: true });
+    fireEvent.keyDown(grid(), { key: 'Delete' });
+    expect(useGasPlanStore.getState().cylinders).toHaveLength(2);
+
+    fireEvent.mouseDown(document.querySelectorAll('.sg-gutter')[0]!, { button: 0 });
+    fireEvent.mouseUp(document.querySelectorAll('.sg-gutter')[0]!);
+    fireEvent.keyDown(grid(), { key: 'Delete' });
+    expect(useGasPlanStore.getState().cylinders.map((c) => c.label)).toEqual(['AL40']);
+  });
+});
+
 describe('CylindersTable role picker', () => {
   it('opens from the keyboard on the focused cell, and a picked option writes the store', () => {
     // The role cell is `noInlineEdit` - no editor opens over it - so Space stands in for the

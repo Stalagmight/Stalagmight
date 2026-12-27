@@ -209,6 +209,15 @@ describe('scrollTo', () => {
     expect(rectOf()).toBe('5,0,5,0');
   });
 
+  it("'top' shows the start of the grid while the row fits there, else puts the row under the header", () => {
+    // 400 px: the header and 11 rows.
+    const { rerender } = render(<SpreadsheetGrid<Row> {...base({ scrollTo: req({ row: 10, align: 'top' }) })} />);
+    expect(scrollToIndex).toHaveBeenLastCalledWith(0, { align: 'start' });
+    rerender(<SpreadsheetGrid<Row> {...base({ scrollTo: req({ row: 11, align: 'top', nonce: 2 }) })} />);
+    expect(scrollToIndex).toHaveBeenLastCalledWith(11, { align: 'start' });
+    expect(rectOf()).toBe('11,0,11,0');
+  });
+
   it('ignores an out-of-range row', () => {
     render(<SpreadsheetGrid<Row> {...base({ scrollTo: req({ row: 99 }) })} />);
     expect(scrollToIndex).not.toHaveBeenCalled();
@@ -240,7 +249,7 @@ describe('scrollTo', () => {
 });
 
 describe('rowsVersion', () => {
-  it('drops the copy marquee, cancels the editor and collapses the range', async () => {
+  it('drops the copy marquee, cancels the editor of a row that is gone and collapses the range', async () => {
     Object.defineProperty(navigator, 'clipboard', {
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
       configurable: true,
@@ -261,7 +270,8 @@ describe('rowsVersion', () => {
 
     fireEvent.doubleClick(cell(3, 'comment'));
     fireEvent.change(screen.getByTestId('grid-cell-editor'), { target: { value: 'typed' } });
-    rerender(<SpreadsheetGrid<Row> {...base({ onEdit, rowsVersion: 3 })} />);
+    // The row being edited is gone: nothing to commit to.
+    rerender(<SpreadsheetGrid<Row> {...base({ onEdit, rowsVersion: 3, rows: ROWS.filter((r) => r.id !== 3) })} />);
     expect(screen.queryByTestId('grid-cell-editor')).toBeNull();
     expect(onEdit).not.toHaveBeenCalled();
     Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });

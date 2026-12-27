@@ -4,7 +4,8 @@
  * (publish) form - including a draft parked while Settings is open for sign-in.
  *
  * Each draft registers itself where it lives (`uploadContinuation`,
- * `publishContinuation`, the publish dialog). Every way out that would drop one
+ * `publishContinuation`, the publish dialog). A shot typed into the Data table and
+ * not saved yet (`DataWorkspace/draftActions`) is asked about the same way. Every way out that would drop one
  * asks about it in-app (`utils/exitConfirm`), never in a native dialog, and ONE
  * question per step:
  *

@@ -322,6 +322,7 @@ fn worker(
                     direction: None,
                     shots,
                     cave_section_id: None,
+                    placement: None,
                 });
             }
             4 => {

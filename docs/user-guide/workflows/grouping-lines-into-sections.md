@@ -42,11 +42,12 @@ is refused under the field before anything is created.
 - **Menu**: right-click a line, choose **Move to Section**, then a section,
   **No Section**, or **New Section...** (the same row asking for a name; the
   new section holds the line).
-- **Several at once**: select them first, then drag any of them, or right-click
-  one: the menu reads **Move N Lines to Section**. The selection stays, also
-  after **Undo**.
-- **New lines**: the [Import / Create Line dialog](../screens/create-section-dialog.md)
-  has a **Section** field once the project has sections.
+- **Several at once**: select lines with `Shift`+click or `Ctrl`+click, then
+  drag any of them, or right-click one: the menu reads **Move N Lines to
+  Section**.
+- **New lines**: right-click a section and choose **Add Line to Section...**. The
+  [New line dialog](../screens/create-section-dialog.md) also has a **Section**
+  field once the project has sections.
 
 ## Select several lines
 

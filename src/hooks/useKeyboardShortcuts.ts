@@ -25,7 +25,10 @@ import { setSource, trackNav } from '../utils/telemetry';
 import type { ShortcutsConfig, ShortcutFeedback } from '../types/config';
 import { defaultConfig } from '../types/config';
 import { TOAST_KEYS, shortcutToastKey } from '../utils/toastKeys';
-import { surveyDataOfStationArray } from '../types/survey-index';
+import { lineShotCount } from '../types/survey-data';
+import { findLineById, surveyDataOfStationArray } from '../types/survey-index';
+import { getDeleteShotDialog } from '../utils/contextMenuHelpers';
+import { lockedShotsRefusal } from '../utils/shotRowsDelete';
 
 /**
  * Action types that can be triggered by keyboard shortcuts.
@@ -562,11 +565,20 @@ export function useKeyboardShortcuts() {
 
         if (selection) {
           if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
-            openDialog('confirm-delete', {
-              type: 'shot',
-              lineId: selection.lineId,
-              shotId: selection.shotId,
-            });
+            // The dialog every other way into Delete Shot opens: a shot in the
+            // middle of its line is a choice, not a plain confirm.
+            const { project, isShotFrozen } = useProjectStore.getState();
+            const line = findLineById(project?.lines, selection.lineId);
+            if (!line) return;
+            const total = lineShotCount(line);
+            const index = line.shots.findIndex((shot) => shot.id === selection.shotId);
+            const locked = lockedShotsRefusal({ start: index, end: index, total }, (i) => isShotFrozen(line.id, i));
+            if (locked !== null) {
+              showBlockedNotice(locked);
+              return;
+            }
+            const { dialog, data } = getDeleteShotDialog(line.id, selection.shotId, total);
+            openDialog(dialog, data);
           } else if (selection.type === 'station' && selection.stationRef) {
             openDialog('confirm-delete', {
               type: 'station',

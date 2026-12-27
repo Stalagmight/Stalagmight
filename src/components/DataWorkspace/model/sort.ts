@@ -27,13 +27,16 @@ export function sortRows(
   col: DataColumnDef,
   dir: SortState['dir'],
   ctx: DataModelCtx,
+  /** Values to sort some rows by instead of the ones they hold now. */
+  pins?: ReadonlyMap<string, { value: number | string | null }>,
 ): DataEntityRow[] {
   const n = rows.length;
   const ranks = new Uint8Array(n);
   const nums = new Float64Array(n);
   const strs: string[] = new Array<string>(n);
   for (let i = 0; i < n; i++) {
-    const v = col.value(rows[i]!, ctx);
+    const pin = pins?.get(rows[i]!.key);
+    const v = pin ? pin.value : col.value(rows[i]!, ctx);
     if (typeof v === 'number') {
       if (Number.isFinite(v)) {
         ranks[i] = 0;

@@ -130,8 +130,10 @@ pub struct DeleteShotPreview {
     pub shift_blocked: bool,
     /// Today's reasons, in today's words.
     pub shift_blocked_reasons: Vec<String>,
-    /// What choosing Split instead would weld (interior shots only).
-    pub split_weld: Option<super::SplitWeld>,
+    /// Where the delete leaves the stations.
+    pub shift_layout: super::LayoutChange,
+    /// What splitting the line at the shot would do (interior shots only).
+    pub split: Option<super::DeleteSplitPreview>,
     /// What the delete does to identities (RS 4.3, U-P1-3): every archived
     /// identity it restores (with the comment that moves or becomes hidden),
     /// and the letters rule L gives (the wire's `identities`).
@@ -664,8 +666,20 @@ impl Project {
             .filter(|other| *other != line)
             .collect();
         let reasons = self.delete_shift_blocked_reasons(line, index);
+        let owned_raw;
+        let raw = if let Some(cached) = raw {
+            cached
+        } else {
+            owned_raw = self.raw_positions();
+            &owned_raw
+        };
         let mut copy = self.clone();
         let edited = copy.run_edit(self, |p| p.remove_shot_station(line, index))?;
+        let slots = super::layout_change::SlotShift {
+            line,
+            removed: slot_index..=slot_index,
+            tail_line: None,
+        };
         Ok(DeleteShotPreview {
             line,
             index,
@@ -682,7 +696,8 @@ impl Project {
             removed_across_one_shot: edited.report.pre_edit_across_one_shot(),
             shift_blocked: !reasons.is_empty(),
             shift_blocked_reasons: reasons,
-            split_weld: self.split_delete_weld_with(line, index, raw),
+            shift_layout: self.layout_change(raw, &copy, &slots),
+            split: self.preview_split_at_shot(line, index, raw),
             identities: edited.report.identities,
         })
     }

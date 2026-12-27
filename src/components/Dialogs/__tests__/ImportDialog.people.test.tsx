@@ -53,6 +53,7 @@ function renderWithShots(count: number) {
         color: LINE_COLORS[0]!,
         drafts,
         nextKey: count + 1,
+        start: { kind: 'map' },
       },
     },
   });
