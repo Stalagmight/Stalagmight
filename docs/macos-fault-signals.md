@@ -34,10 +34,11 @@ or SIGSEGV. A stack overflow is still reported as before, because the handler ru
 then. The app cannot be kept alive in this state, since its own code is gone; unsaved work
 is lost either way.
 
-`harden()` writes nothing unless both handlers are std's. It leaves them alone, and logs a
-warning, when either one is not: not installed, different for the two signals, missing std's
-flags, blocking other signals, or belonging to a library (`dladdr` compares the binary the
-handler is in with ours, which works in a stripped build). If the kernel then refuses one of
+`harden()` recognizes std's handler by its startup configuration. Both signals must have
+the same handler address in our executable, both of std's flags and empty masks.
+`dladdr` checks the image even in a stripped build. This is a heuristic. A statically
+linked replacement with the same configuration could match, which is why the check runs
+before Tauri starts. A mismatch leaves both alone and logs a warning. If the kernel refuses one of
 the two writes, the other still stands, and that is a warning too. The result is logged once
 logging runs, as a line starting `Fault signals:`.
 

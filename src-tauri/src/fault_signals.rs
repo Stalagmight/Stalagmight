@@ -68,14 +68,14 @@ fn check(signal: FaultSignal, found: Disposition) -> Result<(), LeftAlone> {
     if found.handler == SIG_DFL || found.handler == SIG_IGN {
         return Err(LeftAlone::NoHandler(signal));
     }
+    if !found.in_this_binary {
+        return Err(LeftAlone::ElsewhereInProcess);
+    }
     if found.flags & STD_FLAGS != STD_FLAGS {
         return Err(LeftAlone::OtherFlags(signal, found.flags));
     }
     if !found.blocks_nothing_else {
         return Err(LeftAlone::BlocksMore(signal));
-    }
-    if !found.in_this_binary {
-        return Err(LeftAlone::ElsewhereInProcess);
     }
     Ok(())
 }
@@ -121,7 +121,8 @@ fn harden_with(
 }
 
 /// Re-install std's SIGSEGV and SIGBUS handler so that a fault inside it ends
-/// the process. Leaves any other handler alone, and never panics.
+/// the process. The matching flags, masks, address and image are a heuristic:
+/// a statically linked handler with the same signature would also match.
 ///
 /// Call it before anything starts a thread: a fault on another thread between
 /// the two writes would meet one old and one new handler.

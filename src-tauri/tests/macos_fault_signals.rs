@@ -255,9 +255,16 @@ mod macos {
 
     #[inline(never)]
     fn write_to_null() {
-        let nowhere = std::hint::black_box(std::ptr::null_mut::<u64>());
-        // SAFETY: none. The fault is the point, and only the child runs this.
-        unsafe { nowhere.write_volatile(1) }
+        // SAFETY: address zero is unmapped on macOS. A single store in this
+        // disposable child faults without touching Rust memory. The instruction
+        // changes neither the stack nor flags. A Rust volatile store, in
+        // contrast, requires that the access cannot trap.
+        unsafe {
+            #[cfg(target_arch = "aarch64")]
+            std::arch::asm!("str xzr, [{addr}]", addr = in(reg) 0usize, options(nostack, preserves_flags));
+            #[cfg(target_arch = "x86_64")]
+            std::arch::asm!("mov byte ptr [{addr}], 0", addr = in(reg) 0usize, options(nostack, preserves_flags));
+        }
     }
 
     #[inline(never)]
@@ -340,7 +347,9 @@ mod macos {
         let action = libc::sigaction {
             sa_sigaction: (exit as *const ()).addr(),
             sa_mask: 0,
-            sa_flags: libc::SA_SIGINFO | libc::SA_ONSTACK,
+            // _exit accepts the signal number only. harden checks the image
+            // before flags, so this still exercises the library guard.
+            sa_flags: libc::SA_ONSTACK,
         };
         install(libc::SIGSEGV, &action);
         install(libc::SIGBUS, &action);
