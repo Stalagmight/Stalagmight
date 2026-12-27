@@ -601,3 +601,14 @@ fn an_existing_archive_is_never_replaced() {
         .count();
     assert_eq!(stamped, 1, "the new archive is timestamped");
 }
+
+#[test]
+fn merging_two_copies_keeps_each_surveys_station_references() {
+    let temp = TempDir::new().unwrap();
+    let source = super::project_add_tests::source_alpha_named();
+    let paths = ["first.stalx", "second.stalx"].map(|file| write_v2(temp.path(), file, &source));
+    let merged = merge_files(temp.path(), paths.to_vec());
+    let ids: Vec<_> = merged.lines().iter().map(|line| line.id).collect();
+    let (first, second) = ids.split_at(source.lines().len());
+    super::project_add_tests::assert_alpha_copies(&merged, first, second);
+}

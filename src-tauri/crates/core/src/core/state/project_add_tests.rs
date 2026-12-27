@@ -1517,3 +1517,67 @@ fn a_sources_hot_journal_is_rolled_back_by_the_add() {
         "its journal too"
     );
 }
+
+/// Check both copies independently of append_project's translation maps. A
+/// valid reference to the other copy can pass validation but move a closure,
+/// datum or hand adjustment to the wrong survey.
+pub(super) fn assert_alpha_copies(project: &Project, first: &[LineId], second: &[LineId]) {
+    assert_valid(project);
+    let source = source_alpha_named();
+    assert_eq!(first.len(), source.lines().len());
+    assert_eq!(second.len(), source.lines().len());
+    for ((line, &original), &copy) in source.lines().iter().zip(first).zip(second) {
+        let expected = uuids(&source, line.id);
+        assert_eq!(uuids(project, original), expected);
+        let renamed = uuids(project, copy);
+        assert_eq!(renamed.len(), expected.len());
+        assert!(renamed.iter().all(|id| !expected.contains(id)));
+        for index in 0..=line.shots.len() {
+            assert_ne!(at(project, original, index), at(project, copy, index));
+        }
+    }
+    for ids in [first, second] {
+        let line = ids[0];
+        let start = at(project, line, 0);
+        let gate = at(project, line, 1);
+        let junction = at(project, line, 3);
+        assert_eq!(junction, at(project, ids[1], 0));
+        assert_eq!(project.station(gate).unwrap().name, "Gate");
+        assert_eq!(
+            project.station(junction).unwrap().comment.as_deref(),
+            Some("junction")
+        );
+        assert_eq!(
+            project.line(line).unwrap().hand_moves.get(&gate),
+            Some(&[0.5, -0.5, 1.0])
+        );
+        assert!(project
+            .closures
+            .iter()
+            .any(|c| { (c.a, c.b, c.a_via, c.b_via) == (gate, junction, Some(line), Some(line)) }));
+        assert!(project
+            .datums
+            .iter()
+            .any(|d| d.station == start && d.via == Some(line)));
+        let free = at(project, ids[2], 0);
+        assert!(project.placements.iter().any(|p| p.station == free));
+    }
+}
+
+#[test]
+fn adding_the_same_project_twice_remints_only_the_second_copy() {
+    let temp = TempDir::new().unwrap();
+    let (state, path) = open_target(temp.path(), true);
+    let source = write_v2(temp.path(), "alpha.stalx", &source_alpha_named());
+    let first = add(&state, &source);
+    assert!(first.success, "{:?}", first.error);
+    let second = add(&state, &source);
+    assert!(second.success, "{:?}", second.error);
+    save(&state);
+    let project = read_v2(&path).project;
+    assert_eq!(
+        uuids(&project, line_named(&project, "T0")),
+        ["t0-0", "t0-1"]
+    );
+    assert_alpha_copies(&project, &first.line_ids, &second.line_ids);
+}

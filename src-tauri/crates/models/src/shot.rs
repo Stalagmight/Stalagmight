@@ -358,12 +358,10 @@ pub struct ShotData {
     /// transform that rebuilds shots from their data - a line split, a
     /// reverse, a project merge, an undo/redo round trip.
     ///
-    /// **Any future clone/duplicate-shot path MUST clear this field.** The
-    /// uniqueness repair of 0.6.0 files (the migration, and
-    /// [`crate::survey::Project::add_line`]'s refusal of a taken uuid) keeps the FIRST
-    /// occurrence, so a copy that kept its source's identity would get the
-    /// original re-minted instead of the copy - silently moving every station
-    /// cross-reference anchored on it.
+    /// Clear this field when duplicating a shot. The station graph rejects
+    /// duplicate shot UUIDs within a project. Add and Merge use
+    /// [`crate::survey::Project::append_project`] to keep existing identities
+    /// and mint new ones only for incoming shots whose UUIDs are taken.
     #[serde(default)]
     #[ts(optional)]
     pub uuid: Option<String>,
