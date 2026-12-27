@@ -55,6 +55,12 @@ export type AppUpdateCheckOutcome =
   | { kind: 'up_to_date'; currentVersion: string }
   | { kind: 'available'; currentVersion: string; version: string }
   /**
+   * This copy runs from its disk image or a temporary copy, so no update could
+   * replace it and none was looked for. RunLocationBanner says so already; only
+   * a caller the user asked repeats it.
+   */
+  | { kind: 'not_installed' }
+  /**
    * A newer check took ownership of the store while this one was in flight, so
    * this reply was never applied. Distinct from `failed`: nothing went wrong,
    * this answer is simply not the current one - and a caller that RENDERS the
@@ -164,6 +170,7 @@ export async function runAppUpdateCheck(
       return { kind: 'available', currentVersion: result.current_version, version };
     }
     useUpdateStore.getState().setUpToDate(seq);
+    if (result.status.kind === 'not_installed') return { kind: 'not_installed' };
     return { kind: 'up_to_date', currentVersion: result.current_version };
   } catch (e) {
     debugLog('[useAppUpdate] check failed:', e);

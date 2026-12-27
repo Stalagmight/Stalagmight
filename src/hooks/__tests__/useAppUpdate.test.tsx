@@ -81,6 +81,16 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+it('offers and downloads nothing for a copy that is not installed', async () => {
+  useProjectStore.setState({ config: config() });
+  answer({ status: { kind: 'not_installed' }, current_version: '0.5.0', installs_on_quit: false });
+
+  await expect(runAppUpdateCheck({ userInitiated: true })).resolves.toEqual({ kind: 'not_installed' });
+
+  expect(useUpdateStore.getState()).toMatchObject({ status: 'idle', info: null });
+  expect(downloadCalls()).toBe(0);
+});
+
 describe('the launch check', () => {
   it('fires once, ~10s after the config arrives', async () => {
     useProjectStore.setState({ config: config() });

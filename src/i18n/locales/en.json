@@ -2012,6 +2012,7 @@
       "upToDate": "You're up to date on Stalagmight {{current}}",
       "updateAvailable": "You're on Stalagmight {{current}} - {{version}} is available, see the update banner",
       "checkFailed": "Could not check for updates",
+      "notInstalled": "Stalagmight can update once it is in Applications. Quit, move it there and open it again.",
       "mapImagery": {
         "title": "Map imagery"
       }
@@ -3972,6 +3973,13 @@
     }
   },
   "banners": {
+    "runLocation": {
+      "diskImageLead": "Stalagmight is running from its disk image.",
+      "diskImageDetail": "Quit, drag it to Applications and open it from there. Until then it cannot update, and ejecting the image loses unsaved work.",
+      "temporaryCopyLead": "Stalagmight is running from a temporary copy.",
+      "temporaryCopyDetail": "macOS does this until a downloaded app is moved. Quit, move it to Applications and open it from there. Until then it cannot update.",
+      "dismiss": "Dismiss"
+    },
     "autosave": {
       "lead": "Autosave is failing - your latest changes are not on disk.",
       "permissionDenied": "Folder access denied - check Privacy & Security settings.",

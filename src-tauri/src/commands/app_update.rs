@@ -53,6 +53,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use ts_rs::TS;
 
+use super::run_location::{run_location, RunLocation};
 use crate::config::UpdateTrack;
 use crate::core::AppState;
 
@@ -207,6 +208,10 @@ pub enum AppUpdateStatus {
     /// answer when the manifest is missing entirely (see
     /// [`check_for_app_update`]).
     UpToDate,
+    /// This copy runs from its disk image or a temporary copy macOS made of it
+    /// (`run_location`). An update can only replace an installed app, so nothing
+    /// was asked and nothing is offered.
+    NotInstalled,
     Available {
         version: String,
         notes_url: String,
@@ -742,6 +747,16 @@ pub async fn check_for_app_update(
     if !updater_configured() {
         return Err(updater_not_configured());
     }
+    let running = running_version(&app.package_info().version, BAKED_PRERELEASE);
+    let current_version = running.to_string();
+    // An answer, not a refusal, so About can say what to do about it.
+    if run_location() != RunLocation::Installed {
+        return Ok(AppUpdateCheck {
+            status: AppUpdateStatus::NotInstalled,
+            current_version,
+            installs_on_quit: false,
+        });
+    }
     // A development build never asks the real manifest (#644). Before any
     // state is touched, like the bundle gate below.
     if let Some(refusal) = this_build_refusal() {
@@ -756,8 +771,6 @@ pub async fn check_for_app_update(
     ) {
         return Err(refusal);
     }
-    let running = running_version(&app.package_info().version, BAKED_PRERELEASE);
-    let current_version = running.to_string();
     let track = state.get_config().general.update_track;
     let endpoint = endpoint_for_track(track);
     let url = Url::parse(&endpoint)

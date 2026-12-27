@@ -331,6 +331,11 @@ See [TESTING.md](TESTING.md) for the tiers and which one a test belongs in, and
     offered an update: its check fails before reading the manifest, automatic
     checks stay silent, and About says "Could not check for updates" without
     giving the reason.
+  - **Not installed yet (macOS):** opened straight from its disk image, or by macOS
+    from a temporary copy (App Translocation, a downloaded app that was never moved),
+    the app cannot be replaced either. No check reads the manifest, About says to move
+    Stalagmight to Applications, and a banner says the same from launch until it is
+    dismissed; it returns at the next launch while the app still runs from there.
   - **Development builds** do not update themselves. A debug build checks,
     downloads and installs only when `STALAGMIGHT_UPDATE_URL` names a manifest
     (#644; see [releasing.md](releasing.md#local-end-to-end-updater-test)).

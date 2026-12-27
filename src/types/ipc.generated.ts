@@ -271,6 +271,7 @@ export * from './ipc/AppUpdateCheck';
 export * from './ipc/AppUpdateStatus';
 export * from './ipc/AppUpdateProgress';
 export * from './ipc/AppUpdateInstallError';
+export * from './ipc/RunLocation';
 export * from './ipc/MnemoPort';
 export * from './ipc/MnemoPullProgress';
 export * from './ipc/MnemoPullResult';

@@ -462,7 +462,7 @@ export default function SettingsDialog() {
   // What stays local is only the presentation: which sentence to show, and the
   // version pair to show in it.
   const [checkUpdatesState, setCheckUpdatesState] = useState<
-    'idle' | 'checking' | 'up_to_date' | 'available' | 'failed'
+    'idle' | 'checking' | 'up_to_date' | 'available' | 'not_installed' | 'failed'
   >('idle');
   const [checkUpdatesVersions, setCheckUpdatesVersions] = useState<{
     current: string;
@@ -479,8 +479,8 @@ export default function SettingsDialog() {
       setCheckUpdatesState(previous === 'checking' ? 'idle' : previous);
       return;
     }
-    if (outcome.kind === 'failed') {
-      setCheckUpdatesState('failed');
+    if (outcome.kind === 'failed' || outcome.kind === 'not_installed') {
+      setCheckUpdatesState(outcome.kind);
       return;
     }
     setCheckUpdatesVersions({
@@ -970,7 +970,7 @@ export default function SettingsDialog() {
             </Button>
             {checkUpdatesState !== 'idle' && checkUpdatesState !== 'checking' && (
               <span
-                className={`ml-2 text-sm ${checkUpdatesState === 'failed' ? 'text-warning' : 'text-text-secondary'}`}
+                className={`ml-2 text-sm ${checkUpdatesState === 'failed' || checkUpdatesState === 'not_installed' ? 'text-warning' : 'text-text-secondary'}`}
                 data-testid="about-check-updates-result"
               >
                 {checkUpdatesState === 'up_to_date' &&
@@ -983,6 +983,7 @@ export default function SettingsDialog() {
                     version: checkUpdatesVersions.available,
                   })}
                 {checkUpdatesState === 'failed' && t('dialogs.about.checkFailed')}
+                {checkUpdatesState === 'not_installed' && t('dialogs.about.notInstalled')}
               </span>
             )}
           </p>

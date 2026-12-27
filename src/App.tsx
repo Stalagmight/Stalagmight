@@ -40,6 +40,7 @@ import { ImportDialog, NewProjectDialog, NewProjectForImportDialog, DmpSelection
 import { initTelemetry, flushTelemetry, setProjectActionSource } from './utils/telemetry';
 import { ContextMenu, ToastStack } from './components/common';
 import { UpdateBanner } from './components/UpdateBanner';
+import { RunLocationBanner } from './components/RunLocationBanner';
 import { ConversionNoticeBanner } from './components/ConversionNoticeBanner';
 import { MemoryProbe } from './components/MemoryProbe/MemoryProbe';
 import type { DmpSelectionConfig } from './components/Dialogs/DmpSelectionDialog';
@@ -656,6 +657,10 @@ function App() {
           </button>
         </div>
       )}
+
+      {/* The app was opened without installing it (macOS): updates cannot work
+          and its disk image must not go away. */}
+      <RunLocationBanner />
 
       {/* In-app update banner (#579): available / downloading / ready to restart. */}
       <UpdateBanner />

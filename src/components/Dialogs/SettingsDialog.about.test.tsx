@@ -67,6 +67,18 @@ describe('About "Check for updates" (#579)', () => {
     expect(result).toHaveTextContent('9.9.9');
   });
 
+  it('says to move the app to Applications when it runs from its disk image', async () => {
+    invokeIpcMock.mockResolvedValue({
+      status: { kind: 'not_installed' },
+      current_version: '0.5.0',
+    });
+    await openAbout();
+    await userEvent.click(screen.getByTestId('about-check-updates'));
+    const result = await screen.findByTestId('about-check-updates-result');
+    expect(result).toHaveTextContent(/once it is in Applications/i);
+    expect(result).not.toHaveTextContent(/up to date|could not check/i);
+  });
+
   it('shows a failure state when the check rejects, with no toast', async () => {
     invokeIpcMock.mockRejectedValue(new Error('network down'));
     const showToast = vi.fn();
