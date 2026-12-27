@@ -351,6 +351,9 @@ test.describe('Data workspace', () => {
     await enterData(page);
     const row = page.getByTestId(`data-row-sh-${branch}-2`);
     await expect(row).not.toContainText('Branch B');
+    // Scrolled there first: a click that has to scroll the row into view opens
+    // the menu and closes it again when that scroll's event arrives.
+    await row.click();
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Copy row name' }).or(page.getByText('Copy row name')).first().click();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
