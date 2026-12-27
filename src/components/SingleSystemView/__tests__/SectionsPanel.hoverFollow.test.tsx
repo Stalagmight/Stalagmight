@@ -12,6 +12,7 @@ const scrollToIndex = vi.hoisted(() => vi.fn());
 vi.mock('@tanstack/react-virtual', () => {
   let count = 0;
   const virtualizer = {
+    measurementsCache: [],
     getVirtualItems: () => Array.from({ length: count }, (_, index) => ({ index, key: index, start: index * 40, size: 40 })),
     getTotalSize: () => count * 40,
     scrollToIndex,
