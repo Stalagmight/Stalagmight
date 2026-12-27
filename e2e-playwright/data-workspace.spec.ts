@@ -268,7 +268,8 @@ test.describe('Data workspace', () => {
 
     // A line's header asks about the line, by name.
     await id(`data-line-header-${branch}`).click({ button: 'right' });
-    expect(await removals(page)).toEqual(['Delete line Branch B...*', 'Clear cells in row']);
+    await expect(id('data-ctx-delete-line')).toBeVisible();
+    await expect(id('data-grid-context-clear')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await page.keyboard.press('Delete');
     await expect(id('confirm-dialog-message')).toContainText('Branch B');

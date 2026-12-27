@@ -139,6 +139,7 @@ export function GridContextMenu({
   const removal = (entry: NonNullable<GridContextMenuProps['rowDelete']>, action: 'rows' | 'cells', testId: string) => (
     <button
       key={action}
+      role="menuitem"
       type="button"
       data-testid={`${testIdPrefix}-context-${testId}`}
       aria-disabled={entry.refusal !== undefined || undefined}
