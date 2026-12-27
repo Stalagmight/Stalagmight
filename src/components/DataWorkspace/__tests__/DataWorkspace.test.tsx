@@ -684,7 +684,7 @@ describe('DataWorkspace editing', () => {
       act(() => useDataWorkspaceStore.setState({ collapsedLines: [1] }));
       expect(rowIds().filter((id) => id.includes('-1-'))).toEqual(['data-row-sh-1-1', 'data-row-sh-1-2']);
       expect(screen.getByTestId('data-row-revealed-sh-1-1')).toHaveAttribute('title', 'Shown because your paste changes it');
-      act(() => useDataWorkspaceStore.setState({ collapsedLines: [], filters: { ...useDataWorkspaceStore.getState().filters, lineIds: [2] } }));
+      act(() => useDataWorkspaceStore.setState({ collapsedLines: [], filters: { ...useDataWorkspaceStore.getState().filters, scope: { groupIds: [], lineIds: [2], heldLineIds: [] } } }));
       expect(cellText('data-cell-sh-1-2-length')).toBe('x');
       act(() => useDataWorkspaceStore.getState().setSort({ colKey: 'length', dir: 'desc' }));
       expect(cellText('data-cell-sh-1-1-length')).toBe('3.0');

@@ -169,7 +169,7 @@ describe('a row the host has not stored', () => {
     setup({
       rows: unsaved.map((r) => (r.unsaved ? { ...r, len: 4 } : r)),
       onClearMissing,
-      recordPolicy: { group: (r) => r.line, overflow: vi.fn(), invalid: vi.fn(), required },
+      recordPolicy: { group: (r) => r.line, overflow: vi.fn(), required },
     });
     click(2, 'len');
     press('Delete');

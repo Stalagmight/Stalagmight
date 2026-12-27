@@ -68,7 +68,6 @@ import {
   rectIsSingleCell,
   selectionRect,
   tabTargetWhere,
-  type FillTarget,
   type Rect,
 } from './gridGeometry';
 
@@ -364,7 +363,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   /** Required cells were emptied. An unsaved row just loses the value: its host
    *  is told through onClearMissing and draws what it still needs itself. */
   const markMissing = useCallback(
-    (cells: { row: number; colKey: string }[]) => {
+    (cells: readonly { row: number; colKey: string }[]) => {
       const stored = cells.filter((c) => !unsavedAt(c.row));
       if (stored.length === 0) return;
       if (recordPolicy) return recordPolicy.required();
@@ -859,10 +858,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   const clearMissing = useCallback(
     (cells: readonly { row: number; colKey: string }[]) => {
       if (cells.length === 0) return;
-      markMissing(cells.flatMap((c) => missKey(c.row, c.colKey) ?? []));
+      markMissing(cells);
       if (onClearMissing) for (const c of cells) onClearMissing(c.row, c.colKey);
     },
-    [markMissing, missKey, onClearMissing],
+    [markMissing, onClearMissing],
   );
   /** Write a paste or a move. A required cell it came from empties once the
    *  host has written it, and not when the host refuses. */
@@ -997,7 +996,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     },
     [rect, copyDeps, applyEdits, colKeys],
   );
-  const doFill = useCallback((down: boolean) => applyEdits(fillEdits(fillTargets(rect, down))), [rect, fillEdits, applyEdits]);
 
   const doFill = useCallback(
     (down: boolean) => {
