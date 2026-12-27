@@ -73,7 +73,16 @@ fn detect() -> RunLocation {
 /// The temporary copy is on a read-only mount too, so its path decides first.
 #[cfg(any(target_os = "macos", test))]
 fn classify(exe: &Path, read_only_volume: bool) -> RunLocation {
-    if exe.iter().any(|part| part == "AppTranslocation") {
+    // Match AppTranslocation/<id>/d even when statfs failed. A writable
+    // folder or disk named AppTranslocation alone is an ordinary install.
+    let translocated = exe.ancestors().any(|dir| {
+        dir.ends_with("d")
+            && dir
+                .parent()
+                .and_then(Path::parent)
+                .is_some_and(|root| root.ends_with("AppTranslocation"))
+    });
+    if translocated {
         RunLocation::Translocated
     } else if read_only_volume {
         RunLocation::ReadOnlyVolume
@@ -135,6 +144,16 @@ mod tests {
                 "/private/var/folders/x/T/AppTranslocation/0C5E/d/Stalagmight.app/Contents/MacOS/stalagmight",
                 true,
                 RunLocation::Translocated,
+            ),
+            (
+                "/private/var/folders/x/T/AppTranslocation/0C5E/d/Stalagmight.app/Contents/MacOS/stalagmight",
+                false,
+                RunLocation::Translocated,
+            ),
+            (
+                "/Volumes/AppTranslocation/Stalagmight.app/Contents/MacOS/stalagmight",
+                false,
+                RunLocation::Installed,
             ),
             (
                 "/Applications/Stalagmight.app/Contents/MacOS/stalagmight",

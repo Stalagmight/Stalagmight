@@ -957,8 +957,14 @@ Translocation), sits on a read-only volume. An update there would download and t
 fail to install, so `check_for_app_update` answers `not_installed` without reading the
 manifest, and the app tells the user to move it to Applications
 (`src-tauri/src/commands/run_location.rs`). The location comes from `statfs`
-(`MNT_RDONLY`) and the `AppTranslocation` folder in the path; a writable external disk
-counts as installed.
+(`MNT_RDONLY`) and the `AppTranslocation/<id>/d` path used by macOS.
+A writable external disk counts as installed.
+
+For a release smoke test, open the app on the mounted DMG. Dismiss the banner
+and check for updates in About. It should still explain how to install the app.
+Quit and reopen it there to see the banner again. Copy it to Applications or a
+writable external disk and open that copy. The banner should be gone and the
+normal update check should work.
 
 To see the banner and About's answer without a DMG, start a debug build on any platform
 with `STALAGMIGHT_RUN_LOCATION=read_only_volume` or `=translocated`. A release build
