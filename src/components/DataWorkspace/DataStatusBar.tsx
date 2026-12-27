@@ -2,8 +2,10 @@
  * The Data workspace's status bar: what the table holds ("N rows · S stations
  * · H shots · K lines"), how much of it the filters show, and a summary of
  * the selected cells (count, and Σ / avg / min / max for one numeric column).
+ * Nothing is cut in a narrow table: the summary takes a second line, and either
+ * line breaks between its figures (#926).
  */
-import { useMemo } from 'react';
+import { Fragment, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from './store';
 import { formatFixed, formatNumber } from '../../i18n/format';
@@ -21,6 +23,16 @@ function placesFor(key: DataColumnKey, ctx: DataModelCtx): number {
   if (key === 'lat' || key === 'long') return d.gps;
   if (key.startsWith('depth')) return d.depth;
   return d.length;
+}
+
+/** Figures in a row, each kept whole; a line breaks between them. */
+function Figures({ parts }: { parts: readonly string[] }) {
+  return parts.map((part, i) => (
+    <Fragment key={i}>
+      {i > 0 && ' · '}
+      <span className="whitespace-nowrap">{part}</span>
+    </Fragment>
+  ));
 }
 
 export function DataStatusBar({
@@ -48,7 +60,7 @@ export function DataStatusBar({
   }, [collapsedIds, view.rows, view.surveyOrder]);
   const n = (key: string, count: number) => t(key, { count, countFormatted: formatNumber(count) });
 
-  let selectionText: string | null = null;
+  let selectionParts: string[] | null = null;
   if (selection) {
     const parts = [n('dataWorkspace.status.cells', selection.cells)];
     const num = selection.numeric;
@@ -63,40 +75,44 @@ export function DataStatusBar({
       parts.push(t('dataWorkspace.status.min', { value: v(num.min) }));
       parts.push(t('dataWorkspace.status.max', { value: v(num.max) }));
     }
-    selectionText = parts.join(' · ');
+    selectionParts = parts;
   }
 
   return (
     <div
-      className="flex h-6 shrink-0 items-center gap-3 border-t border-border bg-panel px-3 text-xs text-text-secondary tabular-nums"
+      className="flex min-h-6 shrink-0 flex-wrap items-center justify-between gap-x-3 border-t border-border bg-panel px-3 py-px text-xs leading-5 text-text-secondary tabular-nums"
       data-testid="data-status-bar"
     >
-      <span className="truncate" data-testid="data-status-counts">
-        {[
-          n('dataWorkspace.status.rows', total),
-          n('dataWorkspace.status.stations', all.stations),
-          n('dataWorkspace.status.shots', all.shots),
-          n('dataWorkspace.status.lines', all.lines),
-        ].join(' · ')}
+      <span className="flex min-w-0 flex-wrap items-center gap-x-3">
+        <span data-testid="data-status-counts">
+          <Figures
+            parts={[
+              n('dataWorkspace.status.rows', total),
+              n('dataWorkspace.status.stations', all.stations),
+              n('dataWorkspace.status.shots', all.shots),
+              n('dataWorkspace.status.lines', all.lines),
+            ]}
+          />
+        </span>
+        {shown !== total && (
+          <span className="shrink-0 font-medium text-accent" data-testid="data-status-filtered">
+            {t('dataWorkspace.status.showing', { shown: formatNumber(shown), total: formatNumber(total) })}
+          </span>
+        )}
+        {collapsedShown > 0 && (
+          <span className="shrink-0" data-testid="data-status-collapsed">
+            {n('dataWorkspace.status.collapsed', collapsedShown)}
+          </span>
+        )}
       </span>
-      {shown !== total && (
-        <span className="shrink-0 font-medium text-accent" data-testid="data-status-filtered">
-          {t('dataWorkspace.status.showing', { shown: formatNumber(shown), total: formatNumber(total) })}
-        </span>
-      )}
-      {collapsedShown > 0 && (
-        <span className="shrink-0" data-testid="data-status-collapsed">
-          {n('dataWorkspace.status.collapsed', collapsedShown)}
-        </span>
-      )}
-      {selectionText && (
+      {selectionParts && (
         <span
-          className="ml-auto truncate text-text-primary"
+          className="min-w-0 text-text-primary"
           aria-label={t('dataWorkspace.status.selectionAria')}
           aria-live="polite"
           data-testid="data-status-selection"
         >
-          {selectionText}
+          <Figures parts={selectionParts} />
         </span>
       )}
     </div>

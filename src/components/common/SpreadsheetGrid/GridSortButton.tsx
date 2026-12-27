@@ -1,8 +1,8 @@
 /**
  * The header's sort affordance: a small chevron button after the column label.
  *
- * Hidden until the header is hovered (or the button is focused), and always
- * shown, with its direction, on the sorted column. A click cycles
+ * Faint until the header is hovered (or the button is focused), full, with its
+ * direction, on the sorted column. A click cycles
  * asc -> desc -> none through the host's `onSortChange`; the grid never sorts
  * rows itself. Mousedown is swallowed so pressing it never selects, drags,
  * or steals keyboard focus from the grid, and its keydown is kept from the grid

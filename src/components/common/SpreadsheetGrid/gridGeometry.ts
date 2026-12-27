@@ -54,6 +54,12 @@ export function columnOffsets(widths: number[]): number[] {
   return offsets;
 }
 
+/** The least scroll from `scroll` that shows `[start, end]` in a view of `size`
+ *  px. A range longer than the view shows its start. */
+export function revealOffset(scroll: number, size: number, start: number, end: number): number {
+  return Math.min(start, Math.max(scroll, end - size));
+}
+
 /** Arrow-key target: move one cell, NO wrap, clamped to the grid. Lands on every
  *  visible column including read-only ones. */
 export function arrowTarget(

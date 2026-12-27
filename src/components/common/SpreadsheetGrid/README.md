@@ -27,7 +27,9 @@ drag-to-reorder + `constrainColumnOrder`).
   read-only columns, wraps rows), Enter/Shift+Enter, Home/End, Ctrl+Home/End,
   PageUp/PageDown.
 - **Type-to-edit** (printable key seeds the editor), **F2** / double-click to
-  edit in place, **Esc** cancels, **Enter** commits + advances.
+  edit in place, **Esc** cancels, **Enter** commits + advances. A cell the user
+  has scrolled away from is brought back into view when an editor opens on it,
+  the host's popover (`openEditor`) included, or its `activate` runs.
 - **Rectangular selection**: click, Shift+click, Shift+Arrow, mouse drag,
   Ctrl/Cmd+A. The selection rectangle is drawn as a single **overlay** computed
   from row height + column-width offsets, so it survives row virtualization
@@ -119,7 +121,7 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
 - **`GridColumn.sortable`** + **`sort`** + **`onSortChange(colKey, dir | null)`**:
   with `onSortChange` set, a sortable header gets a button
   (`${prefix}-sort-${colKey}`, `data-sort-dir` = asc|desc|none) AFTER the label
-  span, shown on header hover / focus and always on the sorted column. Each
+  span, faint until header hover / focus and full on the sorted column. Each
   click asks for the next state of asc -> desc -> none. The grid never reorders
   rows. The sorted header gets `aria-sort` and `sg-header-sorted`; without
   `onSortChange` a sorted column shows a static indicator. The button swallows
@@ -142,11 +144,14 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   `14%`) sets how much of it is mixed in. The tint is a translucent layer over
   every cell state (normal, N/A, locked, frozen, hover) and under the find-match
   layer and the selection fill; group bands take it too.
-- **`scrollTo: { row, colKey?, align?: 'auto' | 'center', nonce, focus? }`**:
+- **`scrollTo: { row, colKey?, align?: 'auto' | 'center' | 'top' | 'none', position?, nonce, focus? }`**:
   acts once per new `nonce` (re-send the same row with a new nonce to re-fire).
-  Scrolls the row into view with `align`, the column too when `colKey` names a
+  Scrolls the row into view with `align` (`top`: to the start of the grid, or
+  with the row under the header when it is further down), the column too when `colKey` names a
   visible column (otherwise the active column is kept), and makes that one cell
-  the active cell and the whole selection. Never calls `onActiveCellChange`. An
+  the active cell and the whole selection. `position: { left, top? }` scrolls
+  there first (clamped by the browser), for a host that remembers where the user
+  left the grid; `align: 'none'` then stays there, whether the cell shows or not. Never calls `onActiveCellChange`. An
   out-of-range row is ignored (the nonce is still consumed). DOM focus moves to
   the grid only when `focus: true`, or (default) when focus is already in the
   grid or on `<body>`; `focus: false` never moves it. A host input (find box)
@@ -271,6 +276,10 @@ const columns: GridColumn<Shot>[] = [
 > variants added (the Rust `Command` enum already supports them inside `Batch`)
 > so `onBatchEdit` can dispatch a single-undo batch. No Rust change / IPC regen
 > needed.
+
+Every scroll to a row (keyboard, `scrollTo`, `selectedRow`) stops it clear of the
+sticky header and of a horizontal scrollbar: the virtualizer's
+`scrollPaddingStart` / `scrollPaddingEnd`.
 
 ## Tests
 
