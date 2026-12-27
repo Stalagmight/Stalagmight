@@ -1,6 +1,6 @@
 /**
- * Component test (#465) - entrance elevation display + edit in the Project
- * Settings dialog's General tab.
+ * Component test (#465) - entrance elevation display + edit in the Local
+ * settings dialog's General tab.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -82,6 +82,18 @@ describe('ProjectSettingsDialog entrance elevation (#465)', () => {
     await userEvent.click(screen.getByTestId('project-settings-save'));
 
     expect(setSurfaceElevation).toHaveBeenCalledWith(null);
+  });
+
+  it('a save that fails without a reason names the dialog by its title (#891)', async () => {
+    const showToast = vi.fn();
+    useUIStore.setState({ showToast });
+    updateProjectSettings.mockResolvedValue({ success: false, error: null });
+    render(<Dialog />);
+    fireEvent.change(await screen.findByTestId('project-settings-name'), { target: { value: 'Renamed' } });
+    await userEvent.click(screen.getByTestId('project-settings-save'));
+
+    expect(showToast).toHaveBeenCalledWith('Failed to save Local settings.', expect.anything(), 'error');
+    expect(closeDialog).not.toHaveBeenCalled();
   });
 
   it('does not call setSurfaceElevation when the value is unchanged', async () => {

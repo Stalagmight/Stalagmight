@@ -555,7 +555,7 @@ impl AppState {
         name: String,
         validation: crate::config::ValidationConfig,
     ) -> CommandResult {
-        let permit = match self.begin_edit("Update project settings") {
+        let permit = match self.begin_edit("Update Local settings") {
             Ok(permit) => permit,
             Err(refused) => return refused,
         };

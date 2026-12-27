@@ -41,7 +41,7 @@ describe('Survey Issues colour cog', () => {
     expect(screen.getByTestId('issue-scale-azimuth-slider')).toBeInTheDocument();
     expect(screen.queryByTestId('issue-scale-closure-slider')).toBeNull();
     expect(screen.getByTestId('issue-scale-palette-trigger')).toHaveTextContent('Default');
-    expect(screen.getByTestId('issue-scale-note')).toHaveTextContent('Project Settings');
+    expect(screen.getByTestId('issue-scale-note')).toHaveTextContent('Local settings');
   });
 
   it('defaults the levels to the project thresholds (warn) and three times them (max)', () => {
