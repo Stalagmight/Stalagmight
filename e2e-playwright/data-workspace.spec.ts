@@ -340,7 +340,7 @@ test.describe('Data workspace', () => {
     await page.keyboard.press('Escape');
     await page.keyboard.press('Delete');
     await expect(page.getByTestId('delete-shots-dialog')).toHaveCount(0);
-    await expect(page.getByTestId('toast').first()).toBeVisible();
+    await expect(page.getByTestId('data-notice').getByText(/open read-only/)).toBeVisible();
   });
 
   test('after a delete the table stays on the next shot', async ({ page }) => {
