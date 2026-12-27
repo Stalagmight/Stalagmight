@@ -1,9 +1,8 @@
 //! Ariane TML/TMLU export: the document writer and every pass after the rows
-//! are built (the GPS stamp on the STARTs, the geometry repair, the SpeleoDB
-//! hardening, the orphan guard). The rows themselves are read off the station
-//! graph by [`survey`] (`tml_survey.rs`), whose `export_tml` and
-//! `export_tml_for_speleodb` are the entry points (re-exported as
-//! `export::survey::{export_tml, export_tml_for_speleodb}`).
+//! are built (the GPS stamp on the STARTs, the geometry repair, the orphan
+//! guard). The rows themselves are read off the station graph by [`survey`]
+//! (`tml_survey.rs`), whose `export_tml` is the entry point (re-exported as
+//! `export::survey::export_tml`).
 //!
 //! `.tml` files are ZIP archives containing `Data.xml`; `.tmlu` files are plain
 //! XML.  TML uses long element names (`SurveyData`, `Azimut`, …) while TMLU
@@ -228,23 +227,6 @@ struct ExportShot {
     locked: bool,
 }
 
-/// Which consumer the emitted document is written for.
-///
-/// Ariane reads the file as a survey; SpeleoDB feeds it to `openspeleo_lib`,
-/// which is stricter in places Ariane never looks and crashes or silently drops
-/// the whole map when a rule is broken. The sidecar profile bends the exported
-/// REPRESENTATION into what that converter can read - never the project - and
-/// exists so those concessions cannot leak into the file a user asked for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TmlProfile {
-    /// The user-facing "Export to Ariane" output. Byte-for-byte what we have
-    /// always written; nothing below may change it.
-    User,
-    /// The throwaway `ariane.tml` pushed alongside a SpeleoDB commit, which the
-    /// server converts to GeoJSON for the map preview.
-    SpeleoDbSidecar,
-}
-
 // ============================================================================
 // Output
 // ============================================================================
@@ -297,7 +279,6 @@ fn write_document(
     shots: &[ExportShot],
     left_out: survey::LeftOut,
     n: &Names,
-    profile: TmlProfile,
 ) -> Result<(Vec<u8>, Vec<ExportNote>)> {
     let azimuth_export = head.azimuth_export;
     // The two azimuth compromises are decisions the FILE carries and the
@@ -350,7 +331,7 @@ fn write_document(
         "station-comments-not-written",
         left_out.station_comments,
     ));
-    ensure_rooted_chain(shots, profile)?;
+    ensure_rooted_chain(shots)?;
 
     let mut buf = Vec::new();
     let mut writer = Writer::new_with_indent(Cursor::new(&mut buf), b' ', 4);
@@ -477,10 +458,9 @@ fn write_shot<W: std::io::Write>(
     // Stable per-shot UUID. Emitted for every block that stands for a REAL
     // PROJECT SHOT - the forward blocks and the reversed "(reversed)" /
     // "(pre-zero-datum)" legs alike - and omitted only for the blocks this exporter
-    // SYNTHESIZES, which are the START stations, the CLOSURE connectors and the
-    // VIRTUAL padding shot. It is what makes a re-export of an unchanged project
-    // byte-identical, which the SpeleoDB co-push render relies on. Ariane 26+
-    // preserves it across edits, <=25 ignores it.
+    // SYNTHESIZES, which are the START stations and the CLOSURE connectors.
+    // It is what makes a re-export of an unchanged project byte-identical.
+    // Ariane 26+ preserves it across edits, <=25 ignores it.
     //
     // The reversed legs used to be omitted too, and that cost their shots their
     // identity on the way back in: the reader has nothing to preserve, so
@@ -557,8 +537,7 @@ fn row_date(credit: &crate::models::SurveyCredit) -> Option<String> {
 }
 
 /// Stand-in for a line with no survey date. `<Date>` is not optional to every
-/// consumer - SpeleoDB rejects the whole file when it is missing or empty - so a
-/// dateless line still gets a parseable one.
+/// consumer, so a dateless line still gets a parseable one.
 const DEFAULT_EXPORT_DATE: &str = "2000-01-01";
 
 /// Ariane's `DepthIn` sentinel: "this shot starts where the previous one ended".
@@ -648,15 +627,7 @@ fn is_orphan_root(shot: &ExportShot) -> bool {
 /// survivable - Ariane places it, and such files exported and drew correctly before -
 /// so failing that case would turn a drawable file into no file at all, which is a
 /// worse trade than the one this guard exists to make.
-fn ensure_rooted_chain(shots: &[ExportShot], profile: TmlProfile) -> Result<()> {
-    // The SpeleoDB sidecar pads a lone START with a parentless VIRTUAL shot on
-    // purpose (see `the_sidecar_never_emits_exactly_one_survey_data`). That file is
-    // read by `openspeleo_lib`, which drops VIRTUAL from the map and never runs a
-    // loop solve, so the orphan is inert there. Only the Ariane-facing export cares.
-    if !matches!(profile, TmlProfile::User) {
-        return Ok(());
-    }
-
+fn ensure_rooted_chain(shots: &[ExportShot]) -> Result<()> {
     let orphans: Vec<&ExportShot> = shots.iter().filter(|s| is_orphan_root(s)).collect();
 
     let Some(first) = orphans.first() else {
@@ -741,9 +712,9 @@ fn list_capped(names: &[&str]) -> String {
 /// the frozen 0.6.0 reader heals an old file that repeats one, and a version 2
 /// file that repeats one is refused at load). Every edit and history step is
 /// validated, so a project the app holds has no repeat. The export still
-/// settles repeats after the full shot list is assembled, with
-/// `remint_duplicate_uuids` (user profile) and `harden_for_speleodb`
-/// (sidecar), as a safety net only: neither can fire on a valid project.
+/// settles repeats after the full shot list is assembled with
+/// `remint_duplicate_uuids` as a safety net only: it cannot fire on a valid
+/// project.
 ///
 /// Never returns an empty string: an empty stored UUID is treated as "no identity
 /// yet" and gets the same fresh mint as `None`, because an empty `<UUID>` element
@@ -755,18 +726,18 @@ fn export_uuid(stored: Option<&str>) -> String {
     }
 }
 
-/// Document-level `<UUID>` uniqueness for the user-facing export.
+/// Document-level `<UUID>` uniqueness for the Ariane export.
 ///
 /// The model keeps shot UUIDs unique across the project (see `export_uuid`),
 /// so this is a safety net: a project that held a repeat anyway (an invalid
 /// one, which no edit, history step or load leaves) would otherwise carry the
 /// same `<UUID>` twice in one document. How Ariane treats a repeated
 /// id is untestable from here, and a consumer keying features on `<UUID>` would
-/// alias the copies - so the export fails safe the same way the sidecar does: the
-/// FIRST occurrence keeps its identity (round-trip fidelity for the copy that
-/// legitimately owns it), every later repeat gets a fresh mint. Unlike
-/// `harden_for_speleodb` this never drops the element - Ariane's own files carry
-/// a `<UUID>` per row, so an omitted one is the shape least like what it writes.
+/// alias the copies - so the export fails safe: the FIRST occurrence keeps its
+/// identity (round-trip fidelity for the copy that legitimately owns it), and
+/// every later repeat gets a fresh mint. It never drops the element - Ariane's
+/// own files carry a `<UUID>` per row, so an omitted one is the shape least
+/// like what it writes.
 ///
 /// Verbatim string comparison, deliberately: the duplicate class this exists for
 /// is byte-identical copies of one imported id, and anchors resolve on the stored
@@ -777,8 +748,7 @@ fn export_uuid(stored: Option<&str>) -> String {
 /// and only that copy is stable across exports - a later repeat draws a fresh
 /// v4 per export (only the `ExportShot` is touched, never the project), so a
 /// project holding a cross-line duplicate does not re-export byte-identical.
-/// Accepted: the sidecar profile has no such repeats (it drops them), and the
-/// user-facing byte-stability claim (`export_uuid`) was always conditional
+/// Accepted: the byte-stability claim (`export_uuid`) was always conditional
 /// on the project having been saved, i.e. on identities being settled.
 /// Strips XML 1.0 illegal characters from each row's UUID before enforcing
 /// non-emptiness and document-level uniqueness, returning the count of removed
@@ -832,37 +802,6 @@ fn round_as_written(v: f64) -> f64 {
     (v * ARIANE_WRITTEN_DECIMALS).round() / ARIANE_WRITTEN_DECIMALS
 }
 
-/// The value a consumer parsing the file will actually hold: what `format_f64`
-/// puts in the XML, read back.
-///
-/// `round_as_written` names the same number for every value we have ever
-/// exported, but not by construction: `{:.6}` rounds half to even while
-/// `f64::round` rounds half away from zero, so on a tie the two disagree by a
-/// micrometre. A check that has to survive contact with a server re-deriving the
-/// bound from the decimal strings has to be made on the strings.
-fn as_written(v: f64) -> f64 {
-    format_f64(v).parse::<f64>().unwrap_or(v)
-}
-
-/// The shortest tape whose WRITTEN form still covers `delta`.
-///
-/// Assigning the raw `delta` is not enough for a consumer that re-parses the
-/// file: a 1.3000000000000007 m drop written to six decimals comes back as
-/// "1.3", which is BELOW the drop it was minted to cover, and SpeleoDB rejects
-/// the whole survey for it ("Shot is shorter than the vertical variation").
-/// Rounding up to the next micrometre covers every case; the loop is the check
-/// against the rounding tie, and takes at most an iteration or two.
-fn length_covering_written_delta(delta: f64) -> f64 {
-    let mut fixed = (delta * ARIANE_WRITTEN_DECIMALS).ceil() / ARIANE_WRITTEN_DECIMALS;
-    for _ in 0..4 {
-        if as_written(fixed) >= delta {
-            break;
-        }
-        fixed += 1.0 / ARIANE_WRITTEN_DECIMALS;
-    }
-    fixed
-}
-
 /// Make the exported shot chain satisfy the geometry invariants an Ariane consumer
 /// enforces, so a file we produce can always be read back as geometry.
 ///
@@ -873,9 +812,8 @@ fn length_covering_written_delta(delta: f64) -> f64 {
 /// that starts at a different depth than the station it hangs off is
 /// representable here and simply is not representable in Ariane's chain. Exported
 /// verbatim, such a junction reads as a shot with more vertical drop than length -
-/// geometrically impossible - and SpeleoDB's `openspeleo_lib` raises on it, which
-/// aborts GeoJSON generation for the ENTIRE project (the upload still returns 200,
-/// so nothing surfaces to the user).
+/// geometrically impossible - and strict Ariane consumers (such as
+/// `openspeleo_lib`) reject the file on it.
 ///
 /// The repair re-hangs the offending shot from its parent's depth while KEEPING
 /// its own measured vertical change, and says so in the file by marking `DepthIn`
@@ -913,7 +851,7 @@ fn length_covering_written_delta(delta: f64) -> f64 {
 ///
 /// Also sweeps non-finite values, which reach the same comparison and fail it (any
 /// comparison against NaN is false), and would otherwise be written into the file.
-fn enforce_ariane_geometry_invariants(shots: &mut [ExportShot], profile: TmlProfile) {
+fn enforce_ariane_geometry_invariants(shots: &mut [ExportShot]) {
     let mut sanitized = 0usize;
     for shot in shots.iter_mut() {
         // Every numeric field that reaches the file, not just the ones the depth
@@ -1072,30 +1010,12 @@ fn enforce_ariane_geometry_invariants(shots: &mut [ExportShot], profile: TmlProf
             unreachable += 1;
             continue;
         }
-        // The sidecar is measured on the values as the SERVER will parse them,
-        // and repaired with a length that survives being written back out. The
-        // user profile keeps the arithmetic it has always used: the two agree on
-        // every value we have seen, and the difference is only ever a micrometre
-        // of tape, but a byte-identical Ariane export is worth more than that
-        // here - Ariane never applies this check.
-        let (parent_depth, depth, length) = match profile {
-            TmlProfile::User => (
-                round_as_written(shots[parent].depth),
-                round_as_written(shots[i].depth),
-                round_as_written(shots[i].length),
-            ),
-            TmlProfile::SpeleoDbSidecar => (
-                as_written(shots[parent].depth),
-                as_written(shots[i].depth),
-                as_written(shots[i].length),
-            ),
-        };
+        let parent_depth = round_as_written(shots[parent].depth);
+        let depth = round_as_written(shots[i].depth);
+        let length = round_as_written(shots[i].length);
         let delta = (depth - parent_depth).abs();
         if delta > length {
-            shots[i].length = match profile {
-                TmlProfile::User => delta,
-                TmlProfile::SpeleoDbSidecar => length_covering_written_delta(delta),
-            };
+            shots[i].length = delta;
         }
     }
     if unreachable > 0 {
@@ -1104,216 +1024,6 @@ fn enforce_ariane_geometry_invariants(shots: &mut [ExportShot], profile: TmlProf
             "Ariane export: shots unreachable from any root (a `from_id` cycle) were \
              left with their measured geometry; a consumer walking down from the \
              anchor will drop them"
-        );
-    }
-}
-
-// ============================================================================
-// SpeleoDB sidecar hardening
-// ============================================================================
-
-/// The character SpeleoDB joins `name/description/date/explorers/surveyors` with
-/// before hashing a shot into a line (U+220E). Left inside one of those
-/// fields it re-cuts the survey into lines nobody drew.
-const SPELEODB_LINE_FIELD_SEPARATOR: char = '\u{220e}';
-
-/// Year range of the IGRF model SpeleoDB derives magnetic declination from.
-/// Outside it the declination silently becomes 0.0, rotating the whole map by
-/// however much the survey's declination was.
-const SPELEODB_MIN_YEAR: i32 = 1900;
-const SPELEODB_MAX_YEAR: i32 = 2035;
-
-/// An anchor component this close to zero is read as "no anchor at all", and
-/// SpeleoDB skips the map rather than placing it - so a survey on the equator or
-/// the prime meridian silently gets no preview.
-const SPELEODB_ANCHOR_EPSILON: f64 = 1e-7;
-
-/// Shot count past which the server's conversion worker is at risk of running
-/// out of memory (roughly 7 KB per shot against a 1.25 GiB cap).
-const SPELEODB_SHOT_COUNT_WARN: usize = 25_000;
-
-/// Move a GPS anchor to somewhere SpeleoDB will actually use.
-///
-/// A component whose written value is zero reads as "unset" there, so a survey
-/// sitting on the equator or the prime meridian gets no map at all. The nudge is
-/// one micro-degree - about 11 cm, under a GPS fix's own error, and the smallest
-/// move that survives `format_f64`'s six decimals at all (a tenth of it writes
-/// as "0.0" and changes nothing). Out-of-range values pass SpeleoDB's parse and
-/// blow up later inside its projection, so they are clamped rather than left.
-/// A survey with no datum keeps its 0/0 and gets no map, which is correct.
-fn speleodb_anchor(latitude: f64, longitude: f64) -> (f64, f64) {
-    (
-        speleodb_anchor_component(latitude, 90.0),
-        speleodb_anchor_component(longitude, 180.0),
-    )
-}
-
-fn speleodb_anchor_component(value: f64, limit: f64) -> f64 {
-    // NaN survives both the clamp and the compare, and would then be written as an
-    // anchor of exactly 0.0 - the no-map case this nudge exists to prevent.
-    //
-    // It cannot arrive: `GpsCoordinates::new` rejects a non-finite component at
-    // construction, so no datum in a loaded project carries one. NOT the geometry
-    // sweep, which an earlier version of this comment credited - that sweep runs in
-    // `enforce_ariane_geometry_invariants`, AFTER this function, so it could not have
-    // cleaned up behind us even if it were the only guard.
-    let clamped = value.clamp(-limit, limit);
-    if as_written(clamped).abs() <= SPELEODB_ANCHOR_EPSILON {
-        let nudge = 1.0 / ARIANE_WRITTEN_DECIMALS;
-        if clamped < 0.0 {
-            -nudge
-        } else {
-            nudge
-        }
-    } else {
-        clamped
-    }
-}
-
-/// A `<Date>` SpeleoDB will accept, and whose year its declination model covers.
-///
-/// A missing, empty or non-ISO date fails validation for the ENTIRE file, not
-/// for the one line, so an unparseable date falls back rather than being
-/// passed through. The year clamp trades a wrong date for a right declination:
-/// out of range the model returns 0.0 without saying so, which rotates the map.
-fn speleodb_date(raw: Option<&str>) -> String {
-    use chrono::Datelike as _;
-
-    let Some(parsed) = raw
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
-    else {
-        return DEFAULT_EXPORT_DATE.to_owned();
-    };
-    if parsed.year() < SPELEODB_MIN_YEAR {
-        return format!("{SPELEODB_MIN_YEAR}-01-01");
-    }
-    if parsed.year() > SPELEODB_MAX_YEAR {
-        return format!("{SPELEODB_MAX_YEAR}-12-31");
-    }
-    parsed.format("%Y-%m-%d").to_string()
-}
-
-/// The UUID as SpeleoDB will read it, or `None` if it must not be emitted.
-///
-/// The field is typed `UUID4` there, so anything else - a v1, a nil, a string
-/// that is not a UUID at all - fails validation for the whole file. Variant is
-/// part of it: a version nibble of 4 outside the RFC 4122 variant leaves
-/// Python's `uuid.UUID.version` as `None`, which is not 4 either. We pass
-/// `Shot::uuid` through verbatim and it can hold anything an imported file did,
-/// so it is checked rather than trusted.
-fn speleodb_uuid(raw: &str) -> Option<uuid::Uuid> {
-    let parsed = uuid::Uuid::parse_str(raw).ok()?;
-    (parsed.get_variant() == uuid::Variant::RFC4122 && parsed.get_version_num() == 4)
-        .then_some(parsed)
-}
-
-fn strip_line_separator(field: &str) -> String {
-    field.replace(SPELEODB_LINE_FIELD_SEPARATOR, " ")
-}
-
-/// Bend the exported document into the shape SpeleoDB's converter can read.
-///
-/// Every rule here is one that costs the map (or the whole file) when broken,
-/// and none of them is Ariane's: the user-facing export keeps the values as
-/// measured, and this runs on the throwaway sidecar only. What it does NOT do is
-/// invent survey data - no anchor where there is no datum, no shot dropped, no
-/// tape shortened.
-fn harden_for_speleodb(shots: &mut Vec<ExportShot>) {
-    let mut seen_uuids: HashSet<uuid::Uuid> = HashSet::new();
-    let mut ids: HashSet<i64> = HashSet::new();
-    let mut duplicate_ids = 0usize;
-
-    for shot in shots.iter_mut() {
-        if !ids.insert(shot.id) {
-            duplicate_ids += 1;
-        }
-        // Only REAL shots get normalised server-side; everything else is used
-        // raw, and an azimuth outside [0, 360) then walks the shot somewhere the
-        // survey never went.
-        shot.azimuth = normalize_azimuth(shot.azimuth);
-        shot.line = strip_line_separator(&shot.line);
-        shot.explorer = shot.explorer.as_deref().map(strip_line_separator);
-        shot.date = Some(speleodb_date(shot.date.as_deref()));
-        // A repeat aliases the two shots onto one GeoJSON feature id. The model
-        // keeps shot UUIDs unique across the project (see `export_uuid`), so
-        // this is a safety net that a valid project never trips; omitting the
-        // optional element costs nothing downstream.
-        //
-        // The CANONICAL spelling is written back, not the one that came in.
-        // `Uuid::parse_str` accepts `{braced}`, `urn:uuid:…` and hyphenless forms, so
-        // the gate below passes strings that are perfectly good v4s and nothing like
-        // the `8-4-4-4-12` the server's field expects. Emitting the input verbatim
-        // would fail the whole file on a spelling the check had just approved, which
-        // is the exact class of failure this function exists to prevent.
-        let canonical = shot
-            .uuid
-            .as_deref()
-            .and_then(speleodb_uuid)
-            .filter(|parsed| seen_uuids.insert(*parsed))
-            .map(|parsed| parsed.hyphenated().to_string());
-        shot.uuid = canonical;
-    }
-
-    // A row's id is the Station ID of the station it ends at (a START's, the
-    // station it stands on), and CLOSURE rows and GPS-fix STARTs are numbered
-    // above every station. In a valid project each line is walked once, from
-    // the one station it shares with the lines walked before it (the forest
-    // invariant), so there is one row per station and this cannot fire. It is
-    // here because a duplicate `<ID>` fails the whole file rather than one shot,
-    // and the failure would surface as a missing map days later.
-    debug_assert_eq!(duplicate_ids, 0, "exported Ariane ids must be unique");
-    if duplicate_ids > 0 {
-        tracing::error!(
-            shots = duplicate_ids,
-            "SpeleoDB sidecar: duplicate Ariane ids; the server will reject the whole file"
-        );
-    }
-
-    // Exactly one `<SurveyData>` element crashes SpeleoDB's XML decoder: a lone
-    // element parses as a dict rather than a list, and iterating it yields the
-    // field NAMES. Zero elements is handled cleanly there, two or more is the
-    // normal path - so the only fix needed is to never emit one. The padding
-    // shot is a VIRTUAL root, which the converter drops from its output and
-    // ignores as an orphan, so it changes nothing but the element count.
-    if shots.len() == 1 {
-        let pad_id = shots.iter().map(|s| s.id).max().unwrap_or(-1) + 1;
-        let anchor = &shots[0];
-        let pad = ExportShot {
-            id: pad_id,
-            uuid: None,
-            from_id: -1,
-            shot_type: "VIRTUAL",
-            line: anchor.line.clone(),
-            azimuth: 0.0,
-            length: 0.0,
-            depth: anchor.depth,
-            depth_in: anchor.depth,
-            depth_in_same_as_prev: false,
-            inclination: 0.0,
-            left: 0.0,
-            right: 0.0,
-            up: 0.0,
-            down: 0.0,
-            comment: None,
-            explorer: None,
-            date: Some(DEFAULT_EXPORT_DATE.to_owned()),
-            color: anchor.color.clone(),
-            latitude: 0.0,
-            longitude: 0.0,
-            closure_to_id: -1,
-            locked: false,
-        };
-        shots.push(pad);
-    }
-
-    if shots.len() > SPELEODB_SHOT_COUNT_WARN {
-        tracing::warn!(
-            shots = shots.len(),
-            limit = SPELEODB_SHOT_COUNT_WARN,
-            "SpeleoDB may fail to generate the map preview for very large surveys; \
-             the survey itself is pushed in full"
         );
     }
 }

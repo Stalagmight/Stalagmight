@@ -21,7 +21,7 @@ use std::path::Path;
 
 use super::{AppState, VirtualShotMode};
 use crate::core::Command;
-use crate::export::survey::{export_tml, export_tml_for_speleodb};
+use crate::export::survey::export_tml;
 use crate::models::survey::{LineMeta, Project, StartAt};
 use crate::models::{LineId, ShotData, StationId};
 use crate::parsers::tml::{convert_tml_to_import_configs, parse_tml};
@@ -510,12 +510,9 @@ fn merging_two_projects_with_the_same_ids_keeps_the_first_copy() {
 // 7. Non-canonical spellings
 // ---------------------------------------------------------------------------
 
-/// The user-facing export writes whatever the source said, verbatim; the
-/// SpeleoDB sidecar re-spells what it accepts into the `8-4-4-4-12` form its
-/// `UUID4` field requires, and drops what it does not (a nil uuid is not a
-/// v4).
+/// The Ariane export writes whatever the source said, verbatim.
 #[test]
-fn the_user_export_is_verbatim_while_the_speleodb_sidecar_canonicalises_or_drops() {
+fn the_user_export_writes_non_canonical_uuids_verbatim() {
     const BRACED: &str = "{cccccccc-0000-4000-8000-000000000001}";
     const HYPHENLESS: &str = "cccccccc000040008000000000000002";
     const NIL: &str = "00000000-0000-0000-0000-000000000000";
@@ -536,13 +533,6 @@ fn the_user_export_is_verbatim_while_the_speleodb_sidecar_canonicalises_or_drops
             "the user export must not rewrite {raw}"
         );
     }
-    let sidecar = dir.path().join("sidecar.tmlu");
-    export_tml_for_speleodb(&project, &sidecar).unwrap();
-    let sidecar_xml = std::fs::read_to_string(&sidecar).unwrap();
-    assert!(sidecar_xml.contains("<UU>cccccccc-0000-4000-8000-000000000001</UU>"));
-    assert!(sidecar_xml.contains("<UU>cccccccc-0000-4000-8000-000000000002</UU>"));
-    assert!(!sidecar_xml.contains(BRACED));
-    assert!(!sidecar_xml.contains(NIL), "a nil uuid is not a v4");
 }
 
 // ---------------------------------------------------------------------------

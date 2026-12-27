@@ -1,7 +1,7 @@
 //! The Ariane TML/TMLU export: the row writer, every pass after the rows are
-//! built (the GPS stamp on the STARTs, the geometry repair, the SpeleoDB
-//! hardening, the orphan guard) and the document, driven through the
-//! station-graph exporter (`tml_survey.rs`).
+//! built (the GPS stamp on the STARTs, the geometry repair, the orphan guard)
+//! and the document, driven through the station-graph exporter
+//! (`tml_survey.rs`).
 //!
 //! Ported from the 0.6.0 suite that drove the export through
 //! `models::project`. Each survey is built with the model's own operations
@@ -15,7 +15,7 @@ use std::path::Path;
 
 use tempfile::NamedTempFile;
 
-use super::survey::{build_rows, export_tml, export_tml_for_speleodb};
+use super::survey::{build_rows, export_tml};
 use super::*;
 use crate::export::survey::test_helpers::{flat as shot, meta, At, Survey};
 use crate::models::survey::{ClosureStrategy, Project};
@@ -36,21 +36,16 @@ fn decision(project: &Project) -> AzimuthExport {
     )
 }
 
-/// The rows the export writes for `project` under `profile`, and how many
-/// datums ended up on no START.
-fn export_rows(project: &Project, profile: TmlProfile) -> (Vec<ExportShot>, usize) {
-    let (rows, left_out) = build_rows(project, profile, decision(project));
+/// The rows the export writes for `project`, and how many datums ended up on
+/// no START.
+fn export_rows(project: &Project) -> (Vec<ExportShot>, usize) {
+    let (rows, left_out) = build_rows(project, decision(project));
     (rows, left_out.datums)
 }
 
-/// The user export's rows.
+/// The exported rows.
 fn user_rows(project: &Project) -> Vec<ExportShot> {
-    export_rows(project, TmlProfile::User).0
-}
-
-/// The SpeleoDB sidecar's rows.
-fn sidecar_rows(project: &Project) -> Vec<ExportShot> {
-    export_rows(project, TmlProfile::SpeleoDbSidecar).0
+    export_rows(project).0
 }
 
 fn id(station: StationId) -> i64 {
@@ -237,8 +232,7 @@ fn reversed_leg_pitch_negates_the_forward_reading() {
 ///
 /// Every `.tml` fixture in the tree carries `Inclination` 0 (Ariane does not
 /// populate the field), so non-zero inclination is only reachable through a
-/// file Stalagmight wrote itself - an export the user re-imports, or the
-/// sidecar the SpeleoDB push renders.
+/// file Stalagmight wrote itself and re-imported.
 #[test]
 fn tml_inclination_survives_a_file_level_round_trip() {
     let project = simple_project();
@@ -341,8 +335,7 @@ fn export_replaces_a_symlinked_target_instead_of_writing_through_it() {
 #[test]
 fn test_export_emits_a_uuid_per_real_shot() {
     // The `<UUID>`/`<UU>` element is what makes a re-export of an unchanged
-    // project byte-identical, which the SpeleoDB co-push render depends on
-    // (#196). Synthesized shots (START here) carry none.
+    // project byte-identical. Synthesized shots (START here) carry none.
     let project = simple_project();
     let total_shots: usize = project.lines().iter().map(|l| l.shots.len()).sum();
     let content = tmlu_of(&project);
@@ -488,8 +481,7 @@ fn uuid_survives_insert_between_exports() {
 
 #[test]
 fn export_tml_is_byte_stable_across_calls() {
-    // #196 render-on-push: two renders of the same project must be
-    // byte-identical so re-pushing unchanged content is a server no-op (304).
+    // Two renders of the same project must be byte-identical.
     let project = simple_project();
     let dir = tempfile::TempDir::new().unwrap();
     let a = dir.path().join("a.tml");
@@ -514,7 +506,9 @@ fn a_row_without_an_identity_gets_a_fresh_uuid_never_an_empty_one() {
         let two = export_uuid(missing);
         assert!(!one.is_empty() && !two.is_empty());
         assert_ne!(one, two, "a mint is per call, never a shared key");
-        assert!(speleodb_uuid(&one).is_some(), "the mint is a v4: {one}");
+        let parsed = uuid::Uuid::parse_str(&one).unwrap();
+        assert_eq!(parsed.get_variant(), uuid::Variant::RFC4122);
+        assert_eq!(parsed.get_version_num(), 4, "the mint is a v4: {one}");
     }
     assert_eq!(export_uuid(Some("kept")), "kept");
 }
@@ -614,7 +608,7 @@ fn a_twice_imported_identity_exports_once_and_reminted_after() {
     let project = s.build();
     let mut rows = user_rows(&project);
     // Give each line's first row the same foreign identity, as the
-    // duplicated import did, then run the user profile's pass again.
+    // duplicated import did, then run `remint_duplicate_uuids` again.
     for name in ["Copy A", "Copy B"] {
         let first = rows
             .iter_mut()
@@ -896,9 +890,8 @@ fn surface_elevation_is_emitted_in_the_tml_zip_profile_too() {
 /// Every Ariane consumer derives a shot's vertical change from its PARENT's
 /// `Depth`, so the whole emitted chain has to satisfy
 /// `|Depth - parent.Depth| <= Length`. A file that breaks it is not merely
-/// odd - SpeleoDB's `openspeleo_lib` raises on the first offender and drops
-/// GeoJSON for the ENTIRE project, while the upload still returns 200, so the
-/// user is never told their survey has no map.
+/// odd - strict Ariane consumers (such as `openspeleo_lib`) reject the whole
+/// file on the first offender.
 fn assert_ariane_chain_is_representable(shots: &[ExportShot]) {
     let depth_by_id: HashMap<i64, f64> = shots.iter().map(|s| (s.id, s.depth)).collect();
     for shot in shots {
@@ -1169,7 +1162,7 @@ fn a_re_hung_branch_keeps_its_measured_descent() {
     branch.azimuth = 45.0;
     let mut shots = vec![start, branch];
 
-    enforce_ariane_geometry_invariants(&mut shots, TmlProfile::User);
+    enforce_ariane_geometry_invariants(&mut shots);
 
     let measured_descent = 12.5 - 12.21;
     let exported_descent = shots[1].depth - shots[0].depth;
@@ -1232,7 +1225,7 @@ fn a_re_hang_moves_the_rest_of_the_branch_with_it() {
         geometry_shot(3, 2, 12.5, 13.0, 5.0, true),
     ];
 
-    enforce_ariane_geometry_invariants(&mut shots, TmlProfile::User);
+    enforce_ariane_geometry_invariants(&mut shots);
 
     assert!(
         (shots[1].depth - 17.29).abs() < 1e-9,
@@ -1260,7 +1253,7 @@ fn a_branch_that_writes_the_sentinel_is_hung_off_its_parent_even_within_the_boun
         geometry_shot(2, 1, 12.21, 12.5, 10.0, true),
     ];
 
-    enforce_ariane_geometry_invariants(&mut shots, TmlProfile::User);
+    enforce_ariane_geometry_invariants(&mut shots);
 
     let exported = shots[1].depth - shots[0].depth;
     assert!(
@@ -1283,7 +1276,7 @@ fn a_shot_exactly_on_the_bound_is_left_alone_and_one_past_it_is_clamped() {
         geometry_shot(3, 2, 13.0, 16.0001, 3.0, true),
     ];
 
-    enforce_ariane_geometry_invariants(&mut shots, TmlProfile::User);
+    enforce_ariane_geometry_invariants(&mut shots);
 
     assert!(
         (shots[1].depth - 13.0).abs() < 1e-9,
@@ -1312,7 +1305,7 @@ fn a_from_id_cycle_keeps_its_measured_lengths() {
         geometry_shot(3, 2, 40.0, 0.0, 1.0, false),
     ];
 
-    enforce_ariane_geometry_invariants(&mut shots, TmlProfile::User);
+    enforce_ariane_geometry_invariants(&mut shots);
 
     assert!(
         (shots[1].length - 1.0).abs() < f64::EPSILON
@@ -1352,7 +1345,7 @@ fn non_finite_geometry_never_reaches_the_file() {
     broken.inclination = f64::NEG_INFINITY;
     let mut shots = vec![geometry_shot(1, -1, 0.0, 0.0, 0.0, false), broken];
 
-    enforce_ariane_geometry_invariants(&mut shots, TmlProfile::User);
+    enforce_ariane_geometry_invariants(&mut shots);
 
     assert_ariane_chain_is_representable(&shots);
 }
@@ -1749,7 +1742,7 @@ fn a_child_of_a_merge_station_is_rooted_regardless_of_line_order() {
     );
 
     // And the guard agrees, so a regression cannot slip out as a written file.
-    assert!(ensure_rooted_chain(&rows, TmlProfile::User).is_ok());
+    assert!(ensure_rooted_chain(&rows).is_ok());
 }
 
 /// Two galleries that share no station are an ordinary project, not an
@@ -1782,7 +1775,7 @@ fn a_detached_line_exports_as_its_own_entrance() {
         );
     }
     assert_no_orphan(&rows);
-    assert!(ensure_rooted_chain(&rows, TmlProfile::User).is_ok());
+    assert!(ensure_rooted_chain(&rows).is_ok());
 }
 
 /// A gallery of joined lines that touches nothing else is ONE entrance, not
@@ -1808,22 +1801,20 @@ fn a_disconnected_gallery_is_rooted_once_not_per_line() {
         starts.iter().map(|r| r.line.as_str()).collect::<Vec<_>>()
     );
     assert!(
-        ensure_rooted_chain(&rows, TmlProfile::User).is_ok(),
+        ensure_rooted_chain(&rows).is_ok(),
         "the second component must be rooted, not orphaned"
     );
 }
 
 /// The guard is the backstop for a chain the builder should never produce. It must
 /// fire on the orphan+closure COMBINATION only - an orphan alone still draws, so
-/// refusing it would cost a user an export for nothing - and it must stay
-/// Ariane-only: the SpeleoDB sidecar pads a lone START with a parentless VIRTUAL
-/// shot on purpose.
+/// refusing it would cost a user an export for nothing.
 #[test]
 fn the_guard_rejects_an_orphan_only_when_a_closure_is_present() {
     let mut s = Survey::new("Guard");
     s.named("Only", "#ff0000", shots(2, 5.0, 90.0));
     let mut rows = user_rows(&s.build());
-    assert!(ensure_rooted_chain(&rows, TmlProfile::User).is_ok());
+    assert!(ensure_rooted_chain(&rows).is_ok());
 
     // Force the exact shape the fix prevents.
     let last = rows.last_mut().unwrap();
@@ -1833,7 +1824,7 @@ fn the_guard_rejects_an_orphan_only_when_a_closure_is_present() {
     // An orphan ALONE is survivable, and such files exported and drew correctly
     // before. Refusing here would turn a drawable file into no file at all.
     assert!(
-        ensure_rooted_chain(&rows, TmlProfile::User).is_ok(),
+        ensure_rooted_chain(&rows).is_ok(),
         "an orphan with no closure must still export - Ariane draws it"
     );
 
@@ -1847,12 +1838,8 @@ fn the_guard_rejects_an_orphan_only_when_a_closure_is_present() {
     );
 
     assert!(
-        ensure_rooted_chain(&rows, TmlProfile::User).is_err(),
+        ensure_rooted_chain(&rows).is_err(),
         "an orphan alongside a closure must not reach a written Ariane file"
-    );
-    assert!(
-        ensure_rooted_chain(&rows, TmlProfile::SpeleoDbSidecar).is_ok(),
-        "the sidecar's deliberate VIRTUAL pad must still be allowed"
     );
 }
 
@@ -1981,40 +1968,10 @@ fn test_downstream_of_split_child_resolves() {
     assert_no_orphan(&rows);
 }
 
-// ---- SpeleoDB sidecar profile ------------------------------------------
-
-/// The check SpeleoDB's converter runs before it will draw anything: it
-/// parses `Depth` and `Length` back out of the XML and rejects the WHOLE
-/// survey when a shot's drop from its parent's depth exceeds its tape. There
-/// is no epsilon, so the six-decimal write is part of the check - which is
-/// why this measures the formatted values rather than the f64s we hold.
-fn assert_written_chain_satisfies_speleodb(shots: &[ExportShot]) {
-    let depth_by_id: HashMap<i64, f64> =
-        shots.iter().map(|s| (s.id, as_written(s.depth))).collect();
-    for shot in shots {
-        let Some(&parent_depth) = depth_by_id.get(&shot.from_id) else {
-            continue;
-        };
-        let delta = (as_written(shot.depth) - parent_depth).abs();
-        let length = as_written(shot.length);
-        assert!(
-            delta <= length,
-            "shot {} writes Depth {} under a parent at {} with Length {}: the server \
-             reads a {delta} m drop over a {length} m tape and fails the file",
-            shot.id,
-            format_f64(shot.depth),
-            format_f64(parent_depth),
-            format_f64(shot.length),
-        );
-    }
-}
+// ---- Entrances, anchors and verbatim values ----------------------------
 
 /// A survey whose only line, Main, descends 0 -> 4.1 -> 5.4 m, with a
-/// closure tying the two stations that end at those depths. The closure's
-/// length is their difference by construction, so it sits exactly on the
-/// bound in f64 and crosses it once written: 5.4 - 4.1 is
-/// 1.3000000000000007, and the tape that covers it goes into the file as
-/// "1.3".
+/// closure tying the two stations that end at those depths.
 fn closure_on_the_bound_survey() -> (Survey, LineId) {
     let mut s = Survey::new("On The Bound");
     let main = s.named(
@@ -2035,105 +1992,6 @@ fn closure_on_the_bound_survey() -> (Survey, LineId) {
     );
     s.closure((main, 1), (main, 2), ClosureStrategy::Batch);
     (s, main)
-}
-
-fn closure_on_the_bound_project() -> Project {
-    closure_on_the_bound_survey().0.build()
-}
-
-#[test]
-fn a_tape_that_would_write_short_is_rounded_up_for_the_sidecar() {
-    // The production failure. A 4.1 m -> 5.4 m drop is 1.3000000000000007 m
-    // in f64, and the tape that exactly covers it writes as "1.3". The
-    // server re-parses both, computes the same 1.3000000000000007, and
-    // fails the whole file with "Shot is shorter than the vertical
-    // variation" - so repairing with the raw delta, which is what the user
-    // profile does and must keep doing, changes nothing.
-    let on_the_bound = 5.4_f64 - 4.1;
-    let chain = || {
-        vec![
-            geometry_shot(1, -1, 4.1, 4.1, 0.0, false),
-            geometry_shot(2, 1, 4.1, 5.4, on_the_bound, false),
-        ]
-    };
-
-    let mut user = chain();
-    enforce_ariane_geometry_invariants(&mut user, TmlProfile::User);
-    assert_eq!(
-        format_f64(user[1].length),
-        "1.3",
-        "the user export stays byte-for-byte what it always was"
-    );
-
-    let mut sidecar = chain();
-    enforce_ariane_geometry_invariants(&mut sidecar, TmlProfile::SpeleoDbSidecar);
-    assert_eq!(
-        format_f64(sidecar[1].length),
-        "1.300001",
-        "the sidecar tape has to still cover the drop after being written"
-    );
-    assert_written_chain_satisfies_speleodb(&sidecar);
-}
-
-#[test]
-fn the_repaired_tape_never_writes_short() {
-    // The ceil is on the f64 delta while the file carries six decimals, and
-    // `{:.6}` rounds half to even where `round()` rounds half away from
-    // zero. Whatever the pair does at a tie, the written tape must still
-    // cover the written drop.
-    for (parent, depth) in [
-        (4.1_f64, 5.4_f64),
-        (0.1, 0.3),
-        (12.345_678, 19.87),
-        (-3.3, 2.2),
-        (0.0, 0.000_001),
-        (99.999_999_5, 100.0),
-    ] {
-        let delta = (as_written(depth) - as_written(parent)).abs();
-        let fixed = length_covering_written_delta(delta);
-        assert!(
-            as_written(fixed) >= delta,
-            "a {delta} m drop repaired to {fixed} writes as {} and no longer covers it",
-            format_f64(fixed)
-        );
-        // TIGHTNESS, which is the half the covering check above cannot see. That
-        // one restates the postcondition the repair's own verify loop enforces, so
-        // it holds for any implementation the loop can walk up to - including ones
-        // that overshoot. This is the bound that says the repair absorbs the
-        // rounding and does not invent survey data: a tape may grow into the last
-        // written decimal and no further.
-        //
-        // Loop exhaustion needs no separate assertion - it returns a value that
-        // still writes short, which is exactly what the covering check catches.
-        let one_ulp = 1.0 / ARIANE_WRITTEN_DECIMALS;
-        assert!(
-            fixed - delta < 2.0 * one_ulp,
-            "repairing a {delta} m drop to {fixed} lengthens the tape by more than \
-             the rounding it exists to absorb"
-        );
-    }
-}
-
-#[test]
-fn a_closure_sitting_on_the_bound_still_reads_back_for_the_sidecar() {
-    // A closure's length IS the vertical part of its own error, so every one
-    // of them sits exactly on the bound and only the rounding can push it
-    // over. This is the whole-project path to the same defect as the unit
-    // test above.
-    let project = closure_on_the_bound_project();
-
-    let user = user_rows(&project);
-    let user_closure = user.iter().find(|r| r.shot_type == "CLOSURE").unwrap();
-    assert_eq!(
-        format_f64(user_closure.length),
-        "1.3",
-        "the user export is unchanged"
-    );
-
-    let sidecar = sidecar_rows(&project);
-    let sidecar_closure = sidecar.iter().find(|r| r.shot_type == "CLOSURE").unwrap();
-    assert_eq!(format_f64(sidecar_closure.length), "1.300001");
-    assert_written_chain_satisfies_speleodb(&sidecar);
 }
 
 #[test]
@@ -2166,17 +2024,6 @@ fn each_entrance_carries_its_own_datum() {
         "the second entrance must carry its own datum, got {},{}",
         south.latitude,
         south.longitude
-    );
-
-    // Same resolution, sidecar profile: applied per entrance BEFORE the
-    // speleodb_anchor transform, so both entrances stay distinct there too.
-    let sidecar = sidecar_rows(&project);
-    let starts: Vec<&ExportShot> = sidecar.iter().filter(|r| r.shot_type == "START").collect();
-    assert_eq!(starts.len(), 2);
-    assert!(
-        (starts[0].latitude - starts[1].latitude).abs() > 1e-6
-            || (starts[0].longitude - starts[1].longitude).abs() > 1e-6,
-        "sidecar entrances collapsed onto one anchor"
     );
 }
 
@@ -2211,7 +2058,7 @@ fn a_detached_entrance_with_a_mid_line_datum_splits_there() {
         "mid-line datum must split the entrance so the START sits on it"
     );
     assert_no_orphan(&rows);
-    assert!(ensure_rooted_chain(&rows, TmlProfile::User).is_ok());
+    assert!(ensure_rooted_chain(&rows).is_ok());
 }
 
 #[test]
@@ -2251,7 +2098,7 @@ fn a_disconnected_component_roots_at_its_datum_line() {
         gallery_start.longitude
     );
     assert_no_orphan(&rows);
-    assert!(ensure_rooted_chain(&rows, TmlProfile::User).is_ok());
+    assert!(ensure_rooted_chain(&rows).is_ok());
 }
 
 #[test]
@@ -2311,7 +2158,7 @@ fn the_rooted_chain_error_caps_its_line_list() {
     let mut closure = geometry_shot(200, 0, 0.0, 0.0, 0.0, false);
     closure.shot_type = "CLOSURE";
     shots.push(closure);
-    let refusal = ensure_rooted_chain(&shots, TmlProfile::User);
+    let refusal = ensure_rooted_chain(&shots);
     assert!(refusal.is_err(), "orphans + closure must refuse the export");
     let error = refusal.unwrap_err().to_string();
     assert!(
@@ -2322,225 +2169,6 @@ fn the_rooted_chain_error_caps_its_line_list() {
         !error.contains("Orphan 7"),
         "the tail must be summarised: {error}"
     );
-}
-
-#[test]
-fn the_sidecar_accepts_multiple_starts() {
-    // #378 item (c): entrances are not profile-gated, so a project with a
-    // detached line ships a multi-START sidecar to SpeleoDB. The server's
-    // converter supports that, PROVIDED each START is a usable anchor:
-    // `is_geolocation_known()` there reads a coordinate within ~1e-6 of zero
-    // as unknown, and a component with no anchor is dropped from the GeoJSON
-    // wholesale.
-    let mut s = Survey::new("Two Entrances");
-    let main = s.named(
-        "Main",
-        "#ff0000",
-        vec![ShotData {
-            depth_out: 2.0,
-            ..shot(5.0, 90.0)
-        }],
-    );
-    s.named(
-        "Detached",
-        "#ff0000",
-        vec![ShotData {
-            depth_out: 2.0,
-            ..shot(5.0, 90.0)
-        }],
-    );
-    s.datum((main, 0), gps(20.25, -87.5));
-
-    let sidecar = sidecar_rows(&s.build());
-    let starts: Vec<&ExportShot> = sidecar.iter().filter(|r| r.shot_type == "START").collect();
-    assert_eq!(starts.len(), 2, "the sidecar keeps one START per entrance");
-    for start in &starts {
-        assert!(
-            start.latitude.abs() > 1e-6 && start.longitude.abs() > 1e-6,
-            "START in {:?} is at {},{} - below openspeleo_lib's anchor \
-             threshold, so its whole component would be dropped as orphans",
-            start.line,
-            start.latitude,
-            start.longitude,
-        );
-    }
-    assert_no_orphan(&sidecar);
-    assert_written_chain_satisfies_speleodb(&sidecar);
-}
-
-#[test]
-fn the_sidecar_never_emits_exactly_one_survey_data() {
-    // A lone `<SurveyData>` parses as a dict in SpeleoDB's XML decoder, so
-    // iterating it yields the field NAMES and the conversion dies with an
-    // AttributeError. Zero elements it handles cleanly (EmptySurveyError),
-    // and two or more is the normal path - so the fix is to never emit one.
-    let mut s = Survey::new("Lone Start");
-    s.named("Empty", "#ff0000", Vec::new());
-    let project = s.build();
-
-    let user = user_rows(&project);
-    assert_eq!(user.len(), 1, "a shotless line exports its START alone");
-
-    let sidecar = sidecar_rows(&project);
-    assert_eq!(sidecar.len(), 2, "the sidecar pads the lone START");
-    let pad = &sidecar[1];
-    assert_eq!(pad.shot_type, "VIRTUAL", "VIRTUAL is dropped from the map");
-    assert_eq!(pad.from_id, -1, "a root orphan the converter ignores");
-    assert!(pad.uuid.is_none());
-    assert!(pad.length.abs() < f64::EPSILON);
-    assert!(
-        (pad.depth - sidecar[0].depth).abs() < f64::EPSILON,
-        "the pad sits on the START, so it cannot displace anything"
-    );
-    assert_ne!(pad.id, sidecar[0].id, "a duplicate ID fails the whole file");
-
-    let file = NamedTempFile::with_suffix(".tmlu").unwrap();
-    export_tml_for_speleodb(&project, file.path()).unwrap();
-    let content = std::fs::read_to_string(file.path()).unwrap();
-    assert_eq!(content.matches("<SRVD>").count(), 2);
-
-    // Nothing else is padded: no line means no shots at all, which is
-    // safe, and a project already emitting two or more is left alone.
-    assert!(sidecar_rows(&Survey::new("Nothing").build()).is_empty());
-    let simple = simple_project();
-    assert_eq!(sidecar_rows(&simple).len(), user_rows(&simple).len());
-}
-
-#[test]
-fn the_sidecar_emits_a_date_the_server_can_parse_and_model() {
-    // A missing, empty or non-ISO `<Date>` fails validation for the ENTIRE
-    // file, and a year outside IGRF's [1900, 2035] silently drops the
-    // magnetic declination to 0.0, rotating the map.
-    assert_eq!(speleodb_date(None), DEFAULT_EXPORT_DATE);
-    assert_eq!(speleodb_date(Some("")), DEFAULT_EXPORT_DATE);
-    assert_eq!(speleodb_date(Some("   ")), DEFAULT_EXPORT_DATE);
-    assert_eq!(speleodb_date(Some("15/06/2025")), DEFAULT_EXPORT_DATE);
-    assert_eq!(speleodb_date(Some("2025-06-15")), "2025-06-15");
-    assert_eq!(speleodb_date(Some("1850-06-01")), "1900-01-01");
-    assert_eq!(speleodb_date(Some("2999-01-01")), "2035-12-31");
-
-    // Every emitted shot carries one, including the closure and the START,
-    // which have no line date of their own.
-    for shot in &sidecar_rows(&closure_on_the_bound_project()) {
-        let date = shot.date.as_deref().unwrap_or_default();
-        assert!(
-            chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok(),
-            "shot {} carries {date:?}, which the server cannot parse",
-            shot.id
-        );
-    }
-}
-
-#[test]
-fn the_sidecar_emits_only_uuids_the_server_will_accept() {
-    // `<UUID>` is typed UUID4 there, so a v1 or a non-UUID fails the whole
-    // file; a repeat aliases two shots onto one GeoJSON feature. The model
-    // keeps shot UUIDs unique, but the gate does not rely on it.
-    let v4 = "3f1e2d4c-5b6a-4789-8abc-def012345678";
-    let other_v4 = "11111111-2222-4333-9444-555555555555";
-    let v1 = "6f9619ff-8b86-1d01-b42d-00cf4fc964ff";
-    let wrong_variant = "3f1e2d4c-5b6a-4789-cabc-def012345678";
-
-    assert!(speleodb_uuid(v4).is_some());
-    assert!(speleodb_uuid(v1).is_none(), "not a v4");
-    assert!(speleodb_uuid(wrong_variant).is_none(), "not RFC 4122");
-    assert!(speleodb_uuid("not-a-uuid").is_none());
-    assert!(speleodb_uuid("").is_none());
-    assert!(
-        speleodb_uuid("00000000-0000-0000-0000-000000000000").is_none(),
-        "the nil UUID is version 0"
-    );
-
-    let mut shots = vec![
-        geometry_shot(1, -1, 0.0, 0.0, 0.0, false),
-        geometry_shot(2, 1, 0.0, 1.0, 5.0, false),
-        geometry_shot(3, 2, 1.0, 2.0, 5.0, false),
-        geometry_shot(4, 3, 2.0, 3.0, 5.0, false),
-        geometry_shot(5, 4, 3.0, 4.0, 5.0, false),
-    ];
-    shots[1].uuid = Some(v4.to_string());
-    shots[2].uuid = Some(v4.to_uppercase());
-    shots[3].uuid = Some(v1.to_string());
-    shots[4].uuid = Some(other_v4.to_string());
-
-    harden_for_speleodb(&mut shots);
-
-    assert_eq!(shots[1].uuid.as_deref(), Some(v4), "a valid v4 is kept");
-    assert!(
-        shots[2].uuid.is_none(),
-        "the same UUID in another case is still the same feature id"
-    );
-    assert!(shots[3].uuid.is_none(), "a v1 fails the whole file");
-    assert_eq!(shots[4].uuid.as_deref(), Some(other_v4));
-}
-
-/// The gate above decides WHETHER to emit; this is about WHAT gets emitted.
-///
-/// `Uuid::parse_str` is permissive - `{braced}`, `urn:uuid:` and hyphenless all
-/// parse, and all of them are genuine v4s that sail through `speleodb_uuid`. Wire
-/// the accepted value straight through and the file carries a spelling the
-/// server's `UUID4` field will not match, failing the whole document on a value
-/// the check had just approved. That is the same class of silent, whole-file
-/// rejection the rest of this hardening exists to remove, so the canonical
-/// `8-4-4-4-12` form is what goes in.
-#[test]
-fn a_uuid_the_gate_accepts_is_written_in_the_form_the_server_expects() {
-    let canonical = "3f1e2d4c-5b6a-4789-8abc-def012345678";
-    for spelling in [
-        format!("{{{canonical}}}"),
-        format!("urn:uuid:{canonical}"),
-        canonical.replace('-', ""),
-        canonical.to_uppercase(),
-    ] {
-        assert!(
-            speleodb_uuid(&spelling).is_some(),
-            "{spelling} is a real v4 and the gate accepts it"
-        );
-
-        let mut shots = vec![
-            geometry_shot(1, -1, 0.0, 0.0, 0.0, false),
-            geometry_shot(2, 1, 0.0, 1.0, 5.0, false),
-        ];
-        shots[1].uuid = Some(spelling.clone());
-
-        harden_for_speleodb(&mut shots);
-
-        assert_eq!(
-            shots[1].uuid.as_deref(),
-            Some(canonical),
-            "{spelling} must be written as the canonical hyphenated form"
-        );
-    }
-}
-
-#[test]
-fn an_anchor_on_the_equator_is_nudged_off_zero_for_the_sidecar() {
-    // SpeleoDB anchors the map only when BOTH components exceed 1e-7, so a
-    // survey on the equator or the prime meridian silently gets no map at
-    // all. The nudge is a micro-degree, roughly 11 cm: a tenth of that is
-    // below `format_f64`'s six decimals and would go into the file as "0.0".
-    let (lat, lon) = speleodb_anchor(0.0, -87.5);
-    assert_eq!(format_f64(lat), "0.000001");
-    assert_eq!(format_f64(lon), "-87.5", "a real component is left alone");
-
-    let (lat, lon) = speleodb_anchor(-0.0, 0.0);
-    assert_eq!(format_f64(lat), "0.000001", "negative zero is still zero");
-    assert_eq!(format_f64(lon), "0.000001");
-
-    // Below the six decimals the sign is all that survives, and it is kept.
-    assert_eq!(format_f64(speleodb_anchor(-1e-9, 1.0).0), "-0.000001");
-
-    // Out of range parses fine there and explodes inside the projection.
-    let (lat, lon) = speleodb_anchor(95.0, 200.0);
-    assert_eq!(format_f64(lat), "90.0");
-    assert_eq!(format_f64(lon), "180.0");
-
-    // No datum means no anchor, in both profiles: inventing one would put
-    // the survey somewhere it has never been.
-    let no_datum = sidecar_rows(&simple_project());
-    let start = no_datum.iter().find(|r| r.shot_type == "START").unwrap();
-    assert!(start.latitude.abs() < f64::EPSILON);
-    assert!(start.longitude.abs() < f64::EPSILON);
 }
 
 /// Review of #719, item 2: a control character typed or imported into a
@@ -2589,66 +2217,13 @@ fn a_control_character_in_a_name_never_reaches_the_export() {
 }
 
 #[test]
-fn the_sidecar_strips_the_line_identity_separator() {
-    // SpeleoDB groups shots into lines by hashing
-    // name/description/date/explorers/surveyors joined with U+220E, so the
-    // character inside one of those fields re-cuts the survey.
-    let mut project = simple_project();
-    let main = project.lines()[0].id;
-    let line = project.line_mut(main).unwrap();
-    line.name = Some("Main\u{220e}Line".to_string());
-    for shot in &mut line.shots {
-        shot.credit = stored(SurveyCredit {
-            explorers: vec![Person::named("Alice\u{220e}Bob").unwrap()],
-            ..Default::default()
-        });
-    }
-
-    let user = user_rows(&project);
-    assert_eq!(user[0].line, "Main\u{220e}Line");
-    assert_eq!(
-        user[0].explorer.as_deref(),
-        Some("<Explorer>Alice\u{220e}Bob</Explorer><Surveyor></Surveyor>")
-    );
-
-    let sidecar = sidecar_rows(&project);
-    assert_eq!(sidecar[0].line, "Main Line");
-    assert_eq!(
-        sidecar[0].explorer.as_deref(),
-        Some("<Explorer>Alice Bob</Explorer><Surveyor></Surveyor>")
-    );
-}
-
-#[test]
-fn the_sidecar_normalizes_azimuth_for_every_shot_type() {
-    // The server normalises REAL shots and passes every other type through
-    // raw, so a VIRTUAL leg at -10 degrees walks off in a direction nothing
-    // was surveyed in.
-    let mut project = simple_project();
-    let main = project.lines()[0].id;
-    let line = project.line_mut(main).unwrap();
-    line.shots[0].azimuth_in = -10.0;
-    line.shots[0].kind = ShotKind::Jump;
-    line.shots[1].azimuth_in = 400.0;
-
-    let user = user_rows(&project);
-    assert!((user[1].azimuth + 10.0).abs() < f64::EPSILON);
-    assert!((user[2].azimuth - 400.0).abs() < f64::EPSILON);
-
-    let sidecar = sidecar_rows(&project);
-    assert_eq!(sidecar[1].shot_type, "VIRTUAL");
-    assert!((sidecar[1].azimuth - 350.0).abs() < f64::EPSILON);
-    assert!((sidecar[2].azimuth - 40.0).abs() < f64::EPSILON);
-}
-
-#[test]
 fn exported_ariane_ids_are_unique_across_the_whole_document() {
     // A duplicate `<ID>` anywhere - across lines, split blocks, closures,
-    // the synthesized START - fails the whole file with a DuplicateValueError.
-    // Station rows take their Station IDs, which are unique by construction,
-    // and CLOSURE rows and fix STARTs are numbered above every station; this
-    // pins it on the topologies that mint the most of them (a datum split, a
-    // mid-line junction, a closure).
+    // the synthesized START - breaks Ariane's node graph. Station rows take
+    // their Station IDs, which are unique by construction, and CLOSURE rows
+    // and fix STARTs are numbered above every station; this pins it on the
+    // topologies that mint the most of them (a datum split, a mid-line
+    // junction, a closure).
     let mut s = Survey::new("Ids");
     let root = s.named(
         "Root",
@@ -2668,23 +2243,17 @@ fn exported_ariane_ids_are_unique_across_the_whole_document() {
     s.datum((root, 2), gps(20.25, -87.5));
     let project = s.build();
 
-    for profile in [TmlProfile::User, TmlProfile::SpeleoDbSidecar] {
-        let (rows, _) = export_rows(&project, profile);
-        assert!(rows.len() > 8, "the topology should mint plenty of ids");
-        let unique: HashSet<i64> = rows.iter().map(|r| r.id).collect();
-        assert_eq!(
-            unique.len(),
-            rows.len(),
-            "{profile:?} emitted a duplicate ID"
-        );
-    }
+    let (rows, _) = export_rows(&project);
+    assert!(rows.len() > 8, "the topology should mint plenty of ids");
+    let unique: HashSet<i64> = rows.iter().map(|r| r.id).collect();
+    assert_eq!(unique.len(), rows.len(), "export emitted a duplicate ID");
 }
 
 #[test]
-fn the_user_export_keeps_every_value_the_sidecar_repairs() {
-    // The sidecar's concessions are lies about the survey, small enough for
-    // a map preview and not for the file a user asked for. One project that
-    // trips four of them at once, exported both ways.
+fn the_user_export_preserves_verbatim_values_and_closure_length() {
+    // User-facing Ariane export keeps measured values verbatim (exact zero
+    // longitude on the START anchor, non-v4 UUIDs, U+220E in line names, and
+    // exact closure tape length rounded to six decimals).
     let (mut s, main) = closure_on_the_bound_survey();
     s.datum((main, 0), gps(20.25, 0.0));
     let mut project = s.build();
@@ -2692,32 +2261,65 @@ fn the_user_export_keeps_every_value_the_sidecar_repairs() {
     line.name = Some("Main\u{220e}Line".to_string());
     line.shots[0].uuid = "not-a-uuid".to_string();
 
+    let rows = user_rows(&project);
+    let start = rows.iter().find(|r| r.shot_type == "START").unwrap();
+    assert!((start.latitude - 20.25).abs() < f64::EPSILON);
+    assert!(
+        start.longitude.abs() < f64::EPSILON,
+        "START longitude must stay exact 0.0, got {}",
+        start.longitude
+    );
+
     let dir = tempfile::TempDir::new().unwrap();
     let user_path = dir.path().join("user.tmlu");
-    let sidecar_path = dir.path().join("sidecar.tmlu");
     export_tml(&project, &user_path).unwrap();
-    export_tml_for_speleodb(&project, &sidecar_path).unwrap();
     let user = std::fs::read_to_string(&user_path).unwrap();
-    let sidecar = std::fs::read_to_string(&sidecar_path).unwrap();
 
     assert!(user.contains("<UU>not-a-uuid</UU>"), "verbatim, as always");
     assert!(user.contains("Main\u{220e}Line"));
-    assert!(user.contains("<LGT>0.0</LGT>"));
+    let start_block = user
+        .split("<SRVD>")
+        .find(|block| block.contains("<TY>START</TY>"))
+        .unwrap();
+    assert!(start_block.contains("<LT>20.25</LT>"));
+    assert!(
+        start_block.contains("<LGT>0.0</LGT>"),
+        "START anchor longitude must write exact 0.0"
+    );
+    assert!(user.contains("<LG>1.3</LG>"));
     assert!(
         !user.contains("<LG>1.300001</LG>"),
         "the closure tape is untouched in the user export"
     );
+}
 
-    assert!(!sidecar.contains("not-a-uuid"));
-    assert!(!sidecar.contains('\u{220e}'));
-    assert!(sidecar.contains("<LGT>0.000001</LGT>"));
-    assert!(sidecar.contains("<LG>1.300001</LG>"));
+#[test]
+fn a_single_shotless_line_exports_one_start_row() {
+    let mut s = Survey::new("Lone Start");
+    s.named("Empty", "#ff0000", Vec::new());
+    let project = s.build();
 
-    // And the sidecar is still deterministic, which the push relies on to
-    // stay a 304 no-op when nothing changed.
-    let again = dir.path().join("again.tmlu");
-    export_tml_for_speleodb(&project, &again).unwrap();
-    assert_eq!(sidecar, std::fs::read_to_string(&again).unwrap());
+    let rows = user_rows(&project);
+    assert_eq!(rows.len(), 1, "a shotless line exports its START alone");
+    assert_eq!(rows[0].shot_type, "START");
+
+    let xml = tmlu_of(&project);
+    assert_eq!(xml.matches("<SRVD>").count(), 1);
+}
+
+#[test]
+fn out_of_range_azimuths_export_verbatim() {
+    let mut project = simple_project();
+    let main = project.lines()[0].id;
+    let line = project.line_mut(main).unwrap();
+    line.shots[0].azimuth_in = -10.0;
+    line.shots[0].kind = ShotKind::Jump;
+    line.shots[1].azimuth_in = 400.0;
+
+    let rows = user_rows(&project);
+    assert_eq!(rows[1].shot_type, "VIRTUAL");
+    assert!((rows[1].azimuth + 10.0).abs() < f64::EPSILON);
+    assert!((rows[2].azimuth - 400.0).abs() < f64::EPSILON);
 }
 
 // ---- Reversed legs keep their shot's identity (export-roundtrip-fuzz X6) ----
@@ -2882,10 +2484,9 @@ fn a_reversed_leg_is_a_shots_only_appearance_so_nothing_is_reminted() {
             "{label}: {} uuid(s) appear more than once in the document: {repeats:?}",
             repeats.len()
         );
-        // The rows have already been through `remint_duplicate_uuids` for the
-        // User profile, so this equality is what proves it did not fire: a
-        // re-mint would put a uuid in the document that the project does not
-        // have.
+        // The rows have already been through `remint_duplicate_uuids`, so this
+        // equality is what proves it did not fire: a re-mint would put a uuid
+        // in the document that the project does not have.
         let emitted: HashSet<String> = rows.iter().filter_map(|r| r.uuid.clone()).collect();
         assert_eq!(
             emitted,
@@ -2915,24 +2516,6 @@ fn a_reversed_legs_uuid_survives_an_export_and_reparse() {
         assert_eq!(
             read_back, expected,
             "{label}: a shot's identity did not survive export + parse_tml"
-        );
-    }
-}
-
-/// The SpeleoDB sidecar is unaffected: it still renders, and still renders
-/// the same bytes twice, which is what keeps a re-push a 304 no-op.
-#[test]
-fn reversed_leg_uuids_leave_the_speleodb_sidecar_deterministic() {
-    for (label, project) in reversal_shapes() {
-        let dir = tempfile::tempdir().unwrap();
-        let first = dir.path().join("a.tmlu");
-        let second = dir.path().join("b.tmlu");
-        export_tml_for_speleodb(&project, &first).unwrap();
-        export_tml_for_speleodb(&project, &second).unwrap();
-        assert_eq!(
-            std::fs::read(&first).unwrap(),
-            std::fs::read(&second).unwrap(),
-            "{label}: the sidecar render is no longer deterministic"
         );
     }
 }

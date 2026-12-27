@@ -7,7 +7,7 @@ use chrono::{TimeZone, Utc};
 use crate::models::survey::{ClosureEnd, ClosureStrategy, LineMeta, Project, StartAt, ZeroDatum};
 use crate::models::{GpsCoordinates, LineId, ShotData, StationId};
 
-/// A v4-shaped uuid derived from `n` (so the SpeleoDB sidecar keeps it).
+/// A v4-shaped uuid derived from `n`.
 pub(crate) fn uuid_for(n: u32) -> String {
     let mut bytes = [0u8; 16];
     bytes[..4].copy_from_slice(&n.to_le_bytes());

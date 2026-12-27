@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
-use super::super::{AzimuthExport, TmlProfile};
+use super::super::AzimuthExport;
 use super::{build_rows, default_root_line, entrance_datums, entry_stations};
 use crate::export::survey::test_helpers::{flat, gps_at, meta, project, Survey};
 use crate::models::survey::{Project, Shot, StartAt, Topology};
@@ -241,7 +241,7 @@ fn a_hub_of_twelve_thousand_lines_exports_in_linear_time() {
             .iter()
             .map(|line| project.azimuth_reference_for(line)),
     );
-    let (rows, _) = build_rows(&project, TmlProfile::User, decision);
+    let (rows, _) = build_rows(&project, decision);
     let took = started.elapsed();
     assert!(
         took < Duration::from_secs(10),
