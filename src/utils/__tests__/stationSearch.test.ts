@@ -49,6 +49,16 @@ describe('searchStations', () => {
     expect(find('traverse 21').exact).toBeNull();
   });
 
+  it('lists partial line matches without silently joining the wrong traverse', () => {
+    const partial = stationIndexOf(makeData(traverses.slice(0, 3)));
+    // Typing 2 for Traverse 02 puts Traverse 21 first by prefix.
+    const found = searchStations(partial, '2:1', 10);
+    expect(found.entries[0]?.lineId).toBe(21);
+    expect(found.exact).toBeNull();
+    expect(find('02:1').exact?.lineId).toBe(2);
+    expect(find('3:1').exact).toBeNull(); // only a substring of 23
+  });
+
   it('prefers the line whose word it is over one that only contains it', () => {
     const own = stationIndexOf(makeData([
       { id: 1, name: 'Side 123', shots: [{ length: 5 }] },

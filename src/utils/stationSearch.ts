@@ -230,7 +230,10 @@ function rank(index: StationIndex, readings: readonly Reading[]): Hit[] {
         value = line === 0 ? -1 : 60 + line;
       } else if (key === station) {
         value = ranks === null ? 12 : line;
-        outright = true;
+        // Prefixes and substrings still belong in the list. Only whole
+        // words (ranks 0 and 1, plus 0.5 for a shared station) can settle
+        // on blur or Ctrl+Enter: "3:1" must not join Traverse 23.
+        outright = line < 2;
       } else if (key.startsWith(station)) value = ranks === null ? 30 : 20 + line;
       else if (key.includes(station)) value = ranks === null ? 50 : 40 + line;
       else continue;
