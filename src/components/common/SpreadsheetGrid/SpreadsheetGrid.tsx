@@ -1,13 +1,14 @@
+import type { SpreadsheetGridProps } from './gridProps';
+export type { SpreadsheetGridProps } from './gridProps';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
-  type ReactNode,
 } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTouchContextMenu } from '../../../hooks/useTouchContextMenu';
@@ -18,10 +19,7 @@ import {
   type GridSelection,
   type CellCoord,
   type CellEdit,
-  type CellMarks,
-  type GridExtraMenuItem,
   type GridScrollAlign,
-  type GridScrollRequest,
   HEADER_HEIGHT, ROW_HEIGHT, EDIT_HELD,
 } from './types';
 import { parseLocaleNumber, parseTSV, serializeRangeToTSV } from './gridClipboard';
@@ -41,7 +39,12 @@ import { clearVerdict, planClear } from './gridClear';
 import { deleteActionFor, type RowDelete } from './gridDelete';
 import { NOT_APPLICABLE, columnApplies, groupFlagCache } from './gridApplicable';
 import { GridRow, type GridRowHandlers } from './GridRow';
+import {
+  dataEdge, dataRegion, enterTarget, insertKey, nextTabRun, rowFollower, tabRunStart, tabWithinRow,
+  type TabRun,
+} from './gridNavigation';
 import { useGridScrollRequests } from './useGridScrollRequests';
+import { usePasteFallback } from './usePasteFallback';
 import { GridCellEditor, GridDropLines, GridRangeOverlays, type CellEditorState } from './GridOverlays';
 import { dropBoundaryAt, movedBlockEdges, planColumnDrop, type ColumnDrop } from './gridColumnMove';
 import { spanRangeResolver } from './GridSpanLayer';
@@ -52,6 +55,7 @@ import {
   columnOffsets,
   collapseAfterRowDelete,
   cycleActiveInRect,
+  fillDragTargets,
   fillTargets,
   isInRect,
   placePaste,
@@ -60,214 +64,12 @@ import {
   rectIsSingleCell,
   selectionRect,
   tabTargetWhere,
+  type FillTarget,
   type Rect,
 } from './gridGeometry';
 
 const EDGE_SCROLL_ZONE = 26;
 const GUTTER_WIDTH = 48; // frozen row-number gutter on the left
-
-export interface SpreadsheetGridProps<Row> {
-  columns: GridColumn<Row>[];
-  rows: Row[];
-  /** Stable key per row (used for React keys only). */
-  rowKey: (row: Row, index: number) => string | number; rowTestId?: (row: Row, index: number) => string | undefined; cellTestId?: (row: Row, index: number, colKey: string) => string | undefined;
-  /** Commit a single coerced cell value. Returning {@link EDIT_HELD} keeps
-   *  the active cell where it is (the host asks something first). */
-  onEdit: (rowIndex: number, colKey: string, value: unknown) => void | typeof EDIT_HELD;
-  /** Commit many coerced edits as ONE undo unit (paste / fill / clear). */
-  onBatchEdit?: (edits: CellEdit[]) => void;
-  /** Offer moving the selected cells by dragging the selection's edge (needs
-   *  `onBatchEdit`; default true). A host whose batch is not a move target
-   *  (the stations grid) turns it off. */
-  allowCellMove?: boolean;
-  /** A REQUIRED cell (`kind: 'number'`) was emptied/deleted, so no value was
-   *  emitted through {@link onEdit} - the grid just shows it as "missing" while
-   *  the model keeps its last value. Hosts whose model is PROVISIONAL (draft
-   *  rows that have not been committed yet) should use this to drop the field, so
-   *  a later auto-commit doesn't resurrect the value the user cleared. Hosts
-   *  backing committed rows can ignore it. */
-  onClearMissing?: (rowIndex: number, colKey: string) => void;
-
-  /** Locale for number parsing/formatting (default: 'en-US'). At integration
-   *  pass the app's active locale so comma-decimals parse correctly. */
-  locale?: string;
-  /** Visible height in px (default 400). */
-  height?: number;
-
-  /** Column keys hidden from view (controlled). `id`-style columns can be kept
-   *  always-on by the host simply by never hiding them. The grid never writes
-   *  this back: hiding is offered by host chrome (a Columns menu next to the
-   *  table), so the host is the only thing that changes it. */
-  hiddenColumns?: string[];
-  /** Visible column order as a list of keys (controlled). Unknown/missing keys
-   *  fall back to declaration order. */
-  columnOrder?: string[];
-  onColumnOrderChange?: (order: string[]) => void;
-  /** Manual column-width overrides in px, keyed by column key. A missing key
-   *  means "no override", so the column keeps its declared `width`. Seeds the
-   *  grid; live resizing is tracked internally for responsiveness. */
-  columnWidths?: Record<string, number>;
-  /** Fired when a resize COMMITS (mouse-up or double-click autofit), not on every
-   *  mousemove - so a host that persists this doesn't write once per pixel. A
-   *  resize abandoned via window blur is not committed. */
-  onColumnWidthsChange?: (widths: Record<string, number>) => void;
-  /** Reorder rows by dragging the row-number gutter. Move the contiguous block
-   *  of data-row indices [fromStart..fromEnd] so it starts before `toIndex` (an
-   *  insertion boundary in the ORIGINAL indexing). Omit to disable row moving
-   *  (the gutter then only selects). The host owns row order, so it must apply. */
-  onMoveRows?: (fromStart: number, fromEnd: number, toIndex: number) => void;
-  /** Insert `count` blank rows before `beforeIndex` (host owns the row set).
-   *  Enables "Insert N rows above/below" in the context menu. */
-  onInsertRows?: (beforeIndex: number, count: number) => void;
-  /** Let a paste run PAST the last row instead of clipping there, emitting
-   *  edits for rows that do not exist yet. Only for a host whose row set is
-   *  provisional and grows to fit (it must extend `rows` when an edit lands
-   *  beyond the end); the default clips, because a host backing committed rows
-   *  has nowhere to put them. Columns are clipped either way.
-   *
-   *  Requires {@link growRowTemplate}: a column's `parse` and `validate` both
-   *  take the row they are writing to, so without a stand-in they would be
-   *  skipped for every row the paste creates - and the same block would then
-   *  land under DIFFERENT rules depending on how far down each line fell. */
-  pasteGrowsRows?: { growRowTemplate: () => Row };
-  /** How many of the LAST rows are a placeholder rather than data - the trailing
-   *  blank a host renders as an invitation and materializes on first edit. The
-   *  row-counting context-menu entries stop short of them, so "Delete 3 shots"
-   *  on a gutter drag that swept the blank names, inserts and deletes the same
-   *  two rows the host can actually act on. Default 0 (no placeholder). */
-  trailingPlaceholderRows?: number;
-  /** Delete the contiguous rows [fromRow..toRow] (host owns the row set).
-   *  Enables the Delete entry of the context menu, and the Delete key on
-   *  picked rows (`deleteActionFor`). Return `false` when the delete did NOT happen -
-   *  refused, or deferred behind a confirm - and the selection is left alone;
-   *  anything else (including `void`) counts as done. Without that the grid
-   *  would clear a selection the user still has rows for, and clear it BEFORE
-   *  they answer a confirm about those very rows. */
-  onDeleteRows?: (fromRow: number, toRow: number) => boolean | void;
-  /** What deleting these rows is called, whether the host asks first, or why
-   *  it can't be done. */
-  describeRowDelete?: (fromRow: number, toRow: number) => RowDelete;
-  /** The Delete key was pressed on rows `describeRowDelete` refuses. */
-  onRowDeleteRefused?: (reason: string) => void;
-  /** Called after a paste that couldn't be applied in full: `written` cells were
-   *  committed, `clipped` fell past the grid's last row/column, `skipped` landed
-   *  on read-only/unparseable cells. Let the host surface a notice. */
-  onPasteReport?: (info: { written: number; clipped: number; skipped: number }) => void;
-  /** Stored records can require atomic, group-bounded paste and forbid visual blanks. */
-  recordPolicy?: {
-    group: (row: Row) => number;
-    overflow: (row: Row, count: number) => void;
-    invalid: (row: Row, column: string, reason: string | null, locked: boolean) => void;
-    required: () => void;
-  };
-  /** A key meant to edit a cell the grid will not write (typing, F2, a
-   *  double-click, Delete) - for a host whose whole grid is read-only to say
-   *  why instead of swallowing the key. */
-  onLockedEdit?: () => void;
-  /** Fired with the row index under the pointer (null on leave) - for host-level
-   *  hover effects (e.g. highlighting the corresponding map feature). */
-  onRowHover?: (rowIndex: number | null) => void;
-  /** External row selection: when this CHANGES to an in-range row index, the
-   *  grid moves its selection/active cell to that row (keeping the active
-   *  column). Internal navigation never writes back through this prop, so it
-   *  can't loop with {@link onActiveCellChange}. */
-  selectedRow?: number | null;
-  /** Row index to tint with `sg-row-hover` (e.g. hovering the matching map
-   *  feature). Purely visual; never affects selection. */
-  hoveredRow?: number | null;
-  /** Extra class for a row element (e.g. a frozen-row tint). */
-  rowClassName?: (row: Row, rowIndex: number) => string | undefined;
-  /** Extra class for a single cell (e.g. tint a required-but-empty field). */
-  cellClassName?: (row: Row, rowIndex: number, colKey: string) => string | undefined;
-  /** Label for the row-number gutter (default: 1-based row index). E.g. a
-   *  domain id like "5:3" so rows match what the rest of the app calls them. */
-  rowLabel?: (row: Row, rowIndex: number) => ReactNode;
-  /** Gutter width in px (default 48) - widen when rowLabel renders something
-   *  larger than a plain row number. */
-  gutterWidth?: number;
-  /** Namespace for EVERY test ID the grid emits: cells (`<prefix>-cell-2-len`),
-   *  headers, the editor and the context menu. Defaults to `grid`, which is what
-   *  the existing selectors already say. A second grid mounted alongside the
-   *  first must override it, or both answer to the same selectors and any query
-   *  for one of them is ambiguous. */
-  testIdPrefix?: string;
-  /** Right-click on a column header - let the host show its own menu (hide
-   *  column, switch column families, ...). The grid only prevents the native
-   *  menu when this is set. */
-  onHeaderContextMenu?: (colKey: string, pos: { x: number; y: number }) => void;
-  /** Chrome strings (context menu, shortcut hints, editor aria-label) - partial,
-   *  merged over the English {@link DEFAULT_GRID_LABELS}.
-   *  The grid stays i18next-free; hosts pass `t()`-backed labels (including a
-   *  domain `rowNoun` so menus say "Delete shot", "Copy 3 shots"). */
-  labels?: Partial<GridLabels>;
-  /** Fired whenever the selection rectangle or active cell changes (and once
-   *  on mount) - lets a host render its own name-box/indicator. */
-  onSelectionChange?: (sel: { rows: number; cols: number; activeRow: number; activeColKey: string }) => void;
-  /** Host-provided context-menu entries appended after the built-in ones
-   *  (e.g. "Remove draft row"). Called with the selection's row range when the
-   *  menu opens; return [] to add nothing for that selection. */
-  extraContextMenuItems?: (sel: { fromRow: number; toRow: number }) => GridExtraMenuItem[];
-  /** Bring a row (+ column) into view and make it active (see GridScrollRequest). */
-  scrollTo?: GridScrollRequest | null;
-  /** Current sort (drawn as a header indicator + aria-sort). Host-owned. */
-  sort?: { colKey: string; dir: 'asc' | 'desc' } | null;
-  /** Header sort affordance clicked: next direction, or null to clear. */
-  onSortChange?: (colKey: string, dir: 'asc' | 'desc' | null) => void;
-  /** Substring highlights per cell (find matches). Must be O(1) per call. */
-  cellMarks?: (row: Row, rowIndex: number, colKey: string) => CellMarks | undefined;
-  /** Inline style per row, e.g. `{ '--sg-row-tint': '#hex' }` for a row tint
-   *  that composes under selection / hover. */
-  rowStyle?: (row: Row, rowIndex: number) => CSSProperties | undefined;
-  /** Change this when the rows are re-ordered / re-filtered with the same count:
-   *  index-based transient state (copy/cut marquee, open editor, range
-   *  selection) is reset so it can't land on a different row. */
-  rowsVersion?: string | number;
-  /** Group-header rows: when this returns content for a row, the row renders
-   *  as ONE full-width band (content sticky to the left edge so it stays
-   *  visible while scrolling horizontally) instead of per-column cells. Its
-   *  cells are not applicable (no edits, blank copy, skipped by Tab). */
-  groupRowContent?: (row: Row, rowIndex: number) => ReactNode | undefined;
-  /** Where a group row's band content starts: 'band' (default, just right of
-   *  the gutter) or 'gutter' (inside the gutter, `groupContentInset` px from
-   *  its left edge, flowing on across the band; sticky to the left edge while
-   *  scrolling horizontally). The gutter's `rowLabel` for a group row still
-   *  renders underneath (e.g. a rail elbow in the inset). In 'gutter' mode the
-   *  content is a child of the sticky gutter: it paints above the gutter and
-   *  the band, a click / right-click on it is a gutter one, and its width is
-   *  capped at the visible area. See README "Mixed-row / workspace props". */
-  groupContentStart?: 'band' | 'gutter';
-  /** Left inset (px, default 0) of group content when `groupContentStart` is
-   *  'gutter'. */
-  groupContentInset?: number;
-  /** Content for the frozen top-left header corner (above the gutter), given
-   *  the index of the first row visible below the header (-1 when there are no
-   *  rows): the first row whose top is at or below the header's bottom edge.
-   *  Re-evaluated as the grid scrolls, but called again only when that index
-   *  (or this callback's identity) changes; only the corner re-renders. Rendered
-   *  left-aligned, one line, ellipsized, its text as the tooltip. Must be cheap. */
-  headerCorner?: (firstVisibleRow: number) => ReactNode;
-  /** One spanning element over a contiguous run of columns on a row (e.g. a
-   *  station's link chips across the shot-only columns it has no value in).
-   *  `from`/`to` are column keys; the span covers every VISIBLE column from
-   *  `from` to `to` inclusive in display order (a hidden end clamps inward,
-   *  reversed ends swap; nothing visible = no span). The covered cells keep their
-   *  cell semantics (selection, N/A, no edits); the span is drawn above them,
-   *  is not selectable, and passes clicks through except on its interactive
-   *  children (which must stop mousedown/click propagation). Return undefined
-   *  for no span. Must be O(1). */
-  spanCells?: (row: Row, rowIndex: number) => { from: string; to: string; content: ReactNode } | undefined;
-  /** Constrain a column reorder: given the order a header drag would produce,
-   *  return the order to apply (e.g. keep a group of columns contiguous). The
-   *  grid also uses it to show the drop indicator where the column will land.
-   *  Gets and returns the FULL order (hidden columns included); an answer equal
-   *  to the current order is a no-op drop (no line, nothing on release). */
-  constrainColumnOrder?: (order: string[]) => string[];
-
-  className?: string;
-  /** Notified when the user moves the focus (active cell) - wire to app
-   *  selection (map/detail sync) at integration. */
-  onActiveCellChange?: (rowIndex: number, colKey: string) => void;
-}
 
 type EditState = CellEditorState;
 
@@ -302,7 +104,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     onInsertRows, pasteGrowsRows,
     trailingPlaceholderRows = 0,
     onDeleteRows, describeRowDelete, onRowDeleteRefused,
-    recordPolicy, onPasteReport, onLockedEdit,
+    entry, recordPolicy, onPasteReport, onLockedEdit,
     onRowHover,
     selectedRow,
     hoveredRow,
@@ -454,7 +256,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   const [grabbing, setGrabbing] = useState(false); // closed-hand cursor during a move drag
   const [invalidCell, setInvalidCell] = useState<CellCoord | null>(null); // rejected-edit flash
   const invalidTimer = useRef<number | undefined>(undefined);
-  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; byKey?: boolean } | null>(null);
   const ctxMenuRef = useRef<HTMLDivElement | null>(null);
   // Header drag: 'select' extends a multi-column selection; 'move' reorders the
   // already-selected column block (Google-Sheets behaviour).
@@ -548,12 +350,24 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     },
     [rows, rowKey],
   );
+  const unsavedAt = useCallback(
+    (rowIdx: number): boolean => {
+      const row = rows[rowIdx];
+      return row !== undefined && !!entry?.isUnsaved?.(row);
+    },
+    [rows, entry],
+  );
+  /** Required cells were emptied. An unsaved row just loses the value: its host
+   *  is told through onClearMissing and draws what it still needs itself. */
   const markMissing = useCallback(
-    (keys: string[]) => {
+    (cells: { row: number; colKey: string }[]) => {
+      const stored = cells.filter((c) => !unsavedAt(c.row));
+      if (stored.length === 0) return;
       if (recordPolicy) return recordPolicy.required();
+      const keys = stored.map((c) => missKey(c.row, c.colKey)).filter((k): k is string => k !== null);
       if (keys.length) setMissingCells((prev) => new Set([...prev, ...keys]));
     },
-    [recordPolicy],
+    [recordPolicy, unsavedAt, missKey],
   );
 
   const columnByKey = useMemo(() => new Map(columns.map((c) => [c.key, c])), [columns]);
@@ -661,6 +475,30 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [offsets, gutterWidth],
   );
 
+  /** The least scroll that shows a row whole, below the sticky header. Read off
+   *  the scroller: the virtualizer learns of a scroll only with its event, and a
+   *  host may have moved the rows in this very update. */
+  const showRow = useCallback(
+    (row: number) => {
+      const el = scrollRef.current;
+      if (!el || el.clientHeight === 0) return virtualizer.scrollToIndex(row, { align: 'auto' });
+      const top = row * ROW_HEIGHT;
+      if (top < el.scrollTop) el.scrollTop = top;
+      else el.scrollTop = Math.max(el.scrollTop, HEADER_HEIGHT + top + ROW_HEIGHT - el.clientHeight);
+    },
+    [virtualizer],
+  );
+
+  // A grid that gets shorter (a bar opens over it) keeps the active row in sight.
+  const drawnHeight = useRef(height);
+  useLayoutEffect(() => {
+    const was = drawnHeight.current;
+    drawnHeight.current = height;
+    const bottom = HEADER_HEIGHT + (selection.active.row + 1) * ROW_HEIGHT - (scrollRef.current?.scrollTop ?? 0);
+    if (height < was && bottom <= was) showRow(selection.active.row);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new height can hide it
+  }, [height]);
+
   const moveFocusTo = useCallback(
     (row: number, colIdx: number, extend: boolean) => {
       const ci = clamp(colIdx, 0, Math.max(0, colCount - 1));
@@ -669,6 +507,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const r = clamp(row, 0, Math.max(0, rowCount - 1));
       const cell = { row: r, colKey: key };
       if (!extend) rowSelectIntent.current = false;
+      tabRun.current = null; // Tab, which continues one, sets it again
       setSelection((prev) => ({
         anchor: extend ? prev.anchor : cell,
         focus: cell,
@@ -676,27 +515,19 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         // collapses the selection onto the new cell.
         active: extend ? prev.active : cell,
       }));
-      virtualizer.scrollToIndex(r, { align: 'auto' });
+      showRow(r);
       scrollColIntoView(ci);
       // The active cell only changes on a plain (collapsing) move.
       if (!extend) onActiveCellChange?.(r, key);
     },
-    [colKeys, colCount, rowCount, virtualizer, scrollColIntoView, onActiveCellChange],
+    [colKeys, colCount, rowCount, showRow, scrollColIntoView, onActiveCellChange],
   );
 
-  // Google-Sheets Ctrl+Arrow: jump to the edge of the contiguous data block in a
-  // direction - skip a gap to the next non-empty cell, or run to the last
-  // non-empty cell before a gap / the grid boundary. N/A cells are passed over
-  // (neither data nor a gap), so on interleaved row kinds a block is the run of
-  // cells the column applies to.
+  // Ctrl+Arrow (see dataEdge).
   const dataEdgeTarget = useCallback(
     (startRow: number, startColIdx: number, dRow: number, dCol: number) => {
       const vertical = dRow !== 0;
-      const count = vertical ? rowCount : colCount;
-      const step = vertical ? dRow : dCol;
-      const inRange = (j: number) => j >= 0 && j < count;
-      // -1 = not applicable, 0 = empty, 1 = data.
-      const state = (i: number): number => {
+      const state = (i: number): -1 | 0 | 1 => {
         const r = vertical ? i : startRow;
         const col = colAt(vertical ? startColIdx : i);
         const data = rows[r];
@@ -705,25 +536,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         const v = col.getValue(data, r);
         return v == null || v === '' ? 0 : 1;
       };
-      const advance = (j: number): number => {
-        let k = j + step;
-        while (inRange(k) && state(k) === -1) k += step;
-        return k;
-      };
-      let i = vertical ? startRow : startColIdx;
-      const next = advance(i);
-      if (!inRange(next)) {
-        // already at the boundary - stay put
-      } else if (state(i) !== 1 || state(next) === 0) {
-        let j = next;
-        while (inRange(j) && state(j) === 0) j = advance(j);
-        i = inRange(j) ? j : clamp(j, 0, count - 1);
-      } else {
-        let j = i;
-        for (let k = advance(j); inRange(k) && state(k) === 1; k = advance(k)) j = k;
-        i = j;
-      }
-      return vertical ? { row: i, colIdx: startColIdx } : { row: startRow, colIdx: i };
+      return vertical
+        ? { row: dataEdge(startRow, dRow, rowCount, state), colIdx: startColIdx }
+        : { row: startRow, colIdx: dataEdge(startColIdx, dCol, colCount, state) };
     },
     [rowCount, colCount, colAt, rows, cellApplicable],
   );
@@ -781,9 +596,37 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       setCopiedRect(null);
       setCutRect(null);
       suppressBlurCommitRef.current = false; // a stale flag must not eat this session's blur-commit
-      setEditing({ row: rowIdx, colKey: col.key, draft: seed ?? initial, initial });
+      setEditing({ row: rowIdx, colKey: col.key, draft: seed ?? initial, initial, typed: seed !== null });
     },
     [colAt, cellEditable, rows, locale, isMissing, openCellEditor, onLockedEdit, revealCell],
+  );
+
+  const tabRun = useRef<TabRun | null>(null);
+  // An Enter at the last row waits here for a host that appends the next row
+  // only once the finished one is stored.
+  const enterOnGrow = useRef<{ from: CellCoord; to: CellCoord } | null>(null);
+  /** Enter: down (or up) to the next row that takes the column, and from the
+   *  end of a Tab run back to the column the run began in. */
+  const enterFrom = useCallback(
+    (row: number, colIdx: number, back: boolean, edited: boolean) => {
+      const key = colKeys[colIdx];
+      const from = rows[row];
+      if (key === undefined || from === undefined) return;
+      const startKey = back ? null : tabRunStart(tabRun.current, row, key);
+      const startIdx = startKey === null ? -1 : colIndexOf(startKey);
+      const col = startIdx >= 0 ? startIdx : colIdx;
+      const t = enterTarget(
+        { row, colIdx: col }, back ? -1 : 1, rowCount,
+        (r, c) => { const column = colAt(c); return !!column && cellApplicable(r, column); },
+        (r) => { const to = rows[r]; return to !== undefined && (entry?.continues?.(from, to) ?? true); },
+      );
+      if (entry?.onEnter?.({ rowIndex: row, colKey: key, edited, back, end: t === null })) return;
+      if (t) return moveFocusTo(t.row, t.colIdx, false);
+      enterOnGrow.current = !back && row === rowCount - 1 && (edited || startIdx >= 0)
+        ? { from: { row, colKey: key }, to: { row: row + 1, colKey: colKeys[col] ?? key } }
+        : null;
+    },
+    [colKeys, rows, colIndexOf, rowCount, colAt, cellApplicable, entry, moveFocusTo],
   );
 
   // Commit the editor's draft. Side effects run OUTSIDE setEditing (a state
@@ -824,8 +667,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         // keep the model value, show the cell as missing until a valid value is
         // committed (same rule as Delete). A provisional host (draft row) is
         // told so it can drop the field rather than keep a stale value.
-        const k = missKey(cur.row, cur.colKey);
-        if (k !== null) markMissing([k]);
+        markMissing([{ row: cur.row, colKey: cur.colKey }]);
         onClearMissing?.(cur.row, cur.colKey);
       }
       let held = false;
@@ -841,10 +683,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         // A held edit keeps the cursor on its cell while the host asks.
         held = onEdit(cur.row, cur.colKey, value) === EDIT_HELD;
       }
-      if (advance && !held) {
-        const t = arrowTarget(cur.row, colIdx, advance === 'down' ? 1 : -1, 0, rowCount, colCount);
-        moveFocusTo(t.row, t.colIdx, false);
-      }
+      if (advance && !held) enterFrom(cur.row, colIdx, advance === 'up', cur.typed);
       if (refocus) {
         // This refocus blurs the still-mounted textarea synchronously; without
         // the flag its onBlur would re-enter commitEdit via a stale closure and
@@ -854,7 +693,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       }
       return !held; // Tab also waits for the owner prompt.
     },
-    [recordPolicy, editing, colIndexOf, colAt, parseForColumn, rows, flashInvalid, onEdit, onClearMissing, rowCount, colCount, moveFocusTo, missKey, markMissing, missingCells],
+    [recordPolicy, editing, colIndexOf, colAt, parseForColumn, rows, flashInvalid, onEdit, onClearMissing, enterFrom, missKey, markMissing, missingCells],
   );
 
   // Refocusing the scroller (from commitEdit or cancelEdit) blurs the still-
@@ -873,7 +712,12 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   // Focus + caret-to-end when the editor OPENS (keyed on the cell, not the
   // editing object - draft keystrokes must not snap the caret back to the end).
   const editingCellId = editing ? `${editing.row}:${editing.colKey}` : null;
+  const editorFollowed = useRef(false); // same editor, its row moved: leave the caret
   useEffect(() => {
+    if (editorFollowed.current) {
+      editorFollowed.current = false;
+      return;
+    }
     if (editingCellId && editorRef.current) {
       const el = editorRef.current;
       el.focus();
@@ -1005,6 +849,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       // External lines flow past rows none of the target columns applies to
       // (placePaste); the stash already carries those gaps and maps 1:1.
       const rowTakes = (r: number, c0: number, c1: number): boolean => {
+        if (unsavedAt(r) !== unsavedAt(rect.r0)) return false;
         for (let c = c0; c <= c1; c++) {
           const col = colAt(c);
           if (col && cellApplicable(r, col)) return true;
@@ -1068,7 +913,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       // Required cut-source cells that can't take an empty value: marked missing
       // (Delete semantics) and reported to a provisional host, applied after the
       // edits below.
-      const cutMissing: string[] = [];
       const cutClearedMissing: { row: number; colKey: string }[] = [];
       // Pasting our own CUT range completes the move: clear the clearable cut-
       // source cells the destination doesn't cover, in the SAME batch (one undo).
@@ -1096,8 +940,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
               // can't write a blank, so mark it missing like Delete instead of
               // leaving the moved value behind as a duplicate (and tell a
               // provisional host to drop it).
-              const k = missKey(r, col.key);
-              if (k !== null) cutMissing.push(k);
               cutClearedMissing.push({ row: r, colKey: col.key });
               continue;
             }
@@ -1107,7 +949,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         copyStash.current = null; // a cut pastes once
       }
       applyEdits(edits);
-      if (cutMissing.length) markMissing(cutMissing);
+      markMissing(cutClearedMissing);
       if (onClearMissing) for (const m of cutClearedMissing) onClearMissing(m.row, m.colKey);
       setCopiedRect(null);
       setCutRect(null);
@@ -1117,7 +959,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         onPasteReport?.({ written, clipped, skipped: targets.length - written });
       }
     },
-    [recordPolicy, rows, rect, rowCount, colCount, colAt, cellApplicable, cellEditable, coerce, transferValue, parseForColumn, cutRect, applyEdits, onPasteReport, markMissing, missKey, onClearMissing, pasteGrowsRows],
+    [recordPolicy, rows, rect, rowCount, colCount, colAt, cellApplicable, cellEditable, coerce, transferValue, parseForColumn, cutRect, applyEdits, onPasteReport, markMissing, onClearMissing, pasteGrowsRows, unsavedAt],
   );
 
   // Context-menu paste: a synthetic (untrusted) `paste` event can't carry
@@ -1135,91 +977,30 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }
   }, [pasteText]);
 
-  // Keyboard Ctrl/Cmd+V plumbing. The native `paste` event on the container is
-  // the PRIMARY path (the only one that works where async clipboard reads are
-  // denied), so the keydown handler never calls preventDefault. But some
-  // webviews (WebKit) don't dispatch `paste` to non-editable elements at all,
-  // so each Ctrl+V also arms a one-shot fallback: if no paste event arrives
-  // shortly after the keystroke, read the clipboard - and failing that, paste
-  // the internal copy stash.
-  const pasteTextRef = useRef(pasteText);
-  pasteTextRef.current = pasteText;
   const editingRef = useRef<EditState | null>(editing);
   editingRef.current = editing;
-  const lastPasteEventAt = useRef(0); // set by the container's onPaste handler
-  const suppressNativePasteUntil = useRef(0); // fallback ran → swallow a late event
-  const pasteFallbackTimer = useRef<number | undefined>(undefined);
-  useEffect(
-    () => () => {
-      if (pasteFallbackTimer.current) window.clearTimeout(pasteFallbackTimer.current);
-    },
-    [],
-  );
-  const schedulePasteFallback = useCallback(() => {
-    const pressedAt = Date.now();
-    if (pasteFallbackTimer.current) window.clearTimeout(pasteFallbackTimer.current);
-    pasteFallbackTimer.current = window.setTimeout(() => {
-      pasteFallbackTimer.current = undefined;
-      if (editingRef.current) return; // the editor textarea owns its own paste
-      if (lastPasteEventAt.current >= pressedAt) return; // native path handled it
-      // One paste per keystroke: mark BEFORE the async read so a native paste
-      // event racing (or trailing) the fallback can't double-apply.
-      suppressNativePasteUntil.current = Date.now() + 400;
-      void (async () => {
-        try {
-          const text = await navigator.clipboard.readText();
-          if (text) pasteTextRef.current(text);
-        } catch {
-          // Read denied: the stash is internal by construction (`fromStash`).
-          const text = copyStash.current?.text ?? '';
-          if (text) pasteTextRef.current(text, true);
-        }
-      })();
-    }, 150);
-  }, []);
+  const { schedulePasteFallback, takesPasteEvent } = usePasteFallback({
+    pasteText, editingRef, stashText: () => copyStash.current?.text ?? '',
+  });
 
-  // Copy-fill the selection block across `preview`'s extension: tile the RAW
-  // source values (modular repeat, fill order away from the source). NO series
-  // extrapolation - deliberate for survey data.
+  const fillEdits = useCallback(
+    (targets: readonly FillTarget[]): CellEdit[] =>
+      targets.flatMap((f) => {
+        const col = colAt(f.colIdx);
+        const srcCol = colAt(f.srcColIdx);
+        const data = rows[f.srcRow];
+        if (!col || !srcCol || data === undefined || !cellEditable(f.row, col)) return [];
+        // An N/A source has no value to copy - never fill its blank over data.
+        if (!cellApplicable(f.srcRow, srcCol)) return [];
+        const value = transferValue(srcCol.getValue(data, f.srcRow), srcCol.key, col, f.row);
+        return value === undefined ? [] : [{ row: f.row, colKey: col.key, value }];
+      }),
+    [colAt, rows, cellEditable, cellApplicable, transferValue],
+  );
+  // The fill handle: copy the selection block across `preview`'s extension.
   const commitFill = useCallback(
     (preview: Rect) => {
-      const edits: CellEdit[] = [];
-      const srcH = rect.r1 - rect.r0 + 1;
-      const srcW = rect.c1 - rect.c0 + 1;
-      const pushEdit = (srcRow: number, srcCol: GridColumn<Row>, dstRow: number, dstCol: GridColumn<Row>) => {
-        if (!cellEditable(dstRow, dstCol)) return;
-        const data = rows[srcRow];
-        // An N/A source has no value to copy - never fill its blank over data.
-        if (data === undefined || !cellApplicable(srcRow, srcCol)) return;
-        const value = transferValue(srcCol.getValue(data, srcRow), srcCol.key, dstCol, dstRow);
-        if (value !== undefined) edits.push({ row: dstRow, colKey: dstCol.key, value });
-      };
-      const vertical = preview.r1 > rect.r1 || preview.r0 < rect.r0;
-      if (vertical) {
-        const below = preview.r1 > rect.r1;
-        const count = below ? preview.r1 - rect.r1 : rect.r0 - preview.r0;
-        for (let c = rect.c0; c <= rect.c1; c++) {
-          const col = colAt(c);
-          if (!col) continue;
-          for (let i = 0; i < count; i++) {
-            const dstRow = below ? rect.r1 + 1 + i : rect.r0 - 1 - i;
-            const srcRow = below ? rect.r0 + (i % srcH) : rect.r1 - (i % srcH);
-            pushEdit(srcRow, col, dstRow, col);
-          }
-        }
-      } else {
-        const right = preview.c1 > rect.c1;
-        const count = right ? preview.c1 - rect.c1 : rect.c0 - preview.c0;
-        for (let r = rect.r0; r <= rect.r1; r++) {
-          for (let i = 0; i < count; i++) {
-            const dstCol = colAt(right ? rect.c1 + 1 + i : rect.c0 - 1 - i);
-            const srcCol = colAt(right ? rect.c0 + (i % srcW) : rect.c1 - (i % srcW));
-            if (!dstCol || !srcCol) continue;
-            pushEdit(r, srcCol, r, dstCol);
-          }
-        }
-      }
-      applyEdits(edits);
+      applyEdits(fillEdits(fillDragTargets(rect, preview)));
       const a = colKeys[preview.c0];
       const f = colKeys[preview.c1];
       if (a !== undefined && f !== undefined) {
@@ -1230,25 +1011,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         });
       }
     },
-    [rect, colAt, cellEditable, cellApplicable, transferValue, rows, applyEdits, colKeys],
+    [rect, fillEdits, applyEdits, colKeys],
   );
-
-  const doFill = useCallback(
-    (down: boolean) => {
-      const edits: CellEdit[] = [];
-      for (const f of fillTargets(rect, down)) {
-        const col = colAt(f.colIdx);
-        const srcCol = colAt(f.srcColIdx);
-        const data = rows[f.srcRow];
-        if (!col || !srcCol || data === undefined || !cellEditable(f.row, col)) continue;
-        if (!cellApplicable(f.srcRow, srcCol)) continue; // N/A source: nothing to fill
-        const value = transferValue(srcCol.getValue(data, f.srcRow), srcCol.key, col, f.row);
-        if (value !== undefined) edits.push({ row: f.row, colKey: col.key, value });
-      }
-      applyEdits(edits);
-    },
-    [rect, colAt, rows, cellEditable, cellApplicable, transferValue, applyEdits],
-  );
+  const doFill = useCallback((down: boolean) => applyEdits(fillEdits(fillTargets(rect, down))), [rect, fillEdits, applyEdits]);
 
   const clearOptions = useMemo(
     () => ({
@@ -1273,8 +1038,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     if (onClearMissing) for (const c of cleared) onClearMissing(c.row, c.colKey);
     applyEdits(edits);
     // Last, so what was cleared does not read as having put it right.
-    if (recordPolicy && missing.length) recordPolicy.required();
-  }, [recordPolicy, clearOptions, applyEdits, onClearMissing]);
+    if (recordPolicy) markMissing(cleared);
+  }, [recordPolicy, clearOptions, applyEdits, onClearMissing, markMissing]);
 
   // --- Delete ---------------------------------------------------------------
   // The row entries stop at the last REAL row: a selection dragged over the
@@ -1311,13 +1076,28 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   // --- Keyboard -------------------------------------------------------------
   // Tab order: writable columns, minus the cells that don't apply to their row.
   const tabFrom = useCallback(
-    (row: number, colIdx: number, dir: 1 | -1) =>
-      tabTargetWhere(row, colIdx, dir, writableColIdxs, rowCount, (r, c) => {
+    (row: number, colIdx: number, dir: 1 | -1) => {
+      const applies = (r: number, c: number) => {
         const col = colAt(c);
         return !!col && cellApplicable(r, col);
-      }),
-    [writableColIdxs, rowCount, colAt, cellApplicable],
+      };
+      const t = unsavedAt(row)
+        ? tabWithinRow({ row, colIdx }, dir, writableColIdxs, applies)
+        : tabTargetWhere(row, colIdx, dir, writableColIdxs, rowCount, applies);
+      if (!t) return;
+      const run = nextTabRun(tabRun.current, row, colKeys[colIdx] ?? '', t.row, colKeys[t.colIdx] ?? '', dir < 0);
+      moveFocusTo(t.row, t.colIdx, false);
+      tabRun.current = run;
+    },
+    [writableColIdxs, rowCount, colAt, colKeys, cellApplicable, unsavedAt, moveFocusTo],
   );
+  /** The Menu key and Shift+F10: the menu a right click on the active cell opens. */
+  const openMenuAtActive = useCallback(() => {
+    const el = scrollRef.current;
+    const at = el?.querySelector('[data-active-cell="true"], [data-active="true"] .sg-group-band') ?? el;
+    const box = at?.getBoundingClientRect();
+    if (box) setCtxMenu({ x: Math.max(box.left, 0) + 8, y: box.bottom - 4, byKey: true });
+  }, []);
   const onKeyDown = useCallback(
     (e: ReactKeyboardEvent<HTMLDivElement>) => {
       if (editing) {
@@ -1341,14 +1121,18 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           }
         } else if (e.key === 'Tab') {
           e.preventDefault();
-          const t = tabFrom(editing.row, colIndexOf(editing.colKey), e.shiftKey ? -1 : 1);
           // A rejected draft keeps the editor open ON THIS CELL, so the focus
           // must stay with it - otherwise the selection walks off to the next
           // column while the user is still fixing this one.
-          if (commitEdit(null) && t) moveFocusTo(t.row, t.colIdx, false);
+          if (commitEdit(null)) tabFrom(editing.row, colIndexOf(editing.colKey), e.shiftKey ? -1 : 1);
         } else if (e.key === 'Escape') {
           e.preventDefault();
           cancelEdit();
+        } else {
+          const where = insertKey(e);
+          if (!where || !entry?.onInsert) return;
+          e.preventDefault();
+          if (commitEdit(null)) entry.onInsert(editing.row, where);
         }
         return;
       }
@@ -1360,6 +1144,17 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const fRow = selection.focus.row;
       const fColIdx = focusColIdx;
       const ctrl = e.ctrlKey || e.metaKey;
+      const where = insertKey(e);
+      if (where && entry?.onInsert) {
+        e.preventDefault();
+        entry.onInsert(row, where);
+        return;
+      }
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault();
+        openMenuAtActive();
+        return;
+      }
 
       // Ctrl+Space → select the active cell's column; Shift+Space → its row.
       if (e.key === ' ' && ctrl) {
@@ -1413,12 +1208,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         // region around the active cell, the second expands to the whole grid.
         rowSelectIntent.current = false;
         const ai = colIndexOf(selection.active.colKey);
-        const region = {
-          r0: dataEdgeTarget(selection.active.row, ai, -1, 0).row,
-          r1: dataEdgeTarget(selection.active.row, ai, 1, 0).row,
-          c0: dataEdgeTarget(selection.active.row, ai, 0, -1).colIdx,
-          c1: dataEdgeTarget(selection.active.row, ai, 0, 1).colIdx,
-        };
+        const region = dataRegion(selection.active.row, ai, dataEdgeTarget);
         const all = { r0: 0, r1: rowCount - 1, c0: 0, c1: colCount - 1 };
         const isAll = rect.r0 === 0 && rect.r1 === rowCount - 1 && rect.c0 === 0 && rect.c1 === colCount - 1;
         const isRegion = rect.r0 === region.r0 && rect.r1 === region.r1 && rect.c0 === region.c0 && rect.c1 === region.c1;
@@ -1455,7 +1245,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         const key = colKeys[n.colIdx];
         if (key === undefined) return;
         setSelection((prev) => ({ ...prev, active: { row: n.row, colKey: key } }));
-        virtualizer.scrollToIndex(n.row, { align: 'auto' });
+        showRow(n.row);
         scrollColIntoView(n.colIdx);
         onActiveCellChange?.(n.row, key);
       };
@@ -1510,8 +1300,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         case 'Tab': {
           e.preventDefault();
           if (!rectIsSingleCell(rect)) { cycle(true); return; }
-          const t = tabFrom(row, colIdx, e.shiftKey ? -1 : 1);
-          if (t) moveFocusTo(t.row, t.colIdx, false);
+          tabFrom(row, colIdx, e.shiftKey ? -1 : 1);
           return;
         }
         case 'Enter': {
@@ -1519,8 +1308,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
           if (!rectIsSingleCell(rect)) { cycle(false); return; }
           if (!e.shiftKey && openCellEditor(row, colIdx, '')) return;
           // GS: Enter on a single cell moves down (Shift+Enter up); F2/typing edits.
-          const t = arrowTarget(row, colIdx, e.shiftKey ? -1 : 1, 0, rowCount, colCount);
-          moveFocusTo(t.row, t.colIdx, false);
+          enterFrom(row, colIdx, e.shiftKey, false);
           return;
         }
         case 'F2':
@@ -1566,8 +1354,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       editing, selection.focus.row, focusColIdx, colKeys, colCount, rowCount, height, tabFrom, cellApplicable,
       colIndexOf, moveFocusTo, dataEdgeTarget, beginEdit, commitEdit, cancelEdit,
       doCopy, doCut, schedulePasteFallback, doFill, pressDelete, colAt, cellEditable,
-      rect, selection.active, onActiveCellChange, virtualizer, scrollColIntoView, copiedRect, cutRect, openCellEditor,
-      onLockedEdit, revealCell,
+      rect, selection.active, onActiveCellChange, showRow, scrollColIntoView, copiedRect, cutRect, openCellEditor,
+      onLockedEdit, revealCell, entry, enterFrom, openMenuAtActive,
     ],
   );
 
@@ -1586,6 +1374,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       setInteracting(true);
       setCopiedRect(null);
       rowSelectIntent.current = false;
+      tabRun.current = null;
       setSelection((prev) =>
         e.shiftKey
           ? { anchor: prev.anchor, focus: cell, active: prev.active }
@@ -1897,7 +1686,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       // rejected by validate / type mismatch keeps its source intact), and which
       // the destination doesn't overwrite.
       const inDst = (r: number, c: number) => r >= dst.r0 && r <= dst.r1 && c >= dst.c0 && c <= dst.c1;
-      const moveMissing: string[] = [];
       const moveClearedMissing: { row: number; colKey: string }[] = [];
       for (let r = src.r0; r <= src.r1; r++) {
         for (let c = src.c0; c <= src.c1; c++) {
@@ -1911,8 +1699,6 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
             // Required source (number → no empty value): mark it missing like
             // Delete instead of leaving the moved value behind as a duplicate
             // (and tell a provisional host to drop it), as the cut path does.
-            const k = missKey(r, col.key);
-            if (k !== null) moveMissing.push(k);
             moveClearedMissing.push({ row: r, colKey: col.key });
             continue;
           }
@@ -1920,7 +1706,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         }
       }
       applyEdits(edits);
-      if (moveMissing.length) markMissing(moveMissing);
+      markMissing(moveClearedMissing);
       if (onClearMissing) for (const m of moveClearedMissing) onClearMissing(m.row, m.colKey);
       const ak = colKeys[dst.c0];
       const fk = colKeys[dst.c1];
@@ -1932,7 +1718,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         });
       }
     },
-    [colAt, rows, cellEditable, cellApplicable, transferValue, parseForColumn, applyEdits, colKeys, markMissing, missKey, onClearMissing],
+    [colAt, rows, cellEditable, cellApplicable, transferValue, parseForColumn, applyEdits, colKeys, markMissing, onClearMissing],
   );
 
   const onMoveBorderDown = useCallback(
@@ -2130,7 +1916,11 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
 
   useDismissableLayer({
     open: ctxMenu !== null,
-    onDismiss: () => setCtxMenu(null),
+    onDismiss: () => {
+      // The menu held the keyboard: it must not be lost with it.
+      if (ctxMenuRef.current?.contains(document.activeElement)) scrollRef.current?.focus({ preventScroll: true });
+      setCtxMenu(null);
+    },
     contains: [ctxMenuRef],
     anchorScope: scrollRef,
     survivesUnrelatedScroll: true,
@@ -2164,19 +1954,27 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     [colKeys, onColumnOrderChange, rowCount],
   );
 
-  // Rows re-sorted / re-filtered under the same count: index-keyed transient
-  // state would now point at different rows, so drop it - the copy/cut marquee
-  // and stash, an open editor (cancelled, not committed), a drag in flight -
-  // and collapse a range selection onto its active cell.
-  const prevRowsVersion = useRef(rowsVersion);
-  useEffect(() => {
-    if (Object.is(prevRowsVersion.current, rowsVersion)) return;
-    prevRowsVersion.current = rowsVersion;
+  // The rows are others, or in another order: index-keyed transient state would
+  // now point at different rows. The active cell and an open editor follow their
+  // row by key (typing goes on while a stored row lands above it); an editor
+  // whose row is gone is cancelled, not committed. The copy/cut marquee and
+  // stash and a drag in flight are dropped, and a range collapses onto its
+  // active cell. Before paint, so nothing is ever drawn on the wrong row.
+  const shown = useRef({ version: rowsVersion, rows });
+  useLayoutEffect(() => {
+    if (Object.is(shown.current.version, rowsVersion)) return;
+    const follow = rowFollower(shown.current.rows, rows, rowKey);
+    shown.current = { version: rowsVersion, rows };
     setCopiedRect(null);
     setCutRect(null);
     copyStash.current = null;
     setInvalidCell(null);
-    if (editingRef.current) {
+    const open = editingRef.current;
+    const openRow = open ? follow(open.row) : -1;
+    if (open && openRow >= 0) {
+      editorFollowed.current = openRow !== open.row;
+      if (openRow !== open.row) setEditing({ ...open, row: openRow });
+    } else if (open) {
       const hadFocus = document.activeElement === editorRef.current;
       suppressBlurCommitRef.current = true;
       setEditing(null);
@@ -2184,28 +1982,56 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     }
     if (fillDragging.current || cellMove.current || rowDrag.current) cancelDragRef.current();
     rowSelectIntent.current = false;
+    if (tabRun.current) tabRun.current = { ...tabRun.current, row: follow(tabRun.current.row) };
     setSelection((prev) => {
-      const a = prev.active;
+      const row = follow(prev.active.row);
+      const a = row < 0 ? prev.active : { ...prev.active, row };
       return reconcileSelection({ anchor: a, focus: a, active: a }, rowCount, colKeys);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- rowsVersion gates re-runs
   }, [rowsVersion]);
+  useLayoutEffect(() => {
+    const wait = enterOnGrow.current;
+    if (!wait || rowCount <= wait.to.row) return;
+    enterOnGrow.current = null;
+    const { active } = selection;
+    if (editingRef.current || active.row !== wait.from.row || active.colKey !== wait.from.colKey) return;
+    moveFocusTo(wait.to.row, colIndexOf(wait.to.colKey), false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only a new row ends the wait
+  }, [rowCount]);
 
+  const holdSelectedRow = useRef<number | null>(null);
   const scrollRowIntoView = useCallback(
     (row: number, align: GridScrollAlign) => {
+      if (align === 'auto') return showRow(row);
       if (align !== 'top') return virtualizer.scrollToIndex(row, { align });
       const viewport = (scrollRef.current?.clientHeight || height) - HEADER_HEIGHT;
       virtualizer.scrollToIndex((row + 1) * ROW_HEIGHT <= viewport ? 0 : row, { align: 'start' });
     },
-    [virtualizer, height],
+    [virtualizer, height, showRow],
   );
   const clearRowIntent = useCallback(() => {
     rowSelectIntent.current = false;
   }, []);
   useGridScrollRequests({
     selectedRow, scrollTo, rowCount, colKeys, activeColKey: selection.active.colKey, colIndexOf,
-    setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef,
+    setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef, editingRef, holdSelectedRow,
   });
+  /** Insert through the host, then put the active cell in the first new row. */
+  const insertRows = useCallback(
+    (beforeIndex: number, count: number) => {
+      const colKey = colKeys[firstWritable];
+      onInsertRows?.(beforeIndex, count);
+      if (colKey === undefined) return;
+      holdSelectedRow.current = rowCount;
+      rowSelectIntent.current = false;
+      const cell = { row: beforeIndex, colKey };
+      setSelection({ anchor: cell, focus: cell, active: cell });
+      if (beforeIndex < rowCount) showRow(beforeIndex);
+    },
+    [colKeys, firstWritable, onInsertRows, rowCount, showRow],
+  );
+  const refocusGrid = useCallback(() => scrollRef.current?.focus({ preventScroll: true }), []);
 
   // One stable handler object for the memoized rows, pointed at the latest
   // callbacks every render so a row never re-renders just because a callback
@@ -2260,8 +2086,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   // What the menu offers to remove from the selection (only while it's open).
   const ctxOpen = ctxMenu !== null;
   const ctxClearVerdict = useMemo(
-    () => (ctxOpen ? clearVerdict(clearOptions, !!recordPolicy) : 'clears'),
-    [ctxOpen, clearOptions, recordPolicy],
+    () => (ctxOpen ? clearVerdict(clearOptions, !!recordPolicy && !unsavedAt(rect.r0)) : 'clears'),
+    [ctxOpen, clearOptions, recordPolicy, unsavedAt, rect.r0],
   );
   const { action: ctxDeleteAction, rowDelete: ctxRowDelete } = ctxOpen ? planDelete() : { action: 'cells' as const, rowDelete: null };
   // Host entries for the selection the menu opened on.
@@ -2281,6 +2107,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     >
       <div
         ref={scrollRef}
+        data-testid={`${testIdPrefix}-scroller`}
         className="relative overflow-auto outline-none"
         // The explicit height must win: `flex-basis: 0` beats it when the host
         // gives the grid an indefinite height, which silently disables row
@@ -2291,12 +2118,10 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         onPaste={(e) => {
           if (editing) return; // the editor textarea owns its own paste
           e.preventDefault();
-          lastPasteEventAt.current = Date.now();
-          // The Ctrl+V keydown fallback already applied this paste → don't
-          // double-apply a late-arriving native event.
-          if (Date.now() < suppressNativePasteUntil.current) return;
-          pasteText(e.clipboardData.getData('text/plain'));
+          if (takesPasteEvent()) pasteText(e.clipboardData.getData('text/plain'));
         }}
+        // The Menu key's own event lands on the scroller, which has the focus.
+        onContextMenu={(e) => { if (e.target === e.currentTarget) e.preventDefault(); }}
         onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 0)}
         onMouseLeave={() => {
           if (hoverRowRef.current !== null) {
@@ -2458,14 +2283,17 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
             refusal: ctxClearVerdict === 'clears' ? undefined : ctxClearVerdict === 'required' ? labels.requiredStay : labels.nothingToClear,
             run: doClear,
           }}
-          rowDelete={ctxRowDelete && {
+          rowDelete={unsavedAt(rect.r0) ? null : ctxRowDelete && {
             label: ctxRowDelete.label ?? labels.deleteRows(ctxRowsLabel),
             refusal: ctxRowDelete.refusal,
             run: () => deleteRowsCollapsing(rect.r0, lastDataRow),
           }}
           deleteAction={ctxDeleteAction}
           onFillDown={() => doFill(true)}
-          {...(onInsertRows ? { onInsertRows } : {})}
+          {...(onInsertRows ? { onInsertRows: insertRows } : {})}
+          cellActions={!(rect.r0 === rect.r1 && isGroupAt(rect.r0))}
+          openedByKey={!!ctxMenu.byKey}
+          refocusGrid={refocusGrid}
           extraItems={ctxExtraItems}
           onClose={() => setCtxMenu(null)}
         />

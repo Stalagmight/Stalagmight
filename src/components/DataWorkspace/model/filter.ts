@@ -36,7 +36,7 @@ import type {
   DataColumnMeta,
   DataEntityRow,
   DataModelCtx,
-  DataRow,
+  StoredRow,
   DataValueType,
   FilterCondition,
   FilterOp,
@@ -344,7 +344,7 @@ export interface FilterRun {
 }
 
 export function runFilters(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   filters: FilterState,
@@ -377,7 +377,7 @@ export function runFilters(
 
 /** Project the rows' own verdicts onto their neighbours (see the header). */
 function rowsPassing(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   filters: FilterState,
   verdicts: Uint8Array,
   shotOnly: boolean,
@@ -385,7 +385,7 @@ function rowsPassing(
 ): Uint8Array {
   const pass = new Uint8Array(rows.length);
   const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
-  const keepKind = (kind: DataRow['kind']) =>
+  const keepKind = (kind: StoredRow['kind']) =>
     filters.rowTypes === 'all' || (filters.rowTypes === 'stations' ? kind === 'station' : kind === 'shot');
 
   // Per line: the shot-only verdict per shot index and the station-only
@@ -433,7 +433,7 @@ function rowsPassing(
 
 /** The rows that pass the filters now: a mask aligned with `rows`. */
 export function applyFilters(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   filters: FilterState,

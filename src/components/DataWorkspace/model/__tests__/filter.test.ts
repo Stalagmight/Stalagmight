@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { applyFilters, compileCondition, conditionProblem, filtersActive, opsForValueType } from '../filter';
 import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS } from '../../store';
 import { DATA_COLUMN_BY_KEY } from '../../columnsMeta';
-import type { DataColumnDef, DataModelCtx, DataRow, FilterCondition, FilterState } from '../../types';
+import type { DataColumnDef, DataModelCtx, StoredRow, FilterCondition, FilterState } from '../../types';
 import { makeColumns, makeCtx, makeData, makeRows, warning, type LineSeed } from './fixtures';
 
 const LINES: LineSeed[] = [
@@ -43,7 +43,7 @@ const cond = (colKey: FilterCondition['colKey'], op: FilterCondition['op'], valu
 });
 
 function kept(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   patch: Partial<FilterState>,

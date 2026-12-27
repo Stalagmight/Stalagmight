@@ -4,7 +4,7 @@
  * only rows with matches". The line New Line just added shows regardless
  * (`addedLineId`), and its chip names what it is shown in spite of (#920).
  */
-import type { DataColumnDef, DataModelCtx, DataRow, DataView, FilterCondition, FilterState, QuickFilters } from '../types';
+import type { DataColumnDef, DataModelCtx, StoredRow, DataView, FilterCondition, FilterState, QuickFilters } from '../types';
 import { EMPTY_FILTERS } from '../store';
 import { applyFilters } from './filter';
 
@@ -20,7 +20,7 @@ type Hider = HidingFilter extends infer H ? (H extends HidingFilter ? Omit<H, 'h
 
 export function filtersHidingLine(
   lineId: number,
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   filters: FilterState,

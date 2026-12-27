@@ -16,6 +16,7 @@ import type {
   FocusRequest,
   QuickFilters,
   SearchState,
+  ShotDraft,
   SortState,
   TintMode,
 } from './types';
@@ -108,6 +109,14 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
    *  filters / collapse would hide: shown anyway, marked as revealed, until
    *  the filters change or the user dismisses them. */
   revealRowKeys: string[];
+  /** New shots typed into the grid and not saved yet (`draftActions.ts` is the
+   *  one writer). They outlive a mode switch, like the active row. */
+  drafts: ShotDraft[];
+  /** Shots just saved from the grid: the ones the filters hide are revealed. */
+  savedRowKeys: string[];
+  /** Line whose section menu is open; `toGrid` when a grid key or menu opened
+   *  it, so closing it gives the keyboard back to the grid. */
+  sectionMenu: { lineId: number; toGrid?: boolean } | null;
   /** The line New Line just added (#920): every row of it shows, whatever the
    *  filters / collapse / find would hide, for as long as `revealRowKeys` do. */
   addedLineId: number | null;
@@ -152,6 +161,7 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   revealAndFocus: (req: Omit<FocusRequest, 'nonce'>) => void;
   /** Dismiss every navigation reveal, the added line's rows included. */
   clearRevealed: () => void;
+  setSectionMenu: (menu: { lineId: number; toGrid?: boolean } | null) => void;
   /** Show all of a line just added and make its first row the active one. */
   showAddedLine: (lineId: number, firstRowKey: string) => void;
   setMapFollow: (on: boolean) => void;
@@ -180,6 +190,9 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   activeColKey: null,
   focusRequest: null,
   revealRowKeys: [],
+  drafts: [],
+  savedRowKeys: [],
+  sectionMenu: null,
   addedLineId: null,
   mapFollow: true,
   returnToData: null,
@@ -240,6 +253,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       // An id an undone line left behind may still be on the collapsed list.
       collapsedLines: s.collapsedLines.filter((id) => id !== lineId),
     })),
+  setSectionMenu: (sectionMenu) => set({ sectionMenu }),
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
   resetForProject: () =>
@@ -256,6 +270,9 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       activeColKey: null,
       focusRequest: null,
       revealRowKeys: [],
+      drafts: [],
+      savedRowKeys: [],
+      sectionMenu: null,
       addedLineId: null,
       returnToData: null,
     }),

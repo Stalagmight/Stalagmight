@@ -3,7 +3,7 @@ import { DATA_COLUMNS } from '../../columnsMeta';
 import { buildDataRows } from '../rows';
 import { coerceCell, f32, issuesText, parseShotKind, rowWarnings, validationError } from '../columns';
 import { COLUMNS, col, makeCtx } from '../../__tests__/dataFixtures';
-import type { DataEntityRow, DataRow } from '../../types';
+import type { DataEntityRow, DataRow, DraftRow } from '../../types';
 
 const ctx = makeCtx();
 const rows = buildDataRows(ctx.data, { showLineHeaders: false });
@@ -149,6 +149,10 @@ describe('buildColumnDefs', () => {
     expect(validationError('inclination', 89.5, tilted, ctx)).toBe('dataTable.validation.pitchRange');
     expect(validationError('inclination', 80, tilted, ctx)).toBeNull();
     expect(coerceCell('inclination', '', tilted, ctx)).toBeNull();
+    // A shot that is not saved yet has its own legs.
+    const unsaved = { kind: 'draft', draft: { data: { pitch_in: 80, pitch_out: 60 } } } as DraftRow;
+    expect(validationError('inclination', 85, unsaved, ctx)).toBe('dataTable.validation.pitchRange');
+    expect(validationError('inclination', 75, unsaved, ctx)).toBeNull();
   });
 
   it('accepts the kind spellings of the DataTable', () => {

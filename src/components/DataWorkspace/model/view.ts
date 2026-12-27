@@ -40,7 +40,7 @@ import type {
   DataColumnKey,
   DataEntityRow,
   DataModelCtx,
-  DataRow,
+  StoredRow,
   DataView,
   EditedRow,
   EditedValue,
@@ -77,7 +77,7 @@ export function linksColumnPosition(ordered: readonly Pick<DataColumnDef, 'appli
 }
 
 export function buildDataView(
-  rows: readonly DataRow[],
+  rows: readonly StoredRow[],
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   state: DataViewInput,
@@ -122,7 +122,7 @@ export function buildDataView(
   const navKeys = new Set(state.revealRowKeys);
   const addedLineId = state.addedLineId ?? null;
   // Collapsing the added line is the user's own doing, so it still collapses.
-  const askedFor = (row: DataRow): boolean =>
+  const askedFor = (row: StoredRow): boolean =>
     navKeys.has(row.key) || (row.lineId === addedLineId && !collapsed.has(row.lineId));
   const navReveal = new Uint8Array(n);
   if (navKeys.size > 0 || addedLineId !== null) {
@@ -236,7 +236,7 @@ export function buildDataView(
   const display = new Uint8Array(n);
   const revealedRowKeys = new Set<string>();
   const unmatched = new Map<string, 'self' | 'beside'>();
-  const shows = (row: DataRow, inFilter: number, inFind: number): boolean => {
+  const shows = (row: StoredRow, inFilter: number, inFind: number): boolean => {
     if (inFind === 0 && narrow) return askedFor(row);
     if (inFilter === 1 && !collapsed.has(row.lineId)) return true;
     return (inFind === 1 && search.rowScope === 'all') || askedFor(row);
@@ -261,7 +261,7 @@ export function buildDataView(
   const findWas = valuesBefore(rows, ctx, columnByKey, found, lastFind, carry, () => scopeCols.map((c) => c.key));
 
   // 6. Order: survey order with headers, or sorted entity rows.
-  let viewRows: DataRow[];
+  let viewRows: StoredRow[];
   let sortApplied: AppliedList['sort'] = null;
   let misplaced: ReadonlySet<string> = new Set();
   if (sorted && state.sort) {

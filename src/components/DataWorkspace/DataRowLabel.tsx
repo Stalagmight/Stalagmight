@@ -25,7 +25,7 @@ import { shotEndMarks } from '../common/shotEndMarks';
 import { useUIStore } from '../../store/uiStore';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
 import { SHOT_ARROW } from '../../utils/formatters';
-import type { DataEntityRow, DataModelCtx, DataRow, EditedRow, ShotRow } from './types';
+import type { DataEntityRow, DataModelCtx, StoredRow, EditedRow, ShotRow } from './types';
 import { editedTitle, wasText } from './editedRows';
 import type { RailCell } from './model/links';
 import { linkedRowKeys, stationLinks } from './model/links';
@@ -56,7 +56,7 @@ function RevealedEdge() {
 }
 
 interface Props {
-  row: DataRow;
+  row: StoredRow;
   ctx: DataModelCtx;
   rail: RailCell | null;
   tint: string | null;

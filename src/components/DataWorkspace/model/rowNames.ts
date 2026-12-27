@@ -12,7 +12,7 @@
 import type { Project } from '../../../types/project';
 import type { SurveyData } from '../../../types/survey-data';
 import { identityLabels, type IdentityLabels } from '../../../utils/stationIdentity';
-import type { DataEntityRow, DataModelCtx, DataRow } from '../types';
+import type { DataEntityRow, DataModelCtx, StoredRow } from '../types';
 
 interface NameCache {
   project: Project;
@@ -70,7 +70,7 @@ export function rowName(ctx: DataModelCtx, row: DataEntityRow): string {
 
 /** A row's name with its line (`Main Line / 5`, `Main Line: 4 → 5`); a header
  *  row is its line's name. */
-export function rowFullName(ctx: DataModelCtx, row: DataRow): string {
+export function rowFullName(ctx: DataModelCtx, row: StoredRow): string {
   const { labels, full } = namesOf(ctx);
   return row.kind === 'line' ? labels.lineName(row.lineId) : cached(full, labels, row, true);
 }

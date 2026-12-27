@@ -7,10 +7,12 @@
  * rather than a dead one; a delete the host refuses for these rows stays in
  * the menu, off, with its reason.
  */
-import { Fragment, type MutableRefObject } from 'react';
+import { Fragment, useEffect, type KeyboardEvent, type MutableRefObject } from 'react';
 import type { GridLabels } from './gridLabels';
 import type { GridExtraMenuItem } from './types';
 import { useCursorMenuPosition } from '../../../hooks/useCursorMenuPosition';
+
+const ENTRY = '[role="menuitem"]:not(:disabled)';
 
 export interface GridContextMenuProps {
   /** Viewport position of the click that opened it. */
@@ -24,6 +26,12 @@ export interface GridContextMenuProps {
   fromRow: number;
   toRow: number;
   testIdPrefix: string;
+  /** Offer the cell entries (copy to fill). Off on a group header: it has no cells. */
+  cellActions: boolean;
+  /** Opened with the keyboard: the first entry takes the focus. */
+  openedByKey: boolean;
+  /** Put the keyboard back in the grid. */
+  refocusGrid: () => void;
   onCopy: () => void;
   onCut: () => void;
   onPaste: () => void;
@@ -36,7 +44,7 @@ export interface GridContextMenuProps {
   deleteAction: 'rows' | 'cells';
   onFillDown: () => void;
   onInsertRows?: (beforeIndex: number, count: number) => void;
-  /** Host entries appended after the built-in ones. */
+  /** Host entries: after the built-in ones, or before them (`first`). */
   extraItems: GridExtraMenuItem[];
   /** Close the menu; every entry calls this after acting. */
   onClose: () => void;
@@ -51,6 +59,9 @@ export function GridContextMenu({
   fromRow,
   toRow,
   testIdPrefix,
+  cellActions,
+  openedByKey,
+  refocusGrid,
   onCopy,
   onCut,
   onPaste,
@@ -64,19 +75,71 @@ export function GridContextMenu({
   menuRef,
 }: GridContextMenuProps) {
   const act = (fn: () => void) => () => {
-    fn();
+    refocusGrid();
     onClose();
+    fn();
   };
   const rowCount = toRow - fromRow + 1;
   const menuStyle = useCursorMenuPosition(pos, menuRef, {
     zIndex: 60,
     remeasureKey: `${Boolean(onInsertRows)}:${Boolean(rowDelete)}:${extraItems.length}`,
   });
+  const visible = menuStyle.visibility === 'visible';
+  useEffect(() => {
+    if (!visible) return;
+    const menu = menuRef.current;
+    ((openedByKey ? menu?.querySelector<HTMLElement>(ENTRY) : null) ?? menu)?.focus({ preventScroll: true });
+  }, [visible, openedByKey, menuRef]);
+  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Nothing typed here is meant for the grid or a global shortcut.
+    e.stopPropagation();
+    if (e.key === 'Escape' || e.key === 'Tab') {
+      e.preventDefault();
+      refocusGrid();
+      onClose();
+      return;
+    }
+    const entries = [...e.currentTarget.querySelectorAll<HTMLElement>(ENTRY)];
+    const at = entries.indexOf(document.activeElement as HTMLElement);
+    const to =
+      e.key === 'ArrowDown' ? at + 1
+      : e.key === 'ArrowUp' ? (at <= 0 ? entries.length - 1 : at - 1)
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? entries.length - 1
+      : null;
+    if (to === null) return;
+    e.preventDefault();
+    const next = entries[to === entries.length ? 0 : to];
+    next?.focus({ preventScroll: true });
+    next?.scrollIntoView?.({ block: 'nearest' });
+  };
+  const hostItems = (items: GridExtraMenuItem[]) =>
+    items.map((item, index) => (
+      // Index-keyed: two host entries may share a label.
+      <Fragment key={`${index}:${item.label}`}>
+        {item.separatorBefore && index > 0 && <div className="sg-context-sep" />}
+        <button
+          type="button"
+          role="menuitem"
+          className={item.danger ? 'sg-context-danger' : undefined}
+          data-testid={item.testId ?? `${testIdPrefix}-context-extra-${extraItems.indexOf(item)}`}
+          disabled={item.disabled}
+          aria-disabled={item.disabled || undefined}
+          onClick={item.disabled ? undefined : act(item.onClick)}
+        >
+          {item.label}
+          {item.shortcut && <span className="sg-shortcut">{item.shortcut}</span>}
+        </button>
+      </Fragment>
+    ));
+  const firstItems = extraItems.filter((item) => item.first);
+  const lastItems = extraItems.filter((item) => !item.first);
   // An entry that is off says why under its name and does nothing on a click;
   // aria-disabled rather than disabled, so it can still be reached and read.
   const removal = (entry: NonNullable<GridContextMenuProps['rowDelete']>, action: 'rows' | 'cells', testId: string) => (
     <button
       key={action}
+      role="menuitem"
       type="button"
       data-testid={`${testIdPrefix}-context-${testId}`}
       aria-disabled={entry.refusal !== undefined || undefined}
@@ -98,6 +161,9 @@ export function GridContextMenu({
   return (
     <div
       ref={menuRef}
+      role="menu"
+      tabIndex={-1}
+      onKeyDown={onKeyDown}
       data-dropdown-open
       className="sg-context-menu overflow-y-auto"
       data-testid={`${testIdPrefix}-context-menu`}
@@ -109,15 +175,18 @@ export function GridContextMenu({
         e.preventDefault();
       }}
     >
-      <button type="button" data-testid={`${testIdPrefix}-context-copy`} onClick={act(onCopy)}>
+      {hostItems(firstItems)}
+      {firstItems.length > 0 && (cellActions || lastItems.length > 0) && <div className="sg-context-sep" />}
+      {cellActions && <>
+      <button type="button" role="menuitem" data-testid={`${testIdPrefix}-context-copy`} onClick={act(onCopy)}>
         {labels.copy(shapeSuffix)}
         <span className="sg-shortcut">{labels.shortcutCopy}</span>
       </button>
-      <button type="button" data-testid={`${testIdPrefix}-context-cut`} onClick={act(onCut)}>
+      <button type="button" role="menuitem" data-testid={`${testIdPrefix}-context-cut`} onClick={act(onCut)}>
         {labels.cut(shapeSuffix)}
         <span className="sg-shortcut">{labels.shortcutCut}</span>
       </button>
-      <button type="button" data-testid={`${testIdPrefix}-context-paste`} onClick={act(onPaste)}>
+      <button type="button" role="menuitem" data-testid={`${testIdPrefix}-context-paste`} onClick={act(onPaste)}>
         {labels.paste}
         <span className="sg-shortcut">{labels.shortcutPaste}</span>
       </button>
@@ -125,6 +194,7 @@ export function GridContextMenu({
       {onInsertRows && (
         <button
           type="button"
+          role="menuitem"
           data-testid={`${testIdPrefix}-context-insert-above`}
           onClick={act(() => onInsertRows(fromRow, rowCount))}
         >
@@ -134,6 +204,7 @@ export function GridContextMenu({
       {onInsertRows && (
         <button
           type="button"
+          role="menuitem"
           data-testid={`${testIdPrefix}-context-insert-below`}
           onClick={act(() => onInsertRows(toRow + 1, rowCount))}
         >
@@ -145,28 +216,16 @@ export function GridContextMenu({
       <div className="sg-context-sep" />
       <button
         type="button"
+        role="menuitem"
         data-testid={`${testIdPrefix}-context-fill-down`}
         onClick={act(onFillDown)}
       >
         {labels.fillDown}
         <span className="sg-shortcut">{labels.shortcutFillDown}</span>
       </button>
-      {extraItems.length > 0 && <div className="sg-context-sep" />}
-      {extraItems.map((item, index) => (
-        // Index-keyed: two host entries may share a label.
-        <Fragment key={`${index}:${item.label}`}>
-          {item.separatorBefore && index > 0 && <div className="sg-context-sep" />}
-          <button
-            type="button"
-            data-testid={item.testId ?? `${testIdPrefix}-context-extra-${index}`}
-            disabled={item.disabled}
-            aria-disabled={item.disabled || undefined}
-            onClick={item.disabled ? undefined : act(item.onClick)}
-          >
-            {item.label}
-          </button>
-        </Fragment>
-      ))}
+      </>}
+      {cellActions && lastItems.length > 0 && <div className="sg-context-sep" />}
+      {hostItems(lastItems)}
     </div>
   );
 }

@@ -19,6 +19,10 @@ import { useToastClearance } from '../../hooks/useToastClearance';
 import { DataModelContext, DataViewContext } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
 import { buildDataView, type DataViewInput } from './model/view';
+import { withDrafts } from './model/drafts';
+import { dropLostDrafts } from './draftActions';
+import { useSteadyRows } from './useSteadyRows';
+import { DataDraftBar } from './DataDraftBar';
 import { filtersActive } from './model/filter';
 import type { DataView } from './types';
 import { useDataWorkspaceModel } from './useDataWorkspaceModel';
@@ -126,7 +130,7 @@ export function DataWorkspace() {
   );
   // Built on the list shown before, so an edit does not take rows away. That
   // list is read, not subscribed to: committing the new one changes nothing.
-  const view = useMemo(
+  const storedView = useMemo(
     () =>
       model
         ? buildDataView(model.rows, model.columns, model.ctx, viewInput, useDataWorkspaceStore.getState().applied)
@@ -134,8 +138,28 @@ export function DataWorkspace() {
     [model, viewInput],
   );
   useLayoutEffect(() => {
-    if (view) useDataWorkspaceStore.getState().setApplied(view.applied);
-  }, [view]);
+    if (storedView) useDataWorkspaceStore.getState().setApplied(storedView.applied);
+  }, [storedView]);
+  const drafts = useDataWorkspaceStore((s) => s.drafts);
+  const view = useMemo(
+    () => (model && storedView ? withDrafts(storedView, model.rowByKey, model.ctx, drafts) : null),
+    [model, storedView, drafts],
+  );
+  // The shots beside a new one went with an undo or a delete.
+  useEffect(() => dropLostDrafts(), [model]);
+  // A shot saved from the grid stays in sight, even where the filters hide it.
+  const savedRowKeys = useDataWorkspaceStore((s) => s.savedRowKeys);
+  useEffect(() => {
+    if (!model || !storedView || savedRowKeys.length === 0) return;
+    const stored = savedRowKeys.filter((key) => model.rowByKey.has(key));
+    if (stored.length === 0) return;
+    const shown = new Set(storedView.rows.map((r) => r.key));
+    const hidden = stored.filter((key) => !shown.has(key));
+    useDataWorkspaceStore.setState((s) => ({
+      savedRowKeys: s.savedRowKeys.filter((key) => !stored.includes(key)),
+      ...(hidden.length > 0 ? { revealRowKeys: [...new Set([...s.revealRowKeys, ...hidden])] } : {}),
+    }));
+  }, [model, storedView, savedRowKeys]);
 
   const [partners, setPartners] = useState<ReadonlySet<string>>(() => new Set());
   const setHoveredPartners = useCallback((keys: readonly string[] | null) => {
@@ -167,6 +191,8 @@ export function DataWorkspace() {
     measure();
     return () => ro.disconnect();
   }, []);
+
+  useSteadyRows(bodyRef, view?.rows ?? null, viewInput);
 
   // Entering Data puts the keyboard in the grid (the active row is restored by
   // the grid from store.activeRowKey) - once per entry (this component mounts
@@ -200,7 +226,7 @@ export function DataWorkspace() {
       // before is nowhere to be seen.
       const key = useDataWorkspaceStore.getState().activeRowKey;
       const row = view?.rows.find((r) => r.key === key);
-      if (!row) return;
+      if (!row || row.kind === 'draft') return;
       e.preventDefault();
       e.stopPropagation();
       if (action === 'map') nav.showOnMap(row);
@@ -285,6 +311,7 @@ export function DataWorkspace() {
               </div>
               <DataSortBar />
               {editingBlocked && project && <DataReadOnlyBanner />}
+              <DataDraftBar />
               <div ref={bodyRef} className="relative min-h-0 flex-1 overflow-hidden">
                 {body}
               </div>
