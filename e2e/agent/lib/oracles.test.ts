@@ -3,8 +3,12 @@
  * reports what this predicate selects, so a staging pattern it cannot see is a
  * silently-passing `check_problems` (issues #270, #890).
  */
-import { describe, expect, it } from 'vitest';
-import { isLeftoverTempName } from './oracles';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { describe, expect, it, vi } from 'vitest';
+import type { Browser } from 'webdriverio';
+import { fullSweep, isLeftoverTempName, newOracleState, type OracleTarget } from './oracles';
 
 describe('isLeftoverTempName', () => {
   it('matches legacy atomic-save and SpeleoDB staging suffixes', () => {
@@ -77,5 +81,54 @@ describe('isLeftoverTempName', () => {
     expect(isLeftoverTempName('scratch.tmp')).toBe(false);
     expect(isLeftoverTempName('project.12345.tmp')).toBe(false);
     expect(isLeftoverTempName('project.12345.0.tmp')).toBe(false);
+  });
+});
+
+describe('fullSweep leftover-temp probe', () => {
+  it('reads project.file_path from projectStore and flags stranded staging siblings', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'oracles-full-sweep-'));
+    try {
+      const projectFile = path.join(dir, 'cave.stalx');
+      fs.writeFileSync(projectFile, '');
+      fs.writeFileSync(path.join(dir, 'cave.stalx.4242.0.a1b2c3d4.tmp'), '');
+      fs.writeFileSync(path.join(dir, '.cave.tmlu.0123456789abcdef0123456789abcdef.stalagmight-export.tmp'), '');
+      fs.writeFileSync(path.join(dir, 'scratch.tmp'), '');
+
+      const readPaths: Array<string | null> = [];
+      const browser = {
+        execute: vi.fn(async (_fn: unknown, _storeKey?: string, dotPath?: string | null) => {
+          if (typeof dotPath === 'string' || dotPath === null) {
+            readPaths.push(dotPath);
+            return { value: dotPath === 'project.file_path' ? projectFile : undefined, truncated: false };
+          }
+          return { errorBoundary: false };
+        }),
+        executeAsync: vi.fn(async (_fn: unknown, ...args: unknown[]) => {
+          const cmd = args[0];
+          if (cmd === 'get_recent_logs_since') return { ok: true, value: { entries: [], latest_seq: 0, dropped: false } };
+          if (cmd === 'get_memory_stats') return { ok: true, value: { total_rss_kb: 1024, webkit_processes: [], backend: { rss_kb: 512 } } };
+          return { ok: true, value: { errorBoundary: false } };
+        }),
+      } as unknown as Browser;
+
+      const target: OracleTarget = {
+        browser,
+        exclusive: (fn) => fn(),
+        findCrashMarkers: () => [],
+      };
+
+      const findings = await fullSweep(target, newOracleState());
+      expect(readPaths).toContain('project.file_path');
+      const tempFindings = findings.filter((f) => f.kind === 'leftover-temp');
+      expect(tempFindings).toHaveLength(1);
+      const detail = tempFindings[0]?.detail as { dir: string; leftovers: string[] };
+      expect(detail.dir).toBe(dir);
+      expect([...detail.leftovers].sort()).toEqual([
+        '.cave.tmlu.0123456789abcdef0123456789abcdef.stalagmight-export.tmp',
+        'cave.stalx.4242.0.a1b2c3d4.tmp',
+      ]);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

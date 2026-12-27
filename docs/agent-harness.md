@@ -1310,7 +1310,7 @@ consumed, which is what resolves it there.)
   lines since an internal cursor. A `dropped`/`ring-overflow` warning means the
   500-entry ring rotated past the cursor.
 - **Full sweep** (`check_problems`): cheap sweep plus leftover write-staging
-  files beside `projectStore.projectPath` via `isLeftoverTempName` in
+  files beside `projectStore.project.file_path` via `isLeftoverTempName` in
   `e2e/agent/lib/oracles.ts` (matching `stalx_v2::write_atomic_slices` unique
   `<prefix>.<pid>.<seq>.<8hex>.tmp` siblings including 255-byte-clamped names,
   legacy `*.stalx.tmp` / `*.download.tmp` / `*.vacuum.tmp`, export staging

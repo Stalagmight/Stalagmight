@@ -240,8 +240,8 @@ export async function fullSweep(target: OracleTarget, state: OracleState): Promi
   //     exports, SpeleoDB staging, backup restore - see isLeftoverTempName).
   try {
     const projectPath = await target.exclusive(async () => {
-      const v = (await readStore(target.browser, 'project', 'projectPath')) as { value?: unknown };
-      return typeof v.value === 'string' ? v.value : null;
+      const v = (await readStore(target.browser, 'project', 'project.file_path')) as { value?: unknown };
+      return typeof v.value === 'string' && v.value.length > 0 ? v.value : null;
     });
     if (projectPath) {
       const dir = path.dirname(projectPath);
