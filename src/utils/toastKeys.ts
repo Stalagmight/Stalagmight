@@ -200,6 +200,7 @@ export const DATA_REFUSAL_KEYS: readonly string[] = [
  */
 export const DATA_NOTICE_KEYS: readonly string[] = [
   ...DATA_REFUSAL_KEYS,
+  TOAST_KEYS.DATA_STAGED_PASTE,
   TOAST_KEYS.COMMAND_FAILED,
   TOAST_KEYS.UNDO_FAILED,
   TOAST_KEYS.REDO_FAILED,
