@@ -37,6 +37,28 @@ export interface LineSeed {
   z?: number[];
   stationComments?: Record<number, string>;
   stationNames?: Record<number, string>;
+  /** The Section it is in; none = unassigned. */
+  section?: number;
+}
+
+/** Sections 7 "Upper level" and 8 "Lower level", and the lines' memberships. */
+export const SECTIONS = [
+  { id: 7, name: 'Upper level', color: '#ff0000' },
+  { id: 8, name: 'Lower level', color: '#00ff00' },
+];
+
+export function makeProject(
+  lines: readonly { id: number; name?: string | null; section?: number }[],
+  sections: readonly { id: number; name: string; color: string }[] = [],
+): Project {
+  return {
+    lines: lines.map(({ id, name, section }) => ({
+      id,
+      name: name ?? null,
+      ...(section === undefined ? {} : { cave_section_id: section }),
+    })),
+    cave_sections: sections,
+  } as unknown as Project;
 }
 
 export function makeData(lines: LineSeed[]): SurveyData {
@@ -135,6 +157,8 @@ export interface CtxOpts {
   editingBlocked?: boolean;
   precision?: number;
   locale?: string;
+  /** Default: the data's lines, no Sections. */
+  project?: Project;
 }
 
 export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
@@ -145,7 +169,7 @@ export function makeCtx(data: SurveyData, opts: CtxOpts = {}): DataModelCtx {
   }
   return {
     data,
-    project: {} as Project,
+    project: opts.project ?? ({ lines: data.lines } as unknown as Project),
     linesById: new Map(data.lines.map((s) => [s.id, s])),
     lineNames: new Map(data.lines.map((s) => [s.id, s.name ?? ''])),
     warningsByShot,

@@ -23,6 +23,7 @@ import { useUIStore } from '../../../../store/uiStore';
 import { useProjectStore } from '../../../../store/projectStore';
 import { buildEditCommands } from '../../model/edits';
 import { Harness, makeModel, resetStore, LINES } from './harness';
+import { linesOnly } from '../../model/lineScope';
 
 const store = () => useDataWorkspaceStore.getState();
 const executeBatch = vi.fn(async () => ({ success: true, warnings: [], error: null, line_ids: [] }));
@@ -146,7 +147,7 @@ describe('find box', () => {
 
   it('search options: row and column scope, only matching rows', async () => {
     renderToolbar();
-    act(() => store().setFilters({ lineIds: [2] }));
+    act(() => store().setFilters({ scope: linesOnly([2]) }));
     await typeQuery('sump');
     await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1'));
     fireEvent.click(screen.getByTestId('data-find-options'));
@@ -315,7 +316,7 @@ describe('filters, chips and menus', () => {
   it('one chip per active filter, each removable, and Clear all', () => {
     renderToolbar();
     act(() => {
-      store().setFilters({ rowTypes: 'stations', lineIds: [1, 2] });
+      store().setFilters({ rowTypes: 'stations', scope: linesOnly([1, 2]) });
       store().setQuickFilter('comments', true);
       store().addCondition({ id: 'c1', colKey: 'length', op: 'gt', value: '30' });
       store().addCondition({ id: 'c2', colKey: 'comment', op: 'contains', value: 'sump' });
@@ -331,7 +332,7 @@ describe('filters, chips and menus', () => {
     fireEvent.click(screen.getByTestId('data-chip-condition-c1-remove'));
     expect(store().filters.conditions.map((c) => c.id)).toEqual(['c2']);
     fireEvent.click(screen.getByTestId('data-chip-lines-remove'));
-    expect(store().filters.lineIds).toBeNull();
+    expect(store().filters.scope).toBeNull();
     fireEvent.click(screen.getByTestId('data-chips-clear-all'));
     expect(store().filters.rowTypes).toBe('all');
     expect(store().filters.conditions).toEqual([]);
@@ -359,7 +360,7 @@ describe('filters, chips and menus', () => {
   it('a navigation reveal shows a chip whose Hide clears it; a filter change clears it too', () => {
     renderToolbar();
     act(() => {
-      store().setFilters({ lineIds: [2] });
+      store().setFilters({ scope: linesOnly([2]) });
       store().revealAndFocus({ rowKey: 'st:1:1' });
     });
     expect(screen.getByTestId('data-chip-revealed')).toHaveTextContent('1 row shown by navigation');
@@ -379,7 +380,7 @@ describe('filters, chips and menus', () => {
     it('shows whole despite the Lines filter, and its chip names that filter', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
       });
       expect(rowsShown()).toEqual(expect.arrayContaining(SIDE));
@@ -394,7 +395,7 @@ describe('filters, chips and menus', () => {
     it('names every filter that would hide it, and only those', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1, 2], rowTypes: 'shots' });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1, 2], heldLineIds: [] }, rowTypes: 'shots' });
         st().addCondition({ id: 'c1', colKey: 'length', op: 'gt', value: '100' });
         st().showAddedLine(2, 'st:2:0');
       });
@@ -422,7 +423,7 @@ describe('filters, chips and menus', () => {
     it('goes back under the filters when they change, and with Clear all', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
       });
       act(() => st().setFilters({ rowTypes: 'shots' }));
@@ -436,7 +437,7 @@ describe('filters, chips and menus', () => {
     it('gives way to a find that starts to narrow the rows, not to one that only searches', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
       });
       act(() => st().setSearch({ open: true, query: 'dry' }));
@@ -459,7 +460,7 @@ describe('filters, chips and menus', () => {
     it('still collapses, and expands again, under a filter that would hide it', () => {
       render(<Harness model={makeModel()} />);
       act(() => {
-        st().setFilters({ lineIds: [1] });
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
         st().showAddedLine(2, 'st:2:0');
         st().toggleLineCollapsed(2);
       });
@@ -483,16 +484,16 @@ describe('filters, chips and menus', () => {
     renderToolbar();
     fireEvent.click(screen.getByTestId('data-lines-button'));
     fireEvent.click(screen.getByTestId('data-lines-item-1'));
-    expect(store().filters.lineIds).toEqual([2]);
+    expect(store().filters.scope?.lineIds).toEqual([2]);
     expect(screen.getByTestId('data-lines-button')).toHaveTextContent('Lines 1/2');
     fireEvent.click(screen.getByTestId('data-lines-item-1'));
-    expect(store().filters.lineIds).toBeNull();
+    expect(store().filters.scope).toBeNull();
     fireEvent.click(screen.getByTestId('data-lines-only-2'));
-    expect(store().filters.lineIds).toEqual([2]);
+    expect(store().filters.scope?.lineIds).toEqual([2]);
     fireEvent.change(screen.getByTestId('data-lines-search'), { target: { value: 'mai' } });
     expect(screen.queryByTestId('data-lines-item-2')).toBeNull();
     fireEvent.click(screen.getByTestId('data-lines-all'));
-    expect(store().filters.lineIds).toBeNull();
+    expect(store().filters.scope).toBeNull();
   });
 
   it('lines picker: long names keep both ends, the full name in the tooltip, and no line number', () => {

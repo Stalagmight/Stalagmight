@@ -10,6 +10,8 @@
  * for after the line was added, and a whole line of rows without a match would
  * defeat it.
  */
+import { useProjectStore } from '../../../store/projectStore';
+import { holdMembers } from '../model/lineScope';
 import { useDataWorkspaceStore } from '../store';
 import type { SearchState } from '../types';
 import { sameFilters } from '../model/filter';
@@ -25,6 +27,12 @@ function narrowingOf(s: SearchState): string | null {
 export function installRevealPolicy(): void {
   if (installed) return;
   installed = true;
+  useProjectStore.subscribe((state, prev) => {
+    if (state.project === prev.project || !state.project) return;
+    const { filters, setFilters } = useDataWorkspaceStore.getState();
+    const scope = filters.scope && holdMembers(filters.scope, state.project);
+    if (scope !== filters.scope) setFilters({ scope });
+  });
   useDataWorkspaceStore.subscribe((state, prev) => {
     if (
       (state.revealRowKeys.length > 0 || state.addedLineId !== null) &&

@@ -279,10 +279,23 @@ export interface QuickFilters {
   virtualShots: boolean;
 }
 
+/**
+ * Which lines show (`model/lineScope.ts`): those of the groups in `groupIds` -
+ * a Section's id, or `UNGROUPED_GROUP_ID` for the unassigned lines - read live,
+ * plus the ones in `lineIds`. Both empty: none.
+ */
+export interface LineScope {
+  groupIds: number[];
+  lineIds: number[];
+  /** Every line the groups have held since the scope was set: one that has left
+   *  its group still shows, marked, until the scope changes. */
+  heldLineIds: number[];
+}
+
 export interface FilterState {
   rowTypes: RowTypeFilter;
   /** null = every line. */
-  lineIds: number[] | null;
+  scope: LineScope | null;
   quick: QuickFilters;
   /** ANDed. */
   conditions: FilterCondition[];
@@ -407,6 +420,10 @@ export interface DataView {
   matchIndex: Map<string, Map<SearchColKey, number[]>>;
   /** Rows shown only because they hold a match (filtered out / collapsed). */
   revealedRowKeys: Set<string>;
+  /** Lines that show although they have left the line scope since it was set
+   *  (some of their rows pass the other filters). Their rows are no filter
+   *  result: `filteredCount` leaves them out. */
+  leftLineIds: Set<number>;
   /** Hidden columns shown only because they hold a match. */
   revealedColumns: Set<DataColumnKey>;
   /** Entity rows the filters show, kept edited ones included, before search

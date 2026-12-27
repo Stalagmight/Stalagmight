@@ -170,6 +170,29 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
   its place too, with its old value beside its name, until you choose **Reapply
   sort**.
 
+## Working on one section
+
+**Lines** in the toolbar (`Alt+L`) shows only the
+[sections](../workflows/grouping-lines-into-sections.md) or lines you pick.
+
+- Type part of a section's name and press **Enter** to show only that section.
+  The button and a chip name it; click the **×** on the chip to see every line
+  again.
+- Or check and uncheck sections in the list. The arrow in front of a section
+  opens its lines, to pick them one by one. **Only** shows just that section or
+  line.
+- **Unassigned** holds the lines in no section. Show only those to sort them into
+  sections with the tag at the right of each line's header: a line you move out
+  stays in the table, with an eye on its rows, until you click **Hide** on the
+  "moved out" chip or change the filter.
+- **+ Add line** starts the new line in the section you are showing.
+- In the menu, `Up` and `Down` move through the list, `Right` opens a section,
+  `Left` closes it and `Space` checks it.
+
+The **Sections** panel follows the table: the line you are on is marked **in
+table** and kept in view, whether you got there with the keyboard, with Find or
+with a click. Several lines selected in the panel stay selected.
+
 ## The map
 
 - Open the **map pane** to see the map beside the table. It opens on the row you

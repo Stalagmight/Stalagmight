@@ -161,6 +161,7 @@ test.describe('Data workspace - edited rows stay', () => {
     await page.keyboard.press('Control+End');
     await expect.poll(async () => (await gridState(page)).scrollTop).toBeGreaterThan(10_000);
     await page.getByTestId('data-lines-button').click();
+    await page.getByTestId(`data-lines-item-${lines[2]}`).hover();
     await page.getByTestId(`data-lines-only-${lines[2]}`).click();
     await expect(page.getByTestId(`data-line-header-${lines[2]}`)).toBeInViewport();
     await expect.poll(() => gridState(page)).toMatchObject({ scrollTop: 0, activeInView: true });

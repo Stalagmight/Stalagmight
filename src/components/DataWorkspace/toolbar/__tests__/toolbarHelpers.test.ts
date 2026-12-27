@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { exactMatchIndex, firstAtOrAfter, firstFromRow, reconcileCurrent, type MatchOrder } from '../matchNav';
 import { findShortcutOf } from '../useFindShortcuts';
-import { toggleLine } from '../LinesPicker';
 import { settleOutcome } from '../useReplace';
 import { patternKey } from '../useFindNavigation';
 import { sameFilters } from '../../model/filter';
 import { EMPTY_FILTERS } from '../../store';
 import type { ReplacePlan } from '../../model/replace';
 import type { DataCellEdit, DataColumnKey, SearchMatch } from '../../types';
+import { linesOnly } from '../../model/lineScope';
 
 const m = (rowKey: string, colKey: DataColumnKey, start: number): SearchMatch => ({
   rowKey,
@@ -101,23 +101,17 @@ describe('sameFilters', () => {
   it('compares by content', () => {
     expect(sameFilters(EMPTY_FILTERS, { ...EMPTY_FILTERS })).toBe(true);
     expect(sameFilters(EMPTY_FILTERS, { ...EMPTY_FILTERS, rowTypes: 'all', quick: { ...EMPTY_FILTERS.quick } })).toBe(true);
-    expect(sameFilters({ ...EMPTY_FILTERS, lineIds: [1, 2] }, { ...EMPTY_FILTERS, lineIds: [1, 2] })).toBe(true);
-    expect(sameFilters({ ...EMPTY_FILTERS, lineIds: [1, 2] }, { ...EMPTY_FILTERS, lineIds: [2, 1] })).toBe(false);
-    expect(sameFilters(EMPTY_FILTERS, { ...EMPTY_FILTERS, lineIds: [] })).toBe(false);
+    expect(sameFilters({ ...EMPTY_FILTERS, scope: linesOnly([1, 2]) }, { ...EMPTY_FILTERS, scope: linesOnly([1, 2]) })).toBe(true);
+    expect(sameFilters({ ...EMPTY_FILTERS, scope: linesOnly([1, 2]) }, { ...EMPTY_FILTERS, scope: linesOnly([2, 1]) })).toBe(false);
+    expect(sameFilters(EMPTY_FILTERS, { ...EMPTY_FILTERS, scope: linesOnly([]) })).toBe(false);
+    const section = { groupIds: [7], lineIds: [], heldLineIds: [1, 2] };
+    expect(sameFilters({ ...EMPTY_FILTERS, scope: section }, { ...EMPTY_FILTERS, scope: { ...section, groupIds: [8] } })).toBe(false);
+    // Hiding the lines that left the scope is no other filter: jumps to rows stay shown.
+    expect(sameFilters({ ...EMPTY_FILTERS, scope: section }, { ...EMPTY_FILTERS, scope: { ...section, heldLineIds: [1] } })).toBe(true);
     expect(sameFilters(EMPTY_FILTERS, { ...EMPTY_FILTERS, quick: { ...EMPTY_FILTERS.quick, frozen: true } })).toBe(false);
     const c = { id: 'a', colKey: 'length' as const, op: 'gt' as const, value: '3' };
     expect(sameFilters({ ...EMPTY_FILTERS, conditions: [c] }, { ...EMPTY_FILTERS, conditions: [{ ...c }] })).toBe(true);
     expect(sameFilters({ ...EMPTY_FILTERS, conditions: [c] }, { ...EMPTY_FILTERS, conditions: [{ ...c, value: '4' }] })).toBe(false);
-  });
-});
-
-describe('toggleLine', () => {
-  const all = [1, 2, 3];
-  it('null means all; toggling builds a list and returns to null when complete', () => {
-    expect(toggleLine(null, 2, all)).toEqual([1, 3]);
-    expect(toggleLine([1, 3], 2, all)).toBeNull();
-    expect(toggleLine([1], 1, all)).toEqual([]);
-    expect(toggleLine([], 3, all)).toEqual([3]);
   });
 });
 

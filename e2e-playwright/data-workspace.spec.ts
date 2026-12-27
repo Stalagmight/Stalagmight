@@ -29,7 +29,7 @@ type Stores = {
       };
     };
     uiStore: { getState: () => { appMode: string; selection: unknown; setSelection: (s: unknown) => void } };
-    dataWorkspaceStore: { getState: () => { activeRowKey: string | null; mapPaneOpen: boolean; filters: { lineIds: number[] | null } } };
+    dataWorkspaceStore: { getState: () => { activeRowKey: string | null; mapPaneOpen: boolean; filters: { scope: { lineIds: number[] } | null } } };
   };
 };
 
@@ -541,7 +541,7 @@ test.describe('Data workspace', () => {
     await page.getByTestId('data-table-open-in-data').click();
     await expect(page.getByTestId('data-workspace')).toBeVisible();
     await expect
-      .poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.dataWorkspaceStore.getState().filters.lineIds))
+      .poll(() => page.evaluate(() => (window as unknown as Stores).__E2E_TEST__.dataWorkspaceStore.getState().filters.scope?.lineIds))
       .toEqual([branch]);
     await expect.poll(() => activeRowKey(page)).toBe(`st:${branch}:1`);
     await expect(page.locator('[data-testid^="data-row-st-"]').first()).toHaveAttribute('data-testid', `data-row-st-${branch}-0`);

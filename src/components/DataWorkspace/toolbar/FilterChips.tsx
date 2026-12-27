@@ -7,10 +7,12 @@
  * Hidden when nothing is active. The sort is not a chip: the sort
  * bar right under the toolbar already says it and undoes it.
  */
+import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import { DATA_COLUMN_BY_KEY } from '../columnsMeta';
 import { filtersActive } from '../model/filter';
+import { lineGroups, releaseLeftLines } from '../model/lineScope';
 import { filtersHidingLine } from '../model/hidingFilters';
 import type { DataModel } from '../DataModelContext';
 import type { DataView } from '../types';
@@ -20,19 +22,27 @@ import { QUICK_FILTER_KEYS } from './FilterMenu';
 import { unmatchedText } from '../editedRows';
 import { keepKeyboardInData } from '../keepKeyboard';
 import { conditionText, tCount } from './labels';
+import { scopeText, soleGroup } from './scopeText';
+import { SectionDot } from '../SectionDot';
 
-const LINE_NAMES_SHOWN = 2;
+/** Graphemes of the scope's names on its chip, so the line count fits after them. */
+const SCOPE_NAMES_MAX = 40;
 
 function Chip({
   label,
+  title = label,
   onRemove,
   removeLabel,
   testId,
   tone = 'normal',
   wide = false,
   action,
+  icon,
 }: {
   label: string;
+  /** The label in full, where the chip shortens it. */
+  title?: string;
+  icon?: ReactNode;
   onRemove?: () => void;
   removeLabel?: string;
   testId: string;
@@ -48,7 +58,8 @@ function Chip({
       } ${tone === 'reveal' ? 'border-accent-30 bg-accent-10' : 'border-border bg-background'}`}
       data-testid={testId}
     >
-      <span className="truncate" title={label}>
+      {icon}
+      <span className="truncate" title={title}>
         {label}
       </span>
       {action && (
@@ -70,7 +81,7 @@ function Chip({
           type="button"
           className="rounded-full p-0.5 text-text-secondary hover:bg-accent-10 hover:text-text-primary"
           title={removeLabel}
-          aria-label={removeLabel ? `${removeLabel}: ${label}` : label}
+          aria-label={removeLabel ? `${removeLabel}: ${title}` : title}
           onClick={() => {
             onRemove();
             keepKeyboardInData();
@@ -123,24 +134,37 @@ export function FilterChips({ model, view }: { model: DataModel; view: DataView 
       />,
     );
   }
-  if (filters.lineIds !== null) {
-    const names = filters.lineIds.map((id) => model.ctx.lineNames.get(id) ?? String(id));
-    const shown = names.slice(0, LINE_NAMES_SHOWN).join(', ');
-    const label =
-      names.length === 0
-        ? t('dataToolbar.chips.linesNone')
-        : names.length > LINE_NAMES_SHOWN
-          ? t('dataToolbar.chips.linesMore', { names: shown, count: names.length - LINE_NAMES_SHOWN })
-          : t('dataToolbar.chips.lines', { names: shown });
+  const { scope } = filters;
+  if (scope !== null) {
+    const groups = lineGroups(model.ctx.project);
+    const sole = soleGroup(scope, groups)?.group;
     chips.push(
       <Chip
         key="lines"
-        label={label}
-        onRemove={() => store().setFilters({ lineIds: null })}
+        label={scopeText(t, model.ctx, scope, groups, SCOPE_NAMES_MAX)}
+        title={scopeText(t, model.ctx, scope, groups)}
+        icon={sole && <SectionDot color={sole.section?.color} />}
+        onRemove={() => store().setFilters({ scope: null })}
         removeLabel={remove}
         testId="data-chip-lines"
       />,
     );
+    if (view.leftLineIds.size > 0) {
+      chips.push(
+        <Chip
+          key="left"
+          tone="reveal"
+          label={tCount(t, 'dataToolbar.chips.left', view.leftLineIds.size)}
+          testId="data-chip-left"
+          action={{
+            label: t('dataToolbar.chips.hide'),
+            title: t('dataToolbar.chips.leftTitle'),
+            testId: 'data-chip-left-hide',
+            onClick: () => store().setFilters({ scope: releaseLeftLines(scope, view.leftLineIds) }),
+          }}
+        />,
+      );
+    }
   }
   for (const key of QUICK_FILTER_KEYS) {
     if (!filters.quick[key]) continue;

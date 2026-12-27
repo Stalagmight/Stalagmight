@@ -14,6 +14,7 @@ import type { DataModel } from './DataModelContext';
 import type { DataColumnKey, DataRow, DataView, StoredRow } from './types';
 import { rowFullName } from './model/rowNames';
 import { parseRowKey, lineRowKey, shotRowKey, stationRowKey, type ParsedRowKey } from './model/rows';
+import { linesOnly } from './model/lineScope';
 
 export interface DataNav {
   /** Focus a row; a row the filters hide is revealed (and marked) first. */
@@ -187,7 +188,7 @@ export function useDataNavigation(
   }, []);
 
   const filterToLine = useCallback((lineId: number) => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [lineId] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([lineId]) });
   }, []);
 
   const runFollow = useCallback(() => {

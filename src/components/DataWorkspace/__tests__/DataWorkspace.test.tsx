@@ -38,6 +38,7 @@ import { makeCtx, makeData, makeProject, WARNINGS } from './dataFixtures';
 import { DataLineHeader } from '../DataLineHeader';
 import { lineStatsOf, useDataWorkspaceModel } from '../useDataWorkspaceModel';
 import { openRowInSurvey, useDataNavigation, type DataNav } from '../useDataNavigation';
+import { linesOnly } from '../model/lineScope';
 
 class NoopResizeObserver {
   observe() {}
@@ -292,25 +293,35 @@ describe('DataWorkspace empty state', () => {
   });
 
   it('offers both when the filters and the search narrowing contribute', () => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([1]) });
     narrowTo('zzzz');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows the filters show contain “zzzz”.');
     expect(screen.getByTestId('data-empty-show-all-rows')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('data-empty-clear-filters'));
-    expect(useDataWorkspaceStore.getState().filters.lineIds).toBeNull();
+    expect(useDataWorkspaceStore.getState().filters.scope).toBeNull();
   });
 
   it('searching all rows, the filters do not matter: only Show all rows', () => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([1]) });
     narrowTo('zzzz', 'all');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows contain “zzzz”.');
     expect(screen.queryByTestId('data-empty-clear-filters')).toBeNull();
   });
 
+  it('blames the search, too, when only lines that moved out of the filter were left', () => {
+    // A picked Section nothing is in any more; its lines are still shown.
+    useDataWorkspaceStore.getState().setFilters({ scope: { groupIds: [77], lineIds: [], heldLineIds: [1] } });
+    narrowTo('zzzz');
+    render(<DataWorkspace />);
+    expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows the filters show contain “zzzz”.');
+    fireEvent.click(screen.getByTestId('data-empty-show-all-rows'));
+    expect(screen.queryByTestId('data-empty')).toBeNull();
+  });
+
   it('filters that let nothing through: only Clear filters', () => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([]) });
     narrowTo('zzzz');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows match the current filters.');
@@ -633,7 +644,7 @@ describe('DataWorkspace context menu and shortcuts', () => {
     render(<DataWorkspace />);
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     fireEvent.click(screen.getByText('Filter to this line'));
-    expect(useDataWorkspaceStore.getState().filters.lineIds).toEqual([1]);
+    expect(useDataWorkspaceStore.getState().filters.scope?.lineIds).toEqual([1]);
 
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     fireEvent.click(screen.getByText('Open in Survey'));
@@ -829,7 +840,7 @@ describe('Focus requests', () => {
 
   it('drops a line header request when no row of the line passes the filters', () => {
     useDataWorkspaceStore.setState({ activeRowKey: 'st:1:1' });
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([1]) });
     useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sec:3' });
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().revealRowKeys).toEqual([]);
@@ -1155,7 +1166,7 @@ describe('Entering Data with something selected elsewhere', () => {
   it('keeps a line selected that the filters hide, though its first station stands in for it', () => {
     const line: Selection = { type: 'line', lineId: 3 };
     leaveAndSelect(line);
-    act(() => useDataWorkspaceStore.getState().setFilters({ lineIds: [1] }));
+    act(() => useDataWorkspaceStore.getState().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } }));
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:0');
     // The first opening, and any later one.
@@ -1227,7 +1238,7 @@ describe('Back to Data, map pane header and Open in Data', () => {
     useUIStore.setState({ appMode: 'survey', selection: { type: 'shot', lineId: 3, shotId: 302 } });
     render(<OpenInDataButton lineId={3} />);
     fireEvent.click(screen.getByTestId('data-table-open-in-data'));
-    expect(useDataWorkspaceStore.getState().filters.lineIds).toEqual([3]);
+    expect(useDataWorkspaceStore.getState().filters.scope?.lineIds).toEqual([3]);
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'sh:3:302' });
     expect(useUIStore.getState().appMode).toBe('data');
   });

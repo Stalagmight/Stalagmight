@@ -16,6 +16,9 @@
  * - Navigation reveals (`revealRowKeys`, and every row of the line just added,
  *   `addedLineId`) are shown even under "only rows with matches": the user
  *   asked to see that row.
+ * - The rows of a line that has left the line scope (`PASS_LEFT_SCOPE`) stay on
+ *   screen like the others - searched, collapsed, counted in no total - and
+ *   their lines are listed in `leftLineIds`.
  * - A line header is kept (survey order only) when its line shows at
  *   least one row, or when it is collapsed and has rows passing the filters
  *   (so it can be expanded again).
@@ -49,7 +52,7 @@ import type {
 } from '../types';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY } from '../types';
 import type { DataWorkspaceState } from '../store';
-import { filtersActive, runFilters, sameFilters } from './filter';
+import { PASS_LEFT_SCOPE, filtersActive, runFilters, sameFilters } from './filter';
 import { carryOver, holdSortValues, holdVerdicts, misplacedRows, valuesBefore, type AppliedList } from './applied';
 import { compileSearch, findInText, MAX_SEARCH_MATCHES, orderColumns, rowNameMatch, searchColumnsInScope } from './search';
 import { sortRows } from './sort';
@@ -103,7 +106,7 @@ export function buildDataView(
     if (row.kind === 'line') headerLines.add(row.lineId);
     else {
       totalCount++;
-      filteredCount += pass[i]!;
+      if (pass[i] === 1) filteredCount++;
     }
   }
 
@@ -113,8 +116,10 @@ export function buildDataView(
   const sorted = state.sort !== null && sortCol !== undefined;
   const collapsed = new Set(sorted ? [] : state.collapsedLines.filter((id) => headerLines.has(id)));
   const shown = new Uint8Array(n);
+  const leftLineIds = new Set<number>();
   for (let i = 0; i < n; i++) {
     if (pass[i] && !collapsed.has(rows[i]!.lineId)) shown[i] = 1;
+    if (pass[i] === PASS_LEFT_SCOPE) leftLineIds.add(rows[i]!.lineId);
   }
 
   // Navigation reveals (applied before search so a revealed row is searched
@@ -238,7 +243,7 @@ export function buildDataView(
   const unmatched = new Map<string, 'self' | 'beside'>();
   const shows = (row: StoredRow, inFilter: number, inFind: number): boolean => {
     if (inFind === 0 && narrow) return askedFor(row);
-    if (inFilter === 1 && !collapsed.has(row.lineId)) return true;
+    if (inFilter !== 0 && !collapsed.has(row.lineId)) return true;
     return (inFind === 1 && search.rowScope === 'all') || askedFor(row);
   };
   const keepsRows = pass !== passNow || found.held !== foundNow;
@@ -351,6 +356,7 @@ export function buildDataView(
     editedRows,
     applied,
     revealedRowKeys,
+    leftLineIds,
     revealedColumns,
     filteredCount,
     totalCount,

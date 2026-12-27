@@ -469,11 +469,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   );
   const revealReason = useCallback(
     (row: DataRow): RevealReason => {
+      if (view.leftLineIds.has(row.lineId)) return 'left';
       if (navRevealed.has(row.key)) return 'nav';
       if (!view.revealedRowKeys.has(row.key)) return null;
       return row.lineId === addedLineId ? 'nav' : 'search';
     },
-    [navRevealed, view.revealedRowKeys, addedLineId],
+    [navRevealed, view.revealedRowKeys, addedLineId, view.leftLineIds],
   );
   const rowClassName = useCallback(
     (row: DataRow) => {
@@ -638,9 +639,17 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const closeHeaderMenu = useCallback(() => setHeaderMenu(null), []);
 
   // ── Selection summary ─────────────────────────────────────────────────
+  // A right-click moves the active cell without the grid reporting it as such;
+  // the row it opens the menu for is the active row all the same (Alt+M, the
+  // map and the Sections panel go by it).
+  const rightClicked = useRef(false);
   const onSelectionChange = useCallback(
     (sel: GridSelectionInfo) => {
       selRef.current = sel;
+      if (rightClicked.current) {
+        rightClicked.current = false;
+        onActiveCellChange(sel.activeRow, sel.activeColKey);
+      }
       const cells = sel.rows * sel.cols;
       if (cells <= 1) {
         onSelectionSummary(null);
@@ -653,7 +662,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         onSelectionSummary(summarizeSelection(view.rows, rect, model.columnByKey, ctx, cells));
       });
     },
-    [onSelectionSummary, view.rows, model.columnByKey, ctx],
+    [onSelectionSummary, view.rows, model.columnByKey, ctx, onActiveCellChange],
   );
 
   const recordPolicy = useMemo(() => {
@@ -683,6 +692,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         if (!e.isPropagationStopped()) editing.onKeyDownCapture(e);
       }}
       onKeyDown={entry.onKeyDown}
+      onContextMenuCapture={() => {
+        rightClicked.current = true;
+      }}
     >
       {editing.creditEditor}
       <SpreadsheetGrid<DataRow>

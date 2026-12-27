@@ -410,3 +410,11 @@
 [data-narrow] .dw-tool-count {
   display: none;
 }
+
+/* What a search in the Lines menu matched, inside the names it lists. */
+.dw-lines-menu mark.sg-mark {
+  background: var(--cc-accent-30);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
+}

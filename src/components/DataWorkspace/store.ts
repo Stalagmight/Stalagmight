@@ -36,7 +36,7 @@ export const EMPTY_QUICK_FILTERS: QuickFilters = {
 
 export const EMPTY_FILTERS: FilterState = {
   rowTypes: 'all',
-  lineIds: null,
+  scope: null,
   quick: EMPTY_QUICK_FILTERS,
   conditions: [],
 };

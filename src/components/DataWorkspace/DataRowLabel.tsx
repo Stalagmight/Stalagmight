@@ -48,7 +48,15 @@ const NAME_LEFT = GUTTER_RAIL_LANE + 4;
 /** Left inset of a line's colour dot centred over the rail's lane. */
 export const LINE_DOT_LEFT = GUTTER_STRIPE + RAIL_LANE - 5;
 
-export type RevealReason = 'search' | 'nav' | null;
+/** Why a row the filters hide shows: a search match, a jump to it, or its line
+ *  was in the filtered Sections and has left them. */
+export type RevealReason = 'search' | 'nav' | 'left' | null;
+
+const REVEAL_TITLE = {
+  search: 'dataWorkspace.gutter.revealedSearch',
+  nav: 'dataWorkspace.gutter.revealedNav',
+  left: 'dataWorkspace.gutter.revealedLeft',
+} as const;
 
 /** The dashed edge of a row that shows for another reason than the filters. */
 function RevealedEdge() {
@@ -304,7 +312,7 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, edited, nav, nameMar
       {revealed && !edited && (
         <span
           className="mr-0.5 flex shrink-0 items-center text-accent"
-          title={t(revealed === 'search' ? 'dataWorkspace.gutter.revealedSearch' : 'dataWorkspace.gutter.revealedNav')}
+          title={t(REVEAL_TITLE[revealed])}
           data-testid={`data-row-revealed-${part}`}
         >
           <EyeIcon size={11} />

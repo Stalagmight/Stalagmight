@@ -26,10 +26,11 @@
  *
  * The row-type control only hides a kind afterwards; it never changes which
  * rows match ("Stations" + "Length > 30" = the stations at the ends of long
- * shots). The line filter applies to every row directly.
+ * shots). The line scope applies to every row directly.
  */
 import { getLocaleSeparators, parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { shotKindFromFlags } from '../../../types/survey-data';
+import { resolveScope } from './lineScope';
 import type {
   DataColumnDef,
   DataColumnKey,
@@ -289,7 +290,7 @@ function conditionPredicates(
 export function filtersActive(filters: FilterState): boolean {
   return (
     filters.rowTypes !== 'all' ||
-    filters.lineIds !== null ||
+    filters.scope !== null ||
     Object.values(filters.quick).some(Boolean) ||
     filters.conditions.length > 0
   );
@@ -299,10 +300,12 @@ export function filtersActive(filters: FilterState): boolean {
 export function sameFilters(a: FilterState, b: FilterState): boolean {
   if (a === b) return true;
   if (a.rowTypes !== b.rowTypes) return false;
-  const sa = a.lineIds;
-  const sb = b.lineIds;
-  if (sa !== sb && (sa === null || sb === null || sa.length !== sb.length || sa.some((id, i) => id !== sb[i]))) {
-    return false;
+  if (a.scope !== b.scope) {
+    if (!a.scope || !b.scope) return false;
+    for (const key of ['groupIds', 'lineIds'] as const) {
+      const left = a.scope[key], right = b.scope[key];
+      if (left.length !== right.length || left.some((id, i) => id !== right[i])) return false;
+    }
   }
   const qa = a.quick;
   const qb = b.quick;
@@ -320,6 +323,10 @@ const all = <R>(preds: readonly Pred<R>[], row: R): boolean => {
   for (const p of preds) if (!p.test(row)) return false;
   return true;
 };
+
+/** In the mask of {@link applyFilters}: the row passes, but only its line has
+ *  left the scope since that was set (still shown, marked). */
+export const PASS_LEFT_SCOPE = 2;
 
 /** Verdict bit: the row holds every predicate on a column only its kind has. */
 export const OWN_HOLDS = 1;
@@ -353,11 +360,13 @@ export function runFilters(
   quickPredicates(filters.quick, ctx, groups);
   conditionPredicates(filters.conditions, columns, ctx, groups);
 
-  const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
+  const scope = filters.scope === null ? null : resolveScope(filters.scope, ctx.project);
+  const offScope = (lineId: number) => scope !== null && !scope.shown.has(lineId) && !scope.left.has(lineId);
+
   const verdicts = new Uint8Array(rows.length);
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
-    if (row.kind === 'line' || (lines && !lines.has(row.lineId))) continue;
+    if (row.kind === 'line' || offScope(row.lineId)) continue;
     const own = row.kind === 'shot' ? all(groups.shot, row) : all(groups.station, row);
     verdicts[i] = (own ? OWN_HOLDS : 0) | (all(groups.both, row) ? SHARED_HOLDS : 0);
   }
@@ -370,7 +379,7 @@ export function runFilters(
 
   return {
     verdicts,
-    rowsPassing: (held) => rowsPassing(rows, filters, held, groups.shot.length > 0, groups.station.length > 0),
+    rowsPassing: (held) => rowsPassing(rows, filters, scope, held, groups.shot.length > 0, groups.station.length > 0),
     failingColumns,
   };
 }
@@ -379,12 +388,13 @@ export function runFilters(
 function rowsPassing(
   rows: readonly StoredRow[],
   filters: FilterState,
+  scope: ReturnType<typeof resolveScope> | null,
   verdicts: Uint8Array,
   shotOnly: boolean,
   stationOnly: boolean,
 ): Uint8Array {
   const pass = new Uint8Array(rows.length);
-  const lines = filters.lineIds === null ? null : new Set(filters.lineIds);
+  const offScope = (lineId: number) => scope !== null && !scope.shown.has(lineId) && !scope.left.has(lineId);
   const keepKind = (kind: StoredRow['kind']) =>
     filters.rowTypes === 'all' || (filters.rowTypes === 'stations' ? kind === 'station' : kind === 'shot');
 
@@ -413,7 +423,7 @@ function rowsPassing(
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     if (row.kind === 'line') continue;
-    if (lines && !lines.has(row.lineId)) continue;
+    if (offScope(row.lineId)) continue;
     if (!keepKind(row.kind)) continue;
     if (verdicts[i] !== (OWN_HOLDS | SHARED_HOLDS)) continue;
     if (row.kind === 'shot') {
@@ -426,7 +436,7 @@ function rowsPassing(
       const i0 = row.stationIndex;
       if (!sh || (sh[i0 - 1] !== 1 && sh[i0] !== 1)) continue;
     }
-    pass[i] = 1;
+    pass[i] = scope?.left.has(row.lineId) ? PASS_LEFT_SCOPE : 1;
   }
   return pass;
 }

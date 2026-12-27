@@ -8,7 +8,6 @@ import { buildDataView, type DataViewInput } from '../view';
 import { rowOrigins } from '../applied';
 import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS, EMPTY_SEARCH } from '../../store';
 import type { DataView, FilterCondition, FilterState, SearchState } from '../../types';
-import type { Project } from '../../../../types/project';
 import { keys, makeColumns, makeCtx, makeData, makeRows, viewState, warning, type CtxOpts, type LineSeed } from './fixtures';
 
 const COLUMNS = makeColumns();
@@ -36,7 +35,7 @@ function table(initial: Partial<DataViewInput>, ctxOpts: CtxOpts = {}) {
   let opts = ctxOpts;
   let basis = 'measured';
   let view: DataView | null = null;
-  let project = {} as Project;
+  let project = makeCtx(makeData(lines)).project;
   let ctx = { ...makeCtx(makeData(lines), opts), basis, project };
   const build = () => {
     view = buildDataView(makeRows(ctx.data, { headers: true }), COLUMNS, ctx, input, view?.applied ?? null);
@@ -68,7 +67,7 @@ function table(initial: Partial<DataViewInput>, ctxOpts: CtxOpts = {}) {
       basis = nextBasis;
       lines = structuredClone(lines);
       change(lines);
-      if (edited) project = {} as Project;
+      if (edited) project = makeCtx(makeData(lines)).project;
       return rebuild();
     },
     reapplyFilters: () => {
@@ -104,7 +103,7 @@ describe('an edit and the filters', () => {
   });
 
   it('keeps the list when the last match is corrected; Reapply empties it', () => {
-    const t = table({ filters: { ...longerThan('50'), lineIds: [1] } });
+    const t = table({ filters: { ...longerThan('50'), scope: { groupIds: [], lineIds: [1], heldLineIds: [] } } });
     const list = keys(t.view().rows);
     expect(keys(t.edit(setLength(0, 3, 12)).rows)).toEqual(list);
     const v = t.reapplyFilters();
@@ -271,7 +270,7 @@ describe('an edit and the find', () => {
   });
 
   it('keeps a filtered-out row that "search all rows" showed', () => {
-    const t = table({ filters: { ...EMPTY_FILTERS, lineIds: [2] }, search: search({ query: 'tie-off', rowScope: 'all' }) });
+    const t = table({ filters: { ...EMPTY_FILTERS, scope: { groupIds: [], lineIds: [2], heldLineIds: [] } }, search: search({ query: 'tie-off', rowScope: 'all' }) });
     expect(t.view().revealedRowKeys.has(TYPO)).toBe(true);
     const v = t.edit((l) => { l[0]!.shots[3]!.comment = 'Fixed'; });
     expect(keys(v.rows)).toContain(TYPO);
@@ -319,7 +318,7 @@ describe('an edit and the sort', () => {
   });
 
   it('gives a row edited while a filter hid it its sorted place when it shows', () => {
-    const t = table({ filters: { ...EMPTY_FILTERS, rowTypes: 'shots', lineIds: [2] }, sort: { colKey: 'length', dir: 'desc' } });
+    const t = table({ filters: { ...EMPTY_FILTERS, rowTypes: 'shots', scope: { groupIds: [], lineIds: [2], heldLineIds: [] } }, sort: { colKey: 'length', dir: 'desc' } });
     t.edit(setLength(0, 3, 1));
     const v = t.set({ filters: { ...EMPTY_FILTERS, rowTypes: 'shots' } });
     expect(keys(v.rows).pop()).toBe(TYPO);

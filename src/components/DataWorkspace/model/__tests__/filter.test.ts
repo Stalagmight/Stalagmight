@@ -4,6 +4,7 @@ import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS } from '../../store';
 import { DATA_COLUMN_BY_KEY } from '../../columnsMeta';
 import type { DataColumnDef, DataModelCtx, StoredRow, FilterCondition, FilterState } from '../../types';
 import { makeColumns, makeCtx, makeData, makeRows, warning, type LineSeed } from './fixtures';
+import { linesOnly } from '../lineScope';
 
 const LINES: LineSeed[] = [
   {
@@ -77,20 +78,20 @@ describe('applyFilters - basics', () => {
 
   it('lines keep only the chosen lines; an empty list keeps nothing', () => {
     const { rows, ctx, columns } = setup();
-    expect(kept(rows, columns, ctx, { lineIds: [2] })).toEqual([
+    expect(kept(rows, columns, ctx, { scope: linesOnly([2]) })).toEqual([
       'st:2:0',
       'sh:2:200001',
       'st:2:1',
       'sh:2:200002',
       'st:2:2',
     ]);
-    expect(kept(rows, columns, ctx, { lineIds: [] })).toEqual([]);
+    expect(kept(rows, columns, ctx, { scope: linesOnly([]) })).toEqual([]);
   });
 
   it('filtersActive reflects each kind of filter', () => {
     expect(filtersActive(EMPTY_FILTERS)).toBe(false);
     expect(filtersActive({ ...EMPTY_FILTERS, rowTypes: 'shots' })).toBe(true);
-    expect(filtersActive({ ...EMPTY_FILTERS, lineIds: [1] })).toBe(true);
+    expect(filtersActive({ ...EMPTY_FILTERS, scope: linesOnly([1]) })).toBe(true);
     expect(filtersActive({ ...EMPTY_FILTERS, ...quick({ frozen: true }) })).toBe(true);
     expect(filtersActive({ ...EMPTY_FILTERS, conditions: [cond('length', 'gt', '1')] })).toBe(true);
   });
@@ -211,7 +212,7 @@ describe('applyFilters - cross-kind conditions', () => {
   it('a line filter limits the projection to the chosen lines', () => {
     const { rows, ctx, columns } = setup();
     expect(
-      kept(rows, columns, ctx, { lineIds: [2], conditions: [cond('length', 'gt', '30')] }),
+      kept(rows, columns, ctx, { scope: linesOnly([2]), conditions: [cond('length', 'gt', '30')] }),
     ).toEqual(['st:2:1', 'sh:2:200002', 'st:2:2']);
   });
 

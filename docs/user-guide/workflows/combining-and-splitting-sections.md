@@ -21,7 +21,7 @@ everything back.
    **Combine Lines...** and then pick the pair from the submenu.
 3. Check the **Combine Lines** dialog and click **Combine**.
 
-Or select two lines in the **Sections** panel (Shift-click the second),
+Or select two lines in the **Sections** panel (`Ctrl`+click the second),
 right-click one and pick **Combine 2 Lines...**.
 
 The note under the menu item says how the two ends meet: **Joined here**,

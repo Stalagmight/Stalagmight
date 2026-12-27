@@ -35,7 +35,7 @@ export function filtersHidingLine(
   const keptBy = (only: Partial<FilterState>) =>
     applyFilters(own, columns, ctx, { ...EMPTY_FILTERS, ...only }).reduce((n, pass) => n + pass, 0);
 
-  if (filters.lineIds !== null) add({ kind: 'lines' }, keptBy({ lineIds: filters.lineIds }));
+  if (filters.scope !== null) add({ kind: 'lines' }, keptBy({ scope: filters.scope }));
   if (filters.rowTypes !== 'all') {
     add({ kind: 'rowType', rowTypes: filters.rowTypes }, keptBy({ rowTypes: filters.rowTypes }));
   }

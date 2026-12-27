@@ -24,6 +24,7 @@ import { dropLostDrafts } from './draftActions';
 import { useSteadyRows } from './useSteadyRows';
 import { DataDraftBar } from './DataDraftBar';
 import { filtersActive } from './model/filter';
+import { isTypingTarget } from './isTypingTarget';
 import type { DataView } from './types';
 import { useDataWorkspaceModel } from './useDataWorkspaceModel';
 import { DataNavContext, useDataNavigation } from './useDataNavigation';
@@ -43,15 +44,6 @@ import './DataWorkspace.css';
 import './projectReset';
 
 const MIN_GRID_HEIGHT = 120;
-
-function isTypingTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLInputElement ||
-    target instanceof HTMLTextAreaElement ||
-    target instanceof HTMLSelectElement ||
-    (target instanceof HTMLElement && target.isContentEditable)
-  );
-}
 
 interface EmptyAction {
   label: string;
@@ -95,14 +87,15 @@ function EmptyState({ message, showAllRows, clearFilters }: { message: string; s
 
 /**
  * Why the view is empty, and what undoes it. "Show only rows with matches"
- * empties it when the search narrows rows the filters let through (or, with
+ * empties it when the search narrows rows the filters let through or that moved
+ * out of them (or, with
  * the 'all' row scope, every row: the filters do not matter then); the
  * filters do when they let nothing through or narrow what the search sees.
  */
 function emptyViewReason(view: DataView, input: DataViewInput): { search: boolean; filters: boolean } {
   const narrowed = view.searchNarrowing === true;
   const allRows = input.search.rowScope === 'all';
-  const search = narrowed && (allRows || view.filteredCount > 0);
+  const search = narrowed && (allRows || view.filteredCount > 0 || view.leftLineIds.size > 0);
   const filters = filtersActive(input.filters) && !(search && allRows);
   return { search, filters: filters || !search };
 }
