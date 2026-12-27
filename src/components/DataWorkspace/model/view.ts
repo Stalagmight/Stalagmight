@@ -3,6 +3,9 @@
  * navigation reveals -> "only rows with matches" -> sort.
  *
  * Definitions the toolbar, the grid and the status bar rely on:
+ * - The filters, the find's say in which rows show, and the sort run when they
+ *   are set (or reapplied), not after each edit: a row an edit takes out stays,
+ *   listed in `editedRows` (model/applied.ts).
  * - A line is collapsed only while it has a header row (`showLineHeaders`)
  *   and the view is in survey order; with no header on screen there is nothing
  *   to expand it from, so collapse is ignored (headers off, or sorted).
@@ -15,8 +18,8 @@
  * - A line header is kept (survey order only) when its line shows at
  *   least one row, or when it is collapsed and has rows passing the filters
  *   (so it can be expanded again).
- * - `filteredCount` counts the entity rows that pass the filters; collapse,
- *   reveals and search narrowing don't change it.
+ * - `filteredCount` counts the entity rows the filters show (a kept edited row
+ *   is one); collapse, reveals and search narrowing don't change it.
  * - Matches are listed in display order: row, then column display order, then
  *   offset. Hidden columns holding a match under the 'all' / 'custom' column
  *   scopes are listed in `revealedColumns` and sit at their place in the
@@ -38,12 +41,15 @@ import type {
   DataModelCtx,
   DataRow,
   DataView,
+  EditedRow,
+  EditedValue,
   SearchColKey,
   SearchMatch,
 } from '../types';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY } from '../types';
 import type { DataWorkspaceState } from '../store';
-import { applyFilters } from './filter';
+import { filtersActive, runFilters, sameFilters } from './filter';
+import { carryOver, holdSortValues, holdVerdicts, misplacedRows, valuesBefore, type AppliedList } from './applied';
 import { compileSearch, findInText, MAX_SEARCH_MATCHES, orderColumns, rowNameMatch, searchColumnsInScope } from './search';
 import { sortRows } from './sort';
 import { linksSearchText, stationLinkItems } from './linkItems';
@@ -51,7 +57,7 @@ import { issuesText, rowWarnings } from './columns';
 
 export type DataViewInput = Pick<
   DataWorkspaceState,
-  'filters' | 'sort' | 'collapsedLines' | 'search' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys'
+  'filters' | 'sort' | 'collapsedLines' | 'search' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys' | 'filterRun' | 'sortRun'
 >;
 
 const appliesTo = (col: DataColumnDef, row: DataEntityRow): boolean =>
@@ -73,11 +79,20 @@ export function buildDataView(
   columns: readonly DataColumnDef[],
   ctx: DataModelCtx,
   state: DataViewInput,
+  /** The list shown before (`DataView.applied`): what an edit must not move. */
+  before: AppliedList | null = null,
 ): DataView {
   const n = rows.length;
+  const carry = carryOver(before, rows, ctx);
+  const columnByKey = new Map(columns.map((c) => [c.key, c]));
 
   // 1. Filters.
-  const pass = applyFilters(rows, columns, ctx, state.filters);
+  const filterRun = runFilters(rows, columns, ctx, state.filters);
+  const lastFilters =
+    before?.filters?.run === state.filterRun && sameFilters(before.filters.state, state.filters) ? before.filters : null;
+  const verdicts = { now: filterRun.verdicts, held: holdVerdicts(filterRun.verdicts, lastFilters, carry) };
+  const passNow = filterRun.rowsPassing(verdicts.now);
+  const pass = verdicts.held === verdicts.now ? passNow : filterRun.rowsPassing(verdicts.held);
   let totalCount = 0;
   let filteredCount = 0;
   const headerLines = new Set<number>();
@@ -190,31 +205,69 @@ export function buildDataView(
     }
   }
 
-  // Which entity rows display, and which only because of a reveal.
+  // Rows the find lets in, while it has a say in that.
+  const narrow = searching && search.onlyMatchingRows;
+  const findDecides = narrow || (searching && search.rowScope === 'all');
+  // Not the columns shown: moving or hiding one is no new search, and it is no
+  // edit either, so it holds nothing by itself.
+  const findKey = findDecides
+    ? JSON.stringify([
+        search.query, search.matchCase, search.wholeWord, search.regex, search.rowScope, search.columnScope, narrow,
+        search.columnScope === 'custom' ? [...search.columns].sort() : null,
+      ])
+    : '';
+  const foundNow = new Uint8Array(n);
+  if (findDecides) for (let i = 0; i < n; i++) if (rowMatches[i]) foundNow[i] = 1;
+  // At the match limit the rest was not searched: no saying what an edit took.
+  const lastFind =
+    findDecides && !matchLimitReached && before?.find?.run === state.filterRun && before.find.key === findKey
+      ? before.find
+      : null;
+  const found = { now: foundNow, held: holdVerdicts(foundNow, lastFind, carry) };
+
+  // Which entity rows display, which only because of a reveal, and which only
+  // because an edit does not take them away.
   const display = new Uint8Array(n);
   const revealedRowKeys = new Set<string>();
-  const narrow = searching && search.onlyMatchingRows;
+  const unmatched = new Map<string, 'self' | 'beside'>();
+  const shows = (row: DataRow, inFilter: number, inFind: number): boolean => {
+    if (inFind === 0 && narrow) return navKeys.has(row.key);
+    if (inFilter === 1 && !collapsed.has(row.lineId)) return true;
+    return (inFind === 1 && search.rowScope === 'all') || navKeys.has(row.key);
+  };
+  const keepsRows = pass !== passNow || found.held !== foundNow;
   const lineShowsRow = new Set<number>();
   const lineHasPassing = new Set<number>();
   for (let i = 0; i < n; i++) {
     const row = rows[i]!;
     if (row.kind === 'line') continue;
     if (pass[i]) lineHasPassing.add(row.lineId);
-    const searchReveal = searching && search.rowScope === 'all' && !shown[i] && rowMatches[i] !== undefined;
-    let on = shown[i] === 1 || navReveal[i] === 1 || searchReveal;
-    if (on && narrow && rowMatches[i] === undefined && !navKeys.has(row.key)) on = false;
-    if (!on) continue;
+    if (!shows(row, pass[i]!, found.held[i]!)) continue;
     display[i] = 1;
     lineShowsRow.add(row.lineId);
     if (!shown[i]) revealedRowKeys.add(row.key);
+    if (keepsRows && !shows(row, passNow[i]!, foundNow[i]!)) {
+      const own = verdicts.held[i] !== verdicts.now[i] || found.held[i] !== foundNow[i];
+      unmatched.set(row.key, own ? 'self' : 'beside');
+    }
   }
+  const filterWas = valuesBefore(rows, ctx, columnByKey, verdicts, lastFilters, carry, filterRun.failingColumns);
+  const findWas = valuesBefore(rows, ctx, columnByKey, found, lastFind, carry, () => scopeCols.map((c) => c.key));
 
   // 6. Order: survey order with headers, or sorted entity rows.
   let viewRows: DataRow[];
+  let sortApplied: AppliedList['sort'] = null;
+  let misplaced: ReadonlySet<string> = new Set();
   if (sorted && state.sort) {
+    const { sort, sortRun: run } = state;
     const entity: DataEntityRow[] = [];
     for (let i = 0; i < n; i++) if (display[i]) entity.push(rows[i] as DataEntityRow);
-    viewRows = sortRows(entity, sortCol!, state.sort.dir, ctx);
+    const last = before?.sort;
+    const same = last?.run === run && last.state.colKey === sort.colKey && last.state.dir === sort.dir;
+    const pins = holdSortValues(rows, ctx, sortCol!, same ? last : null, carry);
+    viewRows = sortRows(entity, sortCol!, sort.dir, ctx, pins);
+    if (pins.size > 0) misplaced = misplacedRows(viewRows, sortRows(entity, sortCol!, sort.dir, ctx), pins);
+    sortApplied = { state: sort, run, pins, listed: display };
   } else {
     viewRows = [];
     for (let i = 0; i < n; i++) {
@@ -248,10 +301,49 @@ export function buildDataView(
     }
   }
 
+  // Rows a fresh run would hide or move, with the values that did it.
+  const editedRows = new Map<string, EditedRow>();
+  for (const row of viewRows) {
+    if (row.kind === 'line' || (!unmatched.has(row.key) && !misplaced.has(row.key))) continue;
+    const { key } = row;
+    const pin = misplaced.has(key) ? sortApplied?.pins.get(key) : undefined;
+    const values: EditedValue[] = [
+      ...(unmatched.has(key) ? [...(filterWas.get(key) ?? []), ...(findWas.get(key) ?? [])] : []),
+      ...(pin && sortCol && pin.text !== sortCol.text(row, ctx) ? [{ colKey: sortCol.key, text: pin.text }] : []),
+    ];
+    const was = values.filter((v, i) => values.findIndex((w) => w.colKey === v.colKey) === i);
+    editedRows.set(key, { unmatched: unmatched.get(key) ?? null, misplaced: misplaced.has(key), was });
+  }
+  const filtering = filtersActive(state.filters);
+  /** Listed, or beside a listed row of its line (which may show because of it). */
+  const usedByFilters = () => {
+    const used = pass.slice();
+    for (let i = 1; i < n; i++) {
+      if (rows[i]!.lineId !== rows[i - 1]!.lineId) continue;
+      if (pass[i]) used[i - 1] = 1;
+      if (pass[i - 1]) used[i] = 1;
+    }
+    return used;
+  };
+  const applied: AppliedList | null =
+    filtering || findDecides || sortApplied
+      ? {
+          rows,
+          ctx,
+          filters: filtering
+            ? { ...verdicts, used: usedByFilters(), was: filterWas, state: state.filters, run: state.filterRun }
+            : null,
+          find: findDecides ? { ...found, used: display, was: findWas, key: findKey, run: state.filterRun } : null,
+          sort: sortApplied,
+        }
+      : null;
+
   return {
     rows: viewRows,
     matches,
     matchIndex,
+    editedRows,
+    applied,
     revealedRowKeys,
     revealedColumns,
     filteredCount,

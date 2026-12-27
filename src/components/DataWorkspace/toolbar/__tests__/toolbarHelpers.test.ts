@@ -4,7 +4,7 @@ import { findShortcutOf } from '../useFindShortcuts';
 import { toggleLine } from '../LinesPicker';
 import { settleOutcome } from '../useReplace';
 import { patternKey } from '../useFindNavigation';
-import { sameFilters } from '../revealPolicy';
+import { sameFilters } from '../../model/filter';
 import { EMPTY_FILTERS } from '../../store';
 import type { ReplacePlan } from '../../model/replace';
 import type { DataCellEdit, DataColumnKey, SearchMatch } from '../../types';

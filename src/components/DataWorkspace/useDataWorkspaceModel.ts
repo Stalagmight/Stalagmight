@@ -63,6 +63,9 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
   const geometryMode = useUIStore((s) => s.geometryMode);
   const project = useProjectStore((s) => s.project);
   const data = useProjectStore((s) => selectActiveSurveyData(s, geometryMode));
+  // Not the mode alone: until the adjusted data is computed the measured one
+  // shows, and without closures the two are one object (Plan leaves it behind).
+  const adjusted = useProjectStore((s) => data !== s.surveyData);
   const warnings = useProjectStore((s) => s.warnings);
   const frozenShots = useProjectStore((s) => s.frozenShots);
   const showLineHeaders = useDataWorkspaceStore((s) => s.showLineHeaders);
@@ -97,6 +100,9 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
 
   return useMemo(() => {
     if (!project || !data || !lineInfo) return null;
+    // The effective number locale (never the 'system' sentinel), so the grid
+    // parses with the separators it displays. `language` keeps it fresh.
+    const locale = language ? getNumberFormatLocale() : 'en-US';
     const ctx: DataModelCtx = {
       data,
       project,
@@ -106,12 +112,11 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
       frozenShots: frozen,
       precision: decimals.length,
       decimals,
-      // The effective number locale (never the 'system' sentinel), so the grid
-      // parses with the separators it displays. `language` keeps it fresh.
-      locale: language ? getNumberFormatLocale() : 'en-US',
+      locale,
       editingBlocked,
+      basis: JSON.stringify([adjusted, decimals, locale]),
       t,
     };
     return { rows, rowByKey, columns: COLUMN_DEFS, columnByKey: COLUMN_BY_KEY, ctx, lineStats: lineInfo.lineStats };
-  }, [project, data, lineInfo, rows, rowByKey, warningsByShot, frozen, decimals, language, editingBlocked, t]);
+  }, [project, data, lineInfo, rows, rowByKey, warningsByShot, frozen, decimals, language, editingBlocked, adjusted, t]);
 }

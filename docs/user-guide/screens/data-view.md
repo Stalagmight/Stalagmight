@@ -82,12 +82,24 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
   then shown for as long as you need them.
 - Filter by row type, by line, by quick filters (issues, comments, links and
   more) or by your own conditions. Active filters show as chips you can remove.
+  The row you are on stays in view when it is still listed; otherwise the list
+  starts at its top.
+- A row you edit stays where it is, even when its new value no longer matches
+  the filter. Filter for lengths over 50 m and correct a 320 m typo to 12 m: the
+  shot and its two stations stay, marked with a dashed edge and "was 320.0", so
+  you can check the new value or undo it. The chip **1 edited shot no longer
+  matches** counts these rows; **Reapply filter** hides them.
 - Show or hide columns, and line header rows. The station name, Station ID and
   station depth columns are hidden at first.
 - Drag a column header to move a column. The shot columns stay together: other
   columns, such as Comment or the station columns, go before or after them.
-- Click a column header to sort. While sorted, a bar says the survey order and
-  the link rail are off; **Back to survey order** restores them.
+- Click the arrow in a column header to sort by that column: ascending, then
+  descending, then back. Right-click the header to choose directly. The table
+  opens on the first row of the sort; rows without a value come last.
+- While sorted, a bar says the survey order and the link rail are off; **Back to
+  survey order** restores them and keeps you on your row. A row you edit keeps
+  its place too, with its old value beside its name, until you choose **Reapply
+  sort**.
 
 ## The map
 
@@ -97,7 +109,8 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 - The map tools and the [Display menu](display-menu.md) appear in the top bar
   while the map pane is open.
 - **Open in Survey** switches to the Survey view at that station or shot. A
-  **Back to Data** chip there takes you back to the same row.
+  **Back to Data** chip there takes you back to the same cell, in the list you
+  left.
 - In the Survey view, **Open in Data** on the data table opens this view
   filtered to that line, at the same row.
 
