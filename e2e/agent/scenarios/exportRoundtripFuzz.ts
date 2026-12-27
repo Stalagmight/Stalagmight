@@ -259,14 +259,13 @@
  *
  *         Fixed by giving the reversed legs `shot_export_uuid(shot)` like their
  *         forward siblings, because a reversed leg is not a synthetic shot - it
- *         is a real shot emitted with its heading and LRUD mirrored. START,
- *         CLOSURE and the VIRTUAL padding shot stand for no project shot and
- *         stay bare. The knock-on was checked rather than assumed: a shot cannot
- *         appear twice in a document (every constructor pairs its reversed block
- *         with a forward block over a DISJOINT index range, or replaces the
- *         forward block entirely), so `remint_duplicate_uuids` cannot read a
- *         forward/reverse pair as a duplicate. Four Rust tests pin it, including
- *         the SpeleoDB sidecar's byte-determinism.
+ *         is a real shot emitted with its heading and LRUD mirrored. START and
+ *         CLOSURE stand for no project shot and stay bare. The knock-on was
+ *         checked rather than assumed: a shot cannot appear twice in a document
+ *         (every constructor pairs its reversed block with a forward block over
+ *         a DISJOINT index range, or replaces the forward block entirely), so
+ *         `remint_duplicate_uuids` cannot read a forward/reverse pair as a
+ *         duplicate. Three Rust tests pin it.
  *
  *      b. INTENDED, and now documented rather than asserted against. THE ZERO /
  *         NULL SENTINEL COLLISION, per FIELD. Export writes

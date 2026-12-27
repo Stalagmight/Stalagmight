@@ -37,10 +37,10 @@ pub const SHOT_UUID_REMINT_NAMESPACE: uuid::Uuid =
 
 /// The id a repeated shot gets in `line_id` in place of `old`.
 ///
-/// A v5 hash of the line and the old id, re-stamped as a v4: the SpeleoDB
-/// sidecar keeps only v4 values (`speleodb_uuid`), and the version nibble is all
-/// that distinguishes the two. The old id is length-prefixed so no pair of
-/// (line, id) inputs can produce the same hash input.
+/// A v5 hash of the line and the old id, re-stamped as a v4 (kept for
+/// stability with previously healed files and stored anchors). The old id is
+/// length-prefixed so no pair of (line, id) inputs can produce the same hash
+/// input.
 pub fn reminted_shot_uuid(line_id: LineId, old: &str) -> String {
     remint_attempt(line_id, old, 0)
 }

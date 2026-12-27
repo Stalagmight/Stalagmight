@@ -110,8 +110,8 @@ export function newOracleState(): OracleState {
  *                          both wire formats)
  *
  * Functions read and confirmed staging-free: `export::csv::export_csv`,
- * `export::json::export_json`, `export::tml::{export_tml, export_with_profile,
- * write_output, write_zip}`, `export::image::{export_image,
+ * `export::json::export_json`, `export::tml::{export_tml, write_output,
+ * write_zip}`, `export::image::{export_image,
  * export_image_with_stations, export_svg, export_png, export_pdf}`,
  * `commands::export::export_dive_profile`. `commands::export::preview_svg_export`
  * writes no file at all.

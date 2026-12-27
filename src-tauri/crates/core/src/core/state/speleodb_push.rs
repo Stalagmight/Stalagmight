@@ -647,7 +647,7 @@ impl AppState {
 
     /// The push half of [`Self::speleodb_done`]: fence BASE vs the server tip,
     /// recover via ancestry (#193) if the tip moved under our lock, then upload the
-    /// snapshot + render.
+    /// snapshot.
     fn speleodb_push(
         &self,
         endpoint: &str,
