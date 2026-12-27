@@ -5,6 +5,8 @@ import { speleoProjectSessionIssuedFor, useSpeleoStore } from '../store/speleoSt
 import { useUIStore } from '../store/uiStore';
 import { runProjectSwitch } from './projectTransition';
 import { applySpeleoTreeReplacement } from './speleoTreeReplacement';
+import { openPastePreview } from '../components/common/SpreadsheetGrid/pastePreview';
+import { setHeldPaste, usePastePreviewStore } from '../store/pastePreviewStore';
 import { TOAST_KEYS } from './toastKeys';
 
 let refreshProjectState: ReturnType<typeof vi.fn>;
@@ -63,6 +65,20 @@ describe('applySpeleoTreeReplacement', () => {
 
     const leaving = Object.fromEntries(useUIStore.getState().toasts.map((t) => [t.key, t.leaving === true]));
     expect(leaving).toEqual({ [TOAST_KEYS.SPELEODB_OFFLINE_OPEN]: true, [TOAST_KEYS.SPELEODB_UP_TO_DATE]: false });
+  });
+
+  it('closes a held paste, whose shot ids the new copy deals anew, and says so', async () => {
+    const at = { row: 0, colKey: 'length' };
+    useUIStore.setState({ toasts: [] });
+    useProjectStore.setState({ project: { created_at: 'x' } as never });
+    setHeldPaste('data', openPastePreview([], String, { selection: { anchor: at, focus: at, active: at }, top: 0, left: 0 }));
+
+    await applySpeleoTreeReplacement(speleoProjectSessionIssuedFor('p1'), true);
+
+    expect(usePastePreviewStore.getState().held).toEqual({});
+    expect(useUIStore.getState().toasts.map((t) => t.message)).toEqual([
+      'Your open paste was closed, because a newer copy of this project was loaded. Paste the values again to go on.',
+    ]);
   });
 
   it('reconciles every store that owns per-tree state', async () => {

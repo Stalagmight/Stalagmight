@@ -25,6 +25,8 @@ vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn(() => Promise.resolve(un
 vi.mock('../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => false,
   isEditingBlockedNow: () => false,
+  useEditingBlockedNotice: () => null,
+  notifyIfEditingBlocked: () => false,
 }));
 
 const captured = vi.hoisted(() => ({ props: null as unknown }));

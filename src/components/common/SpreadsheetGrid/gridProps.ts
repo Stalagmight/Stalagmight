@@ -1,3 +1,5 @@
+import type { PastePreviewConfig } from './usePastePreview';
+import type { PasteReport } from './types';
 import type { CSSProperties, ReactNode } from 'react';
 import type { GridColumn, CellEdit, CellMarks, GridEntryFlow, GridExtraMenuItem, GridScrollRequest, EDIT_HELD } from './types';
 import type { GridLabels } from './gridLabels';
@@ -12,7 +14,7 @@ export interface SpreadsheetGridProps<Row> {
    *  the active cell where it is (the host asks something first). */
   onEdit: (rowIndex: number, colKey: string, value: unknown) => void | typeof EDIT_HELD;
   /** Commit many coerced edits as ONE undo unit (paste / fill / clear). */
-  onBatchEdit?: (edits: CellEdit[]) => void;
+  onBatchEdit?: (edits: CellEdit[]) => unknown;
   /** Offer moving the selected cells by dragging the selection's edge (needs
    *  `onBatchEdit`; default true). A host whose batch is not a move target
    *  (the stations grid) turns it off. */
@@ -89,15 +91,24 @@ export interface SpreadsheetGridProps<Row> {
   /** Called after a paste that couldn't be applied in full: `written` cells were
    *  committed, `clipped` fell past the grid's last row/column, `skipped` landed
    *  on read-only/unparseable cells. Let the host surface a notice. */
-  onPasteReport?: (info: { written: number; clipped: number; skipped: number }) => void;
+  onPasteReport?: (info: PasteReport) => void;
+  /** Never write part of a paste: one that holds a value its cell cannot take is
+   *  shown in place, uncommitted, until it is fixed or cancelled. */
+  pastePreview?: PastePreviewConfig;
+  /** For a host whose rows are a form (nothing in them is saved yet): the text it
+   *  keeps in a cell whose column refused it. Passing it makes the grid hand such
+   *  text over as `CellEdit.refused`, typed or pasted, instead of dropping it.
+   *  The host must then refuse to save while a cell holds any. */
+  refusedText?: (row: Row, rowIndex: number, colKey: string) => string | undefined;
   /** Stored records can require atomic, group-bounded paste and forbid visual blanks. */
   recordPolicy?: {
     group: (row: Row) => number | string;
     overflow: (row: Row, count: number) => void;
-    invalid: (row: Row, column: string, reason: string | null, locked: boolean) => void;
     required: () => void;
   };
-  /** How typing runs through the host's rows (see {@link GridEntryFlow}). */
+  /** A key meant to edit a cell the grid will not write (typing, F2, a
+   *  double-click, Delete) - for a host whose whole grid is read-only to say
+   *  why instead of swallowing the key. */
   entry?: GridEntryFlow<Row>;
   /** A key meant to edit a cell the grid will not write (typing, F2, a
    *  double-click, Delete) - for a host whose whole grid is read-only to say

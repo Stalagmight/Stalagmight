@@ -902,7 +902,10 @@ running transfer).
 Form drafts are unsent SpeleoDB input: an upload description (in the upload dialog,
 or kept while Settings is open for sign-in or an error replaced the dialog) and the
 project creation form. A description with nothing left to upload, or one being
-uploaded, is not a draft. Every way out that would drop one asks about it in-app,
+uploaded, is not a draft. A paste held in a survey table (`pastePreviewStore`)
+registers in the same place and is asked about with them, in a sentence of its own;
+no account change touches it. An in-place swap for a newer revision closes it with a
+toast, since the new copy deals its own shot ids. Every way out that would drop one asks about it in-app,
 ONE question per step: Close, project switching (file open, New Project, open from
 SpeleoDB) and Quit ask first, in the shared in-app confirm, before the exit prompt
 or anything that uploads, releases or closes, and Cancel stops the exit with nothing

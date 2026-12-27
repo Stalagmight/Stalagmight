@@ -50,11 +50,12 @@ export const LINE_DOT_LEFT = GUTTER_STRIPE + RAIL_LANE - 5;
 
 /** Why a row the filters hide shows: a search match, a jump to it, or its line
  *  was in the filtered Sections and has left them. */
-export type RevealReason = 'search' | 'nav' | 'left' | null;
+export type RevealReason = 'search' | 'nav' | 'left' | 'paste' | null;
 
 const REVEAL_TITLE = {
   search: 'dataWorkspace.gutter.revealedSearch',
   nav: 'dataWorkspace.gutter.revealedNav',
+  paste: 'dataWorkspace.gutter.revealedPaste',
   left: 'dataWorkspace.gutter.revealedLeft',
 } as const;
 

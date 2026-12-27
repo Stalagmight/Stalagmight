@@ -140,6 +140,7 @@ export function buildCreditColumns(ctx: CreditColumnContext): GridColumn<Shot>[]
       kind: 'text',
       getValue: (r) => r.credit?.date ?? '',
       parse: (raw) => parseDateCell(raw),
+      unreadable: t('dataTable.validation.dateUnreadable'),
       editable: true,
       isEditable,
       noInlineEdit: true,

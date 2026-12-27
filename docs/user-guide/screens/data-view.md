@@ -74,10 +74,39 @@ visible. The right-click menu puts what **Delete** will do first, and says why
 when something can't be deleted: a station, for example, goes with a shot next
 to it.
 
-Paste one line at a time. When pasting lengths, the table skips station rows.
-If the paste would extend beyond the line or a reading is invalid, nothing
-is pasted. Correct the source values and paste again.
+Copy rows from a spreadsheet and paste them on the first shot. The readings go
+to the shots and skip the station rows between them. Paste one line at a time:
+if the paste would extend beyond the line, nothing is pasted.
 Small positive lengths that would round to zero show extra digits.
+
+### When a pasted value cannot be used
+
+A value that matches what its cell shows changes nothing, so rows can go to a
+spreadsheet and back without losing the digits the table rounds away. To store
+the rounded value, type it.
+
+If every value is fine, the paste is done at once. If one is not, nothing is
+changed yet: the table shows a **paste preview**.
+
+- The pasted values are in their cells, in the accent colour, inside a dashed
+  frame. A cell to fix is red and shows what you pasted. A cell with a lock
+  belongs to a frozen shot or a calculated column and cannot be changed.
+- The first problem is open for editing, with the reason beside it. Type the
+  right value and press **Enter** to go to the next one. **F8** goes to the next
+  problem without fixing, **Shift+F8** back. You can edit any other pasted
+  value too.
+- **Keep** beside a cell leaves the reading the survey has.
+- After a correction, the bar can offer the same change for the other cells
+  written that way: *Remove "m" from all 18*. Press **F9** to take it.
+- **Paste** writes all of it in one step, and one **Undo** takes it back.
+  **Cancel**, or **Esc** twice from an open cell, leaves the table as it was.
+
+**Undo** goes back one correction at a time while the preview is open. You can
+sort, filter or go to another view: the preview stays, and closing the project
+asks before it is lost. If you resume editing a SpeleoDB project and a newer
+version is loaded, the preview closes and a message says so: paste again.
+
+A length of 0 cannot be used. For two stations tied together, type 0.001.
 
 Station names must contain text. When you edit a station shown from another
 line or a loop end, Data asks which station to change. Applying the edit

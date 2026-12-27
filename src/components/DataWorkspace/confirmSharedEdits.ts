@@ -1,4 +1,4 @@
-import { useUIStore } from '../../store/uiStore';
+import { askShownIdentity } from '../Dialogs/askShownIdentity';
 import { editNeedsOwnerPrompt } from '../Dialogs/ShownIdentityPrompt';
 import type { StationGridEdit } from '../SingleSystemView/stationGridEdits';
 import type { DataEditPlan, DataModelCtx } from './types';
@@ -23,18 +23,5 @@ export function confirmSharedEdits(plan: DataEditPlan, ctx: DataModelCtx): Promi
   }
   const first = edits[0];
   if (!first) return null;
-  return new Promise((resolve) => {
-    const dialog = 'shown-identity-edit';
-    const unsubscribe = useUIStore.subscribe((state) => {
-      if (state.activeDialog === dialog) return;
-      unsubscribe();
-      // The dialog closes immediately before calling onProceed. Escape,
-      // dismissal or another dialog instead cancel the whole plan.
-      queueMicrotask(() => resolve(false));
-    });
-    useUIStore.getState().openDialog(dialog, {
-      ...(plan.commands.length === 1 ? { ...first, confirmDiscard: true } : { edits }),
-      onProceed: () => resolve(true),
-    });
-  });
+  return askShownIdentity(plan.commands.length === 1 ? { ...first, confirmDiscard: true } : { edits });
 }

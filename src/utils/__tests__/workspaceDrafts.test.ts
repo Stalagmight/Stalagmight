@@ -127,3 +127,41 @@ describe('the parked project form draft', () => {
     expect(hasWorkspaceDrafts()).toBe(false);
   });
 });
+
+describe('a paste still held in a survey table (#917)', () => {
+  const held = async () => {
+    const { openPastePreview } = await import('../../components/common/SpreadsheetGrid/pastePreview');
+    const { setHeldPaste, hasHeldPaste } = await import('../../store/pastePreviewStore');
+    const at = { row: 0, colKey: 'length' };
+    setHeldPaste('data', openPastePreview([], () => '', { selection: { anchor: at, focus: at, active: at }, top: 0, left: 0 }));
+    return () => hasHeldPaste('data');
+  };
+
+  it('is asked about in its own words, and an account change leaves it', async () => {
+    const isHeld = await held();
+    expect(hasWorkspaceDrafts()).toBe(true);
+    expect(hasWorkspaceDrafts({ signedOut: true })).toBe(false);
+    const pending = confirmWorkspaceDrafts();
+    const request = await answer(true);
+    expect(request?.title).toBe('Discard your paste?');
+    expect(request?.message).toBe('The values you pasted are still a preview and not in the survey. If you continue, they are lost.');
+    expect(await pending).toBe(true);
+    expect(isHeld()).toBe(false);
+  });
+
+  it('is one question with unsent SpeleoDB input', async () => {
+    await held();
+    setPublishContinuation({ description: 'Synthetic system', country: '', latitude: '', longitude: '' });
+    const pending = confirmWorkspaceDrafts();
+    const message = (await answer(true))?.message ?? '';
+    expect(message).toMatch(/You have not finished the SpeleoDB project form yet\..*The values you pasted/);
+    await pending;
+  });
+
+  it('belongs to the project it was made in', async () => {
+    const isHeld = await held();
+    useProjectStore.setState((s) => ({ projectOpenGeneration: s.projectOpenGeneration + 1 }));
+    expect(isHeld()).toBe(false);
+    expect(hasWorkspaceDrafts()).toBe(false);
+  });
+});

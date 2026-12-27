@@ -103,5 +103,9 @@ the table says which filter; **Hide** lets the filter apply.
 - Surveyors and explorers start with the people of the last line you
   created or imported with the MNemo import since the app started.
 - The length unit is shown in the column header.
-- You can paste rows copied from a spreadsheet into the table.
+- You can paste rows copied from a spreadsheet into the table. A value that
+  cannot be used stays in its cell in red. The message at the bottom names it,
+  and **Go to cell** takes you there; **Create Line** waits until it is fixed.
+- A shot length must be greater than 0. For two stations tied together, type
+  0.001.
 - In a read-only view the dialog says a line cannot be created.

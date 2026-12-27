@@ -19,6 +19,9 @@ import { ROW_HEIGHT } from './types';
 import { columnApplies, type GroupRowContent } from './gridApplicable';
 import { MarkedText, markCellClass } from './gridMarks';
 import { GridSpan, type SpanRange, type SpanResult } from './GridSpanLayer';
+import { isProblem } from './gridPastePlan';
+import type { PreviewCellView } from './usePastePreview';
+import { LockIcon } from '../icons';
 
 export interface GridRowHandlers {
   cellMouseDown: (rowIdx: number, colIdx: number, e: ReactMouseEvent) => void;
@@ -59,6 +62,10 @@ export interface GridRowProps<Row> {
   gutterGrab: boolean;
   gridHasWritableColumns: boolean;
   isMissing: (rowIdx: number, colKey: string) => boolean;
+  /** This row's cells of a held paste, by column key. */
+  pasted?: ReadonlyMap<string, PreviewCellView> | undefined;
+  /** Text a form keeps although its column refuses it, with the reason. */
+  refusedAt?: ((rowIdx: number, colKey: string) => { text: string; reason: string } | undefined) | undefined;
   handlers: GridRowHandlers;
   rowClassName?: ((row: Row, rowIndex: number) => string | undefined) | undefined;
   cellClassName?: ((row: Row, rowIndex: number, colKey: string) => string | undefined) | undefined;
@@ -94,7 +101,7 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
   const {
     row, rowIdx, top, totalWidth, gutterWidth, columns, widths, testIdPrefix,
     selC0, selC1, isActiveRow, activeColIdx, activeRing, editingColKey, hovered, gutterGrab,
-    gridHasWritableColumns, isMissing, handlers,
+    gridHasWritableColumns, isMissing, pasted, refusedAt, handlers,
     rowClassName, cellClassName, rowLabel, rowTestId, cellTestId, rowStyle, cellMarks, groupRowContent,
     groupInset, groupMaxWidth, spanCells, spanRange, offsets,
   } = props;
@@ -180,7 +187,23 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
           const applicable = columnApplies(col, row, rowIdx);
           let cls: string;
           let content: ReactNode = null;
-          if (!applicable) {
+          const view = pasted?.get(col.key);
+          const refused = pasted ? undefined : refusedAt?.(rowIdx, col.key);
+          const problem = refused ?? (view && isProblem(view) ? view : undefined);
+          if (problem || view?.state === 'ok') {
+            // Text that is not in the host's data: drawn as text, whatever the
+            // column would render for a value it holds.
+            const { text, reason } = problem ?? view!;
+            cls = problem ? ' sg-cell-problem' : ' sg-cell-pasted';
+            content = editingColKey !== col.key && (
+              <>
+                {view?.state === 'locked' && <LockIcon size={11} className="sg-cell-problem-lock" />}
+                <span className="sg-cell-text" title={reason ? `${text}\n${reason}`.trim() : text || undefined}>
+                  {oneLineCellText(text)}
+                </span>
+              </>
+            );
+          } else if (!applicable) {
             // Blank and quiet: no getValue/format/render, no host classes.
             cls = ' sg-cell-na';
           } else {
@@ -193,7 +216,8 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
             const locked = gridHasWritableColumns && !editable;
             const extraCellClass = cellClassName?.(row, rowIdx, col.key);
             const marks = cellMarks?.(row, rowIdx, col.key);
-            cls = `${missing ? ' sg-cell-missing' : ''}${locked ? ' sg-cell-locked' : ''}${markCellClass(marks, !!col.render)}${
+            // A pasted cell that changes nothing draws what it holds, its own way.
+            cls = `${view?.state === 'same' ? ' sg-cell-pasted' : ''}${missing ? ' sg-cell-missing' : ''}${locked ? ' sg-cell-locked' : ''}${markCellClass(marks, !!col.render)}${
               extraCellClass ? ` ${extraCellClass}` : ''
             }`;
             if (editingColKey !== col.key) {
@@ -222,6 +246,7 @@ function GridRowInner<Row>(props: GridRowProps<Row>) {
               role="gridcell"
               aria-colindex={c + 1}
               aria-selected={inSel}
+              aria-invalid={problem ? true : undefined}
               className={`sg-cell flex items-center overflow-hidden border-b border-r border-white/5 px-2 text-xs ${alignClass(
                 col.align,
               )}${inSel && !isActive ? ' sg-cell-sel' : ''}${cls}`}

@@ -33,7 +33,8 @@ export interface GridContextMenuProps {
   /** Put the keyboard back in the grid. */
   refocusGrid: () => void;
   onCopy: () => void;
-  onCut: () => void;
+  /** Absent (like Fill down) while a held paste is open. */
+  onCut?: () => void;
   onPaste: () => void;
   /** Clearing the selected values; `refusal` says why it would do nothing. */
   clear: { label: string; refusal?: string | undefined; run: () => void };
@@ -42,7 +43,7 @@ export interface GridContextMenuProps {
   /** Which of the two the Delete key runs (`deleteActionFor`): it comes first
    *  and carries the shortcut. */
   deleteAction: 'rows' | 'cells';
-  onFillDown: () => void;
+  onFillDown?: () => void;
   onInsertRows?: (beforeIndex: number, count: number) => void;
   /** Host entries: after the built-in ones, or before them (`first`). */
   extraItems: GridExtraMenuItem[];
@@ -182,11 +183,13 @@ export function GridContextMenu({
         {labels.copy(shapeSuffix)}
         <span className="sg-shortcut">{labels.shortcutCopy}</span>
       </button>
-      <button type="button" role="menuitem" data-testid={`${testIdPrefix}-context-cut`} onClick={act(onCut)}>
-        {labels.cut(shapeSuffix)}
-        <span className="sg-shortcut">{labels.shortcutCut}</span>
-      </button>
-      <button type="button" role="menuitem" data-testid={`${testIdPrefix}-context-paste`} onClick={act(onPaste)}>
+      {onCut && (
+        <button role="menuitem" type="button" data-testid={`${testIdPrefix}-context-cut`} onClick={act(onCut)}>
+          {labels.cut(shapeSuffix)}
+          <span className="sg-shortcut">{labels.shortcutCut}</span>
+        </button>
+      )}
+      <button role="menuitem" type="button" data-testid={`${testIdPrefix}-context-paste`} onClick={act(onPaste)}>
         {labels.paste}
         <span className="sg-shortcut">{labels.shortcutPaste}</span>
       </button>
@@ -214,7 +217,7 @@ export function GridContextMenu({
       <div className="sg-context-sep" />
       {removals}
       <div className="sg-context-sep" />
-      <button
+      {onFillDown && <button
         type="button"
         role="menuitem"
         data-testid={`${testIdPrefix}-context-fill-down`}
@@ -222,7 +225,7 @@ export function GridContextMenu({
       >
         {labels.fillDown}
         <span className="sg-shortcut">{labels.shortcutFillDown}</span>
-      </button>
+      </button>}
       </>}
       {cellActions && lastItems.length > 0 && <div className="sg-context-sep" />}
       {hostItems(lastItems)}

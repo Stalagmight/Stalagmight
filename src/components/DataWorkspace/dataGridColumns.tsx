@@ -2,8 +2,8 @@
  * DataColumnDefs -> SpreadsheetGrid columns. The cell text is `def.text()` (the
  * display and the find target are one string), the value is `def.value()`
  * (raw numbers seed the editor at full precision), parsing is the column's
- * coercion + the DataTable validators (an interactive edit flashes the
- * reason), and a cell takes an edit iff `def.lockReason()` is null.
+ * coercion + the DataTable validators (the grid shows the reason beside the
+ * cell), and a cell takes an edit iff `def.lockReason()` is null.
  *
  * Kind renders its own content (the J/R glyph that cycles on click, like the
  * DataTable). A row's issues and a station's links are no columns: the issue
@@ -17,11 +17,12 @@ import type { TFunction } from 'i18next';
 import type { GridColumn } from '../common/SpreadsheetGrid/types';
 import { SHOT_KIND_CLASS, SHOT_KIND_LABEL_KEY, nextShotKind } from '../../utils/shotKind';
 import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow, DataView, ShotRow } from './types';
-import { coerceCell, shotKindOf, validationError } from './model/columns';
+import { coerceCell, pastedCellText, shotKindOf, validationError } from './model/columns';
 import { draftCellEditable, draftCellText, draftCellValue } from './model/draftCells';
 import { missingColumns } from './model/drafts';
 import { editDraftCells } from './draftActions';
 import { shotCredit } from './model/ctx';
+import { lengthFixHint } from '../SingleSystemView/shotReadingHints';
 import { isEntityRow } from './model/rows';
 import { dataRowPart } from './dataTestIds';
 
@@ -109,7 +110,15 @@ export function buildGridColumns(defs: readonly DataColumnDef[], deps: GridColum
         const err = validationError(key, value, row, ctx);
         return err ? t(err) : null;
       };
-    }
+      col.formatPasted = (value) => pastedCellText(key, value, ctx);
+      col.lockedReason = (row) => {
+        const why = isEntityRow(row) ? def.lockReason(row, ctx) : null;
+        return why === 'frozen' ? t('dataTable.frozen') : null;
+      };
+    } else col.lockedReason = () => t('dataWorkspace.calculated');
+    if (key === 'length') col.fixHint = (value) => lengthFixHint(t, value, ctx.locale);
+    if (key === 'kind') col.unreadable = t('dataTable.validation.kindUnreadable');
+    if (key === 'date') col.unreadable = t('dataTable.validation.dateUnreadable');
     if (requiredKeys.includes(key)) {
       col.placeholder = (row) =>
         row.kind === 'draft' && missingColumns(row, requiredKeys).includes(key) ? t('dataWorkspace.draft.required') : undefined;

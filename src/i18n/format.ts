@@ -91,15 +91,32 @@ export function formatFixed(
 }
 
 /**
+ * A shot length with exactly `precision` decimals, except that a positive
+ * length those decimals would write as zero keeps its own digits: a tie of
+ * 0.001 m reads "0.001", never "0.0", which is what a zero-length shot reads
+ * (#917). Every table and panel that shows one shot's length uses this.
+ */
+export function formatLength(
+  value: number,
+  locale?: string,
+  precision: number = 1
+): string {
+  const text = formatFixed(value, locale, precision);
+  if (!(value > 0 && value < 1) || text !== formatFixed(0, locale, precision)) return text;
+  // 7 digits: a length read back from a float32 array carries noise past them.
+  return getCachedNumberFormat(getNumberLocale(locale), {
+    useGrouping: false,
+    maximumSignificantDigits: 7,
+  }).format(value);
+}
+
+/**
  * A length in metres with `precision` decimals, except that a short positive
  * one never reads as zero: a 0.04 m tie shows as `0.04`, not `0.0`, wherever
  * its length decides what the user does next.
  */
 export function formatShortLength(value: number, precision: number, locale?: string): string {
-  const text = formatFixed(value, locale, precision);
-  return value > 0 && value < 1 && text === formatFixed(0, locale, precision)
-    ? formatNumber(value, locale, { useGrouping: false, maximumSignificantDigits: 7 })
-    : text;
+  return formatLength(value, locale, precision);
 }
 
 export function formatPercent(

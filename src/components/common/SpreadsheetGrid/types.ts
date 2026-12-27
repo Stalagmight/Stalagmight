@@ -93,10 +93,24 @@ export interface GridColumn<Row> {
   /** Hint drawn in an empty cell ("req"). Never copied or edited as a value. */
   placeholder?: (row: Row, rowIndex: number) => string | undefined;
   /** Validate a parsed value before it is committed. Return an error message to
-   *  REJECT it, or `null` to accept. Interactive edits flash the cell red and
-   *  keep the editor open so the value can be fixed; bulk paste/fill/move skip a
-   *  rejected cell. Clears are never validated. */
+   *  REJECT it, or `null` to accept. An interactive edit shows the message beside
+   *  the editor, which stays open; a paste holds or keeps the text (see
+   *  `pastePreview` / `refusedText` on the grid), fill and move skip the cell.
+   *  Clears are never validated, and a value the cell already holds is no edit,
+   *  so an existing bad value can be copied and pasted back with its row. */
   validate?: (value: unknown, row: Row) => string | null;
+  /** What to say of text {@link parse} cannot read ("Use J, R or leave it
+   *  empty."). Default: a generic "not a number" / "cannot be used here". */
+  unreadable?: string;
+  /** A second line under a refusal: how to write what was probably meant (a tie
+   *  is 0.001, not 0). Gets the parsed value; `null` adds nothing. */
+  fixHint?: (value: unknown) => string | null;
+  /** Why this cell is locked, for a paste that would change it. Default: a
+   *  generic "read-only". */
+  lockedReason?: (row: Row, rowIndex: number) => string | null;
+  /** Text of a value that is not on the row yet (a paste preview). Needed only
+   *  when {@link format} reads the row instead of the value it is given. */
+  formatPasted?: (value: unknown) => string;
   /** Does this column apply to this row at all? `false` renders a blank
    *  "not applicable" cell (lighter than the locked look, no not-allowed
    *  cursor), never takes an edit (type/paste/fill/clear/move skip it), copies
@@ -216,6 +230,22 @@ export interface CellEdit {
   row: number;
   colKey: string;
   value: unknown;
+  /** Text the column refused, kept by a host that passes `refusedText` (its rows
+   *  are a form, not the survey). `value` is then `undefined`: the cell holds no
+   *  value, only this text to fix. An edit without it clears any kept text. */
+  refused?: string;
+}
+
+/** What a paste did, for the host's notice. Cells of rows the paste passed over
+ *  on purpose (a station row under shot-only columns) are in none of these. */
+export interface PasteReport {
+  written: number;
+  /** Fell past the grid's last row or column. */
+  clipped: number;
+  /** Text the column refused, left out. */
+  invalid: number;
+  /** Locked cells whose value the paste would have changed, left alone. */
+  locked: number;
 }
 
 export const DEFAULT_COL_WIDTH = 120;

@@ -110,7 +110,7 @@ import {
   findIncompleteLines,
 } from '../../utils/importPayloadGuard';
 import { reanchorAfterRunDelete, reanchorStation } from '../../utils/stationReanchor';
-import { blankEditableShot } from '../common/editableShot';
+import { blankEditableShot, type EditableShotValue } from '../common/editableShot';
 import { aggregateImportReceipts } from '../../utils/importReceipt';
 import type { ImportReceipt } from '../../types/ipc/ImportReceipt';
 import { TOAST_KEYS } from '../../utils/toastKeys';
@@ -1768,7 +1768,7 @@ export default function DmpNewImportDialog({
   );
 
   const handleShotChange = useCallback(
-    (index: number, field: keyof EditableShot, value: number | string | boolean | null) => {
+    (index: number, field: keyof EditableShot, value: EditableShotValue) => {
       if (field === 'kind' && derivedKindIndices.has(index)) return;
       setEditState((prev) => {
         if (!prev) return prev;

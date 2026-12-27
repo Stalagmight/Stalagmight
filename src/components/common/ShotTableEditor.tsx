@@ -4,7 +4,6 @@ import type { TFunction } from 'i18next';
 import { formatFixed, getNumberFormatLocale } from '../../i18n/format';
 import { defaultConfig } from '../../types/config';
 import { useProjectStore } from '../../store/projectStore';
-import { useUIStore } from '../../store/uiStore';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
 import {
@@ -35,8 +34,10 @@ import {
   reorderForAngleMode,
   type AzimuthMode,
 } from '../Dialogs/newLineRows';
-import type { EditableShot } from './editableShot';
+import type { EditableShot, EditableShotValue } from './editableShot';
 import { missingRequiredCells } from './editableShotStatus';
+import { withRefusedText } from '../SingleSystemView/dataTableDrafts';
+import { usePasteReportToast } from '../SingleSystemView/usePasteReportToast';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 
 export type { EditableShot };
@@ -68,7 +69,7 @@ export interface ShotTableEditorProps {
   onShotChange: (
     index: number,
     field: keyof EditableShot,
-    value: number | string | boolean | null
+    value: EditableShotValue
   ) => void;
   /** Callback to add a new shot at the end */
   onAddShot: () => void;
@@ -187,6 +188,8 @@ const UNSET_ANGLE_LEGS = {
   pitch_out: null,
 } as const;
 
+const REQUIRED_FIELDS: ReadonlySet<string> = new Set(['length', 'azimuth_in', 'azimuth_out', 'depth_in', 'depth_out']);
+
 /** The blank trailing row. Rendered, never stored: `onAddShot` turns it into a
  *  real shot the first time a value lands in it. */
 const PHANTOM_ROW: EditableShot = {
@@ -249,7 +252,6 @@ export function ShotTableEditor({
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
   const gridLabels = useGridLabels('dataTable.shotNoun');
-  const showToast = useUIStore((st) => st.showToast);
   const configValidation = useProjectStore((s) => s.config?.validation);
   // Per-project thresholds (#57). Between the host's prop and the global config
   // on purpose: a host that passes nothing - the import wizard, zero-datum -
@@ -504,6 +506,35 @@ export function ShotTableEditor({
     [onShotChange, shots]
   );
 
+  /** A field with no measurement in it: how "unset" is spelled per column. */
+  const dropValueAt = useCallback(
+    (index: number, colKey: string) => {
+      if (colKey === EDITABLE_AZIMUTH_AVG_KEY) {
+        onShotChange(index, 'azimuth_in', NaN);
+        onShotChange(index, 'azimuth_out', NaN);
+      } else if (colKey === EDITABLE_PITCH_AVG_KEY) {
+        onShotChange(index, 'pitch_in', null);
+        onShotChange(index, 'pitch_out', null);
+      } else if (REQUIRED_FIELDS.has(colKey)) onShotChange(index, colKey as keyof EditableShot, NaN);
+      else if (colKey !== 'kind') onShotChange(index, colKey as keyof EditableShot, null);
+    },
+    [onShotChange]
+  );
+
+  /** One row's edits, with the text its columns refused kept beside them. */
+  const applyRowEdits = useCallback(
+    (index: number, edits: readonly Pick<CellEdit, 'colKey' | 'value' | 'refused'>[]) => {
+      for (const e of edits) {
+        if (e.value === undefined) dropValueAt(index, e.colKey);
+        else applyEditAt(index, e.colKey, e.value);
+      }
+      const before = shots[index]?.refused;
+      const after = edits.reduce((kept, e) => withRefusedText(kept, e.colKey, e.refused), before);
+      if (before !== undefined || after !== undefined) onShotChange(index, 'refused', after);
+    },
+    [applyEditAt, dropValueAt, onShotChange, shots]
+  );
+
   /** Resolve a grid row to a full-array index, materializing the trailing blank
    *  on the way if that is where the edit landed. `onAddShot` appends, so the
    *  new shot's index is the pre-append length - both hosts update `shots`
@@ -529,9 +560,9 @@ export function ShotTableEditor({
       // here; a paste carrying a kind still grows the table via onBatchEdit.
       if (colKey === 'kind' && isPhantomAt(rowIndex)) return;
       const index = resolveRowForEdit(rowIndex);
-      if (index >= 0) applyEditAt(index, colKey, value);
+      if (index >= 0) applyRowEdits(index, [{ colKey, value }]);
     },
-    [readOnly, isPhantomAt, resolveRowForEdit, applyEditAt]
+    [readOnly, isPhantomAt, resolveRowForEdit, applyRowEdits]
   );
 
   /**
@@ -544,15 +575,14 @@ export function ShotTableEditor({
     (rowIndex: number, colKey: string) => {
       if (readOnly || isPhantomAt(rowIndex)) return;
       const index = actualIndex(rowIndex);
-      if (index < 0) return;
-      if (colKey === EDITABLE_AZIMUTH_AVG_KEY) {
-        onShotChange(index, 'azimuth_in', NaN);
-        onShotChange(index, 'azimuth_out', NaN);
-        return;
-      }
-      onShotChange(index, colKey as keyof EditableShot, NaN);
+      if (index >= 0) applyRowEdits(index, [{ colKey, value: undefined }]);
     },
-    [readOnly, isPhantomAt, actualIndex, onShotChange]
+    [readOnly, isPhantomAt, actualIndex, applyRowEdits]
+  );
+
+  const refusedText = useCallback(
+    (shot: EditableShot, _rowIndex: number, colKey: string) => shot.refused?.[colKey],
+    []
   );
 
   const onBatchEdit = useCallback(
@@ -586,28 +616,13 @@ export function ShotTableEditor({
         const isNewRow = isPhantomAt(row) || row >= visibleShots.length;
         const index = isNewRow ? shots.length + appended++ : actualIndex(row);
         if (index < 0) continue;
-        for (const e of rowEdits) applyEditAt(index, e.colKey, e.value);
+        applyRowEdits(index, rowEdits);
       }
     },
-    [readOnly, applyEditAt, isPhantomAt, visibleShots.length, onAddShot, onAddShots, shots.length, actualIndex]
+    [readOnly, applyRowEdits, isPhantomAt, visibleShots.length, onAddShot, onAddShots, shots.length, actualIndex]
   );
 
-  /** Report what a paste actually did, so an over-cap block cannot vanish
-   *  quietly. Rows are grown to fit (below), so this normally only speaks when
-   *  the grid's own ceiling is hit. */
-  const onPasteReport = useCallback(
-    ({ written, clipped, skipped }: { written: number; clipped: number; skipped: number }) => {
-      const parts: string[] = [];
-      if (written > 0) parts.push(t('dataTable.pasteReport.written', { count: written }));
-      if (clipped > 0) parts.push(t('dataTable.pasteReport.clipped', { count: clipped }));
-      if (skipped > 0) parts.push(t('dataTable.pasteReport.skipped', { count: skipped }));
-      if (parts.length > 0) {
-        const kind = clipped > 0 || skipped > 0 ? 'warning' : 'success';
-        showToast(parts.join(' \u00b7 '), TOAST_KEYS.SHOT_EDITOR_PASTE, kind);
-      }
-    },
-    [t, showToast]
-  );
+  const onPasteReport = usePasteReportToast(TOAST_KEYS.SHOT_EDITOR_PASTE);
 
   /** Let a paste grow the table past the single trailing blank. Without this the
    *  grid clips every target at `rows.length`, so pasting a block of shots wrote
@@ -823,6 +838,7 @@ export function ShotTableEditor({
           columnWidths={columnWidths}
           onColumnWidthsChange={setColumnWidths}
           onPasteReport={onPasteReport}
+          refusedText={refusedText}
           {...(readOnly
             ? {}
             : {

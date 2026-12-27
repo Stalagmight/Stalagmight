@@ -298,7 +298,7 @@ test.describe('Line and Shot Editing', () => {
       /sg-cell-missing/
     );
     await expect(save).toBeDisabled();
-    await expect(dialog.getByTestId('edit-line-blocker')).toContainText('missing required');
+    await expect(dialog.getByTestId('edit-line-blocker')).toContainText('has a value missing or to fix');
 
     // Clearing the one value it holds makes it nothing again: an added row left
     // empty is an invitation, not an obligation, so it blocks nothing.
@@ -356,7 +356,7 @@ test.describe('Line and Shot Editing', () => {
 
     await detailPanel.getByRole('button', { name: 'Delete' }).click();
 
-    const confirmDialog = page.getByTestId('confirm-dialog');
+    const confirmDialog = page.getByTestId('delete-shots-dialog');
     await expect(confirmDialog).toBeVisible({ timeout: 3000 });
 
     await confirmDialog.getByRole('button', { name: 'Cancel' }).click();

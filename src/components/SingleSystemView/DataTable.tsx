@@ -8,6 +8,7 @@ import { useUIStore, type Selection } from '../../store/uiStore';
 import { editingBlockedNoticeNow, notifyIfEditingBlocked, notifyIfFileReadOnly, useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
+import { occurrenceIds } from '../common/SpreadsheetGrid/pastePreview';
 import { EntityBlob, StationBlob } from '../common/EntityBlob';
 import { ChevronDownIcon, ExpandIcon } from '../common/icons';
 import type { ProjectWarning } from '../../types/commands';
@@ -17,6 +18,9 @@ import { shotRowsDelete } from '../../utils/shotRowsDelete';
 import { getNumberFormatLocale } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
+import { useHeldPaste } from '../../hooks/useHeldPaste';
+import { currentProse } from '../../hooks/useProse';
+import { Prose } from '../common/Prose';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { useCursorMenuPosition } from '../../hooks/useCursorMenuPosition';
 import { ShotColumnsMenu } from '../common/ShotColumnsMenu';
@@ -38,6 +42,7 @@ import { buildShotUpdates, buildShotUpdateBatch, AZIMUTH_AVG_KEY, PITCH_AVG_KEY 
 import { useDataTableViewPersistence } from './useDataTableViewPersistence';
 import { OpenInDataButton } from '../DataWorkspace/OpenInDataButton';
 import { TOAST_KEYS } from '../../utils/toastKeys';
+import { usePasteReportToast } from './usePasteReportToast';
 import { canSplitShot } from '../../utils/shotSplit';
 import { nextShotKind } from '../../utils/shotKind';
 import {
@@ -924,18 +929,16 @@ function ProjectDataTable({ lines }: DataTableProps) {
 
   // Multi-cell paste/fill → one execute_batch (one undo).
   /** Blank row the grid parses and validates pasted values against before this
-   *  host has created them. Read, never written. */
+   *  host has created them. Read, never written. Its id is no draft's key, so
+   *  nothing said about a draft (its missing cells) is said about it. */
   const shotGrowRows = useMemo(
-    () => ({ growRowTemplate: () => materializeDraft(endDraft(-1)) }),
+    () => ({ growRowTemplate: () => materializeDraft(endDraft(Number.MIN_SAFE_INTEGER)) }),
     []
   );
 
-  const onShotBatchEdit = useCallback(
+  /** The part of a batch that lands on draft rows feeds the drafts. */
+  const applyDraftEdits = useCallback(
     (edits: CellEdit[]) => {
-      if (!selectedLine || editingBlocked) return;
-      setSource('data-table');
-      // Edits landing on draft rows (paste/fill into them) feed the drafts;
-      // the rest are remapped to shots-array indices and commit as one batch.
       // Rows past the end are a paste that ran off the single trailing draft.
       // Give each one its OWN draft, appended in one update, before any edit is
       // applied - otherwise the grid clips them and only the first new shot
@@ -952,24 +955,69 @@ function ProjectDataTable({ lines }: DataTableProps) {
         overflowRows.forEach((row, i) => overflowKeys.set(row, fresh[i]!.key));
         setDrafts((prev) => [...prev, ...fresh]);
       }
-
-      const shotEdits: CellEdit[] = [];
       for (const e of edits) {
-        const overflowKey = overflowKeys.get(e.row);
-        if (overflowKey !== undefined) {
-          applyDraftEdit(overflowKey, e.colKey, e.value);
-          continue;
-        }
         const entry = rowEntries[e.row];
-        if (!entry) continue;
-        if (entry.kind === 'draft') applyDraftEdit(entry.draft.key, e.colKey, e.value);
-        else shotEdits.push({ ...e, row: entry.shotIndex });
+        const key = overflowKeys.get(e.row) ?? (entry?.kind === 'draft' ? entry.draft.key : undefined);
+        if (key !== undefined) applyDraftEdit(key, e.colKey, e.value);
       }
-      const commands = buildShotUpdateBatch(shotEdits, selectedLine.shots, selectedLine.id);
-      if (commands.length > 0) void executeBatch(commands);
     },
-    [selectedLine, editingBlocked, rowEntries, executeBatch, applyDraftEdit]
+    [rowEntries, applyDraftEdit]
   );
+
+  /** Edits on shots are remapped to shots-array indices and commit as one batch.
+   *  New rows follow once it is in, never without it: a paste the backend
+   *  refuses stays whole in its preview, to be tried again (#917). */
+  const shownLineRef = useRef<number | null>(null);
+  useEffect(() => {
+    shownLineRef.current = selectedLineId;
+    return () => { shownLineRef.current = null; };
+  }, [selectedLineId]);
+  const onShotBatchEdit = useCallback(
+    (edits: CellEdit[]): Promise<boolean> | void => {
+      if (!selectedLine || editingBlocked) return;
+      setSource('data-table');
+      const shotEdits = edits.flatMap((e) => {
+        const entry = rowEntries[e.row];
+        return entry?.kind === 'shot' ? [{ ...e, row: entry.shotIndex }] : [];
+      });
+      const commands = buildShotUpdateBatch(shotEdits, selectedLine.shots, selectedLine.id);
+      if (commands.length === 0) return applyDraftEdits(edits);
+      return executeBatch(commands).then(({ success }) => {
+        if (!success) return false;
+        const forDrafts = edits.some((e) => rowEntries[e.row]?.kind !== 'shot');
+        // Another line came on screen meanwhile: there is no row for the new
+        // shots here, so the paste stays held and offers them again.
+        if (forDrafts && shownLineRef.current !== selectedLine.id) return false;
+        applyDraftEdits(edits);
+        return true;
+      });
+    },
+    [selectedLine, editingBlocked, rowEntries, executeBatch, applyDraftEdits]
+  );
+
+  // A paste with a value a shot cannot take is held in the table (#917).
+  const pasteLine = useCallback(
+    () => t('grid.held.waitingLine', { line: selectedLineId === null ? '' : currentProse().line(selectedLineId) }),
+    [t, selectedLineId]
+  );
+  const heldPaste = useHeldPaste(`${tableView}:${selectedLineId}`, pasteLine);
+  const describeShots = useCallback(
+    (from: number, to: number) => {
+      if (selectedLineId === null) return null;
+      const at = rowEntries.slice(from, to + 1).flatMap((e) => (e.kind === 'shot' ? [e.shotIndex] : []));
+      const added = to - from + 1 - at.length;
+      const name = (i: number) => currentProse().shotAt(selectedLineId, i);
+      const shots = at.length > 1 ? t('dataTable.pasteReport.shotRange', { from: name(at[0]!), to: name(at[at.length - 1]!) }) : at.map(name).join('');
+      const fresh = added > 0 ? t('dataTable.pasteReport.newShots', { count: added }) : '';
+      return <Prose text={shots && fresh ? t('dataTable.pasteReport.shotsAndNew', { shots, added: fresh }) : shots || fresh} />;
+    },
+    [rowEntries, selectedLineId, t]
+  );
+  const reportPaste = usePasteReportToast(TOAST_KEYS.DATA_TABLE_PASTE);
+  const shotPastePreview = useMemo(() => {
+    const end = rowEntries.findIndex((e) => e.kind === 'draft' && e.draft.anchor === 'end');
+    return { ...heldPaste, describe: describeShots, growFrom: end < 0 ? rowEntries.length : end };
+  }, [heldPaste, describeShots, rowEntries]);
 
   const onShotActiveCellChange = useCallback(
     (rowIndex: number) => {
@@ -1074,23 +1122,6 @@ function ProjectDataTable({ lines }: DataTableProps) {
     [rowEntries, editingBlocked, selectedLine, t, discardDraftRows, openDialog]
   );
 
-  // Surface partially-applied pastes (only the non-zero parts).
-  const onShotPasteReport = useCallback(
-    ({ written, clipped, skipped }: { written: number; clipped: number; skipped: number }) => {
-      const parts: string[] = [];
-      if (written > 0) parts.push(t('dataTable.pasteReport.written', { count: written }));
-      if (clipped > 0) parts.push(t('dataTable.pasteReport.clipped', { count: clipped }));
-      if (skipped > 0) parts.push(t('dataTable.pasteReport.skipped', { count: skipped }));
-      if (parts.length > 0) {
-        const kind = clipped > 0 || skipped > 0 ? 'warning' : 'success';
-        showToast(parts.join(' · '), TOAST_KEYS.DATA_TABLE_PASTE, kind);
-      }
-    },
-    [t, showToast]
-  );
-
-  /** What deleting these rows does (`shotRowsDelete`); null when they hold no
-   *  saved shot, only drafts. */
   const shotRowsToDelete = useCallback(
     (fromRow: number, toRow: number) => {
       const rows = rowEntries.slice(fromRow, toRow + 1);
@@ -1250,20 +1281,23 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // editable. A commit over several cells is ONE batch (ui-2): its edits on
   // foreign slots and loop ends share one whose-station prompt, and the
   // native ones wait for its answer (`stationGridEdits`).
-  const onStationBatchEdit = useCallback(
+  const commitStations = useCallback(
     (edits: CellEdit[]) => {
-      if (editingBlocked) return false;
-      const planned = planStationGridEdits(edits, lineStations);
-      if (planned.length === 0) return false;
+      if (editingBlocked) return null;
       setSource('data-table');
-      return commitStationGridEdits(planned, openDialog, { setStationName, updateStationComment });
+      return commitStationGridEdits(planStationGridEdits(edits, lineStations), { setStationName, updateStationComment, executeBatch });
     },
-    [editingBlocked, lineStations, updateStationComment, setStationName, openDialog]
+    [editingBlocked, lineStations, updateStationComment, setStationName, executeBatch]
   );
+  const onStationBatchEdit = useCallback((edits: CellEdit[]) => commitStations(edits)?.written, [commitStations]);
   const onStationEdit = useCallback(
-    (row: number, colKey: string, value: unknown) => (onStationBatchEdit([{ row, colKey, value }]) ? EDIT_HELD : undefined),
-    [onStationBatchEdit]
+    (row: number, colKey: string, value: unknown) => (commitStations([{ row, colKey, value }])?.asked ? EDIT_HELD : undefined),
+    [commitStations]
   );
+  const stationPastePreview = useMemo(() => {
+    const ids = occurrenceIds(lineStations.map((s) => s.id));
+    return { ...heldPaste, rowId: (i: number) => ids[i]! };
+  }, [heldPaste, lineStations]);
 
   const onStationActiveCellChange = useCallback(
     (rowIndex: number) => {
@@ -1795,11 +1829,12 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 height={gridHeight}
                 onEdit={onShotEdit}
                 onBatchEdit={onShotBatchEdit}
-                {...(editingBlocked ? {} : { pasteGrowsRows: shotGrowRows })}
+                pasteGrowsRows={shotGrowRows}
                 onClearMissing={onShotClearMissing}
                 onActiveCellChange={onShotActiveCellChange}
                 onRowHover={onShotRowHover}
-                onPasteReport={onShotPasteReport}
+                onPasteReport={reportPaste}
+                pastePreview={shotPastePreview}
                 onLockedEdit={notifyIfFileReadOnly}
                 selectedRow={shotScrollToRow}
                 hoveredRow={shotHoveredRow}
@@ -1839,6 +1874,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 height={gridHeight}
                 onEdit={onStationEdit}
                 onBatchEdit={onStationBatchEdit}
+                onPasteReport={reportPaste}
+                pastePreview={stationPastePreview}
                 allowCellMove={false}
                 onLockedEdit={notifyIfFileReadOnly}
                 onActiveCellChange={onStationActiveCellChange}

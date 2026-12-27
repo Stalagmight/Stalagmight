@@ -41,6 +41,8 @@ export interface GridRangeOverlaysProps {
   cellMoveDrop: Rect | null;
   /** The rejected-edit flash, as a single-cell rect. */
   invalidRect: Rect | null;
+  /** The block(s) a held paste covers. */
+  pasteFrames: readonly Rect[];
   /** A drag is in progress: the selection rectangle tracks 1:1, no glide. */
   interacting: boolean;
   /** The selection is on one group-header row: its band is a single
@@ -82,6 +84,16 @@ export function GridRangeOverlays(p: GridRangeOverlaysProps) {
 
       {/* Fill-drag preview. */}
       {p.fillPreview && <div className="sg-fill-preview" style={{ ...box(p.fillPreview), zIndex: 4 }} />}
+
+      {p.pasteFrames.map((r) => (
+        <div
+          key={`${r.r0}:${r.c0}`}
+          className="sg-paste-frame"
+          data-testid={`${p.testIdPrefix}-paste-frame`}
+          data-rect={`${r.r0},${r.c0},${r.r1},${r.c1}`}
+          style={{ ...box(r), zIndex: 2 }}
+        />
+      ))}
 
       {/* Cut-and-drop move target outline. */}
       {p.cellMoveDrop && (
@@ -165,6 +177,8 @@ export interface GridCellEditorProps {
   /** Set by the grid's own refocus: the blur it causes must not commit. */
   suppressBlurCommitRef: MutableRefObject<boolean>;
   onBlurCommit: () => void;
+  /** The id of the words beside a draft the column refuses, or null. */
+  problemId: string | null;
   gutterWidth: number;
   offsets: number[];
   testIdPrefix: string;
@@ -202,7 +216,9 @@ export function GridCellEditor(p: GridCellEditorProps) {
       ref={p.editorRef}
       data-testid={`${p.testIdPrefix}-cell-editor`}
       aria-label={p.ariaLabel}
-      className="sg-editor"
+      aria-invalid={p.problemId ? true : undefined}
+      aria-describedby={p.problemId ?? undefined}
+      className={`sg-editor${p.problemId ? ' sg-editor-invalid' : ''}`}
       wrap={p.multiline ? 'soft' : 'off'}
       style={style}
       value={editing.draft}

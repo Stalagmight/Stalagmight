@@ -9,7 +9,10 @@
  */
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import type { TFunction } from 'i18next';
 import type { GridLabels } from '../components/common/SpreadsheetGrid';
+import { habitAffix } from '../components/common/SpreadsheetGrid/gridLabels';
+import { quoted } from '../components/common/SpreadsheetGrid/gridPastePlan';
 
 /** i18n key for the row noun, taking a `count` for pluralization. */
 export type RowNounKey =
@@ -17,6 +20,56 @@ export type RowNounKey =
   | 'dataTable.stationNoun'
   | 'gasPanel.segments.segmentNoun'
   | 'gasPanel.tanks.tankNoun';
+
+/** The words of a held paste and of a cell that takes no value (#917). */
+function heldPasteLabels(t: TFunction): Pick<GridLabels, 'problem' | 'escKeeps' | 'keep' | 'keepEmpty' | 'held'> {
+  return {
+    problem: {
+      locked: t('grid.problem.locked'),
+      notApplicable: t('grid.problem.notApplicable'),
+      missing: t('grid.problem.missing'),
+      notANumber: t('grid.problem.notANumber'),
+      unreadable: t('grid.problem.unreadable'),
+      mayBeEmpty: t('grid.problem.mayBeEmpty'),
+    },
+    escKeeps: (value) => t('grid.problem.escKeeps', { value: quoted(value) }),
+    keep: (value) => t('grid.problem.keep', { value: quoted(value) }),
+    keepEmpty: t('grid.problem.keepEmpty'),
+    held: {
+      title: t('grid.held.title'),
+      finishFirst: t('grid.held.finishFirst'),
+      values: (count) => t('grid.held.values', { count }),
+      toFix: (count) => t('grid.held.toFix', { count }),
+      ready: t('grid.held.ready'),
+      gone: (count) => t('grid.held.gone', { count }),
+      next: t('grid.held.next'),
+      apply: (count) => t('grid.held.apply', { count }),
+      nothingLeft: t('grid.held.nothingLeft'),
+      cancel: t('grid.held.cancel'),
+      fixFirst: (count) => t('grid.held.fixFirst', { count }),
+      changed: (from, to) => (to === '' ? t('grid.held.cleared', { from: quoted(from) }) : t('grid.held.changed', { from: quoted(from), to: quoted(to) })),
+      alike: (habit, count, column) => {
+        if (habit.kind === 'keep' && habit.what === 'locked') return t('grid.held.alikeLocked', { count });
+        if (habit.kind === 'keep' && habit.what === 'blank') return t('grid.held.alikeBlank', { count, column });
+        if (habit.kind === 'number') {
+          const text = quoted(habitAffix(habit));
+          return text === ''
+            ? t('grid.held.alikeComma', { count, column })
+            : t('grid.held.alikeAffix', { count, column, text });
+        }
+        return t('grid.held.alikeText', { count, column, text: quoted(habit.from) });
+      },
+      changeAll: (habit, count) => {
+        if (habit.kind === 'keep') return t('grid.held.keepAll', { count });
+        if (habit.kind === 'text') {
+          return habit.to === '' ? t('grid.held.clearAll', { count }) : t('grid.held.changeAll', { count, to: quoted(habit.to) });
+        }
+        const text = quoted(habitAffix(habit));
+        return text === '' ? t('grid.held.commaAll', { count }) : t('grid.held.removeAll', { count, text });
+      },
+    },
+  };
+}
 
 export function useGridLabels(rowNounKey: RowNounKey): GridLabels {
   const { t } = useTranslation();
@@ -44,6 +97,7 @@ export function useGridLabels(rowNounKey: RowNounKey): GridLabels {
       sortAscending: (column) => t('grid.sort.ascending', { column }),
       sortDescending: (column) => t('grid.sort.descending', { column }),
       sortClear: (column) => t('grid.sort.clear', { column }),
+      ...heldPasteLabels(t),
     }),
     [t, rowNounKey]
   );

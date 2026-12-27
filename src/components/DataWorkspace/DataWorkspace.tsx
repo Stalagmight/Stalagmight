@@ -40,6 +40,9 @@ import { DataGrid } from './DataGrid';
 import { unmatchedText } from './editedRows';
 import { keepKeyboardInData } from './keepKeyboard';
 import type { SelectionSummary } from './selectionSummary';
+import { pastePreviewRowIds } from '../common/SpreadsheetGrid/pastePreview';
+import { DATA_PASTE_ID, heldPaste, usePastePreviewStore } from '../../store/pastePreviewStore';
+import { heldRowId } from './model/rows';
 import './DataWorkspace.css';
 import './projectReset';
 
@@ -121,15 +124,21 @@ export function DataWorkspace() {
       sortRun: s.sortRun,
     })),
   );
-  // Built on the list shown before, so an edit does not take rows away. That
-  // list is read, not subscribed to: committing the new one changes nothing.
-  const storedView = useMemo(
-    () =>
-      model
-        ? buildDataView(model.rows, model.columns, model.ctx, viewInput, useDataWorkspaceStore.getState().applied)
-        : null,
-    [model, viewInput],
-  );
+  // The rows a held paste writes stay on screen: a filter, a collapsed line or
+  // "only rows with matches" must not hide a value the user still has to fix.
+  const openGeneration = useProjectStore((s) => s.projectOpenGeneration);
+  const paste = usePastePreviewStore((s) => heldPaste(s, DATA_PASTE_ID, openGeneration));
+  const heldRows = useMemo(() => pastePreviewRowIds(paste).join('\n'), [paste]);
+  const pasteRowKeys = useMemo(() => {
+    if (!model || heldRows === '') return [];
+    const ids = new Set(heldRows.split('\n'));
+    return model.rows.filter((r) => ids.has(heldRowId(model.ctx.data, r))).map((r) => r.key);
+  }, [model, heldRows]);
+  const storedView = useMemo(() => {
+    if (!model) return null;
+    const revealRowKeys = pasteRowKeys.length === 0 ? viewInput.revealRowKeys : [...viewInput.revealRowKeys, ...pasteRowKeys];
+    return buildDataView(model.rows, model.columns, model.ctx, { ...viewInput, revealRowKeys }, useDataWorkspaceStore.getState().applied);
+  }, [model, viewInput, pasteRowKeys]);
   useLayoutEffect(() => {
     if (storedView) useDataWorkspaceStore.getState().setApplied(storedView.applied);
   }, [storedView]);
@@ -279,6 +288,7 @@ export function DataWorkspace() {
         editing={editing}
         tint={tint}
         partners={partners}
+        pasteRowKeys={pasteRowKeys}
         onSelectionSummary={setSelection}
       />
     );

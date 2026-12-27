@@ -22,7 +22,13 @@ export interface EditableShot extends Omit<Shot, 'marker_index' | 'temperature'>
    * names by `stationNamesForEmittedShots` when the import is sent.
    */
   mnemoStation?: number;
+  /** Text a column refused, by column key, kept in its cell until it is fixed
+   *  (#917). The field itself is then unset, and the row incomplete. */
+  refused?: Readonly<Record<string, string>> | undefined;
 }
+
+/** What `onShotChange` writes to a field of a row. */
+export type EditableShotValue = number | string | boolean | null | EditableShot['refused'];
 
 /**
  * A row the user has added but not measured, for any host of `ShotTableEditor`.
