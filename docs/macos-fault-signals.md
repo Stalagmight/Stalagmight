@@ -27,7 +27,7 @@ an app's own code in memory (`mlock` fails with `EPERM`).
 | Flag | Effect | Alone |
 |---|---|---|
 | `SA_RESETHAND` | the kernel restores the default action as it enters the handler | the signal is still blocked, so a second fault still loops |
-| `SA_NODEFER` | the signal is not blocked while the handler runs | a second fault enters the handler again, until the signal stack is used up |
+| `SA_NODEFER` | the signal is not blocked while the handler runs | a second fault enters the handler again until the signal stack is used up, and the crash is reported as an unrelated SIGILL |
 
 With both, a fault inside the handler takes the default action: the process dies of SIGBUS
 or SIGSEGV. A stack overflow is still reported as before, because the handler runs normally
