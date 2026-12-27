@@ -12,7 +12,7 @@
  *
  * These levels only change what the map draws (colours, label colours, which
  * label wins a collision). The warnings themselves come from the backend
- * validator and its Project Settings thresholds, which this never touches.
+ * validator and its Local settings thresholds, which this never touches.
  *
  * Kept free of i18n and metric code: the colour ramp imports it, and some
  * Playwright specs load the ramp in Node.

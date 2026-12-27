@@ -1281,7 +1281,7 @@ impl Command {
                 "Apply section colour to its lines".to_string()
             }
             Command::RepairIntegrity => "Repair integrity".to_string(),
-            Command::UpdateProjectSettings => "Update project settings".to_string(),
+            Command::UpdateProjectSettings => "Update Local settings".to_string(),
             Command::SetSurfaceElevation => "Set entrance elevation".to_string(),
         }
     }
@@ -2163,6 +2163,7 @@ mod tests {
                 Command::ApplyCaveSectionColor { section_id: 3 },
                 "Apply section colour to its lines",
             ),
+            (Command::UpdateProjectSettings, "Update Local settings"),
         ];
 
         for (command, expected) in cases {

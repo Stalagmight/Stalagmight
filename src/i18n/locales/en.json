@@ -508,7 +508,7 @@
     },
     "validation": {
       "title": "Validation",
-      "defaultsNote": "These are the defaults for newly created projects. Each project stores its own thresholds (in its .stalx) - edit them per project under Project Settings.",
+      "defaultsNote": "These are the defaults for newly created projects. Each project stores its own thresholds (in its .stalx) - edit them per project under Local settings.",
       "sections": {
         "shotLength": "Shot Length Warnings",
         "depth": "Depth Warnings",
@@ -1292,7 +1292,7 @@
     "projectSettings": {
       "title": "Local settings",
       "noProject": "No project is open.",
-      "saveFailed": "Failed to save project settings.",
+      "saveFailed": "Failed to save Local settings.",
       "tabs": {
         "general": "General",
         "validation": "Validation",
@@ -3657,7 +3657,7 @@
       "minHandle": "Min level: at or below it the readings agree",
       "warnHandle": "Warn level: the palette's middle",
       "maxHandle": "Max level: the palette's end, as for an error",
-      "note": "Only the map's colors and Errors labels change here. Which shots get a warning stays set by the thresholds in Project Settings."
+      "note": "Only the map's colors and Errors labels change here. Which shots get a warning stays set by the thresholds in Local settings."
     }
   },
   "editSection": {

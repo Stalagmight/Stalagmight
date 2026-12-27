@@ -1,6 +1,6 @@
 /**
- * Component test (#465) - entrance elevation display + edit in the Project
- * Settings dialog's General tab.
+ * Component test (#465) - entrance elevation display + edit in the Local
+ * settings dialog's General tab.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
