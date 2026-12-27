@@ -50,6 +50,7 @@ export interface StagedPasteControl {
   revealed: readonly DataColumnKey[];
   /** Changes with the rows the table shows. */
   viewVersion: string;
+  commitEditor: MutableRefObject<(() => boolean) | null>;
   /** The grid's active cell. */
   active: MutableRefObject<{ rowKey: string; colKey: string } | null>;
   hold: (overflow: PasteOverflow) => void;
@@ -77,6 +78,7 @@ export function useStagedPaste(
   const held = useDataWorkspaceStore((s) => s.stagedPaste);
   const hiddenColumns = useDataWorkspaceStore((s) => s.hiddenColumns);
   const columnOrder = useDataWorkspaceStore((s) => s.columnOrder);
+  const commitEditor = useRef<(() => boolean) | null>(null);
   const active = useRef<{ rowKey: string; colKey: string } | null>(null);
 
   const rows = view?.rows;
@@ -261,5 +263,5 @@ export function useStagedPaste(
     [model],
   );
 
-  return { paste, stage, revealed, viewVersion, active, hold, choose, proceed, advance, cancel, canType, type };
+  return { paste, stage, revealed, viewVersion, active, commitEditor, hold, choose, proceed, advance, cancel, canType, type };
 }

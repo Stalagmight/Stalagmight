@@ -548,7 +548,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   }, [t, viewRows, hold, staging]);
 
   // ── A staged paste ──────────────────────────────────────────────────────
-  const { paste, cancel, proceed, advance, type } = staged;
+  const { paste, cancel, proceed, advance, type, commitEditor } = staged;
   const gridStaging = useMemo<GridStaging<DataGridRow> | null>(
     () =>
       stage && paste
@@ -557,6 +557,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
             fenceAfterRow: stage.fenceAfterRow,
             inserted: stage.inserted,
             reveal: { row: stage.revealRow, nonce: paste.nonce },
+            commitEditor,
             release: cancel,
             enter: ({ row, colKey }, corrected) => {
               const next = corrected ? advance({ rowKey: viewRows[row]!.key, colKey }) : proceed();
@@ -565,7 +566,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
             },
           }
         : null,
-    [stage, paste, t, cancel, proceed, advance, viewRows, rowIndexByKey],
+    [stage, paste, t, cancel, proceed, advance, commitEditor, viewRows, rowIndexByKey],
   );
   const typeStaged = useCallback(
     (edits: readonly CellEdit[]) =>

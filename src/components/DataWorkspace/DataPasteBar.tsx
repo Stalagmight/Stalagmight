@@ -83,8 +83,13 @@ function Bar({
     };
   }, []);
 
-  const { choose, cancel, proceed } = control;
+  const { cancel, proceed, commitEditor } = control;
+  // Mouse presses keep grid focus, so blur cannot commit a pending correction.
+  const choose = (mode: PasteMode) => {
+    if (commitEditor.current?.() !== false) control.choose(mode);
+  };
   const goOn = () => {
+    if (commitEditor.current?.() === false) return;
     const next = proceed();
     if (!next) return;
     const { rowKey, colKey, state } = next;

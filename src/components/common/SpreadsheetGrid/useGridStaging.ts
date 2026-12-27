@@ -3,7 +3,7 @@
  * cells while the host's temporary rows come and go, and scrolling to what the
  * staging is about.
  */
-import { useEffect, useLayoutEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
+import { useImperativeHandle, useEffect, useLayoutEffect, useRef, type Dispatch, type RefObject, type SetStateAction } from 'react';
 import { ROW_HEIGHT, type CellCoord, type GridSelection, type GridStaging, type InsertedRows } from './types';
 
 /** Where a row sits after the inserted rows change. A row that was itself
@@ -26,7 +26,18 @@ export function useGridStaging<Row>(
   headerHeight: number,
   setSelection: Dispatch<SetStateAction<GridSelection>>,
   scrollRef: RefObject<HTMLDivElement | null>,
+  commitEdit: (advance: null) => boolean,
+  cancelEdit: () => void,
+  editing: boolean,
 ): void {
+  useImperativeHandle(staging?.commitEditor, () => () => commitEdit(null), [commitEdit]);
+  // An editor on a cancelled preview must never commit to the live rows.
+  const wasStaged = useRef(!!staging);
+  useLayoutEffect(() => {
+    if (wasStaged.current && !staging && editing) cancelEdit();
+    wasStaged.current = !!staging;
+  }, [staging, editing, cancelEdit]);
+
   const at = staging?.inserted?.at ?? -1;
   const count = staging?.inserted?.count ?? 0;
   const home = staging?.inserted?.home ?? 0;

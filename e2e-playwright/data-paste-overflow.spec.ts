@@ -418,3 +418,36 @@ test('a read-only table stages nothing, and becoming read-only drops it', async 
   expect(await lengths(page)).toEqual(BEFORE);
   expect(await batches(page)).toHaveLength(0);
 });
+
+test('Apply includes the correction still open in the editor', async ({ page }) => {
+  await paste(cell(page, main, 5), '1.1\n2.2');
+  await cell(page, main, 5).dblclick();
+  await editor(page).fill('4.4');
+  await page.getByTestId('data-paste-apply').click();
+  await expect.poll(() => lengths(page)).toEqual([[8, 6.5, 11, 7, 4.4], [4.5, 6], [5, 3, 9.5]]);
+});
+
+test('Cancel discards an open correction without editing the live row', async ({ page }) => {
+  await paste(cell(page, main, 5), '1.1\n2.2');
+  await cell(page, main, 5).dblclick();
+  await editor(page).fill('4.4');
+  await page.getByTestId('data-paste-cancel').click();
+  await expect(editor(page)).toHaveCount(0);
+  await cell(page, main, 4).click();
+  expect(await lengths(page)).toEqual(BEFORE);
+  expect(await batches(page)).toEqual([]);
+});
+
+test('Apply waits for a valid correction and changing mode keeps it', async ({ page }) => {
+  await paste(cell(page, main, 5), '1.1\n2.2');
+  await cell(page, main, 5).dblclick();
+  await editor(page).fill('-1');
+  await page.getByTestId('data-paste-apply').click();
+  await expect(editor(page)).toHaveValue('-1');
+  expect(await batches(page)).toEqual([]);
+  await editor(page).fill('4.4');
+  await page.getByTestId('data-paste-spill').click();
+  await expect(editor(page)).toHaveCount(0);
+  await page.getByTestId('data-paste-apply').click();
+  await expect.poll(() => lengths(page)).toEqual([[8, 6.5, 11, 7, 4.4], [2.2, 6], [5, 3, 9.5]]);
+});

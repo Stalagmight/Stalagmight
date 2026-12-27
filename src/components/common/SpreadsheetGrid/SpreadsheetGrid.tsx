@@ -2190,7 +2190,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   const clearRowIntent = useCallback(() => {
     rowSelectIntent.current = false;
   }, []);
-  useGridStaging(staging, height, HEADER_HEIGHT, setSelection, scrollRef);
+  useGridStaging(staging, height, HEADER_HEIGHT, setSelection, scrollRef, commitEdit, cancelEdit, !!editing);
   useGridScrollRequests({
     beginEdit, selectedRow, scrollTo, rowCount, colKeys, activeColKey: selection.active.colKey, colIndexOf,
     setSelection, clearRowIntent, scrollRowIntoView, scrollColIntoView, scrollRef,

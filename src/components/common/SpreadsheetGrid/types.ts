@@ -204,6 +204,8 @@ export interface InsertedRows {
  * which cells may be corrected (`isEditable`) and takes the keys that decide.
  */
 export interface GridStaging<Row> {
+  /** Finish an open correction before the host acts on the staged values. */
+  commitEditor?: { current: (() => boolean) | null };
   cell: (row: Row, rowIndex: number, colKey: string) => StagedCell | undefined;
   /** Draw a fence under this row: the end of the rows the paste started on. */
   fenceAfterRow: number;
