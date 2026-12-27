@@ -125,6 +125,7 @@ export function buildStationColumns(ctx: StationColumnContext): GridColumn<Stati
       // (STATION_DEFAULT_HIDDEN / the backend panels default).
       key: 'name',
       header: t('dataTable.stationColumns.name'),
+      fieldName: t('dataWorkspace.columns.name'),
       width: NAME_COLUMN_WIDTH,
       kind: 'text',
       getValue: (r) => displayStationName(r.name),

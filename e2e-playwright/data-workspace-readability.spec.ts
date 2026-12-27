@@ -331,9 +331,9 @@ test.describe('Data workspace readability', () => {
       }
 
       // A warning takes a row of its own above them.
-      await lengthCell(2).click();
+      await lengthCell(2).click({ modifiers: ['Shift'] });
       await page.keyboard.press('Delete');
-      await expect(page.getByTestId('data-notice')).toContainText('Required readings cannot be cleared');
+      await expect(page.getByTestId('data-notice')).toContainText('Kept required Length');
       await expect(page.getByTestId('toast')).toHaveCount(0);
       const table = await grid(page).boundingBox();
       const [notice, status, footer] = [await box(page, 'data-notices'), await box(page, 'data-status-bar'), await box(page, 'status-bar')];
@@ -350,7 +350,7 @@ test.describe('Data workspace readability', () => {
         const toast = await box(page, 'toast');
         return toast.y + toast.height;
       }).toBeLessThanOrEqual(notice.y);
-      await page.getByTestId('data-notice-dismiss-data-record-warning').click();
+      await page.getByTestId('data-notice-dismiss-cells-kept').click();
       await expect(page.getByTestId('data-notices')).toHaveCount(0);
       await expect(grid(page)).toBeFocused();
     });

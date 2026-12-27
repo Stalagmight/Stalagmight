@@ -37,9 +37,9 @@ export interface GridContextMenuProps {
   onCut?: () => void;
   onPaste: () => void;
   /** Clearing the selected values; `refusal` says why it would do nothing. */
-  clear: { label: string; refusal?: string | undefined; run: () => void };
+  clear: { label: string; refusal?: string | undefined; detail?: string | undefined; run: () => void };
   /** Deleting the selected rows, when the host deletes rows. */
-  rowDelete: { label: string; refusal?: string | undefined; run: () => void } | null;
+  rowDelete: { label: string; refusal?: string | undefined; detail?: string | undefined; run: () => void } | null;
   /** Which of the two the Delete key runs (`deleteActionFor`): it comes first
    *  and carries the shortcut. */
   deleteAction: 'rows' | 'cells';
@@ -148,9 +148,9 @@ export function GridContextMenu({
     >
       <span className="sg-context-label">
         <span>{entry.label}</span>
-        {entry.refusal !== undefined && (
+        {(entry.refusal ?? entry.detail) !== undefined && (
           <span className="sg-context-reason" data-testid={`${testIdPrefix}-context-${testId}-reason`}>
-            {entry.refusal}
+            {entry.refusal ?? entry.detail}
           </span>
         )}
       </span>

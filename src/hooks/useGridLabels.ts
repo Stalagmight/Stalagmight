@@ -11,6 +11,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import type { GridLabels } from '../components/common/SpreadsheetGrid';
+import { formatNumber } from '../i18n/format';
 import { habitAffix } from '../components/common/SpreadsheetGrid/gridLabels';
 import { quoted } from '../components/common/SpreadsheetGrid/gridPastePlan';
 
@@ -97,6 +98,17 @@ export function useGridLabels(rowNounKey: RowNounKey): GridLabels {
       sortAscending: (column) => t('grid.sort.ascending', { column }),
       sortDescending: (column) => t('grid.sort.descending', { column }),
       sortClear: (column) => t('grid.sort.clear', { column }),
+      replaceValue: (field) => t('grid.contextMenu.replaceValue', { field }),
+      clearFields: (fields) => t('grid.contextMenu.clearFields', { fields: fields.join(', ') }),
+      clearCount: (count) => t('grid.contextMenu.clearCount', { count, countFormatted: formatNumber(count) }),
+      clearKeeps: (fields) => t('grid.contextMenu.clearKeeps', { fields: fields.join(', ') }),
+      clearNothing: t('grid.contextMenu.clearNothing'),
+      editorRequired: (field, value) =>
+        value === '' ? t('grid.editor.requiredUnset', { field }) : t('grid.editor.required', { field, value }),
+      editorInvalid: (reason, value) =>
+        value === '' ? t('grid.editor.invalidUnset', { reason }) : t('grid.editor.invalid', { reason, value }),
+      editorReplaces: (value, ready) => t(ready ? 'grid.editor.replaces' : 'grid.editor.was', { value }),
+      editorUnreadable: (numeric) => t(numeric ? 'grid.editor.notANumber' : 'grid.editor.notAValue'),
       ...heldPasteLabels(t),
     }),
     [t, rowNounKey]

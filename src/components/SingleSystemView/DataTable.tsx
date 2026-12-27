@@ -18,6 +18,7 @@ import { shotRowsDelete } from '../../utils/shotRowsDelete';
 import { getNumberFormatLocale } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
+import { useKeptCellsToast } from '../../hooks/useKeptCellsToast';
 import { useHeldPaste } from '../../hooks/useHeldPaste';
 import { currentProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
@@ -70,6 +71,9 @@ interface DataTableProps {
 const CHROME_OFFSET_DEFAULT = 28;
 /** Floor for the computed grid height so it never collapses below a usable size. */
 const MIN_GRID_HEIGHT = 120;
+
+/** A grid row that is not a saved shot yet: drafts carry negative ids. */
+const isDraftShot = (shot: Shot): boolean => shot.id < 0;
 
 /** Coordinate and station-name columns hidden by default (matches the backend
  *  serde default), used only as the pre-config-load initial state - once the
@@ -740,9 +744,9 @@ function ProjectDataTable({ lines }: DataTableProps) {
   // missing azimuth leg duplicates the other; inclination stays optional).
   const [drafts, setDrafts] = useState<ShotDraft[]>(() => [endDraft()]);
   // Draft keys come from a monotonic counter and are NEVER reused (incl. the
-  // end draft, which gets a fresh key on every reset): the grid keys per-cell
-  // state (missing-cell marks) by row identity, and a reused key would leak a
-  // stale mark onto an unrelated later draft.
+  // end draft, which gets a fresh key on every reset): the grid and a pending
+  // commit tell drafts apart by them, so a later draft must not answer to an
+  // earlier one's key.
   const draftKeyRef = useRef(-2);
   useEffect(() => {
     setDrafts([endDraft()]);
@@ -830,9 +834,9 @@ function ProjectDataTable({ lines }: DataTableProps) {
     );
   }, []);
 
-  // A required cell cleared to "missing" on a draft row: drop the field so a
-  // later auto-commit can't resurrect the value the user just blanked. Edits on
-  // real shots keep their model value (nothing to do here).
+  // A required cell emptied on a draft row (`isDraftShot`): drop the field so a
+  // later auto-commit can't resurrect the value the user just blanked. A saved
+  // shot keeps its reading, and the grid never calls this for one.
   const onShotClearMissing = useCallback(
     (rowIndex: number, colKey: string) => {
       if (editingBlocked) return;
@@ -1122,6 +1126,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
     [rowEntries, editingBlocked, selectedLine, t, discardDraftRows, openDialog]
   );
 
+  const onCellsKept = useKeptCellsToast();
   const shotRowsToDelete = useCallback(
     (fromRow: number, toRow: number) => {
       const rows = rowEntries.slice(fromRow, toRow + 1);
@@ -1831,6 +1836,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 onBatchEdit={onShotBatchEdit}
                 pasteGrowsRows={shotGrowRows}
                 onClearMissing={onShotClearMissing}
+                isDraftRow={isDraftShot}
+                onCellsKept={onCellsKept}
                 onActiveCellChange={onShotActiveCellChange}
                 onRowHover={onShotRowHover}
                 onPasteReport={reportPaste}
@@ -1874,6 +1881,7 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 height={gridHeight}
                 onEdit={onStationEdit}
                 onBatchEdit={onStationBatchEdit}
+                onCellsKept={onCellsKept}
                 onPasteReport={reportPaste}
                 pastePreview={stationPastePreview}
                 allowCellMove={false}

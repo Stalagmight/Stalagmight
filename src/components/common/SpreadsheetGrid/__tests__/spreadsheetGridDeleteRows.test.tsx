@@ -322,9 +322,10 @@ describe('SpreadsheetGrid Delete on whole rows', () => {
     const spies = renderMixed({ columns: required, recordPolicy });
     click('cell-2-a');
     fireEvent.contextMenu(screen.getByTestId('cell-2-a'));
-    expect(screen.getByTestId('grid-context-clear-reason')).toHaveTextContent('Required values cannot be cleared');
+    expect(screen.getByTestId('grid-context-clear')).toHaveTextContent('Replace A');
     fireEvent.click(screen.getByTestId('grid-context-clear'));
     expect(edited(spies)).toBe(0);
+    fireEvent.keyDown(screen.getByTestId('grid-cell-editor'), { key: 'Escape' });
     fireEvent.contextMenu(screen.getByTestId('cell-2-b'));
     expect(screen.getByTestId('grid-context-clear-reason')).toHaveTextContent('Nothing to clear');
   });

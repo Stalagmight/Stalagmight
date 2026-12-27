@@ -241,7 +241,7 @@ test.describe('Data workspace', () => {
     expect(await menuOn(`data-cell-sh-${main}-3-left`)).toEqual(['Clear cell*', 'Delete shot 2 → 3...']);
 
     // The shot's row deletes it, after asking. Cancel has the focus.
-    expect(await menuOn(`data-row-sh-${main}-3`)).toEqual(['Delete shot 2 → 3...*', 'Clear cells in row']);
+    expect(await menuOn(`data-row-sh-${main}-3`)).toEqual(['Delete shot 2 → 3...*', 'Clear L, R, U, D']);
     await page.keyboard.press('Delete');
     await expect(dialog).toBeVisible();
     await expect(id('delete-shots-cancel')).toBeFocused();
@@ -279,7 +279,7 @@ test.describe('Data workspace', () => {
     // A run of rows is its shots; the stations between them are implied.
     await id(`data-row-sh-${main}-2`).click();
     await id(`data-row-sh-${main}-4`).click({ modifiers: ['Shift'] });
-    expect(await menuOn(`data-row-sh-${main}-3`)).toEqual(['Delete 3 shots...*', 'Clear cells in rows']);
+    expect(await menuOn(`data-row-sh-${main}-3`)).toEqual(['Delete 3 shots...*', 'Clear 12 cells']);
     await page.keyboard.press('Delete');
     await expect(id('delete-shots-lead')).toContainText('3 shots, stations');
     await page.keyboard.press('Escape');
@@ -400,7 +400,9 @@ test.describe('Data workspace', () => {
     await expect(cell(5)).toHaveText('12.0');
     await cell(5).click();
     await page.keyboard.press('Delete');
-    await expect(page.getByTestId('data-notice').getByText(/Required readings cannot be cleared/)).toBeVisible();
+    await expect(page.getByTestId('data-grid-cell-editor')).toHaveAttribute('placeholder', '12.0');
+    await page.keyboard.press('Control+z');
+    await expect(page.getByTestId('data-grid-cell-editor')).toHaveCount(0);
     await expect(cell(5)).toHaveText('12.0');
     expect((await readings())[0]!.slice(-2)).toEqual([[11, 180], [12, 250]]);
     await page.keyboard.press('Control+z');

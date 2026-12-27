@@ -19,6 +19,23 @@ leave the table: it opens on the new line. In a project without lines, **Add
 line** and **Import file...** are in the middle of the table.
 For an existing line, use **Open in Survey** to add shots or change connections.
 
+To remove a shot, select its row label and press **Delete**. Review the
+confirmation before committing. Removing the only shot removes the line.
+
+Press **Delete** on an optional field (left, right, up, down, the inclination,
+a comment) to clear it. A shot must have a length, an azimuth and depths, and a
+station a name, so **Delete** on one of these opens the cell for a new value.
+The cell turns red and still shows the old value in grey:
+
+- Type the new value and press **Enter** to replace it. That is one step for
+  **Undo**.
+- **Enter** with nothing typed, **Esc**, an arrow key or **Ctrl+Z** keeps the old
+  value.
+
+To clear the optional fields of a whole shot, right-click its row label. The menu
+names what it clears and what it keeps, for example **Clear L, R, U, D, Comment**
+with "Keeps Length, Azimuth, Depth in, Depth out" below it.
+
 ### Add a shot you missed
 
 1. Go to the shot before the gap and press **Insert**, or **Alt+Down** on a
@@ -181,7 +198,8 @@ edit. Choose **Back to edit** to keep it and return to the prompt.
 - The map button on a row shows that station or shot on the map.
 - Rows are tinted like the map: by line colour, by survey issue (errors and
   warnings), by depth, by distance or by row type.
-- Edit a cell as in the data table of the Survey view.
+- Edit a cell as in the data table of the Survey view. **Delete** on several
+  selected cells clears the optional ones and keeps the readings a shot must have.
 
 ## Fitting the window
 

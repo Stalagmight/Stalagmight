@@ -61,6 +61,8 @@ export const TOAST_KEYS = {
   DATA_TABLE_PASTE: 'data-table-paste',
   DATA_DRAFT: 'data-draft',
   DATA_TABLE_DELETE: 'data-table-delete',
+  /** A clear, a cut or a drag in a table left cells as they were (#918). */
+  CELLS_KEPT: 'cells-kept',
   DATA_TABLE_VIEW_SAVE: 'data-table-view-save',
   MAP_PALETTE_SAVE: 'map-palette-save',
   NEW_LINE_VIEW_SAVE: 'new-line-view-save',
@@ -186,6 +188,7 @@ export const TOAST_KEYS = {
  */
 export const DATA_REFUSAL_KEYS: readonly string[] = [
   TOAST_KEYS.DATA_RECORD_WARNING,
+  TOAST_KEYS.CELLS_KEPT,
   TOAST_KEYS.DATA_TABLE_PASTE,
   TOAST_KEYS.DATA_WORKSPACE_REPLACE,
   TOAST_KEYS.DATA_WORKSPACE_VIEW_SAVE,

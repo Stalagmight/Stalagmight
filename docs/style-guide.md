@@ -69,6 +69,11 @@ This guide captures the current UI conventions and design tokens for Stalagmight
   `ShotTableEditor` is the shot table embedded in dialogs.
 - Selection uses a persistent indicator (`selected-cell-indicator`) and a `bg-accent-20` row tint.
 - Hover states should be lighter (`bg-accent-10`) than selection.
+- Red means a value is missing or wrong: a required cell without one
+  (`sg-cell-missing`), and the open editor of a required cell left empty or of a
+  draft that was refused (`sg-editor-issue`), with the reason in the note under
+  it. A saved reading is never drawn as an empty cell (the grid's README,
+  "Required cells").
 
 ## Forms
 - Inputs should use themed backgrounds and borders (`bg-panel`, `border-border`) and a visible focus ring (`focus:ring-1 focus:ring-accent`).

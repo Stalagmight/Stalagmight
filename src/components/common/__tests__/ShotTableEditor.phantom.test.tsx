@@ -12,6 +12,7 @@
  * `.tsx` for jsdom, with the virtualizer shimmed - the grid measures nothing
  * under jsdom and would render zero rows. Same shim as the sibling suites.
  */
+import { useState } from 'react';
 import { describe, it, expect, vi, beforeAll } from 'vitest';
 
 vi.mock('@tanstack/react-virtual', () => ({
@@ -196,19 +197,27 @@ describe('ShotTableEditor row menu over a selection that swept the blank row', (
 /**
  * `tempId ?? id` drew two identities out of one numeric space. The MNemo wizard
  * hands the editor both kinds at once, so a fresh row's tempId could equal an
- * imported row's id - and the grid keys its missing-cell marks off this value,
- * so clearing a cell on one row blanked the same cell on its twin.
+ * imported row's id, and clearing a cell on one row blanked its twin's.
  */
 describe('ShotTableEditor row identity', () => {
   it('keeps a tempId row and an id row with the same number apart', () => {
-    render(
-      <ShotTableEditor
-        shots={[shot({ id: 5, length: 10 }), shot({ id: 5, tempId: 5, isNew: true, length: 20 })]}
-        onShotChange={vi.fn()}
-        onAddShot={vi.fn()}
-        onDeleteShot={vi.fn()}
-      />
-    );
+    const Host = () => {
+      const [shots, setShots] = useState([
+        shot({ id: 5, length: 10 }),
+        shot({ id: 5, tempId: 5, isNew: true, length: 20 }),
+      ]);
+      return (
+        <ShotTableEditor
+          shots={shots}
+          onShotChange={(index, field, value) =>
+            setShots((prev) => prev.map((s, i) => (i === index ? { ...s, [field]: value } : s)))
+          }
+          onAddShot={vi.fn()}
+          onDeleteShot={vi.fn()}
+        />
+      );
+    };
+    render(<Host />);
     pressOnCell('shot-editor-cell-0-length', 'Delete');
 
     const twin = screen.getByTestId('shot-editor-cell-1-length');

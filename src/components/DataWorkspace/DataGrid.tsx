@@ -19,6 +19,9 @@ import type { PasteOverflow } from '../common/SpreadsheetGrid/gridPasteOverflow'
 import { useGridLabels } from '../../hooks/useGridLabels';
 import { useHeldPaste } from '../../hooks/useHeldPaste';
 import { Prose } from '../common/Prose';
+import { useKeptCellsToast } from '../../hooks/useKeptCellsToast';
+import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
+import type { CellCoord } from '../common/SpreadsheetGrid/types';
 import { useUIStore } from '../../store/uiStore';
 import { DATA_PASTE_ID } from '../../store/pastePreviewStore';
 import { currentProse } from '../../hooks/useProse';
@@ -771,6 +774,21 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
     [viewRows, t],
   );
 
+  const onCellsKept = useKeptCellsToast();
+  // A key on a cell that takes no edit. The read-only banner says it for a whole
+  // blocked workspace (a read-only file has its own notice); only a frozen
+  // reading looks like any other cell the user could correct.
+  const onLockedEdit = useCallback(
+    ({ row: index, colKey }: CellCoord) => {
+      const row = view.rows[index];
+      if (!isEntityRow(row)) return;
+      const reason = model.columnByKey.get(colKey as DataColumnKey)?.lockReason(row, ctx);
+      if (reason === 'blocked') notifyIfFileReadOnly();
+      if (reason === 'frozen') useUIStore.getState().showToast(t('dataTable.frozen'), TOAST_KEYS.DATA_RECORD_WARNING, 'warning');
+    },
+    [view.rows, model.columnByKey, ctx, recordPolicy, t],
+  );
+
   return (
     <div
       ref={containerRef}
@@ -807,6 +825,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         onClearMissing={staging ? (row, colKey) => typeStaged([{ row, colKey, value: undefined }]) : entry.onClearMissing}
         {...(staging ? {} : { entry: entry.flow })}
         recordPolicy={recordPolicy}
+        isDraftRow={(row) => row.kind === 'draft' || row.kind === 'append'}
+        onCellsKept={onCellsKept}
+        onLockedEdit={onLockedEdit}
         pastePreview={{ ...heldPaste, describe: describePaste, rowId: heldRowIdAt }}
         onPasteReport={editing.onPasteReport}
         onActiveCellChange={onActiveCellChange}

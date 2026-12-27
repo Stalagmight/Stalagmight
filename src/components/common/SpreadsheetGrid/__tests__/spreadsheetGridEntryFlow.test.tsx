@@ -163,7 +163,7 @@ describe('a row the host has not stored', () => {
     expect(at()).toBe('2-note');
   });
 
-  it('lets a required cell be emptied, which a stored row refuses', () => {
+  it('lets a required cell be emptied, while a stored row opens for replacement', () => {
     const required = vi.fn();
     const onClearMissing = vi.fn();
     setup({
@@ -177,7 +177,8 @@ describe('a row the host has not stored', () => {
     expect(required).not.toHaveBeenCalled();
     click(1, 'len');
     press('Delete');
-    expect(required).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('grid-cell-editor')).toHaveValue('');
+    expect(onClearMissing).toHaveBeenCalledTimes(1);
   });
 
   it('is passed over by a paste that began on stored rows', () => {

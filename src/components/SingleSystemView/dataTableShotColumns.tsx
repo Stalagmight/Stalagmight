@@ -86,12 +86,15 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
   const numberCol = (
     key: 'length' | 'depth_in' | 'depth_out',
     header: string,
+    fieldName: string,
     width: number,
     prec: number,
     rule?: (v: number) => string | null,
   ): GridColumn<Shot> => ({
     key,
     header,
+    fieldName,
+    unitSuffix: ' m',
     width,
     align: 'right',
     kind: 'number',
@@ -118,6 +121,8 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
   const azimuthLegCol = (key: 'azimuth_in' | 'azimuth_out', header: string): GridColumn<Shot> => ({
     key,
     header,
+    fieldName: t(`dataWorkspace.columns.${key}`),
+    unitSuffix: '°',
     width: 70,
     align: 'right',
     kind: 'number',
@@ -221,7 +226,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
       },
     },
     {
-      ...numberCol('length', t('dataTable.columns.length', { unit: t('common.units.meters') }), 100, precision.length, (v) =>
+      ...numberCol('length', t('dataTable.columns.length', { unit: t('common.units.meters') }), t('dataTable.columnsMenu.length'), 100, precision.length, (v) =>
         v <= 0 ? t('dataTable.validation.nonPositiveLength') : null,
       ),
       format: fixed(precision.length, formatLength),
@@ -230,6 +235,8 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     {
       key: AZIMUTH_AVG_KEY,
       header: t('dataTable.columns.azimuthShort'),
+      fieldName: t('dataTable.columnsMenu.azimuth'),
+      unitSuffix: '°',
       width: 70,
       align: 'right',
       kind: 'number',
@@ -279,8 +286,8 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     },
     pitchLegCol('pitch_in', t('dataTable.columns.pitchInShort')),
     pitchLegCol('pitch_out', t('dataTable.columns.pitchOutShort')),
-    numberCol('depth_in', t('dataTable.columns.depthIn'), 80, precision.depth),
-    numberCol('depth_out', t('dataTable.columns.depthOut'), 95, precision.depth),
+    numberCol('depth_in', t('dataTable.columns.depthIn'), t('dataTable.columnsMenu.depthIn'), 80, precision.depth),
+    numberCol('depth_out', t('dataTable.columns.depthOut'), t('dataTable.columnsMenu.depthOut'), 95, precision.depth),
     lrudCol('left', t('dataTable.columns.leftShort')),
     lrudCol('right', t('dataTable.columns.rightShort')),
     lrudCol('up', t('dataTable.columns.upShort')),
@@ -300,6 +307,8 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
       // bulk-reclassify path now that classification never re-runs.
       editable: true,
       isEditable: editableUnlessFrozenGeometry('kind'), // not locked on frozen
+      // A row's clear is about its readings, not about what kind of shot it is.
+      keepInRangeClear: true,
       // ...but no cell EDITOR. The cell is a three-state button, so a click is
       // the whole interaction; a text box opening over one glyph on double-click
       // was a second, worse way to do the same thing. The bulk paths above are

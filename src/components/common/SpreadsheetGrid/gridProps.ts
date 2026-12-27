@@ -1,3 +1,4 @@
+import type { CellCoord, KeptCells } from './types';
 import type { GridStaging } from './types';
 import type { PasteOverflow } from './gridPasteOverflow';
 import type { PastePreviewConfig } from './usePastePreview';
@@ -21,13 +22,21 @@ export interface SpreadsheetGridProps<Row> {
    *  `onBatchEdit`; default true). A host whose batch is not a move target
    *  (the stations grid) turns it off. */
   allowCellMove?: boolean;
-  /** A REQUIRED cell (`kind: 'number'`) was emptied/deleted, so no value was
-   *  emitted through {@link onEdit} - the grid just shows it as "missing" while
-   *  the model keeps its last value. Hosts whose model is PROVISIONAL (draft
-   *  rows that have not been committed yet) should use this to drop the field, so
-   *  a later auto-commit doesn't resurrect the value the user cleared. Hosts
-   *  backing committed rows can ignore it. */
+  /** A REQUIRED cell of a DRAFT row was emptied: drop the field, so a later
+   *  commit cannot resurrect the value the user cleared (no value goes through
+   *  {@link onEdit}: there is none to write). Never called for a stored row,
+   *  whose required cells always hold a reading - see {@link isDraftRow}. */
   onClearMissing?: (rowIndex: number, colKey: string) => void;
+  /** Which rows are drafts, i.e. no stored record yet. Default: all of them
+   *  with {@link onClearMissing}, none without it; a host that mixes the two
+   *  says which. On a stored row a required cell is never shown empty while the
+   *  record holds its value (#918): Delete on it opens the editor to replace
+   *  the reading, and a range clear leaves it and reports {@link onCellsKept}.
+   *  Keep the function's identity stable. */
+  isDraftRow?: (row: Row) => boolean;
+  /** A clear left cells of stored rows as they were, or a cut or a drag could
+   *  only copy them. Let the host say so. */
+  onCellsKept?: (info: KeptCells) => void;
 
   /** Locale for number parsing/formatting (default: 'en-US'). At integration
    *  pass the app's active locale so comma-decimals parse correctly. */
@@ -117,7 +126,7 @@ export interface SpreadsheetGridProps<Row> {
   /** A key meant to edit a cell the grid will not write (typing, F2, a
    *  double-click, Delete) - for a host whose whole grid is read-only to say
    *  why instead of swallowing the key. */
-  onLockedEdit?: () => void;
+  onLockedEdit?: (cell: CellCoord) => void;
   /** Fired with the row index under the pointer (null on leave) - for host-level
    *  hover effects (e.g. highlighting the corresponding map feature). */
   onRowHover?: (rowIndex: number | null) => void;
