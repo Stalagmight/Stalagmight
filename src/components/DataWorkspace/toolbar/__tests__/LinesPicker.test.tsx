@@ -80,6 +80,15 @@ describe('Lines menu: Sections', () => {
     expect(rowKeys()).toHaveLength(4);
   });
 
+  it('Enter on a matching line shows that line without its siblings', () => {
+    open();
+    type('Side');
+    expect(cursor()).toBe('Side');
+    press('Enter');
+    expect(scope()).toEqual(linesOnly([2]));
+    expect(rowKeys()).toEqual(['sec:2']);
+  });
+
   it('filters to the unassigned lines', () => {
     open();
     type('unassigned');

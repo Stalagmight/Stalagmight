@@ -87,7 +87,10 @@ export function LinesMenu({ ctx, groups, scope, shown, listRef, searchRef, onRow
   useEffect(() => onRowCount(rows.length), [rows.length, onRowCount]);
 
   const keys = [ALL, ...rows.map((r) => r.key)];
-  const at = cursor !== null && keys.includes(cursor) ? cursor : query.trim() !== '' ? (keys[1] ?? null) : null;
+  // A group with a hit count only provides context for matching lines.
+  // Enter should pick the first match, even when it is below that header.
+  const firstMatch = query.trim() ? rows.find((row) => row.kind === 'line' || row.hits === null) : undefined;
+  const at = cursor !== null && keys.includes(cursor) ? cursor : (firstMatch?.key ?? null);
   const current = rows.find((r) => r.key === at);
   const optionId = (key: string) => `${treeId}-${testIdPart(key)}`;
 
