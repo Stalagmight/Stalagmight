@@ -24,7 +24,7 @@ import {
   type GridScrollAlign,
   HEADER_HEIGHT, ROW_HEIGHT, EDIT_HELD,
 } from './types';
-import { parseTSV } from './gridClipboard';
+import { pasteSource } from './gridClipboard';
 import {
   useColumnWidths,
   computeColumnWidths,
@@ -41,7 +41,7 @@ import { clearVerdict, planClear } from './gridClear';
 import { deleteActionFor, type RowDelete } from './gridDelete';
 import { columnApplies, groupFlagCache } from './gridApplicable';
 import { GridRow, type GridRowHandlers } from './GridRow';
-import { cutSourceEdits, editsOf, formatEditValue, isBlankValue, isProblem, judgeCell, parseCell, planPaste, storedText, type JudgeDeps } from './gridPastePlan';
+import { cutSourceEdits, editsOf, formatEditValue, restoredCells, isProblem, judgeCell, parseCell, planPaste, storedText, type JudgeDeps } from './gridPastePlan';
 import { planFillDrag, planFillKeys, planMove, type CopyDeps } from './gridCellCopy';
 import { pastePreviewGrowth } from './pastePreview';
 import { usePastePreview, type PreviewUi } from './usePastePreview';
@@ -53,7 +53,7 @@ import {
 } from './gridNavigation';
 import { useGridScrollRequests } from './useGridScrollRequests';
 import { useGridStaging } from './useGridStaging';
-import { lineRules, splitPaste, type PasteOverflow } from './gridPasteOverflow';
+import { placeGridPaste } from './gridPasteOverflow';
 import { isColWritable, pastThreshold, pressAt, type DragPress } from './gridInput';
 import { usePasteFallback } from './usePasteFallback';
 import { GridCellEditor, GridDropLines, GridRangeOverlays, type CellEditorState } from './GridOverlays';
@@ -67,7 +67,6 @@ import {
   collapseAfterRowDelete,
   cycleActiveInRect,
   isInRect,
-  placePaste,
   reconcileSelection,
   revealOffset,
   rectIsSingleCell,
@@ -815,50 +814,18 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     (text: string, fromStash = false) => {
       if (!text) return;
       if (pastePreview?.blocked) return pastePreview.onBlocked?.();
-      const clip = parseTSV(text);
-      // Treat the paste as INTERNAL (use stashed RAW values for full fidelity,
-      // and complete a pending cut) only when the source is our own stash:
-      // either the caller read it directly (`fromStash`, the WebKitGTK fallback),
-      // or the OS clipboard text still matches AND we still own it (no blur since
-      // the copy). Text equality alone is not enough - an external app could have
-      // copied identical text. External data re-parses through each column.
-      const stash = copyStash.current;
-      const internal =
-        stash !== null && stash.text === text && (fromStash || clipboardOwned.current)
-          ? stash
-          : null;
-      // External lines flow past rows none of the target columns applies to, and
-      // past rows that cannot hold what the line says (placePaste); the stash
-      // already carries those gaps and maps 1:1.
-      const applies = (r: number, c: number): boolean => {
-        const col = colAt(c);
-        return !!col && cellApplicable(r, col);
-      };
-      const rowTakes = (r: number, c0: number, c1: number): boolean => {
-        if (unsavedAt(r) !== unsavedAt(rect.r0)) return false;
-        for (let c = c0; c <= c1; c++) if (applies(r, c)) return true;
-        return false;
-      };
-      const { needs, lineFits } = lineRules({
-        clip, from: rect.r0, c0: rect.c0, rowCount, own: !!internal,
-        takes: (r) => rowTakes(r, rect.c0, rect.c0 + clip.reduce((m, line) => Math.max(m, line.length), 1) - 1),
-        has: (r, c) => { const col = colAt(c); return !col || cellApplicable(r, col); },
+      const { clip, internal } = pasteSource(text, copyStash.current, fromStash || clipboardOwned.current);
+      const { targets, clipped, overflow, tooWide } = placeGridPaste({
+        clip, rect, colKeys, rowCount, stash: internal, cutRect: internal && cutRect, unsavedAt,
+        pasteGrowsRows: !!pasteGrowsRows,
+        applicable: (r, c) => { const col = colAt(c); return col && cellApplicable(r, col); },
+        groupOf: !pasteOpen && recordPolicy && rows[rect.r0] !== undefined ? (r) => recordPolicy.group(rows[r]!) : undefined,
       });
-      const placed = placePaste(
-        clip, rect, rowCount, colCount, !!pasteGrowsRows, internal ? undefined : rowTakes, internal ? undefined : lineFits,
-      );
-      const { clipped } = placed;
-      let { targets } = placed;
       if (pasteOpen) return paste.pasteOver(targets);
-      if (recordPolicy && rows[rect.r0] !== undefined) {
-        if (clipped > placed.clippedRows * placed.destCols) return recordPolicy.tooWide();
-        const groupOf = (r: number) => recordPolicy.group(rows[r]!);
-        const { inside, overflow } = splitPaste({
-          clip, placed, rect, colKeys, rowCount, stash: internal, cutRect: internal && cutRect, groupOf, rowTakes, lineFits, needs,
-        });
+      if (tooWide) return recordPolicy?.tooWide();
+      if (overflow) {
         const settle = () => { setCopiedRect(null); setCutRect(null); if (cutRect) copyStash.current = null; };
-        if (overflow) return recordPolicy.overflow({ ...overflow, settle });
-        targets = targets.filter((t) => inside.has(t.row));
+        return recordPolicy?.overflow({ ...overflow, settle });
       }
       const plan = planPaste<Row>({
         targets, colAt, judge, rect, stash: internal, cutRect: internal ? cutRect : null,
@@ -869,6 +836,11 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       setCopiedRect(null);
       setCutRect(null);
       if (internal && cutRect) copyStash.current = null; // a cut pastes once
+      // A block pasted into proposed shots belongs to the existing stage.
+      // Refuse the whole block instead of opening a second preview over it.
+      if (staging && invalid.length + locked > 0) {
+        return onPasteReport?.({ written: 0, clipped, invalid: invalid.length, locked });
+      }
       if (pastePreview && invalid.length + locked > 0) {
         const el = scrollRef.current;
         return paste.start(plan, { selection, top: el?.scrollTop ?? 0, left: el?.scrollLeft ?? 0 });
@@ -881,13 +853,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       const refused = refusedText
         ? invalid.map((c): CellEdit => ({ row: c.row, colKey: c.colKey, value: undefined, ...(c.input.text.trim() === '' ? {} : { refused: c.input.text }) }))
         : [];
-      // The value a cell has, pasted over text it refused before, takes the
-      // text's place; nothing else about the cell changes.
-      const settled = plan.flatMap((c): CellEdit[] => {
-        const col = c.verdict.state === 'same' && refusedAt?.(c.row, c.colKey) ? columnByKey.get(c.colKey) : undefined;
-        const stored = col?.getValue(rows[c.row]!, c.row);
-        return col ? [{ row: c.row, colKey: c.colKey, value: isBlankValue(stored) ? undefined : stored }] : [];
-      });
+      const settled = restoredCells(plan, rows, columnByKey, refusedAt);
       const landed = plan.filter((c) => c.verdict.state === 'ok' || c.verdict.state === 'same');
       const moved = cutSourceEdits(landed, { ...judge, columnByKey });
       writeMove([...written, ...settled, ...refused, ...moved.edits], moved.missing);
@@ -898,7 +864,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
         onPasteReport?.({ written: landed.length, clipped, invalid: lost, locked });
       }
     },
-    [colKeys, recordPolicy, rows, rect, rowCount, colCount, colAt, cellApplicable, judge, columnByKey, cutRect, refusedAt, writeMove, onPasteReport, pasteGrowsRows, pastePreview, pasteOpen, paste, refusedText, selection, unsavedAt],
+    [colKeys, recordPolicy, staging, rows, rect, rowCount, colAt, cellApplicable, judge, columnByKey, cutRect, refusedAt, writeMove, onPasteReport, pasteGrowsRows, pastePreview, pasteOpen, paste, refusedText, selection, unsavedAt],
   );
 
   // Context-menu paste: a synthetic (untrusted) `paste` event can't carry

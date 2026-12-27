@@ -18,10 +18,10 @@ import { addShotsAtEnd, closeBlankDrafts, discardDraft, editDraftCells, finishDr
 import { isBlank } from './model/drafts';
 import type { DataModel } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
-import type { DataColumnKey, DataRow, DataView } from './types';
+import type { DataColumnKey, DataGridRow, DataRow, DataView } from './types';
 
 export interface DraftEntry {
-  flow: GridEntryFlow<DataRow>;
+  flow: GridEntryFlow<DataGridRow>;
   /** A new shot beside a row: after or before a shot, at a station, or at the
    *  end of a line (its header). */
   insert: (row: DataRow, where: 'before' | 'after') => void;
@@ -83,7 +83,7 @@ export function useDraftEntry(
     [rows, ctx, surveyOrder],
   );
 
-  const flow = useMemo<GridEntryFlow<DataRow>>(
+  const flow = useMemo<GridEntryFlow<DataGridRow>>(
     () => ({
       continues: (from, to) => !surveyOrder || from.lineId === to.lineId,
       isUnsaved: (row) => row.kind === 'draft',

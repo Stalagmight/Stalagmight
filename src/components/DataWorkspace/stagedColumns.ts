@@ -22,7 +22,7 @@ export function stagedColumns(
   return columns.map((column): GridColumn<DataGridRow> => {
     const key = column.key as DataColumnKey;
     const def = defs.get(key)!;
-    const { render, openEditor: _popover, noInlineEdit: _noInline, activate: _activate, ...col } = column;
+    const { render, placeholder: _placeholder, lockedReason: _locked, openEditor: _popover, noInlineEdit: _noInline, activate: _activate, ...col } = column;
     const cellOf = (row: DataGridRow): StageCell | undefined => stage.cells.get(stageKey(row.key, key));
     return {
       ...col,

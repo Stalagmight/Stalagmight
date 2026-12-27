@@ -168,3 +168,11 @@ export function parseTSV(text: string): string[][] {
   }
   return rows;
 }
+
+/** Include raw clipboard values only while the matching copy is still ours. */
+export function pasteSource<T extends { text: string }>(text: string, stash: T | null, owned: boolean) {
+  return {
+    clip: parseTSV(text),
+    internal: owned && stash?.text === text ? stash : null,
+  };
+}

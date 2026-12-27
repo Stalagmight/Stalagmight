@@ -70,7 +70,7 @@ import { selectionRectFromDom, summarizeSelection, type GridSelectionInfo, type 
  * no entity row.
  */
 export function initialActiveCell(
-  rows: readonly DataRow[],
+  rows: readonly DataGridRow[],
   columns: readonly Pick<DataColumnDef, 'key' | 'appliesTo'>[],
   page = Infinity,
 ): { row: number; colKey: DataColumnKey | undefined } | null {
@@ -120,7 +120,7 @@ export function rowBeforeLost(rowKey: string, lastIdx: number, rows: readonly Da
  * user was: the row now at its place, or the one before it when the place has
  * gone to the next line. `index` is where the deleted row was.
  */
-export function rowInPlaceOf(rows: readonly DataRow[], index: number, lineId: number | undefined): number | null {
+export function rowInPlaceOf(rows: readonly DataGridRow[], index: number, lineId: number | undefined): number | null {
   if (rows.length === 0) return null;
   const at = Math.min(index, rows.length - 1);
   return rows[at]!.lineId !== lineId && at > 0 && rows[at - 1]!.lineId === lineId ? at - 1 : at;
@@ -305,8 +305,10 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
     const wantedCol = (lastActive.current?.colKey || store.activeColKey || undefined) as DataColumnKey | undefined;
     const goTo = (idx: number, colKey: DataColumnKey | undefined, request: Pick<GridScrollRequest, 'align' | 'focus' | 'position' | 'edit'>) => {
       const { key } = viewRows[idx]!;
-      lastActive.current = { key, idx, colKey: colKey ?? '' };
-      setActiveCell(key, colKey ?? null);
+      if (viewRows[idx]?.kind !== 'append') {
+        lastActive.current = { key, idx, colKey: colKey ?? '' };
+        setActiveCell(key, colKey ?? null);
+      }
       setScrollReq({ row: idx, ...(colKey ? { colKey } : {}), ...request, nonce: ++scrollNonce });
     };
 
@@ -378,7 +380,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
     // After a delete keep the place even when a split gave the tail a new line id.
     const was = lastActive.current;
     if (idx === undefined && key && was?.key === key && !model.rowByKey.has(key)) {
-      const next = rowInPlaceOf(viewRows, was.idx, parseRowKey(key)?.lineId);
+      const lost = parseRowKey(key);
+      const replacement = rowInPlaceOf(viewRows, was.idx, lost?.lineId);
+      // Undoing a multi-shot append can leave the old index well into the next line.
+      const next = lost?.kind === 'shot' && replacement !== null && viewRows[replacement]?.lineId !== lost.lineId
+        ? rowBeforeLost(key, was.idx, viewRows) ?? replacement
+        : replacement;
       if (next !== null) goTo(next, columnOn(viewRows[next]!, wantedCol, shownCols), { align: 'auto' });
       return;
     }
@@ -538,7 +545,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
     [view.surveyOrder, showLineHeaders, viewRows],
   );
   const cellClassName = useCallback(
-    (row: DataRow, _i: number, colKey: string) => {
+    (row: DataGridRow, _i: number, colKey: string) => {
       if (row.kind !== 'draft') return undefined;
       const key = colKey as DataColumnKey;
       if (key === 'depth_in' && showsCarriedDepth(row)) return 'dw-cell-carried';
@@ -790,9 +797,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         testIdPrefix={DATA_GRID_PREFIX}
         locale={ctx.locale}
         height={gridHeight}
-        describeRowDelete={describeRowDelete}
-        onRowDeleteRefused={onRowDeleteRefused}
-        onDeleteRows={onDeleteRows}
+        {...(staging ? {} : { describeRowDelete, onRowDeleteRefused, onDeleteRows })}
         onEdit={(row, colKey, value) => {
           if (staging) return typeStaged([{ row, colKey, value }]);
           const [stored] = entry.takeEdits([{ row, colKey, value }]);
@@ -800,7 +805,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         }}
         onBatchEdit={staging ? typeStaged : (edits) => editing.onBatchEdit(entry.takeEdits(edits))}
         onClearMissing={staging ? (row, colKey) => typeStaged([{ row, colKey, value: undefined }]) : entry.onClearMissing}
-        entry={staging ? undefined : entry.flow}
+        {...(staging ? {} : { entry: entry.flow })}
         recordPolicy={recordPolicy}
         pastePreview={{ ...heldPaste, describe: describePaste, rowId: heldRowIdAt }}
         onPasteReport={editing.onPasteReport}

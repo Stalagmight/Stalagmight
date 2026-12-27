@@ -253,7 +253,7 @@ test('with the mouse: choose, double-click a missing cell, paste a block into th
   await expect(draft(page, 2, 'depth_out')).toHaveText('9.0');
   // One row too many for the new shots: refused, the readings stay.
   await paste(draft(page, 2, 'azimuth'), '1\n2');
-  await expect(page.getByTestId('toast').getByText(/do not fit in the new shots/)).toBeVisible();
+  await expect(page.getByTestId('toast-stack')).toContainText(/do not fit in the new shots/);
   await expect(draft(page, 2, 'azimuth')).toHaveText('20.0');
   await page.getByTestId('data-paste-apply').click();
   await expect.poll(() => lengths(page)).toEqual([[8, 6.5, 11, 7, 1.1, 2.2, 3.3], [4.5, 6], [5, 3, 9.5]]);
@@ -387,18 +387,18 @@ test('nothing else writes while it is staged; other rows drop it, a look at Surv
   await page.getByTestId('data-find-replace-toggle').click();
   await page.getByTestId('data-replace-input').fill('5');
   await page.getByTestId('data-replace-all').click();
-  await expect(page.getByTestId('toast').getByText(/Apply or cancel the staged paste first/)).toBeVisible();
+  await expect(page.getByTestId('toast-stack')).toContainText(/Apply or cancel the staged paste first/);
   expect(await lengths(page)).toEqual(BEFORE);
   expect(await batches(page)).toHaveLength(0);
 
   await page.getByTestId('mode-survey').click();
-  await expect(page.getByTestId('toast').getByText(/Nothing is pasted yet/)).toBeVisible();
+  await expect(page.getByTestId('toast-stack')).toContainText(/Nothing is pasted yet/);
   await page.getByTestId('mode-data').click();
   await expect(bar(page)).toBeVisible();
 
   await page.getByTestId('data-rowtype-shots').click();
   await expect(bar(page)).toHaveCount(0);
-  await expect(page.getByTestId('toast').getByText(/The table changed/)).toBeVisible();
+  await expect(page.getByTestId('toast-stack')).toContainText(/The table changed/);
   expect(await lengths(page)).toEqual(BEFORE);
 });
 
@@ -410,9 +410,9 @@ test('a read-only table stages nothing, and becoming read-only drops it', async 
   await setReadOnly('made with a newer Stalagmight');
   await expect(page.getByTestId('data-readonly-banner')).toBeVisible();
   await expect(bar(page)).toHaveCount(0);
-  await expect(page.getByTestId('toast').getByText(/The table is read-only now/)).toBeVisible();
+  await expect(page.getByTestId('toast-stack')).toContainText(/The table is read-only now/);
   await paste(cell(page, main, 5), '1.1\n2.2');
-  await expect(page.getByTestId('toast').getByText(/This view is read-only/)).toBeVisible();
+  await expect(page.getByTestId('toast-stack')).toContainText(/newer version of Stalagmight/);
   await expect(bar(page)).toHaveCount(0);
   await setReadOnly(null);
   expect(await lengths(page)).toEqual(BEFORE);
@@ -450,4 +450,17 @@ test('Apply waits for a valid correction and changing mode keeps it', async ({ p
   await expect(editor(page)).toHaveCount(0);
   await page.getByTestId('data-paste-apply').click();
   await expect.poll(() => lengths(page)).toEqual([[8, 6.5, 11, 7, 4.4], [2.2, 6], [5, 3, 9.5]]);
+});
+
+test('a bad block in proposed shots leaves the original stage ready for another paste', async ({ page }) => {
+  await paste(cell(page, main, 5), '1.1\n2.2\n3.3');
+  await page.getByTestId('data-paste-append').click();
+  await paste(draft(page, 1, 'azimuth'), '10\t7\t8\n400\t8\t9');
+  await expect(page.getByTestId('toast-stack')).toContainText('Nothing pasted');
+  await expect(draft(page, 1, 'azimuth')).toHaveText('req');
+  await expect(draft(page, 2, 'azimuth')).toHaveText('req');
+  await paste(draft(page, 1, 'azimuth'), '10\t7\t8\n20\t8\t9');
+  await page.getByTestId('data-paste-apply').click();
+  await expect.poll(() => lengths(page)).toEqual([[8, 6.5, 11, 7, 1.1, 2.2, 3.3], [4.5, 6], [5, 3, 9.5]]);
+  expect(await batches(page)).toHaveLength(1);
 });

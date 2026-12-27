@@ -173,3 +173,44 @@ function flow(o: OverflowInput, texts: string[][], within: readonly { r: number 
   const { lines } = placePaste(texts, { r0: from, r1: from, c0, c1: c0 }, o.rowCount, o.colKeys.length, false, o.rowTakes, o.lineFits);
   return lines.map(({ r, i }) => ({ line: within.length + i, row: r }));
 }
+
+/** Plan the grid targets before validating individual cell values. */
+export function placeGridPaste(options: Pick<OverflowInput, 'clip' | 'rect' | 'colKeys' | 'rowCount' | 'stash' | 'cutRect'> & {
+  groupOf: OverflowInput['groupOf'] | undefined;
+  unsavedAt: (r: number) => boolean;
+  applicable: (r: number, c: number) => boolean | undefined;
+  pasteGrowsRows: boolean;
+}) {
+  const { clip, rect, colKeys, rowCount, stash: internal, cutRect, groupOf, unsavedAt, applicable, pasteGrowsRows } = options;
+  const colCount = colKeys.length;
+  // External lines flow past rows none of the target columns applies to, and
+  // past rows that cannot hold what the line says (placePaste); the stash
+  // already carries those gaps and maps 1:1.
+  const applies = (r: number, c: number): boolean => {
+    return applicable(r, c) === true;
+  };
+  const rowTakes = (r: number, c0: number, c1: number): boolean => {
+    if (unsavedAt(r) !== unsavedAt(rect.r0)) return false;
+    for (let c = c0; c <= c1; c++) if (applies(r, c)) return true;
+    return false;
+  };
+  const { needs, lineFits } = lineRules({
+    clip, from: rect.r0, c0: rect.c0, rowCount, own: !!internal,
+    takes: (r) => rowTakes(r, rect.c0, rect.c0 + clip.reduce((m, line) => Math.max(m, line.length), 1) - 1),
+    has: (r, c) => applicable(r, c) !== false,
+  });
+  const placed = placePaste(
+    clip, rect, rowCount, colCount, !!pasteGrowsRows, internal ? undefined : rowTakes, internal ? undefined : lineFits,
+  );
+  const { clipped } = placed;
+  let { targets } = placed;
+  if (groupOf) {
+    if (clipped > placed.clippedRows * placed.destCols) return { targets, clipped, tooWide: true };
+    const { inside, overflow } = splitPaste({
+      clip, placed, rect, colKeys, rowCount, stash: internal, cutRect, groupOf, rowTakes, lineFits, needs,
+    });
+    if (overflow) return { targets, clipped, overflow };
+    targets = targets.filter((t) => inside.has(t.row));
+  }
+  return { targets, clipped };
+}

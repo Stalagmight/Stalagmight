@@ -15,7 +15,7 @@ vi.mock('@tanstack/react-virtual', () => ({
   }),
 }));
 vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn(() => Promise.resolve(undefined)) }));
-vi.mock('../../../hooks/useEditingBlocked', () => ({ useEditingBlocked: () => false, isEditingBlockedNow: () => false }));
+vi.mock('../../../hooks/useEditingBlocked', () => ({ useEditingBlocked: () => false, useEditingBlockedNotice: () => null, notifyIfEditingBlocked: () => false, isEditingBlockedNow: () => false }));
 
 import '../../../i18n';
 import { DataWorkspace } from '../DataWorkspace';

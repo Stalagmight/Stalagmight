@@ -2470,6 +2470,7 @@
   "dataWorkspace": {
     "tooWide": "Nothing pasted. The selection extends past the last column.",
     "required": "Required readings cannot be cleared. Only optional fields can be cleared.",
+    "invalidValue": "Enter a valid value.",
     "staged": {
       "title_one": "Staged paste ({{count}} row)",
       "title_other": "Staged paste ({{count}} rows)",

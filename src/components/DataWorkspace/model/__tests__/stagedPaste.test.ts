@@ -32,7 +32,7 @@ function setup(over: Partial<DataViewInput> = {}, ctxOver: Partial<DataModelCtx>
   const ctx = makeCtx(ctxOver);
   const all = buildDataRows(ctx.data, { showLineHeaders: true });
   const view = buildDataView(all, COLUMNS, ctx, {
-    filters: EMPTY_FILTERS, sort: null, collapsedLines: [], search: EMPTY_SEARCH, hiddenColumns: [], columnOrder: [], revealRowKeys: [], ...over,
+    filterRun: 0, sortRun: 0, filters: EMPTY_FILTERS, sort: null, collapsedLines: [], search: EMPTY_SEARCH, hiddenColumns: [], columnOrder: [], revealRowKeys: [], ...over,
   });
   const rowByKey = new Map(all.map((r) => [r.key, r]));
   const rowTypes: RowTypeFilter = over.filters?.rowTypes ?? 'all';
@@ -375,7 +375,7 @@ it('columnsToReveal: the hidden readings a new shot needs, one azimuth is enough
 });
 
 it('placedRowsVersion: a reversed line keeps its row keys, not the stations they stand on', () => {
-  const { ctx, view } = setup({ filters: { ...EMPTY_FILTERS, rowTypes: 'stations', lineIds: [1] } });
+  const { ctx, view } = setup({ filters: { ...EMPTY_FILTERS, rowTypes: 'stations', scope: { groupIds: [], lineIds: [1], heldLineIds: [] } } });
   const reversed = { ...ctx.data, stationIds: ctx.data.stationIds.slice() };
   const own = view.rows.flatMap((r) => (r.kind === 'station' ? [r.g] : []));
   own.forEach((g, i) => (reversed.stationIds[g] = ctx.data.stationIds[own[own.length - 1 - i]!]!));

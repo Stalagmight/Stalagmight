@@ -43,6 +43,7 @@ const CREDIT_FIELD: Partial<Record<DataColumnKey, CreditColumnKey>> = {
 export interface DataEditing {
   onEdit: (rowIndex: number, colKey: string, value: unknown) => void | typeof EDIT_HELD;
   onBatchEdit: (edits: CellEdit[]) => Promise<boolean> | void;
+  reportSkipped: (plan: DataEditPlan) => void;
   onPasteReport: (info: PasteReport) => void;
   cycleKind: (row: ShotRow, dir: 1 | -1) => void;
   openCreditEditor: (row: DataRow, colKey: DataColumnKey, seed: string) => void;

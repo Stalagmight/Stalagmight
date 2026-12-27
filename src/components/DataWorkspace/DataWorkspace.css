@@ -473,12 +473,13 @@
 }
 
 /* A row the paste would add: dashed edges, on the accent's lightest wash. */
-.sg-grid .dw-row-draft .sg-cell,
-.sg-grid .dw-row-draft .sg-gutter {
+.sg-grid .dw-row-append .sg-cell,
+.sg-grid .dw-row-append .sg-gutter {
   border-bottom: 1px dashed color-mix(in srgb, var(--cc-accent) 60%, transparent);
 }
-.sg-grid .dw-row-draft .sg-cell:not(.sg-cell-staged) {
+.sg-grid .dw-row-append .sg-cell:not(.sg-cell-staged) {
   background-color: color-mix(in srgb, var(--cc-accent) 6%, var(--cc-panel));
+}
 /* What a search in the Lines menu matched, inside the names it lists. */
 .dw-lines-menu mark.sg-mark {
   background: var(--cc-accent-30);

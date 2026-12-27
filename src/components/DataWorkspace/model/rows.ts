@@ -34,7 +34,7 @@ const heldRowIdsCache = new WeakMap<SurveyData, string[]>();
 /** What a held paste calls a row (`PastePreviewConfig.rowId`): a station by its
  *  Station ID, since its key is its place in the line and moves on when a shot
  *  is added or deleted before it. */
-export function heldRowId(data: SurveyData, row: DataRow): string {
+export function heldRowId(data: SurveyData, row: DataGridRow): string {
   if (row.kind !== 'station') return row.key;
   let ids = heldRowIdsCache.get(data);
   if (!ids) {

@@ -318,7 +318,7 @@ describe('SpreadsheetGrid Delete on whole rows', () => {
       { key: 'a', header: 'A', getValue: (r) => r.a, editable: true, kind: 'number' },
       { key: 'b', header: 'B', getValue: () => '', editable: true },
     ];
-    const recordPolicy = { group: () => 1, overflow: vi.fn(), invalid: vi.fn(), required: vi.fn() };
+    const recordPolicy = { group: () => 1, overflow: vi.fn(), tooWide: vi.fn(), invalid: vi.fn(), required: vi.fn() };
     const spies = renderMixed({ columns: required, recordPolicy });
     click('cell-2-a');
     fireEvent.contextMenu(screen.getByTestId('cell-2-a'));
