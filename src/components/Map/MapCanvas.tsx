@@ -10,6 +10,7 @@ import {
   isEditableMode,
   isMapReadOnly,
   showsClosureAdjustedNotice,
+  type Selection,
 } from '../../store/uiStore';
 import { pickUIKeys, type UIStoreState } from '../../store/uiSelectKeys';
 import { selectComputeGate, useGasPlanStore } from '../../store/gasPlanStore';
@@ -66,6 +67,7 @@ import CommentOverlay from './CommentOverlay';
 import MoveCommentCursorTag from './MoveCommentCursorTag';
 import { installPanZoomDebug } from './panZoomDebug';
 import { createMap } from './createMap';
+import { CameraFraming, EDGE_ROOM_PX, type KeptOnScreen, type LngLatPair, type MapPath } from './cameraFraming';
 import { MapUnavailable } from './MapUnavailable';
 import { getMapThemeColors } from '../../utils/themeColors';
 import { formatFixed } from '../../i18n/format';
@@ -75,6 +77,7 @@ import { useCurrentAdjustmentReport } from '../../hooks/useCurrentAdjustmentRepo
 import { useIssueRenderInput } from './useIssueDisplay';
 import { useSpeleoStore, selectSpeleoReadOnly } from '../../store/speleoStore';
 import { useNetworkStore } from '../../store/networkStore';
+import { useDataWorkspaceStore } from '../DataWorkspace/store';
 import { FEATURE_ID_STRIDE } from '../../utils/ids';
 import { debugLog } from '../../utils/debugLog';
 import { TOAST_KEYS } from '../../utils/toastKeys';
@@ -294,6 +297,8 @@ const MAP_CANVAS_UI_KEYS = [
   'clearZoomToLineRequest',
   'requestPanToShot',
   'clearPanToShotRequest',
+  'requestReveal',
+  'clearRevealRequest',
   'requestCenterOnStation',
   'clearCenterOnStationRequest',
   'requestCenterOnShot',
@@ -312,6 +317,9 @@ function MapCanvas() {
   const mapContainer = useRef<HTMLDivElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
   const surveyLayerRef = useRef<SurveyLayer | null>(null);
+  const framingRef = useRef<CameraFraming | null>(null);
+  /** What a resize must keep on the map; reads the current render's data. */
+  const keptOnScreenRef = useRef<() => KeptOnScreen | null>(() => null);
   const mapInteractionSequenceRef = useRef(0);
   const originMarkerRef = useRef<maplibregl.Marker | null>(null);
   const gasOriginMarkerRef = useRef<maplibregl.Marker | null>(null);
@@ -350,6 +358,7 @@ function MapCanvas() {
   const pendingZoomToLineRef = useRef<number | readonly number[] | null>(null);
   // Pending pan-to-shot request (stored when map not loaded, processed when it loads)
   const pendingPanToShotRef = useRef<{ lineId: number; shotId: number } | null>(null);
+  const pendingRevealRef = useRef<Selection | null>(null);
   // Pending center-on-station request (stored when map not loaded, processed when it loads)
   const pendingCenterOnStationRef = useRef<StationRef | null>(null);
   // Pending center-on-shot request (stored when map not loaded, processed when it loads)
@@ -573,6 +582,8 @@ function MapCanvas() {
     clearZoomToLineRequest,
     requestPanToShot,
     clearPanToShotRequest,
+    requestReveal,
+    clearRevealRequest,
     requestCenterOnStation,
     clearCenterOnStationRequest,
     requestCenterOnShot,
@@ -1689,6 +1700,10 @@ function MapCanvas() {
       return;
     }
     map.current = created;
+    framingRef.current = new CameraFraming(created, {
+      kept: () => keptOnScreenRef.current(),
+      hidden: () => useUIStore.getState().appMode === 'data' && !useDataWorkspaceStore.getState().mapPaneOpen,
+    });
 
     // Optional MapLibre instrumentation; inert unless VITE_DEBUG_MACOS_LOCKUP
     // is set at build time. See docs/debugging-macos-pan-zoom.md.
@@ -1778,6 +1793,8 @@ function MapCanvas() {
       // clears only, no map/worker work, so it doesn't reintroduce the freeze.
       surveyLayerRef.current?.releaseVtRegistry();
       surveyLayerRef.current = null;
+      framingRef.current?.dispose();
+      framingRef.current = null;
       const tA = performance.now();
       map.current?.remove();
       const tB = performance.now();
@@ -3168,15 +3185,23 @@ function MapCanvas() {
   // sized to exclude the side panels), so no panel offsets are needed - adding
   // them double-counts the panel widths and squeezes the fit (see #64).
   const calcPadding = useCallback((container: HTMLElement) => {
-    const marginX = Math.max(useUIStore.getState().appMode === 'data' ? 56 : 0, Math.round(container.clientWidth * 0.1));
+    const marginX = Math.max(useUIStore.getState().appMode === 'data' ? EDGE_ROOM_PX : 0, Math.round(container.clientWidth * 0.1));
     const marginY = Math.round(container.clientHeight * 0.1);
     return { top: marginY, bottom: marginY, left: marginX, right: marginX };
   }, []);
 
+  /** Animation length of the app's own camera moves (Settings > Map). */
+  const cameraMs = config && !config.map.animation.enabled ? 0 : (config?.map.animation.duration ?? 300);
+
+  // Every move below runs inside CameraFraming.frame, which can run it again when
+  // the pane changes size: what depends on the size belongs inside the move,
+  // what depends on the live camera outside it.
+
   // Fit to survey bounds using transformed coordinates
   const fitToBounds = useCallback((options?: { snap?: boolean }) => {
     // Frame the *active* (drawn) geometry - adjusted in the closure-adjusted view.
-    if (!map.current) return;
+    const currentMap = map.current;
+    if (!currentMap) return;
 
     // Prefer the SoA `stationCoords` typed array (stride-3 [x,y,z,…]) so the
     // fit computes X/Y bounds without materializing the ~89k-object lazy
@@ -3198,185 +3223,138 @@ function MapCanvas() {
     const sw = metersToMapCoords(bounds.minX, bounds.minY, gpsOrigin);
     const ne = metersToMapCoords(bounds.maxX, bounds.maxY, gpsOrigin);
 
-    // Reset padding to avoid MapLibre accumulation bug
-    map.current.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
-
-    // Calculate 10% padding based on container size (no panel offsets)
-    const container = map.current.getContainer();
-    const padding = calcPadding(container);
-
-    // Respect the configured animation speed (matches fitToLine / center moves).
-    // `snap` forces an instant jump regardless of the setting.
-    const animationConfig = config?.map.animation;
-    const animationDuration = animationConfig && !animationConfig.enabled ? 0 : (animationConfig?.duration ?? 300);
-
-    // Use MapLibre's fitBounds with percentage-based padding
-    map.current.fitBounds([sw, ne], {
-      padding,
-      maxZoom: 20,
-      ...(options?.snap ? { animate: false } : { duration: animationDuration }),
+    // `snap` forces an instant jump regardless of the animation setting.
+    framingRef.current?.frame(options?.snap ? 0 : cameraMs, (duration) => {
+      currentMap.fitBounds([sw, ne], { padding: calcPadding(currentMap.getContainer()), maxZoom: 20, duration });
     });
-  }, [activeStations, activeSurveyData, gpsOrigin, calcPadding, config, project?.lines]);
+  }, [activeStations, activeSurveyData, gpsOrigin, calcPadding, cameraMs, project?.lines]);
 
-  // Fit to a specific line's bounds, or several lines' together (a Section, #327)
+  /**
+   * The stations that frame these lines, as runs joined by drawn shots, plus
+   * zero-datum stations; all of their stations when no shot is drawn. A hidden
+   * connector or a station only a hidden shot touches shouldn't inflate the
+   * bounds and shrink the line; a *visible* one must be included, or it could be
+   * left off-screen. Jumps and References are independent toggles, so this is
+   * per-kind.
+   */
+  const framedStations = useCallback(
+    (lineIds: readonly number[]) => {
+      const lineStations = getStationsForLines(activeStations, new Set(lineIds));
+      const runs: (typeof lineStations)[] = [];
+      for (const lineId of lineIds) {
+        const meta = activeSurveyData && findLineById(activeSurveyData.lines, lineId);
+        const shots = meta ? [] : (findLineById(project?.lines, lineId)?.shots ?? []);
+        const shotCount = meta?.shotCount ?? shots.length;
+        let run: typeof lineStations | null = null;
+        for (let i = 0; i < shotCount; i++) {
+          const kind = meta ? shotKindFromFlags(activeSurveyData.shotFlags[meta.shotOffset + i]!) : shots[i]!.kind;
+          const from = findStation(activeStations, lineId, i);
+          const to = findStation(activeStations, lineId, i + 1);
+          if (!from || !to || !isShotKindVisible(kind, showShots, showJumps, showReferenceShots)) run = null;
+          else if (run) run.push(to);
+          else runs.push((run = [from, to]));
+        }
+      }
+      for (const s of lineStations) if (s.is_zero_datum) runs.push([s]);
+      return runs.length > 0 ? runs : [lineStations];
+    },
+    [activeStations, activeSurveyData, project?.lines, showShots, showJumps, showReferenceShots]
+  );
+
+  // Fit to a specific line's bounds, or several lines' together (a Section).
+  // `atMostZoom` fits at once and never zooms in past it (a resize re-framing a line).
   const fitToLine = useCallback(
-    (lineIds: number | readonly number[]) => {
-      if (!map.current || !config) return;
-      const ids = new Set(typeof lineIds === 'number' ? [lineIds] : lineIds);
-
-      // Filter stations belonging to these lines via cached line-station index
-      const lineStations = getStationsForLines(activeStations, ids);
+    (lineIds: number | readonly number[], atMostZoom?: number) => {
+      const currentMap = map.current;
+      if (!currentMap || !config) return;
+      const fitStations = framedStations(typeof lineIds === 'number' ? [lineIds] : lineIds).flat();
 
       // Empty line: nothing to zoom to
-      if (lineStations.length === 0) {
-        return;
-      }
+      if (fitStations.length === 0) return;
 
-      // Fit to *rendered* geometry: endpoints of drawn shots plus zero-datum
-      // stations, falling back to all stations when nothing matches. A hidden
-      // connector or a station only a hidden shot touches shouldn't inflate the
-      // bounds and shrink the line; a *visible* one must be included, or it
-      // could be left off-screen. Jumps and References are independent toggles
-      // (#27), so this is per-kind - judging both by the reference toggle alone
-      // got it backwards in each direction.
-      const byIndex = new Map<string, (typeof lineStations)[number]>();
-      for (const s of lineStations) byIndex.set(`${s.station_ref.line_id}:${s.station_ref.station_index}`, s);
-      const rendered: typeof lineStations = [];
-      const seenIdx = new Set<string>();
-      const includeIdx = (lineId: number, idx: number) => {
-        const key = `${lineId}:${idx}`;
-        if (seenIdx.has(key)) return;
-        const st = byIndex.get(key);
-        if (st) {
-          rendered.push(st);
-          seenIdx.add(key);
-        }
-      };
-      for (const lineId of ids) {
-        const meta = findLineById(activeSurveyData?.lines, lineId);
-        if (meta && activeSurveyData) {
-          for (let i = 0; i < meta.shotCount; i++) {
-            const kind = shotKindFromFlags(activeSurveyData.shotFlags[meta.shotOffset + i]!);
-            if (!isShotKindVisible(kind, showShots, showJumps, showReferenceShots)) continue;
-            includeIdx(meta.id, i);
-            includeIdx(meta.id, i + 1);
-          }
-          continue;
-        }
-        const line = findLineById(project?.lines, lineId);
-        if (!line) continue;
-        line.shots.forEach((shot, i) => {
-          if (!isShotKindVisible(shot.kind, showShots, showJumps, showReferenceShots)) return;
-          includeIdx(line.id, i);
-          includeIdx(line.id, i + 1);
-        });
-      }
-      for (const s of lineStations) {
-        if (s.is_zero_datum) includeIdx(s.station_ref.line_id, s.station_ref.station_index);
-      }
-      const fitStations = rendered.length > 0 ? rendered : lineStations;
-
-      // Stop any running animation before starting a new one
-      map.current.stop();
-
-      // Reset padding to avoid MapLibre accumulation bug
-      map.current.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
-
-      // Get animation config
-      const animationConfig = config.map.animation;
-      const animationDuration = animationConfig.enabled ? animationConfig.duration : 0;
-
-      // Padding: 10% margins only. The map container is the central flex
-      // column, so it already excludes the side panels - adding the panel
-      // widths here double-counts and squeezes the line into a sliver
-      // (e.g. a 730px map minus 250+300px panels left ~34px usable). Matches
-      // fitToBounds.
-      const container = map.current.getContainer();
-      const padding = calcPadding(container);
-
-      // Single station: center at point_zoom level
-      if (fitStations.length === 1) {
-        const station = fitStations[0]!;
-        const mapCoords = metersToMapCoords(station.coordinates.x, station.coordinates.y, gpsOrigin);
-
-        map.current.easeTo({
-          center: mapCoords as [number, number],
-          zoom: animationConfig.point_zoom,
-          duration: animationDuration,
-          padding,
-        });
-        return;
-      }
-
-      // Multiple stations: calculate bounds and fit
-      const coords = fitStations.map((s) => s.coordinates);
-      const bounds = getBounds(coords);
-
-      // Handle zero-area bounds (all stations at same XY) like single-station case
-      if (bounds.minX === bounds.maxX && bounds.minY === bounds.maxY) {
-        const mapCoords = metersToMapCoords(bounds.minX, bounds.minY, gpsOrigin);
-        map.current.easeTo({
-          center: mapCoords as [number, number],
-          zoom: animationConfig.point_zoom,
-          duration: animationDuration,
-          padding,
-        });
-        return;
-      }
-
+      const bounds = getBounds(fitStations.map((s) => s.coordinates));
       // Transform bounds to map coordinates (pass gpsOrigin for satellite alignment)
       const sw = metersToMapCoords(bounds.minX, bounds.minY, gpsOrigin);
       const ne = metersToMapCoords(bounds.maxX, bounds.maxY, gpsOrigin);
+      // One station, or all of them at the same XY: no area to fit.
+      const isPoint = bounds.minX === bounds.maxX && bounds.minY === bounds.maxY;
 
-      // Always fit the line's bounds. fitBounds depends only on the bounds,
-      // padding and container - not the live (possibly mid-animation) camera -
-      // so rapidly clicking between different lines can't drift the zoom.
-      // (The previous skip-zoom-in heuristic read the transitional camera via
-      // map.project() and accumulated across interrupted animations.) Re-fitting
-      // an already-framed line is idempotent (same target zoom).
-      map.current.fitBounds([sw, ne], {
-        padding,
-        linear: true,
-        duration: animationDuration,
-        maxZoom: config.map.zoom_max ?? 22,
+      framingRef.current?.frame(atMostZoom === undefined ? cameraMs : 0, (duration) => {
+        if (isPoint) {
+          currentMap.easeTo({ center: sw, zoom: atMostZoom ?? config.map.animation.point_zoom, duration });
+          return;
+        }
+        // Always fit the line's bounds. fitBounds depends only on the bounds,
+        // padding and container - not the live (possibly mid-animation) camera -
+        // so rapidly clicking between different lines can't drift the zoom, and
+        // re-fitting an already-framed line is idempotent (same target zoom).
+        //
+        // Padding: margins only. The map container is the central flex column,
+        // so it already excludes the side panels. Matches fitToBounds.
+        currentMap.fitBounds([sw, ne], {
+          padding: calcPadding(currentMap.getContainer()),
+          linear: true,
+          duration,
+          maxZoom: atMostZoom ?? config.map.zoom_max ?? 22,
+        });
       });
     },
-    [activeStations, activeSurveyData, project?.lines, config, gpsOrigin, showShots, showJumps, showReferenceShots, calcPadding]
+    [framedStations, config, cameraMs, gpsOrigin, calcPadding]
   );
 
-  // Pan to a shot's midpoint (used when double-clicking a row in DataTable)
-  const panToShotMidpoint = useCallback(
-    (lineId: LineId, shotId: ShotId) => {
-      if (!map.current || !config || !project) return;
-
+  /** A shot's two ends in map coordinates, or null when the shot is not there. */
+  const shotEnds = useCallback(
+    (lineId: LineId, shotId: ShotId): [LngLatPair, LngLatPair] | null => {
+      if (!project) return null;
       const shotIndex =
         activeSurveyData && findLineById(activeSurveyData.lines, lineId)
           ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
           : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
-      if (shotIndex === null || shotIndex === -1) return;
-      const fromStation = findStation(activeStations, lineId, shotIndex);
-      const toStation = findStation(activeStations, lineId, shotIndex + 1);
-
-      if (!fromStation || !toStation) return;
-
-      // Calculate midpoint in project coordinates (meters)
-      const midpointX = (fromStation.coordinates.x + toStation.coordinates.x) / 2;
-      const midpointY = (fromStation.coordinates.y + toStation.coordinates.y) / 2;
-
-      // Convert to map coordinates
-      const mapCoords = metersToMapCoords(midpointX, midpointY, gpsOrigin);
-
-      // Get animation config
-      const animationConfig = config.map.animation;
-      const animationDuration = animationConfig.enabled ? animationConfig.duration : 0;
-
-      // Pan to the midpoint with smooth animation
-      map.current.easeTo({
-        center: mapCoords as [number, number],
-        duration: animationDuration,
-      });
+      if (shotIndex === null || shotIndex === -1) return null;
+      const from = findStation(activeStations, lineId, shotIndex);
+      const to = findStation(activeStations, lineId, shotIndex + 1);
+      if (!from || !to) return null;
+      return [
+        metersToMapCoords(from.coordinates.x, from.coordinates.y, gpsOrigin),
+        metersToMapCoords(to.coordinates.x, to.coordinates.y, gpsOrigin),
+      ];
     },
-    [project, activeStations, activeSurveyData, config, gpsOrigin]
+    [project, activeStations, activeSurveyData, gpsOrigin]
+  );
+
+  const stationPoint = useCallback(
+    (ref: StationRef): LngLatPair | null => {
+      const station = findStation(activeStations, ref.line_id, ref.station_index);
+      return station ? metersToMapCoords(station.coordinates.x, station.coordinates.y, gpsOrigin) : null;
+    },
+    [activeStations, gpsOrigin]
+  );
+
+  /** Move the camera onto a point, at `zoom` or the current one. False without a target. */
+  const centerOn = useCallback(
+    (center: LngLatPair | null, zoom?: number): boolean => {
+      const currentMap = map.current;
+      if (!currentMap || !config || !center) return false;
+      framingRef.current?.frame(cameraMs, (duration) => {
+        currentMap.easeTo({ center, ...(zoom !== undefined ? { zoom } : {}), duration });
+      });
+      return true;
+    },
+    [config, cameraMs]
+  );
+
+  const shotMidpoint = useCallback(
+    (lineId: LineId, shotId: ShotId): LngLatPair | null => {
+      const ends = shotEnds(lineId, shotId);
+      return ends && [(ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2];
+    },
+    [shotEnds]
+  );
+
+  // Pan to a shot's midpoint (used when double-clicking a row in DataTable)
+  const panToShotMidpoint = useCallback(
+    (lineId: LineId, shotId: ShotId) => centerOn(shotMidpoint(lineId, shotId)),
+    [centerOn, shotMidpoint]
   );
 
   // Progressive zoom-in centered on a shot's midpoint: each call recenters and
@@ -3384,109 +3362,63 @@ function MapCanvas() {
   // button (#57) - clicking repeatedly closes in on the problematic shot.
   const zoomToShotMidpoint = useCallback(
     (lineId: LineId, shotId: ShotId) => {
-      if (!map.current || !config || !project) return;
-      const shotIndex =
-        activeSurveyData && findLineById(activeSurveyData.lines, lineId)
-          ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
-          : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
-      if (shotIndex === null || shotIndex === -1) return;
-      const fromStation = findStation(activeStations, lineId, shotIndex);
-      const toStation = findStation(activeStations, lineId, shotIndex + 1);
-      if (!fromStation || !toStation) return;
-      const midpointX = (fromStation.coordinates.x + toStation.coordinates.x) / 2;
-      const midpointY = (fromStation.coordinates.y + toStation.coordinates.y) / 2;
-      const mapCoords = metersToMapCoords(midpointX, midpointY, gpsOrigin);
-      const currentZoom = map.current.getZoom();
-      const targetZoom = Math.min(zoomMax, currentZoom + zoomStep);
-      const animationConfig = config.map.animation;
-      const animationDuration = animationConfig.enabled ? animationConfig.duration : 0;
-      map.current.easeTo({
-        center: mapCoords as [number, number],
-        zoom: targetZoom,
-        duration: animationDuration,
-      });
+      if (map.current) centerOn(shotMidpoint(lineId, shotId), Math.min(zoomMax, map.current.getZoom() + zoomStep));
     },
-    [project, activeStations, activeSurveyData, config, gpsOrigin, zoomMax, zoomStep],
+    [centerOn, shotMidpoint, zoomMax, zoomStep],
   );
 
-  // Center on a station (used by DetailLink)
-  // Returns true if centering was performed, false if prerequisites not met
+  // Center on a station, or on a shot's midpoint, at point_zoom (used by DetailLink
+  // and Data's Show on map). False when there is nothing to center on yet.
+  const pointZoom = config?.map.animation.point_zoom;
   const fitToStation = useCallback(
-    (stationRef: StationRef): boolean => {
-      if (!map.current || !config) return false;
-
-      const station = findStation(activeStations, stationRef.line_id, stationRef.station_index);
-      if (!station) return false;
-
-      // Stop any running animation before starting a new one
-      map.current.stop();
-
-      // Reset padding to avoid MapLibre accumulation bug (follows fitToLine pattern)
-      map.current.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
-
-      // Convert to map coordinates
-      const mapCoords = metersToMapCoords(station.coordinates.x, station.coordinates.y, gpsOrigin);
-
-      // Get animation config
-      const animationConfig = config.map.animation;
-      const animationDuration = animationConfig.enabled ? animationConfig.duration : 0;
-
-      // Center on the station using point_zoom (single point centering, no padding needed)
-      map.current.easeTo({
-        center: mapCoords as [number, number],
-        zoom: animationConfig.point_zoom,
-        duration: animationDuration,
-      });
-
-      return true;
-    },
-    [activeStations, config, gpsOrigin]
+    (stationRef: StationRef): boolean => centerOn(stationPoint(stationRef), pointZoom),
+    [centerOn, stationPoint, pointZoom]
   );
-
-  // Center on a shot's midpoint (used by DetailLink)
-  // Returns true if centering was performed, false if prerequisites not met
   const fitToShot = useCallback(
-    (lineId: LineId, shotId: ShotId): boolean => {
-      if (!map.current || !config || !project) return false;
-
-      const shotIndex =
-        activeSurveyData && findLineById(activeSurveyData.lines, lineId)
-          ? findShotIndexInSurvey(activeSurveyData, lineId, shotId)
-          : (findLineById(project.lines, lineId)?.shots.findIndex((s) => s.id === shotId) ?? -1);
-      if (shotIndex === null || shotIndex === -1) return false;
-      const fromStation = findStation(activeStations, lineId, shotIndex);
-      const toStation = findStation(activeStations, lineId, shotIndex + 1);
-
-      if (!fromStation || !toStation) return false;
-
-      // Stop any running animation before starting a new one
-      map.current.stop();
-
-      // Reset padding to avoid MapLibre accumulation bug (follows fitToLine pattern)
-      map.current.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
-
-      // Calculate midpoint in project coordinates (meters)
-      const midpointX = (fromStation.coordinates.x + toStation.coordinates.x) / 2;
-      const midpointY = (fromStation.coordinates.y + toStation.coordinates.y) / 2;
-
-      // Convert to map coordinates
-      const mapCoords = metersToMapCoords(midpointX, midpointY, gpsOrigin);
-
-      // Get animation config
-      const animationConfig = config.map.animation;
-      const animationDuration = animationConfig.enabled ? animationConfig.duration : 0;
-
-      // Center on the shot midpoint using point_zoom (single point centering, no padding needed)
-      map.current.easeTo({
-        center: mapCoords as [number, number],
-        zoom: animationConfig.point_zoom,
-        duration: animationDuration,
-      });
-
-      return true;
-    },
-    [project, activeStations, activeSurveyData, config, gpsOrigin]
+    (lineId: LineId, shotId: ShotId): boolean => centerOn(shotMidpoint(lineId, shotId), pointZoom),
+    [centerOn, shotMidpoint, pointZoom]
   );
+
+  /** What a selection covers on the map. */
+  const selectionPath = useCallback(
+    (sel: Selection): MapPath => {
+      if (sel.type === 'station') {
+        const point = sel.stationRef ? stationPoint(sel.stationRef) : null;
+        return point ? [[point]] : [];
+      }
+      if (sel.lineId === undefined) return [];
+      if (sel.type === 'shot') {
+        const ends = sel.shotId !== undefined ? shotEnds(sel.lineId, sel.shotId) : null;
+        return ends ? [ends] : [];
+      }
+      return framedStations([sel.lineId]).map((run) =>
+        run.map((s) => metersToMapCoords(s.coordinates.x, s.coordinates.y, gpsOrigin)),
+      );
+    },
+    [stationPoint, shotEnds, framedStations, gpsOrigin]
+  );
+
+  /** Bring a selection onto the map at the current zoom: a station or a shot's
+   *  midpoint is centered, a line moves the map only when none of it shows. */
+  const revealSelection = useCallback(
+    (sel: Selection) => {
+      if (sel.type === 'station') centerOn(sel.stationRef ? stationPoint(sel.stationRef) : null);
+      else if (sel.type === 'line') framingRef.current?.reveal(selectionPath(sel), cameraMs);
+      else if (sel.lineId !== undefined && sel.shotId !== undefined) panToShotMidpoint(sel.lineId, sel.shotId);
+    },
+    [centerOn, stationPoint, selectionPath, cameraMs, panToShotMidpoint]
+  );
+
+  // Data's map pane is resized all the time (opened beside the table, dragged,
+  // squeezed by a dock), and there the selection is what the map is for.
+  keptOnScreenRef.current = () => {
+    const { appMode: mode, selection: selected } = useUIStore.getState();
+    if (mode !== 'data' || !selected) return null;
+    const path = selectionPath(selected);
+    if (selected.type !== 'line' || selected.lineId === undefined) return { path };
+    const { lineId } = selected;
+    return { path, refit: () => fitToLine(lineId, map.current?.getZoom()) };
+  };
 
   // Fit to bounds when requested (e.g., after import)
   useEffect(() => {
@@ -3564,6 +3496,24 @@ function MapCanvas() {
       panToShotMidpoint(lineId, shotId);
     }
   }, [mapLoaded, panToShotMidpoint]);
+
+  // Reveal a selection when requested (Data's map pane following the active row)
+  useEffect(() => {
+    if (requestReveal !== null) {
+      clearRevealRequest();
+      if (mapLoaded) revealSelection(requestReveal);
+      else pendingRevealRef.current = requestReveal;
+    }
+  }, [requestReveal, mapLoaded, clearRevealRequest, revealSelection]);
+
+  // Process pending reveal request when map loads
+  useEffect(() => {
+    if (mapLoaded && pendingRevealRef.current !== null) {
+      const sel = pendingRevealRef.current;
+      pendingRevealRef.current = null;
+      revealSelection(sel);
+    }
+  }, [mapLoaded, revealSelection]);
 
   // Center on station when requested (e.g., from DetailLink click)
   useEffect(() => {

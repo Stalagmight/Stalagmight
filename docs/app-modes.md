@@ -83,7 +83,17 @@ false, so the map column is always the same element.
   width minus `DATA_WORKSPACE_MIN_WIDTH`) for display only - the stored width is the
   user's, and a wider window gives it back. A drag lives in local state and reaches
   the store once, on release; the keyboard writes on a 300 ms trailing debounce.
-  MapLibre follows the container size itself.
+- **What the pane shows**: the row the table is on. **Show on map** centres a
+  station or a shot and fits a line. Opening the pane, entering Data with the pane
+  open, or switching Follow on brings the active row onto the map at the current
+  zoom, whether or not it is selected already; after that Follow pans to each new
+  active row. With Follow off the pane opens where the map was left. No resize (the
+  splitter, the window, a dock) pushes a selection that was on the map off it; the
+  size of the map hidden under a closed pane does not count. The mechanism is in
+  [map-renderer.md](map-renderer.md#camera-moves).
+- **Entering Data** starts on the row of whatever was selected since Data was last
+  shown (Open in Survey counts as selecting its row), so the table and the map
+  agree. Open in Data and Back to Data name their own row, which wins.
 - Closing the pane (or entering Data with it closed) drops a mutating tool back to
   Select (`Toolbar`), so reopening never resumes a half-done gesture.
 - Flows that need what Data does not show switch to Survey first:

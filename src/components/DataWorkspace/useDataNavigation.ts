@@ -14,7 +14,6 @@ import type { DataModel } from './DataModelContext';
 import type { DataColumnKey, DataRow, DataView } from './types';
 import { rowFullName } from './model/rowNames';
 import { parseRowKey, lineRowKey, shotRowKey, stationRowKey, type ParsedRowKey } from './model/rows';
-import { shotKeyAt } from './model/links';
 
 export interface DataNav {
   /** Focus a row; a row the filters hide is revealed (and marked) first. */
@@ -88,7 +87,10 @@ function centerOn(row: DataRow | ParsedRowKey): void {
 export function openRowInSurvey(rowKey: string, beforeSelect?: (sel: Selection) => void): Selection | null {
   const parsed = parseRowKey(rowKey);
   if (!parsed) return null;
-  useDataWorkspaceStore.getState().setReturnToData({ rowKey });
+  const store = useDataWorkspaceStore.getState();
+  // The row is what the table is on from here, whichever way Data is entered again.
+  store.setActiveRowKey(rowKey);
+  store.setReturnToData({ rowKey });
   const ui = useUIStore.getState();
   ui.setAppMode('survey');
   const sel = selectionForRow(parsed);
@@ -100,11 +102,13 @@ export function openRowInSurvey(rowKey: string, beforeSelect?: (sel: Selection) 
 }
 
 const FOLLOW_THROTTLE_MS = 160;
-/** A pane that just opened is still being laid out and MapLibre resizes its
- *  canvas on the next observer tick; panning before that centres the row on
- *  the OLD (full-width) viewport, i.e. at the pane's right edge. Same settle
- *  idea as LINE_FOCUS_REFIT_DELAY_MS in SingleSystemView. */
-const PANE_OPEN_SETTLE_MS = 320;
+
+/**
+ * What Data was left with. A selection or a focus request that differs on the
+ * way back in was made outside. Module-level, like the state it describes: the
+ * workspace unmounts whenever another mode is shown.
+ */
+let leftWith: { selection: Selection | null; focusNonce: number | undefined } = { selection: null, focusNonce: undefined };
 
 export function useDataNavigation(
   model: DataModel | null,
@@ -134,21 +138,37 @@ export function useDataNavigation(
     else store.revealAndFocus(req);
   }, []);
 
+  // ── Map follow: active row -> map selection + pan (throttled) ───────────
+  const followTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** `reveal`: the pane just opened or Follow was just switched on, so the row
+   *  is brought onto the map even when it is selected already. */
+  const pendingFollow = useRef<{ key: string; reveal: boolean } | null>(null);
+  const lastFollowAt = useRef(0);
+  /** A selection made outside the table and the row focused for it. While the
+   *  table stays on that row, following it must not select it: that would
+   *  collapse a multi-selection, or turn a line into its station 0. */
+  const standIn = useRef<{ key: string; selection: Selection } | null>(null);
+  const cancelFollow = useCallback(() => {
+    if (followTimer.current) clearTimeout(followTimer.current);
+    followTimer.current = null;
+    pendingFollow.current = null;
+  }, []);
+
   const showOnMap = useCallback(
     (row: DataRow) => {
       const st = useDataWorkspaceStore.getState();
-      // The row becomes the active row first: opening the pane follows the
-      // active row, and following a different (stale) one would override the
-      // selection made here.
-      if (row.kind !== 'line') {
-        st.setActiveRowKey(row.key);
-        st.requestFocus({ rowKey: row.key });
-      }
+      // A line's header too: whatever is on the map is the row the table is on,
+      // so the pane, opened again, comes back to it.
+      st.setActiveRowKey(row.key);
+      st.requestFocus({ rowKey: row.key });
       st.setMapPaneOpen(true);
       select(row);
       centerOn(row);
+      // The writes above queued a follow, which pans at the current zoom and
+      // would take over from the move just asked for.
+      cancelFollow();
     },
-    [select],
+    [select, cancelFollow],
   );
 
   const openInSurvey = useCallback((row: DataRow) => {
@@ -170,44 +190,38 @@ export function useDataNavigation(
     useDataWorkspaceStore.getState().setFilters({ lineIds: [lineId] });
   }, []);
 
-  // ── Map follow: active row -> map selection + pan (throttled) ───────────
-  const followTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingFollow = useRef<string | null>(null);
-  const lastFollowAt = useRef(0);
-  /** The row a map selection just focused: following it would echo the
-   *  selection back (collapsing a multi-selection, turning a line into its
-   *  station 0) and pan a map the user is already looking at. */
-  const fromMap = useRef<string | null>(null);
-  const cancelFollow = useCallback(() => {
-    if (followTimer.current) clearTimeout(followTimer.current);
-    followTimer.current = null;
-    pendingFollow.current = null;
-  }, []);
   const runFollow = useCallback(() => {
     followTimer.current = null;
-    const key = pendingFollow.current;
+    const pending = pendingFollow.current;
     pendingFollow.current = null;
-    // Data was left inside the throttle / settle window: the map now belongs
-    // to another mode, and selecting or panning it would act there.
-    if (useUIStore.getState().appMode !== 'data') return;
+    // Data was left inside the throttle window: the map now belongs to another
+    // mode, and selecting or panning it would act there.
+    if (!pending || useUIStore.getState().appMode !== 'data') return;
+    const { key, reveal } = pending;
     const m = modelRef.current;
-    const row = key ? m?.rowByKey.get(key) : undefined;
+    const row = m?.rowByKey.get(key);
     if (!row || !m) return;
-    const echo = fromMap.current === key;
-    fromMap.current = null;
     const ui = useUIStore.getState();
-    if (echo || ui.multiSelection.length > 1 || rowKeyForSelection(ui.selection, m, viewRef.current) === key) return;
+    // The row is where the selection already is.
+    const same =
+      ui.selection !== null &&
+      ((standIn.current?.key === key && standIn.current.selection === ui.selection) ||
+        rowKeyForSelection(ui.selection, m, viewRef.current) === key);
+    const keepSelection = same || ui.multiSelection.length > 1;
+    if (keepSelection && !reveal) return;
     lastFollowAt.current = Date.now();
-    select(row);
-    // Pan, never zoom: the user keeps the zoom they chose. A station pans to
-    // the shot that leaves it (or arrives, at a line end).
-    if (row.kind === 'shot') ui.triggerPanToShot(row.lineId, row.shotId);
-    else if (row.kind === 'station') {
-      const key2 = shotKeyAt(m.ctx, row.lineId, row.stationIndex) ?? shotKeyAt(m.ctx, row.lineId, row.stationIndex - 1);
-      const shot = key2 ? m.rowByKey.get(key2) : undefined;
-      if (shot?.kind === 'shot') ui.triggerPanToShot(shot.lineId, shot.shotId);
-    }
+    if (!keepSelection) select(row);
+    ui.triggerReveal(same && ui.selection ? ui.selection : selectionForRow(row));
   }, [select]);
+  const queueFollow = useCallback(
+    (key: string, reveal: boolean) => {
+      pendingFollow.current = { key, reveal: reveal || (pendingFollow.current?.reveal ?? false) };
+      if (followTimer.current) return;
+      const wait = Math.max(0, FOLLOW_THROTTLE_MS - (Date.now() - lastFollowAt.current));
+      followTimer.current = setTimeout(runFollow, wait);
+    },
+    [runFollow],
+  );
 
   useEffect(() => {
     let prevKey = useDataWorkspaceStore.getState().activeRowKey;
@@ -221,6 +235,7 @@ export function useDataNavigation(
       const followOn = s.mapFollow && !prevFollow;
       prevOpen = s.mapPaneOpen;
       prevFollow = s.mapFollow;
+      if (s.activeRowKey !== standIn.current?.key && s.activeRowKey !== prevKey) standIn.current = null;
       // Nothing left to follow - the pane closed, Follow went off, or the
       // active row was cleared (a project reset does that, see projectReset):
       // a follow still waiting would pan to a row that is no longer the user's,
@@ -230,26 +245,28 @@ export function useDataNavigation(
         cancelFollow();
         return;
       }
-      if (s.activeRowKey === prevKey && !opened && !followOn) return;
+      const reveal = opened || followOn;
+      if (s.activeRowKey === prevKey && !reveal) return;
       prevKey = s.activeRowKey;
-      pendingFollow.current = s.activeRowKey;
-      // A just-opened pane is still resizing: pan once it has settled.
-      if (opened) {
-        if (followTimer.current) clearTimeout(followTimer.current);
-        followTimer.current = setTimeout(runFollow, PANE_OPEN_SETTLE_MS);
-        return;
-      }
-      if (followTimer.current) return;
-      const wait = Math.max(0, FOLLOW_THROTTLE_MS - (Date.now() - lastFollowAt.current));
-      followTimer.current = setTimeout(runFollow, wait);
+      queueFollow(s.activeRowKey, reveal);
     });
     return () => {
       unsub();
       cancelFollow();
     };
-  }, [runFollow, cancelFollow]);
+  }, [queueFollow, cancelFollow]);
 
   // ── Map selection -> focus its row ──────────────────────────────────────
+  const focusSelected = useCallback(
+    (selection: Selection) => {
+      const m = modelRef.current;
+      const key = rowKeyForSelection(selection, m, viewRef.current);
+      if (!key || !m?.rowByKey.has(key) || useDataWorkspaceStore.getState().activeRowKey === key) return;
+      standIn.current = { key, selection };
+      goToRow(key);
+    },
+    [goToRow],
+  );
   useEffect(() => {
     return useUIStore.subscribe((s, prev) => {
       if (s.selection === prev.selection || !s.selection) return;
@@ -258,13 +275,36 @@ export function useDataNavigation(
       // switch that selects on its way out): a request now would sit in the
       // store and jump the grid when Data is entered again.
       if (s.appMode !== 'data') return;
-      const key = rowKeyForSelection(s.selection, modelRef.current, viewRef.current);
-      if (!key || !modelRef.current?.rowByKey.has(key)) return;
-      if (useDataWorkspaceStore.getState().activeRowKey === key) return;
-      fromMap.current = key;
-      goToRow(key);
+      focusSelected(s.selection);
     });
-  }, [goToRow]);
+  }, [focusSelected]);
+
+  // ── Entering Data ───────────────────────────────────────────────────────
+  // Start on what was selected outside it. Otherwise the table would sit on the
+  // row it was left on, and the map pane would take the map, and the selection,
+  // back there. The grid's own mount effect has run by now, so a focus request
+  // made on the way in (Open in Data, Back to Data) is in the store and wins.
+  const entered = useRef(false);
+  useEffect(() => {
+    if (entered.current || !model) return;
+    entered.current = true;
+    const { selection } = useUIStore.getState();
+    const { focusRequest } = useDataWorkspaceStore.getState();
+    const asked = focusRequest !== null && focusRequest.nonce !== leftWith.focusNonce;
+    if (selection && selection !== leftWith.selection && !asked) focusSelected(selection);
+    // A pane left open opens with Data.
+    const { activeRowKey, mapPaneOpen, mapFollow } = useDataWorkspaceStore.getState();
+    if (mapPaneOpen && mapFollow && activeRowKey) queueFollow(activeRowKey, true);
+  }, [model, focusSelected, queueFollow]);
+  useEffect(
+    () => () => {
+      leftWith = {
+        selection: useUIStore.getState().selection,
+        focusNonce: useDataWorkspaceStore.getState().focusRequest?.nonce,
+      };
+    },
+    [],
+  );
 
   return useMemo(
     () => ({ goToRow, showOnMap, openInSurvey, copyRowNames, filterToLine, setHoveredPartners: setPartners }),

@@ -76,7 +76,9 @@ export function DataModeLayout({ children }: { children: ReactNode }) {
   const split = isData && paneOpen;
   const covered = isData && !paneOpen;
 
-  // The area's width, for the clamp. Observed rather than read per render.
+  // The area's width, for the clamp. Observed rather than read per render, and
+  // read again as Data is entered: it loses the Details dock in that commit, and
+  // the observer's next tick would show the pane at Survey's clamp first.
   const rootRef = useRef<HTMLDivElement>(null);
   const paneRef = useRef<HTMLDivElement>(null);
   const [areaWidth, setAreaWidth] = useState(0);
@@ -88,7 +90,7 @@ export function DataModeLayout({ children }: { children: ReactNode }) {
     const ro = new ResizeObserver(() => setAreaWidth(root.clientWidth));
     ro.observe(root);
     return () => ro.disconnect();
-  }, []);
+  }, [isData]);
 
   // Local width while a drag or a burst of keys is in flight; null = the store's.
   const [liveWidth, setLiveWidth] = useState<number | null>(null);

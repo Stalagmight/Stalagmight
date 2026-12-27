@@ -31,7 +31,7 @@ import { OpenInDataButton } from '../OpenInDataButton';
 import { useDataWorkspaceStore } from '../store';
 import { resetDataWorkspaceViewPersistenceForTests } from '../useDataWorkspaceViewPersistence';
 import { useProjectStore } from '../../../store/projectStore';
-import { useUIStore } from '../../../store/uiStore';
+import { useUIStore, type Selection } from '../../../store/uiStore';
 import { defaultConfig, type Config } from '../../../types/config';
 import { makeCtx, makeData, makeProject, WARNINGS } from './dataFixtures';
 import { DataLineHeader } from '../DataLineHeader';
@@ -71,7 +71,7 @@ beforeEach(() => {
     frozenShots: [{ line_id: 3, shot_index: 0 }],
     ...actions,
   } as never);
-  useUIStore.setState({ toasts: [], geometryMode: 'measured', selection: null, multiSelection: [], appMode: 'data', requestPanToShot: null });
+  useUIStore.setState({ toasts: [], geometryMode: 'measured', selection: null, multiSelection: [], appMode: 'data', requestReveal: null });
   useDataWorkspaceStore.setState({
     ...useDataWorkspaceStore.getInitialState(),
     tintMode: 'line',
@@ -780,6 +780,10 @@ describe('Map follow and map selection', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
     render(<DataWorkspace />);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    act(() => useUIStore.setState({ requestReveal: null }));
     const a = { type: 'shot' as const, lineId: 1, shotId: 103 };
     const b = { type: 'shot' as const, lineId: 1, shotId: 104 };
     act(() => useUIStore.setState({ selection: a, multiSelection: [a, b] }));
@@ -788,99 +792,94 @@ describe('Map follow and map selection', () => {
     });
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:103');
     expect(useUIStore.getState().multiSelection).toHaveLength(2);
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
   it('follows the active row: selects it on the map and pans, after a short throttle', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
     act(() => {
       vi.advanceTimersByTime(500);
     });
     expect(useUIStore.getState().selection).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
-    expect(useUIStore.getState().requestPanToShot).toEqual({ lineId: 1, shotId: 102 });
+    expect(useUIStore.getState().requestReveal).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
   });
 
   it('opening the map pane pans to the row the user is already on', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
     act(() => {
       vi.advanceTimersByTime(500);
     });
     // Pane closed: nothing followed yet.
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(useUIStore.getState().requestPanToShot).toEqual({ lineId: 1, shotId: 102 });
+    expect(useUIStore.getState().requestReveal).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
   });
 
   const armFollow = () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
-    // Opening the pane arms the follow for once it has settled.
+    // Opening the pane arms the follow, which runs once React has laid it out.
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
   };
   const settle = () =>
     act(() => {
       vi.advanceTimersByTime(1000);
     });
 
-  it('leaving Data inside the settle window selects and pans nothing', () => {
+  it('leaving Data before the follow runs selects and pans nothing', () => {
     armFollow();
     act(() => useUIStore.setState({ appMode: 'survey' }));
     settle();
     expect(useUIStore.getState().selection).toBeNull();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
-  it('a project reset inside the settle window drops the pending follow', () => {
+  it('a project reset drops the pending follow', () => {
     // The hook alone: in the shell the grid at once re-picks the new project's
     // first row (a fresh, legitimate follow). What must not survive is the OLD
     // row's follow, which a next project with the same ids would also match.
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true, activeRowKey: 'sh:1:102' });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     renderHook(() => useDataNavigation(useDataWorkspaceModel(), null, () => undefined));
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
     act(() => useDataWorkspaceStore.getState().resetForProject());
     settle();
     expect(useUIStore.getState().selection).toBeNull();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
-  it('closing the pane, or unmounting, inside the settle window drops it too', () => {
+  it('closing the pane, or unmounting, drops it too', () => {
     armFollow();
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(false));
     settle();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
     cleanup();
     armFollow();
     cleanup();
     settle();
     expect(useUIStore.getState().selection).toBeNull();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
-  it('"Show on map" on another row keeps that row selected once the pane settles', () => {
+  it('"Show on map" on another row keeps that row selected, and its own camera move, once the pane is open', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
     act(() => {
@@ -893,6 +892,84 @@ describe('Map follow and map selection', () => {
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(true);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:3');
     expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 1, station_index: 3 } });
+    // Centred at point zoom; no follow pans over it at the old zoom.
+    expect(useUIStore.getState().requestCenterOnStation).toEqual({ line_id: 1, station_index: 3 });
+    expect(useUIStore.getState().requestReveal).toBeNull();
+  });
+
+  it('"Show on map" on a line header keeps the line, whatever row was active or about to be followed', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
+    useUIStore.setState({ requestReveal: null });
+    render(<DataWorkspace />);
+    // The click queues a follow of the shot, still waiting when the line is asked for.
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    fireEvent.contextMenu(screen.getByTestId('data-line-header-3'));
+    fireEvent.click(screen.getByTestId('data-ctx-show-on-map'));
+    settle();
+    expect(useUIStore.getState().selection).toEqual({ type: 'line', lineId: 3 });
+    expect(useUIStore.getState().requestZoomToLine).toBe(3);
+    expect(useUIStore.getState().requestReveal).toBeNull();
+    // The header is the active row, so opening the pane again comes back to it.
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sec:3');
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(false));
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    settle();
+    expect(useUIStore.getState().selection).toEqual({ type: 'line', lineId: 3 });
+    expect(useUIStore.getState().requestReveal).toEqual({ type: 'line', lineId: 3 });
+  });
+
+  it('opening the pane, and turning Follow on, reveal a row that is selected already', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
+    render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    settle();
+    const selected = useUIStore.getState().selection;
+    expect(selected).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
+    for (const again of [
+      () => {
+        useDataWorkspaceStore.getState().setMapPaneOpen(false);
+        useDataWorkspaceStore.getState().setMapPaneOpen(true);
+      },
+      () => {
+        useDataWorkspaceStore.getState().setMapFollow(false);
+        useDataWorkspaceStore.getState().setMapFollow(true);
+      },
+    ]) {
+      useUIStore.setState({ requestReveal: null });
+      act(again);
+      settle();
+      expect(useUIStore.getState().requestReveal).toEqual(selected);
+      // Revealed, not selected again.
+      expect(useUIStore.getState().selection).toBe(selected);
+    }
+  });
+
+  it('opening the pane reveals the active row without collapsing a multi-selection', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
+    useUIStore.setState({ requestReveal: null });
+    render(<DataWorkspace />);
+    const a = { type: 'shot' as const, lineId: 1, shotId: 103 };
+    const b = { type: 'shot' as const, lineId: 1, shotId: 104 };
+    act(() => useUIStore.setState({ selection: a, multiSelection: [a, b] }));
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    settle();
+    expect(useUIStore.getState().requestReveal).toEqual(a);
+    expect(useUIStore.getState().multiSelection).toEqual([a, b]);
+  });
+
+  it('with Follow off, opening the pane selects and moves nothing', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: false });
+    useUIStore.setState({ requestReveal: null });
+    render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    settle();
+    expect(useUIStore.getState().selection).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
   it('the status bar names collapsed lines instead of reporting "Showing 0"', () => {
@@ -931,6 +1008,111 @@ describe('Map follow and map selection', () => {
     render(<DataWorkspace />);
     act(() => useUIStore.getState().setSelection({ type: 'station', stationRef: { line_id: 3, station_index: 2 } }));
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'st:3:2' });
+  });
+});
+
+describe('Entering Data with something selected elsewhere', () => {
+  /** Data on shot 1:102, left for Survey, where `sel` is then selected. */
+  const leaveAndSelect = (sel: Selection | null) => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
+    const { unmount } = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    act(() => useUIStore.setState({ appMode: 'survey' }));
+    unmount();
+    if (sel) act(() => useUIStore.getState().setSelection(sel));
+    act(() => useUIStore.setState({ appMode: 'data', requestReveal: null }));
+  };
+  const openPane = () => {
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+  };
+
+  it('starts on the row of a selection made in Survey, so the map pane opens on it', () => {
+    const sel: Selection = { type: 'station', stationRef: { line_id: 3, station_index: 2 } };
+    leaveAndSelect(sel);
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:2');
+    openPane();
+    expect(useUIStore.getState().selection).toBe(sel);
+    expect(useUIStore.getState().requestReveal).toEqual(sel);
+  });
+
+  it('starts on a line selected in Survey, at its header', () => {
+    leaveAndSelect({ type: 'line', lineId: 3 });
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sec:3');
+  });
+
+  it('stays on its own row when nothing new was selected', () => {
+    leaveAndSelect(null);
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:102');
+  });
+
+  it('with the pane already open, brings its row onto the map like opening it does', () => {
+    const sel: Selection = { type: 'station', stationRef: { line_id: 3, station_index: 2 } };
+    for (const [selected, shown] of [
+      [sel, sel],
+      [null, { type: 'shot', lineId: 1, shotId: 102 }],
+    ] as const) {
+      leaveAndSelect(selected);
+      act(() => useDataWorkspaceStore.setState({ mapPaneOpen: true }));
+      const { unmount } = render(<DataWorkspace />);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(useUIStore.getState().requestReveal).toEqual(shown);
+      expect(useUIStore.getState().selection).toEqual(shown);
+      unmount();
+    }
+  });
+
+  it('with Follow off, brings nothing onto the map', () => {
+    leaveAndSelect({ type: 'station', stationRef: { line_id: 3, station_index: 2 } });
+    act(() => useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: false }));
+    render(<DataWorkspace />);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:2');
+    expect(useUIStore.getState().requestReveal).toBeNull();
+  });
+
+  it('keeps a line selected that the filters hide, though its first station stands in for it', () => {
+    const line: Selection = { type: 'line', lineId: 3 };
+    leaveAndSelect(line);
+    act(() => useDataWorkspaceStore.getState().setFilters({ lineIds: [1] }));
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:0');
+    // The first opening, and any later one.
+    for (let i = 0; i < 2; i++) {
+      act(() => useUIStore.setState({ requestReveal: null }));
+      openPane();
+      expect(useUIStore.getState().selection).toBe(line);
+      expect(useUIStore.getState().requestReveal).toEqual(line);
+      act(() => useDataWorkspaceStore.getState().setMapPaneOpen(false));
+    }
+  });
+
+  it('comes back to the row Open in Survey was used on, active or not', () => {
+    const { unmount } = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-3-length'));
+    fireEvent.click(screen.getByTestId('data-ctx-open-in-survey'));
+    unmount();
+    act(() => useUIStore.setState({ appMode: 'data' }));
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:103');
+  });
+
+  it('goes where Back to Data asks, not to the Survey selection', () => {
+    leaveAndSelect({ type: 'station', stationRef: { line_id: 3, station_index: 2 } });
+    act(() => useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:1:103', align: 'center' }));
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:103');
   });
 });
 
