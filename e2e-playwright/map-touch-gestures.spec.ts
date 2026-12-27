@@ -243,4 +243,92 @@ test.describe('Map touch gestures', () => {
     expect(after.zoom, 'the pinch reached MapLibre').not.toBeCloseTo(before.zoom, 3);
     expect(after.bearing, 'the plan is top-down: a twist must not rotate it').toBeCloseTo(0, 5);
   });
+
+  test('a ctrl+wheel trackpad pinch zooms the map and stays un-inverted under invert_scroll (#833)', async ({ page }) => {
+    const box = await canvasBox(page);
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+
+    // 1. Default config: synthetic ctrl+wheel pinch-out (negative deltaY) zooms in.
+    const beforeDefault = await getMapCamera(page);
+    await page.evaluate(({ x, y }) => {
+      const canvas = document.querySelector('canvas.maplibregl-canvas');
+      if (!canvas) throw new Error('map canvas missing');
+      for (let i = 0; i < 6; i += 1) {
+        canvas.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: -12,
+          deltaMode: 0,
+          ctrlKey: true,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }));
+      }
+    }, { x: cx, y: cy });
+    await waitForMapIdle(page);
+    const afterPinchOut = await getMapCamera(page);
+    expect(afterPinchOut.zoom, 'ctrl+wheel pinch-out zooms in').toBeGreaterThan(beforeDefault.zoom + 0.1);
+
+    // 2. Enable invert_scroll: plain wheel flips, but ctrl+wheel pinch-out still zooms in.
+    await page.evaluate(() => {
+      const e2e = (window as unknown as {
+        __E2E_TEST__?: {
+          projectStore: {
+            getState: () => {
+              config: { map: { controls: Record<string, unknown> } } | null;
+              setConfig: (c: unknown) => void;
+            };
+          };
+        };
+      }).__E2E_TEST__;
+      const state = e2e?.projectStore.getState();
+      if (!state?.config) throw new Error('config missing');
+      state.setConfig({
+        ...state.config,
+        map: {
+          ...state.config.map,
+          controls: {
+            ...state.config.map.controls,
+            invert_scroll: true,
+          },
+        },
+      });
+    });
+
+    const beforeInverted = await getMapCamera(page);
+    await page.evaluate(({ x, y }) => {
+      const canvas = document.querySelector('canvas.maplibregl-canvas');
+      if (!canvas) throw new Error('map canvas missing');
+      for (let i = 0; i < 6; i += 1) {
+        canvas.dispatchEvent(new WheelEvent('wheel', {
+          deltaY: -12,
+          deltaMode: 0,
+          ctrlKey: true,
+          clientX: x,
+          clientY: y,
+          bubbles: true,
+          cancelable: true,
+        }));
+      }
+    }, { x: cx, y: cy });
+    await waitForMapIdle(page);
+    const afterInvertedPinch = await getMapCamera(page);
+    expect(afterInvertedPinch.zoom, 'ctrl+wheel pinch-out still zooms in when invert_scroll is true').toBeGreaterThan(beforeInverted.zoom + 0.1);
+
+    // 3. ctrl+wheel outside the map canvas is preventDefault-ed so WebView2 does not page-scale chrome.
+    const preventedOutsideMap = await page.evaluate(() => {
+      const target = document.body;
+      const ev = new WheelEvent('wheel', {
+        deltaY: -10,
+        deltaMode: 0,
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      target.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    });
+    expect(preventedOutsideMap).toBe(true);
+  });
 });
