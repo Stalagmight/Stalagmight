@@ -3,8 +3,8 @@ import { setupMockedPage, createProject, openSettingsFromMenu } from './helpers/
 
 /**
  * A Mac that opened the app from its disk image: the banner is there from the
- * start screen on, stays over an open project, and goes for good once
- * dismissed, and About gives the same reason for not updating.
+ * start screen on, stays over an open project, and returns on the next launch
+ * after dismissal. About gives the same reason for not updating.
  */
 test.describe('An app opened from its disk image', () => {
   test.beforeEach(async ({ page }) => {
@@ -24,16 +24,20 @@ test.describe('An app opened from its disk image', () => {
 
   test('says so until it is dismissed', async ({ page }) => {
     const banner = page.getByTestId('run-location-banner');
-    await expect(banner).toContainText('running from its disk image');
+    await expect(banner).toContainText('read-only volume');
 
     await createProject(page, 'Opened From The Image');
     await expect(banner).toBeVisible();
 
     await page.getByTestId('run-location-dismiss-button').click();
     await expect(banner).toHaveCount(0);
+
+    await page.reload();
+    await expect(banner).toBeVisible();
   });
 
   test('About says why it cannot update', async ({ page }) => {
+    await page.getByTestId('run-location-dismiss-button').click();
     await openSettingsFromMenu(page);
     await page.getByTestId('settings-about-button').click();
     await page.getByTestId('about-check-updates').click();

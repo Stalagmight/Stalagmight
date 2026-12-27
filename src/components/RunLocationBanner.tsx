@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { invokeIpc } from '../utils/ipc';
 import type { RunLocation } from '../types/ipc/RunLocation';
 
-/** The banner's two sentences, by where the app is running from. */
+/** The banner's heading and instructions, by where the app is running from. */
 const TEXT = {
   read_only_volume: {
     lead: 'banners.runLocation.diskImageLead',
@@ -46,17 +46,18 @@ export function RunLocationBanner() {
   const text = TEXT[location];
   return (
     <div
-      className="bg-warning-10 border-b border-warning-20 px-4 py-2 flex items-center gap-3 text-sm"
+      className="shrink-0 bg-warning-10 border-b border-warning-20 px-4 py-2 flex items-center gap-3 text-sm"
       role="status"
       data-testid="run-location-banner"
     >
-      <span className="text-warning font-medium flex-1 min-w-0">
+      <span className="text-warning-text font-medium flex-1 min-w-0">
         {t(text.lead)}{' '}
-        <span className="text-text-secondary font-normal">{t(text.detail)}</span>
+        <span className="text-text-primary font-normal">{t(text.detail)}</span>
       </span>
       <button
         onClick={() => setDismissed(true)}
-        className="px-2 py-1 text-text-secondary hover:text-text text-xs"
+        type="button"
+        className="shrink-0 rounded px-2 py-1 text-text-primary bg-button-secondary hover:bg-button-secondary-hover text-sm"
         data-testid="run-location-dismiss-button"
       >
         {t('banners.runLocation.dismiss')}

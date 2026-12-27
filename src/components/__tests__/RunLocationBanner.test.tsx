@@ -16,16 +16,19 @@ beforeEach(() => {
 
 describe('RunLocationBanner', () => {
   it.each([
-    ['read_only_volume', 'running from its disk image'],
-    ['translocated', 'running from a temporary copy'],
+    ['read_only_volume', 'read-only volume'],
+    ['translocated', 'running a temporary copy'],
   ])('for %s says where the app runs and what to do about it', async (location, where) => {
     invokeIpcMock.mockResolvedValue(location);
     render(<RunLocationBanner />);
 
     const banner = await screen.findByRole('status');
     expect(banner).toHaveTextContent(where);
-    expect(banner).toHaveTextContent(/quit, (drag|move) it to Applications/i);
+    expect(banner).toHaveTextContent(/drag (Stalagmight|the original app) to Applications and open it there/i);
     expect(banner).toHaveTextContent(/cannot update/i);
+    if (location === 'read_only_volume') {
+      expect(banner).toHaveTextContent(/save your work and quit before ejecting/i);
+    }
   });
 
   it('stays away once dismissed', async () => {

@@ -1,6 +1,6 @@
 /**
  * Component test (#579) - the About dialog's manual "Check for updates"
- * button: three inline result states (up to date / available / failed),
+ * button: inline results (up to date / available / not installed / failed),
  * with mocked `invokeIpc`, no toast.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -75,7 +75,7 @@ describe('About "Check for updates" (#579)', () => {
     await openAbout();
     await userEvent.click(screen.getByTestId('about-check-updates'));
     const result = await screen.findByTestId('about-check-updates-result');
-    expect(result).toHaveTextContent(/once it is in Applications/i);
+    expect(result).toHaveTextContent(/cannot update.*drag Stalagmight to Applications/i);
     expect(result).not.toHaveTextContent(/up to date|could not check/i);
   });
 

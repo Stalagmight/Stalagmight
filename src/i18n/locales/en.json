@@ -2012,7 +2012,7 @@
       "upToDate": "You're up to date on Stalagmight {{current}}",
       "updateAvailable": "You're on Stalagmight {{current}} - {{version}} is available, see the update banner",
       "checkFailed": "Could not check for updates",
-      "notInstalled": "Stalagmight can update once it is in Applications. Quit, move it there and open it again.",
+      "notInstalled": "This copy cannot update. Quit, drag Stalagmight to Applications and open it there.",
       "mapImagery": {
         "title": "Map imagery"
       }
@@ -3974,10 +3974,10 @@
   },
   "banners": {
     "runLocation": {
-      "diskImageLead": "Stalagmight is running from its disk image.",
-      "diskImageDetail": "Quit, drag it to Applications and open it from there. Until then it cannot update, and ejecting the image loses unsaved work.",
-      "temporaryCopyLead": "Stalagmight is running from a temporary copy.",
-      "temporaryCopyDetail": "macOS does this until a downloaded app is moved. Quit, move it to Applications and open it from there. Until then it cannot update.",
+      "diskImageLead": "Stalagmight cannot update on this read-only volume.",
+      "diskImageDetail": "Save your work and quit before ejecting the disk image or drive. Drag Stalagmight to Applications and open it there.",
+      "temporaryCopyLead": "macOS is running a temporary copy of Stalagmight.",
+      "temporaryCopyDetail": "This copy cannot update. Quit, drag the original app to Applications and open it there.",
       "dismiss": "Dismiss"
     },
     "autosave": {

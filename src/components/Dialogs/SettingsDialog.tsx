@@ -970,7 +970,8 @@ export default function SettingsDialog() {
             </Button>
             {checkUpdatesState !== 'idle' && checkUpdatesState !== 'checking' && (
               <span
-                className={`ml-2 text-sm ${checkUpdatesState === 'failed' || checkUpdatesState === 'not_installed' ? 'text-warning' : 'text-text-secondary'}`}
+                role="status"
+                className={`mt-2 block text-sm ${checkUpdatesState === 'failed' || checkUpdatesState === 'not_installed' ? 'text-warning-text' : 'text-text-secondary'}`}
                 data-testid="about-check-updates-result"
               >
                 {checkUpdatesState === 'up_to_date' &&
