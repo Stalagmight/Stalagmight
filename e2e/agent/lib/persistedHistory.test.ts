@@ -9,9 +9,9 @@ import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
 import {
+  ALL_HISTORY_SHAPES,
   inspectPersistedHistoryFile,
   inspectPersistedHistoryPayload,
-  type HistoryShape,
 } from './persistedHistory';
 import {
   CATEGORY_BY_COMMAND_TYPE,
@@ -20,6 +20,7 @@ import {
   GUARANTEED_HISTORY_SHAPES,
   PLANNED_CATEGORIES,
   PLANNED_HISTORY_SHAPES,
+  categoryOfCommandType,
 } from '../scenarios/undoPersistenceCoverage';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -45,8 +46,8 @@ function makeEntry(overrides: Record<string, unknown> = {}): Record<string, unkn
       lines: [
         {
           id: 1,
-          before: { n: 2, h: 111, s: [[1, 0, 2, 0, null, { len: [[0, 1.5]] }]] },
-          after: { n: 2, h: 222, s: [[1, 0, 2, 0, null, { len: [[0, 2.5]] }]] },
+          before: { n: 2, h: 111, s: [[1, 0, 2, 0, null, { len: [[0, [1.5]]] }]] },
+          after: { n: 2, h: 222, s: [[1, 0, 2, 0, null, { len: [[0, [2.5]]] }]] },
         },
       ],
     },
@@ -55,7 +56,7 @@ function makeEntry(overrides: Record<string, unknown> = {}): Record<string, unkn
 }
 
 describe('inspectPersistedHistoryPayload', () => {
-  it('detects every live HistoryEntry and Changeset shape across undo and redo', () => {
+  it('detects every live HistoryEntry and Changeset shape using exact Rust wire JSON', () => {
     const payload = {
       format: 'stalx',
       version: 2,
@@ -66,12 +67,16 @@ describe('inspectPersistedHistoryPayload', () => {
             refs: { lines: [10], sections: [1] },
             preview: { rows: [['Line', '', 'Main']] },
             ops: {
-              order: { at: 0, del: [], ins: [10] },
-              counters: [[10, 1, 1, 1], [11, 1, 1, 5]],
+              // ListChange<LineId>: { n: [beforeLen, afterLen], h: [[at, before[], after[]]] }
+              order: { n: [0, 1], h: [[0, [], [10]]] },
+              // CounterChange: [[next_station, next_closure, next_section], [...]]
+              counters: [[10, 1, 1], [15, 1, 2]],
               credits: [{ surveyors: [{ name: 'Diver' }], explorers: [], date: '2026-01-01' }],
               stations: {
-                add: [{ id: 1, name: '0' }],
-                del: [{ id: 2, name: '1' }],
+                // StationRow: [id, name] or [id, name, { comment?, external?, archived? }]
+                add: [[1, '0'], [3, '2', { comment: 'Tie-off' }]],
+                del: [[2, '1']],
+                // FieldCol<T>: [idRuns, before[], after[]]
                 name: [[[1, 1]], ['0'], ['P1']],
                 comment: [[[1, 1]], [null], ['Entrance']],
                 archived: [[[1, 1]], [[]], [[{ id: 2, name: '1', lines: [10] }]]],
@@ -95,17 +100,17 @@ describe('inspectPersistedHistoryPayload', () => {
                     h: 200,
                     line: { name: 'New', color: '#fff', dir: 'in', q: 1, start: 1 },
                     s: [
-                      [10, 0, 1, 0, null, { len: [[0, 3.0]] }],
+                      [10, 0, 1, 0, null, { len: [[0, [3.0]]] }],
                       [10, 1, 1, 2, null],
                       { u: ['shot-new'], f: {} },
                     ],
                   },
                 },
               ],
-              datums: { at: 0, del: [], ins: [{ station: 1 }] },
-              placements: { at: 0, del: [], ins: [{ line: 10 }] },
-              closures: { at: 0, del: [], ins: [{ id: 1 }] },
-              sections: { at: 0, del: [], ins: [{ id: 1, name: 'Sec' }] },
+              datums: { n: [0, 1], h: [[0, [], [{ station: 1 }]]] },
+              placements: { n: [0, 1], h: [[0, [], [{ line: 10 }]]] },
+              closures: { n: [0, 1], h: [[0, [], [{ id: 1 }]]] },
+              sections: { n: [0, 1], h: [[0, [], [{ id: 1, name: 'Sec' }]]] },
               project: {
                 name: ['Old Project', 'New Project'],
                 settings: [{ surface_elevation: null }, { surface_elevation: 12.5 }],
@@ -136,40 +141,12 @@ describe('inspectPersistedHistoryPayload', () => {
     expect(report.undoKinds).toEqual(['create_line']);
     expect(report.redoKinds).toEqual(['set_surface_elevation']);
 
-    const expectedShapes: HistoryShape[] = [
-      'entry:v3-label-parts',
-      'entry:refs',
-      'entry:recorded-preview',
-      'ops:project.name',
-      'ops:project.settings',
-      'ops:stations.add',
-      'ops:stations.del',
-      'ops:stations.name',
-      'ops:stations.comment',
-      'ops:stations.archived',
-      'ops:order',
-      'ops:lines.create',
-      'ops:lines.delete',
-      'ops:lines.meta',
-      'ops:lines.meta.hand',
-      'ops:lines.meta.sec',
-      'ops:shots.rows',
-      'ops:shots.copy-forward',
-      'ops:shots.copy-edits',
-      'ops:shots.copy-reversed',
-      'ops:datums',
-      'ops:placements',
-      'ops:closures',
-      'ops:sections',
-      'ops:counters',
-      'ops:credits',
-    ];
-    for (const shape of expectedShapes) {
+    for (const shape of ALL_HISTORY_SHAPES) {
       expect(report.shapeCounts.get(shape) ?? 0, `expected shape ${shape}`).toBeGreaterThan(0);
     }
   });
 
-  it('reports structural wire-format violations', () => {
+  it('rejects malformed wire shapes and hostile payload structures', () => {
     const report = inspectPersistedHistoryPayload({
       format: 'stalx',
       version: 2,
@@ -177,25 +154,51 @@ describe('inspectPersistedHistoryPayload', () => {
         undo: [
           makeEntry({ v: 1 }),
           makeEntry({ v: 2, label_parts: [{ kind: 'text', text: 'bad on v2' }] }),
+          makeEntry({ t: '2026' }),
           makeEntry({ ops: {} }),
           makeEntry({
             ops: {
-              lines: [{ id: 1, after: { n: 1, h: 1, s: [[1, 0, 1, 99, null]] } }],
+              order: { at: 0, del: [], ins: [1] }, // wrong ListChange shape
+              counters: [[1, 2, 3, 4], [1, 2, 3, 4]], // wrong CounterChange arity
+              stations: {
+                add: [{ id: 1, name: '0' }], // wrong StationRow shape
+                name: ['not-a-fieldcol'],
+              },
+              lines: [
+                {
+                  id: -1,
+                  after: { n: 1, h: -5, s: [[1, 0, 1, 99, null]] },
+                },
+              ],
             },
           }),
+          makeEntry({ ops: { lines: 'not-an-array' } }),
         ],
+        redo: 'not-an-array',
       },
       end: true,
     });
 
-    expect(report.issues.length).toBeGreaterThanOrEqual(4);
     expect(report.issues.some((m) => m.includes('unsupported history entry version 1'))).toBe(true);
     expect(report.issues.some((m) => m.includes('label_parts present on version 2'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('invalid RFC 3339 timestamp'))).toBe(true);
     expect(report.issues.some((m) => m.includes('ops (Changeset) is empty'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('ListChange.n'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('CounterChange side must be 3'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('StationRow must be'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('FieldCol must be'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('ShotSide.h'))).toBe(true);
     expect(report.issues.some((m) => m.includes('unknown CopyRun mode 99'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('ops.lines: must be an array'))).toBe(true);
+    expect(report.issues.some((m) => m.includes('history.redo is present but not an array'))).toBe(true);
+    // Malformed shapes must not be credited.
+    expect(report.shapeCounts.get('ops:order')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:counters')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:stations.add')).toBeUndefined();
+    expect(report.shapeCounts.get('ops:stations.name')).toBeUndefined();
   });
 
-  it('reads a real .stalx v2 file from disk', () => {
+  it('reads a real .stalx v2 file from disk and enforces the file-size cap', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'persisted-history-test-'));
     try {
       const file = path.join(dir, 'sample.stalx');
@@ -213,6 +216,7 @@ describe('inspectPersistedHistoryPayload', () => {
       expect(report.undoCount).toBe(1);
       expect(report.redoCount).toBe(0);
       expect(report.shapeCounts.get('ops:shots.copy-edits')).toBe(1);
+      expect(() => inspectPersistedHistoryFile(file, 64)).toThrow(/oversized \.stalx v2 file/);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
@@ -242,7 +246,7 @@ describe('CATEGORY_BY_COMMAND_TYPE contract against Rust command_kind', () => {
     expect(rustKinds.length).toBeGreaterThan(25);
 
     const undoableRustKinds = rustKinds.filter((k) => !NON_UNDOABLE_COMMAND_KINDS.has(k));
-    const missing = undoableRustKinds.filter((k) => !(k in CATEGORY_BY_COMMAND_TYPE));
+    const missing = undoableRustKinds.filter((k) => categoryOfCommandType(k) === undefined);
     expect(missing).toEqual([]);
 
     const rustKindSet = new Set(undoableRustKinds);
@@ -250,18 +254,29 @@ describe('CATEGORY_BY_COMMAND_TYPE contract against Rust command_kind', () => {
     expect(stale).toEqual([]);
   });
 
-  it('plans every non-import CommandCategory and every live HistoryShape in COVERAGE_STEPS', () => {
+  it('rejects Object.prototype property names via categoryOfCommandType', () => {
+    expect(categoryOfCommandType('toString')).toBeUndefined();
+    expect(categoryOfCommandType('constructor')).toBeUndefined();
+    expect(categoryOfCommandType('__proto__')).toBeUndefined();
+    expect(categoryOfCommandType('hasOwnProperty')).toBeUndefined();
+    expect(categoryOfCommandType('update_shot')).toBe('shot_edit');
+  });
+
+  it('plans every non-import CommandCategory and every in-scope HistoryShape in COVERAGE_STEPS', () => {
     expect(COVERAGE_STEPS.length).toBeGreaterThanOrEqual(25);
-    expect(PLANNED_CATEGORIES).toContain('cave_section');
-    expect(PLANNED_CATEGORIES).toContain('project_settings');
-    expect(GUARANTEED_CATEGORIES).toContain('cave_section');
-    expect(GUARANTEED_CATEGORIES).toContain('project_settings');
-    expect(PLANNED_HISTORY_SHAPES).toContain('ops:closures');
-    expect(GUARANTEED_HISTORY_SHAPES).toContain('ops:sections');
-    expect(GUARANTEED_HISTORY_SHAPES).toContain('ops:lines.delete');
-    expect(GUARANTEED_HISTORY_SHAPES).toContain('ops:stations.name');
-    expect(GUARANTEED_HISTORY_SHAPES).toContain('ops:project.name');
-    expect(GUARANTEED_HISTORY_SHAPES).toContain('ops:project.settings');
-    expect(GUARANTEED_HISTORY_SHAPES).toContain('ops:credits');
+
+    const expectedCategories = [...new Set(Object.values(CATEGORY_BY_COMMAND_TYPE))]
+      .filter((cat) => cat !== 'import_merge')
+      .sort();
+    expect([...PLANNED_CATEGORIES].sort()).toEqual(expectedCategories);
+    expect([...GUARANTEED_CATEGORIES].sort()).toEqual(
+      expectedCategories.filter((cat) => cat !== 'loop_closure'),
+    );
+
+    const expectedShapes = ALL_HISTORY_SHAPES.filter((shape) => shape !== 'ops:lines.meta.hand').sort();
+    expect([...PLANNED_HISTORY_SHAPES].sort()).toEqual(expectedShapes);
+    expect([...GUARANTEED_HISTORY_SHAPES].sort()).toEqual(
+      expectedShapes.filter((shape) => shape !== 'ops:closures'),
+    );
   });
 });

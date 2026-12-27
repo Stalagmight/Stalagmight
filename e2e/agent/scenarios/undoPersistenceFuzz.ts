@@ -319,19 +319,20 @@ import {
   type PersistedHistoryReport,
 } from '../lib/persistedHistory';
 import {
-  CATEGORY_BY_COMMAND_TYPE,
   COVERAGE_STEPS,
   FEATURE_ID_STRIDE,
   GUARANTEED_CATEGORIES,
   GUARANTEED_HISTORY_SHAPES,
   PLANNED_CATEGORIES,
   PLANNED_HISTORY_SHAPES,
+  categoryOfCommandType,
   idsDivergeFromPosition,
   newCoverageMemo,
   type CommandCategory,
   type CoverageAction,
 } from './undoPersistenceCoverage';
 import {
+  FILE_ARG_ACTIONS,
   TraceRecorder,
   defaultTracePath,
   readTrace,
@@ -548,37 +549,60 @@ async function readCaveSectionIds(ctx: ScenarioContext): Promise<number[]> {
   `);
 }
 
+interface PersistConfigRestore {
+  undoPersistLimit: number;
+  undoHistoryLimit: number;
+  autoSave: boolean;
+}
+
 async function ensurePersistLimit(
   ctx: ScenarioContext,
   minLimit: number,
-): Promise<{ previous: number | null; effective: number }> {
-  return ctx.eval<{ previous: number | null; effective: number }>(
+): Promise<{ previous: PersistConfigRestore | null; effective: number }> {
+  return ctx.eval<{ previous: PersistConfigRestore | null; effective: number }>(
     `
     const store = window.__E2E_TEST__.projectStore;
+    if (!store.getState().config && typeof store.getState().loadConfig === 'function') {
+      await store.getState().loadConfig();
+    }
     const config = store.getState().config;
-    const current =
+    const currentPersist =
       config && config.general && typeof config.general.undo_persist_limit === 'number'
         ? config.general.undo_persist_limit
         : 20;
-    if (!config || current >= args[0]) {
-      return { previous: null, effective: current };
+    const currentHistory =
+      config && config.general && typeof config.general.undo_history_limit === 'number'
+        ? config.general.undo_history_limit
+        : 100;
+    if (!config || !config.general || currentPersist >= args[0]) {
+      return { previous: null, effective: currentPersist };
     }
-    const target = Math.min(
-      Math.max(args[0], current),
-      typeof config.general?.undo_history_limit === 'number' ? config.general.undo_history_limit : 100,
-    );
+    const previous = {
+      undoPersistLimit: currentPersist,
+      undoHistoryLimit: currentHistory,
+      autoSave: Boolean(config.general.auto_save),
+    };
+    const nextHistory = Math.max(currentHistory, args[0]);
+    const nextPersist = Math.max(currentPersist, args[0]);
     await store.getState().updateConfig({
       ...config,
-      general: { ...config.general, undo_persist_limit: target },
+      general: {
+        ...config.general,
+        undo_history_limit: nextHistory,
+        undo_persist_limit: nextPersist,
+      },
     });
-    const updated = store.getState().config?.general?.undo_persist_limit ?? current;
-    return { previous: current, effective: updated };
+    const updated = store.getState().config?.general?.undo_persist_limit ?? currentPersist;
+    return { previous, effective: updated };
     `,
     [minLimit],
   );
 }
 
-async function restorePersistLimit(ctx: ScenarioContext, previous: number | null): Promise<void> {
+async function restorePersistLimit(
+  ctx: ScenarioContext,
+  previous: PersistConfigRestore | null,
+): Promise<void> {
   if (previous === null) return;
   await ctx
     .eval<void>(
@@ -588,7 +612,12 @@ async function restorePersistLimit(ctx: ScenarioContext, previous: number | null
       if (!config || !config.general) return;
       await store.getState().updateConfig({
         ...config,
-        general: { ...config.general, undo_persist_limit: args[0] },
+        general: {
+          ...config.general,
+          undo_persist_limit: args[0].undoPersistLimit,
+          undo_history_limit: args[0].undoHistoryLimit,
+          auto_save: args[0].autoSave,
+        },
       });
       `,
       [previous],
@@ -1232,6 +1261,23 @@ async function runIteration(
     }
     record(reloaded);
     ctx.metric('reloads');
+
+    // Cross-check the restored IPC stack order against the persisted `.stalx` v2
+    // entries immediately at the reload boundary (before any post-save replay steps).
+    const postReloadUndo = await readStack(ctx, 'getUndoStack');
+    const postReloadRedo = await readStack(ctx, 'getRedoStack');
+    const restoredUndoKinds = [...postReloadUndo].reverse().map((item) => item.commandType);
+    const restoredRedoKinds = [...postReloadRedo].reverse().map((item) => item.commandType);
+    if (
+      JSON.stringify(restoredUndoKinds) !== JSON.stringify(report.undoKinds) ||
+      JSON.stringify(restoredRedoKinds) !== JSON.stringify(report.redoKinds)
+    ) {
+      fail(
+        'restored IPC stack commandTypes disagree with the persisted .stalx v2 history entries',
+        `  disk undo=${JSON.stringify(report.undoKinds)} vs ipc=${JSON.stringify(restoredUndoKinds)}\n` +
+          `  disk redo=${JSON.stringify(report.redoKinds)} vs ipc=${JSON.stringify(restoredRedoKinds)}`,
+      );
+    }
   };
 
   // -----------------------------------------------------------------------
@@ -1250,10 +1296,10 @@ async function runIteration(
       // path is narrower than the dispatch path: only the mutations a generator
       // can produce, never a scenario-driven control action like `saveProject`
       // (which takes a path this file would then be choosing).
-      if (!REPLAYABLE_MUTATIONS.has(traceStep.action)) {
+      if (!REPLAYABLE_MUTATIONS.has(traceStep.action) || FILE_ARG_ACTIONS.has(traceStep.action)) {
         throw new Error(
-          `trace step names ${traceStep.action}, which is not a replayable mutation. ` +
-            `A recorded trace may only replay the actions the generators produce.`,
+          `trace step names ${traceStep.action}, which is not a replayable in-project mutation. ` +
+            `A recorded trace may only replay path-free mutations produced by the persistence plan.`,
         );
       }
       await applyMutation(
@@ -1324,7 +1370,7 @@ async function runIteration(
   if (!replay) ctx.metric('renumberedLines');
 
   // -----------------------------------------------------------------------
-  // 5. Read the restored stacks and cross-check against the persisted .stalx v2 JSON.
+  // 5. Read the restored stacks and verify category + persisted-shape coverage.
   // -----------------------------------------------------------------------
   const restoredUndo = await readStack(ctx, 'getUndoStack');
   const restoredRedo = await readStack(ctx, 'getRedoStack');
@@ -1337,30 +1383,13 @@ async function runIteration(
   }
   fillEntryTypes(restoredUndo, restoredRedo);
 
-  // `get_undo_stack` / `get_redo_stack` list index 0 = next-to-consume, while
-  // `.stalx` v2 `history.{undo,redo}` store oldest-first / furthest-first.
   const savedReport = persisted.report;
-  if (savedReport !== null) {
-    const restoredUndoKinds = [...restoredUndo].reverse().map((item) => item.commandType);
-    const restoredRedoKinds = [...restoredRedo].reverse().map((item) => item.commandType);
-    if (
-      JSON.stringify(restoredUndoKinds) !== JSON.stringify(savedReport.undoKinds) ||
-      JSON.stringify(restoredRedoKinds) !== JSON.stringify(savedReport.redoKinds)
-    ) {
-      fail(
-        'restored IPC stack commandTypes disagree with the persisted .stalx v2 history entries',
-        `  disk undo=${JSON.stringify(savedReport.undoKinds)} vs ipc=${JSON.stringify(restoredUndoKinds)}\n` +
-          `  disk redo=${JSON.stringify(savedReport.redoKinds)} vs ipc=${JSON.stringify(restoredRedoKinds)}`,
-      );
-    }
-  }
-
   const coveredCategories = new Map<CommandCategory, number>();
   const unmapped: string[] = [];
   for (let depth = 1; depth <= top; depth++) {
     const commandType = entryType[depth];
     if (!commandType) fail(`no restored history item for depth ${depth}`);
-    const category = CATEGORY_BY_COMMAND_TYPE[commandType];
+    const category = categoryOfCommandType(commandType);
     if (!category) {
       unmapped.push(commandType);
       continue;

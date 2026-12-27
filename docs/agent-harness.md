@@ -1315,8 +1315,9 @@ consumed, which is what resolves it there.)
   `<prefix>.<pid>.<seq>.<8hex>.tmp` siblings including 255-byte-clamped names,
   legacy `*.stalx.tmp` / `*.download.tmp` / `*.vacuum.tmp`, export staging
   `.<name>.<uuid32>.stalagmight-export.tmp`, SpeleoDB `owner.json.tmp` and
-  `.speleodb-push-*.stalx`, and backup-restore `.restore-*` / `.previous-*`
-  staging siblings while ignoring unrelated `scratch.tmp` files),
+  `.speleodb-push-*.stalx`, backup-restore `.restore-*` / `.previous-*`
+  staging siblings, and `-(journal|wal|shm).set-aside` parked sidecars while
+  ignoring unrelated `scratch.tmp` files),
   `get_memory_stats` vs a session baseline (total RSS > baseline*1.5 + 300MB =
   warning, with per-process breakdown), and a read-only responsiveness probe (a
   hung IPC = possible command-lock deadlock, fatal).

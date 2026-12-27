@@ -432,6 +432,21 @@ export function checkProjectInvariants(state: unknown): string[] {
     }
   }
 
+  // Cave-section id uniqueness + allocator dominance.
+  const caveSections = Array.isArray(project.cave_sections) ? project.cave_sections : [];
+  const nextCaveSectionId = Number(project.next_cave_section_id);
+  const seenCaveSectionIds: Record<string, true> = {};
+  for (let i = 0; i < caveSections.length; i++) {
+    const sec = (caveSections[i] ?? {}) as Record<string, unknown>;
+    const id = Number(sec.id);
+    const key = String(id);
+    if (seenCaveSectionIds[key] === true) violations.push(`duplicate cave section id ${id}`);
+    seenCaveSectionIds[key] = true;
+    if (Number.isFinite(nextCaveSectionId) && id >= nextCaveSectionId) {
+      violations.push(`cave section id ${id} is at or above next_cave_section_id ${nextCaveSectionId}`);
+    }
+  }
+
   // Every station ref ON THE WIRE must address a real station. The model's
   // validation checks its own references BEFORE the wire conversion drops the
   // ones that do not resolve; this validates what consumers actually index into.

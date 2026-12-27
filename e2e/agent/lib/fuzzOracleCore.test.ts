@@ -409,6 +409,27 @@ describe('checkProjectInvariants', () => {
     ).toBe(true);
   });
 
+  it('fires on duplicate cave section ids and ids at or above next_cave_section_id', () => {
+    expect(
+      violationsAfter((state) => {
+        const project = state.project as Record<string, unknown>;
+        project.next_cave_section_id = 3;
+        project.cave_sections = [
+          { id: 1, name: 'A', color: '#111' },
+          { id: 1, name: 'B', color: '#222' },
+        ];
+      }).some((v) => v.includes('duplicate cave section id 1')),
+    ).toBe(true);
+
+    expect(
+      violationsAfter((state) => {
+        const project = state.project as Record<string, unknown>;
+        project.next_cave_section_id = 2;
+        project.cave_sections = [{ id: 2, name: 'A', color: '#111' }];
+      }).some((v) => v.includes('cave section id 2 is at or above next_cave_section_id 2')),
+    ).toBe(true);
+  });
+
   it('does NOT duplicate what Project::validate owns', () => {
     // A duplicate uuid and non-finite geometry are the app's own validation's
     // job (`Project::validate`, run after every edit); this suite must stay

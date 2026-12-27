@@ -1,7 +1,7 @@
 /**
  * Unit tests for the leftover-temp oracle's filename match. The sweep only
  * reports what this predicate selects, so a staging pattern it cannot see is a
- * silently-passing `check_problems` (issues #270, #890).
+ * silently-passing `check_problems`.
  */
 import * as fs from 'fs';
 import * as os from 'os';
@@ -51,24 +51,31 @@ describe('isLeftoverTempName', () => {
     expect(isLeftoverTempName('config.toml.12345.0.0123456789abcdef.tmp')).toBe(false);
   });
 
-  it('matches export atomic staging files (#570)', () => {
+  it('matches export atomic staging files', () => {
     const uuid32 = '0123456789abcdef0123456789abcdef';
     expect(isLeftoverTempName(`.cave.tmlu.${uuid32}.stalagmight-export.tmp`)).toBe(true);
     expect(isLeftoverTempName(`.map.svg.${uuid32}.stalagmight-export.tmp`)).toBe(true);
     // Dotfile export targets keep their leading dot after the staging prefix.
     expect(isLeftoverTempName(`..hidden.tmlu.${uuid32}.stalagmight-export.tmp`)).toBe(true);
+    // POSIX filenames containing newlines still match.
+    expect(isLeftoverTempName(`.cave\nname.tmlu.${uuid32}.stalagmight-export.tmp`)).toBe(true);
+    expect(isLeftoverTempName('cave\nname.stalx.4242.0.a1b2c3d4.tmp')).toBe(true);
     // Must carry the leading dot, non-empty name, and 32 lowercase hex digits.
     expect(isLeftoverTempName(`cave.tmlu.${uuid32}.stalagmight-export.tmp`)).toBe(false);
     expect(isLeftoverTempName(`.${uuid32}.stalagmight-export.tmp`)).toBe(false);
     expect(isLeftoverTempName('.cave.tmlu.notauuid.stalagmight-export.tmp')).toBe(false);
   });
 
-  it('matches SpeleoDB cache owner, push snapshot, and backup-restore staging files', () => {
+  it('matches SpeleoDB cache owner, push snapshot, backup-restore, and set-aside sidecar files', () => {
     expect(isLeftoverTempName('owner.json.tmp')).toBe(true);
     expect(isLeftoverTempName('notes.json.tmp')).toBe(false);
     expect(isLeftoverTempName('.speleodb-push-a1B2c3.stalx')).toBe(true);
     expect(isLeftoverTempName('.cave.stalx.restore-Ab12Cd.stalx')).toBe(true);
     expect(isLeftoverTempName('.cave.stalx.pre-restore.previous-Xy98Za')).toBe(true);
+    expect(isLeftoverTempName('cave.stalx-journal.set-aside')).toBe(true);
+    expect(isLeftoverTempName('cave.stalx-wal.set-aside')).toBe(true);
+    expect(isLeftoverTempName('cave.stalx-shm.set-aside')).toBe(true);
+    expect(isLeftoverTempName('cave.stalx.set-aside')).toBe(false);
   });
 
   it('ignores the project itself, legitimate backups, and unrelated neighbours', () => {

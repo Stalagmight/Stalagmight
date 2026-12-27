@@ -77,7 +77,7 @@ export function newOracleState(): OracleState {
  *      the exact canonical decimal u32 PID, decimal u64 sequence, and 8
  *      lowercase hex digits that `sweep_stale_temps` validates;
  *    - legacy recovery name: `<name>.stalx.tmp`.
- *  - `export::atomic_write::write_atomic` (`crates/export/src/export/atomic_write.rs`, #570):
+ *  - `export::atomic_write::write_atomic` (`crates/export/src/export/atomic_write.rs`):
  *    `.<name>.<32-lowercase-hex-uuid>.stalagmight-export.tmp`, staged beside
  *    the export target (which may be the project directory).
  *  - `speleodb_cached::write_owner_for` (`crates/core/src/core/state/speleodb_cached.rs`):
@@ -87,7 +87,10 @@ export function newOracleState(): OracleState {
  *    `.speleodb-push-<6-alnum>.stalx`, staged in the project's cache directory.
  *  - `project_restore` (`crates/core/src/core/state/project_restore.rs`):
  *    `.<prefix>.restore-<6-alnum>.stalx` and `.<prefix>.previous-<6-alnum>`,
- *    staged beside the project during backup restoration.
+ *    staged beside the project during backup restoration (`stage_from`, `park`).
+ *  - `SetAsideSidecars` (`crates/core/src/core/state/speleodb_sidecars.rs`):
+ *    `<prefix>-(journal|wal|shm).set-aside`, parked SQLite sidecars during
+ *    SpeleoDB cache install and backup restore.
  *  - Legacy 0.6.0 SpeleoDB suffixes (retained for regression detection):
  *    `*.download.tmp` (dump extract) and `*.vacuum.tmp` (SQLite `VACUUM INTO`).
  *
@@ -105,18 +108,22 @@ const MAX_U64 = 0xffff_ffff_ffff_ffffn;
  * Matches `stalx_v2::atomic::unique_temp_path`:
  * `<non-empty-prefix>.<pid>.<seq>.<rand_tag:08x>.tmp` with canonical decimal
  * u32 PID, canonical decimal u64 seq, and 8 lowercase hex digits.
+ * Uses `/s` (`dotAll`) so POSIX filenames containing newlines cannot bypass it.
  */
-const UNIQUE_ATOMIC_TEMP_RE = /^.+\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,19})\.([0-9a-f]{8})\.tmp$/;
+const UNIQUE_ATOMIC_TEMP_RE = /^.+\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,19})\.([0-9a-f]{8})\.tmp$/s;
 
 /** Matches `export::atomic_write::temp_path_for`: `.<name>.<uuid32>.stalagmight-export.tmp`. */
-const EXPORT_ATOMIC_TEMP_RE = /^\..+\.[0-9a-f]{32}\.stalagmight-export\.tmp$/;
+const EXPORT_ATOMIC_TEMP_RE = /^\..+\.[0-9a-f]{32}\.stalagmight-export\.tmp$/s;
 
 /** Matches `speleodb_push::write_push_snapshot`: `.speleodb-push-XXXXXX.stalx`. */
 const SPELEODB_PUSH_TEMP_RE = /^\.speleodb-push-[A-Za-z0-9]{6}\.stalx$/;
 
-/** Matches `project_restore::{stage_from, park_previous}` staging siblings. */
-const RESTORE_STAGE_TEMP_RE = /^\..+\.restore-[A-Za-z0-9]{6}\.stalx$/;
-const RESTORE_PARKED_TEMP_RE = /^\..+\.previous-[A-Za-z0-9]{6}$/;
+/** Matches `project_restore::{stage_from, park}` staging siblings. */
+const RESTORE_STAGE_TEMP_RE = /^\..+\.restore-[A-Za-z0-9]{6}\.stalx$/s;
+const RESTORE_PARKED_TEMP_RE = /^\..+\.previous-[A-Za-z0-9]{6}$/s;
+
+/** Matches `SetAsideSidecars::take` (`speleodb_sidecars.rs`) parked sidecars. */
+const SET_ASIDE_SIDECAR_TEMP_RE = /^.+-(?:journal|wal|shm)\.set-aside$/s;
 
 function isUniqueAtomicSaveTemp(name: string): boolean {
   if (Buffer.byteLength(name, 'utf8') > MAX_ATOMIC_COMPONENT_BYTES) return false;
@@ -137,6 +144,7 @@ export function isLeftoverTempName(name: string): boolean {
   if (SPELEODB_PUSH_TEMP_RE.test(name)) return true;
   if (RESTORE_STAGE_TEMP_RE.test(name)) return true;
   if (RESTORE_PARKED_TEMP_RE.test(name)) return true;
+  if (SET_ASIDE_SIDECAR_TEMP_RE.test(name)) return true;
   return false;
 }
 

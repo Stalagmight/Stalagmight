@@ -690,9 +690,9 @@ export function newToastKeys(before: ToastSnapshot, after: ToastSnapshot): strin
  *
  * Three claims, and the third is the one the app did not used to honour:
  *
- *  a. success => the file exists and is NON-EMPTY. Every exporter now writes
+ *  a. success => the file exists and is NON-EMPTY. Every exporter writes
  *     through `export::atomic_write::write_atomic` (`.<name>.<uuid>.stalagmight-export.tmp`
- *     then rename, #570), so a failed write should leave neither a zero-byte
+ *     then rename), so a failed write should leave neither a zero-byte
  *     destination nor a stray staging file (`attempt.strays` catches any
  *     stray in the move's directory, and `lib/oracles.ts::isLeftoverTempName`
  *     catches export temps beside the project).

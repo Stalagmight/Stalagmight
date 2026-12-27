@@ -116,6 +116,13 @@ export const CATEGORY_BY_COMMAND_TYPE: Readonly<Record<string, CommandCategory>>
   set_surface_elevation: 'project_settings',
 };
 
+/** Safe own-property lookup on `CATEGORY_BY_COMMAND_TYPE` (rejects prototype keys). */
+export function categoryOfCommandType(commandType: string): CommandCategory | undefined {
+  return Object.hasOwn(CATEGORY_BY_COMMAND_TYPE, commandType)
+    ? CATEGORY_BY_COMMAND_TYPE[commandType]
+    : undefined;
+}
+
 /** One `projectStore` action plus its args, exactly as the bridge dispatches it. */
 export interface CoverageAction {
   action: string;
@@ -384,7 +391,7 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     guaranteed: true,
     purpose:
       'delete_shot mid-line: literal deleted Rows on before + Forward CopyRun on after + station del; ' +
-      'STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET=1 moves it onto the target line (finding 13 shape)',
+      'STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET=1 moves it onto the target line',
     build(ctx, digest, memo) {
       const lineId = deleteInTarget() ? target(memo) : memo.spareLineId;
       if (lineId === null) return null;
@@ -661,7 +668,7 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     shapes: ['ops:lines.meta'],
     guaranteed: true,
     purpose:
-      'update_line_metadata restoring nullable fields from null + color/direction/quality (issue #413 finding 5)',
+      'update_line_metadata restoring nullable fields from null + color/direction/quality',
     build(ctx, _digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
