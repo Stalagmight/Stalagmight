@@ -7,6 +7,10 @@ pub use stalagmight_persistence::cache;
 #[cfg(target_os = "macos")]
 mod app_menu;
 pub mod commands;
+/// macOS-only crash-handler hardening. Unix test builds compile its decision
+/// logic too, so it is tested without a Mac.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+pub mod fault_signals;
 // Extracted to the `stalagmight-core` workspace member; re-exported under the
 // old names, same deal as `models` below (`tile_providers` and, for the test
 // builds, `test_helpers` ride along further down).
@@ -1270,6 +1274,11 @@ pub fn run() {
     #[cfg(target_os = "linux")]
     let webkit_mem_cfg = webkit_memory::apply_env_from_config();
 
+    // Also first, and for the same reason: the process is still single-threaded,
+    // and Rust std's handler is the only one installed (WebKit has not started).
+    #[cfg(target_os = "macos")]
+    let fault_signals = fault_signals::harden();
+
     let _guard = logging::init();
     // Route panics through tracing + a crash-marker file so a crash oracle can
     // detect a backend panic even when a thread panic leaves the app alive.
@@ -1279,6 +1288,8 @@ pub fn run() {
     // `apply_env_from_config` computed before any subscriber existed.
     #[cfg(target_os = "linux")]
     webkit_memory::log_applied_config(&webkit_mem_cfg);
+    #[cfg(target_os = "macos")]
+    fault_signals::log_outcome(fault_signals);
 
     #[cfg(not(feature = "e2e"))]
     let builder = tauri::Builder::default();

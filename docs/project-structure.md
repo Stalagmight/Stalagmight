@@ -26,6 +26,7 @@ stalagmight/
 │   │   ├── main.rs               # Tauri entry point
 │   │   ├── lib.rs                # Library root, Tauri setup, the single generate_handler!
 │   │   ├── commands/             # Tauri IPC command handlers
+│   │   ├── fault_signals.rs      # macOS crash-handler hardening
 │   │   ├── tile_attribution.rs   # Tile-provider attribution fetch
 │   │   └── webkit_memory.rs      # Linux WebKit memory-pressure env setup
 │   ├── examples/                 # gen_ipc_types (dev-only, feature-gated)
