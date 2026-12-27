@@ -5,7 +5,7 @@ import { useProjectStore } from '../../store/projectStore';
 import { useActiveStations } from '../../hooks/useActiveStations';
 import { findLineById, findStation, getStationsForLine } from '../../utils/findStation';
 import { useUIStore, type Selection } from '../../store/uiStore';
-import { notifyIfFileReadOnly, useEditingBlocked } from '../../hooks/useEditingBlocked';
+import { editingBlockedNoticeNow, notifyIfEditingBlocked, notifyIfFileReadOnly, useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
 import { EntityBlob, StationBlob } from '../common/EntityBlob';
@@ -13,7 +13,7 @@ import { ChevronDownIcon, ExpandIcon } from '../common/icons';
 import type { ProjectWarning } from '../../types/commands';
 import { lineDisplayName } from '../../utils/stationIdentity';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
-import { getDeleteShotDialog, deriveRangeDeleteParams } from '../../utils/contextMenuHelpers';
+import { shotRowsDelete } from '../../utils/shotRowsDelete';
 import { getNumberFormatLocale } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useGridLabels } from '../../hooks/useGridLabels';
@@ -1089,82 +1089,56 @@ function ProjectDataTable({ lines }: DataTableProps) {
     [t, showToast]
   );
 
-  // Delete on a gutter-selected range (or the context menu's "Delete rows"):
-  // draft rows in the range are discarded outright (the end draft resets, no
-  // confirm - nothing is stored yet). A single real shot routes through the
-  // shared position-aware helper (split-vs-shift choice for mid shots), matching
-  // the detail panel / map. A contiguous run of >1 real shot opens the
-  // bulk-delete flow (or the line-delete confirm when the whole line is
-  // selected).
-  /** Returns false because this NEVER deletes here: it opens a confirm and the
-   *  rows are still on screen until the user answers. The grid collapses the
-   *  selection only on a delete that happened, so cancelling the dialog no
-   *  longer leaves the rows with their selection gone. */
+  /** What deleting these rows does (`shotRowsDelete`); null when they hold no
+   *  saved shot, only drafts. */
+  const shotRowsToDelete = useCallback(
+    (fromRow: number, toRow: number) => {
+      const rows = rowEntries.slice(fromRow, toRow + 1);
+      const shots = rows.flatMap((e) => (e.kind === 'shot' ? [{ shotId: e.shot.id, shotIndex: e.shotIndex }] : []));
+      if (!selectedLine || shots.length === 0) return null;
+      const lineId = selectedLine.id;
+      const isFrozen = (index: number) => checkShotFrozen(lineId, index);
+      return shotRowsDelete({ lineId, total: selectedLine.shots.length, shots, isFrozen }, labels);
+    },
+    [rowEntries, selectedLine, checkShotFrozen, labels],
+  );
+  const describeShotDelete = useCallback(
+    (fromRow: number, toRow: number) => {
+      const result = shotRowsToDelete(fromRow, toRow);
+      const refusal = (editingBlocked && editingBlockedNoticeNow()) || (result && 'refusal' in result ? result.refusal : null);
+      // Drafts alone go without a question.
+      return { ...(result ? { label: result.label, asks: true } : {}), ...(refusal ? { refusal } : {}) };
+    },
+    [shotRowsToDelete, editingBlocked],
+  );
+  const onShotDeleteRefused = useCallback(
+    (reason: string) => {
+      if (!notifyIfEditingBlocked()) showToast(reason, TOAST_KEYS.DATA_TABLE_DELETE, 'info');
+    },
+    [showToast],
+  );
+
+  // Delete on whole rows (or the menu's Delete entry): saved shots go through
+  // the dialog every other way into a shot delete opens. Drafts between them
+  // stay, as no undo would bring one back after a Cancel; drafts alone are
+  // discarded outright (the end draft resets, nothing is stored yet).
+  /** Returns false when a dialog opened: the rows are still on screen until the
+   *  user answers, so cancelling keeps the selection. */
   const onShotDeleteRows = useCallback(
     (fromRow: number, toRow: number): boolean => {
-      if (editingBlocked) notifyIfFileReadOnly();
-      if (!selectedLine || editingBlocked) return false;
+      if (!selectedLine || notifyIfEditingBlocked()) return false;
+      const result = shotRowsToDelete(fromRow, toRow);
+      if (result && 'refusal' in result) return false;
       setSource('data-table');
-      const inRange = rowEntries
-        .slice(fromRow, toRow + 1)
-        .flatMap((e) => (e.kind === 'shot' ? [{ shot: e.shot, shotIndex: e.shotIndex }] : []));
-      discardDraftRows(fromRow, toRow);
-      // Draft rows only: those ARE gone, so the collapse is right here.
-      if (inRange.length === 0) return true;
-
-      const total = selectedLine.shots.length;
-      const lineName = labels.lineName(selectedLine.id);
-
-      if (inRange.length === 1) {
-        const only = inRange[0]!;
-        const { dialog, data } = getDeleteShotDialog(
-          selectedLine.id,
-          only.shot.id,
-          only.shotIndex === 0,
-          only.shotIndex === total - 1,
-          total,
-          lineName
-        );
-        openDialog(dialog, data);
-        return false;
+      if (!result) {
+        discardDraftRows(fromRow, toRow);
+        // Those ARE gone, so the collapse is right here.
+        return true;
       }
-
-      const firstIdx = inRange[0]!.shotIndex;
-      const lastIdx = inRange[inRange.length - 1]!.shotIndex;
-      // Defensive: a discarded draft must not have split the real-shot run (the
-      // backend deletes the positional closure [start..end], so a gap would
-      // remove unselected shots). Drafts only trail the real shots, so this is
-      // unreachable in practice.
-      if (lastIdx - firstIdx + 1 !== inRange.length) {
-        showToast(t('dataTable.multiDeleteUnsupported'), TOAST_KEYS.DATA_TABLE_DELETE, 'warning');
-        return false;
-      }
-
-      const { kind } = deriveRangeDeleteParams(firstIdx, lastIdx, total);
-      if (kind === 'whole') {
-        // Deleting every shot removes the line - reuse the line confirm.
-        openDialog('confirm-delete', {
-          type: 'line',
-          lineId: selectedLine.id,
-          lineName,
-        });
-        return false;
-      }
-
-      openDialog('bulk-delete', {
-        lineId: selectedLine.id,
-        startShotId: inRange[0]!.shot.id,
-        endShotId: inRange[inRange.length - 1]!.shot.id,
-        shotCount: inRange.length,
-        kind,
-        lineName,
-        startStationIndex: firstIdx,
-        endStationIndex: lastIdx + 1,
-      });
-      // Never deleted here - a dialog is open and the rows are still on screen.
+      openDialog(result.request.dialog, result.request.data);
       return false;
     },
-    [selectedLine, editingBlocked, rowEntries, discardDraftRows, showToast, t, openDialog]
+    [selectedLine, shotRowsToDelete, discardDraftRows, openDialog],
   );
 
   const handleCycleShotKind = useCallback(
@@ -1838,6 +1812,8 @@ function ProjectDataTable({ lines }: DataTableProps) {
                 onHeaderContextMenu={(colKey, pos) => setHeaderMenu({ ...pos, colKey })}
                 {...(editingBlocked ? {} : { onInsertRows: onShotInsertRows })}
                 onDeleteRows={onShotDeleteRows}
+                describeRowDelete={describeShotDelete}
+                onRowDeleteRefused={onShotDeleteRefused}
                 extraContextMenuItems={shotExtraMenuItems}
                 hiddenColumns={shotHiddenColumns}
                 columnOrder={shotColumnOrder}

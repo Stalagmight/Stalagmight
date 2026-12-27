@@ -338,7 +338,7 @@ fn the_range_preview_lists_the_closure_the_gap_close_removes_by_its_stations() {
     let impact = before.delete_range_impact(&preview);
     let wire = serde_json::to_value(&impact).unwrap();
     assert_eq!(
-        wire["closures_removed_across_one_shot"][0]["station_b"]["station_index"], 5,
+        wire["shift"]["closures_across_one_shot"][0]["station_b"]["station_index"], 5,
         "{wire}"
     );
 
@@ -372,16 +372,14 @@ fn the_range_preview_predicts_nothing_where_nothing_goes() {
     assert!(preview
         .closures_removed_across_one_shot
         .is_some_and(|v| v.is_empty()));
-    // The whole line offers no gap-close, so nothing is predicted at all,
-    // and the key stays off the wire.
+    // The whole line offers no way to keep it, so nothing is predicted at
+    // all, and neither outcome is on the wire.
     let (first, last) = (shot_id(&state, a, 0), shot_id(&state, a, 3));
     let whole = p.preview_delete_shot_range(a, first, last).unwrap();
     assert!(whole.closures_removed_across_one_shot.is_none());
     let wire = serde_json::to_value(p.delete_range_impact(&whole)).unwrap();
-    assert!(
-        wire.get("closures_removed_across_one_shot").is_none(),
-        "{wire}"
-    );
+    assert!(wire.get("shift").is_none(), "{wire}");
+    assert!(wire.get("split").is_none(), "{wire}");
     // A blocked shift offers no gap-close either: here it would drop the zero
     // datum on station 2, which the one-shot range removes.
     let mut p = Project::new("blocked", None);

@@ -33,7 +33,7 @@ function isBlank(value: unknown): boolean {
   );
 }
 
-export function planClear<Row>(opts: {
+export interface ClearOptions<Row> {
   rect: { r0: number; r1: number; c0: number; c1: number };
   colAt: (c: number) => GridColumn<Row> | undefined;
   cellEditable: (row: number, col: GridColumn<Row>) => boolean;
@@ -44,7 +44,9 @@ export function planClear<Row>(opts: {
   valueAt: (row: number, col: GridColumn<Row>) => unknown;
   missKey: (row: number, colKey: string) => string | null;
   missingCells: ReadonlySet<string>;
-}): ClearPlan {
+}
+
+export function planClear<Row>(opts: ClearOptions<Row>): ClearPlan {
   const { rect, colAt, cellEditable, parseForColumn, valueAt, missKey, missingCells } = opts;
   const plan: ClearPlan = { edits: [], missing: [], restored: [], cleared: [] };
   for (let r = rect.r0; r <= rect.r1; r++) {
@@ -73,4 +75,23 @@ export function planClear<Row>(opts: {
     }
   }
   return plan;
+}
+
+/**
+ * Whether clearing would change anything, for the menu to say before the user
+ * picks it: `required` when only required values are there and the host keeps
+ * those (`keepsRequired`), `nothing` when there is no value to clear. Stops at
+ * the first row that has one.
+ */
+export function clearVerdict<Row>(opts: ClearOptions<Row>, keepsRequired: boolean): 'clears' | 'required' | 'nothing' {
+  let required = false;
+  for (let r = opts.rect.r0; r <= opts.rect.r1; r++) {
+    const plan = planClear({ ...opts, rect: { ...opts.rect, r0: r, r1: r } });
+    if (plan.edits.length > 0 || plan.restored.length > 0) return 'clears';
+    if (plan.missing.length > 0) {
+      if (!keepsRequired) return 'clears';
+      required = true;
+    }
+  }
+  return required ? 'required' : 'nothing';
 }

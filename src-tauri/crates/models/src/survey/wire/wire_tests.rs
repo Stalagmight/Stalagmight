@@ -386,15 +386,15 @@ fn deleting_a_junction_shot_reports_the_slot_leaving_the_junction() {
     // Shot 0 of L0 removes station 0 (the datum station, on L0 only).
     let first = p.line(l0).unwrap().shots[0].id;
     let preview = p.preview_delete_shot(l0, first).unwrap();
-    let impact = p.delete_shot_impact(&preview);
-    assert_eq!(impact.removed_station, slot(l0, 0));
-    assert!(impact.removed_merges.is_empty());
+    let shift = p.delete_shot_impact(&preview).shift.unwrap();
+    assert_eq!(shift.removed_stations, [slot(l0, 0)]);
+    assert!(shift.removed_merges.is_empty());
     // Shot 0 of L1 removes L1's start, the junction s1: L1 leaves it.
     let first = p.line(l1).unwrap().shots[0].id;
     let preview = p.preview_delete_shot(l1, first).unwrap();
-    let impact = p.delete_shot_impact(&preview);
-    assert_eq!(impact.removed_station, slot(l1, 0));
-    let pairs: Vec<_> = impact
+    let shift = p.delete_shot_impact(&preview).shift.unwrap();
+    assert_eq!(shift.removed_stations, [slot(l1, 0)]);
+    let pairs: Vec<_> = shift
         .removed_merges
         .iter()
         .map(|m| (m.station_a, m.station_b))

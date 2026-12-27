@@ -16,7 +16,7 @@
  * The distance-gradient origin is mirrored (the user's chosen root stays on the
  * physical station they picked); selection, merge staging, the move-comment
  * pickup and the comment popover are cleared, matching what every other
- * structural mutation does (ConfirmDialog, BulkDeleteDialog, DeleteShotChoice).
+ * structural mutation does (ConfirmDialog, DeleteShotsDialog).
  *
  * The GAS PLAN's pins used to be mirrored here too and no longer are (#310).
  * Mirroring only ever answered a reverse; a delete or an insert renumbers just

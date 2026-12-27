@@ -90,6 +90,18 @@ export function formatFixed(
   }).format(roundsToZero ? 0 : value);
 }
 
+/**
+ * A length in metres with `precision` decimals, except that a short positive
+ * one never reads as zero: a 0.04 m tie shows as `0.04`, not `0.0`, wherever
+ * its length decides what the user does next.
+ */
+export function formatShortLength(value: number, precision: number, locale?: string): string {
+  const text = formatFixed(value, locale, precision);
+  return value > 0 && value < 1 && text === formatFixed(0, locale, precision)
+    ? formatNumber(value, locale, { useGrouping: false, maximumSignificantDigits: 7 })
+    : text;
+}
+
 export function formatPercent(
   value: number,
   locale?: string,

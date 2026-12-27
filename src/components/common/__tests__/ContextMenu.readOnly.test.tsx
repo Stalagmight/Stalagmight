@@ -23,6 +23,7 @@ vi.mock('../../../utils/combineLines', () => ({
 
 let dialogData: Record<string, unknown> = {};
 let fileReadOnlyReason: string | null = null;
+let frozen: number[] = [];
 const openDialog = vi.fn();
 const toasts: Array<{ key: string; message: string; leaving?: boolean }> = [];
 const showToast = vi.fn((message: string, key: string) => {
@@ -75,6 +76,7 @@ vi.mock('../../../store/projectStore', () => ({
     unmergeStationPair: vi.fn(),
     removeLoopClosure: vi.fn(),
     fileReadOnlyReason,
+    isShotFrozen: (_line: number, index: number) => frozen.includes(index),
   }),
 }));
 vi.mock('../../../store/gasPlanStore', () => ({
@@ -114,7 +116,25 @@ describe('ContextMenu rows in a read-only file', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     fileReadOnlyReason = null;
+    frozen = [];
     toasts.length = 0;
+  });
+
+  it('turns Delete Shot off for a locked shot, with the reason', () => {
+    const open = (shotId: number) => {
+      dialogData = { target: { type: 'shot', lineId: 1, shotId }, position: { x: 10, y: 10 }, survivesScroll: true };
+      return render(<ContextMenu />);
+    };
+    frozen = [1];
+    const { unmount } = open(2);
+    expect(row('Delete Shot').getAttribute('aria-disabled')).toBe('true');
+    fireEvent.click(row('Delete Shot'));
+    expect(showToast).toHaveBeenCalledWith('Its geometry is locked: it is part of an adjusted network', 'edit-disabled', 'warning');
+    expect(openDialog).not.toHaveBeenCalled();
+    unmount();
+    open(3);
+    fireEvent.click(row('Delete Shot'));
+    expect(openDialog).toHaveBeenCalledWith('delete-shot-choice', { lineId: 1, shotId: 3 });
   });
 
   it('fades the disabled edit rows, says why on hover, and a click shows the notice once', async () => {

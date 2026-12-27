@@ -269,7 +269,7 @@ test.describe('Context Menu Coverage', () => {
     await openContextMenu(page, { type: 'shot', lineId, shotId: midShotId });
     await page.getByRole('button', { name: 'Delete Shot' }).click();
 
-    const deleteChoice = page.getByTestId('delete-shot-choice-dialog');
+    const deleteChoice = page.getByTestId('delete-shots-dialog');
     await expect(deleteChoice).toBeVisible();
     await deleteChoice.getByRole('button', { name: 'Cancel' }).click();
     await expect(deleteChoice).not.toBeVisible({ timeout: 5000 });
@@ -277,10 +277,11 @@ test.describe('Context Menu Coverage', () => {
     await openContextMenu(page, { type: 'shot', lineId, shotId: firstShotId });
     await page.getByRole('button', { name: 'Delete Shot' }).click();
 
-    const confirmDialog = page.getByTestId('confirm-dialog');
-    await expect(confirmDialog).toBeVisible();
-    await confirmDialog.getByRole('button', { name: 'Cancel' }).click();
-    await expect(confirmDialog).not.toBeVisible({ timeout: 5000 });
+    // The first shot of its line: nothing to choose.
+    await expect(deleteChoice).toBeVisible();
+    await expect(deleteChoice.getByRole('radio')).toHaveCount(0);
+    await deleteChoice.getByRole('button', { name: 'Cancel' }).click();
+    await expect(deleteChoice).not.toBeVisible({ timeout: 5000 });
 
     await waitForNoDialogs(page);
   });
@@ -300,7 +301,7 @@ test.describe('Context Menu Coverage', () => {
     });
 
     await page.getByRole('button', { name: 'Delete Shot' }).click();
-    await expect(page.getByTestId('delete-shot-choice-dialog')).toBeVisible();
+    await expect(page.getByTestId('delete-shots-dialog')).toBeVisible();
   });
 
   test('station menu exposes add-shot options and merge tool', async ({ page }) => {

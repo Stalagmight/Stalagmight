@@ -3,8 +3,9 @@
  *
  * Split out of `SpreadsheetGrid` (#157-style): props in, JSX out, no state of
  * its own. The row entries appear only when the host supplied the matching
- * callback - that absence IS the read-only gate, so a host that withholds
- * `onInsertRows` gets no Insert entry rather than a dead one.
+ * callback, so a host that withholds `onInsertRows` gets no Insert entry
+ * rather than a dead one; a delete the host refuses for these rows stays in
+ * the menu, off, with its reason.
  */
 import { Fragment, type MutableRefObject } from 'react';
 import type { GridLabels } from './gridLabels';
@@ -15,22 +16,26 @@ export interface GridContextMenuProps {
   /** Viewport position of the click that opened it. */
   pos: { x: number; y: number };
   labels: GridLabels;
-  /** Selection-shape suffix for Copy/Cut/Clear ('', ' 3 shots', ' 2 columns'). */
+  /** Selection-shape suffix for Copy/Cut ('', ' 3 shots', ' 2 columns'). */
   shapeSuffix: string;
-  /** Counted-row label for the insert/delete entries ('shot', '3 shots'). */
+  /** Counted-row label for the insert entries ('shot', '3 shots'). */
   rowsLabel: string;
-  /** Selected row range, for the insert/delete callbacks. */
+  /** Selected row range, for the insert callback. */
   fromRow: number;
   toRow: number;
   testIdPrefix: string;
   onCopy: () => void;
   onCut: () => void;
   onPaste: () => void;
-  onClear: () => void;
+  /** Clearing the selected values; `refusal` says why it would do nothing. */
+  clear: { label: string; refusal?: string | undefined; run: () => void };
+  /** Deleting the selected rows, when the host deletes rows. */
+  rowDelete: { label: string; refusal?: string | undefined; run: () => void } | null;
+  /** Which of the two the Delete key runs (`deleteActionFor`): it comes first
+   *  and carries the shortcut. */
+  deleteAction: 'rows' | 'cells';
   onFillDown: () => void;
   onInsertRows?: (beforeIndex: number, count: number) => void;
-  deleteKeyRemovesRows?: boolean;
-  onDeleteRows?: (fromRow: number, toRow: number) => boolean | void;
   /** Host entries appended after the built-in ones. */
   extraItems: GridExtraMenuItem[];
   /** Close the menu; every entry calls this after acting. */
@@ -49,11 +54,11 @@ export function GridContextMenu({
   onCopy,
   onCut,
   onPaste,
-  onClear,
+  clear,
+  rowDelete,
+  deleteAction,
   onFillDown,
   onInsertRows,
-  onDeleteRows,
-  deleteKeyRemovesRows,
   extraItems,
   onClose,
   menuRef,
@@ -65,8 +70,31 @@ export function GridContextMenu({
   const rowCount = toRow - fromRow + 1;
   const menuStyle = useCursorMenuPosition(pos, menuRef, {
     zIndex: 60,
-    remeasureKey: `${Boolean(onInsertRows)}:${Boolean(onDeleteRows)}:${extraItems.length}`,
+    remeasureKey: `${Boolean(onInsertRows)}:${Boolean(rowDelete)}:${extraItems.length}`,
   });
+  // An entry that is off says why under its name and does nothing on a click;
+  // aria-disabled rather than disabled, so it can still be reached and read.
+  const removal = (entry: NonNullable<GridContextMenuProps['rowDelete']>, action: 'rows' | 'cells', testId: string) => (
+    <button
+      key={action}
+      type="button"
+      data-testid={`${testIdPrefix}-context-${testId}`}
+      aria-disabled={entry.refusal !== undefined || undefined}
+      onClick={entry.refusal === undefined ? act(entry.run) : undefined}
+    >
+      <span className="sg-context-label">
+        <span>{entry.label}</span>
+        {entry.refusal !== undefined && (
+          <span className="sg-context-reason" data-testid={`${testIdPrefix}-context-${testId}-reason`}>
+            {entry.refusal}
+          </span>
+        )}
+      </span>
+      {entry.refusal === undefined && deleteAction === action && <span className="sg-shortcut">{labels.shortcutClear}</span>}
+    </button>
+  );
+  const removals = [removal(clear, 'cells', 'clear')];
+  if (rowDelete) removals[deleteAction === 'rows' ? 'unshift' : 'push'](removal(rowDelete, 'rows', 'delete-rows'));
   return (
     <div
       ref={menuRef}
@@ -74,7 +102,12 @@ export function GridContextMenu({
       className="sg-context-menu overflow-y-auto"
       data-testid={`${testIdPrefix}-context-menu`}
       style={menuStyle}
-      onMouseDown={(e) => e.stopPropagation()}
+      // The press never takes the focus from the grid: the menu goes away with
+      // it, and the keyboard, or a dialog that hands the focus back, needs it.
+      onMouseDown={(e) => {
+        e.stopPropagation();
+        e.preventDefault();
+      }}
     >
       <button type="button" data-testid={`${testIdPrefix}-context-copy`} onClick={act(onCopy)}>
         {labels.copy(shapeSuffix)}
@@ -88,7 +121,7 @@ export function GridContextMenu({
         {labels.paste}
         <span className="sg-shortcut">{labels.shortcutPaste}</span>
       </button>
-      {(onInsertRows || onDeleteRows) && <div className="sg-context-sep" />}
+      {onInsertRows && <div className="sg-context-sep" />}
       {onInsertRows && (
         <button
           type="button"
@@ -107,21 +140,9 @@ export function GridContextMenu({
           {labels.insertBelow(rowsLabel)}
         </button>
       )}
-      {onDeleteRows && (
-        <button
-          type="button"
-          data-testid={`${testIdPrefix}-context-delete-rows`}
-          onClick={act(() => onDeleteRows(fromRow, toRow))}
-        >
-          {labels.deleteRows(rowsLabel)}
-          {deleteKeyRemovesRows && <span className="sg-shortcut">{labels.shortcutClear}</span>}
-        </button>
-      )}
       <div className="sg-context-sep" />
-      <button type="button" data-testid={`${testIdPrefix}-context-clear`} onClick={act(onClear)}>
-        {labels.clear(shapeSuffix)}
-        {!deleteKeyRemovesRows && <span className="sg-shortcut">{labels.shortcutClear}</span>}
-      </button>
+      {removals}
+      <div className="sg-context-sep" />
       <button
         type="button"
         data-testid={`${testIdPrefix}-context-fill-down`}
