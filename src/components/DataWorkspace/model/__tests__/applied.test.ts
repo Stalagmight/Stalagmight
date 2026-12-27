@@ -8,7 +8,6 @@ import { buildDataView, type DataViewInput } from '../view';
 import { rowOrigins } from '../applied';
 import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS, EMPTY_SEARCH } from '../../store';
 import type { DataView, FilterCondition, FilterState, SearchState } from '../../types';
-import type { Project } from '../../../../types/project';
 import { keys, makeColumns, makeCtx, makeData, makeRows, viewState, warning, type CtxOpts, type LineSeed } from './fixtures';
 
 const COLUMNS = makeColumns();
@@ -36,7 +35,7 @@ function table(initial: Partial<DataViewInput>, ctxOpts: CtxOpts = {}) {
   let opts = ctxOpts;
   let basis = 'measured';
   let view: DataView | null = null;
-  let project = {} as Project;
+  let project = makeCtx(makeData(lines)).project;
   let ctx = { ...makeCtx(makeData(lines), opts), basis, project };
   const build = () => {
     view = buildDataView(makeRows(ctx.data, { headers: true }), COLUMNS, ctx, input, view?.applied ?? null);
@@ -68,7 +67,7 @@ function table(initial: Partial<DataViewInput>, ctxOpts: CtxOpts = {}) {
       basis = nextBasis;
       lines = structuredClone(lines);
       change(lines);
-      if (edited) project = {} as Project;
+      if (edited) project = makeCtx(makeData(lines)).project;
       return rebuild();
     },
     reapplyFilters: () => {
