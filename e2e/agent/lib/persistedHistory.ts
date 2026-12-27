@@ -62,6 +62,7 @@ export const OUT_OF_SCOPE_CHANGESET_FIELDS: Readonly<Record<string, string>> = {
   'ops.project.location': 'set at project creation / migration, not edited by an in-session command',
   'ops.project.created': 'project creation timestamp, immutable during normal editing',
   'ops.stations.external': 'populated only by external survey format importers',
+  'ops.lines[].meta.hand': 'legacy migrated hand-move offsets; live move_station rewrites shot geometry and folds them away',
   'ops.file_hashes': 'populated by imports / untrack_import (covered by import-dialog-fuzz and undo-redo-fuzz v3)',
   'ops.line_hashes': 'populated by imports / untrack_import (covered by import-dialog-fuzz and undo-redo-fuzz v3)',
 };

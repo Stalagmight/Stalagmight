@@ -807,13 +807,13 @@ Beyond the main fuzzer's oracles it adds three of its own:
   `Changeset` shape (`entry:v3-label-parts`, `entry:refs`,
   `entry:recorded-preview`, `ops:project.{name,settings}`,
   `ops:stations.{add,del,name,comment,archived}`, `ops:order`,
-  `ops:lines.{create,delete,meta,meta.hand,meta.sec}`,
+  `ops:lines.{create,delete,meta,meta.sec}`,
   `ops:shots.{rows,copy-forward,copy-edits,copy-reversed}`, `ops:datums`,
   `ops:placements`, `ops:sections`, `ops:counters`, `ops:credits`, plus
   topology-dependent `ops:closures`). `Changeset` fields owned outside
   in-session editing (`project.location`, `project.created`,
-  `stations.external`, `file_hashes`, `line_hashes`) are logged once per run as
-  out of scope.
+  `stations.external`, legacy migrated `lines[].meta.hand`, `file_hashes`,
+  `line_hashes`) are logged once per run as out of scope.
 - **Command-category coverage**: every restored entry's `commandType` must
   match the persisted `.stalx` `k` sequence and be recognized by
   `CATEGORY_BY_COMMAND_TYPE` (pinned by `persistedHistory.test.ts` against

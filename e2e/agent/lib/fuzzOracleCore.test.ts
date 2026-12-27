@@ -22,6 +22,7 @@ function projectState(overrides: Record<string, unknown> = {}): Record<string, u
       file_path: '/tmp/a.stalx',
       next_line_id: 9,
       next_closure_id: 3,
+      next_cave_section_id: 7,
       lines: [
         {
           id: 4,
@@ -112,9 +113,10 @@ describe('canonicalProjectSnapshot', () => {
       'project.file_path',
       'project.next_line_id',
       'project.next_closure_id',
+      'project.next_cave_section_id',
       'project.lines.*.next_shot_id',
     ]);
-    for (const key of ['modified_at', 'file_path', 'next_line_id', 'next_closure_id']) {
+    for (const key of ['modified_at', 'file_path', 'next_line_id', 'next_closure_id', 'next_cave_section_id']) {
       expect(key in parsed.project).toBe(false);
     }
     expect('next_shot_id' in (parsed.project.lines[0] as object)).toBe(false);

@@ -35,10 +35,9 @@
  *   - `project.file_path`    - `restore_snapshot_into` carries the LIVE path
  *     across a snapshot restore (`core/state/app_state.rs`).
  *   - `project.next_line_id`, `project.next_closure_id`,
- *     `project.lines.*.next_shot_id` - monotonic id counters, and an
- *     ASYMMETRY rather than a bug: a snapshot-pair undo restores them verbatim
- *     while a targeted restore (`restore_line`, a re-created shot) only ever
- *     raises them, so comparing them would fire on every mixed history.
+ *     `project.next_cave_section_id`, `project.lines.*.next_shot_id` -
+ *     monotonic id counters (`CounterChange::stepped` in `changeset.rs` keeps
+ *     `live.max(recorded)` and never lowers an allocator on undo).
  *
  * Everything else is compared: shot uuids, every `LoopClosure` metric, both
  * imported-hash vectors, the junction identity (shared Station IDs, names,
@@ -64,6 +63,7 @@ export const NON_ROLLBACK_PATHS: readonly string[] = [
   'project.file_path',
   'project.next_line_id',
   'project.next_closure_id',
+  'project.next_cave_section_id',
   'project.lines.*.next_shot_id',
 ];
 
@@ -86,6 +86,7 @@ export function canonicalProjectSnapshot(state: unknown, idAgnostic?: boolean): 
     'project.file_path': true,
     'project.next_line_id': true,
     'project.next_closure_id': true,
+    'project.next_cave_section_id': true,
     'project.lines.*.next_shot_id': true,
   };
   const digits = 12;
@@ -417,9 +418,8 @@ export function checkProjectInvariants(state: unknown): string[] {
     }
   }
 
-  // Loop-closure id uniqueness + allocator dominance. Undo/redo of a closure
-  // restores it BY ID (`UndoData::ClosureInfo`), so a duplicate id makes those
-  // paths ambiguous.
+  // Loop-closure id uniqueness + allocator dominance: closure commands and
+  // changesets identify closures by id, so duplicate ids make them ambiguous.
   const seenClosureIds: Record<string, true> = {};
   for (let i = 0; i < closures.length; i++) {
     const closure = (closures[i] ?? {}) as Record<string, unknown>;

@@ -319,8 +319,8 @@ function target(memo: CoverageMemo): number | null {
 //   1-4   fresh target + spare lines, mid-line shot delete, and full line
 //         delete (`ops.order`, `ops.lines.create/delete`, `ops.stations.add/del`,
 //         `ops.shots.rows`, `ops.shots.copy-forward`, `ops.counters`, `ops.credits`).
-//   5-12  geometry & graph steps: `moveStation` (`ops.lines.meta.hand`,
-//         `ops.placements`), `reverseLine` (`ops.shots.copy-reversed`),
+//   5-12  geometry & graph steps: `moveStation` (`ops.shots.copy-edits`),
+//         `reverseLine` (`ops.shots.copy-reversed`),
 //         `executeBatch` (`batch`, `entry:recorded-preview`), `moveLine`
 //         (`ops.placements`), `mergeStations` (`ops.stations.archived`),
 //         `createLoopClosure` / `removeLoopClosure` (`ops.closures`),
@@ -418,9 +418,9 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   {
     name: 'moveStation',
     category: 'placement_move',
-    shapes: ['ops:lines.meta', 'ops:lines.meta.hand'],
+    shapes: ['ops:shots.copy-edits'],
     guaranteed: true,
-    purpose: 'move_station: LineMetaEdit hand_moves offset change across save/reopen',
+    purpose: 'move_station: rewrites adjacent shot geometry (and/or placement) across save/reopen',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -644,14 +644,14 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     shapes: ['ops:lines.meta'],
     guaranteed: true,
     purpose:
-      'update_line_metadata clearing nullable fields (value -> null direction of LineUpdates double_option)',
+      'update_line_metadata clearing nullable surveyor/date (value -> null direction of LineUpdates double_option; line names are required)',
     build(ctx, _digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
       return {
         action: 'updateLine',
-        args: [lineId, { name: null, surveyor: null, date: null, quality: ctx.randInt(1, 5) }],
-        label: `updateLine(s=${lineId},clear name/surveyor/date)`,
+        args: [lineId, { surveyor: null, date: null, quality: ctx.randInt(1, 5) }],
+        label: `updateLine(s=${lineId},clear surveyor/date)`,
       };
     },
   },
