@@ -434,6 +434,7 @@ fn an_ignore_on_a_shot_the_history_can_bring_back_survives_a_reopen() {
         direction: None,
         shots: vec![shot(90.0, 4.0), shot(90.0, 0.2)],
         cave_section_id: None,
+        placement: None,
     });
     assert!(created.success, "{:?}", created.error);
     let side_short = only(&o.state, "SHORT_SHOT");
@@ -978,6 +979,7 @@ fn create_line_refuses_a_zero_length_shot() {
             ..ShotData::default()
         }],
         cave_section_id: None,
+        placement: None,
     });
     assert!(!result.success);
     assert!(result.error.unwrap_or_default().contains("zero length"));
@@ -995,6 +997,7 @@ fn every_command_fails_without_an_open_project() {
             direction: None,
             shots: vec![],
             cave_section_id: None,
+            placement: None,
         },
         Command::DeleteLine { line_id: 0 },
         Command::UpdateLineMetadata {

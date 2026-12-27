@@ -124,6 +124,12 @@ name = "gen_ipc_types"
 path = "examples/gen_ipc_types.rs"
 required-features = ["ipc-typegen"]
 
+# Crashes child processes on macOS, some of them on the main thread. libtest runs
+# every test on a spawned thread, so this target brings its own `main`.
+[[test]]
+name = "macos_fault_signals"
+harness = false
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -203,6 +209,10 @@ tauri-plugin-single-instance = "~2.3.7"
 # USB vendor/product IDs. Not on Android/iOS: no serial access there.
 [target.'cfg(all(not(target_os = "android"), not(target_os = "ios")))'.dependencies]
 serialport = { version = "4.10.1", default-features = false }
+
+# For the macOS system calls std has no API for (the `sys` modules).
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
 
 # Minimally-patched wry so the Linux WebKit web process returns freed memory to
 # the OS. The patch adds `WebKitMemoryPressureSettings` (read from

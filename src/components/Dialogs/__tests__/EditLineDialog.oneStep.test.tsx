@@ -105,6 +105,41 @@ async function save() {
   });
 }
 
+describe('a shot saved with no length (#917)', () => {
+  const zeroLength = () => {
+    const project = useProjectStore.getState().project!;
+    const line = project.lines[0]!;
+    useProjectStore.setState({
+      project: { ...project, lines: [{ ...line, shots: [{ ...shot(101), length: 0 }, shot(102)] }] } as unknown as Project,
+    });
+  };
+  const type = (testId: string, value: string) => {
+    fireEvent.doubleClick(screen.getByTestId(testId));
+    fireEvent.change(screen.getByTestId('shot-editor-cell-editor'), { target: { value } });
+    fireEvent.keyDown(screen.getByTestId('shot-editor-cell-editor'), { key: 'Enter' });
+  };
+
+  it('does not stop other edits of its line, and is not sent back as an edit', async () => {
+    zeroLength();
+    render(<EditLineDialog />);
+    expect(screen.getByTestId('edit-line-save')).toBeEnabled();
+    type('shot-editor-cell-0-depth_out', '3');
+    await save();
+    const [command, args] = mutations()[0]! as [string, { updates: Record<string, unknown> }];
+    expect(command).toBe('update_shot');
+    expect(args.updates).toMatchObject({ depth_out: 3 });
+    expect(args.updates).not.toHaveProperty('length');
+  });
+
+  it('a new zero still blocks Save', () => {
+    render(<EditLineDialog />);
+    fireEvent.doubleClick(screen.getByTestId('shot-editor-cell-0-length'));
+    fireEvent.change(screen.getByTestId('shot-editor-cell-editor'), { target: { value: '0' } });
+    fireEvent.mouseDown(screen.getByTestId('shot-editor-cell-1-length'));
+    expect(screen.getByTestId('edit-line-save')).toBeDisabled();
+  });
+});
+
 describe('Edit Line Save is one undo step', () => {
   it('sends only the credit edit when only people changed', async () => {
     render(<EditLineDialog />);

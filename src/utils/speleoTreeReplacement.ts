@@ -10,6 +10,7 @@ import { useUIStore } from '../store/uiStore';
 import { runTreeReplacement } from './projectTransition';
 import { HISTORY_BANNER_CLEARED } from '../store/projectHistoryBannerActions';
 import { TOAST_KEYS } from './toastKeys';
+import { dropHeldPastes } from '../store/pastePreviewStore';
 import { FILE_STATUS_CLEARED } from '../store/projectFileStatusActions';
 import { AUTOSAVE_FAILURE_CLEARED } from '../store/projectSaveActions';
 
@@ -74,6 +75,8 @@ export async function applySpeleoTreeReplacement(
       // A revision from SpeleoDB replaced the copy: the open's offline-open toast
       // no longer describes what is on screen.
       ui.dismissToastsByKey(TOAST_KEYS.SPELEODB_OFFLINE_OPEN);
+      // A held paste names shots by session ids, and the new copy deals its own.
+      if (dropHeldPastes()) ui.showToast(i18n.t('grid.held.projectReplaced'), TOAST_KEYS.PASTE_WAITING, 'warning');
       useProjectStore.setState({
         projectOpenGeneration: nextProjectOpenGeneration(),
         isDirty: false,

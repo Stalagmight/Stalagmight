@@ -53,6 +53,7 @@ use tauri::{AppHandle, Emitter, Manager, State, Url};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use ts_rs::TS;
 
+use super::run_location::{run_location, RunLocation};
 use crate::config::UpdateTrack;
 use crate::core::AppState;
 
@@ -207,6 +208,10 @@ pub enum AppUpdateStatus {
     /// answer when the manifest is missing entirely (see
     /// [`check_for_app_update`]).
     UpToDate,
+    /// This copy runs from its disk image or a temporary copy macOS made of it
+    /// (`run_location`). An update can only replace an installed app, so nothing
+    /// was asked and nothing is offered.
+    NotInstalled,
     Available {
         version: String,
         notes_url: String,
@@ -742,6 +747,37 @@ pub async fn check_for_app_update(
     if !updater_configured() {
         return Err(updater_not_configured());
     }
+    let running = running_version(&app.package_info().version, BAKED_PRERELEASE);
+    check_at_location(run_location(), running, |version| {
+        check_installed(&app, &state, &update_state, version)
+    })
+    .await
+}
+
+/// Keep the manifest lookup lazy. About needs an actionable answer even
+/// after the user has dismissed the banner.
+async fn check_at_location<F: Future<Output = Result<AppUpdateCheck, String>>>(
+    location: RunLocation,
+    running: Version,
+    lookup: impl FnOnce(Version) -> F,
+) -> Result<AppUpdateCheck, String> {
+    match location {
+        RunLocation::Installed => lookup(running).await,
+        RunLocation::ReadOnlyVolume | RunLocation::Translocated => Ok(AppUpdateCheck {
+            status: AppUpdateStatus::NotInstalled,
+            current_version: running.to_string(),
+            installs_on_quit: false,
+        }),
+    }
+}
+
+async fn check_installed(
+    app: &AppHandle,
+    state: &AppState,
+    update_state: &AppUpdateState,
+    running: Version,
+) -> Result<AppUpdateCheck, String> {
+    let current_version = running.to_string();
     // A development build never asks the real manifest (#644). Before any
     // state is touched, like the bundle gate below.
     if let Some(refusal) = this_build_refusal() {
@@ -756,8 +792,6 @@ pub async fn check_for_app_update(
     ) {
         return Err(refusal);
     }
-    let running = running_version(&app.package_info().version, BAKED_PRERELEASE);
-    let current_version = running.to_string();
     let track = state.get_config().general.update_track;
     let endpoint = endpoint_for_track(track);
     let url = Url::parse(&endpoint)
@@ -1721,6 +1755,27 @@ mod tests {
             pubkey_present(conf),
             "the cached gate disagrees with tauri.conf.json"
         );
+    }
+
+    #[test]
+    fn only_installed_copies_query_the_manifest() {
+        let version = Version::new(0, 5, 0);
+        let mut lookups = 0;
+        let mut check = |location| {
+            tauri::async_runtime::block_on(check_at_location(location, version.clone(), |_| {
+                lookups += 1;
+                std::future::ready(Err("manifest lookup".to_owned()))
+            }))
+        };
+        for location in [RunLocation::ReadOnlyVolume, RunLocation::Translocated] {
+            let answer = check(location).expect("a location warning");
+            assert!(matches!(answer.status, AppUpdateStatus::NotInstalled));
+            assert_eq!(answer.current_version, "0.5.0");
+            assert!(!answer.installs_on_quit);
+        }
+        let error = check(RunLocation::Installed).expect_err("the lookup ran");
+        assert_eq!(error, "manifest lookup");
+        assert_eq!(lookups, 1);
     }
 
     /// Only the installs the manifest's artifacts can replace may check; every

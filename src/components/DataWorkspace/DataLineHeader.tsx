@@ -1,7 +1,8 @@
 /**
  * A line's group-header row in the Data grid: collapse chevron, colour
  * dot, name, station / shot counts with the surveyed length, and - for a
- * branch line - a "continues from" pill that jumps to the parent station. It
+ * branch line - a "continues from" pill that jumps to the parent station, and a
+ * button (on hover and on the active row) for the line's right-click menu. It
  * starts in the gutter, right after the link rail (`groupContentStart:
  * 'gutter'`), so the line's name sits where the row names below it start.
  *
@@ -11,6 +12,7 @@
 import { useTranslation } from 'react-i18next';
 import { LineSectionTag } from './LineSectionTag';
 import { ChevronDownIcon, ChevronRightIcon } from '../common/icons';
+import { MoreIcon } from './toolbar/toolbarIcons';
 import { formatNumber } from '../../i18n/format';
 import { useDataWorkspaceStore } from './store';
 import type { DataModelCtx } from './types';
@@ -90,6 +92,24 @@ export function DataLineHeader({
         </span>
       )}
       <LineSectionTag ctx={ctx} lineId={lineId} lineName={fullName} />
+      <button
+        type="button"
+        tabIndex={-1}
+        className="dw-line-more flex h-5 w-5 shrink-0 items-center justify-center rounded text-text-secondary hover:bg-accent-10 hover:text-text-primary"
+        aria-label={t('dataWorkspace.menu.lineActions')}
+        aria-haspopup="menu"
+        title={t('dataWorkspace.menu.lineActions')}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          // The right-click menu itself, so there is one list of line actions.
+          const { left, bottom } = e.currentTarget.getBoundingClientRect();
+          e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: left, clientY: bottom }));
+        }}
+        data-testid={`data-line-more-${lineId}`}
+      >
+        <MoreIcon size={14} />
+      </button>
     </div>
   );
 }

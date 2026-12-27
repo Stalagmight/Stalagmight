@@ -2,7 +2,7 @@ import { useRef, useEffect, useMemo, useState, useCallback } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { type Line, type LineId } from '../../types/project';
-import { useUIStore } from '../../store/uiStore';
+import { useUIStore, type Selection } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { type LineMetadata } from '../../types/survey-data';
 import {
@@ -17,6 +17,8 @@ import { IconButton } from '../common/Button';
 import { FolderPlusIcon, PlusIcon } from '../common/icons';
 import { setSource } from '../../utils/telemetry';
 import { getErrorMessage } from '../../utils/ipc';
+import { lineDisplayName } from '../../utils/stationIdentity';
+import { formatNumber } from '../../i18n/format';
 import { getNextLineColor } from '../../utils/colors';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { DATA_TABLE_MIN_HEIGHT, DATA_TABLE_MAX_HEIGHT } from './layoutConstants';
@@ -28,20 +30,24 @@ import {
 } from '../common/caveSectionMenuItems';
 import { calculateLineStats, GroupHeaderRow, LineRow, NewSectionRow } from './SectionsPanelRows';
 import {
+  addLinesToSelection,
   buildSectionTree,
   defaultSectionName,
   dropChangesSomething,
-  groupClickSelection,
   linesToCarry,
+  rangeLineIds,
   sectionNameProblem,
   sectionNameProblemMessage,
+  toggleGroupSelection,
   treeArrowAction,
   treePositions,
   type GroupId,
+  type RangeEnd,
   type SectionTree,
   type TreeRow,
 } from './sectionsTree';
 import { LineDragGhost, useLineDrag } from './useLineDrag';
+import { useTableRow } from './useTableRow';
 
 // The row helpers moved to SectionsPanelRows.tsx; re-exported for their tests.
 export { calculateLineStats, hexColorFor } from './SectionsPanelRows';
@@ -51,6 +57,8 @@ interface SectionsPanelProps {
 }
 
 type GroupRow = Extract<TreeRow, { kind: 'group' }>;
+
+const rangeEndOf = (row: TreeRow): RangeEnd => (row.kind === 'line' ? { line: row.line.id } : { group: row.group });
 
 // Focus-mode data-table height as a fraction of the viewport, clamped to the
 // data-table panel's shared [min, max] bounds. The post-collapse map re-fit
@@ -66,11 +74,13 @@ const HOVER_SCROLL_DEBOUNCE_MS = 120;
 
 // Estimated row heights (px) seeded into the virtualizer before a row is
 // measured: a line row is a single truncated name line plus a stats line, a
-// group header one line. The estimate only needs to be close (each mounted row
+// group header too. The estimate only needs to be close (each mounted row
 // is remeasured via measureElement, so scroll math stays pixel-accurate). The
 // line estimate is kept in step with the warnings list estimate in DetailPanel.
 const LINE_ROW_ESTIMATED_HEIGHT = 56;
-const GROUP_ROW_ESTIMATED_HEIGHT = 34;
+const GROUP_ROW_ESTIMATED_HEIGHT = 50;
+/** The `py-1` of the list around the rows. */
+const LIST_PADDING_PX = 4;
 
 /**
  * Which row index owns the list's default keyboard Tab stop while no row
@@ -99,15 +109,25 @@ export function rovingDefaultTabIndex(
   return first;
 }
 
+/** Lines named in the "N selected" tooltip before "+N". */
+const SELECTED_NAMES_SHOWN = 20;
+
 /**
  * The Sections panel: the project's lines, grouped under their Sections
- * (#327) once the project has one, with an "Ungrouped" group for the rest.
+ * (#327) once the project has one, with an "Unassigned" group for the rest.
  * A tree (role=tree) over one virtualized, flattened list of rows.
+ *
+ * Selecting works as in any list: a plain click selects one line, Shift-click
+ * the range from the last clicked row, Ctrl/Cmd-click adds or takes out one;
+ * with the keyboard Space, Shift+arrows (Shift+Home / End / Space) and
+ * Ctrl/Cmd+Space. In Data mode the line the table is on is marked "in table"
+ * and kept in view, apart from the selection, which a jump in the table leaves
+ * alone.
  *
  * A group header is not a selectable map item: a click only focuses it (the
  * map, Details and the data table have nothing to show for a Section, and
  * selecting all its lines would silently replace the user's selection and
- * draw a hidden Section). Shift-click adds all its lines to the selection
+ * draw a hidden Section). Shift-click selects the range through all its lines
  * instead, Ctrl/Cmd-click toggles them; double-click (or Enter) frames them on
  * the map - unless the Section is hidden, which leaves nothing to frame. `H`
  * on a focused header hides or shows its Section.
@@ -115,12 +135,11 @@ export function rovingDefaultTabIndex(
 export default function SectionsPanel({ lines }: SectionsPanelProps) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
-  const { selection, multiSelection, setSelection, addToSelection, toggleSelection, clearSelection, selectAll, hoveredLineId, hoveredShot, hoveredStation, setHoveredLineId, openDialog, enterLineFocus, triggerZoomToLine, triggerZoomToLines, showToast, announceSelection, hiddenSections, collapsedSections, setSectionCollapsed, pendingSectionRename, requestSectionRename, pendingNewSection, endNewSection, resolvedTheme } = useUIStore(
+  const { selection, multiSelection, setSelection, toggleSelection, clearSelection, selectAll, hoveredLineId, hoveredShot, hoveredStation, setHoveredLineId, openDialog, enterLineFocus, triggerZoomToLine, triggerZoomToLines, showToast, announceSelection, hiddenSections, collapsedSections, setSectionCollapsed, pendingSectionRename, requestSectionRename, pendingNewSection, endNewSection, resolvedTheme } = useUIStore(
     useShallow((s) => ({
       selection: s.selection,
       multiSelection: s.multiSelection,
       setSelection: s.setSelection,
-      addToSelection: s.addToSelection,
       toggleSelection: s.toggleSelection,
       clearSelection: s.clearSelection,
       selectAll: s.selectAll,
@@ -201,6 +220,9 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     [multiSelection]
   );
 
+  // The line the Data table is on: marked and revealed here, never selected.
+  const { rowKey: tableRowKey, lineId: tableLineId } = useTableRow();
+
   // --- The tree -------------------------------------------------------------
   const project = useProjectStore((s) => s.project);
   const sections = useMemo(() => project?.cave_sections ?? [], [project?.cave_sections]);
@@ -227,7 +249,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   }, [showToast, t]);
 
   // --- Drag lines onto a Section -------------------------------------------
-  // Ahead of the tree: while a drag is in flight the tree lists the Ungrouped
+  // Ahead of the tree: while a drag is in flight the tree lists the Unassigned
   // header even when it is empty, as the drop target that ungroups. The drop
   // check reads the tree of the last render (the drag runs between renders).
   const treeRef = useRef<SectionTree | null>(null);
@@ -257,6 +279,13 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   const positions = useMemo(() => treePositions(rows), [rows]);
   const rowIndexByKey = useMemo(() => new Map(rows.map((r, i) => [r.key, i])), [rows]);
 
+  const selectedNames = useMemo(() => {
+    if (selectedLineIds.size < 2) return undefined;
+    const names = lines.filter((l) => selectedLineIds.has(l.id)).map((l) => lineDisplayName(l.name));
+    const more = names.length - SELECTED_NAMES_SHOWN;
+    return [...names.slice(0, SELECTED_NAMES_SHOWN), ...(more > 0 ? [`+${formatNumber(more)}`] : [])].join('\n');
+  }, [selectedLineIds, lines]);
+
   // Track the last hovered line ID set by this panel (for cleanup on unmount)
   const lastHoveredIdRef = useRef<LineId | null>(null);
 
@@ -274,9 +303,15 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   // target a row that isn't rendered yet; scrollToIndex mounts it, then the
   // row's ref callback focuses it. `null` means no focus is pending.
   const pendingFocusIndexRef = useRef<number | null>(null);
-  // Set by a header Shift/Ctrl-click: the selection it makes must not expand
-  // the header's collapsed group to reveal the selected line.
-  const suppressRevealRef = useRef(false);
+  // The selection a Shift / Ctrl gesture in this panel made: the user is looking
+  // at what they picked, so it neither scrolls the list nor opens a collapsed
+  // group. Nor does the table following it: `quietTableMoveRef` is the line that
+  // one move goes to.
+  const quietSelectionRef = useRef<Selection | null>(null);
+  const quietTableMoveRef = useRef<LineId | null>(null);
+  // Where a Shift range starts: the row last picked here, for as long as the
+  // selection is still the one that pick left (`selection`).
+  const rangeAnchorRef = useRef<{ end: RangeEnd; selection: Selection | null } | null>(null);
   // A plain press on a row of a multi-line selection, waiting for its click
   // (it may instead start dragging the whole selection).
   const deferredClickRef = useRef<LineId | null>(null);
@@ -324,6 +359,9 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // Measurements follow the row, not its slot, across a collapse.
     getItemKey: (i) => rows[i]?.key ?? i,
     overscan: 8,
+    // The rows sit LIST_PADDING_PX lower than the virtualizer thinks: a row
+    // scrolled to at the bottom would lose that much of its last line.
+    scrollPaddingEnd: LIST_PADDING_PX,
   });
 
   // Reveal a row by index, then move keyboard focus to it. When the target is
@@ -357,6 +395,25 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     };
   }, []);
 
+  // Where the pointer is, and where it was when the table last moved to another
+  // row: a table that scrolls under a resting pointer hovers one row after the
+  // other, which must not pull the list off the line the user moved to.
+  const pointerRef = useRef<string | null>(null);
+  const pointerMovedRef = useRef(true);
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      const at = `${e.clientX},${e.clientY}`;
+      if (at !== pointerRef.current) pointerMovedRef.current = true;
+      pointerRef.current = at;
+    };
+    window.addEventListener('mousemove', onMove, { capture: true, passive: true });
+    window.addEventListener('pointermove', onMove, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMove, { capture: true });
+      window.removeEventListener('pointermove', onMove, { capture: true });
+    };
+  }, []);
+
   // Scroll the hovered line's row into view when it's off-screen (its group's
   // header while the group is collapsed).
   // block: 'nearest' is a no-op when the row is already visible, so this
@@ -366,6 +423,11 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   // not set the hover, so `lastHoveredIdRef` is null) we remember the scroll
   // position before the first auto-scroll and restore it once nothing is hovered
   // anywhere, so skimming other surfaces doesn't permanently move the list.
+  //
+  // Only a pointer that has moved since the last selection is skimming. One at
+  // rest is "over" whatever slides under it (a dialog closes over the Data
+  // table, the arrow keys scroll it), and following that would take the line
+  // just selected out of view again (#920).
   useEffect(() => {
     const container = listContainerRef.current;
     if (effectiveHoveredLineId === null) {
@@ -386,6 +448,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // line many times in quick succession; only scroll once it settles.
     hoverScrollTimerRef.current = setTimeout(() => {
       hoverScrollTimerRef.current = null;
+      if (isExternalHover && !pointerMovedRef.current) return;
       // Skip while a DATA-TABLE dropdown is open (e.g. the line picker, whose
       // own option hovers drive this scroll): the move is invisible behind the
       // dropdown and the resulting scroll event would trip its outside-scroll
@@ -420,77 +483,156 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     // a different shot/station within the same line also re-arms the debounce.
   }, [hoverKey, effectiveHoveredLineId, tree, rowVirtualizer]);
 
-  // Scroll the selected line's row into view when the selection changes (a
-  // shot/station/line selected from the map, data table, or details panel).
-  // Unlike the hover scroll, this is a persistent reveal - there's nothing to
-  // restore - so it's kept separate from the hover save/restore bookkeeping.
-  // Keyed on the full `selection` (not just the owning line id): selecting
-  // another shot of the SAME line (e.g. clicking rows in the data table)
-  // must re-reveal the line row even though its id didn't change. A selection
-  // event on a line of a collapsed group expands the group, so the selection
-  // is always visible; a collapse the user makes afterwards stands.
+  // --- Reveal -----------------------------------------------------------------
+  // Two events bring a line's row into view for good (unlike the hover scroll,
+  // there is nothing to restore): a selection made anywhere (map, data table,
+  // details panel - a selected shot or station stands for its line), and the
+  // Data table moving to another row. A line in a collapsed group opens the
+  // group first, so the line itself shows; a collapse the user makes afterwards
+  // stands, its header then stands for the line. An edit, a collapse elsewhere
+  // or an undo is no event: the list stays where the user left it, unless the
+  // line last revealed was itself moved to another group.
+  const pendingRevealRef = useRef<{ lineId: LineId; open: boolean } | null>(null);
+  const revealedRef = useRef<{ lineId: LineId; group: GroupId | undefined } | null>(null);
+
+  // Keyed on the full `selection`, not just the owning line id: every
+  // setSelection call stores a new object, so selecting another shot of the
+  // SAME line, or the selected line again, re-reveals the row.
   const prevSelectionRef = useRef<typeof selection>(null);
   useEffect(() => {
-    // `lines` edits also re-run this effect; only a fresh setSelection call
-    // (every call stores a new object, even for the same target) is a
-    // user-driven selection event.
-    const selectionEvent = prevSelectionRef.current !== selection;
+    if (prevSelectionRef.current === selection) return;
     prevSelectionRef.current = selection;
-    const suppressReveal = suppressRevealRef.current;
-    suppressRevealRef.current = false;
     if (selectedLineId === null) return;
-    const idx = tree.rowOfLine.get(selectedLineId) ?? -1;
-    if (idx < 0) return;
-    const group = tree.groupOfLine.get(selectedLineId);
-    if (selectionEvent && !suppressReveal && group !== undefined && rows[idx]?.kind === 'group') {
-      setSectionCollapsed(projectKey, group, false);
-      return; // re-runs with the line's own row once the group is open
+    if (selection === quietSelectionRef.current) {
+      revealedRef.current = { lineId: selectedLineId, group: treeRef.current?.groupOfLine.get(selectedLineId) };
+      if (tableLineId !== null) quietTableMoveRef.current = selectedLineId;
+      return;
     }
-    // A selection reveal wins over a pending (debounced) hover scroll - cancel it
-    // so it can't snap the list back to the hovered row 50ms later.
+    pendingRevealRef.current = { lineId: selectedLineId, open: true };
+  }, [selection, selectedLineId, tableLineId]);
+
+  // Any row counts, not just a new line: the user may have scrolled the list
+  // away since. Only a move to another line opens its group, and entering Data
+  // (no line before) leaves the groups as they are.
+  const prevTableLineRef = useRef<LineId | null>(null);
+  useEffect(() => {
+    const prev = prevTableLineRef.current;
+    const quiet = quietTableMoveRef.current;
+    prevTableLineRef.current = tableLineId;
+    quietTableMoveRef.current = null;
+    if (tableLineId === null || tableLineId === quiet) return;
+    pendingRevealRef.current = { lineId: tableLineId, open: prev !== null && prev !== tableLineId };
+  }, [tableRowKey, tableLineId]);
+
+  // Hidden (the dock closed, the SpeleoDB tab in front) the list has no height to
+  // scroll in: a reveal then waits until it is shown again.
+  const [listShown, setListShown] = useState(true);
+  useEffect(() => {
+    const list = listContainerRef.current;
+    if (!list || typeof ResizeObserver === 'undefined') return undefined;
+    let seen = false;
+    const ro = new ResizeObserver(() => {
+      const shown = list.clientHeight > 0;
+      // Mounted hidden: a reveal made before this was known went nowhere.
+      if (!shown && !seen && revealedRef.current) {
+        pendingRevealRef.current ??= { lineId: revealedRef.current.lineId, open: false };
+      }
+      seen ||= shown;
+      setListShown(shown);
+    });
+    ro.observe(list);
+    return () => ro.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!listShown) return;
+    const last = revealedRef.current;
+    // In a project without Sections yet every line is unassigned.
+    const lastGroup = last && tree.groupOfLine.get(last.lineId);
+    if (!pendingRevealRef.current && last && lastGroup !== undefined && lastGroup !== (last.group ?? UNGROUPED_GROUP_ID)) {
+      pendingRevealRef.current = { lineId: last.lineId, open: false };
+    }
+    const pending = pendingRevealRef.current;
+    if (!pending) return;
+    const idx = tree.rowOfLine.get(pending.lineId);
+    if (idx === undefined) return; // Not listed yet: a line just created.
+    const group = tree.groupOfLine.get(pending.lineId);
+    if (pending.open && group !== undefined && rows[idx]?.kind === 'group') {
+      pendingRevealRef.current = { ...pending, open: false };
+      setSectionCollapsed(projectKey, group, false);
+      return; // Re-runs with the line's own row once the group is open.
+    }
+    pendingRevealRef.current = null;
+    revealedRef.current = { lineId: pending.lineId, group };
+    // This wins over a pending (debounced) hover scroll, and an external hover
+    // in progress no longer restores the position from before it: un-hovering
+    // stays on the line.
     if (hoverScrollTimerRef.current !== null) {
       clearTimeout(hoverScrollTimerRef.current);
       hoverScrollTimerRef.current = null;
     }
-    // Mounts the owning row (if virtualization has it unmounted) and brings it
-    // into view; align:'auto' leaves an already-visible row untouched.
-    rowVirtualizer.scrollToIndex(idx, { align: 'auto' });
-    // EVERY selection event re-anchors the panel here - including re-selecting
-    // the already-selected line. If it happened during an active external
-    // hover (hover a shot, then click to select it), drop the pre-hover restore
-    // so un-hovering stays on the selection rather than snapping back to where
-    // the list was before the hover.
-    if (selectionEvent) {
-      preHoverScrollTopRef.current = null;
-    }
-  }, [selection, selectedLineId, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
+    pointerMovedRef.current = false;
+    preHoverScrollTopRef.current = null;
+    // Mounts the row if virtualization has it unmounted, and settles on it once
+    // its neighbours are measured; align:'auto' leaves a visible row alone. Going
+    // up to the first line of a group stops at the group's header instead, so the
+    // list never starts with a line whose Section is just out of sight.
+    const above = (rowVirtualizer.measurementsCache[idx]?.start ?? 0) < (listContainerRef.current?.scrollTop ?? 0);
+    const first = rows[idx]?.kind === 'line' && rows[idx - 1]?.kind === 'group';
+    rowVirtualizer.scrollToIndex(above && first ? idx - 1 : idx, { align: 'auto' });
+  }, [selection, tableRowKey, listShown, tree, rows, rowVirtualizer, projectKey, setSectionCollapsed]);
 
   // --- Selection ------------------------------------------------------------
 
-  /** Select a line the way a mouse-down does: Shift adds, Ctrl/Cmd toggles,
-   *  a plain press selects only it. Also the keyboard's Space / Enter. */
-  const selectLine = useCallback((line: Line, e?: React.MouseEvent) => {
-    // Only handle left mouse button for mouse events
-    if (e && e.button !== 0) return;
+  /** Remember what a gesture here left: where the next Shift range starts, and
+   *  (`quiet`) that its selection needs no reveal. Read from the store: the
+   *  selection has changed since the last render. */
+  const noteSelection = useCallback((end: RangeEnd, quiet: boolean) => {
+    const now = useUIStore.getState().selection;
+    rangeAnchorRef.current = { end, selection: now };
+    if (quiet) quietSelectionRef.current = now;
+  }, []);
+
+  /** Shift: select the range from the row last picked here (or, after a
+   *  selection made elsewhere, from the selected line) through `target`, in
+   *  place of the selection - or on top of it, with Ctrl/Cmd held too. */
+  const selectRange = useCallback((target: RangeEnd, add: boolean, stepping = false) => {
+    const current = useUIStore.getState();
+    const anchor = rangeAnchorRef.current;
+    const start: RangeEnd =
+      anchor && anchor.selection === current.selection
+        ? anchor.end
+        : selectedLineId !== null
+          ? { line: selectedLineId }
+          : target;
     setSource('sections-panel');
-    const sel = { type: 'line' as const, lineId: line.id };
-    // Shift/ctrl extend the selection, matching the map's station and shot
-    // clicks (useMapTools). This is the only affordance that produces a
-    // multi-line selection, so it is what makes the context menu's
-    // "Reverse N Lines" (#24) reachable at all.
+    selectAll(addLinesToSelection(add ? current.multiSelection : [], rangeLineIds(tree, lines, start, target, stepping)));
+    noteSelection(start, true);
+  }, [tree, lines, selectedLineId, selectAll, noteSelection]);
+
+  /** Select a line the way a mouse-down does: Shift selects the range to it,
+   *  Ctrl/Cmd adds it or takes it out, a plain press selects only it. Also the
+   *  keyboard's Space / Enter. */
+  const selectLine = useCallback((line: Line, e?: React.MouseEvent | React.KeyboardEvent) => {
+    // Only handle left mouse button for mouse events
+    if (e && 'button' in e && e.button !== 0) return;
+    const additive = e !== undefined && (e.ctrlKey || e.metaKey);
     if (e?.shiftKey) {
-      addToSelection(sel);
+      selectRange({ line: line.id }, additive);
       return;
     }
-    if (e?.ctrlKey || e?.metaKey) {
+    setSource('sections-panel');
+    const sel = { type: 'line' as const, lineId: line.id };
+    if (additive) {
       toggleSelection(sel);
+      noteSelection({ line: line.id }, true);
       return;
     }
     // Single click only selects - it must NOT move the map (reverts #64's
     // single-click-centers behaviour). Double-click zooms to the line, which
     // is what frames it - see handleLineDoubleClick.
     setSelection(sel);
-  }, [setSelection, addToSelection, toggleSelection]);
+    noteSelection({ line: line.id }, false);
+  }, [setSelection, toggleSelection, selectRange, noteSelection]);
 
   const handleLineMouseDown = useCallback((line: Line, e?: React.MouseEvent) => {
     deferredClickRef.current = null;
@@ -609,16 +751,26 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     setSectionCollapsed(projectKey, row.group, !row.collapsed);
   }, [setSectionCollapsed, projectKey]);
 
+  /** A header's Shift / Ctrl gestures. A plain click selects nothing; the next
+   *  Shift range starts at the header. */
+  const selectGroup = useCallback((row: GroupRow, e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => {
+    const additive = e.ctrlKey || e.metaKey;
+    if (e.shiftKey) {
+      selectRange({ group: row.group }, additive);
+      return;
+    }
+    if (additive && row.lineIds.length > 0) {
+      setSource('sections-panel');
+      selectAll(toggleGroupSelection(useUIStore.getState().multiSelection, row.lineIds));
+    }
+    noteSelection({ group: row.group }, additive);
+  }, [selectRange, selectAll, noteSelection]);
+
   const handleGroupClick = useCallback((row: GroupRow, e: React.MouseEvent) => {
     if (e.button !== 0) return;
     setFocusedKey(row.key);
-    if (!(e.shiftKey || e.ctrlKey || e.metaKey) || row.lineIds.length === 0) return;
-    // Read at click time: the selection may have moved since the last render.
-    setSource('sections-panel');
-    const next = groupClickSelection(useUIStore.getState().multiSelection, row.lineIds, e.shiftKey ? 'add' : 'toggle');
-    suppressRevealRef.current = true;
-    selectAll(next);
-  }, [selectAll]);
+    selectGroup(row, e);
+  }, [selectGroup]);
 
   // Frame a header's lines on the map (double-click, Enter). A hidden Section
   // has nothing drawn to frame: the gesture only focuses its header (Enter
@@ -705,22 +857,32 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
       e.stopPropagation();
     };
 
+    // Up / Down / Home / End walk the rows; with Shift they take the range along.
+    const walkTo = (index: number) => {
+      handled();
+      const target = rows[index];
+      if (!target || index === currentIndex) return;
+      if (e.shiftKey) {
+        // Nothing picked here yet: the range starts at the row the focus leaves.
+        const anchor = rangeAnchorRef.current;
+        if (!anchor || anchor.selection !== useUIStore.getState().selection) noteSelection(rangeEndOf(row), false);
+        selectRange(rangeEndOf(target), e.ctrlKey || e.metaKey, true);
+      }
+      focusRow(index);
+    };
+
     switch (e.key) {
       case 'ArrowDown':
-        handled();
-        if (currentIndex < rows.length - 1) focusRow(currentIndex + 1);
+        walkTo(Math.min(currentIndex + 1, rows.length - 1));
         break;
       case 'ArrowUp':
-        handled();
-        if (currentIndex > 0) focusRow(currentIndex - 1);
+        walkTo(Math.max(currentIndex - 1, 0));
         break;
       case 'Home':
-        handled();
-        focusRow(0);
+        walkTo(0);
         break;
       case 'End':
-        handled();
-        focusRow(rows.length - 1);
+        walkTo(rows.length - 1);
         break;
       case 'ArrowLeft':
       case 'ArrowRight': {
@@ -744,10 +906,12 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
         }
         break;
       case ' ':
-        // Space = select a line only (the keyboard equivalent of single-click);
-        // on a header it opens or closes the group (its chevron).
+        // Space = select a line only (the keyboard equivalent of single-click,
+        // and so of a Shift- or Ctrl-click with that key held); on a header it
+        // opens or closes the group (its chevron).
         handled();
-        if (row.kind === 'line') selectLine(row.line);
+        if (row.kind === 'line') selectLine(row.line, e);
+        else if (e.shiftKey || e.ctrlKey || e.metaKey) selectGroup(row, e);
         else toggleCollapsed(row);
         break;
       case 'F2':
@@ -778,7 +942,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
         clearSelection();
         break;
     }
-  }, [rows, focusRow, selectLine, triggerZoomToLine, zoomToGroup, clearSelection, setSectionCollapsed, projectKey, toggleCollapsed, startRename, handleToggleHidden, openLineContextMenu, openGroupContextMenu]);
+  }, [rows, focusRow, selectLine, selectGroup, selectRange, noteSelection, triggerZoomToLine, zoomToGroup, clearSelection, setSectionCollapsed, projectKey, toggleCollapsed, startRename, handleToggleHidden, openLineContextMenu, openGroupContextMenu]);
 
   const handleContainerBlur = (e: React.FocusEvent<HTMLUListElement>) => {
     // CRITICAL: Only clear when focus leaves the tree ENTIRELY
@@ -992,14 +1156,29 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     dropTarget === null
       ? null
       : dropTarget === UNGROUPED_GROUP_ID
-        ? t('caveSections.ungrouped')
+        ? t('caveSections.unassigned')
         : (sections.find((s) => s.id === dropTarget)?.name ?? null);
 
   return (
     <div ref={panelRef} className="h-full flex flex-col bg-panel" data-testid="sections-panel">
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-        <h2 className="font-medium">{t('sections.title')}</h2>
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="font-medium">{t('sections.title')}</h2>
+          {/* What a move, a drag or a menu would carry - also the lines of a
+              collapsed group, or scrolled out of view. */}
+          <span aria-live="polite" className="min-w-0">
+            {selectedLineIds.size > 1 && (
+              <span
+                className="block truncate rounded-full bg-accent-20 px-2 py-0.5 text-xs text-text-primary"
+                title={selectedNames}
+                data-testid="sections-selected-count"
+              >
+                {t('sections.selected', { count: selectedLineIds.size, n: formatNumber(selectedLineIds.size) })}
+              </span>
+            )}
+          </span>
+        </div>
         <div className="flex items-center gap-1">
           <IconButton
             onClick={handleNewSection}
@@ -1047,9 +1226,10 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
             <button
               onClick={handleAddLine}
               disabled={editingBlocked}
-              className="text-accent hover:underline mt-2 inline-block disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
+              className="text-accent hover:underline mt-2 inline-flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed disabled:no-underline"
               data-testid="sections-empty-add"
             >
+              <PlusIcon size={12} />
               {t('sections.empty.action')}
             </button>
           </div>
@@ -1107,6 +1287,8 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
                         length={groupLength.get(row.group) ?? 0}
                         precision={precision.length}
                         isDropTarget={dropTarget === row.group}
+                        inTable={row.collapsed && tableLineId !== null && tree.groupOfLine.get(tableLineId) === row.group}
+                        selectedCount={row.collapsed ? row.lineIds.filter((id) => selectedLineIds.has(id)).length : 0}
                         renaming={row.section !== null && renamingId === row.section.id}
                         renameError={renameError}
                         onRenameCommit={(value, viaBlur) => commitRename(row.section!.id, value, viaBlur)}
@@ -1135,7 +1317,9 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
                       meta={lineMetaById.get(line.id)}
                       surveyData={surveyData}
                       isSelected={selectedLineId === line.id || selectedLineIds.has(line.id)}
+                      inMultiSelection={selectedLineIds.size > 1 && selectedLineIds.has(line.id)}
                       isHovered={effectiveHoveredLineId === line.id}
+                      inTable={tableLineId === line.id}
                       precision={precision.length}
                       onMouseDown={handleLineMouseDown}
                       onClick={handleLineClick}

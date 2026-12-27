@@ -5,6 +5,8 @@ import { useTranslation } from 'react-i18next';
 import { selectEffectiveColorMode } from '../store/displaySelectors';
 import { isEditableMode, useUIStore } from '../store/uiStore';
 import { useDataWorkspaceStore } from '../components/DataWorkspace/store';
+import { takeBackStagedPaste } from '../components/DataWorkspace/takeBackStagedPaste';
+import { stepHeldPaste } from '../store/pastePreviewStore';
 import { useProjectStore } from '../store/projectStore';
 import { useGasPlanStore } from '../store/gasPlanStore';
 import { useExportStore } from '../store/exportStore';
@@ -25,7 +27,10 @@ import { setSource, trackNav } from '../utils/telemetry';
 import type { ShortcutsConfig, ShortcutFeedback } from '../types/config';
 import { defaultConfig } from '../types/config';
 import { TOAST_KEYS, shortcutToastKey } from '../utils/toastKeys';
-import { surveyDataOfStationArray } from '../types/survey-index';
+import { lineShotCount } from '../types/survey-data';
+import { findLineById, surveyDataOfStationArray } from '../types/survey-index';
+import { getDeleteShotDialog } from '../utils/contextMenuHelpers';
+import { lockedShotsRefusal } from '../utils/shotRowsDelete';
 
 /**
  * Action types that can be triggered by keyboard shortcuts.
@@ -562,11 +567,20 @@ export function useKeyboardShortcuts() {
 
         if (selection) {
           if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
-            openDialog('confirm-delete', {
-              type: 'shot',
-              lineId: selection.lineId,
-              shotId: selection.shotId,
-            });
+            // The dialog every other way into Delete Shot opens: a shot in the
+            // middle of its line is a choice, not a plain confirm.
+            const { project, isShotFrozen } = useProjectStore.getState();
+            const line = findLineById(project?.lines, selection.lineId);
+            if (!line) return;
+            const total = lineShotCount(line);
+            const index = line.shots.findIndex((shot) => shot.id === selection.shotId);
+            const locked = lockedShotsRefusal({ start: index, end: index, total }, (i) => isShotFrozen(line.id, i));
+            if (locked !== null) {
+              showBlockedNotice(locked);
+              return;
+            }
+            const { dialog, data } = getDeleteShotDialog(line.id, selection.shotId, total);
+            openDialog(dialog, data);
           } else if (selection.type === 'station' && selection.stationRef) {
             openDialog('confirm-delete', {
               type: 'station',
@@ -737,6 +751,9 @@ export function useKeyboardShortcuts() {
         case 'redo': {
           event.preventDefault();
           if (!isEditableMode(useUIStore.getState().appMode)) break;
+          if (action === 'undo' && takeBackStagedPaste()) break;
+          // A held paste on screen is undone first, also with nothing else to undo.
+          if (stepHeldPaste(action)) break;
           const restriction = projectEditRestrictionNow();
           if (restriction !== null) {
             const reason = projectRestrictionReason(restriction, t);

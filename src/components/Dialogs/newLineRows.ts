@@ -25,6 +25,7 @@ import {
   isDefaultCell,
   isDraftComplete,
   isFiniteNumber,
+  withRefusedText,
 } from '../SingleSystemView/dataTableDrafts';
 import { clamp } from '../../utils/clamp';
 
@@ -232,12 +233,17 @@ export function applyEdits(
     // already carries its depths).
     const wasUnmeasured = isUnmeasured(draft.data);
     let data = draft.data;
-    for (const { colKey, value } of rowEdits) data = applyEditToData(data, colKey, value);
-    if (wasUnmeasured && !isUnmeasured(data) && data.depth_in === undefined && !touched.has(i - 1)) {
+    let refused = draft.refused;
+    for (const { colKey, value, refused: text } of rowEdits) {
+      data = applyEditToData(data, colKey, value);
+      refused = withRefusedText(refused, colKey, text);
+    }
+    if (wasUnmeasured && !isUnmeasured(data) && data.depth_in === undefined && !refused?.depth_in && !touched.has(i - 1)) {
       const above = grown[i - 1]?.data.depth_out;
       if (isFiniteNumber(above)) data = { ...data, depth_in: above };
     }
-    return { ...draft, data };
+    const { refused: _settled, ...rest } = draft;
+    return { ...rest, data, ...(refused ? { refused } : {}) };
   });
   return { rows: normalizeRows(next, nextKey), droppedPastCap };
 }
@@ -389,6 +395,11 @@ export function summarizeSubmit(rows: ShotDraft[]): SubmitSummary {
   });
   return { incompleteRows, completeCount };
 }
+
+/** The cells still holding text their column refused, row by row. Such a row is
+ *  incomplete, so Create waits; these say which cell and what it says. */
+export const refusedCells = (rows: ShotDraft[]): { row: number; colKey: string; text: string }[] =>
+  rows.flatMap((draft, row) => Object.entries(draft.refused ?? {}).map(([colKey, text]) => ({ row, colKey, text })));
 
 /** The payload for Create. Blank rows are dropped; callers gate on
  *  {@link canSubmit} first, so an incomplete row cannot reach here. */

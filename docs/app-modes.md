@@ -84,13 +84,62 @@ false, so the map column is always the same element.
   user's, and a wider window gives it back. A drag lives in local state and reaches
   the store once, on release; the keyboard writes on a 300 ms trailing debounce.
   MapLibre follows the container size itself.
+- **The table fits what it is given** (#926). Under 600 px it is compact
+  (`data-narrow`), and at any width `fitMeasurements` trims the default widths of
+  Length, Azimuth, Depth In and Depth Out, never below what their translated
+  heading, sort button and widest reading need, so the four stay whole beside the
+  row names. The room is the grid's `clientWidth`: the desktop webviews' vertical
+  scroll bar takes 8 px that Playwright's Chromium hides unless told not to. A width
+  the user dragged is never changed. `DataScrollBar` replaces the webview's own
+  horizontal bar whenever the columns overflow.
+- **The active cell is on screen** (`gridView.ts`). A first entry starts in the
+  leading column at the left edge; a return restores the cell and the scroll
+  position (`gridReturn`, per project); a resize, the map pane or the notice row
+  keeps a cell in view that was in view, and leaves one the user scrolled away from.
+  An explicit target (Find, the map, a link) wins over all of it.
+- **Below the rows**, in order: the scroll bar, the notice row (`DataNotices`), the
+  status bar. Toasts float above them (`useToastClearance`).
+- **What the pane shows**: the row the table is on. **Show on map** centres a
+  station or a shot and fits a line. Opening the pane, entering Data with the pane
+  open, or switching Follow on brings the active row onto the map at the current
+  zoom, whether or not it is selected already; after that Follow pans to each new
+  active row. With Follow off the pane opens where the map was left. No resize (the
+  splitter, the window, a dock) pushes a selection that was on the map off it; the
+  size of the map hidden under a closed pane does not count. The mechanism is in
+  [map-renderer.md](map-renderer.md#camera-moves).
+- **Entering Data** starts on the row of whatever was selected since Data was last
+  shown (Open in Survey counts as selecting its row), so the table and the map
+  agree. Open in Data and Back to Data name their own row, which wins.
 - Closing the pane (or entering Data with it closed) drops a mutating tool back to
   Select (`Toolbar`), so reopening never resumes a half-done gesture.
 - Flows that need what Data does not show switch to Survey first:
   `revealWarningsTab` (the Details panel's Warnings tab: Resolve, "Resolve now") and
-  `startPlacementMode` (placing a line needs the full map).
+  `startPlacementMode` (placing a line needs the full map). New Line started in
+  Data brings the user back to Data when the placement ends, dropped or cancelled.
 - In Survey the map area also hosts `BackToDataChip`, the way back after Data's
   "Open in Survey".
+
+### Data keeps its list still while it is edited
+
+Data's filters, the find's "Show only rows with matches" and the sort run when the
+user sets them, not after each edit. A row that an edit (or an undo, or a change made
+in Survey) takes out of the filter stays, and an edited row keeps its place in a sort,
+until **Reapply filter** / **Reapply sort**.
+
+- `buildDataView` (`src/components/DataWorkspace/model/view.ts`) takes the list it
+  showed before (`applied`) and returns the next one; the rules are in
+  `model/applied.ts`. The store keeps `applied`, so the list also outlasts a mode
+  switch. It is dropped with the project's other view state (`projectReset.ts`).
+- What is kept is why a row was listed, not that it was: the two stations around a
+  kept shot stay because the shot does, and go when it is deleted. A row that had no
+  part in the list has nothing to keep.
+- Rows that start to match show at once. `editedRows` lists only what a fresh run
+  would hide or move, so an undo clears the note by itself.
+- A new way for values to change without an edit (as the closure-adjusted geometry,
+  the decimal places and the locale do) belongs in `DataModelCtx.basis`. Otherwise the
+  rows it takes out are reported as edited.
+- New code that runs the filters or the sort for the user bumps `filterRun` /
+  `sortRun`. `setSort` does so itself.
 
 ## The contract
 

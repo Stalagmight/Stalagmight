@@ -1,77 +1,71 @@
 /**
- * Lines filter: a searchable checklist of every line (colour dot, name)
- * with "All lines" and a per-row "Only". `filters.lineIds` is null
- * while every line is shown. A name too long for the row is elided in the
- * middle (two long names differing at the end stay apart), the full name in
- * its tooltip.
+ * The Lines button: which lines the table shows, picked by Section or one by
+ * one in its menu (`LinesMenu`). Filtered to one Section, the button carries
+ * its name. Alt+L opens the menu from anywhere in Data; Escape then goes back
+ * to where the keyboard was.
  */
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import type { DataModelCtx } from '../types';
+import { isScreenBusy, useUIStore } from '../../../store/uiStore';
+import { isTypingTarget } from '../isTypingTarget';
 import { LinesIcon } from '../../common/icons';
-import { testIdPart } from '../../../utils/testId';
 import { elideMiddle } from '../model/elideMiddle';
-import { MenuDivider, ToolbarMenu } from './ToolbarMenu';
+import { lineGroups, resolveScope } from '../model/lineScope';
+import { LinesMenu } from './LinesMenu';
+import { ToolbarMenu } from './ToolbarMenu';
+import { groupName, soleGroup } from './scopeText';
 
-interface LineEntry {
-  id: number;
-  name: string;
-  color: string;
-}
-
-export function lineEntries(ctx: DataModelCtx): LineEntry[] {
-  return ctx.data.lines.map((s) => ({
-    id: s.id,
-    name: ctx.lineNames.get(s.id) ?? '',
-    color: ctx.linesById.get(s.id)?.color ?? s.color,
-  }));
-}
-
-/** Graphemes of a line name the picker row shows before eliding its middle
- *  (what fits beside the checkbox, dot and "Only" at the menu width). */
-export const PICKER_NAME_MAX = 30;
 export const LINES_MENU_WIDTH = 340;
+/** Graphemes of a Section's name on the button before its middle gives way. */
+const BUTTON_NAME_MAX = 20;
 
-/** Toggle one id in a selection where null = all. Back to null when all are on. */
-export function toggleLine(selected: readonly number[] | null, id: number, allIds: readonly number[]): number[] | null {
-  const current = selected === null ? new Set(allIds) : new Set(selected);
-  if (current.has(id)) current.delete(id);
-  else current.add(id);
-  if (allIds.every((x) => current.has(x))) return null;
-  return allIds.filter((x) => current.has(x));
-}
-
-/** Focus an element once the menu around it is placed (it renders hidden for
- *  one frame while `useAnchoredFixedMenu` measures it, and a hidden element
- *  can't take focus). Mounted inside the menu, so it runs once per open. */
-function FocusOnOpen({ target }: { target: RefObject<HTMLElement> }) {
+/** Open on Alt+L while Data has the screen and no other menu is open. A field
+ *  keeps the key: Option+L types a character on a Mac. */
+function useLinesShortcut(open: () => void): void {
+  const openRef = useRef(open);
+  openRef.current = open;
   useEffect(() => {
-    let id = requestAnimationFrame(() => {
-      id = requestAnimationFrame(() => target.current?.focus());
-    });
-    return () => cancelAnimationFrame(id);
-  }, [target]);
-  return null;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code !== 'KeyL' || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isTypingTarget(e.target)) return;
+      const ui = useUIStore.getState();
+      if (ui.appMode !== 'data' || isScreenBusy(ui) || document.querySelector('[data-dropdown-open]')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openRef.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
 }
 
 export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
   const { t } = useTranslation();
-  const lineIds = useDataWorkspaceStore((s) => s.filters.lineIds);
-  const setFilters = useDataWorkspaceStore((s) => s.setFilters);
-  const [query, setQuery] = useState('');
-  const searchRef = useRef<HTMLInputElement | null>(null);
-  const entries = useMemo(() => lineEntries(ctx), [ctx]);
-  const allIds = useMemo(() => entries.map((e) => e.id), [entries]);
-  const selected = useMemo(() => (lineIds === null ? null : new Set(lineIds)), [lineIds]);
-  const shownCount = selected === null ? entries.length : entries.filter((e) => selected.has(e.id)).length;
-  const q = query.trim().toLowerCase();
-  const visible = q === '' ? entries : entries.filter((e) => e.name.toLowerCase().includes(q));
-  const active = lineIds !== null;
+  const scope = useDataWorkspaceStore((s) => s.filters.scope);
+  const [open, setOpen] = useState(false);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const [rowCount, setRowCount] = useState(0);
+  const groups = useMemo(() => lineGroups(ctx.project), [ctx.project]);
+  const total = ctx.data.lines.length;
+  const shown = useMemo(
+    () => (scope === null ? null : resolveScope(scope, ctx.project).shown),
+    [scope, ctx.project],
+  );
+  const shownCount = shown?.size ?? total;
+  const sole = soleGroup(scope, groups)?.group;
 
-  const allBox = (el: HTMLInputElement | null) => {
-    if (el) el.indeterminate = active && shownCount > 0;
+  // Where the keyboard was when Alt+L opened the menu.
+  const openedFrom = useRef<HTMLElement | null>(null);
+  const setOpenByHand = (on: boolean) => {
+    openedFrom.current = null;
+    setOpen(on);
   };
+  useLinesShortcut(() => {
+    openedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setOpen(true);
+  });
 
   return (
     <ToolbarMenu
@@ -79,72 +73,36 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
       menuTestId="data-lines-menu"
       icon={<LinesIcon size={14} />}
       label={
-        active
-          ? t('dataToolbar.lines.buttonCount', { shown: shownCount, total: entries.length })
-          : t('dataToolbar.lines.button')
+        scope === null
+          ? t('dataToolbar.lines.button')
+          : sole
+            ? elideMiddle(groupName(t, sole), BUTTON_NAME_MAX)
+            : t('dataToolbar.lines.buttonCount', { shown: shownCount, total })
       }
-      compactLabel={active ? <span className="tabular-nums">{`${shownCount}/${entries.length}`}</span> : undefined}
-      title={t('dataToolbar.lines.title')}
-      active={active}
+      compactLabel={scope === null ? undefined : <span className="tabular-nums">{`${shownCount}/${total}`}</span>}
+      title={t('dataToolbar.lines.title', { shortcut: t('dataWorkspace.shortcuts.lines') })}
+      active={scope !== null}
       width={LINES_MENU_WIDTH}
       maxHeightCap={480}
-      remeasureKey={visible.length}
+      remeasureKey={rowCount}
+      open={open}
+      onOpenChange={setOpenByHand}
+      scrollRef={listRef}
+      initialFocus={searchRef}
     >
-      <FocusOnOpen target={searchRef} />
-      <div className="px-1 pb-1 pt-0.5">
-        <input
-          ref={searchRef}
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder={t('dataToolbar.lines.search')}
-          aria-label={t('dataToolbar.lines.search')}
-          className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
-          data-testid="data-lines-search"
+      {(close) => (
+        <LinesMenu
+          ctx={ctx}
+          groups={groups}
+          scope={scope}
+          shown={shown}
+          listRef={listRef}
+          searchRef={searchRef}
+          onRowCount={setRowCount}
+          close={close}
+          openedFrom={openedFrom.current}
         />
-      </div>
-      <label className="flex cursor-pointer items-center gap-2 rounded px-2 py-1 font-medium hover:bg-accent-10">
-        <input
-          ref={allBox}
-          type="checkbox"
-          checked={!active}
-          onChange={() => setFilters({ lineIds: active ? null : [] })}
-          data-testid="data-lines-all"
-        />
-        <span className="flex-1">{t('dataToolbar.lines.all')}</span>
-        <span className="text-text-secondary tabular-nums" data-testid="data-lines-count">
-          {t('dataToolbar.lines.count', { shown: shownCount, total: entries.length })}
-        </span>
-      </label>
-      <MenuDivider />
-      {visible.length === 0 && (
-        <div className="px-2 py-1 text-text-secondary">{t('dataToolbar.lines.noResults')}</div>
       )}
-      {visible.map((e) => (
-        <div key={e.id} className="group flex items-center gap-2 rounded px-2 py-0.5 hover:bg-accent-10">
-          <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={selected === null || selected.has(e.id)}
-              onChange={() => setFilters({ lineIds: toggleLine(lineIds, e.id, allIds) })}
-              data-testid={`data-lines-item-${testIdPart(e.id)}`}
-            />
-            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: e.color }} aria-hidden="true" />
-            <span className="truncate" title={e.name} data-testid={`data-lines-name-${testIdPart(e.id)}`}>
-              {elideMiddle(e.name, PICKER_NAME_MAX)}
-            </span>
-          </label>
-          <button
-            type="button"
-            className="shrink-0 rounded px-1 text-text-secondary opacity-0 hover:text-text-primary focus:opacity-100 group-hover:opacity-100"
-            title={t('dataToolbar.lines.onlyTitle', { name: e.name })}
-            onClick={() => setFilters({ lineIds: [e.id] })}
-            data-testid={`data-lines-only-${testIdPart(e.id)}`}
-          >
-            {t('dataToolbar.lines.only')}
-          </button>
-        </div>
-      ))}
     </ToolbarMenu>
   );
 }

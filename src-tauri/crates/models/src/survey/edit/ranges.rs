@@ -29,8 +29,9 @@ use std::collections::BTreeSet;
 
 use crate::{LineId, RangeDeleteKind, ShotId, StationId, StationRef};
 
-use super::super::{EditContext, Line, LoopClosure, Project, ZeroDatum};
-use super::{EditError, Edited, Epilogue, Promotion};
+use super::super::{EditContext, Line, LoopClosure, Project, RawPositions, ZeroDatum};
+use super::layout_change::SlotShift;
+use super::{EditError, Edited, Epilogue, LayoutChange, Promotion};
 
 /// How a range delete closes the range.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,10 +99,13 @@ pub struct DeleteRangePreview {
     /// identity it restores (with the comment that moves or becomes hidden),
     /// and the letters rule L gives (the wire's `identities`).
     pub identities: super::super::IdentityReport,
-    /// For an interior range where the gap-close is offered (the preview's
-    /// own run): what choosing Split instead would weld and do to
-    /// identities. `None` otherwise (a split-only range's run is the split).
-    pub split_weld: Option<SplitWeld>,
+    /// Where the shift leaves the stations; `None` when it is not run (the
+    /// whole line, or an interior range whose gap cannot close).
+    pub shift_layout: Option<LayoutChange>,
+    /// The zero datums on the stations the shift deletes: they block it.
+    pub blocking_datums: Vec<ZeroDatum>,
+    /// What splitting the line around an interior range would do.
+    pub split: Option<DeleteSplitPreview>,
 }
 
 /// A normalized range.
@@ -130,80 +134,85 @@ impl Range {
     }
 }
 
-/// What Delete Shot + Split of one interior shot would weld (review finding
-/// UX-5): the closures the orphan sweep promotes once the split leaves them
-/// the only connection between the halves' pieces, and the largest raw move
-/// of a station the split keeps. 0.6.0's Delete Shot + Split promoted them
-/// the same way (`sweep_orphan_closures`, issue #8; the parity test is
-/// `persistence::migrate::migrate_tests::delete_shot_and_split_welds_a_stranded_loop_closure_as_0_6_0_did`),
-/// so the dialog says so instead of the edit changing.
+/// What deleting interior shots by splitting the line does, from the split
+/// run on a copy. The closures it leaves as the only connection between the
+/// halves' pieces are promoted by the orphan sweep (`sweep_orphan_closures`),
+/// and the piece past each moves onto it: the dialog has to say so.
 #[derive(Debug, Clone, PartialEq)]
-pub struct SplitWeld {
-    /// The closures promoted to a junction, as they were.
-    pub promoted: Vec<Promotion>,
-    /// The largest raw (measured) horizontal move of any station, metres.
-    pub max_move_m: f64,
-    /// What the split does to identities (RS 4.3, 12): its restores, letters
-    /// and the comments its promotions hide, for the dialog's Split choice.
+pub struct DeleteSplitPreview {
+    /// The slots strictly inside the range, which leave the line, with the
+    /// station at each (none for one shot).
+    pub removed_slots: Vec<(StationRef, StationId)>,
+    pub removed_datums: Vec<ZeroDatum>,
+    pub removed_comments: Vec<(StationId, String)>,
+    /// Closures deleted with those stations, as they were.
+    pub removed_closures: Vec<LoopClosure>,
+    /// Closures the sweep then promotes to a junction or removes.
+    pub promoted_closures: Vec<Promotion>,
+    pub swept_closures: Vec<LoopClosure>,
+    /// Where the split leaves the stations.
+    pub layout: LayoutChange,
+    /// What the split does to identities: its restores, letters and the
+    /// comments its promotions hide.
     pub identities: super::super::IdentityReport,
 }
 
 impl Project {
-    /// What Delete Shot + Split of shot `index` of `line` would weld
-    /// ([`SplitWeld`]), from the split run on a copy; `None` for an edge shot
-    /// or a split the edit refuses.
-    pub(super) fn split_delete_weld_with(
+    /// What Delete Shot + Split of shot `index` of `line` would do; `None`
+    /// for an edge shot or a split the edit refuses.
+    pub(super) fn preview_split_at_shot(
         &self,
         line: LineId,
         index: usize,
-        raw: Option<&super::super::RawPositions>,
-    ) -> Option<SplitWeld> {
-        let shots = &self.line(line)?.shots;
-        if index == 0 || index + 1 >= shots.len() {
-            return None;
-        }
-        let shot = shots[index].id;
+        raw: &RawPositions,
+    ) -> Option<DeleteSplitPreview> {
+        let shot = self.line(line)?.shots.get(index)?.id;
         let range = self.range_of(line, shot, shot).ok()?;
-        self.split_range_weld_with(line, range, raw)
+        (range.kind == RangeDeleteKind::Interior)
+            .then(|| self.preview_split_out(line, range, raw))?
+            .ok()
     }
 
-    /// What Delete + Split of the interior `range` of `line` would weld and
-    /// do to identities ([`SplitWeld`]), from the split run on a copy; `None`
-    /// for a split the edit refuses.
-    fn split_range_weld_with(
+    /// What Delete + Split of the interior `range` of `line` would do.
+    fn preview_split_out(
         &self,
         line: LineId,
         range: Range,
-        raw: Option<&super::super::RawPositions>,
-    ) -> Option<SplitWeld> {
-        if range.kind != RangeDeleteKind::Interior {
-            return None;
+        raw: &RawPositions,
+    ) -> Result<DeleteSplitPreview, EditError> {
+        if let Some(refusal) = self.split_line_budget_refusal(line) {
+            return Err(EditError::Refused(refusal));
         }
-        let owned_before;
-        let before = match raw {
-            Some(cached) => cached,
-            None => {
-                owned_before = self.raw_positions();
-                &owned_before
-            }
-        };
         let mut copy = self.clone();
-        let edited = copy
-            .run_edit(self, |p| p.split_out_range(line, range, None))
-            .ok()?;
-        let after = copy.raw_positions();
-        let max_move_m = before
-            .iter()
-            .filter_map(|(s, [x, y, _])| {
-                let [ax, ay] = after.xy(s)?;
-                Some((ax - x).hypot(ay - y))
-            })
-            .fold(0.0, f64::max);
-        Some(SplitWeld {
-            promoted: edited.report.sweep.promoted,
-            max_move_m,
+        let edited = copy.run_edit(self, |p| p.split_out_range(line, range, None))?;
+        let slots = SlotShift {
+            line,
+            removed: range.split_indices(),
+            tail_line: edited.value.new_line,
+        };
+        Ok(DeleteSplitPreview {
+            removed_slots: self.slots_at(line, range.split_indices()),
+            removed_datums: edited.value.datums_removed,
+            removed_comments: edited.value.comments_removed,
+            removed_closures: edited.value.closures_removed,
+            promoted_closures: edited.report.pre_edit_promotions(),
+            swept_closures: edited.report.pre_edit_swept(),
+            layout: self.layout_change(raw, &copy, &slots),
             identities: edited.report.identities,
         })
+    }
+
+    /// The slots of `line` at chain `indices`, with the station at each.
+    fn slots_at(
+        &self,
+        line: LineId,
+        indices: impl IntoIterator<Item = usize>,
+    ) -> Vec<(StationRef, StationId)> {
+        let chain = self.topology().chain(line).unwrap_or(&[]);
+        indices
+            .into_iter()
+            .filter_map(|i| chain.get(i).map(|&s| (StationRef::new(line, i as u32), s)))
+            .collect()
     }
 
     /// Normalize a range given by two shot ids (either order).
@@ -523,40 +532,50 @@ impl Project {
         line: LineId,
         first: ShotId,
         last: ShotId,
-        raw: Option<&super::super::RawPositions>,
+        raw: Option<&RawPositions>,
     ) -> Result<DeleteRangePreview, EditError> {
         let range = self.range_of(line, first, last)?;
         let reasons = self.shift_blocked_reasons(line, range);
         let shift_blocked = !reasons.is_empty();
         let split_only = shift_blocked && range.kind == RangeDeleteKind::Interior;
-        let indices: Vec<usize> = if split_only {
-            range.split_indices().collect()
+        let owned_raw;
+        let raw = if let Some(cached) = raw {
+            cached
         } else {
-            range.shift_indices().collect()
+            owned_raw = self.raw_positions();
+            &owned_raw
+        };
+        let split = if range.kind == RangeDeleteKind::Interior {
+            match self.preview_split_out(line, range, raw) {
+                Ok(split) => Some(split),
+                // The only way out: its refusal is the preview's.
+                Err(refusal) if split_only => return Err(refusal),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let removed_slots = if split_only {
+            self.slots_at(line, range.split_indices())
+        } else {
+            self.slots_at(line, range.shift_indices())
         };
         let topology = self.topology();
-        let chain = topology.chain(line).unwrap_or(&[]);
-        let removed_slots: Vec<(StationRef, StationId)> = indices
-            .iter()
-            .filter_map(|&i| chain.get(i).map(|&s| (StationRef::new(line, i as u32), s)))
-            .collect();
         let junctions_kept: Vec<StationId> = removed_slots
             .iter()
             .map(|(_, s)| *s)
             .filter(|s| topology.lines_of(*s).len() > 1)
             .collect();
+        let shift_deleted = self.stations_only_on(line, &range.shift_indices().collect::<Vec<_>>());
         let split_deleted: Vec<StationId> = if range.kind == RangeDeleteKind::Interior {
             self.stations_only_on(line, &range.split_indices().collect::<Vec<_>>())
         } else {
-            self.stations_only_on(line, &range.shift_indices().collect::<Vec<_>>())
+            shift_deleted.clone()
         };
-        let removed_datums: Vec<ZeroDatum> = self
-            .datums
-            .iter()
-            .filter(|d| split_deleted.contains(&d.station))
-            .copied()
-            .collect();
-        let shift_deleted = self.stations_only_on(line, &range.shift_indices().collect::<Vec<_>>());
+        let datums_on = |stations: &[StationId]| -> Vec<ZeroDatum> {
+            let on = |d: &&ZeroDatum| stations.contains(&d.station);
+            self.datums.iter().filter(on).copied().collect()
+        };
         let removed_comments: Vec<(StationId, String)> = shift_deleted
             .iter()
             .filter_map(|s| {
@@ -566,29 +585,19 @@ impl Project {
             .collect();
 
         let gap_close_offered = !shift_blocked && range.kind != RangeDeleteKind::WholeLine;
-        let edited = if range.kind == RangeDeleteKind::WholeLine {
-            None
-        } else if split_only {
-            let mut copy = self.clone();
-            Some(copy.run_edit(self, |p| p.split_out_range(line, range, None))?)
-        } else {
-            let mut copy = self.clone();
-            Some(copy.run_edit(self, |p| p.gap_close(line, range))?)
-        };
+        let mut shift_layout = None;
         let mut identities = super::super::IdentityReport::default();
-        let (removed_closures, promoted_closures, swept_closures, across) = match edited {
-            // Named in the state before the delete (RS 4.3: a station the
-            // delete gave back an archived identity by its old id).
-            Some(edited) => {
-                identities = edited.report.identities.clone();
+        let (removed_closures, promoted_closures, swept_closures, across) = match &split {
+            Some(split) if split_only => {
+                identities = split.identities.clone();
                 (
-                    edited.value.closures_removed,
-                    edited.report.pre_edit_promotions(),
-                    edited.report.pre_edit_swept(),
-                    edited.report.pre_edit_across_one_shot(),
+                    split.removed_closures.clone(),
+                    split.promoted_closures.clone(),
+                    split.swept_closures.clone(),
+                    Vec::new(),
                 )
             }
-            None => (
+            _ if range.kind == RangeDeleteKind::WholeLine => (
                 self.closures
                     .iter()
                     .filter(|c| shift_deleted.contains(&c.a) || shift_deleted.contains(&c.b))
@@ -598,6 +607,23 @@ impl Project {
                 Vec::new(),
                 Vec::new(),
             ),
+            _ => {
+                let mut copy = self.clone();
+                let edited = copy.run_edit(self, |p| p.gap_close(line, range))?;
+                let slots = SlotShift {
+                    line,
+                    removed: range.shift_indices(),
+                    tail_line: None,
+                };
+                shift_layout = Some(self.layout_change(raw, &copy, &slots));
+                identities = edited.report.identities.clone();
+                // Named in the state before the delete: a station the delete
+                // gave back an archived identity by its old id.
+                let promoted = edited.report.pre_edit_promotions();
+                let swept = edited.report.pre_edit_swept();
+                let across = edited.report.pre_edit_across_one_shot();
+                (edited.value.closures_removed, promoted, swept, across)
+            }
         };
         Ok(DeleteRangePreview {
             line,
@@ -606,7 +632,7 @@ impl Project {
             kind: range.kind,
             removed_slots,
             junctions_kept,
-            removed_datums,
+            removed_datums: datums_on(&split_deleted),
             removed_comments,
             removed_closures,
             promoted_closures,
@@ -615,11 +641,9 @@ impl Project {
             shift_blocked_reasons: reasons,
             closures_removed_across_one_shot: gap_close_offered.then_some(across),
             identities,
-            split_weld: if split_only {
-                None
-            } else {
-                self.split_range_weld_with(line, range, raw)
-            },
+            shift_layout,
+            blocking_datums: datums_on(&shift_deleted),
+            split,
         })
     }
 }

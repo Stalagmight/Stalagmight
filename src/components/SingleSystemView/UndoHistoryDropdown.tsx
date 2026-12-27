@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
+import { stepHeldPaste } from '../../store/pastePreviewStore';
 import { useUIStore } from '../../store/uiStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
@@ -14,6 +15,7 @@ import { normalizeShortcut, parseKeyEvent } from '../../utils/shortcuts';
 import { defaultConfig } from '../../types/config';
 import { DisabledReason } from '../common/DisabledReason';
 import { cancelOpenCellEdit, hasOpenCellEdit, isHeldUndoRepeat } from '../common/SpreadsheetGrid/openCellEdit';
+import { takeBackStagedPaste } from '../DataWorkspace/takeBackStagedPaste';
 import { BackendProse } from '../common/Prose';
 import { formatDate, formatRelativeTime, formatNumber } from '../../i18n/format';
 import type { CommandResult, UndoHistoryItem, PreviewData } from '../../types/commands';
@@ -1011,7 +1013,12 @@ export default function UndoHistoryDropdown({
     // A table cell is still being edited (`keepCellEditOpen` left it open for
     // this click): that is what Undo takes back, not the edit before it.
     if (mode === 'undo' && cancelOpenCellEdit()) return;
+    if (mode === 'undo' && takeBackStagedPaste()) {
+      hardClose();
+      return;
+    }
     if (isOpenRef.current) {
+      if (stepHeldPaste(mode)) return; // a paste held on screen comes first
       // Dropdown is open: perform single undo/redo and refresh (stay open)
       const action = mode === 'undo' ? undo : redo;
       enqueueAction({
@@ -1105,6 +1112,7 @@ export default function UndoHistoryDropdown({
         event.stopImmediatePropagation();
         event.preventDefault();
 
+        if (stepHeldPaste(actionDirection)) return; // a paste held on screen comes first
         if (appMode !== 'survey' || placementMode !== null) return;
         if (notifyIfFileReadOnly()) return;
         if (disabledRef.current) {

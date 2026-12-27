@@ -322,7 +322,7 @@ fn the_delete_preview_names_the_station_that_comes_back() {
     let first = p.line(b).unwrap().shots[0].id;
     let preview = p.preview_delete_shot(b, first).unwrap();
     let impact = p.delete_shot_impact(&preview);
-    let notice = impact.identities.unwrap();
+    let notice = impact.shift.unwrap().identities.unwrap();
     assert_eq!(notice.restored.len(), 1, "{notice:?}");
     let restored = &notice.restored[0];
     assert_eq!(restored.old_id, b0);

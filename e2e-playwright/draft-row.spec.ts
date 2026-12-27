@@ -17,7 +17,8 @@ import {
  * present, honoring its anchor (afterShotId/beforeShotId). Inserted drafts
  * mark their missing required cells red immediately; the end draft only once
  * it holds a value. Delete (or the "Remove draft row" menu entry) discards a
- * draft without any confirmation; the end draft resets instead.
+ * draft without any confirmation; the end draft resets instead. Drafts picked
+ * together with saved shots stay.
  *
  * Rows are grid-row-{rowIndex}, cells grid-cell-{rowIndex}-{colKey}; draft
  * rows carry the sg-row-draft class, missing cells sg-cell-missing. The mock
@@ -103,7 +104,7 @@ async function clickGutterMenuEntry(page: Page, row: number, entry: string | Reg
   await page.getByTestId(`grid-gutter-${row}`).click({ button: 'right' });
   const menu = page.getByTestId('grid-context-menu');
   await expect(menu).toBeVisible();
-  await menu.getByRole('button', { name: entry }).click();
+  await menu.getByRole('menuitem', { name: entry }).click();
   await expect(menu).toHaveCount(0);
 }
 
@@ -228,6 +229,18 @@ test.describe('Draft shot rows', () => {
     expect(await getCreateShotCalls(page)).toHaveLength(0);
   });
 
+  test('Delete on a shot and a draft asks about the shot, and Cancel keeps the draft', async ({ page }) => {
+    await fillCell(page, 3, 'length', '5');
+    await page.getByTestId('grid-gutter-2').click();
+    await page.getByTestId('grid-gutter-3').click({ modifiers: ['Shift'] });
+    await page.keyboard.press('Delete');
+    await expect(page.getByTestId('delete-shots-dialog')).toBeVisible();
+    await page.getByTestId('delete-shots-cancel').click();
+    await expect(page.getByTestId('delete-shots-dialog')).toHaveCount(0);
+    await expect(page.getByTestId('grid-cell-3-length')).toHaveText('5.0');
+    expect((await getShots(page)).map((s) => s.length)).toEqual([10, 20, 30]);
+  });
+
   test('clearing a filled required draft cell drops it from the model (no stale commit)', async ({ page }) => {
     // Regression: filling then clearing a required draft cell used to leave the
     // value in the draft model - only the grid cell was shown as "missing" - so
@@ -273,8 +286,8 @@ test.describe('Draft shot rows', () => {
     await page.getByTestId('grid-gutter-1').click({ button: 'right' });
     const menu = page.getByTestId('grid-context-menu');
     await expect(menu).toBeVisible();
-    await expect(menu.getByRole('button', { name: 'Remove draft row' })).toHaveCount(0);
-    await menu.getByRole('button', { name: 'Insert shot before' }).click();
+    await expect(menu.getByRole('menuitem', { name: 'Remove draft row' })).toHaveCount(0);
+    await menu.getByRole('menuitem', { name: 'Insert shot before' }).click();
 
     await expect(page.getByTestId('grid-row-1')).toHaveClass(/sg-row-draft/);
     await clickGutterMenuEntry(page, 1, 'Remove draft row');

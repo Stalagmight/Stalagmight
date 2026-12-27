@@ -41,7 +41,7 @@ against this page first.
 | Surface | Use for | Persistence | Examples in the codebase |
 |---|---|---|---|
 | Modal dialog | User must acknowledge/decide before continuing; data at risk | Until dismissed; app inert behind it | `ErrorDialog`, `ImportReceiptDialog` (only when the receipt has a warning, has `line_problems`, is empty, converted units, or created a zero datum, #411/#814), corruption recovery |
-| Banner / indicator | Ongoing conditions | Until the condition clears | `SpeleoBanner`, `OfflineIndicator`, read-only badges and the adjustment notice (`MapTopLeftOverlay`; #737: loop closures the Closures Computed View skips because they span a single shot, and parts of the survey it shows measured, with a Show warnings action), `UpdateBanner` (#579, #631: an update is available, downloading, or ready. A background download (from a launch, periodic or track-switch check) shows no banner until it is ready; one started from About or the banner's Download shows progress. A failed check shows nothing and goes quietly to idle, except that About's manual check says so inline in the dialog. A failed Download from the banner, a failed Restart, and a restart the backend refuses because a SpeleoDB transfer started are toasts; a failed background download just drops back to the banner's Download, and a failed install on quit is only logged) |
+| Banner / indicator | Ongoing conditions | Until the condition clears | `SpeleoBanner`, `OfflineIndicator`, read-only badges and the adjustment notice (`MapTopLeftOverlay`; #737: loop closures the Closures Computed View skips because they span a single shot, and parts of the survey it shows measured, with a Show warnings action), `RunLocationBanner` (macOS: the app runs from its disk image or a temporary copy, so it cannot update itself. It names the three steps to install it and has no action button, since the app must quit first. Dismiss lasts until the next launch: the condition is over only when the app is moved), `UpdateBanner` (#579, #631: an update is available, downloading, or ready. A background download (from a launch, periodic or track-switch check) shows no banner until it is ready; one started from About or the banner's Download shows progress. A failed check shows nothing and goes quietly to idle, except that About's manual check says so inline in the dialog. A failed Download from the banner, a failed Restart, and a restart the backend refuses because a SpeleoDB transfer started are toasts; a failed background download just drops back to the banner's Download, and a failed install on quit is only logged) |
 | Toast | Transient outcome of an action whose result is off-screen or non-obvious | Auto-dismiss (5-9 s by kind) | save confirmations, blocked-edit notice, export results, clean non-converted import receipt (no warnings, no `line_problems`, non-empty, no unit conversion, no created zero datum, #411/#814) |
 | Log only | Internal, recoverable, debug | n/a | `console.warn`/`console.error` |
 
@@ -95,6 +95,20 @@ regions). Read the comment blocks in those two files plus
   each: a window of the minimum size shows two toasts, so the first facts would
   be pushed out unread. The notes of an Ariane export are the example
   (`exportTml`, key `export-note`, #782): one toast beside "Exported to ...".
+- **In the Data workspace the table's own warnings are a row, not a toast**
+  (#926). A warning or error raised with `showToast` under one of
+  `DATA_NOTICE_KEYS` (`src/utils/toastKeys.ts`) is drawn by `DataNotices` between
+  the table and its counts while Data is mounted, so it covers neither the counts,
+  the selection statistics nor the footer. It is still a toast in every other way:
+  same call, same dwell, paused by hover and focus, announced by `ToastStack`'s live
+  region. A refusal (`DATA_REFUSAL_KEYS`) is replaced by the next outcome under its
+  key; a report of something that happened (stations renamed, a closure removed, a
+  failed command) stays beside the next one. While a dialog covers the row, its
+  messages float like any toast. A new warning about working in the table gets its
+  key into those lists; a success, or anything the table did not cause, stays a
+  toast. Ongoing conditions (read-only, a sort) keep their banners.
+- **An area at the bottom of the window that must stay readable registers its
+  height** with `useToastClearance`, and the stack floats above it.
 - Keyboard-shortcut confirmation toasts are additionally gated by the
   `general.shortcut_feedback` preference - go through the existing path in
   `useKeyboardShortcuts.ts`, not a raw `showToast`.

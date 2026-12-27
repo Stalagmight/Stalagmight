@@ -17,6 +17,7 @@ use stalagmight_lib::commands::history::{FieldChange, PreviewData, UndoHistoryIt
 use stalagmight_lib::commands::line::{SegmentGeometry, SegmentLineGeometry};
 use stalagmight_lib::commands::memory::{MemoryStats, ProcessMemory};
 use stalagmight_lib::commands::mnemo::{MnemoError, MnemoPort, MnemoPullProgress, MnemoPullResult};
+use stalagmight_lib::commands::run_location::RunLocation;
 use stalagmight_lib::commands::survey_geometry::{
     GeometryShot, SurveyGeometry, SurveyGeometryError,
 };
@@ -60,18 +61,19 @@ use stalagmight_lib::models::{
     CombineLinesOptions, CombinePick, CombinePlan, CombineRemovedClosure, CombineRemovedKind,
     CombineRenameReason, CombineReplacedClosure, CombineReplacedKind, CombineStationRename,
     CombineStationRenames, ConnectivityResult, Coordinates, CorrectionSource, CreditEdit,
-    CreditTargets, CreditedPerson, CylRole, Cylinder, DatumGap, DatumRole, DeleteShotImpact,
-    DeleteShotRangeImpact, DetachLinePreview, DetachLineResult, DistanceField, DivePlan,
-    DivePlanMeta, DivePlanSnapshot, Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef,
+    CreditTargets, CreditedPerson, CylRole, Cylinder, DatumGap, DatumRole, DeleteOutcome,
+    DeleteShotImpact, DeleteShotRangeImpact, DetachLinePreview, DetachLineResult, DistanceField,
+    DivePlan, DivePlanMeta, DivePlanSnapshot, Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef,
     GasReachField, GpsBounds, GpsCoordinates, ImportLineConfig, ImportPlacement, KeptMovesReason,
     LineCreditSummary, LineData, LineEnd, LineRelationships, LineStats, LineUpdates,
     LoopClosureWire, MarkedPoint, MergeDatumShift, MergeDepthReading, MergeDepths, MergeJunction,
     MergePreview, NorthReference, PathShot, Person, PlanAnchorSet, PlanMode, PlanSegment,
     ProjectMetadata, ProjectStats, ProjectWarning, RangeDeleteKind, RouteLeg, RouteProfilePoint,
     RulerEndpoint, Section, Shot, ShotData, ShotKind, ShotUpdates, SkippedClosure, SpeleoLink,
-    SplitAt, SplitLineOptions, SplitPreview, SplitSide, Station, StationMergeWire, StationPair,
-    StationRef, SurveyCredit, SurveyDirection, TankMaterial, Team, TornTie, TornTieKind,
-    TornTieReason, UnrecognisedShotKind, ZeroDatumPreview, ZeroDatumWire,
+    SplitAt, SplitLineOptions, SplitPreview, SplitSide, Station, StationDepthChange,
+    StationMergeWire, StationMove, StationPair, StationRef, StationRun, SurveyCredit,
+    SurveyDirection, TankMaterial, Team, TornTie, TornTieKind, TornTieReason, UnrecognisedShotKind,
+    ZeroDatumPreview, ZeroDatumWire,
 };
 use stalagmight_lib::models::{
     ArchivedStationWire, ClosureArchive, ClosureEndWire, ClosureKeepPreview, IdentityNotice,
@@ -364,6 +366,10 @@ fn main() {
     export::<LineRelationships>(&out_dir);
     export::<StationPair>(&out_dir);
     export::<ClosurePair>(&out_dir);
+    export::<StationRun>(&out_dir);
+    export::<StationMove>(&out_dir);
+    export::<StationDepthChange>(&out_dir);
+    export::<DeleteOutcome>(&out_dir);
     export::<DeleteShotImpact>(&out_dir);
     export::<RangeDeleteKind>(&out_dir);
     export::<DeleteShotRangeImpact>(&out_dir);
@@ -532,6 +538,7 @@ fn main() {
     export::<AppUpdateStatus>(&out_dir);
     export::<AppUpdateProgress>(&out_dir);
     export::<AppUpdateInstallError>(&out_dir);
+    export::<RunLocation>(&out_dir);
     // Import from MNemo over USB (#725).
     export::<MnemoPort>(&out_dir);
     export::<MnemoPullProgress>(&out_dir);
@@ -731,6 +738,10 @@ fn main() {
         "LineRelationships",
         "StationPair",
         "ClosurePair",
+        "StationRun",
+        "StationMove",
+        "StationDepthChange",
+        "DeleteOutcome",
         "DeleteShotImpact",
         "RangeDeleteKind",
         "DeleteShotRangeImpact",
@@ -865,6 +876,7 @@ fn main() {
         "AppUpdateStatus",
         "AppUpdateProgress",
         "AppUpdateInstallError",
+        "RunLocation",
         "MnemoPort",
         "MnemoPullProgress",
         "MnemoPullResult",

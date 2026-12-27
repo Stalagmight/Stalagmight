@@ -950,6 +950,26 @@ against real signed artifacts just by cutting one - no hand-made manifest:
 0.5.2 test plan: rc.1 from a 0.5.1 Weekly install, rc.1 to rc.2 on Beta, rc.2
 to the final, and Stable untouched throughout.
 
+### Copies that are not installed (macOS)
+
+An app opened from its DMG, or from a temporary copy macOS made of it (App
+Translocation), sits on a read-only volume. An update there would download and then
+fail to install, so `check_for_app_update` answers `not_installed` without reading the
+manifest, and the app tells the user to move it to Applications
+(`src-tauri/src/commands/run_location.rs`). The location comes from `statfs`
+(`MNT_RDONLY`) and the `AppTranslocation/<id>/d` path used by macOS.
+A writable external disk counts as installed.
+
+For a release smoke test, open the app on the mounted DMG. Dismiss the banner
+and check for updates in About. It should still explain how to install the app.
+Quit and reopen it there to see the banner again. Copy it to Applications or a
+writable external disk and open that copy. The banner should be gone and the
+normal update check should work.
+
+To see the banner and About's answer without a DMG, start a debug build on any platform
+with `STALAGMIGHT_RUN_LOCATION=read_only_volume` or `=translocated`. A release build
+ignores the variable.
+
 ### Local end-to-end updater test
 
 Exercises check -> download -> verify -> install against a throwaway key and a

@@ -35,6 +35,12 @@ export interface GridRangeOverlaysProps {
   /** The refused-edit flash: the cell whose draft was rejected, or the cells a
    *  clear left alone because they are required. */
   invalidRects: readonly Rect[];
+  /** The staged paste's fence sits under this row, over the gutter too. */
+  fenceAfterRow?: number | null;
+  /** Full content width, for the fence. */
+  width?: number;
+  /** The block(s) a held paste covers. */
+  pasteFrames: readonly Rect[];
   /** A drag is in progress: the selection rectangle tracks 1:1, no glide. */
   interacting: boolean;
   /** The selection is on one group-header row: its band is a single
@@ -77,9 +83,27 @@ export function GridRangeOverlays(p: GridRangeOverlaysProps) {
       {/* Fill-drag preview. */}
       {p.fillPreview && <div className="sg-fill-preview" style={{ ...box(p.fillPreview), zIndex: 4 }} />}
 
+      {p.pasteFrames.map((r) => (
+        <div
+          key={`${r.r0}:${r.c0}`}
+          className="sg-paste-frame"
+          data-testid={`${p.testIdPrefix}-paste-frame`}
+          data-rect={`${r.r0},${r.c0},${r.r1},${r.c1}`}
+          style={{ ...box(r), zIndex: 2 }}
+        />
+      ))}
+
       {/* Cut-and-drop move target outline. */}
       {p.cellMoveDrop && (
         <div className="sg-move-target" data-testid="grid-move-target" style={{ ...box(p.cellMoveDrop), zIndex: 5 }} />
+      )}
+
+      {p.fenceAfterRow != null && (
+        <div
+          className="sg-stage-fence"
+          data-testid={`${p.testIdPrefix}-stage-fence`}
+          style={{ top: (p.fenceAfterRow + 1) * ROW_HEIGHT - 1, width: p.width }}
+        />
       )}
 
       {/* Selection rectangle overlay (survives row virtualization). */}

@@ -4,6 +4,7 @@
  * names, rail glyphs, link chips, hover card, edit dispatch, context menu
  * actions, the Back to Data chip and Open in Data.
  */
+import { StrictMode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 
@@ -17,11 +18,17 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../utils/ipc', () => ({ invokeIpc: invokeIpcMock }));
-const blocked = vi.hoisted(() => ({ value: false }));
+const blocked = vi.hoisted(() => ({ value: false, notified: 0 }));
 vi.mock('../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => blocked.value,
   isEditingBlockedNow: () => blocked.value,
   notifyIfFileReadOnly: () => blocked.value,
+  editingBlockedNoticeNow: () => (blocked.value ? 'This view is read-only.' : null),
+  useEditingBlockedNotice: () => (blocked.value ? 'This view is read-only.' : null),
+  notifyIfEditingBlocked: () => {
+    if (blocked.value) blocked.notified += 1;
+    return blocked.value;
+  },
 }));
 
 import '../../../i18n';
@@ -32,12 +39,14 @@ import { OpenInDataButton } from '../OpenInDataButton';
 import { useDataWorkspaceStore } from '../store';
 import { resetDataWorkspaceViewPersistenceForTests } from '../useDataWorkspaceViewPersistence';
 import { useProjectStore } from '../../../store/projectStore';
-import { useUIStore } from '../../../store/uiStore';
+import { useUIStore, type Selection } from '../../../store/uiStore';
+import { DATA_PASTE_ID, hasHeldPaste, usePastePreviewStore } from '../../../store/pastePreviewStore';
 import { defaultConfig, type Config } from '../../../types/config';
 import { makeCtx, makeData, makeProject, WARNINGS } from './dataFixtures';
 import { DataLineHeader } from '../DataLineHeader';
 import { lineStatsOf, useDataWorkspaceModel } from '../useDataWorkspaceModel';
 import { openRowInSurvey, useDataNavigation, type DataNav } from '../useDataNavigation';
+import { linesOnly } from '../model/lineScope';
 
 class NoopResizeObserver {
   observe() {}
@@ -72,7 +81,7 @@ beforeEach(() => {
     frozenShots: [{ line_id: 3, shot_index: 0 }],
     ...actions,
   } as never);
-  useUIStore.setState({ toasts: [], geometryMode: 'measured', selection: null, multiSelection: [], appMode: 'data', requestPanToShot: null });
+  useUIStore.setState({ toasts: [], geometryMode: 'measured', selection: null, multiSelection: [], appMode: 'data', requestReveal: null });
   useDataWorkspaceStore.setState({
     ...useDataWorkspaceStore.getInitialState(),
     tintMode: 'line',
@@ -292,25 +301,35 @@ describe('DataWorkspace empty state', () => {
   });
 
   it('offers both when the filters and the search narrowing contribute', () => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([1]) });
     narrowTo('zzzz');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows the filters show contain “zzzz”.');
     expect(screen.getByTestId('data-empty-show-all-rows')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('data-empty-clear-filters'));
-    expect(useDataWorkspaceStore.getState().filters.lineIds).toBeNull();
+    expect(useDataWorkspaceStore.getState().filters.scope).toBeNull();
   });
 
   it('searching all rows, the filters do not matter: only Show all rows', () => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([1]) });
     narrowTo('zzzz', 'all');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows contain “zzzz”.');
     expect(screen.queryByTestId('data-empty-clear-filters')).toBeNull();
   });
 
+  it('blames the search, too, when only lines that moved out of the filter were left', () => {
+    // A picked Section nothing is in any more; its lines are still shown.
+    useDataWorkspaceStore.getState().setFilters({ scope: { groupIds: [77], lineIds: [], heldLineIds: [1] } });
+    narrowTo('zzzz');
+    render(<DataWorkspace />);
+    expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows the filters show contain “zzzz”.');
+    fireEvent.click(screen.getByTestId('data-empty-show-all-rows'));
+    expect(screen.queryByTestId('data-empty')).toBeNull();
+  });
+
   it('filters that let nothing through: only Clear filters', () => {
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([]) });
     narrowTo('zzzz');
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-empty-message')).toHaveTextContent('No rows match the current filters.');
@@ -598,6 +617,154 @@ describe('DataWorkspace editing', () => {
     ]);
   });
 
+  describe('a paste with a value it cannot write (#917)', () => {
+    const strip = () => screen.queryByTestId('data-grid-paste-strip');
+    const cellText = (id: string) => screen.getByTestId(id).textContent;
+    const editor = () => screen.getByTestId('data-grid-cell-editor');
+    const typeOver = (draft: string) => {
+      fireEvent.change(editor(), { target: { value: draft } });
+      fireEvent.keyDown(editor(), { key: 'Enter' });
+    };
+    beforeEach(() => {
+      usePastePreviewStore.setState({ held: {}, shown: null });
+      actions.executeBatch.mockImplementation(() => Promise.resolve({ success: true }));
+    });
+
+    it('keeps Insert inside the paste preview instead of starting another shot', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', 'x');
+      fireEvent.keyDown(editor(), { key: 'Insert' });
+      expect(useDataWorkspaceStore.getState().drafts).toHaveLength(0);
+      expect(strip()).not.toBeNull();
+    });
+
+    it('is held: no command leaves, the strip says where, and one batch writes it once fixed', async () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3.2\t80\n0\t90');
+      expect(actions.executeBatch).not.toHaveBeenCalled();
+      expect(screen.getByTestId('data-grid-paste-summary')).toHaveTextContent(
+        /Paste preview, nothing saved yet\..*Main.*, .*0 → A1.* to .*A1 → 2.*: 4 values, 1 to fix\./,
+      );
+      expect(screen.getByTestId('data-grid-cell-problem')).toHaveTextContent(/Length must be greater than 0\.\s*For a tie, type 0\.001\.\s*Keep 6\.5/);
+      typeOver('0.001');
+      expect(cellText('data-cell-sh-1-2-length')).toBe('0.001'); // never 0.0
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('data-grid-paste-apply'));
+      });
+      expect(actions.executeBatch).toHaveBeenCalledTimes(1);
+      const sent = actions.executeBatch.mock.calls[0]![0] as { shot_id: number; updates: Record<string, number> }[];
+      expect(sent.map((c) => [c.shot_id, c.updates.length])).toEqual([[101, 3.2], [102, 0.001]]);
+      expect(strip()).toBeNull();
+    });
+
+    it('stays when the backend refuses the batch', async () => {
+      actions.executeBatch.mockImplementation(() => Promise.resolve({ success: false }));
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', 'x');
+      typeOver('3');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('data-grid-paste-apply'));
+      });
+      expect(strip()).not.toBeNull();
+      expect(cellText('data-cell-sh-1-1-length')).toBe('3.0');
+    });
+
+    it('whole shots, Length to Comment, land on the shots past the stations between them', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3\t10\t1\t2\t1\t1\t1\t1\t\tsilty\n4\t20\t2\t3\t1\t1\t1\t1\tJ\tlow');
+      expect(strip()).toBeNull();
+      const sent = actions.executeBatch.mock.calls[0]![0] as { type: string; shot_id?: number; updates?: { comment?: string } }[];
+      expect(sent.map((c) => [c.type, c.shot_id, c.updates?.comment])).toEqual([
+        ['update_shot', 101, 'silty'],
+        ['update_shot', 102, 'low'],
+      ]);
+    });
+
+    it('a frozen shot stops the paste, says so, and keeps its readings', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-3-1-length', '99');
+      expect(screen.getByTestId('data-grid-cell-problem')).toHaveTextContent('Geometry locked');
+      fireEvent.click(screen.getByTestId('data-grid-cell-problem-keep'));
+      expect(screen.getByTestId('data-grid-paste-apply')).toHaveTextContent('Close, nothing to paste');
+    });
+
+    it('filters, search and collapse never hide a row it writes', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3\nx');
+      act(() => useDataWorkspaceStore.setState({ collapsedLines: [1] }));
+      expect(rowIds().filter((id) => id.includes('-1-'))).toEqual(['data-row-sh-1-1', 'data-row-sh-1-2']);
+      expect(screen.getByTestId('data-row-revealed-sh-1-1')).toHaveAttribute('title', 'Shown because your paste changes it');
+      act(() => useDataWorkspaceStore.setState({ collapsedLines: [], filters: { ...useDataWorkspaceStore.getState().filters, scope: { groupIds: [], lineIds: [2], heldLineIds: [] } } }));
+      expect(editor()).toHaveValue('x');
+      act(() => useDataWorkspaceStore.getState().setSort({ colKey: 'length', dir: 'desc' }));
+      expect(cellText('data-cell-sh-1-1-length')).toBe('3.0');
+    });
+
+    it('survives leaving Data, saying it is still open', async () => {
+      const { unmount } = render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', 'x');
+      await act(async () => unmount());
+      expect(useUIStore.getState().toasts.map((toast) => toast.message)).toEqual(['Your paste is still open in Data. It is not saved yet.']);
+      expect(hasHeldPaste(DATA_PASTE_ID)).toBe(true);
+      render(<DataWorkspace />);
+      expect(cellText('data-cell-sh-1-1-length')).toBe('x');
+    });
+
+    it('a row copied out and back changes nothing, whatever the display rounded', () => {
+      const data = makeData();
+      data.shotAzimuthIn[0] = 45.04; // drawn "45.0"
+      data.shotLength[0] = 8.273;
+      useProjectStore.setState({ surveyData: data });
+      useDataWorkspaceStore.setState({ hiddenColumns: [] });
+      render(<DataWorkspace />);
+      const cols = ['length', 'azimuth', 'azimuth_in', 'azimuth_out'];
+      const shown = cols.map((k) => cellText(`data-cell-sh-1-1-${k}`));
+      for (const [i, k] of cols.entries()) pasteAt(`data-cell-sh-1-1-${k}`, shown[i]!);
+      expect(strip()).toBeNull();
+      expect(actions.executeBatch).not.toHaveBeenCalled();
+    });
+
+    it('in a read-only view a paste is refused with the reason, not held', () => {
+      blocked.value = true;
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3');
+      expect(blocked.notified).toBeGreaterThan(0);
+      expect(strip()).toBeNull();
+      expect(actions.executeBatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it('a typed zero stays in its editor with the rule and a way out', () => {
+    render(<DataWorkspace />);
+    typeInto('data-cell-sh-1-1-length', '0');
+    expect(screen.getByTestId('data-grid-cell-editor')).toHaveValue('0');
+    expect(screen.getByTestId('data-grid-cell-problem')).toHaveTextContent(
+      /Length must be greater than 0\.\s*For a tie, type 0\.001\. Esc keeps 8\.3\./,
+    );
+    expect(actions.updateShot).not.toHaveBeenCalled();
+  });
+
+  it('clearing a range says that the readings stayed, also when it cleared a comment', () => {
+    render(<DataWorkspace />);
+    // The first shot, Azimuth through its comment.
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-azimuth'));
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'End', shiftKey: true });
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
+    expect(actions.executeBatch).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('data-notice')).toHaveTextContent('Kept required Azimuth');
+  });
+
+  it('an edit that goes through ends the refusal before it', () => {
+    render(<DataWorkspace />);
+    act(() => useUIStore.getState().showToast('Refused', 'data-record-warning', 'warning'));
+    expect(screen.getByTestId('data-notice')).toHaveTextContent('Refused');
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-2-comment'));
+    fireEvent.mouseUp(window);
+    fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'Delete' });
+    expect(screen.queryByTestId('data-notice')).toBeNull();
+  });
+
   it('never edits while blocked, and says why', () => {
     blocked.value = true;
     render(<DataWorkspace />);
@@ -681,7 +848,7 @@ describe('DataWorkspace required readings', () => {
     expect(actions.updateShot).toHaveBeenCalledWith(1, 101, { length: 7.4 });
   });
 
-  it('a refused value says why beside the cell; the toast is for one that was dropped', () => {
+  it('a refused value stays open on blur until corrected or cancelled', () => {
     render(<DataWorkspace />);
     press('data-cell-sh-1-1-length');
     del();
@@ -691,9 +858,11 @@ describe('DataWorkspace required readings', () => {
     expect(note()).toHaveTextContent('Length must be greater than 0. Esc keeps 8.3 m.');
     expect(toastText()).toEqual([]);
     fireEvent.blur(editor()!);
+    expect(editor()).toHaveValue('0');
+    fireEvent.keyDown(editor()!, { key: 'Escape' });
     expect(editor()).toBeNull();
     expect(screen.getByTestId('data-cell-sh-1-1-length')).toHaveTextContent('8.3');
-    expect(toastText()).toEqual([expect.stringContaining('Length must be greater than 0')]);
+    expect(toastText()).toEqual([]);
     nothingSent();
   });
 
@@ -757,7 +926,8 @@ describe('DataWorkspace required readings', () => {
     press('data-cell-sh-3-1-length');
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-3-1-comment'), { shiftKey: true });
     fireEvent.mouseUp(window);
-    del();
+    fireEvent.contextMenu(screen.getByTestId('data-cell-sh-3-1-comment'));
+    fireEvent.click(screen.getByTestId('data-grid-context-clear'));
     expect(actions.executeBatch.mock.calls).toEqual([
       [[{ type: 'update_shot', line_id: 3, shot_id: 301, updates: { left: null, right: null, down: null } }]],
     ]);
@@ -771,7 +941,7 @@ describe('DataWorkspace required readings', () => {
     del();
     expect(editor()).toBeNull();
     fireEvent.contextMenu(screen.getByTestId('data-row-sh-1-1'));
-    expect(screen.getByTestId('data-grid-context-clear')).toBeDisabled();
+    expect(screen.getByTestId('data-grid-context-clear')).toHaveAttribute('aria-disabled', 'true');
     expect(toastText()).toEqual([]);
     nothingSent();
   });
@@ -782,7 +952,7 @@ describe('DataWorkspace context menu and shortcuts', () => {
     render(<DataWorkspace />);
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     fireEvent.click(screen.getByText('Filter to this line'));
-    expect(useDataWorkspaceStore.getState().filters.lineIds).toEqual([1]);
+    expect(useDataWorkspaceStore.getState().filters.scope?.lineIds).toEqual([1]);
 
     fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-2-length'));
     fireEvent.click(screen.getByText('Open in Survey'));
@@ -865,12 +1035,12 @@ describe('Header menu on a search-revealed column', () => {
 });
 
 describe('Focus requests', () => {
-  it('a first entry starts on station 0 of the first line, never on its header band', () => {
+  it('a first entry starts on the first shot in the leading column, never on a header band', () => {
     render(<DataWorkspace />);
-    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:0');
-    // In the first shown column that applies to a station row (Comment: Depth
-    // is hidden by default), never a blank shot cell.
-    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-1-comment');
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:101');
+    // Length, at the table's left edge: not the first station's Comment at its
+    // far right, which scrolled the first headings away (#926).
+    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-2-length');
     expect(screen.getByTestId('data-grid-selection-overlay')).not.toHaveAttribute('data-band-focus');
   });
 
@@ -891,6 +1061,55 @@ describe('Focus requests', () => {
     fireEvent.mouseUp(window);
     fireEvent.keyDown(document.querySelector('.sg-grid [tabindex="0"]')!, { key: 'ArrowDown' });
     expect(screen.getByTestId('data-grid-selection-overlay')).toHaveAttribute('data-band-focus', 'true');
+  });
+
+  it('returns to the column Data was left in, and to the same row', () => {
+    const active = () => document.querySelector('[data-active-cell="true"]')?.getAttribute('data-testid');
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    expect(useDataWorkspaceStore.getState().gridReturn).toMatchObject({ colKey: 'comment' });
+    render(<DataWorkspace />);
+    expect(active()).toBe('data-grid-cell-5-comment');
+  });
+
+  it('a grid gone before it chose a cell forgets nothing (StrictMode mounts twice)', () => {
+    // With a layout, choosing waits for the measured widths.
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1100);
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    render(<StrictMode><DataWorkspace /></StrictMode>);
+    expect(document.querySelector('[data-active-cell="true"]')).toHaveAttribute('data-testid', 'data-grid-cell-5-comment');
+    width.mockRestore();
+  });
+
+  it('a row asked for on the way in keeps the column too; a column asked for wins', () => {
+    const active = () => document.querySelector('[data-active-cell="true"]')?.getAttribute('data-testid');
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    first.unmount();
+    useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:1:103' });
+    const second = render(<DataWorkspace />);
+    expect(active()).toBe('data-grid-cell-6-comment');
+    second.unmount();
+    useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:1:103', colKey: 'azimuth' });
+    render(<DataWorkspace />);
+    expect(active()).toBe('data-grid-cell-6-azimuth');
+  });
+
+  it('another project starts afresh: nothing of the last position is kept', () => {
+    const first = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-cell-5-comment'));
+    fireEvent.mouseUp(window);
+    // Closing the project resets the store, then takes the grid down.
+    act(() => useDataWorkspaceStore.getState().resetForProject());
+    useDataWorkspaceStore.setState({ activeRowKey: null });
+    first.unmount();
+    expect(useDataWorkspaceStore.getState().gridReturn).toBeNull();
   });
 
   it('a pending focus request beats the remembered active row on entry', () => {
@@ -929,7 +1148,7 @@ describe('Focus requests', () => {
 
   it('drops a line header request when no row of the line passes the filters', () => {
     useDataWorkspaceStore.setState({ activeRowKey: 'st:1:1' });
-    useDataWorkspaceStore.getState().setFilters({ lineIds: [1] });
+    useDataWorkspaceStore.getState().setFilters({ scope: linesOnly([1]) });
     useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sec:3' });
     render(<DataWorkspace />);
     expect(useDataWorkspaceStore.getState().revealRowKeys).toEqual([]);
@@ -951,6 +1170,10 @@ describe('Map follow and map selection', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
     render(<DataWorkspace />);
+    act(() => {
+      vi.advanceTimersByTime(500);
+    });
+    act(() => useUIStore.setState({ requestReveal: null }));
     const a = { type: 'shot' as const, lineId: 1, shotId: 103 };
     const b = { type: 'shot' as const, lineId: 1, shotId: 104 };
     act(() => useUIStore.setState({ selection: a, multiSelection: [a, b] }));
@@ -959,99 +1182,94 @@ describe('Map follow and map selection', () => {
     });
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:103');
     expect(useUIStore.getState().multiSelection).toHaveLength(2);
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
   it('follows the active row: selects it on the map and pans, after a short throttle', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
     act(() => {
       vi.advanceTimersByTime(500);
     });
     expect(useUIStore.getState().selection).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
-    expect(useUIStore.getState().requestPanToShot).toEqual({ lineId: 1, shotId: 102 });
+    expect(useUIStore.getState().requestReveal).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
   });
 
   it('opening the map pane pans to the row the user is already on', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
     act(() => {
       vi.advanceTimersByTime(500);
     });
     // Pane closed: nothing followed yet.
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
     act(() => {
       vi.advanceTimersByTime(500);
     });
-    expect(useUIStore.getState().requestPanToShot).toEqual({ lineId: 1, shotId: 102 });
+    expect(useUIStore.getState().requestReveal).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
   });
 
   const armFollow = () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
-    // Opening the pane arms the follow for once it has settled.
+    // Opening the pane arms the follow, which runs once React has laid it out.
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
   };
   const settle = () =>
     act(() => {
       vi.advanceTimersByTime(1000);
     });
 
-  it('leaving Data inside the settle window selects and pans nothing', () => {
+  it('leaving Data before the follow runs selects and pans nothing', () => {
     armFollow();
     act(() => useUIStore.setState({ appMode: 'survey' }));
     settle();
     expect(useUIStore.getState().selection).toBeNull();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
-  it('a project reset inside the settle window drops the pending follow', () => {
+  it('a project reset drops the pending follow', () => {
     // The hook alone: in the shell the grid at once re-picks the new project's
     // first row (a fresh, legitimate follow). What must not survive is the OLD
     // row's follow, which a next project with the same ids would also match.
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true, activeRowKey: 'sh:1:102' });
-    useUIStore.setState({ requestPanToShot: null });
+    useUIStore.setState({ requestReveal: null });
     renderHook(() => useDataNavigation(useDataWorkspaceModel(), null, () => undefined));
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
-    act(() => {
-      vi.advanceTimersByTime(100);
-    });
     act(() => useDataWorkspaceStore.getState().resetForProject());
     settle();
     expect(useUIStore.getState().selection).toBeNull();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
-  it('closing the pane, or unmounting, inside the settle window drops it too', () => {
+  it('closing the pane, or unmounting, drops it too', () => {
     armFollow();
     act(() => useDataWorkspaceStore.getState().setMapPaneOpen(false));
     settle();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
     cleanup();
     armFollow();
     cleanup();
     settle();
     expect(useUIStore.getState().selection).toBeNull();
-    expect(useUIStore.getState().requestPanToShot).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
-  it('"Show on map" on another row keeps that row selected once the pane settles', () => {
+  it('"Show on map" on another row keeps that row selected, and its own camera move, once the pane is open', () => {
     vi.useFakeTimers();
     useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
+    useUIStore.setState({ requestReveal: null });
     render(<DataWorkspace />);
     fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
     act(() => {
@@ -1064,6 +1282,84 @@ describe('Map follow and map selection', () => {
     expect(useDataWorkspaceStore.getState().mapPaneOpen).toBe(true);
     expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:1:3');
     expect(useUIStore.getState().selection).toEqual({ type: 'station', stationRef: { line_id: 1, station_index: 3 } });
+    // Centred at point zoom; no follow pans over it at the old zoom.
+    expect(useUIStore.getState().requestCenterOnStation).toEqual({ line_id: 1, station_index: 3 });
+    expect(useUIStore.getState().requestReveal).toBeNull();
+  });
+
+  it('"Show on map" on a line header keeps the line, whatever row was active or about to be followed', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
+    useUIStore.setState({ requestReveal: null });
+    render(<DataWorkspace />);
+    // The click queues a follow of the shot, still waiting when the line is asked for.
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    fireEvent.contextMenu(screen.getByTestId('data-line-header-3'));
+    fireEvent.click(screen.getByTestId('data-ctx-show-on-map'));
+    settle();
+    expect(useUIStore.getState().selection).toEqual({ type: 'line', lineId: 3 });
+    expect(useUIStore.getState().requestZoomToLine).toBe(3);
+    expect(useUIStore.getState().requestReveal).toBeNull();
+    // The header is the active row, so opening the pane again comes back to it.
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sec:3');
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(false));
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    settle();
+    expect(useUIStore.getState().selection).toEqual({ type: 'line', lineId: 3 });
+    expect(useUIStore.getState().requestReveal).toEqual({ type: 'line', lineId: 3 });
+  });
+
+  it('opening the pane, and turning Follow on, reveal a row that is selected already', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: true });
+    render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    settle();
+    const selected = useUIStore.getState().selection;
+    expect(selected).toEqual({ type: 'shot', lineId: 1, shotId: 102 });
+    for (const again of [
+      () => {
+        useDataWorkspaceStore.getState().setMapPaneOpen(false);
+        useDataWorkspaceStore.getState().setMapPaneOpen(true);
+      },
+      () => {
+        useDataWorkspaceStore.getState().setMapFollow(false);
+        useDataWorkspaceStore.getState().setMapFollow(true);
+      },
+    ]) {
+      useUIStore.setState({ requestReveal: null });
+      act(again);
+      settle();
+      expect(useUIStore.getState().requestReveal).toEqual(selected);
+      // Revealed, not selected again.
+      expect(useUIStore.getState().selection).toBe(selected);
+    }
+  });
+
+  it('opening the pane reveals the active row without collapsing a multi-selection', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
+    useUIStore.setState({ requestReveal: null });
+    render(<DataWorkspace />);
+    const a = { type: 'shot' as const, lineId: 1, shotId: 103 };
+    const b = { type: 'shot' as const, lineId: 1, shotId: 104 };
+    act(() => useUIStore.setState({ selection: a, multiSelection: [a, b] }));
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    settle();
+    expect(useUIStore.getState().requestReveal).toEqual(a);
+    expect(useUIStore.getState().multiSelection).toEqual([a, b]);
+  });
+
+  it('with Follow off, opening the pane selects and moves nothing', () => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: false });
+    useUIStore.setState({ requestReveal: null });
+    render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    settle();
+    expect(useUIStore.getState().selection).toBeNull();
+    expect(useUIStore.getState().requestReveal).toBeNull();
   });
 
   it('the status bar names collapsed lines instead of reporting "Showing 0"', () => {
@@ -1102,6 +1398,111 @@ describe('Map follow and map selection', () => {
     render(<DataWorkspace />);
     act(() => useUIStore.getState().setSelection({ type: 'station', stationRef: { line_id: 3, station_index: 2 } }));
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'st:3:2' });
+  });
+});
+
+describe('Entering Data with something selected elsewhere', () => {
+  /** Data on shot 1:102, left for Survey, where `sel` is then selected. */
+  const leaveAndSelect = (sel: Selection | null) => {
+    vi.useFakeTimers();
+    useDataWorkspaceStore.setState({ mapPaneOpen: false, mapFollow: true });
+    const { unmount } = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    act(() => useUIStore.setState({ appMode: 'survey' }));
+    unmount();
+    if (sel) act(() => useUIStore.getState().setSelection(sel));
+    act(() => useUIStore.setState({ appMode: 'data', requestReveal: null }));
+  };
+  const openPane = () => {
+    act(() => useDataWorkspaceStore.getState().setMapPaneOpen(true));
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+  };
+
+  it('starts on the row of a selection made in Survey, so the map pane opens on it', () => {
+    const sel: Selection = { type: 'station', stationRef: { line_id: 3, station_index: 2 } };
+    leaveAndSelect(sel);
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:2');
+    openPane();
+    expect(useUIStore.getState().selection).toBe(sel);
+    expect(useUIStore.getState().requestReveal).toEqual(sel);
+  });
+
+  it('starts on a line selected in Survey, at its header', () => {
+    leaveAndSelect({ type: 'line', lineId: 3 });
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sec:3');
+  });
+
+  it('stays on its own row when nothing new was selected', () => {
+    leaveAndSelect(null);
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:102');
+  });
+
+  it('with the pane already open, brings its row onto the map like opening it does', () => {
+    const sel: Selection = { type: 'station', stationRef: { line_id: 3, station_index: 2 } };
+    for (const [selected, shown] of [
+      [sel, sel],
+      [null, { type: 'shot', lineId: 1, shotId: 102 }],
+    ] as const) {
+      leaveAndSelect(selected);
+      act(() => useDataWorkspaceStore.setState({ mapPaneOpen: true }));
+      const { unmount } = render(<DataWorkspace />);
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(useUIStore.getState().requestReveal).toEqual(shown);
+      expect(useUIStore.getState().selection).toEqual(shown);
+      unmount();
+    }
+  });
+
+  it('with Follow off, brings nothing onto the map', () => {
+    leaveAndSelect({ type: 'station', stationRef: { line_id: 3, station_index: 2 } });
+    act(() => useDataWorkspaceStore.setState({ mapPaneOpen: true, mapFollow: false }));
+    render(<DataWorkspace />);
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:2');
+    expect(useUIStore.getState().requestReveal).toBeNull();
+  });
+
+  it('keeps a line selected that the filters hide, though its first station stands in for it', () => {
+    const line: Selection = { type: 'line', lineId: 3 };
+    leaveAndSelect(line);
+    act(() => useDataWorkspaceStore.getState().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } }));
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:0');
+    // The first opening, and any later one.
+    for (let i = 0; i < 2; i++) {
+      act(() => useUIStore.setState({ requestReveal: null }));
+      openPane();
+      expect(useUIStore.getState().selection).toBe(line);
+      expect(useUIStore.getState().requestReveal).toEqual(line);
+      act(() => useDataWorkspaceStore.getState().setMapPaneOpen(false));
+    }
+  });
+
+  it('comes back to the row Open in Survey was used on, active or not', () => {
+    const { unmount } = render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-cell-sh-1-2-length'));
+    fireEvent.contextMenu(screen.getByTestId('data-cell-sh-1-3-length'));
+    fireEvent.click(screen.getByTestId('data-ctx-open-in-survey'));
+    unmount();
+    act(() => useUIStore.setState({ appMode: 'data' }));
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:103');
+  });
+
+  it('goes where Back to Data asks, not to the Survey selection', () => {
+    leaveAndSelect({ type: 'station', stationRef: { line_id: 3, station_index: 2 } });
+    act(() => useDataWorkspaceStore.getState().requestFocus({ rowKey: 'sh:1:103', align: 'center' }));
+    render(<DataWorkspace />);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('sh:1:103');
   });
 });
 
@@ -1145,7 +1546,7 @@ describe('Back to Data, map pane header and Open in Data', () => {
     useUIStore.setState({ appMode: 'survey', selection: { type: 'shot', lineId: 3, shotId: 302 } });
     render(<OpenInDataButton lineId={3} />);
     fireEvent.click(screen.getByTestId('data-table-open-in-data'));
-    expect(useDataWorkspaceStore.getState().filters.lineIds).toEqual([3]);
+    expect(useDataWorkspaceStore.getState().filters.scope?.lineIds).toEqual([3]);
     expect(useDataWorkspaceStore.getState().focusRequest).toMatchObject({ rowKey: 'sh:3:302' });
     expect(useUIStore.getState().appMode).toBe('data');
   });

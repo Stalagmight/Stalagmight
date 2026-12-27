@@ -4,7 +4,7 @@ import { useSpeleoStore } from '../../store/speleoStore';
  *
  * Reuses the shared GlobalView rows (New/Open/Settings/Debug/Quit) from
  * appMenuItems and adds the project-specific actions (Save, Save As, Save and
- * Close, Close Project, Export / Close export, Project Settings, Project Details). Item ids
+ * Close, Close Project, Export / Close export, Local settings, Project Details). Item ids
  * reuse the GlobalView/legacy test-ids for matching actions so existing e2e
  * selectors/helpers keep working.
  */

@@ -17,6 +17,7 @@ import { useTranslation } from 'react-i18next';
 import { useDataModel, useDataView, type DataModel } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
 import type { DataView } from './types';
+import { lineGroups } from './model/lineScope';
 import { FindBar } from './toolbar/FindBar';
 import { ReplaceRow } from './toolbar/ReplaceRow';
 import { LinesPicker } from './toolbar/LinesPicker';
@@ -25,6 +26,7 @@ import { ColumnsMenu } from './toolbar/ColumnsMenu';
 import { TintMenu } from './toolbar/TintMenu';
 import { MapToggle, RowTypeControl, ViewMenu } from './toolbar/ViewControls';
 import { FilterChips } from './toolbar/FilterChips';
+import { soleGroup } from './toolbar/scopeText';
 import { useFindNavigation } from './toolbar/useFindNavigation';
 import { useFindShortcuts } from './toolbar/useFindShortcuts';
 import { useReplace } from './toolbar/useReplace';
@@ -110,7 +112,14 @@ function Toolbar({ model, view }: { model: DataModel; view: DataView }) {
             className="shrink-0 whitespace-nowrap"
             size="sm"
             disabled={model.ctx.editingBlocked}
-            onClick={() => useUIStore.getState().openDialog('import')}
+            onClick={() => {
+              // The table shows one Section: the new line starts in it (the
+              // dialog says so, and lets the user change it), or it would be
+              // hidden as soon as it is created.
+              const scope = useDataWorkspaceStore.getState().filters.scope;
+              const section = soleGroup(scope, lineGroups(model.ctx.project))?.group?.section;
+              useUIStore.getState().openDialog('import', section ? { caveSectionId: section.id } : {});
+            }}
             data-testid="data-add-line"
           >
             {t('dataWorkspace.addLine')}

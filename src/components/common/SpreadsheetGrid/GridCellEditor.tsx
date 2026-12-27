@@ -46,6 +46,7 @@ export interface CellEditorState {
   initial: string;
   /** Opened empty by Delete, to replace a reading that must have a value. */
   replacing: boolean;
+  typed: boolean;
   /** Enter or Tab was refused: the editor stays open and red until the draft
    *  is a value the cell can hold. */
   refused: boolean;
@@ -153,6 +154,8 @@ export interface GridCellEditorProps {
   labels: GridLabels;
   colIdx: number;
   multiline: boolean;
+  problemId: string | null;
+  fixHint: string | null;
   ariaLabel: string;
   editorRef: RefObject<HTMLTextAreaElement>;
   scrollRef: RefObject<HTMLDivElement | null>;
@@ -175,7 +178,7 @@ export function GridCellEditor(p: GridCellEditorProps) {
     p.gutterWidth,
     p.offsets,
   );
-  const note = editorNote(editing, cell, p.labels);
+  const note = p.problemId ? null : editorNote(editing, cell, p.labels);
   const noteStyle = useNotePlacement(
     noteRef,
     p.scrollRef,
@@ -202,7 +205,7 @@ export function GridCellEditor(p: GridCellEditorProps) {
     cellRect.width = Math.max(Number(cellRect.width) || 0, Math.min(wanted, maxWidth));
     style = { ...cellRect, pointerEvents: 'auto', zIndex: 20, whiteSpace: 'pre' };
   }
-  const issue = note?.tone === 'issue';
+  const issue = !!p.problemId || note?.tone === 'issue';
   const noteId = `${p.testIdPrefix}-cell-editor-note`;
   return (
     <>
@@ -211,14 +214,14 @@ export function GridCellEditor(p: GridCellEditorProps) {
         data-testid={`${p.testIdPrefix}-cell-editor`}
         aria-label={p.ariaLabel}
         aria-required={cell.required || undefined}
-        aria-invalid={issue || undefined}
-        aria-describedby={note ? noteId : undefined}
+        aria-invalid={!!p.problemId || issue || undefined}
+        aria-describedby={p.problemId ?? (note ? noteId : undefined)}
         className={`sg-editor${issue ? ' sg-editor-issue' : ''}`}
         wrap={p.multiline ? 'soft' : 'off'}
         style={style}
         value={editing.draft}
         placeholder={cell.required ? cell.stored : undefined}
-        onChange={(ev) => p.setEditing({ ...editing, draft: ev.target.value })}
+        onChange={(ev) => p.setEditing({ ...editing, draft: ev.target.value, typed: true, refused: false })}
         onBlur={() => {
           // A blur caused by commitEdit's or cancelEdit's own refocus must NOT
           // commit - the draft is already committed/discarded.
@@ -245,7 +248,7 @@ export function GridCellEditor(p: GridCellEditorProps) {
           data-testid={noteId}
           style={noteStyle}
         >
-          {noteMarkup(note.text)}
+          {noteMarkup(note.text)}{p.fixHint && ` ${p.fixHint}`}
         </div>
       )}
     </>

@@ -322,7 +322,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.speleodb-discard-changes",
     "action.dialog.speleodb-revert",
     "action.dialog.publish-to-speleodb",
-    "action.dialog.split-line",
     "action.dialog.split-line-here",
     "action.dialog.combine-lines",
     "action.dialog.swap-comments",
@@ -399,7 +398,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "dialog-cancel.speleodb-discard-changes",
     "dialog-cancel.speleodb-revert",
     "dialog-cancel.publish-to-speleodb",
-    "dialog-cancel.split-line",
     "dialog-cancel.split-line-here",
     "dialog-cancel.combine-lines",
     "dialog-cancel.swap-comments",
@@ -513,7 +511,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "dwell.dialog.speleodb-discard-changes",
     "dwell.dialog.speleodb-revert",
     "dwell.dialog.publish-to-speleodb",
-    "dwell.dialog.split-line",
     "dwell.dialog.split-line-here",
     "dwell.dialog.combine-lines",
     "dwell.dialog.swap-comments",
@@ -582,9 +579,9 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.get_along_line_distance",
     // Per-project settings: validation thresholds stored in the .stalx (#57).
     "command.update_project_settings",
-    // Entrance elevation edit, project settings dialog (#465).
+    // Entrance elevation edit, Local settings dialog (#465).
     "command.set_surface_elevation",
-    // Project Settings dialog (#57).
+    // Local settings dialog (#57).
     "action.dialog.project-settings",
     "dialog-cancel.project-settings",
     "dwell.dialog.project-settings",
@@ -690,7 +687,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "active-dwell.dialog.speleodb-discard-changes",
     "active-dwell.dialog.speleodb-revert",
     "active-dwell.dialog.publish-to-speleodb",
-    "active-dwell.dialog.split-line",
     "active-dwell.dialog.split-line-here",
     "active-dwell.dialog.combine-lines",
     "active-dwell.dialog.swap-comments",
@@ -910,6 +906,8 @@ pub const EVENT_NAMES: &[&str] = &[
     // refreshes and closure-adjusted geometry off JSON and lazy in memory.
     "command.get_project_state_binary",
     "command.get_adjusted_stations_binary",
+    // Where the running copy is, for the banner that says it is not installed.
+    "command.get_run_location",
     "action.dialog.save-conflict",
     "dialog-cancel.save-conflict",
     "dwell.dialog.save-conflict",
@@ -1296,7 +1294,11 @@ mod tests {
         //   + 3 Esri World Imagery is built in again, next to the others:
         //       tile.{fetch,revalidate,cache}.esri = 776.
         //   + 1 the Data workspace view preferences = 777.
-        assert_eq!(EVENT_NAMES.len(), 777);
+        //   - 4 the Delete Shot + Split dialog, now one of the two choices the
+        //       delete dialog draws: the per-dialog set for split-line = 773.
+        //   + 1 where the running copy is, for the banner that says it is not
+        //       installed: command.get_run_location = 774.
+        assert_eq!(EVENT_NAMES.len(), 774);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

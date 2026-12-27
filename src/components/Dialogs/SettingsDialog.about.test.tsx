@@ -1,6 +1,6 @@
 /**
  * Component test (#579) - the About dialog's manual "Check for updates"
- * button: three inline result states (up to date / available / failed),
+ * button: inline results (up to date / available / not installed / failed),
  * with mocked `invokeIpc`, no toast.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -65,6 +65,18 @@ describe('About "Check for updates" (#579)', () => {
     await userEvent.click(screen.getByTestId('about-check-updates'));
     const result = await screen.findByTestId('about-check-updates-result');
     expect(result).toHaveTextContent('9.9.9');
+  });
+
+  it('says to move the app to Applications when it runs from its disk image', async () => {
+    invokeIpcMock.mockResolvedValue({
+      status: { kind: 'not_installed' },
+      current_version: '0.5.0',
+    });
+    await openAbout();
+    await userEvent.click(screen.getByTestId('about-check-updates'));
+    const result = await screen.findByTestId('about-check-updates-result');
+    expect(result).toHaveTextContent(/cannot update.*drag Stalagmight to Applications/i);
+    expect(result).not.toHaveTextContent(/up to date|could not check/i);
   });
 
   it('shows a failure state when the check rejects, with no toast', async () => {

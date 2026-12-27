@@ -17,6 +17,8 @@ vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn(), getErrorMessage: (e: 
 import '../../../i18n';
 import UndoHistoryDropdown, { HISTORY_TOGGLE_ATTR } from '../UndoHistoryDropdown';
 import { useProjectStore } from '../../../store/projectStore';
+import { setHeldPaste, usePastePreviewStore } from '../../../store/pastePreviewStore';
+import { changePastePreview, openPastePreview } from '../../common/SpreadsheetGrid/pastePreview';
 import { useUIStore } from '../../../store/uiStore';
 import { consumeSource } from '../../../utils/telemetry';
 import { defaultConfig } from '../../../types/config';
@@ -122,6 +124,28 @@ describe('UndoHistoryDropdown shortcut direction handling', () => {
     expect(getRedoStack).not.toHaveBeenCalled();
     expect(useUIStore.getState().activeDialog).toBeNull();
     expect(screen.getByTestId('toolbar-undo-button-dropdown')).toBeInTheDocument();
+  });
+
+  it('steps a paste held on screen first, by key and by click, with the menu open', async () => {
+    const at = { row: 0, colKey: 'length' };
+    const held = openPastePreview([{ row: 0, colKey: 'length', input: { text: '0' }, verdict: { state: 'same' } }], String, {
+      selection: { anchor: at, focus: at, active: at }, top: 0, left: 0,
+    });
+    const undo = vi.fn(async () => okResult());
+    useProjectStore.setState({ project: {} as never, projectOpenGeneration: 3, canUndo: true, canRedo: false, undo, getUndoStack: vi.fn(async () => [UNDO_ITEM]) });
+    renderDropdown('undo');
+    await openMenu('undo');
+    act(() => usePastePreviewStore.setState({ shown: 'data' }));
+    act(() => setHeldPaste('data', changePastePreview(held, new Map([[held.cells[0]!, { ...held.cells[0]!, input: { text: '4' } }]]), null)));
+    act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true, cancelable: true })));
+    expect(usePastePreviewStore.getState().held.data!.value.cells[0]!.input.text).toBe('0');
+    act(() => void document.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true, cancelable: true })));
+    expect(usePastePreviewStore.getState().held.data!.value.cells[0]!.input.text).toBe('4');
+    fireEvent.click(screen.getByTestId('undo-label'));
+    fireEvent.click(screen.getByTestId('undo-label'));
+    expect(usePastePreviewStore.getState().held).toEqual({});
+    expect(undo).not.toHaveBeenCalled();
+    usePastePreviewStore.setState({ shown: null });
   });
 
   it('does nothing and reports no error on Ctrl+Z in an open Redo menu when undo stack is empty', async () => {

@@ -1463,10 +1463,8 @@ open".
   `onBatchEdit`: a paste, fill or range clear is one commit, whose edits on
   foreign slots and loop ends are listed in one prompt (each station, the
   lines it changes on); the native edits of the commit wait for the answer.
-  Going on sends every edit in the commit's order, one command each (the
-  station commands have no batch form, so it is still not one undo step, and
-  a refusal part-way leaves the earlier edits applied, as for a native paste
-  before). A lone edit keeps the single-station prompt with its Detach and
+  Going on sends every edit in the commit's order as one batch: one undo
+  step, written whole or not at all. A lone edit keeps the single-station prompt with its Detach and
   Remove the closure. The grid gains `allowCellMove` (off for the stations
   grid): a batch host otherwise offers moving cells by their edge, which the
   stations grid never offered.

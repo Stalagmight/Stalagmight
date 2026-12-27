@@ -325,7 +325,7 @@ describe('a draft the cell cannot hold', () => {
     key({ key: 'Tab' });
     expect(editor()).toHaveValue('abc');
     expect(editor()).toHaveClass('sg-editor-issue');
-    expect(note()).toHaveTextContent('This is not a number. Esc keeps 0.4.');
+    expect(screen.getByTestId('grid-cell-problem')).toHaveTextContent(/This is not a number.*Esc keeps 0.4./);
   });
 });
 
@@ -418,7 +418,7 @@ describe('a clear over several cells', () => {
     fireEvent.mouseDown(cell(2, 'depth'), { shiftKey: true });
     fireEvent.contextMenu(cell(1, 'length'));
     const entry = screen.getByTestId('grid-context-clear');
-    expect(entry).toBeDisabled();
+    expect(entry).toHaveAttribute('aria-disabled', 'true');
     expect(entry).toHaveTextContent('Keeps Length, Depth');
   });
 });

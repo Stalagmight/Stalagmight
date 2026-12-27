@@ -60,8 +60,8 @@ impl Database {
         Ok(db)
     }
 
-    /// [`Self::open_existing`] for a file from an untrusted source, e.g. a server
-    /// upload. Callers must pass a private COPY: this runs the same forward
+    /// Open an existing file from an untrusted source, e.g. a server upload.
+    /// Callers must pass a private COPY: this runs the same forward
     /// migrations, which write to the file.
     ///
     /// The file can carry its own schema, so before anything reads it the
@@ -101,7 +101,7 @@ impl Database {
         conn.pragma_update(None, "mmap_size", 0i64)?;
         conn.pragma_update(None, "cell_size_check", true)?;
         conn.pragma_update(None, "temp_store", "FILE")?;
-        let db = Self::finish_open_existing(conn, true)?;
+        let db = Self::finish_open_existing(conn)?;
         // Quick-check validates page structure without materializing stored values.
         // Walk every permitted table while the connection limits are active so a
         // large dormant blob cannot enter the cache and be read later without them.
@@ -126,40 +126,16 @@ impl Database {
         Ok(db)
     }
 
-    /// The checks and migrations every existing-file open runs on `conn`.
-    /// `untrusted` keeps the caller's hardened pragmas instead of the app's
-    /// performance ones.
-    fn finish_open_existing(conn: Connection, untrusted: bool) -> Result<Self> {
+    /// The checks and migrations every existing-file open runs on `conn`,
+    /// under the pragmas the caller set.
+    fn finish_open_existing(conn: Connection) -> Result<Self> {
         // Before the integrity check, which would connect any virtual table (#608).
         super::check_schema(&conn)?;
         // Before the migrations, whose history cleanup writes into the file (#649).
         super::newer_schema::check_not_newer(&conn)?;
         let db = Self { conn };
         db.enable_foreign_keys()?;
-        if !untrusted {
-            db.apply_load_performance_pragmas();
-        }
         db.run_existing_open_checks()
-    }
-
-    fn apply_load_performance_pragmas(&self) {
-        // Let SQLite mmap the whole file (up to 256 MB).  Sequential
-        // scans during integrity check / shot load go through the OS
-        // page cache without a per-row copy into SQLite's buffer.
-        // Cheap to enable; bounded by SQLite's own mmap_size cap.
-        let _ = self
-            .conn
-            .pragma_update(None, "mmap_size", 256i64 * 1024 * 1024);
-        // Default cache_size is 2 000 pages (~2 MB). Large projects
-        // benefit from holding more pages resident so the per-line
-        // shot SELECT and the integrity check don't re-fault from
-        // mmap. 32 MiB covers the 11 MB 92.stalx with headroom for
-        // the indexes; SQLite caps this against its own limits.
-        let _ = self.conn.pragma_update(None, "cache_size", -32_000i64); // negative = KiB
-                                                                         // Skip syncing on read-only-equivalent operations.
-                                                                         // (load path doesn't write - this is harmless on writes too;
-                                                                         // we already use a single transaction in save_project.)
-        let _ = self.conn.pragma_update(None, "temp_store", "MEMORY");
     }
 
     fn run_existing_open_checks(mut self) -> Result<Self> {

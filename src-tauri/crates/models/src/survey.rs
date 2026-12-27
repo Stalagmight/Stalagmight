@@ -371,9 +371,9 @@ pub use edit::{
     ReplacedClosure, TornTie, TornTieKind, TornTieReason,
 };
 pub use edit::{
-    CreatedShot, DeleteRangePreview, DeleteShotPreview, DeletedLine, DeletedRange, DeletedShot,
-    EditError, EditReport, Edited, RangeDeleteMode, ShotEditRun, ShotPlace, SplitLinePreview,
-    SplitOptions, SplitShot, SplitWeld,
+    CreatedShot, DeleteRangePreview, DeleteShotPreview, DeleteSplitPreview, DeletedLine,
+    DeletedRange, DeletedShot, EditError, EditReport, Edited, LayoutChange, RangeDeleteMode,
+    ShotEditRun, ShotPlace, SplitLinePreview, SplitOptions, SplitShot,
 };
 pub use ops::{OpError, OpOutcome};
 pub use ops_closures::{ClosureCreated, ClosureKeepChoices, ClosureNaming};

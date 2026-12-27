@@ -13,6 +13,7 @@ import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { isEditingBlockedNow } from '../../../hooks/useEditingBlocked';
 import { TOAST_KEYS } from '../../../utils/toastKeys';
+import { DATA_PASTE_ID, hasHeldPaste } from '../../../store/pastePreviewStore';
 import { formatNumber } from '../../../i18n/format';
 import type { DataModel } from '../DataModelContext';
 import type { DataCellEdit, DataLockReason, DataView } from '../types';
@@ -81,7 +82,17 @@ export function useReplace(view: DataView, model: DataModel, nav: FindNavigation
   );
 
   const blocked = useCallback(() => {
-    if (!modelRef.current.ctx.editingBlocked && !isEditingBlockedNow()) return false;
+    // A held paste is the edit in hand; its strip says how to finish it.
+    if (hasHeldPaste(DATA_PASTE_ID)) {
+      toast(t('grid.held.finishFirst'), 'warning');
+      return true;
+    }
+    if (!modelRef.current.ctx.editingBlocked && !isEditingBlockedNow()) {
+      // Written now, it would be the step a later Undo takes the paste for.
+      if (!useDataWorkspaceStore.getState().stagedPaste) return false;
+      toast(t('dataWorkspace.staged.finishFirst'), 'warning');
+      return true;
+    }
     toast(t('dataToolbar.replace.blocked'), 'warning');
     return true;
   }, [t, toast]);
@@ -175,7 +186,7 @@ export function useReplace(view: DataView, model: DataModel, nav: FindNavigation
    *  handles every outcome itself (blocked, locked, invalid, nothing to do). */
   const previewOne = useCallback((): RoundedOnePreview | null => {
     const { ctx, rowByKey, columnByKey } = modelRef.current;
-    if (busy || ctx.editingBlocked || isEditingBlockedNow()) return null;
+    if (busy || ctx.editingBlocked || isEditingBlockedNow() || useDataWorkspaceStore.getState().stagedPaste) return null;
     const m = viewRef.current.matches[useDataWorkspaceStore.getState().currentMatch];
     if (!m || m.lockReason !== null) return null;
     const plan = planReplace([m], { rowByKey, columnByKey }, ctx, spec());

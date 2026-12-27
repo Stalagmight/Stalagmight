@@ -9,6 +9,7 @@ import { useProject } from '../../hooks/useProject';
 import { useAutoSave } from '../../hooks/useAutoSave';
 import { SaveStatus } from './SaveStatus';
 import { useProjectStore } from '../../store/projectStore';
+import { useHeldPasteSteps } from '../../store/pastePreviewStore';
 import { selectProjectModified } from '../../store/projectFileStatusActions';
 import { useGasPlanStore } from '../../store/gasPlanStore';
 import { isEditableMode, PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
@@ -110,6 +111,7 @@ export default function SingleSystemView() {
     undo,
     redo,
   } = useProject();
+  const heldPasteSteps = useHeldPasteSteps();
 
   const isModified = useProjectStore(selectProjectModified);
   const autoSave = useAutoSave();
@@ -128,6 +130,8 @@ export default function SingleSystemView() {
   // mode. The left Sections Dock is Survey-only (the other modes show SpeleoDB on request).
   const appMode = useUIStore((s) => s.appMode);
   const splitData = useDataWorkspaceStore((s) => appMode === 'data' && s.mapPaneOpen);
+  // Undo takes a staged paste back (`takeBackStagedPaste`), history or not.
+  const pasteStaged = useDataWorkspaceStore((s) => appMode === 'data' && s.stagedPaste !== null);
   const workspace = useUIStore((s) => s.leftWorkspace);
   const outsideSurvey = useUIStore((s) => s.speleoOutsideSurvey);
   const revealNonce = useUIStore((s) => s.speleoRevealNonce);
@@ -779,14 +783,14 @@ export default function SingleSystemView() {
 
   if (!project) {
     return (
-      <div className="h-full flex items-center justify-center">
+      <div className="flex-1 min-h-0 flex items-center justify-center">
         <div className="text-text-secondary">{t('singleView.empty')}</div>
       </div>
     );
   }
 
   return (
-    <div ref={rootRef} className="h-full flex flex-col" data-testid="single-system-view">
+    <div ref={rootRef} className="flex-1 min-h-0 flex flex-col" data-testid="single-system-view">
       {/* Page heading for screen readers. The toolbar center now shows the
           active tool name (#51), so the project/focused-line name - the real
           page heading - lives here, visually hidden but still in the heading
@@ -801,8 +805,10 @@ export default function SingleSystemView() {
         onImport={handleImportDmp}
         onUndo={undo}
         onRedo={redo}
-        canUndo={canUndo}
-        canRedo={canRedo}
+        // A held paste on screen takes Undo and Redo first, with or without a
+        // project history behind it.
+        canUndo={heldPasteSteps ? heldPasteSteps.undo : canUndo || pasteStaged}
+        canRedo={heldPasteSteps ? heldPasteSteps.redo : canRedo}
         placementModeActive={placementModeActive}
         dataTableFullScreen={dataTableFullScreen}
       />
@@ -815,7 +821,7 @@ export default function SingleSystemView() {
       {/* Main content - the `relative` here is the positioning context for the
           side Docks' overlays + tabs. Each Dock renders a flow spacer (the only
           thing that reflows the map) plus a single absolute panel instance. */}
-      <div ref={setMainEl} className="relative flex-1 flex overflow-hidden">
+      <div ref={setMainEl} className="relative flex-1 min-h-0 flex overflow-hidden">
         <div className="contents" style={!sectionsPresent ? { display: 'none' } : undefined}>
         <Dock
           reveal={sectionsReveal}

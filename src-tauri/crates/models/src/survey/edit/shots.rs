@@ -130,8 +130,10 @@ pub struct DeleteShotPreview {
     pub shift_blocked: bool,
     /// Today's reasons, in today's words.
     pub shift_blocked_reasons: Vec<String>,
-    /// What choosing Split instead would weld (interior shots only).
-    pub split_weld: Option<super::SplitWeld>,
+    /// Where the delete leaves the stations.
+    pub shift_layout: super::LayoutChange,
+    /// What splitting the line at the shot would do (interior shots only).
+    pub split: Option<super::DeleteSplitPreview>,
     /// What the delete does to identities (RS 4.3, U-P1-3): every archived
     /// identity it restores (with the comment that moves or becomes hidden),
     /// and the letters rule L gives (the wire's `identities`).
@@ -259,13 +261,10 @@ impl Project {
         self.create_shot(line, data, ShotPlace::Start)
     }
 
-    /// The mutation of [`Self::create_shot`], without the epilogue.
-    fn create_shot_in_place(
-        &mut self,
-        line: LineId,
-        mut data: ShotData,
-        place: ShotPlace,
-    ) -> Result<CreatedShot, EditError> {
+    /// Why `data` cannot be a new shot of `line`, if it cannot (its uuid
+    /// aside): a bad value, no room on the line, a length that is not
+    /// positive.
+    pub(super) fn new_shot_refusal(&self, line: LineId, data: &ShotData) -> Result<(), EditError> {
         if !data.all_finite() {
             return Err(EditError::refused("Shot has a non-finite (NaN/inf) value"));
         }
@@ -275,6 +274,25 @@ impl Project {
         if let Some(refusal) = self.shot_insert_refusal(line) {
             return Err(EditError::Refused(refusal));
         }
+        if data.length > 0.0 {
+            return Ok(());
+        }
+        let new_shot = format!("The new shot in line \"{}\"", self.line_label_of(line));
+        Err(EditError::refused(if data.length == 0.0 {
+            format!("{new_shot} has zero length")
+        } else {
+            format!("{new_shot} has negative length: {:.1}m", data.length)
+        }))
+    }
+
+    /// The mutation of [`Self::create_shot`], without the epilogue.
+    fn create_shot_in_place(
+        &mut self,
+        line: LineId,
+        mut data: ShotData,
+        place: ShotPlace,
+    ) -> Result<CreatedShot, EditError> {
+        self.new_shot_refusal(line, &data)?;
         let l = self.line_or_refuse(line)?;
         // The index the new shot gets.
         let index = match place {
@@ -283,16 +301,6 @@ impl Project {
             ShotPlace::After(after) => self.shot_index(line, after)? + 1,
             ShotPlace::Before(before) => self.shot_index(line, before)?,
         };
-        let new_shot = format!("The new shot in line \"{}\"", self.line_label_of(line));
-        if data.length == 0.0 {
-            return Err(EditError::refused(format!("{new_shot} has zero length")));
-        }
-        if data.length < 0.0 {
-            return Err(EditError::refused(format!(
-                "{new_shot} has negative length: {:.1}m",
-                data.length
-            )));
-        }
         if let Some(uuid) = data.uuid.as_deref() {
             if self.is_shot_uuid_taken(uuid) {
                 return Err(super::super::BuildError::ShotUuidTaken(uuid.to_string()).into());
@@ -302,18 +310,13 @@ impl Project {
         // its own it takes its neighbour's; the first shot of a shot-less
         // line takes the line's legacy surveyor and date.
         if data.credit().is_empty() {
-            let l = self.line_or_refuse(line)?;
-            data.credit = if l.shots.is_empty() {
-                stored_credit(SurveyCredit::from_legacy(
-                    l.legacy_surveyor.as_deref(),
-                    l.legacy_date,
-                ))
+            let shots = &self.line_or_refuse(line)?.shots;
+            data.credit = if shots.is_empty() {
+                self.credit_for_append(line)?
             } else {
-                let neighbour = match index.checked_sub(1) {
-                    Some(previous) => l.shots.get(previous),
-                    None => l.shots.first(),
-                };
-                neighbour.and_then(|shot| shot.credit.clone())
+                shots
+                    .get(index.saturating_sub(1))
+                    .and_then(|shot| shot.credit.clone())
             };
         }
         let uuid = match data.uuid.take() {
@@ -664,8 +667,20 @@ impl Project {
             .filter(|other| *other != line)
             .collect();
         let reasons = self.delete_shift_blocked_reasons(line, index);
+        let owned_raw;
+        let raw = if let Some(cached) = raw {
+            cached
+        } else {
+            owned_raw = self.raw_positions();
+            &owned_raw
+        };
         let mut copy = self.clone();
         let edited = copy.run_edit(self, |p| p.remove_shot_station(line, index))?;
+        let slots = super::layout_change::SlotShift {
+            line,
+            removed: slot_index..=slot_index,
+            tail_line: None,
+        };
         Ok(DeleteShotPreview {
             line,
             index,
@@ -682,7 +697,8 @@ impl Project {
             removed_across_one_shot: edited.report.pre_edit_across_one_shot(),
             shift_blocked: !reasons.is_empty(),
             shift_blocked_reasons: reasons,
-            split_weld: self.split_delete_weld_with(line, index, raw),
+            shift_layout: self.layout_change(raw, &copy, &slots),
+            split: self.preview_split_at_shot(line, index, raw),
             identities: edited.report.identities,
         })
     }

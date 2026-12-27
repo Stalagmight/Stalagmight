@@ -409,6 +409,7 @@ fn undoing_an_edit_of_a_shot_with_an_empty_comment_is_exact() {
             ..test_shot_data(4.0)
         }],
         cave_section_id: None,
+        placement: None,
     });
     assert!(created.success, "{:?}", created.error);
     let lines = |state: &AppState| state.get_project_state().unwrap().lines().to_vec();
@@ -994,7 +995,7 @@ fn an_open_that_materializes_the_undo_mode_keeps_the_history() {
 }
 
 /// Renaming the open project outside the history (Recent Projects, the
-/// SpeleoDB name fold) never wedges undo: an earlier Project Settings rename
+/// SpeleoDB name fold) never wedges undo: an earlier Local settings rename
 /// and every older entry still undo, and redo, as 0.6.0's snapshot undo did
 /// (review findings F-command-parity-1, E-undo-pipeline-2). Undoing the
 /// Settings rename sets the name it recorded.

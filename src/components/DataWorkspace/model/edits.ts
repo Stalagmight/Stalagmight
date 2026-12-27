@@ -31,7 +31,7 @@ function columnDef(key: DataColumnKey): DataColumnDef | undefined {
 }
 
 /** The DataTable / ShotUpdates field a shot column writes. */
-const SHOT_FIELD: Partial<Record<DataColumnKey, string>> = {
+export const SHOT_FIELD: Partial<Record<DataColumnKey, string>> = {
   length: 'length',
   azimuth: AZIMUTH_AVG_KEY,
   azimuth_in: 'azimuth_in',
@@ -50,15 +50,18 @@ const SHOT_FIELD: Partial<Record<DataColumnKey, string>> = {
   temperature: 'temperature',
 };
 
+/** The shot field a column's cell writes; undefined for a column that writes none. */
+export const shotFieldOf = (key: DataColumnKey): string | undefined => SHOT_FIELD[key];
+
 /** Credit columns -> the keys `creditEditForCells` reads. */
-const CREDIT_FIELD: Partial<Record<DataColumnKey, string>> = {
+export const CREDIT_FIELD: Partial<Record<DataColumnKey, string>> = {
   surveyors: 'surveyors',
   explorers: 'explorers',
   date: 'survey_date',
 };
 
 /** Averaged columns and the leg columns they expand into. */
-const AVERAGED_LEGS: readonly (readonly [DataColumnKey, readonly DataColumnKey[]])[] = [
+export const AVERAGED_LEGS: readonly (readonly [DataColumnKey, readonly DataColumnKey[]])[] = [
   ['azimuth', ['azimuth_in', 'azimuth_out']],
   ['inclination', ['pitch_in', 'pitch_out']],
 ];

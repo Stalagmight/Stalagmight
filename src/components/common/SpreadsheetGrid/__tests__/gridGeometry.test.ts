@@ -14,6 +14,7 @@ import {
   type Rect,
   collapseAfterRowDelete,
   reconcileSelection,
+  revealOffset,
 } from '../gridGeometry';
 
 const cols = ['id', 'a', 'b', 'c'];
@@ -302,5 +303,22 @@ describe('cellRuns', () => {
 
   it('leaves out rows off screen and hidden columns', () => {
     expect(cellRuns([at(1, 'len'), at(5, 'len'), at(3, 'gone')], colIndexOf, 2, 4)).toEqual([]);
+  });
+});
+
+describe('revealOffset', () => {
+  it('leaves a range that is in view alone', () => {
+    expect(revealOffset(100, 200, 100, 300)).toBe(100);
+    expect(revealOffset(100, 200, 150, 200)).toBe(100);
+  });
+
+  it('scrolls by exactly what is missing, on either side', () => {
+    expect(revealOffset(100, 200, 250, 340)).toBe(140);
+    expect(revealOffset(100, 200, 60, 160)).toBe(60);
+  });
+
+  it('shows the start of a range longer than the view', () => {
+    expect(revealOffset(0, 200, 300, 900)).toBe(300);
+    expect(revealOffset(500, 200, 300, 900)).toBe(300);
   });
 });

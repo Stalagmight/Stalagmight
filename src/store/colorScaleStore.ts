@@ -7,8 +7,8 @@ import type { IssueLevelOverrides, IssueLevels, IssueMetricId } from '../compone
  * ranges (min / gamma / max) for the map and for the image export, and the
  * live preview while the user browses palettes or drags a Levels handle. Also
  * the Survey Issues per-error levels (min / warn / max) and their live drag.
- * Those only change what the map draws: the warnings and their Project
- * Settings thresholds are the backend validator's and never read this.
+ * Those only change what the map draws: the warnings and their Local
+ * settings thresholds are the backend validator's and never read this.
  *
  * The palette CHOICE is not here: it persists across projects in config.toml
  * (`[map_palette]`, read from `useProjectStore().config`) and is written by

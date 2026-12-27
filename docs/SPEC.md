@@ -145,7 +145,8 @@ saved un-uploaded edits), the in-app exit prompt offers Upload, Keep the lock
 the lock), or Cancel; without the lock, unsaved survey edits get the
 unsaved-changes prompt (Save on this computer / Discard / Cancel) and unsent
 SpeleoDB form drafts (including an active upload description, though not one
-parked with Resolve now) are asked about first, in-app. A release that fails or is uncertain never
+parked with Resolve now) are asked about first, in-app, as is a paste still held
+in a survey table (7.6). A release that fails or is uncertain never
 leaves silently: Close, project switches and Quit stay put and ask "Couldn't hand
 back the lock" (Retry / Close and keep the lock / Cancel), saying what went wrong in
 the words of its cause, never the raw network diagnostic. Dirtiness is independent of validity.
@@ -330,6 +331,11 @@ See [TESTING.md](TESTING.md) for the tiers and which one a test belongs in, and
     offered an update: its check fails before reading the manifest, automatic
     checks stay silent, and About says "Could not check for updates" without
     giving the reason.
+  - **Not installed yet (macOS):** opened straight from its disk image, or by macOS
+    from a temporary copy (App Translocation, a downloaded app that was never moved),
+    the app cannot be replaced either. No check reads the manifest, About says to move
+    Stalagmight to Applications, and a banner says the same from launch until it is
+    dismissed; it returns at the next launch while the app still runs from there.
   - **Development builds** do not update themselves. A debug build checks,
     downloads and installs only when `STALAGMIGHT_UPDATE_URL` names a manifest
     (#644; see [releasing.md](releasing.md#local-end-to-end-updater-test)).
@@ -351,9 +357,9 @@ See [TESTING.md](TESTING.md) for the tiers and which one a test belongs in, and
 | **Station** | A point in the cave where a shot measurement is taken. Tied to cave line at physical markers. An entity with a project-unique Station ID; a shot runs from one station to the next. |
 | **Line** | A group of consecutive shots collected during a single survey session; a continuous run of stations joined by shots (a chain: its start station, then the station each shot ends at). Has metadata (name, colour, direction, quality, azimuth reference); who surveyed it and when is recorded per shot. Called a Section before the rename: an old SQLite `.stalx` stores lines in its `sections` table (see [Persisted names](saving.md#persisted-names)). |
 | **Junction** | A station on two or more lines - what merging two stations makes. It is one station: one Station ID, one comment, one position, shown once per line it is on, every line showing the station the merge kept. The other stations are archived in it with their own name and comment, and Detach Line from Station brings each back (kept and archived stations, plan 2026-11-23). |
-| **Section** | A named, coloured grouping of lines - a region of the cave such as "Upper level" (#327). Each line belongs to at most one Section; a line in none is ungrouped. Section names are unique in a project. Not to be confused with the old name of a Line: in code a Section is `Section` / `SectionId` / `Project::sections`, serialized as `cave_section_id` on the wire and in the `sections` member of the version 2 file. |
+| **Section** | A named, coloured grouping of lines - a region of the cave such as "Upper level" (#327). Each line belongs to at most one Section; a line in none is unassigned. Section names are unique in a project. Not to be confused with the old name of a Line: in code a Section is `Section` / `SectionId` / `Project::sections`, serialized as `cave_section_id` on the wire and in the `sections` member of the version 2 file. |
 | **Placement** | Where a piece of the survey that holds no zero datum sits: one of its stations at a local (x, y) position. |
-| **Sections panel** | The left-dock tab that lists the project's lines, grouped under their Sections (ungrouped lines listed separately). It keeps its name. |
+| **Sections panel** | The left-dock tab that lists the project's lines, grouped under their Sections (unassigned lines listed separately). It keeps its name. |
 | **Virtual Shot** | A shot that is not a permanent surveyed leg. Since #27 it is one of two kinds, and the distinction drives gas and penetration. |
 | **Jump** | A virtual shot a diver **swims**: a shortcut between two mainlines. Counts toward gas (at `jump_rmv_multiplier`) and penetration. Drawn faded. |
 | **Reference Shot** | A virtual shot that is **not swimmable**: a tape tie or backsight used to connect lines that aren't physically connected yet. Excluded from gas, penetration and route distance unless `gas.include_reference_legs` is on. Always excluded from survey length, since it repeats passage already surveyed (#689). Drawn fainter than a jump. |
@@ -479,7 +485,8 @@ data and changes no geometry or statistics. Rules:
   tail a delete-and-split creates, stay in the line's Section; Combine Lines
   keeps the kept line's; a deleted line takes its membership with it (undo
   puts it back). A line created through New Line can go straight into a Section
-  (`create_line`'s `caveSectionId`).
+  (`create_line`'s `caveSectionId`); **Add Line to Section...** in the header's
+  menu opens the form with it filled in, and nothing else picks one.
 - **Names**: unique in the project, compared exactly after trimming, never
   empty, at most 200 characters. A name the user types that is taken is refused
   ("There is already a section named ..."); automatic paths (imports, Add / Merge)
@@ -487,7 +494,7 @@ data and changes no geometry or statistics. Rules:
 - **Commands** (each one undo step, through the read-only gate):
   `create_cave_section` (name, colour, optional lines - "New Section" from a
   selection), `update_cave_section` (rename and/or recolour),
-  `delete_cave_section` (its lines become ungrouped; undo restores the Section at
+  `delete_cave_section` (its lines become unassigned; undo restores the Section at
   its place in the list with every membership), `move_lines_to_cave_section`
   (into a Section, or out of any), `apply_cave_section_color` (every line of the
   Section takes its colour). History labels name the Section: `Create section
@@ -1282,6 +1289,12 @@ the test ids) but are never shown:
   line with the headers off. Text that leaves the table (Copy row name, the
   Back to Data chip, toasts) always has the line, and Find matches a copied
   row name.
+- A **new shot typed into the Data workspace** is a row of its own until Enter
+  saves it: a plus, the two stations it will run between by the names the
+  creation rules (4.1) will give them, and a `draft` badge. It is no row of the
+  project: counts, filters, Find and exports leave it out, and it is always
+  shown at its place in survey order, whatever the filters hide. Close, project
+  switches and Quit ask before one with a reading in it is dropped.
 
 **Shot Detail - Connected Line:**
 ```
@@ -1447,11 +1460,14 @@ Example: "Selected shot 2:3."
 #### 6.3.4 Sections Panel Tree (#327)
 
 A project without Sections lists its lines flat, as it always did. Once it has
-one, the panel is a tree: each Section is a header row (colour dot, name, "N
-lines · L m", eye toggle, collapse chevron) with its lines beneath, in project
-order, then an **Ungrouped** header for the lines in no Section. With every line
-in a Section the Ungrouped header is left out, except while a line is dragged:
-it is then the drop target that takes a line out of its Section.
+one, the panel is a tree: each Section is a header row (colour dot, name, under
+it "N lines · L m", eye toggle, collapse chevron) with its lines beneath, in
+project order, then an **Unassigned** header for the lines in no Section. With
+every line in a Section the Unassigned header is left out, except while a line is
+dragged: it is then the drop target that takes a line out of its Section.
+A name has its line to itself, before any count. One too long for it gives way in
+its middle (names often differ only at the end); the tooltip, and the header while
+it is focused, show it whole.
 
 - **One virtualized list.** The tree is flattened into one list of rows
   (`sectionsTree.ts`), virtualized like the flat list; line rows keep their test
@@ -1463,14 +1479,26 @@ it is then the drop target that takes a line out of its Section.
   `aria-selected` on lines. Up / Down / Home / End walk the rows; Right expands
   a header, then steps into it; Left collapses it, or steps from a line to its
   header; Enter selects and zooms to a line, or frames a header's lines; Space
-  selects a line, or opens / closes a header; F2 renames a Section; H hides or
+  selects a line, or opens / closes a header; Shift+Up / Down / Home / End take
+  the selected range along, and Shift+Space / Ctrl+Space do what the clicks do; F2 renames a Section; H hides or
   shows a Section on the map (said through the selection live region);
   Shift+F10 / the Menu key opens the row's context menu; Escape clears the
   selection.
+- **Selecting lines** works as in any list (`rangeLineIds` in
+  `sectionsTree.ts`). A plain click selects one line. Shift-click selects the
+  range from the row last clicked here - or, after a selection made elsewhere,
+  from the selected line - in place of the selection; Ctrl/Cmd-click adds a line
+  or takes it out; both together add the range. A range goes by the tree, not by
+  what is on screen: it includes the lines of a collapsed Section on the way.
+  With several lines selected the panel's heading says "N selected" (its tooltip
+  names them) and a collapsed header how many of its lines are, so a group move
+  can be checked before it and after an undo, which both keep the selection. A
+  pick made here scrolls nothing and opens nothing. (On the map Shift still adds
+  one item.)
 - **Headers are not selected.** A click on a header only focuses it: a Section
   is not a map item, so the map, Details and the data table would have nothing
   to show, and selecting its lines would replace the user's selection and draw
-  a hidden Section. Shift-click adds all its lines to the selection;
+  a hidden Section. Shift-click takes the range through all its lines;
   Ctrl/Cmd-click toggles them (takes them out when every one is selected
   already, else adds the rest); double-click frames them on the map. A hidden
   Section has nothing drawn to frame: double-click only focuses its header,
@@ -1479,6 +1507,16 @@ it is then the drop target that takes a line out of its Section.
 - **Collapse** is per project, for the session. Selecting a line of a collapsed
   group elsewhere (map, data table, Details) opens the group, so a selection is
   always visible in the panel.
+- **In Data mode the panel follows the table** (#923). The line of the table's
+  active row is marked "in table" (`aria-current`) and scrolled into view each
+  time the table moves to another row - by key, click, Find, a link or a filter,
+  with the map pane open or closed. The mark is not the selection, so a selection
+  of several lines survives a jump. (With the map pane open and Follow on, a single
+  selected item still follows the active row, as the map does.) A move to
+  another line opens its collapsed group; one the user collapses again stays so,
+  and its header carries the mark. Entering Data scrolls without opening groups.
+  Only these events scroll the list: an edit, a collapse elsewhere or the table
+  scrolling under a resting pointer do not (`SectionsPanel.tsx`, "Reveal").
 - **Editing** - New Section (header button: a pending row above the list, its
   field prefilled with the next free `Section N` and selected, and the dot in
   the next free palette colour; nothing exists until Enter, or leaving the field,
@@ -1517,6 +1555,40 @@ it is then the drop target that takes a line out of its Section.
   after a load or import and the map's initial centre frame what is drawn: the
   hidden lines are left out while at least one line is shown
   (`utils/surveyFrame.ts`); with every line hidden they frame the whole survey.
+
+#### 6.3.5 Data Workspace Lines Filter (#923)
+
+The **Lines** button of the Data workspace's toolbar (`Alt+L` from anywhere in
+Data but a text field) filters the table by Section and by line. Its menu is a
+search box over "All lines" and a checklist of the Sections - closed at first,
+their lines inside, a mixed checkbox when only some are on - then **Unassigned**,
+listed even when it is empty. A project without Sections gets the flat list of
+lines.
+
+- **State** (`FilterState.scope`, `model/lineScope.ts`): null for every line, else
+  the ids of the picked groups plus the ids of single lines. Groups are read
+  live, so a line that joins a shown Section appears. A line that *leaves* one
+  stays on screen, its rows marked and counted in a chip of its own ("1 line moved
+  out, still shown", with Hide), until the filter changes: assigning lines in a
+  table filtered to Unassigned must not make them vanish. That goes for lines that
+  joined after the filter was set, and for a deleted Section's lines; an undo that
+  brings a line back makes it a member again. Unchecking one line of a Section turns the rest into single lines; checking
+  it again makes it the live Section again.
+- **Search** matches Section and line names, ignoring case: first the Sections it
+  names, with all their lines, then the lines that match in the others ("1 match
+  in 5 lines"). Several Sections found by name are listed closed.
+- **Keyboard**: the focus stays in the search box. Up / Down move a cursor (a
+  search puts it on the first match), Right / Left open and close a Section, Space
+  checks, Enter shows only the cursor's row, closes the menu and gives the
+  keyboard to the table. Space and Left / Right belong to the typed text until the
+  arrows have been used. Escape returns to where Alt+L was pressed.
+- **What it says**: filtered to one Section the button carries its name; the chip
+  gives the names and the number of lines ("Section 03 (5 lines)", "All but
+  Section 05 (45 lines)").
+- The filter is Data's own: it lasts across mode switches, until the project
+  closes, and neither it nor the Sections hidden on the map affect the other. It
+  works in the read-only views. **Add line** offers the one shown Section as the
+  new line's.
 
 ### 6.4 Undo/Redo History Dropdown
 
@@ -1850,7 +1922,49 @@ Each MNemo section in the file is offered as one line. After selecting lines, th
 
 ##### Create Line Dialog (Manual Entry)
 
-For manual entry (no DMP file), use the generic Import dialog with an empty shot table.
+**New line** (`ImportDialog`, dialog id `import`): name, date, colour, Section,
+people, a shot table that starts empty, and **Starts at**, which answers where
+station 0 goes before the line exists (#920). The same form opens from Survey
+and Data.
+
+**Starts at** (`LineStartField`) takes one of three answers:
+
+| Answer | What Create Line does |
+|--------|-----------------------|
+| A station | `create_line_and_merge`: station 0 joins it. No map step. |
+| Map center / Not joined | `create_line` with a `placement` at the middle of the map, or the nearest spot around it at least 5 m from every shot, so the line does not look joined. No map step. |
+| Choose on the map... | The button reads **Place on map...** and placement mode follows on Survey's map: a click on a station joins it, a click on open space is the `placement`. |
+
+- The **first line** of a project has nothing to join and is answered already
+  (Map center). A **later line** started in Data is unanswered and Create Line
+  waits for an answer: neither a join nor "Not joined" is ever a silent default.
+  Started in Survey, it is answered with the map, where the user already is.
+- Stations are found by name, line name, both (`23:12`, `Traverse 23 / 12`) or
+  Station ID (`#512`) (`utils/stationSearch.ts`). A shared station is listed once,
+  on its own line, and found under every line through it. Text that names one
+  station outright is taken on Enter or on leaving the field; anything else has to
+  be picked. Typing withdraws the previous answer.
+- Each row shows the station's depth and marks the ones at the first shot's
+  Depth In. Once picked, the form compares the two depths: a difference is a note,
+  never a block, and past 0.5 m (the backend's `JUNCTION_DEPTH_SPREAD_M`) it asks
+  to check the station.
+- Every way is ONE command and one undo step, the Section included.
+- Escape (or right-click) in the map step reopens the form with everything typed,
+  over the workspace it was opened from. So does a refusal, with the reason.
+- `Ctrl+Enter` creates from anywhere in the form. What is still being typed (an open
+  shot cell, a person, a station) is taken in first; a value the column refuses keeps
+  its cell open and creates nothing. `Alt+Enter` is the line break in a comment here.
+- A station answer holds only for the copy of the project it was given in: after the
+  survey was reloaded (Take the SpeleoDB version) the form asks again.
+
+**Where the user ends up** (`showNewLine`). Started in Data: back in Data, with
+station 0 of the new line as the active row and the keyboard in the table, its row
+selected in the Sections panel and the line framed on the map pane when that is
+open. Every row of it shows even when a filter, the row type, a collapsed line or
+the find would hide it (`addedLineId`), and a chip names what would ("Traverse 51
+just added - the Lines filter would hide it") with **Hide** to let it apply. That
+lasts until the filters change or the find starts to narrow the rows. Started in
+Survey: Survey, with the line selected and framed unless the user placed it by hand.
 
 #### Reverse Line Dialog (ReverseLineDialog.tsx)
 
@@ -2186,12 +2300,15 @@ Runs only if the project has no zero datum yet:
 
 ### 7.4 Manual Data Entry
 
-1. User clicks [New Line] or [+] in Sections Panel
-2. Import Dialog opens with empty table
+1. User clicks **Add line** (Sections panel, Data toolbar, or the empty Data
+   workspace), or **Add Line to Section...** in a Section header's menu, which
+   fills that Section in
+2. The New line form opens with an empty shot table
 3. User enters metadata and shot data row by row
-4. Live preview updates as data entered
-5. Quick entry mode: Tab advances cells, Enter advances rows
-6. Same placement flow as DMP import
+4. Quick entry mode: Tab advances cells, Enter advances rows
+5. User says where the line starts: a station to join, joined to nothing, or a
+   click on the map (see [Create Line Dialog](#create-line-dialog-manual-entry))
+6. The line is created and shown in the workspace it was started from
 7. Auto-saved
 
 ### 7.5 Connecting Lines (Merge vs Loop Closure)
@@ -2324,6 +2441,55 @@ Lines' "Both" joins) shows its lines separated by " / " in its one-line cell
 the cell shows it whole, and the comment editor, the Station details and a
 copy keep its line breaks (demo finding N-9).
 
+**A paste is written whole or not at all (#917).** In the Data workspace and
+Survey's data table every pasted value is checked against its cell first.
+When all of them fit, the paste is written at once. When one does not, nothing
+is written and the table shows a preview: the pasted values in place in the
+accent colour inside a dashed frame, and each problem in red with the pasted
+text in the cell. A strip above the table names the line and the rows, counts
+the values and the problems, and holds **Next problem** (F8, Shift+F8 back),
+**Paste** (Ctrl+Enter; off while a problem is left) and **Cancel** (Esc). The
+first problem opens for editing with its reason beside it; Enter on a fix goes
+to the next, and the last fix puts the keyboard on Paste.
+
+- *Not valid*: text that is no number, a length that is not positive, an
+  azimuth outside 0 to 360, an inclination past 90, a negative L/R/U/D, a
+  distance past 1,000 km, or an empty cell where a reading is required.
+- *Locked*: a frozen shot's geometry, a calculated column, or a column the row
+  has no value in, when the pasted value differs from what the cell shows. Its
+  only way out is **Keep**, which leaves that cell as it is.
+- *Neither*: station rows between the shots of a paste (a line of readings goes
+  to the next row that can hold it), and a value the cell already holds or the
+  text it shows. So a row that went through a spreadsheet and comes back
+  unchanged changes nothing, rounded digits and an old zero length included.
+- After one cell is corrected, the same change is offered for the others
+  written that way (F9): a unit after the number, a decimal comma, a dash for
+  "not measured", keeping what is locked. A corrected reading is never offered
+  for another cell.
+- While the preview is open only its cells can be edited; sorting, filters and
+  hidden columns keep its rows and columns on screen; Undo steps back through
+  the corrections and then drops the paste; saving saves the project without
+  it. Leaving the table keeps it and says so, and closing the project asks. A
+  shot added or deleted meanwhile moves the pasted values with their rows; a
+  newer copy loaded from SpeleoDB closes the preview and says so.
+- Paste writes one batch, one undo step. (In Survey's table, rows a paste adds
+  below the last shot are new shots, each created as it is when typed.) The
+  preview closes once all of it is written: a refusal by the backend, or Cancel
+  at the question whose station it is, keeps it open.
+- An average pasted beside a change to one of its own legs gives way to the
+  leg, and a message says so.
+
+Refused text in **Add line** and in the shot editor (Edit Line, the import
+tables) stays in its cell instead, since nothing there is saved yet: the cell is
+red, the reason is beside it, and Create or Save waits. Add line's footer names
+the row, column, text and rule, with **Go to cell**.
+
+A typed value that is refused keeps its editor open with the rule beside it
+until the value changes, also when the pointer or the focus goes elsewhere; Esc
+brings the stored value back. A zero length says how to write a tie (0.001 m),
+and a length that its decimals would show as zero keeps its digits everywhere a
+shot's length is shown.
+
 **Via Map:**
 1. User clicks station/shot with Select tool
 2. Detail Panel shows properties
@@ -2336,44 +2502,103 @@ copy keep its line breaks (demo finding N-9).
 2. Context menu → Edit, Delete, Mark Reference, etc.
 3. Dialog or inline edit as appropriate
 
+**Pasting past the end of a line (Data workspace).** A paste never changes
+another line than the one it starts on unless the user chooses that. Lines are
+told apart by their id, not by header rows, so the rule holds with headers off,
+in Shots only, past a collapsed or filtered-out line and in a sorted table.
+
+- A paste that fits is written at once. One that would leave the line writes
+  nothing: it is **staged**. The table draws old and new values in place, a
+  fence marks where the line ends (sorted: where the paste leaves it), and a bar
+  names the lines and row counts. Clipboard lines that are blank from there on
+  are ignored.
+- Whole shots pasted among station rows land on the shots. When two of the
+  clipboard's lines with shot readings follow each other directly, it holds no
+  station rows, and a blank or comment-only line in it is a shot without
+  readings. Otherwise such a line is the station row it is in a copy of this
+  table.
+- Three modes, keys `1` `2` `3`: **Fit** writes the rows on the starting line;
+  **Append** also creates a shot per extra row after the line's last one, with
+  the names the stations will get; **Spill** also writes the next rows of the
+  table, and names any line it passes over because its rows are hidden. The
+  stage opens on Fit (on Append when nothing fits), never on Spill.
+- Append needs survey order and every shot of the line from the start of the
+  paste on screen, since an extra row could be the reading of a hidden shot. A
+  value filling a selection across lines cannot append.
+- `Enter` applies the mode as ONE `execute_batch`, so one undo step, creations
+  included (see [undo-redo.md](undo-redo.md)). While a new shot lacks a length,
+  an azimuth or a depth, or a pasted value is refused, it opens the next such
+  cell instead. `Esc`, or Undo, drops the stage and touches no history. A
+  pending cut survives a cancel.
+- While staged, only staged cells can be edited, Replace is off, and the hidden
+  columns the paste writes or a new shot needs are shown. Another paste replaces
+  the stage, or fills the draft rows it starts on. The stage is dropped, with a
+  notice, when the table shows other rows or becomes read-only. It outlives a
+  switch to another mode.
+
+Code: `model/stagedPaste.ts` (rules), `useStagedPaste.ts` (life cycle),
+`gridPasteOverflow.ts` (what the grid hands over), all covered by
+`e2e-playwright/data-paste-overflow.spec.ts`.
+
 ### 7.7 Deleting Data
 
 **Deleting a Shot:**
-1. Select shot, press Delete (or right-click → Delete)
-2. From the map context menu, the data table or the detail panel, the confirm is
-   position-aware: an edge shot gets "Are you sure you want to delete this
-   shot?" and is deleted without splitting; a mid-line shot opens the Delete
-   Shot dialog offering [Split Line] or [Shift Geometry]; the last remaining
-   shot removes the whole line. Shift Geometry is not offered, and the dialog
-   says why, when the shot is in a loop ("This shot is part of a loop") or the
-   two sides reach different zero datums ("Both sides are anchored to a zero
-   datum."); a shot in a loop gives only the loop reason, even when both
-   sides reach the one datum through it. A range whose two sides reach one
-   datum through a loop closure says "Both sides are tied to the same zero
-   datum through a loop closure." (demo finding I-8; 0.6.0 said "Both sides
-   are anchored" in each case)
-3. On Split Line, the line splits into two, named "<line> A" and
+1. Select the shot and press Delete, or pick Delete from its menu. Every way in
+   (the map, the map menu, Shot details, Survey's table, Data) opens the same
+   **Delete Shot** dialog; several shots next to each other open **Delete
+   Shots**, which asks the same question. A line's only shot opens a confirm
+   that names the shot and says the line goes with it, and every shot of a line
+   opens the Delete Line confirm.
+2. In the middle of a line the dialog draws both results side by side, each
+   with its consequences under it, and nothing is picked: **Split into two
+   lines** (key S) or **Close the gap** (key G). The sketch is a plan of a few
+   stations either side of the shots, with moved and removed stretches dashed
+   and an arrow from where a station was. Both sketches share one scale. The
+   rows under them are the same for both choices, in one order: the stations
+   after the shots (and those before them, when they move), the lines that come
+   along, each connection, loop closure, zero datum and comment either choice
+   changes, a station depth that changes (a depth is the mean of the readings
+   there), names a junction gives back, and the lines left with their lengths.
+   A distance or length never rounds to zero: a 0.04 m tie reads `0.04 m`.
+   The facts are the backend's dry runs of the two deletes
+   (`DeleteOutcome`), not read off the row order: with the only zero datum past
+   the shot, it is the earlier stations that move. Without them (the preview is
+   out, or failed: **Retry**) nothing can be deleted
+3. Cancel has the focus at first in every delete dialog, so Delete then Enter
+   leaves the survey as it was. S or G picks a choice, Enter confirms it, and
+   the button names it (**Delete and Split**, **Delete and Close Gap**)
+4. There is no choice to make, only the consequences and one button, when the
+   shots are at an end of the line, or when the one shot's length is exactly 0,
+   its depth does not change, and closing the gap moves nothing and takes no
+   connection, closure, datum, comment or name with the station. A short
+   positive tie always keeps the choice
+5. **Close the gap** is off, with the reason in place of its sketch, when the
+   shot is in a loop ("This shot is part of a loop") or the two sides reach
+   different zero datums ("Both sides are anchored to a zero datum."); a shot in
+   a loop gives only the loop reason, even when both sides reach the one datum
+   through it (when the loop holds it rigidly the shot is locked, and no dialog
+   opens: see below). A range whose two sides reach one datum through a loop closure
+   says "Both sides are tied to the same zero datum through a loop closure."
+   (demo finding I-8; 0.6.0 said "Both sides are anchored" in each case). A
+   range at an end of the line that would take a zero datum is refused, naming
+   the datum's station
+6. **Split into two lines** names the halves in the same dialog, "<line> A" and
    "<line> B" by default, each made unique against the other lines (both
    editable; an empty name, another line's name or the two names equal is
    refused inline and disables the button). Half A keeps the line's colour;
    half B, a new line, gets the colour a new line gets (the next palette
-   colour no line uses), as Split Line Here gives it; a range split does the
-   same (demo finding I-9: both halves were the line's colour). When the split leaves a loop
-   closure as the only connection between the two halves' pieces, that closure
-   becomes a junction and the piece past it moves onto it by the misclosure (as
-   in 0.6.0); the Delete Shot dialog ("If you choose Split Line, ...") and the
-   Delete & Split dialog say so first: "The loop closure A / 3 - B / 5 becomes
-   a junction; the stations past it move by up to 2.2 m."
-4. A delete with shift (a single shot's Shift Geometry, or a range of shots with
-   shift) that leaves a loop closure spanning a single shot - e.g. closure A:1-A:4
-   after shots 1..2 are gap-closed - removes that closure with the delete. The
-   Delete Shots dialog lists it before you confirm ("Close Gap & Delete removes
-   these loop closures (they would span a single shot)"; Split removes none), and
-   a warning toast says so afterwards ("Removed
+   colour no line uses), as Split Line Here gives it. When the split leaves a
+   loop closure as the only connection between the two halves' pieces, that
+   closure becomes a junction and the piece past it moves onto it by the
+   misclosure (as in 0.6.0); the rows say both
+7. Closing a gap that leaves a loop closure spanning a single shot - e.g. closure
+   A:1-A:4 after shots 1..2 are gone - removes that closure with the delete. The
+   dialog says so before you confirm ("Removed: it would span a single shot"),
+   and a warning toast says so afterwards ("Removed
    loop closure A / 1 to A / 4: closing the gap left its two stations at the two
    ends of one shot."). Both name the closure by its stations before the
    delete. One Undo restores the shots and the closure (#737)
-5. A delete removes one station from the line (station 0 for the first shot,
+8. A delete removes one station from the line (station 0 for the first shot,
    else the shot's end station). If that station is a junction it stays for the
    other lines, with its comment and datums, and the line simply leaves it; if
    the lines left all show it through archived stations (each was merged
@@ -2389,6 +2614,34 @@ copy keep its line breaks (demo finding N-9).
 **Deleting a Station:** Not supported. Selecting a station and pressing Delete
 opens the Delete Station dialog, whose Delete button is disabled; it tells the
 user to delete the connected shots instead.
+
+**Delete and Clear in the tables:** one rule (`deleteActionFor`) decides what
+the Delete key does, which of the two entries comes first in the row menu, and
+which one prints the shortcut:
+
+- **Cells**: Delete clears their values. The menu still offers to delete the
+  shots they are on. Clear is off, with the reason, when nothing there can be
+  cleared (required readings, empty or read-only cells).
+- **Whole rows**, however they were selected (the row label, Shift+Space, both
+  extended with Shift+Arrow, a drag across every column, select-all): Delete
+  deletes, and never empties the row instead. Where a table deletes without
+  asking (the Cylinders table, the shot tables of the Edit Line and Create Line
+  dialogs, unsaved rows of the Survey data table), only the row label and
+  Shift+Space select rows; a drag or select-all there still clears cells. Unsaved
+  rows between saved shots stay when those are deleted. One shot row, or several next to
+  each other on one line, opens the dialogs above; the station rows between them
+  are implied. In Data a line's header row opens the Delete Line confirm.
+- **What can't be deleted** stays in the menu, off, with the reason under it,
+  and Delete says the same in a toast and changes nothing: a station ("A station
+  goes when you delete a shot next to it"), rows of more than one line, shots
+  with others between them (a sorted or filtered table), a shot with locked
+  geometry (`any_shot_frozen`: rigidly held to a zero datum on both sides over
+  shots and snapped or tied closures, unless its whole line goes), a read-only
+  project or view. The map menu, Shot details and the Delete key on
+  the map refuse a locked shot the same way.
+
+After a delete in Data the table stays where it was, on the row that took the
+deleted one's place.
 
 **Deleting a Line:**
 1. Right-click line in Sections Panel → Delete

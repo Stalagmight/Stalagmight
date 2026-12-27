@@ -18,15 +18,27 @@ case "${1:-}" in
           test_delete_project_partial_failure_still_prunes_recents
           test_delete_project_tears_down_before_removing_the_file
           log_directory_uses_macos_library_path
+          commands::run_location::tests::
           commands::launch::tests::decodes_file_urls
           commands::launch::tests::rejects_non_file_urls
           commands::launch::tests::rejects_file_urls_with_a_remote_host
           commands::launch::tests::urls_are_filtered_and_deduped
           commands::app_update::tests::the_exit_install_
           commands::app_update::tests::only_self_replaceable_installs_may_check
+          commands::app_update::tests::only_installed_copies_query_the_manifest
           commands::mnemo::port::tests::
+          fault_signals::tests::
         )
-        required=(macos_lists_only_the_callout_device_for_each_serial_port)
+        required=(
+          macos_lists_only_the_callout_device_for_each_serial_port
+          a_plain_bad_write_still_ends_in_sigsegv
+          a_fault_the_handler_cannot_run_for_ends_the_process
+          a_main_thread_stack_overflow_is_still_reported
+          a_worker_thread_stack_overflow_is_still_reported
+          a_library_handler_is_left_alone
+          a_handler_that_blocks_other_signals_is_left_alone
+          the_app_hardens_its_handler_as_it_starts
+        )
         ;;
       Windows)
         command=(pwsh -NoProfile -File ./scripts/test.ps1)
@@ -49,17 +61,28 @@ case "${1:-}" in
         ;;
       *) echo "Focused tests require a macOS or Windows runner" >&2; exit 2 ;;
     esac
-    log=$(mktemp)
-    trap 'rm -f "$log"' EXIT
-    "${command[@]}" --lib "${args[@]}" --color never "${filters[@]}" | tee "$log"
-    # Cargo succeeds for zero matching tests. Check each group and the named
-    # platform cases so renames cannot silently remove coverage.
-    for pattern in "${filters[@]}" "${required[@]}"; do
-      if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
-        echo "No passing $RUNNER_OS test for $pattern" >&2
-        exit 1
+    # On macOS an EXIT trap in the launching shell leaves a nonempty
+    # SIGSEGV/SIGBUS mask across exec. Rust inherits it, so harden() correctly
+    # refuses both handlers. Keep cleanup in the log reader, away from Cargo.
+    {
+      "${command[@]}" --lib "${args[@]}" --color never "${filters[@]}" || exit $?
+      if [[ "$RUNNER_OS" == macOS ]]; then
+        # The crash cases need the main thread, which libtest never runs a test on.
+        "${command[@]}" --test macos_fault_signals
       fi
-    done
+    } | (
+      log=$(mktemp)
+      trap 'rm -f "$log"' EXIT
+      tee "$log"
+      # Cargo succeeds for zero matching tests. Check each group and the named
+      # platform cases so renames cannot silently remove coverage.
+      for pattern in "${filters[@]}" "${required[@]}"; do
+        if ! grep -F "$pattern" "$log" | grep -F ' ... ok' >/dev/null; then
+          echo "No passing $RUNNER_OS test for $pattern" >&2
+          exit 1
+        fi
+      done
+    )
     exit 0
     ;;
   app|core)

@@ -1,5 +1,5 @@
 /**
- * E2E for the per-project settings dialog (#57): General (name) + Validation
+ * E2E for the Local settings dialog (#57): General (name) + Validation
  * thresholds, stored in the .stalx. Opened from the project overview.
  */
 import { test, expect } from './fixtures/coverage';
@@ -13,7 +13,7 @@ const lineSeeds: LineSeed[] = [
   },
 ];
 
-test.describe('Project Settings', () => {
+test.describe('Local settings', () => {
   test.beforeEach(async ({ page }) => {
     await setupMockedPage(page);
   });

@@ -129,7 +129,7 @@ export function clearMenuEntry<Row>(
   plan: ClearPlan,
   rect: Rect,
   columns: readonly GridColumn<Row>[],
-  suffix: string,
+  defaultLabel: string,
   labels: GridLabels,
 ): ClearMenuEntry {
   const stays = columnNames([...plan.kept, ...plan.passedOver, ...plan.locked], columns, fieldNameOf);
@@ -139,9 +139,9 @@ export function clearMenuEntry<Row>(
   }
   if (count === 0) {
     const detail = stays.length > 0 ? labels.clearKeeps(stays) : labels.clearNothing;
-    return { label: labels.clear(suffix), detail, disabled: true };
+    return { label: defaultLabel, detail, disabled: true };
   }
-  if (stays.length === 0) return { label: labels.clear(suffix), disabled: false };
+  if (stays.length === 0) return { label: defaultLabel, disabled: false };
   const goes = columnNames([...plan.edits, ...plan.dropped], columns, (c) => c.header);
   const named = rect.r0 === rect.r1 && goes.length <= NAMED_COLUMNS;
   return {
@@ -149,4 +149,17 @@ export function clearMenuEntry<Row>(
     detail: labels.clearKeeps(stays),
     disabled: false,
   };
+}
+
+/** The menu and Delete key use the same action for the current selection. */
+export function selectionClearAction<Row>(
+  plan: ClearPlan, rect: Rect, columns: readonly GridColumn<Row>[], labels: GridLabels,
+  deleteAction: 'rows' | 'cells', run: () => void,
+) {
+  const count = rect.r1 - rect.r0 + 1;
+  const fallback = deleteAction === 'rows'
+    ? labels.clearInRows(count)
+    : labels.clearCells(count * (rect.c1 - rect.c0 + 1));
+  const { label, disabled, detail } = clearMenuEntry(plan, rect, columns, fallback, labels);
+  return { label, detail, refusal: disabled ? detail : undefined, run };
 }

@@ -146,7 +146,7 @@ describe('planClear on a locked optional cell', () => {
     const cellEditable = (_r: number, col: GridColumn<Row>) => col.key !== 'left';
     const rect = { r0: 0, r1: 0, c0: 0, c1: 2 };
     expect(run(rect, { cellEditable }).locked).toEqual([{ row: 0, colKey: 'left' }]);
-    expect(clearMenuEntry(run(rect, { cellEditable }), rect, columns, ' row', DEFAULT_GRID_LABELS)).toEqual({
+    expect(clearMenuEntry(run(rect, { cellEditable }), rect, columns, 'Clear row', DEFAULT_GRID_LABELS)).toEqual({
       label: 'Clear Comment',
       detail: 'Keeps L, Length',
       disabled: false,
@@ -169,7 +169,7 @@ describe('planClear on a column that is not cleared along with others', () => {
 
 describe('clearMenuEntry', () => {
   const entry = (rect: Parameters<typeof run>[0], host?: Host, suffix = '') =>
-    clearMenuEntry(run(rect, host), rect, columns, suffix, DEFAULT_GRID_LABELS);
+    clearMenuEntry(run(rect, host), rect, columns, `Clear${suffix}`, DEFAULT_GRID_LABELS);
 
   it('names what a row clear takes and what it leaves', () => {
     expect(entry({ r0: 0, r1: 0, c0: 0, c1: 3 }, {}, ' row')).toEqual({

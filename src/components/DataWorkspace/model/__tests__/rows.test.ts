@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDataRows, countRows, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
+import { buildDataRows, countRows, heldRowId, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
 import { makeData } from '../../__tests__/dataFixtures';
 import { shotMaterialization } from '../../../../types/survey-data';
 
@@ -48,6 +48,15 @@ describe('buildDataRows', () => {
     const before = shotMaterialization.count;
     buildDataRows(makeData(), { showLineHeaders: true });
     expect(shotMaterialization.count).toBe(before);
+  });
+
+  it('a held paste calls a station by its Station ID, not by its place, and a shot by its key', () => {
+    const data = makeData();
+    const main = (d: typeof data) => buildDataRows(d, { showLineHeaders: false }).filter((r) => r.lineId === 1).map((r) => heldRowId(d, r));
+    expect(main(data).slice(0, 4)).toEqual(['st:1:id10', 'sh:1:101', 'st:1:id11', 'sh:1:102']);
+    // A line that comes back to its own first station shows it twice.
+    const looped = { ...data, stationIds: Uint32Array.from(data.stationIds, (id) => (id === 14 ? 10 : id)) };
+    expect(main(looped).filter((id) => id.startsWith('st:1:id10'))).toEqual(['st:1:id10', 'st:1:id10#2']);
   });
 
   it('counts and positions rows', () => {

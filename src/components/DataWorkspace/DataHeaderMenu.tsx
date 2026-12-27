@@ -60,12 +60,17 @@ export function DataHeaderMenu({
     setPos({ x, y });
   }, [menu]);
   useDismissableLayer({ open: true, onDismiss: onClose, contains: [ref], anchorScope, survivesUnrelatedScroll: true });
+  // The keyboard stays in the grid, where Escape gives a new shot up: the key is
+  // taken before the grid sees it.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
   }, [onClose]);
 
   const key = menu.colKey;
@@ -103,6 +108,8 @@ export function DataHeaderMenu({
     items.push({
       id: 'hide',
       label: t('dataWorkspace.headerMenu.hide', { name }),
+      // Hidden already, and shown only while a new shot needs it.
+      disabled: store().hiddenColumns.includes(key),
       separatorBefore: items.length > 0,
       onClick: () => {
         const hidden = store().hiddenColumns;

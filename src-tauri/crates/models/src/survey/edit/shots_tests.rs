@@ -15,7 +15,7 @@ use super::edit_test_helpers::{
     add_datum, assert_still, assert_valid, empty, flat_u, line, line_from, names, near, ok,
     refused, run, shot_id, shot_u, st, xy,
 };
-use super::{EditError, ShotPlace};
+use super::{EditError, LayoutChange, ShotPlace};
 
 const TOL: f64 = 1e-9;
 
@@ -650,9 +650,9 @@ fn a_tie_on_the_lines_slot_at_a_junction_leaves_with_it() {
         [tie]
     );
     assert!(preview.promoted_closures.is_empty());
-    let impact = p.delete_shot_impact(&preview);
-    assert!(impact.closure_to_merge.is_empty());
-    assert_eq!(impact.removed_closures.len(), 1);
+    let shift = p.delete_shot_impact(&preview).shift.unwrap();
+    assert!(shift.closure_to_merge.is_empty());
+    assert_eq!(shift.removed_closures.len(), 1);
     let before = p.raw_positions();
     let edited = p.delete_shot(b, shot_id(&p, b, 0)).unwrap();
     assert_eq!(
@@ -830,9 +830,15 @@ fn the_delete_preview_says_what_split_would_weld() {
     p.push_closure(tip, Some(looped), m3, Some(main), ClosureStrategy::Batch);
     assert_valid(&p);
     let preview = p.preview_delete_shot(main, shot_id(&p, main, 2)).unwrap();
-    let weld = preview.split_weld.unwrap();
-    assert_eq!(weld.promoted.len(), 1, "the closure becomes a junction");
-    assert!((weld.max_move_m - 1.0).abs() < 1e-9, "{}", weld.max_move_m);
+    let split = preview.split.unwrap();
+    assert_eq!(
+        split.promoted_closures.len(),
+        1,
+        "the closure becomes a junction"
+    );
+    assert_eq!(split.layout.moves.len(), 1, "one piece moves");
+    let far = &split.layout.moves[0];
+    near([far.east_m, far.north_m], [0.0, 1.0], 1e-9, "by 1 m north");
 
     // The edit does what the preview said.
     let before = p.raw_positions();
@@ -847,7 +853,7 @@ fn the_delete_preview_says_what_split_would_weld() {
             },
         )
         .unwrap();
-    assert_eq!(edited.report.sweep.promoted, weld.promoted);
+    assert_eq!(edited.report.sweep.promoted, split.promoted_closures);
     let m4 = st(&p, edited.value.new_line.unwrap(), 1);
     near(
         xy(&p.raw_positions(), m4),
@@ -860,11 +866,11 @@ fn the_delete_preview_says_what_split_would_weld() {
     let mut q = empty();
     let plain = line(&mut q, "Plain", run("p", 90.0, 10.0, 3));
     let preview = q.preview_delete_shot(plain, shot_id(&q, plain, 1)).unwrap();
-    let weld = preview.split_weld.unwrap();
-    assert!(weld.promoted.is_empty());
-    assert_eq!(weld.max_move_m, 0.0);
+    let split = preview.split.unwrap();
+    assert!(split.promoted_closures.is_empty());
+    assert_eq!(split.layout, LayoutChange::default());
     let edge = q.preview_delete_shot(plain, shot_id(&q, plain, 0)).unwrap();
-    assert!(edge.split_weld.is_none());
+    assert!(edge.split.is_none());
 }
 
 /// Review finding B-derived-solver-3: a distance past `MAX_MEASUREMENT_M` is
@@ -910,4 +916,65 @@ fn a_distance_past_the_measurement_bound_is_refused_in_words() {
         },
     ));
     assert_valid(&p);
+}
+
+/// `append_shots` gives what appending one by one gives: ids, station names
+/// (a taken one skipped), credits, coordinates, and the refusals.
+#[test]
+fn a_run_of_appends_is_the_appends_one_after_another() {
+    let credited = |uuid| ShotData {
+        credit: Some(Arc::new(SurveyCredit::from_legacy(Some("Ann"), None))),
+        ..flat_u(45.0, 3.0, uuid)
+    };
+    let run_of = || {
+        vec![
+            flat_u(90.0, 5.0, "r-0"),
+            credited("r-1"),
+            flat_u(180.0, 2.5, "r-2"),
+        ]
+    };
+    let mut starts = Vec::new();
+    let (mut named, l) = east3();
+    let first = st(&named, l, 0);
+    named.stations.get_mut(&first).unwrap().name = "5".to_string();
+    starts.push((named, l));
+    let (mut held, l) = east3();
+    let end = st(&held, l, 3);
+    add_datum(&mut held, end, gps(10.0, 20.0));
+    starts.push((held, l));
+    let mut lone = empty();
+    let l = line(&mut lone, "Lone", Vec::new());
+    ok(lone.update_line_meta(
+        l,
+        &LineUpdates {
+            surveyor: Some(Some("Bo".to_string())),
+            ..LineUpdates::default()
+        },
+    ));
+    starts.push((lone, l));
+
+    for (start, l) in starts {
+        let mut one_by_one = start.clone();
+        let singles: Vec<_> = run_of()
+            .into_iter()
+            .map(|data| ok(one_by_one.append_shot(l, data)))
+            .collect();
+        let mut at_once = start.clone();
+        assert_eq!(ok(at_once.append_shots(l, run_of())), singles);
+        assert_eq!(at_once, one_by_one);
+        assert_valid(&at_once);
+    }
+
+    let (mut p, l) = east3();
+    let before = p.clone();
+    let mut bad = run_of();
+    bad[2].length = 0.0;
+    assert_eq!(
+        refused(p.append_shots(l, bad)),
+        "The new shot in line \"Main\" has zero length"
+    );
+    let mut repeated = run_of();
+    repeated[2].uuid = Some("r-0".to_string());
+    assert!(refused(p.append_shots(l, repeated)).contains("r-0"));
+    assert_eq!(p, before, "a refused run leaves nothing behind");
 }

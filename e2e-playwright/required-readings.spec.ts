@@ -170,7 +170,7 @@ for (const where of ['Data', 'Survey'] as const) {
         if (draft === '0') {
           await page.keyboard.press('Enter');
           await expect(table.editor).toHaveClass(/sg-editor-issue/);
-          await expect(table.note).toHaveText('Length must be greater than 0. Esc keeps 7.9 m.');
+          await expect(table.note).toHaveText('Length must be greater than 0. Esc keeps 7.9 m. For a tie, type 0.001.');
         }
         await undo.click();
         await expect(table.editor).toHaveCount(0);

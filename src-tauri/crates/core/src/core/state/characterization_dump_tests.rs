@@ -965,6 +965,7 @@ impl Script {
                 direction: Some(SurveyDirection::In),
                 shots,
                 cave_section_id: None,
+                placement: None,
             },
         );
         result.line_id.expect("CreateLine returns the new line id")
@@ -2030,6 +2031,7 @@ fn add_stalx(s: &mut Script) {
                     direction: Some(SurveyDirection::Out),
                     shots,
                     cave_section_id: None,
+                    placement: None,
                 }),
                 name,
             )
@@ -2109,6 +2111,7 @@ fn paste_batch(s: &mut Script) {
             direction: Some(SurveyDirection::In),
             shots: run(25, 10.0 * f64::from(i), 4.0, 2.0, 0.1),
             cave_section_id: None,
+            placement: None,
         })
         .collect();
     s.exec(

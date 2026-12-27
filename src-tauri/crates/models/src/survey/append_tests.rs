@@ -216,3 +216,20 @@ fn the_entrance_elevation_first_one_wins_and_a_disagreement_is_reported() {
     assert_eq!(target.settings.surface_elevation, Some(12.0));
     assert_valid(&target);
 }
+
+#[test]
+fn an_in_line_repeat_is_refused_before_any_copy_is_made() {
+    let mut target = project();
+    free_line(&mut target, [0.0, 0.0], run(90.0, 2, 10.0));
+    let before = target.clone();
+    let mut source = project();
+    let line = free_line(&mut source, [0.0, 0.0], run(0.0, 2, 10.0));
+    let shots = &mut source.line_mut(line).unwrap().shots;
+    shots[1].uuid = shots[0].uuid.clone();
+    assert!(matches!(
+        target.append_project(&source),
+        Err(OpError::SourceInvalid(errors))
+            if errors.iter().any(|e| matches!(e, super::Violation::DuplicateShotUuid { .. }))
+    ));
+    assert_eq!(target, before);
+}

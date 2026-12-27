@@ -14,6 +14,7 @@ vi.mock('@tanstack/react-virtual', () => ({
     getTotalSize: () => count * 40,
     scrollToIndex: vi.fn(),
     measureElement: vi.fn(),
+    measurementsCache: [],
   }),
 }));
 vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn().mockResolvedValue(undefined), getErrorMessage: String }));

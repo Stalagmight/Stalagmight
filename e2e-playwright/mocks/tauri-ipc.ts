@@ -1507,6 +1507,67 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         const lines = (currentProject?.lines ?? []) as Array<{ id: number }>;
         return mockJunctions(lines, merges).get(mockSlotKey(ref)) ?? [ref];
       };
+      /**
+       * What deleting shots `firstId..=lastId` of a line does, per choice, as
+       * the backend's dry runs shape it, on the mock's own layout (a station
+       * every 10 m, due east). Datums, comments, depths and blocked gaps are
+       * the backend's to work out: a spec that needs them overrides the answer.
+       */
+      const mockDeleteOutcomes = (lineId: number, firstId: number, lastId: number) => {
+        const lines = (currentProject?.lines ?? []) as Array<{ id: number; shots: Array<{ id: number }> }>;
+        const shots = lines.find((l) => l.id === lineId)?.shots ?? [];
+        const ends = [firstId, lastId].map((id) => shots.findIndex((s) => s.id === id)).sort((a, b) => a - b);
+        const [start, end] = ends as [number, number];
+        if (start < 0) throw new Error('That shot no longer exists.');
+        const total = shots.length;
+        const slot = (index: number): MockStationRef => ({ line_id: lineId, station_index: index });
+        const closures = (currentProject?.loop_closures ?? []) as Array<{
+          id: bigint;
+          station_a: MockStationRef;
+          station_b: MockStationRef;
+        }>;
+        /** The outcome of taking stations `from..=to` off the line. */
+        const leaving = (from: number, to: number) => {
+          const removed = Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => slot(from + i));
+          const goes = (ref: MockStationRef) => removed.some((r) => mockSlotKey(r) === mockSlotKey(ref));
+          return {
+            removed_stations: removed,
+            moves: [] as unknown[],
+            depth_changes: [],
+            removed_merges: removed.flatMap((a) =>
+              mockJunctionSlots(a).filter((b) => b.line_id !== lineId).map((b) => ({ station_a: a, station_b: b })),
+            ),
+            removed_closures: closures
+              .filter((c) => goes(c.station_a) || goes(c.station_b))
+              .map((c) => ({ closure_id: c.id, station_a: c.station_a, station_b: c.station_b })),
+            closures_across_one_shot: [],
+            closure_to_merge: [],
+            removed_datums: [],
+            removed_comments: [],
+          };
+        };
+        const [atStart, atEnd] = [start === 0, end === total - 1];
+        const kind = atStart && atEnd ? 'whole_line' : atStart ? 'prefix' : atEnd ? 'suffix' : 'interior';
+        const place = { line_id: lineId, start_pos: start, end_pos: end, kind };
+        const shift =
+          kind === 'prefix' ? leaving(0, end) : kind === 'suffix' ? leaving(start + 1, total) : leaving(start + 1, end + 1);
+        if (kind === 'interior') {
+          shift.moves.push({
+            east_m: -10 * (end - start + 1),
+            north_m: 0,
+            stations: [{ line_id: lineId, first: end + 2, last: total }],
+          });
+        }
+        return {
+          place,
+          impact: {
+            ...(kind === 'whole_line' ? {} : { shift }),
+            ...(kind === 'interior' ? { split: leaving(start + 1, end) } : {}),
+            shift_blocked: false,
+            shift_blocked_reasons: [],
+          },
+        };
+      };
       /** Detach `ref`'s line from its junction (plan 5.2). When `ref` is an
        *  archived member, the member it was archived under that sits under
        *  the junction's kept station comes back with every member under it,
@@ -3721,6 +3782,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins }));
             }
             lineCounter++;
+            // What reached the backend, so a spec can prove that a drop on open
+            // space is ONE command with its `placement` (#920), and which
+            // station a line was joined to.
+            {
+              const win = window as unknown as Record<string, unknown>;
+              const calls = (win.__MOCK_CREATE_LINE_CALLS__ as unknown[]) ?? [];
+              calls.push(structuredClone({ command: cmd, args: args ?? null }));
+              win.__MOCK_CREATE_LINE_CALLS__ = calls;
+            }
             const rawShots = Array.isArray(args?.shots) ? (args?.shots as Array<Record<string, unknown>>) : [];
             const shots = rawShots.map((shot, index) => ({
               id: mockShotId(lineCounter, index),
@@ -4936,6 +5006,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             const projectBefore = structuredClone(currentProject);
             const joinsBefore = structuredClone(colocatedJoins);
             const commentsBefore = { ...mockStationComments };
+            const namesBefore = { ...mockStationNames };
+            const nameSteps = mockNameUndo.length;
+            let createdShotId: number | undefined;
             // #24: entries accumulate ACROSS sub-commands, in step order and with repeats -
             // each carries the shot count in force at its own step, which is what lets the
             // frontend compose rather than replay. A batch reversing the same line twice
@@ -4960,6 +5033,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   shotId: command.shot_id,
                   updates: command.updates,
                 }) as typeof result;
+              } else if (command?.type === 'create_shot') {
+                // A data-table paste past a line's last shot appends the rest.
+                const created = mockHandler('create_shot', {
+                  lineId: command.line_id,
+                  shot: command.shot,
+                  afterShotId: command.after_shot_id ?? null,
+                  beforeShotId: command.before_shot_id ?? null,
+                }) as typeof result & { shot_id?: number };
+                createdShotId = created?.shot_id ?? createdShotId;
+                result = created;
+              } else if (command?.type === 'set_station_name') {
+                result = mockHandler('set_station_name', { stationRef: command.station_ref, name: command.name }) as typeof result;
               } else if (command?.type === 'set_station_comment') {
                 result = mockHandler('set_station_comment', { stationRef: command.station_ref, comment: command.comment }) as typeof result;
               } else if (command?.type === 'untrack_import') {
@@ -5012,14 +5097,18 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   delete mockStationComments[key];
                 }
                 Object.assign(mockStationComments, commentsBefore);
+                for (const key of Object.keys(mockStationNames)) delete mockStationNames[key];
+                Object.assign(mockStationNames, namesBefore);
+                mockNameUndo.length = nameSteps;
                 return result;
               }
             }
             mockCreditBatchStep = null;
             // Shot and comment handlers capture individual snapshots when called
             // directly. A batch has one pre-edit snapshot for the whole range.
-            if (commands.some(c => c.type === 'update_shot' || (c.type === 'set_station_comment' && win.__E2E_MOCK_UNDO_EDITS__))) {
-              structuralUndo.push({ project: projectBefore, joins: joinsBefore, comments: commentsBefore });
+            if (commands.some(c => c.type === 'update_shot' || c.type === 'create_shot' || (c.type === 'set_station_comment' && win.__E2E_MOCK_UNDO_EDITS__))) {
+              structuralUndo.push({ project: projectBefore, joins: joinsBefore, comments: commentsBefore, names: namesBefore });
+              mockNameUndo.length = nameSteps;
             }
             if (creditStep.length > 0) {
               mockCreditUndo.push(creditStep);
@@ -5028,6 +5117,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return {
               success: true,
               line_ids: [],
+              ...(createdShotId !== undefined ? { shot_id: createdShotId } : {}),
               ...(reversedLines.length > 0 ? { reversed_lines: reversedLines } : {}),
             };
           }
@@ -5660,6 +5750,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               if (snapshot.comments) {
                 for (const key of Object.keys(mockStationComments)) delete mockStationComments[key];
                 Object.assign(mockStationComments, snapshot.comments);
+              }
+              if (snapshot.names) {
+                for (const key of Object.keys(mockStationNames)) delete mockStationNames[key];
+                Object.assign(mockStationNames, snapshot.names);
               }
               currentProject = restored.project;
               colocatedJoins = restored.joins;
@@ -7019,32 +7113,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'preview_delete_shot': {
             console.log('[Mock IPC] preview_delete_shot called with:', args);
-            const lineId = (args?.lineId as number | undefined) ?? 1;
-            // The station graph's preview (plan W6): the removed slot leaves the
-            // junction it shared with another line, and what cannot happen any
-            // more (replacement merges, re-wired closures, a skipped re-wire)
-            // comes back empty.
-            return {
-              removed_station: { line_id: lineId, station_index: 0 },
-              removed_merges: [
-                {
-                  station_a: { line_id: lineId, station_index: 0 },
-                  station_b: { line_id: lineId + 1, station_index: 0 },
-                },
-              ],
-              removed_closures: [
-                {
-                  closure_id: 1n,
-                  station_a: { line_id: lineId, station_index: 0 },
-                  station_b: { line_id: lineId, station_index: 2 },
-                },
-              ],
-              closure_to_merge: [],
-              shift_blocked: false,
-              shift_blocked_reasons: [],
-              split_closure_to_merge: [],
-              split_max_move_m: 0,
-            };
+            return mockDeleteOutcomes(args?.lineId as number, args?.shotId as number, args?.shotId as number).impact;
           }
 
           case 'delete_shot_and_split': {
@@ -7417,26 +7486,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'preview_delete_shot_range': {
             console.log('[Mock IPC] preview_delete_shot_range called with:', args);
-            const lineId = (args?.lineId as number | undefined) ?? 1;
-            return {
-              line_id: lineId,
-              start_pos: 1,
-              end_pos: 2,
-              kind: 'interior',
-              removed_stations: [{ line_id: lineId, station_index: 2 }],
-              removed_merges: [
-                {
-                  station_a: { line_id: lineId, station_index: 1 },
-                  station_b: { line_id: lineId, station_index: 2 },
-                },
-              ],
-              removed_closures: [],
-              closure_to_merge: [],
-              shift_blocked: false,
-              shift_blocked_reasons: [],
-              removed_datums: [],
-              removed_comments: [],
-            };
+            const { impact, place } = mockDeleteOutcomes(
+              args?.lineId as number,
+              args?.startShotId as number,
+              args?.endShotId as number,
+            );
+            return { ...place, ...impact, blocking_datums: [] };
           }
 
           case 'delete_shot_range_split':
@@ -7696,6 +7751,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             }> | undefined)?.find((s) => s.id === lineId);
             if (!line) {
               return { success: false, error: `Line ${lineId} not found` };
+            }
+            if (win.__E2E_MOCK_UNDO_EDITS__) {
+              structuralUndo.push(structuredClone({ project: currentProject, joins: colocatedJoins, comments: mockStationComments }));
             }
             const shotData = (args?.shot ?? {}) as Record<string, unknown>;
             const afterShotId = (args?.afterShotId ?? args?.after_shot_id ?? null) as number | null;
@@ -8306,6 +8364,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           // A spec that wants the banner overrides this case.
           case 'check_for_app_update':
             return { status: { kind: 'up_to_date' }, current_version: '0.5.0', installs_on_quit: true };
+
+          // Installed, so no spec starts under the banner that says otherwise.
+          case 'get_run_location':
+            return 'installed';
 
           case 'arm_forced_exit':
             // The explicit "Quit now" past a running SpeleoDB transfer: the

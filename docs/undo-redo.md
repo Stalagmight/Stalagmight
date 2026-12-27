@@ -111,7 +111,9 @@ pipeline's one snapshot covers them all; any refusal rolls the whole batch
 back. Only the commands `AppState::is_batch_allowed` lists may be batched (it
 also keeps a path-bearing lifecycle command out of an uploaded history). A
 batch that moves several slots of one station (the map's co-located drag)
-moves that station once.
+moves that station once. `CreateShot` may be batched (a Data paste that appends
+shots), but not with a `ReverseLine` of the same line: the reverse report
+carries one shot count per line.
 
 **Add .stalx** (#674) is one entry on top of the project's history. Its
 changeset holds what the add brought (the copied lines whole, their stations,
@@ -157,6 +159,14 @@ mirroring) is read directly from each applied entry's changeset via
 `Changeset::reversed_lines` without building a full digest. With no project open
 the answer is "No project open"; with an empty stack "Nothing to undo" / "Nothing
 to redo".
+
+**A held paste comes first (#917).** While the survey table on screen holds a
+paste that is not written yet, `projectStore.undo` / `redo` (the buttons, the
+shortcuts, the menu) step through that paste's corrections instead, and Undo with
+none left drops the paste (`store/pastePreviewStore.stepHeldPaste`). Nothing
+reaches the backend, and while the paste is being written nothing happens. The
+buttons are on for it also when the project has nothing to undo
+(`useHeldPasteSteps`). A jump picked from the history list is still a jump.
 
 ### Labels and previews
 
@@ -555,8 +565,8 @@ shots (1 → 4) from line "Side"`, `Delete line "Stub" with its last shot`,
 `Import 5 lines ("A", "B", "C" and 2 more)`, `Add 'cave.stalx' to project`. A
 batch the frontend sends (a data-table paste, Reverse Lines, a move snapped
 onto a station) is summarized from its sub-commands (`Update 2 shots in line
-"Main"`, `Reverse lines "Main" and "Side"`, `Create line "Grid 01" and 9 more
-changes`). A batch's preview lists its first 8 sub-commands, then `+N more`
+"Main"`, `Edit 2 shots and create 3 in line "Main"`, `Reverse lines "Main" and
+"Side"`, `Create line "Grid 01" and 9 more changes`). A batch's preview lists its first 8 sub-commands, then `+N more`
 counting every sub-command.
 
 ### Preview Data (`core/undo/history_item.rs`)

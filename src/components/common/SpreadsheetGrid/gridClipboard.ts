@@ -7,8 +7,13 @@
  * library source referenced.
  */
 
-/** Decimal + group separators for a locale, derived from Intl. */
+const separators = new Map<string, { decimal: string; group: string }>();
+
+/** Decimal + group separators for a locale, derived from Intl. Kept per locale:
+ *  a paste asks once per cell, and building the formatter is the slow part. */
 export function getLocaleSeparators(locale: string): { decimal: string; group: string } {
+  const known = separators.get(locale);
+  if (known) return known;
   let decimal = '.';
   let group = ',';
   try {
@@ -17,14 +22,23 @@ export function getLocaleSeparators(locale: string): { decimal: string; group: s
       else if (part.type === 'group') group = part.value;
     }
   } catch {
-    /* unknown locale → keep en defaults */
+    /* unknown locale -> keep en defaults */
   }
-  return { decimal, group };
+  const found = { decimal, group };
+  separators.set(locale, found);
+  return found;
 }
 
 const SPACE_RE = /[\s  ]/g; // incl. NBSP / narrow NBSP used as group sep
 
-const SPACE_CLASS = '[\\s\\u00A0\\u202F]'; // same set, for building patterns
+/** The spaces that group digits, for building patterns: never a line break. */
+const SPACE_CLASS = '[ \\u00A0\\u2009\\u202F]';
+
+/** Digits grouped by a space ("1 234.5"), never by a line break or a tab. */
+const SPACE_GROUPED_RE = new RegExp(`^[+-]?\\d{1,3}(?:${SPACE_CLASS}\\d{3})+(?:\\.\\d*)?$`);
+const SIGN_SPACE_RE = new RegExp(`^([+-])${SPACE_CLASS}+`);
+/** What people and spreadsheets write; `Number` alone also reads 0x10. */
+const PLAIN_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
 
 /** U+2212 MINUS SIGN, U+FE63 SMALL HYPHEN-MINUS, U+FF0D FULLWIDTH HYPHEN-MINUS. */
 const UNICODE_MINUS_RE = /[\u2212\uFE63\uFF0D]/g;
@@ -69,9 +83,12 @@ export function parseLocaleNumber(raw: string, locale: string): number | undefin
     const n = Number(s.replace(decimal, '.'));
     if (Number.isFinite(n)) return n;
   }
-  // Dot-fallback: a plain "1.5" pasted in a comma-decimal locale.
-  const fallback = Number(s.replace(SPACE_RE, ''));
-  return Number.isFinite(fallback) ? fallback : undefined;
+  // Dot-fallback: a plain "1.5" pasted in a comma-decimal locale. Spaces inside
+  // it only group digits by three: "12<newline>13" in one cell is two readings,
+  // not 1213.
+  const plain = SPACE_GROUPED_RE.test(s) ? s.replace(SPACE_RE, '') : s.replace(SIGN_SPACE_RE, '$1');
+  const n = PLAIN_NUMBER_RE.test(plain) ? Number(plain) : NaN;
+  return Number.isFinite(n) ? n : undefined;
 }
 
 /** Quote a single cell for TSV if it contains a tab, newline, or quote. */
@@ -150,4 +167,12 @@ export function parseTSV(text: string): string[][] {
     if (last && last.length === 1 && last[0] === '') rows.pop();
   }
   return rows;
+}
+
+/** Include raw clipboard values only while the matching copy is still ours. */
+export function pasteSource<T extends { text: string }>(text: string, stash: T | null, owned: boolean) {
+  return {
+    clip: parseTSV(text),
+    internal: owned && stash?.text === text ? stash : null,
+  };
 }

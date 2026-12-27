@@ -25,12 +25,12 @@ import { useIssuePalette, useIssueScale } from '../Map/colorScale/useIssueScale'
 import { useMapColorScaleInputs } from '../Map/colorScale/useColorScaleInputs';
 import { useDataWorkspaceStore } from './store';
 import type { DataModel } from './DataModelContext';
-import type { DataRow, TintMode } from './types';
+import type { StoredRow, TintMode } from './types';
 import { buildDistanceIndex, depthExtent, rowTint, tintLegend, type TintInputs, type TintLegend } from './model/tints';
 
 export interface DataTint {
   mode: TintMode;
-  colorOf: (row: DataRow) => string | null;
+  colorOf: (row: StoredRow) => string | null;
   legend: TintLegend | null;
 }
 

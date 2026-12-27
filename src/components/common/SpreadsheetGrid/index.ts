@@ -1,6 +1,8 @@
 export { SpreadsheetGrid, type SpreadsheetGridProps } from './SpreadsheetGrid';
 export { DEFAULT_GRID_LABELS, type GridLabels } from './gridLabels';
-export type { GridColumn, CellCoord, GridSelection, CellEdit, CellMarks, GridScrollRequest, GridExtraMenuItem, KeptCells } from './types';
+export type { PastePreviewConfig } from './usePastePreview';
+export type { PastePreview } from './pastePreview';
+export type { KeptCells, PasteReport, GridColumn, CellCoord, GridSelection, CellEdit, CellMarks, GridScrollRequest, GridExtraMenuItem } from './types';
 export { DEFAULT_COL_WIDTH, ROW_HEIGHT } from './types';
 export {
   parseLocaleNumber,

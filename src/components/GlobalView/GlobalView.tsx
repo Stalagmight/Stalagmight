@@ -908,7 +908,7 @@ export default function GlobalView() {
   );
 
   return (
-    <div data-testid="global-view" className="h-full flex flex-col">
+    <div data-testid="global-view" className="flex-1 min-h-0 flex flex-col">
       {/* Header - left: menu + primary actions, center: title, right: Map|List toggle */}
       <header ref={headerRef} className="grid grid-cols-[1fr_auto_1fr] items-center px-4 py-3 border-b border-border">
         <div className="flex items-center gap-3 justify-self-start">
@@ -1023,7 +1023,7 @@ export default function GlobalView() {
       )}
 
       {/* Content */}
-      <main className="flex-1 overflow-hidden flex">
+      <main className="flex-1 min-h-0 overflow-hidden flex">
         {/* Main content area - disabled during loading */}
         <div className={`flex-1 min-w-0 overflow-hidden grid grid-rows-[auto_minmax(0,1fr)] ${loading.isLoading ? 'pointer-events-none opacity-50' : ''}`}>
           <div>
@@ -1455,7 +1455,7 @@ const FORMAT_CHIPS: { id: string; label: string; native?: boolean }[] = [
 function EmptyState({ onOpenOrImport, onNew }: EmptyStateProps) {
   const { t } = useTranslation();
   return (
-    <div className="flex flex-col items-center justify-center h-full gap-6">
+    <div className="flex flex-col items-center justify-center min-h-full gap-6">
       <div className="text-center max-w-lg">
         <h2 className="text-2xl font-bold mb-2">{t('globalView.empty.title')}</h2>
         <p className="text-text-secondary">{t('globalView.empty.description')}</p>

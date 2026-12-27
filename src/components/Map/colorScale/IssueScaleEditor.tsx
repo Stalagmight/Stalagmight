@@ -60,7 +60,7 @@ function niceCeil(v: number): number {
  * The Survey Issues colour settings: palette, how a shot's errors combine, and
  * per error an on / off switch and its Min / Warn / Max levels. All of this
  * changes only what the map draws; the warnings and their thresholds stay in
- * Project Settings.
+ * Local settings.
  */
 export function IssueScaleEditor({ surveyData, closures, pickerPortalInto }: IssueScaleEditorProps) {
   const { t } = useTranslation();
