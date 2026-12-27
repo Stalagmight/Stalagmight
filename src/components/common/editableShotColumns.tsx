@@ -14,7 +14,8 @@ import type { ReactNode } from 'react';
 import type { TFunction } from 'i18next';
 import type { GridColumn } from './SpreadsheetGrid/types';
 import { AlertCircleIcon, AlertTriangleIcon, LockIcon } from './icons';
-import { formatFixed } from '../../i18n/format';
+import { formatFixed, formatLength } from '../../i18n/format';
+import { distanceRule, lengthFixHint } from '../SingleSystemView/shotReadingHints';
 import { meanOrLoneLeg } from '../../utils/angles';
 import {
   SHOT_KIND_CLASS,
@@ -68,10 +69,8 @@ export interface EditableShotColumnContext {
   isPhantomAt: (visibleIndex: number) => boolean;
 }
 
-const fixed = (precision: number) => (value: unknown): string =>
-  typeof value === 'number' && Number.isFinite(value)
-    ? formatFixed(value, undefined, precision)
-    : '';
+const fixed = (precision: number, format = formatFixed) => (value: unknown): string =>
+  typeof value === 'number' && Number.isFinite(value) ? format(value, undefined, precision) : '';
 
 export function buildEditableShotColumns(
   ctx: EditableShotColumnContext
@@ -109,6 +108,7 @@ export function buildEditableShotColumns(
     format: fixed(prec),
     editable: true,
     isEditable: editableUnlessFrozen(key),
+    validate: distanceRule(t),
   });
 
   const azimuthLegCol = (
@@ -164,11 +164,10 @@ export function buildEditableShotColumns(
     format: fixed(precision.length),
     editable: true,
     isEditable: editableUnlessFrozen(key), // not frozen-locked
-    validate: (v) =>
-      typeof v === 'number' && v < 0 ? t('dataTable.validation.negativeLrud') : null,
+    validate: distanceRule(t, (v) => (v < 0 ? t('dataTable.validation.negativeLrud') : null)),
   });
 
-  return [
+  const columns: GridColumn<EditableShot>[] = [
     {
       key: EDITABLE_WARNINGS_KEY,
       header: '',
@@ -212,7 +211,12 @@ export function buildEditableShotColumns(
         );
       },
     },
-    numberCol('length', t('shotTable.columns.length'), 100, precision.length),
+    {
+      ...numberCol('length', t('shotTable.columns.length'), 100, precision.length),
+      format: fixed(precision.length, formatLength),
+      validate: distanceRule(t, (v) => (v <= 0 ? t('dataTable.validation.nonPositiveLength') : null)),
+      fixHint: (v) => lengthFixHint(t, v),
+    },
     {
       key: EDITABLE_AZIMUTH_AVG_KEY,
       header: t('shotTable.columns.azimuth'),
@@ -303,6 +307,7 @@ export function buildEditableShotColumns(
         if (v === 'r' || v === 'ref' || v === 'reference') return 'Reference';
         return undefined;
       },
+      unreadable: t('dataTable.validation.kindUnreadable'),
       render: (shot, index): ReactNode => {
         if (isPhantomAt(index)) return null;
         const glyph = shotKindGlyph(shot.kind);
@@ -342,4 +347,8 @@ export function buildEditableShotColumns(
       parse: (raw) => (raw.trim() === '' ? null : raw),
     },
   ];
+  for (const col of columns) {
+    if (FROZEN_LOCKED.has(col.key)) col.lockedReason = () => (readOnly ? null : t('dataTable.frozen'));
+  }
+  return columns;
 }

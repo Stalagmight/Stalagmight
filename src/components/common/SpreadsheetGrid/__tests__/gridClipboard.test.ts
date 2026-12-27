@@ -65,6 +65,25 @@ describe('parseLocaleNumber', () => {
     expect(parseLocaleNumber('\u22121.5', 'en-US')).toBe(-1.5);
   });
 
+  it('reads one number per cell: spaces only group by three, a line break never does', () => {
+    expect(parseLocaleNumber('1 234.5', 'en-US')).toBe(1234.5);
+    expect(parseLocaleNumber('- 5', 'en-US')).toBe(-5);
+    for (const two of ['12\n13', '12\t13', '1 2.5', '12 34', '12\n345']) {
+      expect(parseLocaleNumber(two, 'en-US')).toBeUndefined();
+      expect(parseLocaleNumber(two, 'fr-FR')).toBeUndefined();
+    }
+  });
+
+  it('reads decimal numbers only, not every text `Number` takes', () => {
+    expect(parseLocaleNumber('0x10', 'en-US')).toBeUndefined();
+    expect(parseLocaleNumber('0b11', 'en-US')).toBeUndefined();
+    expect(parseLocaleNumber('1e999', 'en-US')).toBeUndefined(); // not Infinity
+    expect(parseLocaleNumber('9'.repeat(400), 'en-US')).toBeUndefined();
+    expect(parseLocaleNumber('1e-3', 'en-US')).toBe(0.001);
+    expect(parseLocaleNumber('.5', 'en-US')).toBe(0.5);
+    expect(parseLocaleNumber('5.', 'en-US')).toBe(5);
+  });
+
   it('trims surrounding whitespace', () => {
     expect(parseLocaleNumber('  2.5 ', 'en-US')).toBe(2.5);
   });

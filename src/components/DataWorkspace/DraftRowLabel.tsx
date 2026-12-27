@@ -1,11 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import { SHOT_ARROW } from '../../utils/formatters';
 import { GUTTER_RAIL_LANE } from './DataRowLabel';
-import type { DraftRow } from './types';
+import type { AppendRow } from './types';
 
 /** The gutter of a row a staged paste would add: `+ 20 → 21`, by the names its
  *  stations will get. */
-export function DraftRowLabel({ row }: { row: DraftRow }) {
+export function DraftRowLabel({ row }: { row: AppendRow }) {
   const { t } = useTranslation();
   const name = row.slot === 'shot' ? `${row.from} ${SHOT_ARROW} ${row.to}` : row.to;
   return (

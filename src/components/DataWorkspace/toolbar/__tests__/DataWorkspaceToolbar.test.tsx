@@ -22,7 +22,10 @@ import type { DataColumnKey } from '../../types';
 import { useUIStore } from '../../../../store/uiStore';
 import { useProjectStore } from '../../../../store/projectStore';
 import { buildEditCommands } from '../../model/edits';
+import { DATA_PASTE_ID, setHeldPaste } from '../../../../store/pastePreviewStore';
+import { openPastePreview } from '../../../common/SpreadsheetGrid/pastePreview';
 import { Harness, makeModel, resetStore, LINES } from './harness';
+import { linesOnly } from '../../model/lineScope';
 
 const store = () => useDataWorkspaceStore.getState();
 const executeBatch = vi.fn(async () => ({ success: true, warnings: [], error: null, line_ids: [] }));
@@ -146,7 +149,7 @@ describe('find box', () => {
 
   it('search options: row and column scope, only matching rows', async () => {
     renderToolbar();
-    act(() => store().setFilters({ lineIds: [2] }));
+    act(() => store().setFilters({ scope: linesOnly([2]) }));
     await typeQuery('sump');
     await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1'));
     fireEvent.click(screen.getByTestId('data-find-options'));
@@ -183,6 +186,23 @@ describe('replace', () => {
     await waitFor(() =>
       expect(useUIStore.getState().toasts.map((x) => x.message)).toContain('Replaced 3'),
     );
+  });
+
+  it('waits while Data holds a paste, and says what to finish first', async () => {
+    const at = { row: 0, colKey: 'length' };
+    useProjectStore.setState({ project: {} as never, projectOpenGeneration: 1 });
+    act(() => setHeldPaste(DATA_PASTE_ID, openPastePreview([], String, { selection: { anchor: at, focus: at, active: at }, top: 0, left: 0 })));
+    renderToolbar();
+    act(() => store().setSearch({ replaceOpen: true, replacement: 'x' }));
+    await typeQuery('sump');
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('of 3'));
+    fireEvent.click(screen.getByTestId('data-replace-all'));
+    fireEvent.click(screen.getByTestId('data-replace-one'));
+    expect(screen.queryByTestId('data-replace-confirm')).toBeNull();
+    expect(useUIStore.getState().toasts.map((x) => x.message)).toContain('Finish this paste first: Paste or Cancel.');
+    expect(executeBatch).not.toHaveBeenCalled();
+    act(() => setHeldPaste(DATA_PASTE_ID, null));
+    useProjectStore.setState({ project: null });
   });
 
   it('a pending Replace all confirmation is dropped when the matches change', async () => {
@@ -315,7 +335,7 @@ describe('filters, chips and menus', () => {
   it('one chip per active filter, each removable, and Clear all', () => {
     renderToolbar();
     act(() => {
-      store().setFilters({ rowTypes: 'stations', lineIds: [1, 2] });
+      store().setFilters({ rowTypes: 'stations', scope: linesOnly([1, 2]) });
       store().setQuickFilter('comments', true);
       store().addCondition({ id: 'c1', colKey: 'length', op: 'gt', value: '30' });
       store().addCondition({ id: 'c2', colKey: 'comment', op: 'contains', value: 'sump' });
@@ -331,7 +351,7 @@ describe('filters, chips and menus', () => {
     fireEvent.click(screen.getByTestId('data-chip-condition-c1-remove'));
     expect(store().filters.conditions.map((c) => c.id)).toEqual(['c2']);
     fireEvent.click(screen.getByTestId('data-chip-lines-remove'));
-    expect(store().filters.lineIds).toBeNull();
+    expect(store().filters.scope).toBeNull();
     fireEvent.click(screen.getByTestId('data-chips-clear-all'));
     expect(store().filters.rowTypes).toBe('all');
     expect(store().filters.conditions).toEqual([]);
@@ -359,7 +379,7 @@ describe('filters, chips and menus', () => {
   it('a navigation reveal shows a chip whose Hide clears it; a filter change clears it too', () => {
     renderToolbar();
     act(() => {
-      store().setFilters({ lineIds: [2] });
+      store().setFilters({ scope: linesOnly([2]) });
       store().revealAndFocus({ rowKey: 'st:1:1' });
     });
     expect(screen.getByTestId('data-chip-revealed')).toHaveTextContent('1 row shown by navigation');
@@ -370,20 +390,129 @@ describe('filters, chips and menus', () => {
     expect(store().revealRowKeys).toEqual([]);
   });
 
+  describe('a line just added (#920)', () => {
+    const rowsShown = () => screen.getByTestId('harness-rows').textContent!.split(' ');
+    const chip = () => screen.queryByTestId('data-chip-added-line');
+    const SIDE = ['sec:2', 'st:2:0', 'sh:2:200001', 'st:2:1', 'sh:2:200002', 'st:2:2'];
+    const st = useDataWorkspaceStore.getState;
+
+    it('shows whole despite the Lines filter, and its chip names that filter', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
+        st().showAddedLine(2, 'st:2:0');
+      });
+      expect(rowsShown()).toEqual(expect.arrayContaining(SIDE));
+      expect(chip()).toHaveTextContent('Side just added - the Lines filter would hide it');
+      // Its rows are not also counted as "shown by navigation" or "by search".
+      expect(screen.queryByTestId('data-chip-revealed')).toBeNull();
+      fireEvent.click(screen.getByTestId('data-chip-added-line-hide'));
+      expect(chip()).toBeNull();
+      expect(rowsShown().filter((k) => k.includes(':2'))).not.toContain('sec:2');
+    });
+
+    it('names every filter that would hide it, and only those', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setFilters({ scope: { groupIds: [], lineIds: [1, 2], heldLineIds: [] }, rowTypes: 'shots' });
+        st().addCondition({ id: 'c1', colKey: 'length', op: 'gt', value: '100' });
+        st().showAddedLine(2, 'st:2:0');
+      });
+      expect(chip()).toHaveTextContent(/^Side just added - these filters would hide it: Shots only, Length.* > 100/);
+      expect(chip()).not.toHaveTextContent('Lines,');
+    });
+
+    it('says when only some of its rows would go', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setFilters({ rowTypes: 'stations' });
+        st().showAddedLine(2, 'st:2:0');
+      });
+      expect(chip()).toHaveTextContent('Side just added - the Stations only filter would hide some of its rows');
+      expect(rowsShown()).toEqual(expect.arrayContaining(SIDE));
+    });
+
+    it('has no chip when nothing would hide it', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => st().showAddedLine(2, 'st:2:0'));
+      expect(chip()).toBeNull();
+      expect(screen.queryByTestId('data-chips')).toBeNull();
+    });
+
+    it('goes back under the filters when they change, and with Clear all', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
+        st().showAddedLine(2, 'st:2:0');
+      });
+      act(() => st().setFilters({ rowTypes: 'shots' }));
+      expect(st().addedLineId).toBeNull();
+      expect(rowsShown()).not.toContain('sec:2');
+      act(() => st().showAddedLine(2, 'st:2:0'));
+      fireEvent.click(screen.getByTestId('data-chips-clear-all'));
+      expect(st().addedLineId).toBeNull();
+    });
+
+    it('gives way to a find that starts to narrow the rows, not to one that only searches', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
+        st().showAddedLine(2, 'st:2:0');
+      });
+      act(() => st().setSearch({ open: true, query: 'dry' }));
+      expect(st().addedLineId).toBe(2);
+      act(() => st().setSearch({ onlyMatchingRows: true }));
+      expect(st().addedLineId).toBeNull();
+      expect(rowsShown()).not.toContain('sec:2');
+    });
+
+    it('shows under a find that was narrowing already, and says so', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setSearch({ open: true, query: 'dry', onlyMatchingRows: true });
+        st().showAddedLine(2, 'st:2:0');
+      });
+      expect(rowsShown()).toEqual(expect.arrayContaining(SIDE));
+      expect(chip()).toHaveTextContent('Side just added - the Only rows with matches filter would hide it');
+    });
+
+    it('still collapses, and expands again, under a filter that would hide it', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setFilters({ scope: { groupIds: [], lineIds: [1], heldLineIds: [] } });
+        st().showAddedLine(2, 'st:2:0');
+        st().toggleLineCollapsed(2);
+      });
+      expect(rowsShown().filter((k) => /^\w+:2(:|$)/.test(k))).toEqual(['sec:2']);
+      act(() => st().toggleLineCollapsed(2));
+      expect(rowsShown()).toEqual(expect.arrayContaining(SIDE));
+    });
+
+    it('opens expanded even when its id was left on the collapsed list', () => {
+      render(<Harness model={makeModel()} />);
+      act(() => {
+        st().setCollapsedLines([1, 2]);
+        st().showAddedLine(2, 'st:2:0');
+      });
+      expect(st().collapsedLines).toEqual([1]);
+      expect(st().activeRowKey).toBe('st:2:0');
+    });
+  });
+
   it('lines picker: toggle, Only, All', () => {
     renderToolbar();
     fireEvent.click(screen.getByTestId('data-lines-button'));
     fireEvent.click(screen.getByTestId('data-lines-item-1'));
-    expect(store().filters.lineIds).toEqual([2]);
+    expect(store().filters.scope?.lineIds).toEqual([2]);
     expect(screen.getByTestId('data-lines-button')).toHaveTextContent('Lines 1/2');
     fireEvent.click(screen.getByTestId('data-lines-item-1'));
-    expect(store().filters.lineIds).toBeNull();
+    expect(store().filters.scope).toBeNull();
     fireEvent.click(screen.getByTestId('data-lines-only-2'));
-    expect(store().filters.lineIds).toEqual([2]);
+    expect(store().filters.scope?.lineIds).toEqual([2]);
     fireEvent.change(screen.getByTestId('data-lines-search'), { target: { value: 'mai' } });
     expect(screen.queryByTestId('data-lines-item-2')).toBeNull();
     fireEvent.click(screen.getByTestId('data-lines-all'));
-    expect(store().filters.lineIds).toBeNull();
+    expect(store().filters.scope).toBeNull();
   });
 
   it('lines picker: long names keep both ends, the full name in the tooltip, and no line number', () => {

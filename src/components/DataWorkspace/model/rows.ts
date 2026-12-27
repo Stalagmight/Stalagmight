@@ -5,7 +5,8 @@
  * one pass over the station arrays to index them, one pass over the lines.
  */
 import type { SurveyData } from '../../../types/survey-data';
-import type { DataEntityRow, DataGridRow, DataRow, ShotRow, StationRow } from '../types';
+import { occurrenceIds } from '../../common/SpreadsheetGrid/pastePreview';
+import type { DataEntityRow, DataGridRow, DataRow, ShotRow, StationRow, StoredRow } from '../types';
 
 export const lineRowKey = (lineId: number) => `sec:${lineId}`;
 export const stationRowKey = (lineId: number, stationIndex: number) => `st:${lineId}:${stationIndex}`;
@@ -28,9 +29,24 @@ export function stationGlobalIndex(data: SurveyData): Map<number, Map<number, nu
   return cached;
 }
 
-export function buildDataRows(data: SurveyData, opts: { showLineHeaders: boolean }): DataRow[] {
+const heldRowIdsCache = new WeakMap<SurveyData, string[]>();
+
+/** What a held paste calls a row (`PastePreviewConfig.rowId`): a station by its
+ *  Station ID, since its key is its place in the line and moves on when a shot
+ *  is added or deleted before it. */
+export function heldRowId(data: SurveyData, row: DataRow): string {
+  if (row.kind !== 'station') return row.key;
+  let ids = heldRowIdsCache.get(data);
+  if (!ids) {
+    ids = occurrenceIds(Array.from(data.stationIds, (id, g) => `st:${data.stationLineIds[g]}:id${id}`));
+    heldRowIdsCache.set(data, ids);
+  }
+  return ids[row.g]!;
+}
+
+export function buildDataRows(data: SurveyData, opts: { showLineHeaders: boolean }): StoredRow[] {
   const stationG = stationGlobalIndex(data);
-  const rows: DataRow[] = [];
+  const rows: StoredRow[] = [];
   data.lines.forEach((sec, lineOrder) => {
     const lineId = sec.id;
     if (opts.showLineHeaders) {

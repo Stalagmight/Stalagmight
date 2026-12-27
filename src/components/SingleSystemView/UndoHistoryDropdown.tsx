@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
+import { stepHeldPaste } from '../../store/pastePreviewStore';
 import { useUIStore } from '../../store/uiStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
@@ -1003,6 +1004,7 @@ export default function UndoHistoryDropdown({
       return;
     }
     if (isOpenRef.current) {
+      if (stepHeldPaste(mode)) return; // a paste held on screen comes first
       // Dropdown is open: perform single undo/redo and refresh (stay open)
       const action = mode === 'undo' ? undo : redo;
       enqueueAction({
@@ -1094,6 +1096,7 @@ export default function UndoHistoryDropdown({
         event.stopImmediatePropagation();
         event.preventDefault();
 
+        if (stepHeldPaste(actionDirection)) return; // a paste held on screen comes first
         if (appMode !== 'survey' || placementMode !== null) return;
         if (notifyIfFileReadOnly()) return;
         if (disabledRef.current) {

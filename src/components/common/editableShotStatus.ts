@@ -14,7 +14,7 @@
 import type { EditableShot } from './editableShot';
 // The same guard the draft rules use, not a local copy of it - see the mirror
 // note above.
-import { isFiniteNumber as fin } from '../SingleSystemView/dataTableDrafts';
+import { hasRefusedText, isFiniteNumber as fin } from '../SingleSystemView/dataTableDrafts';
 
 /**
  * A row the user added and then left (or emptied) completely: no measurement, no
@@ -26,7 +26,7 @@ import { isFiniteNumber as fin } from '../SingleSystemView/dataTableDrafts';
  * (and blocking) rather than quietly vanishing on save.
  */
 export function isBlankNewShot(shot: EditableShot): boolean {
-  if (!shot.isNew) return false;
+  if (!shot.isNew || hasRefusedText(shot)) return false;
   return (
     !fin(shot.length) &&
     !fin(shot.azimuth_in) &&
@@ -45,7 +45,8 @@ export function isBlankNewShot(shot: EditableShot): boolean {
 }
 
 /**
- * Grid column keys whose required value this row is missing. Empty for a row
+ * Grid column keys whose required value this row is missing, and those holding
+ * text their column refused (whatever the column). Empty for a row
  * that is complete, and empty for a blank new row - nothing is "missing" from a
  * row that holds nothing.
  *
@@ -61,7 +62,7 @@ export function missingRequiredCells(
    *  caller only needs completeness, not cell identity. */
   hiddenColumns?: ReadonlySet<string>
 ): Set<string> {
-  const missing = new Set<string>();
+  const missing = new Set<string>(Object.keys(shot.refused ?? {}));
   if (isBlankNewShot(shot)) return missing;
   if (!fin(shot.length) || shot.length <= 0) missing.add('length');
   if (!fin(shot.depth_in)) missing.add('depth_in');
@@ -89,7 +90,8 @@ export function missingRequiredCells(
   return missing;
 }
 
-/** Whether this row can be written: nothing required is missing. A blank new row
+/** Whether this row can be written: nothing required is missing, and no cell
+ *  holds refused text. A blank new row
  *  is "complete" in the sense that it blocks nothing - callers drop it. */
 export function isShotComplete(shot: EditableShot, azimuthAvgKey: string): boolean {
   return missingRequiredCells(shot, azimuthAvgKey).size === 0;

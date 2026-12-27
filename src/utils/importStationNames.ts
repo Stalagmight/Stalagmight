@@ -73,7 +73,7 @@ export function nameAfterEnd(previous: string, taken: ReadonlySet<string>): stri
 }
 
 /** Prepend: the station before `first` - the next free number of its family. */
-function nameBeforeStart(first: string, taken: ReadonlySet<string>): string {
+export function nameBeforeStart(first: string, taken: ReadonlySet<string>): string {
   const split = trailingNumber(first);
   if (!split) return nextFreeInteger(taken);
   const familyTop = familyMax(split.prefix, taken) ?? split.number;

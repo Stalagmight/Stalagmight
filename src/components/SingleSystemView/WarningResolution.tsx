@@ -11,7 +11,7 @@ import {
 import { Button } from '../common/Button';
 import { ChevronLeftIcon, CenterMapIcon } from '../common/icons';
 import { BackendProse } from '../common/Prose';
-import { formatFixed } from '../../i18n/format';
+import { formatFixed, formatLength } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
 import { findStation } from '../../utils/findStation';
@@ -340,7 +340,7 @@ export function WarningResolution({
   const [manual, setManual] = useState<Record<string, string>>({});
 
   const az = (v: number) => `${formatFixed(v, undefined, precision.azimuth)}°`;
-  const len = (v: number) => `${formatFixed(v, undefined, precision.length)} ${t('common.units.meters')}`;
+  const len = (v: number) => `${formatLength(v, undefined, precision.length)} ${t('common.units.meters')}`;
   const dep = (v: number) => `${formatFixed(v, undefined, precision.depth)} ${t('common.units.meters')}`;
 
   // Which LRUD fields are negative (NEGATIVE_LRUD can flag any of them).

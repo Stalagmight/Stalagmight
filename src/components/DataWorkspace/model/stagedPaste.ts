@@ -32,7 +32,7 @@ import type {
   DataModelCtx,
   DataRow,
   DataView,
-  DraftRow,
+  AppendRow,
   RowTypeFilter,
 } from '../types';
 import { coerceCell, stationDisplayName, validationError, valueText } from './columns';
@@ -58,7 +58,7 @@ export interface StagedPlace {
 /** Clipboard line `line` goes to the `step`-th new shot, or the station it makes. */
 interface AppendPlace {
   line: number;
-  slot: DraftRow['slot'];
+  slot: AppendRow['slot'];
   step: number;
 }
 
@@ -105,13 +105,13 @@ function placeAppend(
   needs: readonly number[] | null,
 ): AppendPlace[] {
   const { lines, colKeys } = paste;
-  const takes = (kind: DraftRow['slot']) => (kind === 'shot' || stationsShown) && colKeys.some((k) => appliesTo(k, kind));
-  const fits = (line: number, kind: DraftRow['slot']) =>
+  const takes = (kind: AppendRow['slot']) => (kind === 'shot' || stationsShown) && colKeys.some((k) => appliesTo(k, kind));
+  const fits = (line: number, kind: AppendRow['slot']) =>
     takes(kind) && colKeys.every((k, j) => appliesTo(k, kind) || (needs ? !needs.includes(j) : isBlank(lines[line]![j])));
   const out: AppendPlace[] = [];
   let at = 0; // 0 = the first new shot, 1 = its station, 2 = the second shot ...
   for (let line = from; line < lines.length; line++) {
-    const slotAt = (p: number): DraftRow['slot'] => (p % 2 === 0 ? 'shot' : 'station');
+    const slotAt = (p: number): AppendRow['slot'] => (p % 2 === 0 ? 'shot' : 'station');
     const anywhere = fits(line, 'shot') || fits(line, 'station');
     while (!(anywhere ? fits(line, slotAt(at)) : takes(slotAt(at)))) at++;
     out.push({ line, slot: slotAt(at), step: Math.floor(at / 2) + 1 });
@@ -253,7 +253,7 @@ export function cellId(paste: StagedPaste, line: number | null, rowKey: string, 
   return line !== null && paste.colKeys.includes(colKey) ? `${line}|${colKey}` : stageKey(rowKey, colKey);
 }
 
-const draftKey = (slot: DraftRow['slot'], step: number) => `draft:${slot}:${step}`;
+const draftKey = (slot: AppendRow['slot'], step: number) => `draft:${slot}:${step}`;
 
 /** Every row the paste fills in its mode, with the clipboard line it takes. */
 function placesOf(paste: StagedPaste): StagedPlace[] {
@@ -298,7 +298,7 @@ function readInput(input: StagedInput, key: DataColumnKey, row: DataEntityRow | 
   let value: unknown;
   // Numbers and lists of people: their text is rounded, or loses a detail.
   if (input.source?.colKey === key && !isBlank(input) && (typeof held === 'number' || Array.isArray(held))) value = held;
-  else value = coerceCell(key, typeof held === 'number' ? formatEditValue(held, ctx.locale) : input.text, ctx);
+  else value = coerceCell(key, typeof held === 'number' ? formatEditValue(held, ctx.locale) : input.text, row, ctx);
   if (value === undefined) return { reason: 'dataWorkspace.invalidValue' };
   const refused = validationError(key, value, row, ctx);
   return refused ? { reason: refused } : { value };
@@ -416,7 +416,7 @@ export function withRowsAt(rows: readonly DataGridRow[], at: number, added: read
 /** The new shots, and a station row only where the paste has something for it.
  *  Their stations are named as the backend will: after the names the line has
  *  once the paste's own renames (`edits`) are in. */
-function draftRows(paste: StagedPaste, edits: readonly DataCellEdit[], ctx: DataModelCtx): DraftRow[] {
+function draftRows(paste: StagedPaste, edits: readonly DataCellEdit[], ctx: DataModelCtx): AppendRow[] {
   const last = ctx.linesById.get(paste.lineId)?.shotCount ?? 0;
   const names = new Map([...(stationGlobalIndex(ctx.data).get(paste.lineId) ?? [])].map(([i, g]) => [i, stationDisplayName(ctx, g)]));
   for (const { row, colKey, value } of edits) {
@@ -426,7 +426,7 @@ function draftRows(paste: StagedPaste, edits: readonly DataCellEdit[], ctx: Data
   // Bare names: the drafts stand under the line's own last station.
   let from = names.get(last) ?? '';
 
-  const rows: DraftRow[] = [];
+  const rows: AppendRow[] = [];
   const steps = paste.append.reduce((n, p) => Math.max(n, p.step), 0);
   const stationLines = new Map(paste.append.flatMap((p) => (p.slot === 'station' ? [[p.step, p.line] as const] : [])));
   const nameAt = paste.colKeys.indexOf('name');
@@ -436,7 +436,7 @@ function draftRows(paste: StagedPaste, edits: readonly DataCellEdit[], ctx: Data
     const given = input?.text.trim() ?? '';
     const to = given || nameAfterEnd(from, taken);
     taken.add(to);
-    const row = { kind: 'draft', lineId: paste.lineId, step, from, to } as const;
+    const row = { kind: 'append', lineId: paste.lineId, step, from, to } as const;
     rows.push({ ...row, slot: 'shot', key: draftKey('shot', step) });
     if (station !== undefined) rows.push({ ...row, slot: 'station', key: draftKey('station', step) });
     from = to;
@@ -450,7 +450,7 @@ function stageDrafts(o: {
   paste: StagedPaste;
   ctx: DataModelCtx;
   shown: readonly DataColumnKey[];
-  drafts: readonly DraftRow[];
+  drafts: readonly AppendRow[];
   /** The credit of the shot the first new one continues. */
   credit: SurveyCredit | undefined;
   lineOf: ReadonlyMap<string, number>;

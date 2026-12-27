@@ -52,6 +52,7 @@ fn open_project_a(state: &AppState, dir: &TempDir) -> PathBuf {
             ..ShotData::default()
         }],
         cave_section_id: None,
+        placement: None,
     });
     assert!(added.success, "add line to A: {:?}", added.error);
     let saved = state.execute(Command::SaveProject { path: None });

@@ -135,7 +135,7 @@ describe('projectStore executeCommand failure handling (#191 read-only gate)', (
       if (cmd === 'speleodb_link_status') return remoteReadOnlyStatus;
       return {
         success: false,
-        error: `${EDIT_DISABLED}: Update project settings is disabled: this SpeleoDB project is open read-only.`,
+        error: `${EDIT_DISABLED}: Update Local settings is disabled: this SpeleoDB project is open read-only.`,
       };
     });
 

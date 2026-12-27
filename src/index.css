@@ -1155,6 +1155,7 @@ input[type="radio"] {
 }
 
 input[type="checkbox"]:checked,
+input[type="checkbox"]:indeterminate,
 input[type="radio"]:checked {
   background-color: var(--cc-accent);
   border-color: var(--cc-accent);
@@ -1170,6 +1171,18 @@ input[type="checkbox"]:checked::after {
   border: solid var(--cc-accent-on);
   border-width: 0 2px 2px 0;
   transform: translate(-50%, -60%) rotate(45deg);
+}
+
+/* Some of what it stands for is on: a dash. */
+input[type="checkbox"]:indeterminate::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 8px;
+  height: 2px;
+  background-color: var(--cc-accent-on);
+  transform: translate(-50%, -50%);
 }
 
 input[type="radio"]:checked::after {

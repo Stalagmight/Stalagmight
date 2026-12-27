@@ -40,8 +40,8 @@ at the bottom.
 **Panels and map**
 
 12. **Add line**: enter a new line by hand in the
-    [Import / Create Line dialog](create-section-dialog.md).
-13. **Import data**: same as 2.
+    [New line dialog](create-section-dialog.md).
+13. **Add line** (**Import data** in the picture): same as 12.
 14. Pin or hide the left panel.
 15. **Fit to view**: zoom to the whole survey (`F`).
 16. Zoom in / out (`=` or `+` / `-`).
@@ -53,7 +53,7 @@ at the bottom.
 The **Sections** panel also has **New Section**, left of **Add line** (not in
 the picture). Once the project has a section, the panel lists each section
 (color, name, number of lines and length, an eye to hide it on the map) with its
-lines under it, then the **Ungrouped** lines. Drag lines onto a section, or
+lines under it, then the **Unassigned** lines. Drag lines onto a section, or
 right-click one for **Move to Section**. See
 [Grouping lines into sections](../workflows/grouping-lines-into-sections.md).
 

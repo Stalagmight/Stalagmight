@@ -263,7 +263,7 @@ function problemText(
   const row = stage.rows.find((r) => r.key === cell.rowKey);
   const name = !row
     ? ''
-    : row.kind === 'draft'
+    : row.kind === 'append'
       ? row.slot === 'shot' ? `${row.from} → ${row.to}` : row.to
       : row.kind === 'shot'
         ? prose.shotAt(row.lineId, row.shotIndex, true)

@@ -26,19 +26,19 @@ export function stagedColumns(
     const cellOf = (row: DataGridRow): StageCell | undefined => stage.cells.get(stageKey(row.key, key));
     return {
       ...col,
-      ...(render ? { render: (row, i) => (row.kind === 'draft' ? null : render(row, i)) } : {}),
+      ...(render ? { render: (row, i) => (row.kind === 'append' ? null : render(row, i)) } : {}),
       getValue: (row, i) => {
         // Also what a copy of the cell carries: the value itself, except a list
         // of people, whose text the editor can show and every reader parses.
         const cell = cellOf(row);
         if (cell) return typeof cell.value === 'number' || typeof cell.value === 'string' ? cell.value : cell.text;
-        return row.kind === 'draft' ? '' : column.getValue(row, i);
+        return row.kind === 'append' ? '' : column.getValue(row, i);
       },
-      format: (value, row) => cellOf(row)?.text ?? (row.kind === 'draft' ? '' : (column.format?.(value, row) ?? '')),
+      format: (value, row) => cellOf(row)?.text ?? (row.kind === 'append' ? '' : (column.format?.(value, row) ?? '')),
       isApplicable: (row, i) =>
-        row.kind === 'draft' ? def.appliesTo === 'both' || def.appliesTo === row.slot : (column.isApplicable?.(row, i) ?? true),
+        row.kind === 'append' ? def.appliesTo === 'both' || def.appliesTo === row.slot : (column.isApplicable?.(row, i) ?? true),
       isEditable: (row) => canType(row, key),
-      parse: (raw) => coerceCell(key, raw, ctx),
+      parse: (raw) => coerceCell(key, raw, null, ctx),
       validate: (value, row) => {
         const refused = validationError(key, value, isEntityRow(row) ? row : null, ctx);
         return refused ? t(refused) : null;

@@ -4,16 +4,19 @@ import type { Section } from '../../../types/ipc/Section';
 import { UNGROUPED_GROUP_ID } from '../../../store/sectionsViewSlice';
 import type { Selection } from '../../../store/uiStore';
 import {
+  addLinesToSelection,
   buildSectionTree,
   defaultSectionName,
   dropChangesSomething,
   dropGroupAttr,
-  groupClickSelection,
   linesToCarry,
   parseDropGroup,
+  rangeLineIds,
   sectionNameProblem,
+  toggleGroupSelection,
   treeArrowAction,
   treePositions,
+  type RangeEnd,
 } from '../sectionsTree';
 
 function line(id: number, section?: number): Line {
@@ -49,7 +52,7 @@ describe('buildSectionTree', () => {
     expect(tree.rowOfLine.get(2)).toBe(1);
   });
 
-  it('lists Sections in panel order, their lines in project order, then Ungrouped', () => {
+  it('lists Sections in panel order, their lines in project order, then Unassigned', () => {
     const lines = [line(1), line(2, 3), line(4, 7), line(5, 3), line(6)];
     const tree = buildSectionTree(lines, SECTIONS, new Set(), new Set());
     expect(tree.grouped).toBe(true);
@@ -60,7 +63,7 @@ describe('buildSectionTree', () => {
     expect(tree.rowOfGroup.get(3)).toBe(2);
   });
 
-  it('leaves an empty Ungrouped group out, unless a drag needs it as a drop target', () => {
+  it('leaves an empty Unassigned group out, unless a drag needs it as a drop target', () => {
     const tree = buildSectionTree([line(1, 7)], SECTIONS, new Set(), new Set());
     expect(kinds(tree.rows)).toEqual(['G7', 'L1@2', 'G3']);
     expect(tree.rowOfGroup.has(UNGROUPED_GROUP_ID)).toBe(false);
@@ -89,7 +92,7 @@ describe('buildSectionTree', () => {
     expect(ungrouped.kind === 'line' && ungrouped.hidden).toBe(false);
   });
 
-  it('lists a line naming no Section as ungrouped instead of losing it', () => {
+  it('lists a line naming no Section as unassigned instead of losing it', () => {
     const tree = buildSectionTree([line(1, 99)], SECTIONS, new Set(), new Set());
     expect(tree.groupOfLine.get(1)).toBe(UNGROUPED_GROUP_ID);
     expect(kinds(tree.rows).slice(-1)).toEqual(['L1@2']);
@@ -173,23 +176,72 @@ describe('Section names', () => {
   });
 });
 
-describe('groupClickSelection', () => {
+describe('toggleGroupSelection', () => {
   const line = (lineId: number): Selection => ({ type: 'line', lineId });
   const station: Selection = { type: 'station', stationRef: { line_id: 9, station_index: 0 } };
 
-  it('Shift adds the missing lines of the group and keeps the rest', () => {
-    expect(groupClickSelection([station, line(2)], [1, 2, 3], 'add')).toEqual([station, line(2), line(1), line(3)]);
-    // Already all selected: nothing changes.
-    expect(groupClickSelection([line(1), line(2)], [1, 2], 'add')).toEqual([line(1), line(2)]);
+  it('adds the group while any of its lines is unselected, and keeps the rest', () => {
+    expect(toggleGroupSelection([station, line(2)], [1, 2, 3])).toEqual([station, line(2), line(1), line(3)]);
   });
 
-  it('Ctrl adds the group while any of its lines is unselected', () => {
-    expect(groupClickSelection([line(2)], [1, 2], 'toggle')).toEqual([line(2), line(1)]);
+  it('removes the group once every one of its lines is selected', () => {
+    expect(toggleGroupSelection([station, line(1), line(5), line(2)], [1, 2])).toEqual([station, line(5)]);
+    expect(toggleGroupSelection([line(1), line(2)], [1, 2])).toEqual([]);
   });
 
-  it('Ctrl removes the group once every one of its lines is selected', () => {
-    expect(groupClickSelection([station, line(1), line(5), line(2)], [1, 2], 'toggle')).toEqual([station, line(5)]);
-    expect(groupClickSelection([line(1), line(2)], [1, 2], 'toggle')).toEqual([]);
+  it('addLinesToSelection adds only what is missing', () => {
+    expect(addLinesToSelection([station, line(1)], [1, 2])).toEqual([station, line(1), line(2)]);
+  });
+});
+
+describe('rangeLineIds', () => {
+  // Listed: G7 [1, 4], G3 [] , G8 [2, 3, 5] (collapsed), Unassigned [6].
+  // Project order is another: the range goes by the list.
+  const lines = [line(1, 7), line(2, 8), line(3, 8), line(4, 7), line(5, 8), line(6)];
+  const tree = buildSectionTree(lines, [...SECTIONS, { id: 8, name: 'Far', color: '#0000ff' }], new Set([8]), new Set());
+  const range = (anchor: RangeEnd, target: RangeEnd, stepping = false) => rangeLineIds(tree, lines, anchor, target, stepping);
+  const unassigned = { group: UNGROUPED_GROUP_ID };
+
+  it('runs both ways, the target last', () => {
+    expect(range({ line: 1 }, { line: 4 })).toEqual([1, 4]);
+    expect(range({ line: 4 }, { line: 1 })).toEqual([4, 1]);
+    expect(range({ line: 4 }, { line: 4 })).toEqual([4]);
+  });
+
+  it('takes in the lines of a collapsed group on the way', () => {
+    expect(range({ line: 4 }, { line: 6 })).toEqual([4, 2, 3, 5, 6]);
+    expect(range({ line: 6 }, { line: 1 })).toEqual([6, 5, 3, 2, 4, 1]);
+  });
+
+  it('a clicked header takes its whole group in, at either end', () => {
+    expect(range({ line: 4 }, { group: 8 })).toEqual([4, 2, 3, 5]);
+    expect(range({ line: 4 }, { group: 7 })).toEqual([4, 1]);
+    expect(range({ line: 6 }, { group: 7 })).toEqual([6, 5, 3, 2, 4, 1]);
+    expect(range({ group: 7 }, { group: 8 })).toEqual([1, 4, 2, 3, 5]);
+    expect(range({ group: 8 }, { group: 7 })).toEqual([5, 3, 2, 4, 1]);
+    expect(range({ group: 7 }, { group: 7 })).toEqual([1, 4]);
+    expect(range({ group: 7 }, { line: 1 })).toEqual([1]);
+    expect(range({ line: 1 }, { group: 3 })).toEqual([1, 4]);
+    expect(range({ line: 6 }, unassigned)).toEqual([6]);
+  });
+
+  it('stepping passes over an open header and takes in a collapsed one', () => {
+    expect(range({ line: 4 }, { group: 7 }, true)).toEqual([4, 1]);
+    expect(range({ line: 4 }, { group: 8 }, true)).toEqual([4, 2, 3, 5]);
+    expect(range({ line: 5 }, unassigned, true)).toEqual([5]);
+    expect(range(unassigned, { group: 8 }, true)).toEqual([5, 3, 2]);
+    expect(range({ group: 7 }, { line: 1 }, true)).toEqual([1]);
+  });
+
+  it('without an anchor in the list it is the target alone; a line that is gone gives nothing', () => {
+    expect(range({ line: 99 }, { line: 4 })).toEqual([4]);
+    expect(range({ line: 1 }, { line: 99 })).toEqual([]);
+  });
+
+  it('works on the flat list of a project without Sections', () => {
+    const flat = [line(3), line(1), line(2)];
+    const flatTree = buildSectionTree(flat, [], new Set(), new Set());
+    expect(rangeLineIds(flatTree, flat, { line: 2 }, { line: 3 })).toEqual([2, 1, 3]);
   });
 });
 

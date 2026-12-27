@@ -9,6 +9,7 @@ import { useUIStore } from '../../store/uiStore';
 import { setSource } from '../../utils/telemetry';
 import { ListIcon } from '../common/icons';
 import { useDataWorkspaceStore } from './store';
+import { linesOnly } from './model/lineScope';
 import { shotRowKey, stationRowKey } from './model/rows';
 
 /** The Data row key for Survey's current selection inside `lineId`. */
@@ -21,7 +22,7 @@ export function rowKeyForSurveySelection(lineId: number): string {
 
 export function openLineInData(lineId: number): void {
   const store = useDataWorkspaceStore.getState();
-  store.setFilters({ lineIds: [lineId] });
+  store.setFilters({ scope: linesOnly([lineId]) });
   store.requestFocus({ rowKey: rowKeyForSurveySelection(lineId), align: 'center' });
   setSource('data-table');
   useUIStore.getState().setAppMode('data');

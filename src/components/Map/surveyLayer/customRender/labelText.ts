@@ -18,15 +18,14 @@
  */
 import type { DecimalPrecision } from '../../../../types/config';
 import type { MapThemeColors } from '../../../../utils/themeColors';
-import { formatFixed } from '../../../../i18n/format';
+import { formatFixed, formatLength } from '../../../../i18n/format';
 import { getDepthColor } from '../../../../utils/colors';
 import { displayStationName } from '../../../../utils/formatters';
 import { scaleHex, type ColorScaleInput } from '../../../../utils/palettes';
 
 /**
  * Shot-label text: azimuth (°), length (m), depth (m), each at its configured
- * decimal precision. Byte-for-byte the string `features.ts` builds for the
- * `survey-shot-labels` layer. Defaults (azimuth 0, length 1, depth 1) match the
+ * decimal precision (a tie's length keeps its digits, `formatLength`). Defaults (azimuth 0, length 1, depth 1) match the
  * stock builder. `depth` is the shot's MIDPOINT depth (`(depth_in + depth_out) /
  * 2`), computed by the caller.
  */
@@ -36,7 +35,7 @@ export function formatShotLabel(
   depth: number,
   precision?: DecimalPrecision,
 ): string {
-  return `${formatFixed(azimuthIn, undefined, precision?.azimuth ?? 0)}° ${formatFixed(length, undefined, precision?.length ?? 1)}m ${formatFixed(depth, undefined, precision?.depth ?? 1)}m`;
+  return `${formatFixed(azimuthIn, undefined, precision?.azimuth ?? 0)}° ${formatLength(length, undefined, precision?.length ?? 1)}m ${formatFixed(depth, undefined, precision?.depth ?? 1)}m`;
 }
 
 /**

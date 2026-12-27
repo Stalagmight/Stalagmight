@@ -2,6 +2,60 @@
    Colours come from the --cc-* theme tokens (every theme, incl. kaleido_eink),
    no transitions or animations. */
 
+/* Labels that read at 4.5:1 or more, at rest and on the selection's tints, in
+   every theme (e2e-playwright/data-workspace-readability.spec.ts). The theme's
+   text colours alone miss it here: the headings and row names sit on a tint of
+   the panel, and an active one on a strong tint of the accent. So each is
+   drawn towards the theme's own black or white by as much as the worst theme
+   needs. Tints mark the selection; the text does not also turn accent. */
+.dw-grid {
+  --dw-ink: #fff;
+}
+[data-theme='light'] .dw-grid,
+[data-theme='solarized_light'] .dw-grid,
+[data-theme='catppuccin_latte'] .dw-grid,
+[data-theme='kaleido_eink'] .dw-grid {
+  --dw-ink: #000;
+}
+.dw-grid .sg-grid {
+  --dw-muted: color-mix(in srgb, var(--dw-ink) 20%, var(--cc-text-secondary));
+  --dw-label: color-mix(in srgb, var(--dw-ink) 20%, var(--cc-text-primary));
+  --dw-label-active: color-mix(in srgb, var(--dw-ink) 60%, var(--cc-text-primary));
+  --sg-header-text: var(--dw-muted);
+}
+.dw-grid .sg-grid .sg-header-selected {
+  color: var(--dw-label);
+}
+.dw-grid .sg-grid .sg-header-active {
+  color: var(--dw-label-active);
+}
+
+/* One horizontal scroll bar: DataScrollBar's. The vertical one, still the
+   webview's, takes the same colours. */
+.dw-grid [role='grid']::-webkit-scrollbar:horizontal {
+  height: 0;
+}
+.dw-grid [role='grid']::-webkit-scrollbar-thumb,
+.dw-hscroll-thumb {
+  background: color-mix(in srgb, var(--cc-text-secondary) 80%, var(--cc-panel));
+}
+.dw-grid [role='grid']::-webkit-scrollbar-thumb:hover,
+.dw-hscroll:hover .dw-hscroll-thumb,
+.dw-hscroll:active .dw-hscroll-thumb {
+  background: var(--cc-scrollbar-hover);
+}
+.dw-hscroll {
+  display: flex;
+  align-items: center;
+  background: var(--cc-scrollbar-track);
+  touch-action: none;
+}
+.dw-hscroll-thumb {
+  height: 8px;
+  border-radius: 4px;
+  will-change: transform;
+}
+
 /* The "Show on map" button in the gutter: shown on row hover and on the
    active row, never in the tab order. */
 .dw-row .dw-map-btn {
@@ -13,13 +67,145 @@
   opacity: 1;
 }
 
-/* Station rows read as the anchors of the chain. */
-.dw-row-station .dw-row-name {
+.dw-row .dw-line-more {
+  opacity: 0;
+}
+.dw-row:hover .dw-line-more,
+.dw-row[data-active='true'] .dw-line-more,
+.dw-row .dw-line-more:focus-visible {
+  opacity: 1;
+}
+
+/* An unsaved shot: a wash of the accent, a solid line where the unsaved rows
+   start and a dashed one under each, so it never reads as a stored row. */
+.sg-grid .dw-row-draft .sg-cell {
+  background-color: color-mix(in srgb, var(--cc-accent) 7%, var(--cc-panel));
+  border-bottom: 1px dashed color-mix(in srgb, var(--cc-accent) 55%, transparent);
+}
+.sg-grid .dw-row-draft .sg-gutter {
+  background: color-mix(in srgb, var(--cc-accent) 14%, var(--cc-panel));
+  border-bottom: 1px dashed color-mix(in srgb, var(--cc-accent) 55%, transparent);
+}
+.sg-grid .dw-row-draft-first::before {
+  content: '';
+  position: absolute;
+  inset: -1px 0 auto;
+  height: 2px;
+  z-index: 21;
+  background: var(--cc-accent);
+  pointer-events: none;
+}
+.dw-draft-label {
   font-weight: 600;
   color: var(--cc-text-primary);
 }
-.dw-row-shot .dw-row-name {
+.dw-draft-label > svg:not(.dw-rail) {
+  flex: none;
+  color: var(--cc-accent);
+}
+.dw-draft-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cc-accent) 24%, var(--cc-panel));
   color: var(--cc-text-primary);
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 16px;
+}
+/* The depth carried down from the shot above, until the user goes past it. */
+.sg-grid .dw-row-draft .dw-cell-carried {
+  color: var(--cc-text-secondary);
+  font-style: italic;
+}
+
+/* The bar over the table while a new shot is typed. */
+.dw-draft-bar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--cc-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--cc-accent) 10%, var(--cc-panel));
+  color: var(--cc-text-primary);
+  font-size: 12px;
+  container: draft-bar / inline-size;
+}
+.dw-draft-bar-icon {
+  flex: none;
+  color: var(--cc-accent);
+}
+/* One line, whatever it says: a bar that grew and shrank with its text would
+   move the rows while the user types. */
+.dw-draft-bar-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* What the row and the header say too goes first when there is little room. */
+@container draft-bar (max-width: 900px) {
+  .dw-draft-line { display: none; }
+}
+@container draft-bar (max-width: 720px) {
+  .dw-draft-depth { display: none; }
+}
+@container draft-bar (max-width: 560px) {
+  .dw-draft-name { display: none; }
+}
+.dw-draft-fact {
+  color: var(--cc-text-secondary);
+}
+.dw-draft-fact::before {
+  content: '\00b7';
+  margin: 0 6px;
+}
+.dw-draft-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--cc-border);
+  border-radius: 4px;
+  background: var(--cc-panel);
+  white-space: nowrap;
+}
+.dw-draft-button:has(kbd) {
+  padding-left: 5px;
+}
+.dw-draft-button:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cc-accent) 14%, var(--cc-panel));
+}
+.dw-draft-button:disabled {
+  opacity: 0.5;
+}
+.dw-draft-button-primary {
+  border-color: var(--cc-accent);
+  background: var(--cc-accent);
+  color: var(--cc-accent-on);
+}
+.dw-draft-button-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cc-accent) 88%, var(--cc-text-primary));
+}
+.dw-draft-button kbd {
+  padding: 0 4px;
+  border: 1px solid currentColor;
+  border-radius: 3px;
+  background: transparent;
+  font: inherit;
+  font-size: 10px;
+  line-height: 14px;
+  opacity: 0.8;
+}
+
+/* Station rows read as the anchors of the chain. */
+.dw-row-station .dw-row-name {
+  font-weight: 600;
+}
+.dw-row-name {
+  color: var(--dw-label);
 }
 
 /* The Station ID after a station's name, as a line pill writes it: muted and
@@ -30,7 +216,7 @@
   font-size: 10px;
   font-weight: 400;
   line-height: 1.2;
-  color: var(--cc-text-secondary);
+  color: var(--dw-muted);
   font-variant-numeric: tabular-nums;
 }
 
@@ -41,7 +227,13 @@
   flex: 0 100000 auto;
   overflow: hidden;
   font-weight: 400;
-  color: var(--cc-text-secondary);
+  color: var(--dw-muted);
+}
+.sg-gutter-selected :is(.dw-row-name, .dw-station-id, .dw-line-prefix) {
+  color: var(--dw-label);
+}
+.sg-gutter-active :is(.dw-row-name, .dw-station-id, .dw-line-prefix) {
+  color: var(--dw-label-active);
 }
 
 /* A find match on the row name that the gutter does not spell out (it lies in
@@ -75,6 +267,27 @@
   width: 2px;
   background-image: linear-gradient(0deg, var(--cc-accent) 50%, transparent 0);
   background-size: 2px 6px;
+}
+
+/* The value an edit replaced, on a row that stays only until Reapply. A long
+   one (a comment) gives way to the row's name. */
+.dw-was {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  margin: 0 4px 0 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 400;
+  color: var(--cc-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+/* Room to hover the dashed edge for its tooltip. */
+.dw-was .dw-revealed-mark::after {
+  content: '';
+  position: absolute;
+  inset: -3px 0 -3px -8px;
 }
 
 /* Hidden column shown only because it holds search matches. */
@@ -134,7 +347,14 @@
 
 .dw-line-header {
   font-size: 12px;
-  color: var(--cc-text-primary);
+  color: var(--dw-label);
+}
+.dw-line-header .text-text-secondary {
+  color: var(--dw-muted);
+}
+.sg-gutter-active .dw-line-header,
+.sg-gutter-active .dw-line-header .text-text-secondary {
+  color: var(--dw-label-active);
 }
 
 .dw-line-header .dw-section-tag {
@@ -179,6 +399,11 @@
   gap: 0;
   font-size: 11px;
   line-height: 12px;
+}
+
+/* The row's name needs the room; its hover card says the old value. */
+[data-narrow] .dw-was-text {
+  display: none;
 }
 
 /* The active filters also appear in the chip strip below the controls. */
@@ -254,4 +479,10 @@
 }
 .sg-grid .dw-row-draft .sg-cell:not(.sg-cell-staged) {
   background-color: color-mix(in srgb, var(--cc-accent) 6%, var(--cc-panel));
+/* What a search in the Lines menu matched, inside the names it lists. */
+.dw-lines-menu mark.sg-mark {
+  background: var(--cc-accent-30);
+  color: inherit;
+  border-radius: 2px;
+  padding: 0;
 }

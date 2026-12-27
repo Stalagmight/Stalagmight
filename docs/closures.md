@@ -147,11 +147,11 @@ moves onto it by the loop's misclosure. 0.6.0's Delete Shot + Split did the
 same (its sweep turned the closure into a merge, issue #8; the port is checked
 slot for slot against the frozen 0.6.0 model in
 `migrate_tests::delete_shot_and_split_welds_a_stranded_loop_closure_as_0_6_0_did`).
-The Delete Shot dialog and the Delete & Split dialog say so before the edit,
-from a dry run of the split in the delete preview (`DeleteShotPreview::split_weld`,
-on the wire `DeleteShotImpact.split_closure_to_merge` and `split_max_move_m`):
-"the loop closure A / 3 - B / 5 becomes a junction; the stations past it move
-by up to 2.2 m" (review finding UX-5).
+The Delete Shot dialog draws it and says it before the edit, from a dry run of
+the split in the delete preview (`DeleteShotPreview::split`, on the wire the
+`closure_to_merge` and `moves` of `DeleteShotImpact.split`): "Loop closure A / 3
+to B / 5: Becomes a junction", "Stations 4 to 6: Move 2.2 m north" (review
+finding UX-5).
 
 A promotion only joins pieces that were apart, so a closure the pass kept as a
 loop can never become one station later in the pass, and one pass settles
@@ -375,7 +375,7 @@ closure: a closure on a junction the line leaves stays on the junction
 (#776 is impossible by construction), and a closure on a station that leaves
 with its line is dropped with it. The sweep (above) then runs.
 
-A delete with shift (a single shot's Shift Geometry, or a range gap-close) can
+A delete that closes the gap (of one shot or of a range) can
 shorten the path between a closure's two stations to one shot: closure A:1-A:4
 with shots 1..2 gap-closed ties the two ends of one shot. Delete shot and the
 shift forms of the range delete remove every closure the edit newly left across
@@ -386,10 +386,10 @@ the two ends of one shot."), named by the stations BEFORE the delete; the
 frontend shows one warning toast. A closure that already spanned one shot before
 the delete is left alone (it has its own warning).
 
-The Delete Shots dialog says so before the user confirms: the range preview
-(`preview_delete_shot_range`) runs the very gap-close on a copy and carries
-`closures_removed_across_one_shot`, listed under "Close Gap & Delete removes
-these loop closures (they would span a single shot)". At a junction the line's
+The delete dialog says so before the user confirms: the previews
+(`preview_delete_shot`, `preview_delete_shot_range`) run the very delete on a
+copy, for each choice, and carry `closures_across_one_shot` in its
+`DeleteOutcome`, said as "Removed: it would span a single shot". At a junction the line's
 slot carried closure ends follow 0.6.0's member rules (plan Deviation S13,
 `survey/edit/junction_leave.rs`).
 

@@ -6,28 +6,25 @@ import { useProjectStore } from '../../store/projectStore';
 import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { trackDialogComplete } from '../../utils/telemetry';
 import type { StationRef } from '../../types/project';
-import { applyStationGridEdits, type StationGridEdit } from '../SingleSystemView/stationGridEdits';
+import type { StationGridEdit } from '../SingleSystemView/stationGridEdits';
 import { DialogWrapper } from './DialogWrapper';
 import { ShownIdentityBatchPrompt, ShownIdentityPrompt } from './ShownIdentityPrompt';
 
 const DIALOG_ID = 'shown-identity-edit';
 
 /**
- * The "whose station is this?" prompt as a dialog of its own (RS 5.4). Three
- * callers, by `dialogData`:
+ * The "whose station is this?" prompt as a dialog of its own (RS 5.4), by
+ * `dialogData`:
  *
- * - A data-table Name or Comment cell on a foreign slot or a loop end
- *   (`stationRef`, `kind`, `value`): going on sends the same
- *   `set_station_name` / `set_station_comment` the cell would have (they
- *   change the shown station on every line); Cancel drops the edit, so the
- *   cell shows what it showed before. The map's Comment tool commits the
- *   same way (ui-3).
- * - A paste, fill or range clear over such cells (`edits`, review finding
- *   ui-2): one prompt lists every station it changes on other lines; going
- *   on sends every edit of the batch, the native ones included, Cancel
- *   drops them all.
- * - A map action through such a slot (`stationRef`, `kind`, `onProceed`):
- *   Move Comment's pick-up or drop; going on closes the prompt and runs it.
+ * - `stationRef`, `kind`, `value`: a Name or Comment edit through a foreign
+ *   slot or a loop end, which changes the shown station on every line.
+ * - `edits`: a paste, fill or range clear over such cells (review finding
+ *   ui-2). One prompt lists every station it changes on other lines.
+ *
+ * With `onProceed`, going on closes the prompt and runs that: a table's edits
+ * (`askShownIdentity`) and Move Comment's pick-up or drop wait for it. Without,
+ * the prompt sends the edit itself (the map's Comment tool, ui-3). Cancel drops
+ * the edits.
  */
 export default function ShownIdentityEditDialog() {
   const { t } = useTranslation();
@@ -66,9 +63,7 @@ export default function ShownIdentityEditDialog() {
     }
     setBusy(true);
     try {
-      if (edits) {
-        await applyStationGridEdits(edits, { setStationName, updateStationComment });
-      } else if (stationRef && kind === 'name') {
+      if (stationRef && kind === 'name') {
         if (typeof value === 'string' && value !== '') await setStationName(stationRef, value);
       } else if (stationRef) {
         await updateStationComment(stationRef, value ?? null);

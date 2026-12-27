@@ -14,7 +14,8 @@ import type { Shot } from '../../types/project';
 import type { GridColumn } from '../common/SpreadsheetGrid/types';
 import { AlertCircleIcon, AlertTriangleIcon, LockIcon } from '../common/icons';
 import { meanOrLoneLeg } from '../../utils/angles';
-import { formatFixed } from '../../i18n/format';
+import { formatFixed, formatLength } from '../../i18n/format';
+import { distanceRule, lengthFixHint } from './shotReadingHints';
 import type { ProjectWarning } from '../../types/commands';
 import { AZIMUTH_AVG_KEY, PITCH_AVG_KEY } from './dataTableEdits';
 import type { ShotKind } from '../../types/ipc/ShotKind';
@@ -63,8 +64,8 @@ export interface ShotColumnContext {
   labels?: Pick<IdentityLabels, 'lineName' | 'shotAt'>;
 }
 
-const fixed = (precision: number) => (value: unknown): string =>
-  typeof value === 'number' && Number.isFinite(value) ? formatFixed(value, undefined, precision) : '';
+const fixed = (precision: number, format = formatFixed) => (value: unknown): string =>
+  typeof value === 'number' && Number.isFinite(value) ? format(value, undefined, precision) : '';
 
 export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
   const { t, precision, lineId, geometryReadOnly, isShotFrozen, getShotWarnings, shotIndexAt, onResolveWarning, labels } = ctx;
@@ -87,7 +88,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     header: string,
     width: number,
     prec: number,
-    validate?: (v: unknown) => string | null,
+    rule?: (v: number) => string | null,
   ): GridColumn<Shot> => ({
     key,
     header,
@@ -98,7 +99,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     format: fixed(prec),
     editable: true,
     isEditable: editableUnlessFrozenGeometry(key),
-    ...(validate ? { validate } : {}),
+    validate: distanceRule(t, rule),
   });
 
   const lrudCol = (key: 'left' | 'right' | 'up' | 'down', header: string): GridColumn<Shot> => ({
@@ -111,7 +112,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     format: fixed(precision.length),
     editable: true,
     isEditable: editableUnlessFrozenGeometry(key), // not in FROZEN_LOCKED → editable on frozen
-    validate: (v) => (typeof v === 'number' && v < 0 ? t('dataTable.validation.negativeLrud') : null),
+    validate: distanceRule(t, (v) => (v < 0 ? t('dataTable.validation.negativeLrud') : null)),
   });
 
   const azimuthLegCol = (key: 'azimuth_in' | 'azimuth_out', header: string): GridColumn<Shot> => ({
@@ -140,7 +141,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
     validate: (v) => (typeof v === 'number' && (v < -90 || v > 90) ? t('dataTable.validation.pitchRange') : null),
   });
 
-  return [
+  const columns: GridColumn<Shot>[] = [
     {
       key: '_warnings',
       header: t('dataTable.columns.warningsShort'),
@@ -219,9 +220,13 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
         return shotIndex === null || lineId === null || !labels ? '' : labels.shotAt(lineId, shotIndex);
       },
     },
-    numberCol('length', t('dataTable.columns.length', { unit: t('common.units.meters') }), 100, precision.length, (v) =>
-      typeof v === 'number' && v <= 0 ? t('dataTable.validation.nonPositiveLength') : null,
-    ),
+    {
+      ...numberCol('length', t('dataTable.columns.length', { unit: t('common.units.meters') }), 100, precision.length, (v) =>
+        v <= 0 ? t('dataTable.validation.nonPositiveLength') : null,
+      ),
+      format: fixed(precision.length, formatLength),
+      fixHint: (v) => lengthFixHint(t, v),
+    },
     {
       key: AZIMUTH_AVG_KEY,
       header: t('dataTable.columns.azimuthShort'),
@@ -316,6 +321,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
         if (v === 'true' || v === '1' || v === 'yes') return 'Jump';
         return undefined; // anything else is rejected
       },
+      unreadable: t('dataTable.validation.kindUnreadable'),
       render: (shot, rowIndex): ReactNode => {
         const glyph = shotKindGlyph(shot.kind);
         return (
@@ -367,4 +373,9 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
       parse: (raw) => (raw.trim() === '' ? null : raw), // empty/whitespace clears to null
     },
   ];
+  // The one per-row lock is a frozen shot's; a read-only view locks everything.
+  for (const col of columns) {
+    if (FROZEN_LOCKED.has(col.key)) col.lockedReason = () => (geometryReadOnly ? null : t('dataTable.frozen'));
+  }
+  return columns;
 }

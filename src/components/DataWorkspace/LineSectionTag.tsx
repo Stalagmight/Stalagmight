@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useAnchoredFixedMenu } from '../../hooks/useAnchoredFixedMenu';
@@ -12,6 +12,8 @@ import { setSource } from '../../utils/telemetry';
 import { createNamedSection, startNewSection } from '../common/caveSectionMenuItems';
 import { CheckIcon, ChevronDownIcon, PlusIcon } from '../common/icons';
 import { sectionNameProblem, sectionNameProblemMessage } from '../SingleSystemView/sectionsTree';
+import { SectionDot } from './SectionDot';
+import { useDataWorkspaceStore } from './store';
 import type { DataModelCtx } from './types';
 import { SearchIcon } from './toolbar/toolbarIcons';
 
@@ -21,21 +23,22 @@ interface Props {
   lineName: string;
 }
 
-function Dot({ color }: { color?: string | undefined }) {
-  return <span aria-hidden className={`h-2 w-2 shrink-0 rounded-full ${color ? '' : 'border border-dashed border-current'}`} style={{ backgroundColor: color }} />;
-}
-
 export function LineSectionTag({ ctx, lineId, lineName }: Props) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  // In the store, so the line's right-click menu can open it too.
+  const open = useDataWorkspaceStore((s) => s.sectionMenu?.lineId === lineId);
+  const setOpen = useCallback(
+    (on: boolean) => useDataWorkspaceStore.getState().setSectionMenu(on ? { lineId } : null),
+    [lineId],
+  );
   const trigger = useRef<HTMLButtonElement>(null);
   const id = ctx.project.lines.find((line) => line.id === lineId)?.cave_section_id ?? null;
   const current = ctx.project.cave_sections?.find((section) => section.id === id);
-  const name = current?.name ?? t(ctx.editingBlocked ? 'dataWorkspace.section.unassigned' : 'dataWorkspace.section.assign');
+  const name = current?.name ?? t(ctx.editingBlocked ? 'caveSections.unassigned' : 'dataWorkspace.section.assign');
   const label = t('dataWorkspace.section.forLine', { line: lineName });
   useEffect(() => {
-    if (ctx.editingBlocked) setOpen(false);
-  }, [ctx.editingBlocked]);
+    if (ctx.editingBlocked && open) setOpen(false);
+  }, [ctx.editingBlocked, open, setOpen]);
 
   return (
     <>
@@ -62,7 +65,7 @@ export function LineSectionTag({ ctx, lineId, lineName }: Props) {
           if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); }
         }}
       >
-        {current ? <Dot color={current.color} /> : !ctx.editingBlocked && <PlusIcon size={13} />}
+        {current ? <SectionDot color={current.color} /> : !ctx.editingBlocked && <PlusIcon size={13} />}
         <span className="truncate">{name}</span>
         {open && <ChevronDownIcon size={12} />}
       </button>
@@ -99,7 +102,7 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
     return totals;
   }, [ctx.project.lines]);
   const filter = name.toLocaleLowerCase();
-  const options = [...sections, { id: null, color: undefined, name: t('dataWorkspace.section.unassigned') }]
+  const options = [...sections, { id: null, color: undefined, name: t('caveSections.unassigned') }]
     .filter((s) => s.name.toLocaleLowerCase().includes(filter));
   const problem = name ? sectionNameProblem(query, sections, null) : null;
   const canCreate = !problem;
@@ -118,8 +121,11 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
   }, [active, query]);
 
   const finish = () => {
+    const back = useDataWorkspaceStore.getState().sectionMenu?.toGrid
+      ? trigger.current?.closest<HTMLElement>('[role="grid"]')
+      : trigger.current;
     close();
-    trigger.current?.focus({ preventScroll: true });
+    back?.focus({ preventScroll: true });
   };
   const pick = (index: number) => {
     if (isEditingBlockedNow()) return close();
@@ -199,7 +205,7 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(i)}
               >
-                <Dot color={s.color} />
+                <SectionDot color={s.color} />
                 <span className="truncate">{s.name}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-text-secondary">
                   {current === s.id || active !== i

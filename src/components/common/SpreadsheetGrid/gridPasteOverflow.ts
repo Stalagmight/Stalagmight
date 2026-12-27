@@ -103,7 +103,7 @@ export interface OverflowInput {
   stash: { values: unknown[][]; colKeys: string[] } | null;
   /** The pending cut that copy was taken from. */
   cutRect: Rect | null;
-  groupOf: (row: number) => number;
+  groupOf: (row: number) => number | string;
   rowTakes: (row: number, c0: number, c1: number) => boolean;
   lineFits: (row: number, line: readonly string[]) => boolean;
   needs: number[] | null;

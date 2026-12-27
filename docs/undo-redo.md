@@ -160,6 +160,14 @@ mirroring) is read directly from each applied entry's changeset via
 the answer is "No project open"; with an empty stack "Nothing to undo" / "Nothing
 to redo".
 
+**A held paste comes first (#917).** While the survey table on screen holds a
+paste that is not written yet, `projectStore.undo` / `redo` (the buttons, the
+shortcuts, the menu) step through that paste's corrections instead, and Undo with
+none left drops the paste (`store/pastePreviewStore.stepHeldPaste`). Nothing
+reaches the backend, and while the paste is being written nothing happens. The
+buttons are on for it also when the project has nothing to undo
+(`useHeldPasteSteps`). A jump picked from the history list is still a jump.
+
 ### Labels and previews
 
 Everything an entry says about itself is worded **once, at record time**, with

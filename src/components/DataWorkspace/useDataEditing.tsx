@@ -6,7 +6,8 @@
  *     `updateStationComment`, `setStationName`, `editShotCredit`), so the
  *     undo history names it ("Set station name ...") instead of "Batch of 1
  *     commands";
- *   - a paste / fill / clear -> ONE `executeBatch`, one undo step;
+ *   - a paste / fill / clear -> ONE `executeBatch`, one undo step; the promise
+ *     says whether it was written, so a held paste stays until it is (#917);
  *   - the J/R cell's click / Space -> `setShotKind`, as the DataTable does;
  *   - a credit cell -> the shared credit popover (`CreditCellEditor`).
  * Dropped edits are reported with a toast. Nothing runs while editing is
@@ -19,7 +20,7 @@ import { useUIStore } from '../../store/uiStore';
 import { setSource } from '../../utils/telemetry';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { nextShotKind } from '../../utils/shotKind';
-import { EDIT_HELD, type CellEdit } from '../common/SpreadsheetGrid/types';
+import { EDIT_HELD, type CellEdit, type PasteReport } from '../common/SpreadsheetGrid/types';
 import type { CreditEdit, Shot } from '../../types/ipc.generated';
 import { CREDIT_EDITOR_FIELD, CREDIT_EDITOR_TEST_ID, CreditCellEditor } from '../SingleSystemView/CreditCellEditor';
 import type { CreditColumnKey } from '../SingleSystemView/dataTableCreditColumns';
@@ -41,10 +42,8 @@ const CREDIT_FIELD: Partial<Record<DataColumnKey, CreditColumnKey>> = {
 
 export interface DataEditing {
   onEdit: (rowIndex: number, colKey: string, value: unknown) => void | typeof EDIT_HELD;
-  onBatchEdit: (edits: CellEdit[]) => void;
-  /** Tell the user which edits of a plan were dropped, and why. */
-  reportSkipped: (plan: DataEditPlan) => void;
-  onPasteReport: (info: { written: number; clipped: number; skipped: number }) => void;
+  onBatchEdit: (edits: CellEdit[]) => Promise<boolean> | void;
+  onPasteReport: (info: PasteReport) => void;
   cycleKind: (row: ShotRow, dir: 1 | -1) => void;
   openCreditEditor: (row: DataRow, colKey: DataColumnKey, seed: string) => void;
   /** The open credit popover, if any. */
@@ -76,33 +75,36 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
   );
 
   const run = useCallback(
-    (edits: DataCellEdit[], single: boolean): void | typeof EDIT_HELD => {
-      if (!model || model.ctx.editingBlocked || edits.length === 0) return;
+    (edits: DataCellEdit[], single: boolean): { asked: boolean; written: Promise<boolean> } | null => {
+      if (!model || model.ctx.editingBlocked || edits.length === 0) return null;
       const plan = buildEditCommands(edits, model.ctx);
       reportSkipped(plan);
-      if (plan.commands.length === 0) return;
+      if (plan.commands.length === 0) return null;
+      // An earlier refusal is over: this edit goes through. What the grid could
+      // not do of this very edit, it says after this call.
+      useUIStore.getState().dismissToastsByKey(TOAST_KEYS.DATA_RECORD_WARNING);
       const confirmation = confirmSharedEdits(plan, model.ctx);
-      const commit = () => {
+      const commit = (): Promise<{ success: boolean }> => {
         setSource('data-table');
         const store = useProjectStore.getState();
         const only = single && plan.commands.length === 1 ? plan.commands[0]! : null;
-        if (only?.type === 'update_shot') {
-          void store.updateShot(only.line_id, only.shot_id, only.updates);
-        } else if (only?.type === 'set_station_comment') {
-          void store.updateStationComment(only.station_ref, only.comment);
-        } else if (only?.type === 'set_station_name') {
-          void store.setStationName(only.station_ref, only.name);
-        } else if (only?.type === 'edit_shot_credit') {
-          void store.editShotCredit(only.targets, only.edit);
-        } else {
-          void store.executeBatch(plan.commands);
+        switch (only?.type) {
+          case 'update_shot':
+            return store.updateShot(only.line_id, only.shot_id, only.updates);
+          case 'set_station_comment':
+            return store.updateStationComment(only.station_ref, only.comment);
+          case 'set_station_name':
+            return store.setStationName(only.station_ref, only.name);
+          case 'edit_shot_credit':
+            return store.editShotCredit(only.targets, only.edit);
+          default:
+            return store.executeBatch(plan.commands);
         }
       };
-      if (!confirmation) return commit();
-      void confirmation.then((accepted) => {
-        if (accepted && !isEditingBlockedNow()) commit();
-      });
-      return EDIT_HELD;
+      const send = async (): Promise<boolean> => (await commit()).success;
+      return confirmation
+        ? { asked: true, written: confirmation.then((accepted) => accepted && !isEditingBlockedNow() && send()) }
+        : { asked: false, written: send() };
     },
     [model, reportSkipped],
   );
@@ -112,8 +114,8 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
   const onEdit = useCallback(
     (rowIndex: number, colKey: string, value: unknown) => {
       const row = rowAt(rowIndex);
-      if (!isEntityRow(row)) return;
-      return run([{ row, colKey: colKey as DataColumnKey, value }], true);
+      const sent = isEntityRow(row) ? run([{ row, colKey: colKey as DataColumnKey, value }], true) : null;
+      return sent?.asked ? EDIT_HELD : undefined;
     },
     [rowAt, run],
   );
@@ -125,7 +127,7 @@ export function useDataEditing(model: DataModel | null, view: DataView | null): 
         const row = rowAt(e.row);
         if (isEntityRow(row)) out.push({ row, colKey: e.colKey as DataColumnKey, value: e.value });
       }
-      run(out, false);
+      return run(out, false)?.written;
     },
     [rowAt, run],
   );

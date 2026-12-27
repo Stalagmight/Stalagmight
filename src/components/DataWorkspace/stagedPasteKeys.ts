@@ -43,7 +43,7 @@ export function onStagedPasteKey(
     return;
   }
   const colKey = control.active.current?.colKey as DataColumnKey | undefined;
-  const onDraft = activeRow?.kind === 'draft' && colKey !== undefined && control.canType(activeRow, colKey);
+  const onDraft = activeRow?.kind === 'append' && colKey !== undefined && control.canType(activeRow, colKey);
   if (key === 'Delete' || key === 'Backspace') {
     take();
     if (onDraft) control.type([{ rowKey: activeRow.key, colKey, value: undefined }]);

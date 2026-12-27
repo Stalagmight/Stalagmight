@@ -361,7 +361,7 @@ test.describe('Grid clipboard without OS clipboard access', () => {
     await page.getByTestId('grid-cell-1-depth_in').click({ button: 'right' });
     const menu = page.getByTestId('grid-context-menu');
     await expect(menu).toBeVisible();
-    await menu.getByRole('button', { name: /^Paste/ }).click();
+    await menu.getByRole('menuitem', { name: /^Paste/ }).click();
 
     await expect(page.getByTestId('grid-cell-1-depth_in')).toHaveText('0.0');
     await expect(page.getByTestId('grid-cell-1-depth_out')).toHaveText('-1.0');

@@ -17,6 +17,7 @@ import type {
   DataEntityRow,
   DataLockReason,
   DataModelCtx,
+  DraftRow,
   ShotRow,
   StationRow,
 } from '../types';
@@ -29,6 +30,7 @@ import { shotKindGlyph } from '../../../utils/shotKind';
 import { xyToGps } from '../../../utils/coordinates';
 import { parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { formatPeopleCell, parseDateCell, parsePeopleCell } from '../../SingleSystemView/dataTableCreditColumns';
+import { MAX_MEASUREMENT_M } from '../../SingleSystemView/shotReadingHints';
 import { decimalsOf, fmt, formatLength, gpsOriginOf, shotCredit, tr } from './ctx';
 import { labelsOf, rowStationId } from './rowNames';
 
@@ -177,11 +179,13 @@ function parseNullable(raw: string, ctx: DataModelCtx): Parsed {
   return parseLocaleNumber(raw, ctx.locale);
 }
 
+const DISTANCES = new Set<DataColumnKey>(['length', 'depth_in', 'depth_out', 'left', 'right', 'up', 'down']);
+
 /** Why a parsed value is rejected (an i18n key under dataTable.validation),
- *  or null. Mirrors the DataTable column validators. `row` is null for a shot
- *  that does not exist yet. */
-export function validationError(key: DataColumnKey, value: unknown, row: DataEntityRow | null, ctx: DataModelCtx): string | null {
+ *  or null. Mirrors the DataTable column validators. */
+export function validationError(key: DataColumnKey, value: unknown, row: DataEntityRow | DraftRow | null, ctx: DataModelCtx): string | null {
   if (typeof value !== 'number') return null;
+  if (DISTANCES.has(key) && Math.abs(value) > MAX_MEASUREMENT_M) return 'dataTable.validation.tooFar';
   switch (key) {
     case 'length':
       return value <= 0 ? 'dataTable.validation.nonPositiveLength' : null;
@@ -194,9 +198,9 @@ export function validationError(key: DataColumnKey, value: unknown, row: DataEnt
       return value < -90 || value > 90 ? 'dataTable.validation.pitchRange' : null;
     case 'inclination': {
       if (value < -90 || value > 90) return 'dataTable.validation.pitchRange';
-      if (row?.kind !== 'shot') return null;
+      if (!row || row.kind === 'station') return null;
       // A shift of both legs must keep each inside +-90 (pitch doesn't wrap).
-      const { pitch_in: a, pitch_out: b } = shotLegs(ctx, row);
+      const { pitch_in: a = null, pitch_out: b = null } = row.kind === 'draft' ? row.draft.data : shotLegs(ctx, row);
       if (a !== null && b !== null) {
         const delta = value - (a + b) / 2;
         if (Math.abs(a + delta) > 90 || Math.abs(b + delta) > 90) return 'dataTable.validation.pitchRange';
@@ -232,10 +236,10 @@ const parseOptionalText = (raw: string): string | null => (raw.trim() === '' ? n
 interface Logic {
   value(row: DataEntityRow, ctx: DataModelCtx): number | string | null;
   text(row: DataEntityRow, ctx: DataModelCtx): string;
+  /** A number of this column as `text` writes it. */
+  format?(value: number, ctx: DataModelCtx): string;
   /** Coerce raw text (no range checks); `validationError` adds those. */
-  coerce?(raw: string, ctx: DataModelCtx): unknown;
-  /** The text of a coerced value the row does not hold yet. Default: as it is. */
-  show?(value: unknown, ctx: DataModelCtx): string;
+  coerce?(raw: string, row: DataEntityRow | DraftRow | null, ctx: DataModelCtx): unknown;
   /** Extra lock beyond row kind / computed / blocked (frozen geometry). */
   frozenLocks?: boolean;
 }
@@ -255,16 +259,15 @@ function shotNumber(
     const v = ctx.data[field][s.g]!;
     return Number.isFinite(v) ? f32(v) : null;
   };
-  const show = (v: unknown, ctx: DataModelCtx): string => {
-    if (typeof v !== 'number') return '';
-    const digits = places(ctx);
-    return field === 'shotLength' ? formatLength(ctx, v, digits) : fmt(ctx, v, digits);
-  };
+  const format = (v: number, ctx: DataModelCtx) => (field === 'shotLength' ? formatLength : fmt)(ctx, v, places(ctx));
   return {
     value: read,
-    text: (row, ctx) => show(read(row, ctx), ctx),
-    show,
-    coerce: (raw, ctx) => (nullable ? parseNullable(raw, ctx) : parseRequired(raw, ctx)),
+    format,
+    text: (row, ctx) => {
+      const v = read(row, ctx);
+      return v === null ? '' : format(v, ctx);
+    },
+    coerce: (raw, _row, ctx) => (nullable ? parseNullable(raw, ctx) : parseRequired(raw, ctx)),
     frozenLocks: true,
   };
 }
@@ -296,12 +299,7 @@ function peopleLogic(role: 'surveyors' | 'explorers'): Logic {
     return s ? (shotCredit(ctx, s)?.[role] ?? []) : [];
   };
   const text = (row: DataEntityRow, ctx: DataModelCtx) => formatPeopleCell(people(row, ctx));
-  return {
-    text,
-    value: textValue(text),
-    show: (v) => (Array.isArray(v) ? formatPeopleCell(v as Person[]) : ''),
-    coerce: (raw) => parsePeopleCell(raw),
-  };
+  return { text, value: textValue(text), coerce: (raw) => parsePeopleCell(raw) };
 }
 
 const typeText = (row: DataEntityRow, ctx: DataModelCtx) =>
@@ -329,12 +327,6 @@ const kindText = (row: DataEntityRow, ctx: DataModelCtx) => {
   return s ? shotKindGlyph(shotKindOf(ctx, s)) : '';
 };
 
-/** An averaged angle, at the precision of its category. */
-const showAngle =
-  (category: 'azimuth' | 'inclination') =>
-  (v: unknown, ctx: DataModelCtx): string =>
-    typeof v === 'number' ? fmt(ctx, v, decimalsOf(ctx)[category]) : '';
-
 const LOGIC: Record<DataColumnKey, Logic> = {
   type: { text: typeText, value: textValue(typeText) },
   line: { text: lineText, value: textValue(lineText) },
@@ -355,10 +347,11 @@ const LOGIC: Record<DataColumnKey, Logic> = {
     },
     text: (row, ctx) => {
       const s = asShot(row);
-      return s ? showAngle('azimuth')(meanAzimuth(ctx, s), ctx) : '';
+      if (!s) return '';
+      return fmt(ctx, meanAzimuth(ctx, s), decimalsOf(ctx).azimuth);
     },
-    show: showAngle('azimuth'),
-    coerce: (raw, ctx) => parseRequired(raw, ctx),
+    format: (v, ctx) => fmt(ctx, v, decimalsOf(ctx).azimuth),
+    coerce: (raw, _row, ctx) => parseRequired(raw, ctx),
     frozenLocks: true,
   },
   azimuth_in: shotNumber('shotAzimuthIn', (c) => decimalsOf(c).azimuth, false),
@@ -370,10 +363,11 @@ const LOGIC: Record<DataColumnKey, Logic> = {
     },
     text: (row, ctx) => {
       const s = asShot(row);
-      return s ? showAngle('inclination')(meanPitch(ctx, s), ctx) : '';
+      const v = s ? meanPitch(ctx, s) : null;
+      return v === null ? '' : fmt(ctx, v, decimalsOf(ctx).inclination);
     },
-    show: showAngle('inclination'),
-    coerce: (raw, ctx) => parseNullable(raw, ctx),
+    format: (v, ctx) => fmt(ctx, v, decimalsOf(ctx).inclination),
+    coerce: (raw, _row, ctx) => parseNullable(raw, ctx),
     frozenLocks: true,
   },
   pitch_in: shotNumber('shotPitchIn', (c) => decimalsOf(c).inclination, true),
@@ -391,7 +385,6 @@ const LOGIC: Record<DataColumnKey, Logic> = {
       const s = asShot(row);
       return s ? shotKindOf(ctx, s) : null;
     },
-    show: (v) => shotKindGlyph(v as ShotKind),
     coerce: (raw) => parseShotKind(raw),
   },
   comment: { text: commentText, value: textValue(commentText), coerce: (raw) => parseOptionalText(raw) },
@@ -430,14 +423,16 @@ function lockReasonFor(meta: DataColumnMeta, logic: Logic, row: DataEntityRow, c
 
 /** Coerce only (no range checks): the grid adapter pairs it with
  *  `validationError` so an interactive edit flashes the reason. */
-export function coerceCell(key: DataColumnKey, raw: string, ctx: DataModelCtx): unknown {
-  return LOGIC[key].coerce?.(raw, ctx);
+export function coerceCell(key: DataColumnKey, raw: string, row: DataEntityRow | DraftRow | null, ctx: DataModelCtx): unknown {
+  return LOGIC[key].coerce?.(raw, row, ctx);
 }
 
-/** The text a cell will show for a coerced value it does not hold yet. */
-export function valueText(key: DataColumnKey, value: unknown, ctx: DataModelCtx): string {
-  const { show } = LOGIC[key];
-  return show ? show(value, ctx) : String(value ?? '');
+/** A parsed value as its cell would show it, for a paste not written yet. */
+export function pastedCellText(key: DataColumnKey, value: unknown, ctx: DataModelCtx): string {
+  if (typeof value === 'number') return LOGIC[key].format?.(value, ctx) ?? String(value);
+  if (Array.isArray(value)) return formatPeopleCell(value as Person[]);
+  if (key === 'kind') return shotKindGlyph(value as ShotKind);
+  return String(value ?? '');
 }
 
 export function buildColumnDefs(): DataColumnDef[] {
@@ -452,7 +447,7 @@ export function buildColumnDefs(): DataColumnDef[] {
     if (meta.editable && logic.coerce) {
       const coerce = logic.coerce;
       def.parse = (raw, row, ctx) => {
-        const value = coerce(raw, ctx);
+        const value = coerce(raw, row, ctx);
         if (value === undefined) return undefined;
         return validationError(meta.key, value, row, ctx) ? undefined : value;
       };
@@ -460,3 +455,4 @@ export function buildColumnDefs(): DataColumnDef[] {
     return def;
   });
 }
+export const valueText = pastedCellText;

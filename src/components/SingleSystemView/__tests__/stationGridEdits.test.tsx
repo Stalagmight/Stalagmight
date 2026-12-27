@@ -3,7 +3,7 @@
  * finding ui-2). Its edits on foreign slots and loop ends share ONE
  * whose-station prompt, which lists each such station and the lines the edit
  * changes it on; the native edits of the same commit wait for the answer.
- * Going on sends every edit in order; Cancel drops them all. A lone edit
+ * Going on sends every edit in one batch; Cancel drops them all. A lone edit
  * keeps the single-station prompt.
  *
  * Injection (333e24ac5): the grid had no onBatchEdit, so each cell opened its
@@ -49,15 +49,16 @@ const ROWS: Station[] = [
 
 const setStationName = vi.fn();
 const updateStationComment = vi.fn();
-const openDialog = vi.fn();
 const closeDialog = vi.fn();
-const actions = { setStationName, updateStationComment };
+const executeBatch = vi.fn();
+const actions = { setStationName, updateStationComment, executeBatch };
 
 beforeEach(() => {
   vi.clearAllMocks();
   useSpeleoStore.setState({ link: null, projectLinkKind: 'local' });
   setStationName.mockResolvedValue({ success: true });
   updateStationComment.mockResolvedValue({ success: true });
+  executeBatch.mockResolvedValue({ success: true });
   invokeIpc.mockImplementation(async (_cmd: string, args: { stationRef: { station_index: number } }) =>
     args.stationRef.station_index === 0
       ? { station: slot(SIDE, 0), node: 13, shown: { id: 13, name: '3', home_line: MAIN }, lines: [MAIN, SIDE], foreign: true }
@@ -98,41 +99,73 @@ describe('planning a grid commit', () => {
 });
 
 describe('committing a grid commit', () => {
-  it('holds the native edits behind ONE prompt listing every asking station', () => {
-    commitStationGridEdits(planStationGridEdits(paste('comment', ['Arch', 'Wet', 'Low']), ROWS), openDialog, actions);
-    expect(updateStationComment).not.toHaveBeenCalled();
-    expect(openDialog).toHaveBeenCalledTimes(1);
-    const [dialog, data] = openDialog.mock.calls[0]!;
-    expect(dialog).toBe('shown-identity-edit');
-    expect((data as { edits: StationGridEdit[] }).edits.map((e) => e.stationRef.station_index)).toEqual([0, 1, 2]);
+  const comments = () => planStationGridEdits(paste('comment', ['Arch', 'Wet', 'Low']), ROWS);
+  const prompt = () => useUIStore.getState().dialogData as { edits?: StationGridEdit[]; onProceed: () => void };
+  const commit = (edits: StationGridEdit[]) => commitStationGridEdits(edits, actions)!;
+  beforeEach(() => {
+    useUIStore.setState({ ...useUIStore.getInitialState(), appMode: 'survey', geometryMode: 'measured' });
+  });
+
+  it('holds the native edits behind ONE prompt listing every asking station', async () => {
+    const { asked, written } = commit(comments());
+    expect(asked).toBe(true);
+    expect(useUIStore.getState().activeDialog).toBe('shown-identity-edit');
+    expect(prompt().edits!.map((e) => e.stationRef.station_index)).toEqual([0, 1, 2]);
+    expect(executeBatch).not.toHaveBeenCalled();
+    const { onProceed } = prompt();
+    useUIStore.getState().closeDialog();
+    onProceed();
+    // One batch: one undo step, written whole or not at all.
+    expect(await written).toBe(true);
+    expect(executeBatch.mock.calls).toEqual([[
+      ['Arch', 'Wet', 'Low'].map((comment, i) => ({ type: 'set_station_comment', station_ref: slot(SIDE, i), comment })),
+    ]]);
+  });
+
+  it('says it was not written after Cancel, and after a refusal', async () => {
+    const { written } = commit(comments());
+    useUIStore.getState().closeDialog();
+    expect(await written).toBe(false);
+    expect(executeBatch).not.toHaveBeenCalled();
+    executeBatch.mockResolvedValue({ success: false });
+    const native = planStationGridEdits([{ row: 1, colKey: 'comment', value: 'Wet' }, { row: 1, colKey: 'name', value: 'S1' }], ROWS);
+    expect(await commit(native).written).toBe(false);
   });
 
   // RS-FX8, N6: it says whether it asked, so the grid keeps its cursor on
   // the edited cell while the prompt is open.
-  it('a lone edit keeps the single-station prompt, and says it asked', () => {
-    const asked = commitStationGridEdits(planStationGridEdits([{ row: 0, colKey: 'name', value: 'J' }], ROWS), openDialog, actions);
+  it('a lone edit keeps the single-station prompt and its own command', async () => {
+    const { asked, written } = commit(planStationGridEdits([{ row: 0, colKey: 'name', value: 'J' }], ROWS));
     expect(asked).toBe(true);
-    expect(openDialog).toHaveBeenCalledWith('shown-identity-edit', { stationRef: slot(SIDE, 0), kind: 'name', value: 'J' });
+    expect(prompt()).toMatchObject({ stationRef: slot(SIDE, 0), kind: 'name', value: 'J' });
+    prompt().onProceed();
+    expect(await written).toBe(true);
+    expect(setStationName).toHaveBeenCalledWith(slot(SIDE, 0), 'J');
+    expect(executeBatch).not.toHaveBeenCalled();
   });
 
-  it('native edits only: sent at once, in order', async () => {
-    const asked = commitStationGridEdits(planStationGridEdits([{ row: 1, colKey: 'comment', value: 'Wet' }, { row: 1, colKey: 'name', value: 'S1' }], ROWS), openDialog, actions);
+  it('native edits only: sent at once, in order; nothing to send is no commit', async () => {
+    const { asked, written } = commit(planStationGridEdits([{ row: 1, colKey: 'comment', value: 'Wet' }, { row: 1, colKey: 'name', value: 'S1' }], ROWS));
     expect(asked).toBe(false);
-    expect(openDialog).not.toHaveBeenCalled();
-    await waitFor(() => expect(setStationName).toHaveBeenCalledWith(slot(SIDE, 1), 'S1'));
-    expect(updateStationComment).toHaveBeenCalledWith(slot(SIDE, 1), 'Wet');
-    expect(updateStationComment.mock.invocationCallOrder[0]).toBeLessThan(setStationName.mock.invocationCallOrder[0]!);
+    expect(useUIStore.getState().activeDialog).toBeNull();
+    expect(await written).toBe(true);
+    expect(executeBatch.mock.calls[0]![0]).toEqual([
+      { type: 'set_station_comment', station_ref: slot(SIDE, 1), comment: 'Wet' },
+      { type: 'set_station_name', station_ref: slot(SIDE, 1), name: 'S1' },
+    ]);
+    expect(commitStationGridEdits([], actions)).toBeNull();
   });
 });
 
 describe('the batch prompt', () => {
+  const onProceed = vi.fn();
   function open(edits: StationGridEdit[]) {
     useUIStore.setState({
       activeDialog: 'shown-identity-edit',
       appMode: 'survey',
       geometryMode: 'measured',
       closeDialog,
-      dialogData: { edits },
+      dialogData: { edits, onProceed },
     } as never);
     render(<ShownIdentityEditDialog />);
   }
@@ -156,20 +189,18 @@ describe('the batch prompt', () => {
     expect(pills(screen.getByTestId('shown-identity-batch-row-0'))).toEqual(['line', 'station', 'line', 'line', 'line']);
     expect(pills(screen.getByTestId('shown-identity-batch-row-1'))).toEqual(['line', 'station', 'station', 'line', 'line']);
     expect(screen.getByTestId('shown-identity-prompt-proceed')).toHaveTextContent('Apply all 3 edits');
-    expect(updateStationComment).not.toHaveBeenCalled();
+    expect(onProceed).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(screen.getByTestId('shown-identity-prompt-proceed'));
     });
-    await waitFor(() => expect(updateStationComment).toHaveBeenCalledTimes(3));
-    expect(updateStationComment.mock.calls.map((c) => c[0].station_index)).toEqual([0, 1, 2]);
-    expect(closeDialog).toHaveBeenCalled();
+    expect(onProceed).toHaveBeenCalledTimes(1);
+    expect(closeDialog.mock.invocationCallOrder[0]).toBeLessThan(onProceed.mock.invocationCallOrder[0]!);
   });
 
   it('Cancel drops every edit of the commit', async () => {
     open(planStationGridEdits(paste('comment', ['Arch', 'Wet', 'Low']), ROWS));
     fireEvent.click(screen.getByTestId('shown-identity-prompt-cancel'));
     expect(closeDialog).toHaveBeenCalled();
-    expect(updateStationComment).not.toHaveBeenCalled();
-    expect(setStationName).not.toHaveBeenCalled();
+    expect(onProceed).not.toHaveBeenCalled();
   });
 });

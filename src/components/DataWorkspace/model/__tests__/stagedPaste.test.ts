@@ -272,7 +272,7 @@ describe('whole rows, stations and credits', () => {
     const paste = hold(s, overflow(s, 'st:1:4', ['comment'], ['st:1:4'], ['st:2:0', 'sh:2:201'], [['a'], ['b'], ['c']]));
     expect(paste.append).toEqual([{ line: 1, slot: 'shot', step: 1 }, { line: 2, slot: 'station', step: 1 }]);
     const stage = stageOf(s, paste, 'append');
-    expect(stage.rows.filter((r) => r.kind === 'draft').map((r) => r.key)).toEqual(['draft:shot:1', 'draft:station:1']);
+    expect(stage.rows.filter((r) => r.kind === 'append').map((r) => r.key)).toEqual(['draft:shot:1', 'draft:station:1']);
     expect(stage.creates).toEqual([{ type: 'set_station_comment', station_ref: { line_id: 1, station_index: 5 }, comment: 'c' }]);
     expect(stage.problems).toHaveLength(4);
   });
@@ -281,7 +281,7 @@ describe('whole rows, stations and credits', () => {
     const s = setup();
     const paste = hold(s, overflow(s, 'st:1:4', ['name'], ['st:1:4'], ['st:2:0', 'st:2:1'], [['T1'], ['T7'], ['']]));
     const names = (p: StagedPaste) =>
-      stageOf(s, p, 'append').rows.flatMap((r) => (r.kind === 'draft' ? [[r.key, r.from, r.to]] : []));
+      stageOf(s, p, 'append').rows.flatMap((r) => (r.kind === 'append' ? [[r.key, r.from, r.to]] : []));
     // From T1 on: the paste renames the line's last station too.
     expect(names(paste)).toEqual([
       ['draft:shot:1', 'T1', 'T7'], ['draft:station:1', 'T1', 'T7'], ['draft:shot:2', 'T7', 'T8'], ['draft:station:2', 'T7', 'T8'],

@@ -9,7 +9,7 @@ feature: editing
 
 A **section** is a named group of lines, such as one region of the cave
 ("Upper level", "Downstream sump"). Each line is in at most one section; the
-rest are **Ungrouped**. Sections only organize the **Sections** panel and the
+rest are **Unassigned**. Sections only organize the **Sections** panel and the
 map: they change no survey data, no geometry and no statistics.
 
 ## Create a section
@@ -25,7 +25,7 @@ map: they change no survey data, no geometry and no statistics.
 Creating a section is one **Undo** step, already with its name.
 
 Once the project has a section, the panel lists each section with its lines
-under it, then **Ungrouped** (left out when every line is in a section). A
+under it, then **Unassigned** (left out when every line is in a section). A
 section header shows its color, name, how many lines it holds and their total
 length.
 
@@ -36,8 +36,8 @@ is refused under the field before anything is created.
 
 - **Drag**: drag a line row onto a section header, or onto any line already in
   that section. The header lights up and a label says where the line goes.
-  Drag onto **Ungrouped** to take a line out of its section (while you drag,
-  **Ungrouped** is shown even when no line is in it). **Escape** cancels the
+  Drag onto **Unassigned** to take a line out of its section (while you drag,
+  **Unassigned** is shown even when no line is in it). **Escape** cancels the
   drag.
 - **Menu**: right-click a line, choose **Move to Section**, then a section,
   **No Section**, or **New Section...** (the same row asking for a name; the
@@ -45,10 +45,25 @@ is refused under the field before anything is created.
 - **Several at once**: select lines with `Shift`+click or `Ctrl`+click, then
   drag any of them, or right-click one: the menu reads **Move N Lines to
   Section**.
-- **New lines**: the [Import / Create Line dialog](../screens/create-section-dialog.md)
-  has a **Section** field once the project has sections.
+- **New lines**: right-click a section and choose **Add Line to Section...**. The
+  [New line dialog](../screens/create-section-dialog.md) also has a **Section**
+  field once the project has sections.
 
-`Shift`+click a section header to select all its lines.
+## Select several lines
+
+- Click the first line, then `Shift`+click the last: everything between them is
+  selected, including the lines of a collapsed section on the way.
+- `Ctrl`+click a line to add it to the selection or take it out.
+- `Ctrl`+click a section header to add all its lines, or take them out again.
+  `Shift`+click a header to select up to the end of that section.
+
+The top of the panel shows how many lines are selected; point at the number for
+their names.
+
+## Show only one section in the Data table
+
+In the **Data** view, press `Alt+L`, type the section's name and press **Enter**.
+See [Data view](../screens/data-view.md#working-on-one-section).
 
 ## Hide a section on the map
 
@@ -79,7 +94,7 @@ there. The panel still lists them, dimmed. Click the eye again to show them.
 
 Right-click a section header for **Rename**, **Color...**, **Apply Color to
 Lines**, **Zoom to Section** and **Delete Section**. Deleting a section keeps
-its lines: they become ungrouped, and **Undo** puts the section and its lines
+its lines: they become unassigned, and **Undo** puts the section and its lines
 back.
 
 Click the arrow on a header to collapse or expand it. Double-click a header to
@@ -91,6 +106,9 @@ In the Sections panel, `Up` and `Down` move between rows. `Right` opens a
 collapsed section, then steps into it; `Left` closes it, or steps from a line up
 to its section. `Space` opens or closes a section, `Enter` zooms to it, and `F2`
 renames it. `Shift+F10` opens the menu of the row.
+
+On a line, `Space` selects it, `Shift+Up` and `Shift+Down` select a range, and
+`Ctrl+Space` adds the line or takes it out.
 
 ## Sections from imports
 

@@ -15,21 +15,26 @@ Module map: `SpreadsheetGrid.tsx` (state, keyboard, clipboard, drags),
 `GridRow.tsx` (memoized row / group band), `GridHeaderRow.tsx` (+ the
 `headerCorner` content) + `GridSortButton.tsx`, `GridOverlays.tsx` (selection,
 marquees, editor, drop lines), `GridSpanLayer.tsx` (`spanCells`),
-`GridContextMenu.tsx`, `useGridScrollRequests.ts` (`selectedRow` /
-`scrollTo`), `useFirstVisibleRow.ts` (the corner's scroll index), and the pure
-helpers `gridGeometry`, `gridClipboard`, `gridClear`, `gridApplicable`,
-`gridMarks`, `gridAutoFit`, `gridActivate`, `gridInput`, `gridColumnMove` (header
-drag-to-reorder + `constrainColumnOrder`), `gridPasteOverflow` (a paste that
-leaves its group). A staged paste is drawn by `GridStagedCell.tsx` and followed
-by `useGridStaging.ts`.
+`GridContextMenu.tsx`, `usePastePreview.ts` + `pastePreview.ts` +
+`GridPasteStrip.tsx` (a held paste), `GridCellProblem.tsx` (the words beside a
+refused value), `useGridScrollRequests.ts` (`selectedRow` / `scrollTo`), `useFirstVisibleRow.ts` (the corner's scroll index), and the pure
+helpers `gridGeometry`, `gridClipboard`, `gridPastePlan` (what each pasted value
+would do), `pasteHabits` ("the same change for the others"), `gridCellCopy`
+(fill and cut-and-drop), `gridClear`, `gridApplicable`, `gridMarks`,
+`gridAutoFit`, `gridActivate`, `gridColumnMove` (header drag-to-reorder +
+`constrainColumnOrder`).
 
 ## Features
 
 - Roving **active cell** + keyboard nav: arrows (no wrap), Tab/Shift+Tab (skips
   read-only columns, wraps rows), Enter/Shift+Enter, Home/End, Ctrl+Home/End,
-  PageUp/PageDown.
+  PageUp/PageDown. **Enter** goes to the next row the column applies to, and at
+  the end of a run of Tabs back to the column the run began in. At the last row
+  it waits: when the host then appends a row, the active cell moves there.
 - **Type-to-edit** (printable key seeds the editor), **F2** / double-click to
-  edit in place, **Esc** cancels, **Enter** commits + advances.
+  edit in place, **Esc** cancels, **Enter** commits + advances. A cell the user
+  has scrolled away from is brought back into view when an editor opens on it,
+  the host's popover (`openEditor`) included, or its `activate` runs.
 - **Rectangular selection**: click, Shift+click, Shift+Arrow, mouse drag,
   Ctrl/Cmd+A. The selection rectangle is drawn as a single **overlay** computed
   from row height + column-width offsets, so it survives row virtualization
@@ -42,8 +47,14 @@ by `useGridStaging.ts`.
 - **Fill** down (Ctrl/Cmd+D), right (Ctrl/Cmd+R), and via the drag fill-handle -
   copy-fill only (the selection block is tiled across the extension; no numeric
   auto-series, deliberate for survey data).
-- **Delete/Backspace** clears the selection (never writes 0 into a required
-  numeric column).
+- **Delete/Backspace** clears the selected cells (never writes 0 into a required
+  numeric column). On rows picked as rows (the gutter, Shift+Space) it deletes
+  them when the host wires `onDeleteRows`, and never empties them instead. A
+  drag across every column or select-all counts as rows too where the host asks
+  before it deletes (`RowDelete.asks`); where it deletes at once they stay cells.
+  One function (`gridDelete.ts`) decides it for the key, the menu's order and
+  the shortcut the menu prints. `describeRowDelete` names the delete or refuses it
+  with a reason, which the menu shows and `onRowDeleteRefused` reports.
 - **Column hiding** (controlled `hiddenColumns`, read-only to the grid - hosts
   own the Columns menu) and **reordering** (controlled `columnOrder`, header
   drag).
@@ -56,8 +67,8 @@ by `useGridStaging.ts`.
   (e.g. a domain-id pill) instead of the 1-based row number; pair with
   `gutterWidth` when the label needs more than the default 48px. The gutter
   participates in row hover/selection like any cell.
-- **Chrome embedding**: the grid renders no chrome of its own - every host folds
-  it into its own header. Subscribe to `onSelectionChange` (selection dims +
+- **Chrome embedding**: the grid renders no chrome of its own (but for the strip
+  of a held paste, below) - every host folds it into its own header. Subscribe to `onSelectionChange` (selection dims +
   active cell) to render a name-box indicator there.
 - **Mixed row kinds**: `GridColumn.isApplicable(row, i)` blanks a column on rows
   it does not apply to (a plain blank `sg-cell-na`, never edited, copied as '', skipped
@@ -69,6 +80,38 @@ by `useGridStaging.ts`.
   reset for re-sorted / re-filtered rows (`rowsVersion`).
 - **Memoized rows** (`GridRow.tsx`): a selection, hover or edit move re-renders
   only the rows whose own state changed, not every visible row.
+- **Context menu** by right click, long press, the Menu key or Shift+F10; arrows,
+  Home / End and Escape work in it. The focus is back in the grid before an entry
+  acts. Inserting rows puts the active cell in the first new one.
+
+## A value a cell cannot take
+
+`judgeCell` (`gridPastePlan.ts`) is the one rule, for typing and pasting: `ok`,
+`same` (what the cell already holds: never an error, never a write), `invalid`
+(with the column's reason: `validate`, `unreadable`, `fixHint`) or `locked` (not
+editable and the value differs; `lockedReason`).
+
+- **Typed**: the editor stays open with the reason beside it (`GridCellProblem`)
+  until the draft changes. A press elsewhere in the grid, or a lost focus, does
+  not drop it; Esc does.
+- **Pasted**, by what the host passes:
+  - `pastePreview` (a host whose rows ARE the data): a paste with any `invalid`
+    or `locked` cell is **held**. The host stores the `PastePreview` value and
+    hands it back, so it survives the grid; the grid draws it, edits it, and
+    emits ONE `onBatchEdit` when it is finished. `onBatchEdit` may return a
+    promise of whether it was written: `false` keeps the preview open. Rows are
+    named by key and re-judged on every render, so a sort, a deleted row or a
+    lock that arrives meanwhile is seen. A host whose `rowKey` says where a
+    row is gives `rowId`, what it is. `growFrom` marks the first row that is
+    an invitation (rows from there on are remembered by place), `describe` words
+    the destination, and `blocked` says why nothing can be written now.
+  - `refusedText` (a host whose rows are a FORM): the good values are applied and
+    refused text comes as `CellEdit.refused` (`value` undefined), for the host to
+    keep and return from `refusedText`. A later edit without `refused` settles
+    the cell. The host must not submit while one is left. A paste that would
+    change a locked cell is refused whole.
+  - neither: good values are applied, and `onPasteReport` counts the `invalid`
+    and `locked` ones apart.
 
 All edits are **coerced** (locale-aware) and emitted via callbacks; the grid never
 mutates your data. Multi-cell paste/fill/clear go through `onBatchEdit` so the
@@ -96,16 +139,16 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
 - **`GridColumn.isApplicable(row, i)`** (default true). `false` = not applicable
   (N/A): the cell renders blank with class `sg-cell-na` and NO `getValue` /
   `format` / `render` / `cellClassName` / `cellMarks` call. It never takes an
-  edit (type-to-edit, F2, double-click, Space/activate, `openEditor`, paste -
-  counted as `skipped` - fill, clear, cut-move). An EXTERNAL paste passes over a
+  edit (type-to-edit, F2, double-click, Space/activate, `openEditor`, paste,
+  fill, clear, cut-move). An EXTERNAL paste passes over a
   row where NONE of the target columns applies: that row consumes no clipboard
   line, so a column of values copied from another spreadsheet lands on
   consecutive shots rather than every other value falling into a station gap
-  (`placePaste`'s `rowTakes`). A row where some target columns apply still takes
-  a line (positional within the row; its N/A cells count as `skipped`), unless
-  the clipboard line has a value for a column the row lacks and a row further
-  down has them all (`lineFits`): whole shots land on shots although the station
-  rows between them take a comment. A 1x1
+  (`placePaste`'s `rowTakes`). A row where some target columns apply takes a line
+  it can hold; a line with a value in one of its N/A columns goes on to the next
+  row that can (`lineFits`), so whole shots, Length to Comment, land on the shots
+  although a station takes a comment too. A line no row can hold stays, and its
+  value on the N/A cell is `locked`. A 1x1
   fill and a tile cover only the selection rows that take a column, and the
   tiling multiple counts only those rows; gap rows are not reported. The grid's
   own copy is pasted 1:1, its gaps included. It copies as ''. Tab / Shift+Tab
@@ -118,7 +161,7 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
 - **`GridColumn.sortable`** + **`sort`** + **`onSortChange(colKey, dir | null)`**:
   with `onSortChange` set, a sortable header gets a button
   (`${prefix}-sort-${colKey}`, `data-sort-dir` = asc|desc|none) AFTER the label
-  span, shown on header hover / focus and always on the sorted column. Each
+  span, faint until header hover / focus and full on the sorted column. Each
   click asks for the next state of asc -> desc -> none. The grid never reorders
   rows. The sorted header gets `aria-sort` and `sg-header-sorted`; without
   `onSortChange` a sorted column shows a static indicator. The button swallows
@@ -141,19 +184,37 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   `14%`) sets how much of it is mixed in. The tint is a translucent layer over
   every cell state (normal, N/A, locked, frozen, hover) and under the find-match
   layer and the selection fill; group bands take it too.
-- **`scrollTo: { row, colKey?, align?: 'auto' | 'center', nonce, focus? }`**:
+- **`scrollTo: { row, colKey?, align?: 'auto' | 'center' | 'top' | 'none', position?, nonce, focus? }`**:
   acts once per new `nonce` (re-send the same row with a new nonce to re-fire).
-  Scrolls the row into view with `align`, the column too when `colKey` names a
+  Scrolls the row into view with `align` (`top`: to the start of the grid, or
+  with the row under the header when it is further down), the column too when `colKey` names a
   visible column (otherwise the active column is kept), and makes that one cell
-  the active cell and the whole selection. Never calls `onActiveCellChange`. An
+  the active cell and the whole selection. `position: { left, top? }` scrolls
+  there first (clamped by the browser), for a host that remembers where the user
+  left the grid; `align: 'none'` then stays there, whether the cell shows or not. Never calls `onActiveCellChange`. An
   out-of-range row is ignored (the nonce is still consumed). DOM focus moves to
   the grid only when `focus: true`, or (default) when focus is already in the
   grid or on `<body>`; `focus: false` never moves it. A host input (find box)
   therefore keeps focus by default.
 - **`rowsVersion`**: any change (`Object.is`) clears the copy/cut marquee and
-  stash, cancels an open editor WITHOUT committing, aborts a fill / cell-move /
-  row-move drag, and collapses the selection to the active cell, clamped. Bump
-  it whenever the same row count now means different rows (sort, filter).
+  stash, aborts a fill / cell-move / row-move drag, and collapses the selection
+  to the active cell. The active cell and an open editor (with its draft, caret
+  and focus) follow their row by `rowKey`; when the row is gone the cell is
+  clamped and the editor cancelled WITHOUT committing. Bump it whenever row
+  indexes now mean different rows (sort, filter, a row stored above).
+- **`entry`** (`GridEntryFlow`): how typing runs through the host's rows.
+  `continues(from, to)` false stops Enter before `to` (the end of a record list).
+  `onEnter(at)` is called before Enter moves the active cell, after an open
+  editor committed; `at` says the cell, whether a value was just `edited`,
+  whether Shift was held (`back`) and whether the cell would stay (`end`); return
+  true to take the key. `onInsert(row, where)` gets Insert / Alt+Down (`after`)
+  and Alt+Up (`before`), also from an open editor, which commits first.
+  `isUnsaved(row)` marks a row the host holds but has not stored: Tab cycles
+  inside it, its required cells can be emptied (reported through
+  `onClearMissing`; no `recordPolicy.required`), and a paste begun on stored rows
+  passes over it (and the other way round).
+- **`GridColumn.placeholder(row, i)`**: a hint drawn in an empty cell
+  (`sg-cell-hint`), never a value: it is not copied, edited or found.
 - **`groupRowContent(row, i)`**: non-null / non-false content turns the row into
   one band (`${prefix}-group-${i}`, class `sg-group-band`, row class
   `sg-row-group`) spanning the scroll width, its content sticky just right of
@@ -238,8 +299,10 @@ applicability ones also once per cell in bulk paths), so keep them O(1).
   digit typed right after it is never lost. A paste outside `inserted` calls
   `release()` first and then runs on the rows without it.
 - **`GridExtraMenuItem`**: `testId` (default `${prefix}-context-extra-${i}`),
-  `disabled` (rendered, not clickable), `separatorBefore`; duplicate labels are
-  fine.
+  `disabled` (rendered, not clickable), `separatorBefore`, `first` (above the
+  built-in entries), `shortcut` (key hint), `danger` (error colour); duplicate
+  labels are fine. On a group row the built-in cell entries are left out, so the
+  host's are the whole menu. "Delete rows" always comes last.
 - **PageUp / PageDown** page by the measured viewport (scroller height minus the
   header), keeping one row of overlap. Header and gutter MOVE drags arm only
   after 4 px of travel.
@@ -289,29 +352,41 @@ const columns: GridColumn<Shot>[] = [
 > so `onBatchEdit` can dispatch a single-undo batch. No Rust change / IPC regen
 > needed.
 
+Every scroll to a row (keyboard, `scrollTo`, `selectedRow`) stops it clear of the
+sticky header and of a horizontal scrollbar: the virtualizer's
+`scrollPaddingStart` / `scrollPaddingEnd`.
+
 ## Tests
 
 Pure logic is unit-tested (Vitest, node env):
 - `__tests__/gridClipboard.test.ts` - locale parsing, TSV serialize/parse round-trips.
+- `__tests__/gridPastePlan.test.ts`, `pasteHabits.test.ts` - the verdict on a
+  pasted value, the plan of a paste, and which corrections repeat.
 - `__tests__/gridGeometry.test.ts` - selection math, nav (incl. read-only skip),
   paste placement (fill/tile/clip, gap rows passed over), fill targets.
 - `__tests__/gridPasteOverflow.test.ts` - a paste split at the end of its group,
   line fitting, the selection across inserted rows.
 - `__tests__/gridMarksAndApplicable.test.ts` - mark segmentation, applicability,
   N/A-skipping Tab order, fill extent, the sort cycle.
+- `__tests__/gridNavigation.test.ts` - Enter targets, Tab runs, the insert keys,
+  Ctrl+Arrow, following a row by key.
 - `__tests__/gridWorkspaceLayout.test.ts` - the header drop plan with and
   without a constraint, the span-run resolver, the first-visible-row index.
 
 Component tests (jsdom, `@tanstack/react-virtual` mocked to render every row):
 - `__tests__/spreadsheetGridApplicable.test.tsx` - N/A cells and group rows on
   every read and write path, plus `isEditable` gating of paste / fill / clear.
+- `__tests__/spreadsheetGridPastePreview.test.tsx` - a held paste: opening,
+  fixing, locked cells, offers, Undo, rows moving under it, growing rows.
 - `__tests__/spreadsheetGridHostProps.test.tsx` - sort, header props, marks,
   row tints, `scrollTo`, `rowsVersion`, extra menu items, paging, memoized rows,
   the move-drag threshold.
 - `__tests__/spreadsheetGridWorkspaceProps.test.tsx` - `headerCorner`,
   `spanCells`, `groupContentStart: 'gutter'`, `constrainColumnOrder`.
+- `__tests__/spreadsheetGridEntryFlow.test.tsx` - Enter, Tab runs, unsaved rows,
+  the insert keys, an editor that follows its row, the menu from the keyboard.
 - the other `spreadsheetGrid*.test.tsx` files - commit, open-editor, delete
   rows, long press, column widths, test ids.
 
 Playwright covers the grid through its hosts (`grid-editing.spec.ts`,
-`draft-row.spec.ts`, `column-prefs.spec.ts`, ...).
+`paste-preview.spec.ts`, `draft-row.spec.ts`, `column-prefs.spec.ts`, ...).

@@ -248,6 +248,13 @@
   height: 2px;
   background: var(--cc-warning);
   pointer-events: none;
+/* GridColumn.placeholder: what an empty cell still needs. */
+.sg-grid .sg-cell-hint {
+  color: var(--cc-text-secondary);
+  font-size: 11px;
+}
+.sg-grid .sg-cell-missing .sg-cell-hint {
+  color: color-mix(in srgb, var(--cc-error) 75%, var(--cc-text-primary));
 }
 
 /* The selection rectangle glides when moved by keyboard; the glide is disabled
@@ -352,6 +359,144 @@
   box-sizing: border-box;
   pointer-events: none;
   animation: sg-invalid-pulse 0.9s ease-out;
+}
+
+/* A cell of a held paste (`pastePreview`): the pasted value in the accent
+   colour, on a wash of it. One that cannot be pasted, and text a form keeps
+   (`refusedText`): the exact text on red. Three classes, so both win over the
+   row tints and the locked look. The value kept instead of a pasted one is an
+   ordinary cell inside the frame. */
+.sg-grid .sg-cell.sg-cell-pasted {
+  background-color: color-mix(in srgb, var(--cc-accent) 9%, var(--cc-panel));
+  color: var(--cc-accent);
+  cursor: cell;
+}
+.sg-grid .sg-cell.sg-cell-problem {
+  background-color: color-mix(in srgb, var(--cc-error) 16%, var(--cc-panel));
+  color: var(--cc-text-primary);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cc-error) 70%, transparent);
+  cursor: cell;
+}
+.sg-cell-problem-lock {
+  flex: none;
+  margin-right: 4px;
+  color: var(--cc-error);
+}
+.sg-paste-frame {
+  box-sizing: border-box;
+  border: 2px dashed var(--sg-blue);
+  pointer-events: none;
+}
+
+/* The words beside a refused value, and the editor it belongs to. */
+.sg-grid .sg-editor.sg-editor-invalid {
+  border-color: var(--cc-error);
+}
+.sg-problem {
+  position: absolute;
+  z-index: 30;
+  box-sizing: border-box;
+  width: max-content;
+  padding: 6px 10px;
+  border: 1px solid var(--cc-error);
+  border-radius: 4px;
+  background: var(--cc-panel);
+  color: var(--cc-text-primary);
+  font-size: 12px;
+  line-height: 18px;
+  box-shadow: 0 2px 10px var(--cc-overlay);
+}
+.sg-problem-reason {
+  color: var(--cc-error);
+}
+.sg-problem-notes {
+  color: var(--cc-text-secondary);
+}
+.sg-problem-keep {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--cc-accent);
+  cursor: pointer;
+}
+.sg-problem-keep:hover {
+  text-decoration: underline;
+}
+
+/* The strip over a held paste, in the app's text, not the cells'. */
+.sg-paste-strip {
+  flex: none;
+  border-bottom: 1px solid var(--cc-border);
+  background: var(--cc-panel);
+  color: var(--cc-text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+  font-size: 12px;
+  line-height: 18px;
+}
+/* The size of the toolbar's own controls, in line with the text beside them. */
+.sg-paste-strip button {
+  font-size: 12px;
+  line-height: 16px;
+}
+/* The last fix moves the keyboard here: show where it is, also when the fix was
+   typed after a click (the app hides rings on pointer input). */
+.sg-grid .sg-paste-strip .sg-paste-apply:focus {
+  outline: 2px solid var(--cc-focus-ring) !important;
+  outline-offset: 2px;
+}
+.sg-paste-line,
+.sg-paste-offer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 5px 12px;
+}
+.sg-paste-text {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.sg-paste-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sg-paste-offer {
+  width: fit-content;
+  max-width: calc(100% - 24px);
+  margin: 0 12px 6px;
+  padding: 2px 4px 2px 10px;
+  border: 1px solid var(--cc-border);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--cc-accent) 6%, var(--cc-panel));
+}
+.sg-kbd {
+  padding: 0 4px;
+  border: 1px solid var(--cc-border);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 10px;
+  line-height: 14px;
+  opacity: 0.75;
+}
+/* Two names for one pulse: switching between them starts it again. */
+@keyframes sg-paste-nudge-0 {
+  0%, 60% { background: color-mix(in srgb, var(--cc-warning) 28%, var(--cc-panel)); }
+  100% { background: transparent; }
+}
+@keyframes sg-paste-nudge-1 {
+  0%, 60% { background: color-mix(in srgb, var(--cc-warning) 28%, var(--cc-panel)); }
+  100% { background: transparent; }
+}
+.sg-paste-nudge-0 {
+  animation: sg-paste-nudge-0 1.2s ease-out;
+}
+.sg-paste-nudge-1 {
+  animation: sg-paste-nudge-1 1.2s ease-out;
 }
 
 /* Destination outline while moving cells. */
@@ -524,8 +669,8 @@
   opacity: 0.55;
 }
 
-/* Header sort affordance: after the label, shown on hover / focus, always on
-   the sorted column. */
+/* Header sort affordance: after the label, faint until the header is hovered
+   or the button focused, full on the sorted column. */
 .sg-grid .sg-sort-btn,
 .sg-grid .sg-sort-indicator {
   display: inline-flex;
@@ -543,7 +688,7 @@
 }
 .sg-grid .sg-sort-btn {
   cursor: pointer;
-  opacity: 0;
+  opacity: 0.45;
   transition: opacity 90ms ease-out;
 }
 .sg-grid .sg-header:hover .sg-sort-btn,
@@ -588,13 +733,45 @@
   border: 0;
   cursor: pointer;
 }
-.sg-context-menu button:hover:not(:disabled) {
+.sg-context-menu button:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--cc-accent);
   color: var(--cc-accent-on);
 }
 .sg-context-menu button:disabled {
   opacity: 0.45;
   cursor: default;
+}
+.sg-context-menu:focus {
+  outline: none;
+}
+.sg-context-menu button:focus-visible {
+  outline: none;
+  background: var(--cc-accent);
+  color: var(--cc-accent-on);
+}
+.sg-context-menu .sg-context-danger {
+  color: var(--cc-error);
+}
+.sg-context-menu .sg-context-danger:focus-visible,
+.sg-context-menu .sg-context-danger:hover:not(:disabled) {
+  background: var(--cc-error);
+}
+  color: var(--cc-panel);
+/* Off, with the reason under the name: the name dims, the reason stays readable. */
+.sg-context-menu button[aria-disabled="true"] {
+  cursor: default;
+  color: color-mix(in srgb, var(--cc-text-primary) 45%, var(--cc-panel));
+}
+.sg-context-label {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.sg-context-reason {
+  max-width: 200px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--cc-text-secondary);
 }
 .sg-context-menu .sg-shortcut {
   font-size: 11px;

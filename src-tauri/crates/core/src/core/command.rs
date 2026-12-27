@@ -62,6 +62,11 @@ pub enum Command {
         /// every entry written before it existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cave_section_id: Option<SectionId>,
+        /// Where station 0 goes in the plan (x, y in metres, as a drop on open
+        /// map space gives it), in the same undo step. Absent: the local
+        /// origin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        placement: Option<[f64; 2]>,
     },
     DeleteLine {
         line_id: LineId,
@@ -1283,7 +1288,7 @@ impl Command {
                 "Apply section colour to its lines".to_string()
             }
             Command::RepairIntegrity => "Repair integrity".to_string(),
-            Command::UpdateProjectSettings => "Update project settings".to_string(),
+            Command::UpdateProjectSettings => "Update Local settings".to_string(),
             Command::SetSurfaceElevation => "Set entrance elevation".to_string(),
         }
     }
@@ -1399,6 +1404,7 @@ mod tests {
                     direction: None,
                     shots: Vec::new(),
                     cave_section_id: None,
+                    placement: None,
                 },
                 true,
             ),
@@ -1912,6 +1918,7 @@ mod tests {
                     direction: Some(SurveyDirection::In),
                     shots: vec![shot_data.clone()],
                     cave_section_id: None,
+                    placement: None,
                 },
                 "Create line \"Main\"",
             ),
@@ -2165,6 +2172,7 @@ mod tests {
                 Command::ApplyCaveSectionColor { section_id: 3 },
                 "Apply section colour to its lines",
             ),
+            (Command::UpdateProjectSettings, "Update Local settings"),
         ];
 
         for (command, expected) in cases {

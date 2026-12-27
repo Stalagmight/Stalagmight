@@ -235,7 +235,7 @@ export function useStagedPaste(
     (row: DataGridRow, colKey: DataColumnKey): boolean => {
       if (!stage || paste?.applying) return false;
       const meta = DATA_COLUMN_BY_KEY.get(colKey);
-      if (row.kind === 'draft') return !!meta?.editable && (meta.appliesTo === 'both' || meta.appliesTo === row.slot);
+      if (row.kind === 'append') return !!meta?.editable && (meta.appliesTo === 'both' || meta.appliesTo === row.slot);
       const state = stage.cells.get(stageKey(row.key, colKey))?.state;
       return state === 'set' || state === 'same' || state === 'invalid';
     },
