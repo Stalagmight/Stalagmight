@@ -90,6 +90,26 @@ export function formatFixed(
   }).format(roundsToZero ? 0 : value);
 }
 
+/**
+ * A shot length with exactly `precision` decimals, except that a positive
+ * length those decimals would write as zero keeps its own digits: a tie of
+ * 0.001 m reads "0.001", never "0.0", which is what a zero-length shot reads
+ * (#917). Every table and panel that shows one shot's length uses this.
+ */
+export function formatLength(
+  value: number,
+  locale?: string,
+  precision: number = 1
+): string {
+  const text = formatFixed(value, locale, precision);
+  if (!(value > 0 && value < 1) || text !== formatFixed(0, locale, precision)) return text;
+  // 7 digits: a length read back from a float32 array carries noise past them.
+  return getCachedNumberFormat(getNumberLocale(locale), {
+    useGrouping: false,
+    maximumSignificantDigits: 7,
+  }).format(value);
+}
+
 export function formatPercent(
   value: number,
   locale?: string,

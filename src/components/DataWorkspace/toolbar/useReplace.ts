@@ -13,6 +13,7 @@ import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { isEditingBlockedNow } from '../../../hooks/useEditingBlocked';
 import { TOAST_KEYS } from '../../../utils/toastKeys';
+import { DATA_PASTE_ID, hasHeldPaste } from '../../../store/pastePreviewStore';
 import { formatNumber } from '../../../i18n/format';
 import type { DataModel } from '../DataModelContext';
 import type { DataCellEdit, DataLockReason, DataView } from '../types';
@@ -81,6 +82,11 @@ export function useReplace(view: DataView, model: DataModel, nav: FindNavigation
   );
 
   const blocked = useCallback(() => {
+    // A held paste is the edit in hand; its strip says how to finish it.
+    if (hasHeldPaste(DATA_PASTE_ID)) {
+      toast(t('grid.held.finishFirst'), 'warning');
+      return true;
+    }
     if (!modelRef.current.ctx.editingBlocked && !isEditingBlockedNow()) return false;
     toast(t('dataToolbar.replace.blocked'), 'warning');
     return true;

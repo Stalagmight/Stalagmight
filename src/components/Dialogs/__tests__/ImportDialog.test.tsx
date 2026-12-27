@@ -178,6 +178,81 @@ describe('ImportDialog create gate', () => {
   });
 });
 
+describe('ImportDialog keeps what a column refuses (#917)', () => {
+  const cell = (row: number, key: string) => byTestId(`new-line-cell-${row}-${key}`);
+  const blocker = () => byTestId('import-line-blocker').textContent;
+  const pasteAt = (row: number, key: string, text: string) => {
+    fireEvent.mouseDown(cell(row, key));
+    fireEvent.mouseUp(window);
+    fireEvent.paste(document.body.querySelector('[role="grid"]')!, { clipboardData: { getData: () => text } });
+  };
+  const typeOver = (value: string, commit: 'Enter' | 'click away' = 'Enter') => {
+    fireEvent.change(byTestId('new-line-cell-editor'), { target: { value } });
+    if (commit === 'Enter') fireEvent.keyDown(byTestId('new-line-cell-editor'), { key: 'Enter' });
+    else fireEvent.mouseDown(cell(0, 'comment'));
+  };
+
+  it('a pasted zero stays in its cell; the footer names row, column, text and rule', () => {
+    renderWithDrafts([draft(0, {})]);
+    pasteAt(0, 'length', '10\t90\t5\t6\n0\t95\t6\t7\n0.001\t100\t7\t7');
+    expect(cell(1, 'length')).toHaveClass('sg-cell-problem');
+    expect(cell(1, 'length')).toHaveTextContent('0');
+    expect(cell(2, 'length')).toHaveTextContent('0.001'); // a tie, not 0.0
+    expect(blocker()).toBe('Row 2, Len: "0". Length must be greater than 0. Go to cell');
+    expect(byTestId('import-line-create')).toBeDisabled();
+  });
+
+  it('Go to cell lands on it with the rule beside it; fixing it lets Create go', () => {
+    renderWithDrafts([draft(0, {})]);
+    pasteAt(0, 'length', '10\t90\t5\t6\n0\t95\t6\t7 m');
+    expect(blocker()).toContain('1 more cell to fix.');
+    fireEvent.click(byTestId('import-line-go-to-cell'));
+    expect(cell(1, 'length')).toHaveAttribute('data-active-cell', 'true');
+    expect(byTestId('new-line-cell-problem').textContent).toMatch(/Length must be greater than 0\..*For a tie, type 0\.001\./);
+    fireEvent.doubleClick(cell(1, 'length'));
+    expect(byTestId('new-line-cell-editor')).toHaveValue('0');
+    typeOver('4');
+    expect(blocker()).toBe('Row 2, Depth Out: "7 m". This is not a number. Go to cell');
+    fireEvent.doubleClick(cell(1, 'depth_out'));
+    typeOver('7');
+    expect(byTestId('import-line-create')).toBeEnabled();
+  });
+
+  it('a typed refusal explains itself, and is kept when the pointer goes on', () => {
+    renderWithDrafts([draft(0, { length: 5, azimuth_in: 1, azimuth_out: 1, depth_in: 1, depth_out: 1 })]);
+    fireEvent.doubleClick(cell(0, 'length'));
+    typeOver('0');
+    expect(byTestId('new-line-cell-editor')).toHaveValue('0');
+    expect(byTestId('new-line-cell-problem').textContent).toContain('Length must be greater than 0.');
+    typeOver('-1', 'click away');
+    expect(cell(0, 'length')).toHaveTextContent('-1');
+    expect(blocker()).toContain('Row 1, Len: "-1".');
+  });
+
+  it('one stray quote cannot put a whole clipboard into the footer', () => {
+    renderWithDrafts([draft(0, {})]);
+    pasteAt(0, 'length', `"x\n${'12\n'.repeat(5000)}`);
+    expect(blocker()!.length).toBeLessThan(140);
+    expect(blocker()).toContain('This is not a number.');
+  });
+
+  it('a pasted blank over a reading leaves it missing, as Delete does', () => {
+    renderWithDrafts([draft(0, { length: 5, azimuth_in: 1, azimuth_out: 1, depth_in: 1, depth_out: 1 })]);
+    pasteAt(0, 'length', '\t20');
+    expect(cell(0, 'length')).toHaveClass('sg-cell-missing');
+    expect(blocker()).toContain('Row 1 is missing required values');
+  });
+
+  it('Delete clears it, and a row holding only refused text is not blank', () => {
+    renderWithDrafts([draft(0, {})]);
+    pasteAt(0, 'kind', 'x');
+    expect(blocker()).toBe('Row 1, J/R: "x". Use J, R or leave it empty. Go to cell');
+    expect(byTestId('import-line-create')).toBeDisabled();
+    fireEvent.keyDown(document.body.querySelector('[role="grid"]')!, { key: 'Delete' });
+    expect(blocker()?.trim()).toBe('Enter at least one shot to create a line.');
+  });
+});
+
 describe('ImportDialog J/R cell', () => {
   const complete = { length: 10, azimuth_in: 90, azimuth_out: 90, depth_in: 0, depth_out: 1 };
 

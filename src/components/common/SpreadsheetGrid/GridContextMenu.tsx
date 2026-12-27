@@ -24,10 +24,11 @@ export interface GridContextMenuProps {
   toRow: number;
   testIdPrefix: string;
   onCopy: () => void;
-  onCut: () => void;
+  /** Absent (like Fill down) while a held paste is open. */
+  onCut?: () => void;
   onPaste: () => void;
   onClear: () => void;
-  onFillDown: () => void;
+  onFillDown?: () => void;
   onInsertRows?: (beforeIndex: number, count: number) => void;
   deleteKeyRemovesRows?: boolean;
   onDeleteRows?: (fromRow: number, toRow: number) => boolean | void;
@@ -80,10 +81,12 @@ export function GridContextMenu({
         {labels.copy(shapeSuffix)}
         <span className="sg-shortcut">{labels.shortcutCopy}</span>
       </button>
-      <button type="button" data-testid={`${testIdPrefix}-context-cut`} onClick={act(onCut)}>
-        {labels.cut(shapeSuffix)}
-        <span className="sg-shortcut">{labels.shortcutCut}</span>
-      </button>
+      {onCut && (
+        <button type="button" data-testid={`${testIdPrefix}-context-cut`} onClick={act(onCut)}>
+          {labels.cut(shapeSuffix)}
+          <span className="sg-shortcut">{labels.shortcutCut}</span>
+        </button>
+      )}
       <button type="button" data-testid={`${testIdPrefix}-context-paste`} onClick={act(onPaste)}>
         {labels.paste}
         <span className="sg-shortcut">{labels.shortcutPaste}</span>
@@ -122,14 +125,12 @@ export function GridContextMenu({
         {labels.clear(shapeSuffix)}
         {!deleteKeyRemovesRows && <span className="sg-shortcut">{labels.shortcutClear}</span>}
       </button>
-      <button
-        type="button"
-        data-testid={`${testIdPrefix}-context-fill-down`}
-        onClick={act(onFillDown)}
-      >
-        {labels.fillDown}
-        <span className="sg-shortcut">{labels.shortcutFillDown}</span>
-      </button>
+      {onFillDown && (
+        <button type="button" data-testid={`${testIdPrefix}-context-fill-down`} onClick={act(onFillDown)}>
+          {labels.fillDown}
+          <span className="sg-shortcut">{labels.shortcutFillDown}</span>
+        </button>
+      )}
       {extraItems.length > 0 && <div className="sg-context-sep" />}
       {extraItems.map((item, index) => (
         // Index-keyed: two host entries may share a label.

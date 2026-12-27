@@ -15,7 +15,9 @@
  */
 import type { CellEdit } from '../common/SpreadsheetGrid/types';
 import type { Station, StationRef } from '../../types/project';
-import type { CommandResult } from '../../types/commands';
+import type { BatchCommand, CommandResult } from '../../types/commands';
+import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
+import { askShownIdentity } from '../Dialogs/askShownIdentity';
 import { editNeedsOwnerPrompt } from '../Dialogs/ShownIdentityPrompt';
 import { stationRenameToSend } from './dataTableStationColumns';
 
@@ -53,42 +55,45 @@ export function planStationGridEdits(edits: readonly CellEdit[], rows: readonly 
 export interface StationEditActions {
   setStationName: (ref: StationRef, name: string) => Promise<CommandResult>;
   updateStationComment: (ref: StationRef, comment: string | null) => Promise<CommandResult>;
+  executeBatch: (commands: BatchCommand[]) => Promise<CommandResult>;
 }
 
-/** Send `edits` one by one, in order (the commands have no batch form). */
-export async function applyStationGridEdits(edits: readonly StationGridEdit[], actions: StationEditActions): Promise<void> {
-  for (const edit of edits) {
-    if (edit.kind === 'name') {
-      if (edit.value) await actions.setStationName(edit.stationRef, edit.value);
-    } else {
-      await actions.updateStationComment(edit.stationRef, edit.value);
-    }
-  }
+/** Send `edits` as one undo step, written whole or not at all: a lone edit as
+ *  its own command, so the history names it, more as one batch. */
+async function sendStationGridEdits(edits: readonly StationGridEdit[], actions: StationEditActions): Promise<boolean> {
+  const [only] = edits;
+  const lone = edits.length === 1 && only;
+  const result = await (lone
+    ? only.kind === 'name'
+      ? actions.setStationName(only.stationRef, only.value ?? '')
+      : actions.updateStationComment(only.stationRef, only.value)
+    : actions.executeBatch(
+        edits.map((e): BatchCommand =>
+          e.kind === 'name'
+            ? { type: 'set_station_name', station_ref: e.stationRef, name: e.value ?? '' }
+            : { type: 'set_station_comment', station_ref: e.stationRef, comment: e.value },
+        ),
+      ));
+  return result.success;
 }
 
 /**
  * Commit `edits` (one grid commit): at once when none needs the prompt;
  * else through the prompt, one for a lone edit (`stationRef`, `kind`,
- * `value`, as before) and one listing every station for a batch (`edits`:
- * all of them, sent together on going on). Returns whether it asked: the
- * grid then keeps its cursor on the edited cell while the prompt is open
- * (RS-FX8, N6).
+ * `value`) and one listing every station for a batch (`edits`). `asked` lets
+ * the grid keep its cursor on the edited cell while the prompt is open (RS-FX8,
+ * N6); `written` settles once the edits are in, or were refused or cancelled.
+ * Null when there is nothing to send.
  */
 export function commitStationGridEdits(
   edits: readonly StationGridEdit[],
-  openDialog: (dialog: string, data: Record<string, unknown>) => void,
   actions: StationEditActions,
-): boolean {
-  if (edits.length === 0) return false;
-  if (!edits.some((e) => e.ask)) {
-    void applyStationGridEdits(edits, actions);
-    return false;
-  }
+): { asked: boolean; written: Promise<boolean> } | null {
   const [only] = edits;
-  if (edits.length === 1 && only) {
-    openDialog('shown-identity-edit', { stationRef: only.stationRef, kind: only.kind, value: only.value });
-    return true;
-  }
-  openDialog('shown-identity-edit', { edits: [...edits] });
-  return true;
+  if (!only) return null;
+  if (!edits.some((e) => e.ask)) return { asked: false, written: sendStationGridEdits(edits, actions) };
+  const answer = askShownIdentity(
+    edits.length === 1 ? { stationRef: only.stationRef, kind: only.kind, value: only.value } : { edits: [...edits] },
+  );
+  return { asked: true, written: answer.then((go) => go && !isEditingBlockedNow() && sendStationGridEdits(edits, actions)) };
 }

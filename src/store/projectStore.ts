@@ -1,4 +1,5 @@
 import { confirmWorkspaceDrafts } from '../utils/workspaceDrafts';
+import { stepHeldPaste } from './pastePreviewStore';
 import { autoAcquireSpeleoLock, useSpeleoReadOnlyNotice } from '../utils/autoAcquireSpeleoLock';
 import { AUTOSAVE_FAILURE_CLEARED, createSaveProjectAction, type SaveProjectOptions } from './projectSaveActions';
 import { runDeduplicatedProjectLoad } from '../utils/projectLoadRequests';
@@ -1883,12 +1884,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     );
   },
 
-  // Undo/Redo
+  // Undo/Redo. Over a table that holds a paste they step through the paste.
   undo: async () =>
-    executeUndoRedo('undo', undefined, { purpose: 'undo last action' }, TOAST_KEYS.UNDO_FAILED, false),
+    stepHeldPaste('undo') ? emptyCommandResult(true) : executeUndoRedo('undo', undefined, { purpose: 'undo last action' }, TOAST_KEYS.UNDO_FAILED, false),
 
   redo: async () =>
-    executeUndoRedo('redo', undefined, { purpose: 'redo last undone action' }, TOAST_KEYS.REDO_FAILED, false),
+    stepHeldPaste('redo') ? emptyCommandResult(true) : executeUndoRedo('redo', undefined, { purpose: 'redo last undone action' }, TOAST_KEYS.REDO_FAILED, false),
 
   undoTo: async (index: number) =>
     executeUndoRedo('undo_to', { index }, { purpose: 'undo to history index', fields: { index } }, TOAST_KEYS.UNDO_FAILED, true),

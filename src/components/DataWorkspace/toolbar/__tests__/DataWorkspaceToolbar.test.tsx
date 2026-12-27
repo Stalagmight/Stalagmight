@@ -22,6 +22,8 @@ import type { DataColumnKey } from '../../types';
 import { useUIStore } from '../../../../store/uiStore';
 import { useProjectStore } from '../../../../store/projectStore';
 import { buildEditCommands } from '../../model/edits';
+import { DATA_PASTE_ID, setHeldPaste } from '../../../../store/pastePreviewStore';
+import { openPastePreview } from '../../../common/SpreadsheetGrid/pastePreview';
 import { Harness, makeModel, resetStore, LINES } from './harness';
 
 const store = () => useDataWorkspaceStore.getState();
@@ -183,6 +185,23 @@ describe('replace', () => {
     await waitFor(() =>
       expect(useUIStore.getState().toasts.map((x) => x.message)).toContain('Replaced 3'),
     );
+  });
+
+  it('waits while Data holds a paste, and says what to finish first', async () => {
+    const at = { row: 0, colKey: 'length' };
+    useProjectStore.setState({ project: {} as never, projectOpenGeneration: 1 });
+    act(() => setHeldPaste(DATA_PASTE_ID, openPastePreview([], String, { selection: { anchor: at, focus: at, active: at }, top: 0, left: 0 })));
+    renderToolbar();
+    act(() => store().setSearch({ replaceOpen: true, replacement: 'x' }));
+    await typeQuery('sump');
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('of 3'));
+    fireEvent.click(screen.getByTestId('data-replace-all'));
+    fireEvent.click(screen.getByTestId('data-replace-one'));
+    expect(screen.queryByTestId('data-replace-confirm')).toBeNull();
+    expect(useUIStore.getState().toasts.map((x) => x.message)).toContain('Finish this paste first: Paste or Cancel.');
+    expect(executeBatch).not.toHaveBeenCalled();
+    act(() => setHeldPaste(DATA_PASTE_ID, null));
+    useProjectStore.setState({ project: null });
   });
 
   it('a pending Replace all confirmation is dropped when the matches change', async () => {

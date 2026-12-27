@@ -28,7 +28,7 @@ import { BackendProse } from '../common/Prose';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { findLineById, findStation, getLineDepthRange, getStationDepthRange, hasStation } from '../../utils/findStation';
 import { getDeleteShotDialog } from '../../utils/contextMenuHelpers';
-import { formatFixed, formatPercent, formatNumber, formatDate } from '../../i18n/format';
+import { formatFixed, formatLength, formatPercent, formatNumber, formatDate } from '../../i18n/format';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
 import { setSource, trackContextMenuAction } from '../../utils/telemetry';
@@ -1019,7 +1019,7 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
         <div className="space-y-3">
           <DetailRow label={t('detailPanel.labels.shot')} value={shotLabel} testId="shot-detail-label" />
           <DetailRow label={t('detailPanel.labels.section')} value={lineName} />
-          <DetailRow label={t('detailPanel.labels.length')} value={`${formatFixed(shot.length, undefined, precision.length)} ${t('common.units.meters')}`} />
+          <DetailRow label={t('detailPanel.labels.length')} value={`${formatLength(shot.length, undefined, precision.length)} ${t('common.units.meters')}`} />
           <DetailRow label={t('detailPanel.labels.azimuthIn')} value={`${formatFixed(shot.azimuth_in, undefined, precision.azimuth)}°`} />
           <DetailRow label={t('detailPanel.labels.azimuthOut')} value={`${formatFixed(shot.azimuth_out, undefined, precision.azimuth)}°`} />
           <DetailRow label={t('detailPanel.labels.depthIn')} value={`${formatFixed(shot.depth_in, undefined, precision.depth)} ${t('common.units.meters')}`} />

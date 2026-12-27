@@ -56,6 +56,8 @@ export const TOAST_KEYS = {
 
   // Data table
   SHOT_EDITOR_PASTE: 'shot-editor-paste',
+  /** A table with a held paste left the screen (#917). */
+  PASTE_WAITING: 'paste-waiting',
   DATA_TABLE_PASTE: 'data-table-paste',
   DATA_TABLE_DELETE: 'data-table-delete',
   DATA_TABLE_VIEW_SAVE: 'data-table-view-save',

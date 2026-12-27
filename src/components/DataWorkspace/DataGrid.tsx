@@ -7,8 +7,8 @@ import { currentProse } from '../../hooks/useProse';
  * the line named in the header corner once its header scrolls away,
  * focus requests (scrollTo) and keeping the active row across rebuilds,
  * a station's link chips spanning the shown shot-only columns (or counted in
- * the gutter when none is shown), context-menu actions, the header menu, and
- * the selection summary.
+ * the gutter when none is shown), context-menu actions, the header menu, the
+ * held paste (`useHeldPaste`), and the selection summary.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -16,7 +16,10 @@ import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
 import type { CellMarks, GridExtraMenuItem, GridScrollRequest } from '../common/SpreadsheetGrid/types';
 import { useGridLabels } from '../../hooks/useGridLabels';
+import { useHeldPaste } from '../../hooks/useHeldPaste';
+import { Prose } from '../common/Prose';
 import { useUIStore } from '../../store/uiStore';
+import { DATA_PASTE_ID } from '../../store/pastePreviewStore';
 import { useDataWorkspaceStore } from './store';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY, type DataColumnDef, type DataColumnKey, type DataRow, type DataView, type SearchColKey } from './types';
 import type { DataWorkspaceModel } from './useDataWorkspaceModel';
@@ -29,7 +32,7 @@ import { stationLinkItems } from './model/linkItems';
 import { constrainDataColumnOrder, shotBlockSpan } from './model/columnGroups';
 import { StationLinkChips } from './StationLinkChips';
 import { orderColumns } from './model/search';
-import { isEntityRow, parseRowKey, lineRowKey } from './model/rows';
+import { heldRowId, isEntityRow, parseRowKey, lineRowKey } from './model/rows';
 import { DataRowLabel, DATA_GUTTER_WIDTH, GUTTER_RAIL_LANE, type RevealReason } from './DataRowLabel';
 import { DataLineCorner, DataLineHeader } from './DataLineHeader';
 import { DataHeaderMenu, type HeaderMenuState } from './DataHeaderMenu';
@@ -97,12 +100,12 @@ export function focusTargetKey(
   return rows.find((r) => r.lineId === parsed.lineId)?.key ?? null;
 }
 
-/** A row named in a toast's sentence, with its line. */
+/** A row named in a sentence that has said its line. */
 function rowProse(row: DataRow): string {
   const prose = currentProse();
   if (row.kind === 'line') return prose.line(row.lineId);
-  if (row.kind === 'shot') return prose.shotAt(row.lineId, row.shotIndex, true);
-  return prose.station({ line_id: row.lineId, station_index: row.stationIndex }, true);
+  if (row.kind === 'shot') return prose.shotAt(row.lineId, row.shotIndex);
+  return prose.station({ line_id: row.lineId, station_index: row.stationIndex });
 }
 
 let scrollNonce = 0;
@@ -120,10 +123,12 @@ interface Props {
   editing: DataEditing;
   tint: DataTint;
   partners: ReadonlySet<string>;
+  /** Rows a held paste writes, on screen whatever the filters say. */
+  pasteRowKeys: readonly string[];
   onSelectionSummary: (summary: SelectionSummary | null) => void;
 }
 
-export function DataGrid({ model, view, height, narrow, nav, editing, tint, partners, onSelectionSummary }: Props) {
+export function DataGrid({ model, view, height, narrow, nav, editing, tint, partners, pasteRowKeys, onSelectionSummary }: Props) {
   const { t } = useTranslation();
   const { ctx } = model;
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -200,6 +205,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
   const rowsVersion = useMemo(() => rowsVersionOf(view.rows), [view.rows]);
   const collapsed = useMemo(() => new Set(collapsedLines), [collapsedLines]);
   const navRevealed = useMemo(() => new Set(revealRowKeys), [revealRowKeys]);
+  const pasteRows = useMemo(() => new Set(pasteRowKeys), [pasteRowKeys]);
 
   // ── Focus requests + keeping the active row across rebuilds ─────────────
   const lastActive = useRef<{ key: string; idx: number; colKey: string } | null>(null);
@@ -323,8 +329,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [tint],
   );
   const revealReason = useCallback(
-    (row: DataRow): RevealReason => (navRevealed.has(row.key) ? 'nav' : view.revealedRowKeys.has(row.key) ? 'search' : null),
-    [navRevealed, view.revealedRowKeys],
+    (row: DataRow): RevealReason => {
+      if (navRevealed.has(row.key)) return 'nav';
+      if (!view.revealedRowKeys.has(row.key)) return null;
+      return pasteRows.has(row.key) ? 'paste' : 'search';
+    },
+    [navRevealed, view.revealedRowKeys, pasteRows],
   );
   const rowClassName = useCallback(
     (row: DataRow) => {
@@ -490,15 +500,21 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         line: currentProse().line(row.lineId), count,
       })),
       required: () => warn(t('dataWorkspace.required')),
-      invalid: (row: DataRow, key: string, reason: string | null, locked: boolean) => {
-        warn(t('dataWorkspace.rejected', {
-          row: t(`dataWorkspace.rejectedRow.${row.kind}`, { name: rowProse(row) }),
-          column: t(`dataWorkspace.headers.${key}`),
-          reason: reason ?? t(locked ? 'dataWorkspace.lockedTarget' : 'dataWorkspace.invalidValue'),
-        }));
-      },
     };
   }, [t]);
+
+  const heldPaste = useHeldPaste(DATA_PASTE_ID, () => t('grid.held.waitingData'));
+  const heldRowIdAt = useCallback((i: number) => heldRowId(ctx.data, viewRows[i]!), [ctx.data, viewRows]);
+  const describePaste = useCallback(
+    (from: number, to: number) => {
+      const [first, last] = [viewRows[from], viewRows[to]];
+      if (!first || !last) return null;
+      const line = currentProse().line(first.lineId);
+      const names = { line, from: rowProse(first), to: rowProse(last) };
+      return <Prose text={t(first === last ? 'dataWorkspace.pasteWhereOne' : 'dataWorkspace.pasteWhere', names)} />;
+    },
+    [viewRows, t],
+  );
 
   return (
     <div ref={containerRef} className="h-full w-full" onKeyDownCapture={editing.onKeyDownCapture}>
@@ -533,6 +549,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
         onEdit={editing.onEdit}
         onBatchEdit={editing.onBatchEdit}
         recordPolicy={recordPolicy}
+        pastePreview={{ ...heldPaste, describe: describePaste, rowId: heldRowIdAt }}
         onPasteReport={editing.onPasteReport}
         onActiveCellChange={onActiveCellChange}
         onRowHover={onRowHover}

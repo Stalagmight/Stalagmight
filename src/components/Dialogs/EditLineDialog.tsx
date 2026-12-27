@@ -11,7 +11,7 @@ import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import { getThemeColor } from '../../utils/themeColors';
 import { ShotTableEditor, type EditableShot } from '../common/ShotTableEditor';
-import { blankEditableShot } from '../common/editableShot';
+import { blankEditableShot, type EditableShotValue } from '../common/editableShot';
 import { validateEditableShot } from '../../utils/validation';
 import { isBlankNewShot, isShotComplete } from '../common/editableShotStatus';
 import { EDITABLE_AZIMUTH_AVG_KEY } from '../common/editableShotColumns';
@@ -138,7 +138,7 @@ export default function EditLineDialog() {
     }
   }, [line]);
 
-  const handleShotChange = useCallback((index: number, field: keyof EditableShot, value: number | string | boolean | null) => {
+  const handleShotChange = useCallback((index: number, field: keyof EditableShot, value: EditableShotValue) => {
     setShots(prev => {
       const updated = [...prev];
       const shot = updated[index];
@@ -190,9 +190,12 @@ export default function EditLineDialog() {
   const incompleteRows = useMemo(() => {
     const rows: number[] = [];
     let visible = 0;
-    for (const shot of shots) {
-      if (shot.isDeleted) continue;
+    for (const row of shots) {
+      if (row.isDeleted) continue;
       visible += 1;
+      // A shot saved with no length (an old import) keeps it until it is
+      // corrected: it must not stop every other edit of its line (#917).
+      const shot = keepsSavedLength(row, line?.shots) ? { ...row, length: 1 } : row;
       // A row added and then left empty is nothing at all: it blocks nothing and
       // is dropped from the save below. Only a row holding SOMETHING can be
       // incomplete.
@@ -215,7 +218,7 @@ export default function EditLineDialog() {
       }
     }
     return rows;
-  }, [shots]);
+  }, [shots, line]);
 
   const getShotKey = useCallback((shot: EditableShot): string => {
     if (shot.tempId !== undefined) return `t:${shot.tempId}`;
@@ -433,7 +436,8 @@ export default function EditLineDialog() {
           const result = await updateShot(lineId, shot.id, {
             azimuth_in: shot.azimuth_in,
             azimuth_out: shot.azimuth_out,
-            length: shot.length,
+            // Not a length nobody changed: a saved zero would be refused.
+            ...(shot.length === original.length ? {} : { length: shot.length }),
             depth_in: shot.depth_in,
             depth_out: shot.depth_out,
             pitch_in: shot.pitch_in,
@@ -778,6 +782,12 @@ export function isEditLineDirty(state: EditLineDirtyState, line: Line): boolean 
       return original !== undefined && hasChanges(original, s);
     })
   );
+}
+
+/** The row still has the unusable (zero) length its saved shot has. */
+function keepsSavedLength(row: EditableShot, saved: readonly Shot[] | undefined): boolean {
+  if (row.isNew || row.length > 0) return false;
+  return saved?.find((s) => s.id === row.id)?.length === row.length;
 }
 
 function hasChanges(original: Shot, current: EditableShot): boolean {

@@ -17,10 +17,15 @@ vi.mock('@tanstack/react-virtual', () => ({
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../utils/ipc', () => ({ invokeIpc: invokeIpcMock }));
-const blocked = vi.hoisted(() => ({ value: false }));
+const blocked = vi.hoisted(() => ({ value: false, notified: 0 }));
 vi.mock('../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => blocked.value,
   isEditingBlockedNow: () => blocked.value,
+  useEditingBlockedNotice: () => (blocked.value ? 'This view is read-only.' : null),
+  notifyIfEditingBlocked: () => {
+    if (blocked.value) blocked.notified += 1;
+    return blocked.value;
+  },
 }));
 
 import '../../../i18n';
@@ -32,6 +37,7 @@ import { useDataWorkspaceStore } from '../store';
 import { resetDataWorkspaceViewPersistenceForTests } from '../useDataWorkspaceViewPersistence';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
+import { DATA_PASTE_ID, hasHeldPaste, usePastePreviewStore } from '../../../store/pastePreviewStore';
 import { defaultConfig, type Config } from '../../../types/config';
 import { makeCtx, makeData, makeProject, WARNINGS } from './dataFixtures';
 import { DataLineHeader } from '../DataLineHeader';
@@ -595,6 +601,125 @@ describe('DataWorkspace editing', () => {
       { type: 'update_shot', line_id: 1, shot_id: 103, updates: { length: 8.25 } },
       { type: 'update_shot', line_id: 1, shot_id: 104, updates: { length: 6.5 } },
     ]);
+  });
+
+  describe('a paste with a value it cannot write (#917)', () => {
+    const strip = () => screen.queryByTestId('data-grid-paste-strip');
+    const cellText = (id: string) => screen.getByTestId(id).textContent;
+    const editor = () => screen.getByTestId('data-grid-cell-editor');
+    const typeOver = (draft: string) => {
+      fireEvent.change(editor(), { target: { value: draft } });
+      fireEvent.keyDown(editor(), { key: 'Enter' });
+    };
+    beforeEach(() => {
+      usePastePreviewStore.setState({ held: {}, shown: null });
+      actions.executeBatch.mockImplementation(() => Promise.resolve({ success: true }));
+    });
+
+    it('is held: no command leaves, the strip says where, and one batch writes it once fixed', async () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3.2\t80\n0\t90');
+      expect(actions.executeBatch).not.toHaveBeenCalled();
+      expect(screen.getByTestId('data-grid-paste-summary')).toHaveTextContent(
+        /Paste preview, nothing saved yet\..*Main.*, .*0 → A1.* to .*A1 → 2.*: 4 values, 1 to fix\./,
+      );
+      expect(screen.getByTestId('data-grid-cell-problem')).toHaveTextContent(/Length must be greater than 0\.\s*For a tie, type 0\.001\.\s*Keep 6\.5/);
+      typeOver('0.001');
+      expect(cellText('data-cell-sh-1-2-length')).toBe('0.001'); // never 0.0
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('data-grid-paste-apply'));
+      });
+      expect(actions.executeBatch).toHaveBeenCalledTimes(1);
+      const sent = actions.executeBatch.mock.calls[0]![0] as { shot_id: number; updates: Record<string, number> }[];
+      expect(sent.map((c) => [c.shot_id, c.updates.length])).toEqual([[101, 3.2], [102, 0.001]]);
+      expect(strip()).toBeNull();
+    });
+
+    it('stays when the backend refuses the batch', async () => {
+      actions.executeBatch.mockImplementation(() => Promise.resolve({ success: false }));
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', 'x');
+      typeOver('3');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('data-grid-paste-apply'));
+      });
+      expect(strip()).not.toBeNull();
+      expect(cellText('data-cell-sh-1-1-length')).toBe('3.0');
+    });
+
+    it('whole shots, Length to Comment, land on the shots past the stations between them', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3\t10\t1\t2\t1\t1\t1\t1\t\tsilty\n4\t20\t2\t3\t1\t1\t1\t1\tJ\tlow');
+      expect(strip()).toBeNull();
+      const sent = actions.executeBatch.mock.calls[0]![0] as { type: string; shot_id?: number; updates?: { comment?: string } }[];
+      expect(sent.map((c) => [c.type, c.shot_id, c.updates?.comment])).toEqual([
+        ['update_shot', 101, 'silty'],
+        ['update_shot', 102, 'low'],
+      ]);
+    });
+
+    it('a frozen shot stops the paste, says so, and keeps its readings', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-3-1-length', '99');
+      expect(screen.getByTestId('data-grid-cell-problem')).toHaveTextContent('Geometry locked');
+      fireEvent.click(screen.getByTestId('data-grid-cell-problem-keep'));
+      expect(screen.getByTestId('data-grid-paste-apply')).toHaveTextContent('Close, nothing to paste');
+    });
+
+    it('filters, search and collapse never hide a row it writes', () => {
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3\nx');
+      act(() => useDataWorkspaceStore.setState({ collapsedLines: [1] }));
+      expect(rowIds().filter((id) => id.includes('-1-'))).toEqual(['data-row-sh-1-1', 'data-row-sh-1-2']);
+      expect(screen.getByTestId('data-row-revealed-sh-1-1')).toHaveAttribute('title', 'Shown because your paste changes it');
+      act(() => useDataWorkspaceStore.setState({ collapsedLines: [], filters: { ...useDataWorkspaceStore.getState().filters, lineIds: [2] } }));
+      expect(cellText('data-cell-sh-1-2-length')).toBe('x');
+      act(() => useDataWorkspaceStore.getState().setSort({ colKey: 'length', dir: 'desc' }));
+      expect(cellText('data-cell-sh-1-1-length')).toBe('3.0');
+    });
+
+    it('survives leaving Data, saying it is still open', async () => {
+      const { unmount } = render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', 'x');
+      await act(async () => unmount());
+      expect(useUIStore.getState().toasts.map((toast) => toast.message)).toEqual(['Your paste is still open in Data. It is not saved yet.']);
+      expect(hasHeldPaste(DATA_PASTE_ID)).toBe(true);
+      render(<DataWorkspace />);
+      expect(cellText('data-cell-sh-1-1-length')).toBe('x');
+    });
+
+    it('a row copied out and back changes nothing, whatever the display rounded', () => {
+      const data = makeData();
+      data.shotAzimuthIn[0] = 45.04; // drawn "45.0"
+      data.shotLength[0] = 8.273;
+      useProjectStore.setState({ surveyData: data });
+      useDataWorkspaceStore.setState({ hiddenColumns: [] });
+      render(<DataWorkspace />);
+      const cols = ['length', 'azimuth', 'azimuth_in', 'azimuth_out'];
+      const shown = cols.map((k) => cellText(`data-cell-sh-1-1-${k}`));
+      for (const [i, k] of cols.entries()) pasteAt(`data-cell-sh-1-1-${k}`, shown[i]!);
+      expect(strip()).toBeNull();
+      expect(actions.executeBatch).not.toHaveBeenCalled();
+    });
+
+    it('in a read-only view a paste is refused with the reason, not held', () => {
+      blocked.value = true;
+      render(<DataWorkspace />);
+      pasteAt('data-cell-sh-1-1-length', '3');
+      expect(blocked.notified).toBeGreaterThan(0);
+      expect(strip()).toBeNull();
+      expect(actions.executeBatch).not.toHaveBeenCalled();
+    });
+  });
+
+  it('a typed zero stays in its editor with the rule and a way out', () => {
+    render(<DataWorkspace />);
+    typeInto('data-cell-sh-1-1-length', '0');
+    expect(screen.getByTestId('data-grid-cell-editor')).toHaveValue('0');
+    expect(screen.getByTestId('data-grid-cell-problem')).toHaveTextContent(
+      /Length must be greater than 0\.\s*For a tie, type 0\.001\. Esc keeps 8\.3\./,
+    );
+    expect(actions.updateShot).not.toHaveBeenCalled();
   });
 
   it('never edits while blocked, and says why', () => {

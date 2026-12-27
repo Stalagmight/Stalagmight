@@ -47,7 +47,12 @@ const NAME_LEFT = GUTTER_RAIL_LANE + 4;
 /** Left inset of a line's colour dot centred over the rail's lane. */
 export const LINE_DOT_LEFT = GUTTER_STRIPE + RAIL_LANE - 5;
 
-export type RevealReason = 'search' | 'nav' | null;
+export type RevealReason = 'search' | 'nav' | 'paste' | null;
+const REVEALED_BECAUSE = {
+  search: 'dataWorkspace.gutter.revealedSearch',
+  nav: 'dataWorkspace.gutter.revealedNav',
+  paste: 'dataWorkspace.gutter.revealedPaste',
+} as const;
 
 interface Props {
   row: DataRow;
@@ -290,7 +295,7 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, nav, nameMarks, gutt
       {revealed && (
         <span
           className="mr-0.5 flex shrink-0 items-center text-accent"
-          title={t(revealed === 'search' ? 'dataWorkspace.gutter.revealedSearch' : 'dataWorkspace.gutter.revealedNav')}
+          title={t(REVEALED_BECAUSE[revealed])}
           data-testid={`data-row-revealed-${part}`}
         >
           <EyeIcon size={11} />

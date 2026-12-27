@@ -1,7 +1,7 @@
 import { useState, useCallback, useEffect, useMemo, useReducer, useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { blockedByIncompleteShots, countIncompleteShots } from '../common/incompleteShots';
-import { blankEditableShot } from '../common/editableShot';
+import { blankEditableShot, type EditableShotValue } from '../common/editableShot';
 import { isEmittedShot, emittedBefore } from '../common/emittedShots';
 import { reanchorAfterRunDelete, reanchorStation } from '../../utils/stationReanchor';
 import { DialogWrapper } from './DialogWrapper';
@@ -149,7 +149,7 @@ interface ShotEditState {
 
 type ShotEditAction =
   /** One cell of one row, at a FULL-array index (deleted rows included). */
-  | { type: 'edit'; index: number; field: keyof EditableShot; value: number | string | boolean | null }
+  | { type: 'edit'; index: number; field: keyof EditableShot; value: EditableShotValue }
   /** `count` blank rows at a full-array index, or appended at `'end'`. One
    *  action however many rows: asked row by row, a host that rebuilds from a
    *  snapshot overwrites its own earlier inserts. */
@@ -648,7 +648,7 @@ export default function ZeroDatumConfigDialog({
   // always addresses the current, post-edit station order - and the editor's
   // per-cell fan-out cannot shift it more than once for one row.
   const handleShotChange = useCallback(
-    (index: number, field: keyof EditableShot, value: number | string | boolean | null) => {
+    (index: number, field: keyof EditableShot, value: EditableShotValue) => {
       dispatch({ type: 'edit', index, field, value });
     },
     []

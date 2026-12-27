@@ -8,7 +8,9 @@ import { ExpandIcon, ShrinkIcon } from '../common/icons';
 import { DialogWrapper } from './DialogWrapper';
 import type { Shot, LineData, ShotData } from '../../types/project';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
-import type { CellEdit } from '../common/SpreadsheetGrid/types';
+import type { CellEdit, GridScrollRequest } from '../common/SpreadsheetGrid/types';
+import { bareHeader, quoted, refusalOf } from '../common/SpreadsheetGrid/gridPastePlan';
+import { usePasteReportToast } from '../SingleSystemView/usePasteReportToast';
 import {
   type ShotDraft,
   materializeDraft,
@@ -30,6 +32,7 @@ import {
   insertBlankRows,
   moveRows,
   normalizeAngleFamilies,
+  refusedCells,
   reorderForAngleMode,
   summarizeSubmit,
 } from './newLineRows';
@@ -332,21 +335,12 @@ export default function ImportDialog() {
     [applyGridEdits]
   );
 
-  // What the grid could not fully apply (columns clipped past the last one,
-  // cells rejected as read-only or out of range) - the same report the data
-  // table surfaces, rather than a paste that silently lands short.
-  const onPasteReport = useCallback(
-    ({ written, clipped, skipped }: { written: number; clipped: number; skipped: number }) => {
-      const parts: string[] = [];
-      if (written > 0) parts.push(t('dataTable.pasteReport.written', { count: written }));
-      if (clipped > 0) parts.push(t('dataTable.pasteReport.clipped', { count: clipped }));
-      if (skipped > 0) parts.push(t('dataTable.pasteReport.skipped', { count: skipped }));
-      if (parts.length > 0) {
-        const kind = clipped > 0 || skipped > 0 ? 'warning' : 'success';
-        showToast(parts.join(' \u00b7 '), TOAST_KEYS.NEW_LINE_PASTE, kind);
-      }
-    },
-    [t, showToast]
+  // Columns clipped past the last one: a paste must not silently land short.
+  // Text a column refuses is kept in its cell instead (`refusedText`).
+  const onPasteReport = usePasteReportToast(TOAST_KEYS.NEW_LINE_PASTE);
+  const refusedText = useCallback(
+    (_row: Shot, rowIndex: number, colKey: string) => drafts[rowIndex]?.refused?.[colKey],
+    [drafts]
   );
 
   const onInsertRows = useCallback(
@@ -435,19 +429,47 @@ export default function ImportDialog() {
   );
 
   const submit = useMemo(() => summarizeSubmit(drafts), [drafts]);
+  // The first cell holding text its column refused, in words, and the way there.
+  const refused = useMemo(() => refusedCells(drafts), [drafts]);
+  const firstRefused = refused[0];
+  const refusal = useMemo(() => {
+    const column = columns.find((c) => c.key === firstRefused?.colKey);
+    if (!firstRefused || !column) return null;
+    const words = t('newSection.refused', {
+      row: firstRefused.row + 1,
+      column: bareHeader(column.header),
+      text: quoted(firstRefused.text),
+      reason: refusalOf(column, rows[firstRefused.row]!, firstRefused.text, numberLocale, gridLabels),
+    });
+    return refused.length > 1 ? `${words} ${t('newSection.refusedMore', { count: refused.length - 1 })}` : words;
+  }, [refused, firstRefused, columns, rows, numberLocale, gridLabels, t]);
+  const [scrollTo, setScrollTo] = useState<GridScrollRequest | null>(null);
+  const goToRefused = () => {
+    if (!firstRefused) return;
+    const { row, colKey } = firstRefused;
+    // The column may have been hidden, or its angle switched, since.
+    if (hiddenColumns.has(colKey)) {
+      const family = (['azimuth', 'pitch'] as const).find((f) => colKey.startsWith(f));
+      if (colKey === AZIMUTH_AVG_KEY) setAngleMode('azimuth', 'avg');
+      else if (colKey === PITCH_AVG_KEY) setAngleMode('pitch', 'avg');
+      else if (family) setAngleMode(family, 'inout');
+      else toggleCols([colKey]);
+    }
+    setScrollTo((prev) => ({ row, colKey, focus: true, nonce: (prev?.nonce ?? 0) + 1 }));
+  };
   const submitAllowed = canSubmit(submit) && !editingBlocked && nameError === null;
-  const refusal = submitError && !isLineNameRefusal(submitError) ? submitError : null;
+  const lineRefusal = submitError && !isLineNameRefusal(submitError) ? submitError : null;
   const blocker = editingBlocked
     // Reopened over a lost write lock: that is why, not the mode.
-    ? refusal ?? t('newSection.readOnly')
-    : submit.incompleteRows.length > 0
+    ? lineRefusal ?? t('newSection.readOnly')
+    : refusal ?? (submit.incompleteRows.length > 0
       ? t('newSection.incomplete', {
           count: submit.incompleteRows.length,
           rows: submit.incompleteRows.join(', '),
         })
       : submit.completeCount === 0
         ? t('newSection.empty')
-        : refusal ?? '';
+        : lineRefusal ?? '');
 
   const handleSubmit = () => {
     if (!submitAllowed) return;
@@ -674,6 +696,8 @@ export default function ImportDialog() {
             onBatchEdit={onBatchEdit}
             onClearMissing={onClearMissing}
             onPasteReport={onPasteReport}
+            refusedText={refusedText}
+            scrollTo={scrollTo}
             cellClassName={cellClassName}
             labels={gridLabels}
             testIdPrefix="new-line"
@@ -701,10 +725,18 @@ export default function ImportDialog() {
 
         {/* Actions */}
         <div className="flex shrink-0 items-center justify-between gap-4 border-t border-border pt-4">
-          <p className="text-sm text-error" data-testid="import-line-blocker">
+          <p className="min-w-0 break-words text-sm text-error" data-testid="import-line-blocker">
             {blocker}
+            {refusal !== null && !editingBlocked && (
+              <>
+                {' '}
+                <button type="button" className="whitespace-nowrap underline" onClick={goToRefused} data-testid="import-line-go-to-cell">
+                  {t('newSection.goToCell')}
+                </button>
+              </>
+            )}
           </p>
-          <div className="flex gap-2">
+          <div className="flex shrink-0 gap-2">
             <Button onClick={closeDialog} data-testid="import-line-cancel">
               {t('common.actions.cancel')}
             </Button>

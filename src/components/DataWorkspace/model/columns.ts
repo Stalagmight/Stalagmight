@@ -29,6 +29,7 @@ import { shotKindGlyph } from '../../../utils/shotKind';
 import { xyToGps } from '../../../utils/coordinates';
 import { parseLocaleNumber } from '../../common/SpreadsheetGrid/gridClipboard';
 import { formatPeopleCell, parseDateCell, parsePeopleCell } from '../../SingleSystemView/dataTableCreditColumns';
+import { MAX_MEASUREMENT_M } from '../../SingleSystemView/shotReadingHints';
 import { decimalsOf, fmt, formatLength, gpsOriginOf, shotCredit, tr } from './ctx';
 import { labelsOf, rowStationId } from './rowNames';
 
@@ -177,10 +178,13 @@ function parseNullable(raw: string, ctx: DataModelCtx): Parsed {
   return parseLocaleNumber(raw, ctx.locale);
 }
 
+const DISTANCES = new Set<DataColumnKey>(['length', 'depth_in', 'depth_out', 'left', 'right', 'up', 'down']);
+
 /** Why a parsed value is rejected (an i18n key under dataTable.validation),
  *  or null. Mirrors the DataTable column validators. */
 export function validationError(key: DataColumnKey, value: unknown, row: DataEntityRow, ctx: DataModelCtx): string | null {
   if (typeof value !== 'number') return null;
+  if (DISTANCES.has(key) && Math.abs(value) > MAX_MEASUREMENT_M) return 'dataTable.validation.tooFar';
   switch (key) {
     case 'length':
       return value <= 0 ? 'dataTable.validation.nonPositiveLength' : null;
@@ -231,6 +235,8 @@ const parseOptionalText = (raw: string): string | null => (raw.trim() === '' ? n
 interface Logic {
   value(row: DataEntityRow, ctx: DataModelCtx): number | string | null;
   text(row: DataEntityRow, ctx: DataModelCtx): string;
+  /** A number of this column as `text` writes it. */
+  format?(value: number, ctx: DataModelCtx): string;
   /** Coerce raw text (no range checks); `validationError` adds those. */
   coerce?(raw: string, row: DataEntityRow, ctx: DataModelCtx): unknown;
   /** Extra lock beyond row kind / computed / blocked (frozen geometry). */
@@ -252,13 +258,13 @@ function shotNumber(
     const v = ctx.data[field][s.g]!;
     return Number.isFinite(v) ? f32(v) : null;
   };
+  const format = (v: number, ctx: DataModelCtx) => (field === 'shotLength' ? formatLength : fmt)(ctx, v, places(ctx));
   return {
     value: read,
+    format,
     text: (row, ctx) => {
       const v = read(row, ctx);
-      if (v === null) return '';
-      const digits = places(ctx);
-      return field === 'shotLength' ? formatLength(ctx, v, digits) : fmt(ctx, v, digits);
+      return v === null ? '' : format(v, ctx);
     },
     coerce: (raw, _row, ctx) => (nullable ? parseNullable(raw, ctx) : parseRequired(raw, ctx)),
     frozenLocks: true,
@@ -343,6 +349,7 @@ const LOGIC: Record<DataColumnKey, Logic> = {
       if (!s) return '';
       return fmt(ctx, meanAzimuth(ctx, s), decimalsOf(ctx).azimuth);
     },
+    format: (v, ctx) => fmt(ctx, v, decimalsOf(ctx).azimuth),
     coerce: (raw, _row, ctx) => parseRequired(raw, ctx),
     frozenLocks: true,
   },
@@ -358,6 +365,7 @@ const LOGIC: Record<DataColumnKey, Logic> = {
       const v = s ? meanPitch(ctx, s) : null;
       return v === null ? '' : fmt(ctx, v, decimalsOf(ctx).inclination);
     },
+    format: (v, ctx) => fmt(ctx, v, decimalsOf(ctx).inclination),
     coerce: (raw, _row, ctx) => parseNullable(raw, ctx),
     frozenLocks: true,
   },
@@ -413,9 +421,17 @@ function lockReasonFor(meta: DataColumnMeta, logic: Logic, row: DataEntityRow, c
 }
 
 /** Coerce only (no range checks): the grid adapter pairs it with
- *  `validationError` so an interactive edit flashes the reason. */
+ *  `validationError`, which words the refusal. */
 export function coerceCell(key: DataColumnKey, raw: string, row: DataEntityRow, ctx: DataModelCtx): unknown {
   return LOGIC[key].coerce?.(raw, row, ctx);
+}
+
+/** A parsed value as its cell would show it, for a paste not written yet. */
+export function pastedCellText(key: DataColumnKey, value: unknown, ctx: DataModelCtx): string {
+  if (typeof value === 'number') return LOGIC[key].format?.(value, ctx) ?? String(value);
+  if (Array.isArray(value)) return formatPeopleCell(value as Person[]);
+  if (key === 'kind') return shotKindGlyph(value as ShotKind);
+  return String(value ?? '');
 }
 
 export function buildColumnDefs(): DataColumnDef[] {

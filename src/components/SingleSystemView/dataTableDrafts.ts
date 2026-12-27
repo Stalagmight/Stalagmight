@@ -12,7 +12,7 @@
  * Kept free of React/store imports so it is unit-testable in the node vitest env.
  */
 import type { Shot, ShotData } from '../../types/project';
-import { AZIMUTH_AVG_KEY } from './dataTableEdits';
+import { AZIMUTH_AVG_KEY, PITCH_AVG_KEY } from './dataTableEdits';
 
 /** Where a draft sits relative to the real shots. `'end'` is the always-present
  *  trailing draft; the id anchors pin an inserted draft to a neighbour shot
@@ -25,6 +25,12 @@ export interface ShotDraft {
   key: number;
   anchor: DraftAnchor;
   data: Partial<ShotData>;
+  /**
+   * Text a column refused, by column key: a form's row (Add line) keeps it in
+   * its cell until it is fixed (#917). `data` holds no value for that cell, so
+   * the row counts as neither blank nor complete.
+   */
+  refused?: Readonly<Record<string, string>>;
   /**
    * An end-anchored row created only to receive a row of a multi-row paste that
    * ran past the trailing blank. It renders at the end like the canonical blank
@@ -87,6 +93,12 @@ export function isDefaultCell(key: string, value: unknown): boolean {
   return false;
 }
 
+/** One angle, shown as its average or as its two legs. */
+const ANGLE_FAMILIES: readonly (readonly (readonly string[])[])[] = [
+  [[AZIMUTH_AVG_KEY], ['azimuth_in', 'azimuth_out']],
+  [[PITCH_AVG_KEY], ['pitch_in', 'pitch_out']],
+];
+
 const isBlankData = (data: Partial<ShotData>): boolean =>
   Object.entries(data).every(([key, value]) => isDefaultCell(key, value));
 
@@ -95,7 +107,27 @@ const isBlankData = (data: Partial<ShotData>): boolean =>
  * default. THE blankness rule - the trailing invitation row stays quiet, submit
  * drops it, and closing does not offer to discard it.
  */
-export const isBlankDraft = (draft: ShotDraft): boolean => isBlankData(draft.data);
+export const isBlankDraft = (draft: ShotDraft): boolean => !hasRefusedText(draft) && isBlankData(draft.data);
+
+/** A cell of the row still holds text its column refused. */
+export const hasRefusedText = (row: { refused?: Readonly<Record<string, string>> | undefined }): boolean =>
+  row.refused !== undefined && Object.keys(row.refused).length > 0;
+
+/** `refused` without the cells a write to `colKey` settles: that one, and for
+ *  an angle the other ways of showing it (the average and its two legs are one
+ *  reading). With `text`, the cell holds that instead. */
+export function withRefusedText(
+  refused: Readonly<Record<string, string>> | undefined,
+  colKey: string,
+  text: string | undefined,
+): Readonly<Record<string, string>> | undefined {
+  const family = ANGLE_FAMILIES.find((f) => f.some((keys) => keys.includes(colKey)));
+  const side = family?.find((keys) => keys.includes(colKey)) ?? [colKey];
+  const settled = new Set([colKey, ...(family ?? []).filter((keys) => keys !== side).flat()]);
+  const next = Object.fromEntries(Object.entries(refused ?? {}).filter(([k]) => !settled.has(k)));
+  if (text !== undefined) next[colKey] = text;
+  return Object.keys(next).length > 0 ? next : undefined;
+}
 
 /** Build the grid's row list: each draft adjacent to its anchor shot (after-
  *  anchored drafts right below it, before-anchored right above, same-anchor
@@ -249,7 +281,8 @@ export function draftMissing(
 }
 
 /** Whether a draft has everything it needs to commit: length > 0, both depths,
- *  and at least one azimuth (inclination/LRUD/comment stay optional).
+ *  at least one azimuth (inclination/LRUD/comment stay optional), and no text
+ *  left that a column refused.
  *
  *  Split out of {@link completeDraftData} so a caller that only needs the answer
  *  does not pay for the ShotData it would otherwise allocate and discard - the
@@ -259,6 +292,7 @@ export function draftMissing(
 export function isDraftComplete(draft: ShotDraft): boolean {
   const d = draft.data;
   const azimuth = fin(d.azimuth_in) ? d.azimuth_in : d.azimuth_out;
+  if (hasRefusedText(draft)) return false;
   return fin(d.length) && d.length > 0 && fin(d.depth_in) && fin(d.depth_out) && fin(azimuth);
 }
 

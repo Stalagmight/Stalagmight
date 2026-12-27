@@ -212,7 +212,33 @@ describe('N/A cells never take an edit', () => {
       { row: 2, colKey: 'len', value: 3 },
       { row: 4, colKey: 'len', value: 4 },
     ]);
-    expect(onPasteReport).toHaveBeenCalledWith({ written: 2, clipped: 1, skipped: 0 });
+    expect(onPasteReport).toHaveBeenCalledWith({ written: 2, clipped: 1, invalid: 0, locked: 0 });
+  });
+
+  it('whole lines land on the rows that hold them, past a row with only some of their columns', () => {
+    const { onBatchEdit, onPasteReport } = renderGrid();
+    fireEvent.mouseDown(cell(2, 'len'));
+    // Shot readings with a comment each. Station 3 takes a comment too, but not
+    // a length, so the second line goes on to shot 4.
+    paste('3\tleft wall\n4\tright wall');
+    expect(onBatchEdit.mock.calls[0]![0]).toEqual([
+      { row: 2, colKey: 'len', value: 3 },
+      { row: 2, colKey: 'comment', value: 'left wall' },
+      { row: 4, colKey: 'len', value: 4 },
+      { row: 4, colKey: 'comment', value: 'right wall' },
+    ]);
+    expect(onPasteReport).not.toHaveBeenCalled();
+  });
+
+  it('a copy with its blank station lines still lands line by line', () => {
+    const { onBatchEdit } = renderGrid();
+    fireEvent.mouseDown(cell(2, 'len'));
+    paste('3\ta\n\tnote on the station\n4\tb');
+    expect(onBatchEdit.mock.calls[0]![0].map((e: CellEdit) => [e.row, e.colKey, e.value])).toEqual([
+      [2, 'len', 3], [2, 'comment', 'a'],
+      [3, 'comment', 'note on the station'],
+      [4, 'len', 4], [4, 'comment', 'b'],
+    ]);
   });
 
   it('a column every row has stays positional, passing only the band', () => {
@@ -280,9 +306,10 @@ describe('N/A cells never take an edit', () => {
     fireEvent.mouseDown(cell(2, 'len'));
     fireEvent.mouseUp(window);
     paste('\n5');
-    // Row 2 would have taken the station's blank, row 3 is a station.
+    // Row 2 would have taken the station's blank; the 5 lands on row 3, a
+    // station, where the column has no value: a refusal, not a gap.
     expect(onBatchEdit).not.toHaveBeenCalled();
-    expect(onPasteReport).toHaveBeenCalledWith({ written: 0, clipped: 0, skipped: 2 });
+    expect(onPasteReport).toHaveBeenCalledWith({ written: 0, clipped: 0, invalid: 0, locked: 1 });
   });
 
   it('a cut-move carries N/A gaps along but aborts onto an N/A destination', () => {
@@ -317,7 +344,7 @@ describe('isEditable gates every bulk path (per-row lock)', () => {
     select(2, 'comment', 5, 'comment');
     paste('x');
     expect(onBatchEdit.mock.calls[0]![0].map((e: CellEdit) => e.row)).toEqual([2, 3, 5]);
-    expect(onPasteReport).toHaveBeenCalledWith({ written: 3, clipped: 0, skipped: 1 });
+    expect(onPasteReport).toHaveBeenCalledWith({ written: 3, clipped: 0, invalid: 0, locked: 1 });
     onBatchEdit.mockClear();
     key('d', { ctrlKey: true });
     expect(onBatchEdit.mock.calls[0]![0].map((e: CellEdit) => e.row)).toEqual([3, 5]);

@@ -9,6 +9,7 @@ import { useProject } from '../../hooks/useProject';
 import { useAutoSave } from '../../hooks/useAutoSave';
 import { SaveStatus } from './SaveStatus';
 import { useProjectStore } from '../../store/projectStore';
+import { useHeldPasteSteps } from '../../store/pastePreviewStore';
 import { selectProjectModified } from '../../store/projectFileStatusActions';
 import { useGasPlanStore } from '../../store/gasPlanStore';
 import { isEditableMode, PANEL_FIELDS, useUIStore, type PanelId, type PanelMode } from '../../store/uiStore';
@@ -110,6 +111,7 @@ export default function SingleSystemView() {
     undo,
     redo,
   } = useProject();
+  const heldPasteSteps = useHeldPasteSteps();
 
   const isModified = useProjectStore(selectProjectModified);
   const autoSave = useAutoSave();
@@ -801,8 +803,10 @@ export default function SingleSystemView() {
         onImport={handleImportDmp}
         onUndo={undo}
         onRedo={redo}
-        canUndo={canUndo}
-        canRedo={canRedo}
+        // A held paste on screen takes Undo and Redo first, with or without a
+        // project history behind it.
+        canUndo={heldPasteSteps ? heldPasteSteps.undo : canUndo}
+        canRedo={heldPasteSteps ? heldPasteSteps.redo : canRedo}
         placementModeActive={placementModeActive}
         dataTableFullScreen={dataTableFullScreen}
       />
