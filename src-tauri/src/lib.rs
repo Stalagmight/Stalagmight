@@ -477,6 +477,11 @@ enum TileFetchOutcome {
         /// tile, and lets the tilemap probe decide; it refuses a key with a 200
         /// and a JSON error, which `arcgis_error_status` turns into a `401`.)
         denied: bool,
+        /// The host could not be reached (DNS, timeout, refused, TLS, dropped).
+        /// Ancestor zooms in the overzoom walk may still serve cached parent
+        /// tiles, but must not issue redundant network calls against the same
+        /// unreachable host (#833).
+        transport_failed: bool,
     },
 }
 
@@ -628,6 +633,7 @@ fn fetch_tile_candidate<F>(
     tile_cache: &Arc<Mutex<Option<TileCache>>>,
     fetch_fn: &F,
     cache_enabled: bool,
+    cache_only: bool,
 ) -> TileFetchOutcome
 where
     F: Fn(&str, u32, u32, u32, Option<&str>) -> Result<TileFetchResponse, TileFetchError>,
@@ -675,6 +681,34 @@ where
         None
     };
 
+    // An earlier attempt in this request already hit a transport error, so the
+    // provider is unreachable right now. Serve any retained non-`no-cache` copy
+    // (stale-if-error), and skip issuing another doomed network call (#833).
+    if cache_only {
+        if let Some(entry) = retained.filter(|entry| !entry.no_cache) {
+            tracing::info!(
+                provider = %provider,
+                z = z,
+                y = y,
+                x = x,
+                purpose = "answer a request the provider could not",
+                "Provider unreachable; serving stored parent tile (stale-if-error)"
+            );
+            return TileFetchOutcome::Tile {
+                tile: TileFetchResult {
+                    policy: CachePolicy::default(),
+                    data: entry.data,
+                    content_type: entry.content_type,
+                },
+            };
+        }
+        return TileFetchOutcome::Missing {
+            error: "Tile not available: provider unreachable".to_string(),
+            denied: false,
+            transport_failed: true,
+        };
+    }
+
     let validator = retained.as_ref().and_then(|entry| entry.etag.as_deref());
 
     match fetch_fn(provider, z, y, x, validator) {
@@ -699,6 +733,7 @@ where
                             .to_string(),
                         // A protocol oddity, not a refusal - a parent may serve.
                         denied: false,
+                        transport_failed: false,
                     },
                 };
             };
@@ -735,6 +770,7 @@ where
                             .to_string(),
                         // Storage was revoked, not access - a parent may serve.
                         denied: false,
+                        transport_failed: false,
                     },
                 };
             }
@@ -752,6 +788,7 @@ where
         }
         Err(e) => {
             tracing::warn!(error = %e, provider = %provider, z = z, y = y, x = x, "Network fetch failed");
+            let transport_failed = e.status.is_none();
 
             // The retained copy read above answers the failed request - but only
             // where stale-if-error actually applies. A 403 or 404 is the
@@ -771,6 +808,7 @@ where
                 return TileFetchOutcome::Missing {
                     error: format!("Tile not available: {e}"),
                     denied: is_provider_denial(&e),
+                    transport_failed,
                 };
             }
 
@@ -788,6 +826,7 @@ where
                 return TileFetchOutcome::Missing {
                     error: format!("Tile not available: {e}"),
                     denied: false,
+                    transport_failed,
                 };
             }
 
@@ -817,6 +856,7 @@ where
             TileFetchOutcome::Missing {
                 error: format!("Tile not available: {e}"),
                 denied: is_provider_denial(&e),
+                transport_failed,
             }
         }
     }
@@ -959,9 +999,7 @@ where
     let mut current_z = z;
     let mut current_x = x;
     let mut current_y = y;
-    // Tracks the last error from `fetch_tile_candidate` (always set before loop exits
-    // via `break`, since `Tile` outcomes return immediately).
-    #[expect(unused_assignments)]
+    // Tracks the last error from `fetch_tile_candidate`.
     let mut last_error = None;
 
     // Can the cache answer for this exact tile without asking anyone?
@@ -1005,10 +1043,16 @@ where
         }
     }
 
+    let mut network_unreachable = false;
+
     loop {
         // For tiles at current_z < z, we can also check tilemap before fetching -
-        // again only when the cache cannot already answer at that level.
-        if current_z < z && !cache_has_fresh(current_z, current_y, current_x) {
+        // again only when the cache cannot already answer at that level and the
+        // network has not already failed on this request.
+        if current_z < z
+            && !network_unreachable
+            && !cache_has_fresh(current_z, current_y, current_x)
+        {
             if let Some(false) = check_tile_availability(
                 tilemap_cache,
                 provider_info,
@@ -1041,6 +1085,7 @@ where
             tile_cache,
             fetch_fn,
             cache_enabled,
+            network_unreachable,
         ) {
             TileFetchOutcome::Tile { tile } => {
                 if current_z == z {
@@ -1085,7 +1130,11 @@ where
                 );
                 return Ok(derived);
             }
-            TileFetchOutcome::Missing { error, denied } => {
+            TileFetchOutcome::Missing {
+                error,
+                denied,
+                transport_failed,
+            } => {
                 if denied {
                     // The provider refused this imagery. Climbing to a parent
                     // would hand back an upscaled crop of the very area it just
@@ -1101,7 +1150,16 @@ where
                     );
                     return Err(error);
                 }
-                last_error = Some(error);
+                if transport_failed {
+                    // Preserve the original transport error message rather than
+                    // overwriting it with cache-only parent misses below.
+                    if !network_unreachable {
+                        last_error = Some(error);
+                    }
+                    network_unreachable = true;
+                } else {
+                    last_error = Some(error);
+                }
             }
         }
 
@@ -4125,5 +4183,144 @@ mod tests {
         assert!(is_retryable_cause(TileTransportCause::Refused));
         assert!(is_retryable_cause(TileTransportCause::Dropped));
         assert!(is_retryable_cause(TileTransportCause::Unknown));
+    }
+
+    #[test]
+    fn a_transport_failure_does_not_retry_parent_zooms_over_the_network() {
+        let cache = make_test_cache();
+        let tilemap_cache = make_test_tilemap_cache();
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&calls);
+        let mock = move |_: &str,
+                         _: u32,
+                         _: u32,
+                         _: u32,
+                         _: Option<&str>|
+              -> Result<TileFetchResponse, TileFetchError> {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Err(TileFetchError::transport_with_cause(
+                TileTransportCause::Tls,
+                "TLS handshake failed".to_string(),
+            ))
+        };
+
+        let result = fetch_best_available_with_fetcher(
+            &arcgis_like(),
+            10,
+            400,
+            200,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        );
+        assert!(
+            matches!(result, Err(ref err) if err.contains("TLS handshake failed")),
+            "original transport error should be preserved"
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "ancestor zooms must not issue extra network calls after a transport failure"
+        );
+    }
+
+    #[test]
+    fn a_transport_failure_still_overzooms_a_cached_parent_without_extra_network_calls() {
+        let cache = make_test_cache();
+        let tilemap_cache = make_test_tilemap_cache();
+        let jpeg = make_jpeg_bytes();
+        {
+            let mut guard = cache.lock().unwrap();
+            let c = guard.as_mut().unwrap();
+            c.put_granted("esri", 8, 100, 50, &jpeg, "image/jpeg")
+                .unwrap();
+            // Even a stale-but-retained parent should answer stale-if-error
+            // without making another doomed network request.
+            c.expire_max_age_for_test("esri", 8, 100, 50).unwrap();
+        }
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&calls);
+        let mock = move |_: &str,
+                         _: u32,
+                         _: u32,
+                         _: u32,
+                         _: Option<&str>|
+              -> Result<TileFetchResponse, TileFetchError> {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Err(TileFetchError::transport_with_cause(
+                TileTransportCause::Refused,
+                "Connection refused".to_string(),
+            ))
+        };
+
+        let tile = fetch_best_available_with_fetcher(
+            &arcgis_like(),
+            10,
+            400,
+            200,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        )
+        .unwrap();
+        assert!(!tile.data.is_empty());
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "parent walk should serve cached parent without extra network attempts"
+        );
+    }
+
+    #[test]
+    fn a_transport_failure_does_not_overzoom_a_no_cache_parent() {
+        let cache = make_test_cache();
+        let tilemap_cache = make_test_tilemap_cache();
+        let jpeg = make_jpeg_bytes();
+        {
+            let mut guard = cache.lock().unwrap();
+            let c = guard.as_mut().unwrap();
+            c.put(
+                "esri",
+                8,
+                100,
+                50,
+                &jpeg,
+                "image/jpeg",
+                cache::tiles::parse_cache_control("no-cache"),
+                Some("\"v1\""),
+            )
+            .unwrap();
+        }
+
+        let calls = Arc::new(AtomicU64::new(0));
+        let counter = Arc::clone(&calls);
+        let mock = move |_: &str,
+                         _: u32,
+                         _: u32,
+                         _: u32,
+                         _: Option<&str>|
+              -> Result<TileFetchResponse, TileFetchError> {
+            counter.fetch_add(1, Ordering::Relaxed);
+            Err(TileFetchError::transport_with_cause(
+                TileTransportCause::Refused,
+                "Connection refused".to_string(),
+            ))
+        };
+
+        let result = fetch_best_available_with_fetcher(
+            &arcgis_like(),
+            10,
+            400,
+            200,
+            &cache,
+            &tilemap_cache,
+            &mock,
+            true,
+        );
+        assert!(result.is_err());
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
 }

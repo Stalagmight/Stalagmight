@@ -70,4 +70,20 @@ describe('OfflineIndicator', () => {
     const tooltip = screen.getByTestId('offline-indicator-tooltip');
     expect(tooltip).toHaveTextContent(/server address couldn't be found/i);
   });
+
+  it('shows details on hover and hides on mouse leave when not pinned', () => {
+    useNetworkStore.setState({ isOnline: false, offlineReason: 'refused' });
+    render(<OfflineIndicator />);
+
+    const indicator = screen.getByTestId('offline-indicator');
+    expect(screen.queryByTestId('offline-indicator-tooltip')).toBeNull();
+
+    fireEvent.mouseEnter(indicator);
+    expect(screen.getByTestId('offline-indicator-tooltip')).toHaveTextContent(
+      /firewall, antivirus, or network proxy/i,
+    );
+
+    fireEvent.mouseLeave(indicator);
+    expect(screen.queryByTestId('offline-indicator-tooltip')).toBeNull();
+  });
 });

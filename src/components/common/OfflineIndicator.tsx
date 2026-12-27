@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNetworkStore, type OfflineReason } from '../../store/networkStore';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
-import { Tooltip } from './Tooltip';
 
 interface OfflineIndicatorProps {
   /** Custom className for positioning */
@@ -46,15 +45,17 @@ function copyKeysForReason(reason: OfflineReason | null): {
  * fetches fail (#833).
  *
  * Distinguishes true browser-offline ("Offline") from transport failures while
- * the machine is online (e.g. firewall, antivirus HTTPS scanning, or proxy),
- * with hover/click/focus detail so users see what to check without crowding
- * the map or spamming toasts (docs/notifications.md).
+ * the machine is online (e.g. firewall, antivirus HTTPS scanning, or proxy).
+ * The detail bubble right-aligns flush with the pill's right edge so it stays
+ * inside the map canvas (to the left of the MapLibre zoom controls and never
+ * covering the right-hand sidebar).
  */
 export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
   const { t } = useTranslation();
   const isOnline = useNetworkStore((s) => s.isOnline);
   const offlineReason = useNetworkStore((s) => s.offlineReason);
   const [pinned, setPinned] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const wrapperRef = useRef<HTMLDivElement>(null);
 
   useDismissableLayer({
@@ -73,7 +74,10 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
   }, [pinned]);
 
   useEffect(() => {
-    if (isOnline) setPinned(false);
+    if (isOnline) {
+      setPinned(false);
+      setHovered(false);
+    }
   }, [isOnline]);
 
   // Only show when offline or imagery transport is failing
@@ -85,6 +89,7 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
   const label = t(labelKey);
   const detail = t(detailKey);
   const isBlocked = offlineReason !== null && offlineReason !== 'browser-offline';
+  const showDetail = pinned || hovered;
 
   return (
     <div
@@ -94,19 +99,15 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
       className={className}
       role="status"
       aria-live="polite"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
     >
-      <Tooltip
-        content={detail}
-        placement="below"
-        opaque
-        open={pinned ? true : undefined}
-        tooltipTestId="offline-indicator-tooltip"
-      >
+      <div className="relative flex flex-col items-end">
         <button
           type="button"
           data-testid="offline-indicator-trigger"
           onClick={() => setPinned((v) => !v)}
-          aria-expanded={pinned}
+          aria-expanded={showDetail}
           aria-label={isBlocked ? `${label} - ${t('map.imageryStatus.detailsAria')}` : label}
           className="flex items-center gap-2 px-3 py-1.5 bg-panel-90 border border-warning rounded text-warning-text text-sm shadow-sm hover:bg-panel focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
         >
@@ -121,7 +122,17 @@ export function OfflineIndicator({ className = '' }: OfflineIndicatorProps) {
             </span>
           )}
         </button>
-      </Tooltip>
+
+        {showDetail && (
+          <div
+            role="tooltip"
+            data-testid="offline-indicator-tooltip"
+            className="pointer-events-none absolute right-0 top-full mt-2 w-72 max-w-[calc(100vw-4rem)] z-30 rounded border border-border bg-panel px-3 py-2 text-sm leading-snug text-text-primary shadow-lg"
+          >
+            {detail}
+          </div>
+        )}
+      </div>
     </div>
   );
 }
