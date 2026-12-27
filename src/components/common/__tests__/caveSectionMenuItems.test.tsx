@@ -127,13 +127,23 @@ describe('Move to Section', () => {
 describe('Section header menu', () => {
   beforeEach(() => useUIStore.setState({ hiddenSections: [], selectionAnnouncement: '' }));
 
-  it('lists Rename, Color..., Apply Color to Lines, Hide on Map, Zoom to Section and Delete Section', () => {
+  it('lists Add Line to Section..., Rename, Color..., Apply Color to Lines, Hide on Map, Zoom to Section and Delete Section', () => {
     const items = caveSectionHeaderMenuItems(7, project, t, () => {});
     expect(items.map((i) => (i.separator ? '---' : i.label))).toEqual([
+      'Add Line to Section...', '---',
       'Rename', 'Color...', 'Apply Color to Lines', 'Hide on Map', 'Zoom to Section', '---', 'Delete Section',
     ]);
     expect(items.find((i) => i.label === 'Delete Section')!.danger).toBe(true);
     expect(items.find((i) => i.label === 'Apply Color to Lines')!.hint).toBe('Give its 2 lines the section color');
+  });
+
+  it('Add Line to Section... opens New Line with that Section filled in (#920)', () => {
+    const openDialog = vi.fn();
+    const before = useUIStore.getState().openDialog;
+    useUIStore.setState({ openDialog });
+    caveSectionHeaderMenuItems(7, project, t, () => {})[0]!.action();
+    useUIStore.setState({ openDialog: before });
+    expect(openDialog).toHaveBeenCalledWith('import', { caveSectionId: 7 });
   });
 
   it('an empty Section has nothing to colour or frame', () => {

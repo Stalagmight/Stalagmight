@@ -670,17 +670,15 @@ test.describe('Sections (groups of lines)', () => {
       await page.getByTestId('new-line-cell-editor').fill(value!);
       await page.keyboard.press('Enter');
     }
+    await page.getByTestId('line-start-input').click();
+    await page.getByTestId('line-start-center').click();
     await page.getByTestId('import-line-create').click();
     await expect(dialog).toBeHidden();
-    await page.evaluate(async () => {
-      const ui = (window as unknown as E2EWindow).__E2E_TEST__.uiStore.getState();
-      ui.updatePlacementCursor({ x: 0, y: 0, z: 0 } as never);
-      await ui.confirmPlacement();
-    });
     await expect.poll(async () => (await lineIds(page)).Fresh).toBeDefined();
     const fresh = (await lineIds(page)).Fresh!;
     await expect.poll(() => sectionOfLine(page, fresh)).toBe(upper);
-    // The line detail names its Section.
+    // The line detail (Survey's) names its Section; adding from Data stays in Data.
+    await page.getByTestId('mode-survey').click();
     await page.getByTestId(`line-row-${fresh}`).click();
     await expect(page.getByTestId('line-detail-section')).toContainText('Upper level');
   });

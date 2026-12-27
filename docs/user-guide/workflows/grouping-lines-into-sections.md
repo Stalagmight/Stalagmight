@@ -45,8 +45,9 @@ is refused under the field before anything is created.
 - **Several at once**: select lines with `Shift`+click or `Ctrl`+click, then
   drag any of them, or right-click one: the menu reads **Move N Lines to
   Section**.
-- **New lines**: the [Import / Create Line dialog](../screens/create-section-dialog.md)
-  has a **Section** field once the project has sections.
+- **New lines**: right-click a section and choose **Add Line to Section...**. The
+  [New line dialog](../screens/create-section-dialog.md) also has a **Section**
+  field once the project has sections.
 
 `Shift`+click a section header to select all its lines.
 

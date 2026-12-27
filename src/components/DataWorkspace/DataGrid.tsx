@@ -140,6 +140,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     collapsedLines,
     currentMatch,
     revealRowKeys,
+    addedLineId,
     showLineHeaders,
     setColumnOrder,
     setColumnWidths,
@@ -157,6 +158,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
       collapsedLines: s.collapsedLines,
       currentMatch: s.currentMatch,
       revealRowKeys: s.revealRowKeys,
+      addedLineId: s.addedLineId,
       showLineHeaders: s.showLineHeaders,
       setColumnOrder: s.setColumnOrder,
       setColumnWidths: s.setColumnWidths,
@@ -350,8 +352,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, tint, part
     [tint],
   );
   const revealReason = useCallback(
-    (row: DataRow): RevealReason => (navRevealed.has(row.key) ? 'nav' : view.revealedRowKeys.has(row.key) ? 'search' : null),
-    [navRevealed, view.revealedRowKeys],
+    (row: DataRow): RevealReason => {
+      if (navRevealed.has(row.key)) return 'nav';
+      if (!view.revealedRowKeys.has(row.key)) return null;
+      return row.lineId === addedLineId ? 'nav' : 'search';
+    },
+    [navRevealed, view.revealedRowKeys, addedLineId],
   );
   const rowClassName = useCallback(
     (row: DataRow) => {

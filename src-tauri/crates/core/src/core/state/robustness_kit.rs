@@ -72,6 +72,7 @@ pub(super) fn build_project(state: &AppState, rng: &mut Rng, closures: bool) -> 
             }),
             shots,
             cave_section_id: None,
+            placement: None,
         });
         must(&result, "CreateLine");
         ids.push(result.line_id.unwrap_or_default());

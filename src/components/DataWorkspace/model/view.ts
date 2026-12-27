@@ -13,8 +13,9 @@
  *   query compiles. Row scope 'visible' searches the rows on screen (filters,
  *   collapse and navigation reveals applied); 'all' searches every entity row
  *   and shows the hidden ones that match (`revealedRowKeys`).
- * - Navigation reveals (`revealRowKeys`) are shown even under "only rows with
- *   matches": the user asked to see that row.
+ * - Navigation reveals (`revealRowKeys`, and every row of the line just added,
+ *   `addedLineId`) are shown even under "only rows with matches": the user
+ *   asked to see that row.
  * - A line header is kept (survey order only) when its line shows at
  *   least one row, or when it is collapsed and has rows passing the filters
  *   (so it can be expanded again).
@@ -58,7 +59,8 @@ import { issuesText, rowWarnings } from './columns';
 export type DataViewInput = Pick<
   DataWorkspaceState,
   'filters' | 'sort' | 'collapsedLines' | 'search' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys' | 'filterRun' | 'sortRun'
->;
+> &
+  Partial<Pick<DataWorkspaceState, 'addedLineId'>>;
 
 const appliesTo = (col: DataColumnDef, row: DataEntityRow): boolean =>
   col.appliesTo === 'both' || col.appliesTo === row.kind;
@@ -118,11 +120,15 @@ export function buildDataView(
   // Navigation reveals (applied before search so a revealed row is searched
   // like any other row on screen).
   const navKeys = new Set(state.revealRowKeys);
+  const addedLineId = state.addedLineId ?? null;
+  // Collapsing the added line is the user's own doing, so it still collapses.
+  const askedFor = (row: DataRow): boolean =>
+    navKeys.has(row.key) || (row.lineId === addedLineId && !collapsed.has(row.lineId));
   const navReveal = new Uint8Array(n);
-  if (navKeys.size > 0) {
+  if (navKeys.size > 0 || addedLineId !== null) {
     for (let i = 0; i < n; i++) {
       const row = rows[i]!;
-      if (row.kind !== 'line' && !shown[i] && navKeys.has(row.key)) navReveal[i] = 1;
+      if (row.kind !== 'line' && !shown[i] && askedFor(row)) navReveal[i] = 1;
     }
   }
 
@@ -231,9 +237,9 @@ export function buildDataView(
   const revealedRowKeys = new Set<string>();
   const unmatched = new Map<string, 'self' | 'beside'>();
   const shows = (row: DataRow, inFilter: number, inFind: number): boolean => {
-    if (inFind === 0 && narrow) return navKeys.has(row.key);
+    if (inFind === 0 && narrow) return askedFor(row);
     if (inFilter === 1 && !collapsed.has(row.lineId)) return true;
-    return (inFind === 1 && search.rowScope === 'all') || navKeys.has(row.key);
+    return (inFind === 1 && search.rowScope === 'all') || askedFor(row);
   };
   const keepsRows = pass !== passNow || found.held !== foundNow;
   const lineShowsRow = new Set<number>();
@@ -241,7 +247,7 @@ export function buildDataView(
   for (let i = 0; i < n; i++) {
     const row = rows[i]!;
     if (row.kind === 'line') continue;
-    if (pass[i]) lineHasPassing.add(row.lineId);
+    if (pass[i] || row.lineId === addedLineId) lineHasPassing.add(row.lineId);
     if (!shows(row, pass[i]!, found.held[i]!)) continue;
     display[i] = 1;
     lineShowsRow.add(row.lineId);

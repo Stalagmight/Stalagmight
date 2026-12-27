@@ -13,7 +13,10 @@ and **Redo** work as usual.
 
 ## Enter and correct shots
 
-Choose **+ Add line** to enter a line. Placement opens the Survey map.
+Choose **+ Add line** to enter a line. Say which station it starts at in the
+[New line dialog](create-section-dialog.md#where-the-line-starts) and you never
+leave the table: it opens on the new line. In a project without lines, **Add
+line** and **Import file...** are in the middle of the table.
 For an existing line, use **Open in Survey** to add shots or change connections.
 
 To remove a shot, select its row label and press **Delete**. Review the

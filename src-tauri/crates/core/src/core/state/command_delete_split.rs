@@ -66,6 +66,7 @@ fn create_line_named(name: &str) -> Command {
         direction: None,
         shots: Vec::new(),
         cave_section_id: None,
+        placement: None,
     }
 }
 

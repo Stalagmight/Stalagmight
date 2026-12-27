@@ -104,12 +104,7 @@ test.describe('Survey people', () => {
 
     await page.getByTestId('import-line-create').click();
     await expect(dialog).toBeHidden();
-    // Place the line where the cursor is (MapCanvas does this on a click).
-    await page.evaluate(async () => {
-      const ui = (window as unknown as E2EWindow).__E2E_TEST__.uiStore.getState();
-      ui.updatePlacementCursor({ x: 0, y: 0, z: 0 });
-      await ui.confirmPlacement();
-    });
+    // The first line has nothing to join, so there is no map step.
     await expect.poll(async () => (await firstLine(page).catch(() => null))?.shots[0]?.credit ?? null).toEqual({
       surveyors: [{ name: 'Ann Diver' }, { name: 'Bo Lead' }],
       explorers: [{ name: 'Cy Cave' }],
