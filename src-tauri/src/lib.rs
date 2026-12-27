@@ -45,9 +45,9 @@ pub mod tile_attribution;
 mod tile_network;
 pub use stalagmight_core::tile_providers;
 pub use stalagmight_persistence::tilemap_cache;
-pub(crate) use tile_network::{fetch_tile_from_network, fetch_tilemap};
+pub(crate) use tile_network::{fetch_tile_from_network, fetch_tilemap, TileTransportCause};
 #[cfg(test)]
-use tile_network::{is_retryable_error, read_cache_policy};
+use tile_network::{is_retryable_cause, read_cache_policy};
 /// Linux-only WebKit memory-pressure wiring (see the module docs and the
 /// patched wry fork: <https://github.com/Stalagmight/wry>).
 #[cfg(target_os = "linux")]
@@ -389,13 +389,20 @@ pub(crate) struct TileFetchError {
     /// `Some(code)` when the provider answered with an HTTP status; `None` for a
     /// transport failure (DNS, timeout, connection reset, TLS).
     status: Option<u16>,
+    /// Typed cause when `status` is `None`.
+    cause: Option<TileTransportCause>,
 }
 
 impl TileFetchError {
     fn transport(message: String) -> Self {
+        Self::transport_with_cause(TileTransportCause::Unknown, message)
+    }
+
+    pub(crate) fn transport_with_cause(cause: TileTransportCause, message: String) -> Self {
         Self {
             message,
             status: None,
+            cause: Some(cause),
         }
     }
 
@@ -403,6 +410,7 @@ impl TileFetchError {
         Self {
             message,
             status: Some(code),
+            cause: None,
         }
     }
 
@@ -412,11 +420,18 @@ impl TileFetchError {
         self.status
     }
 
+    /// Typed transport failure cause, `None` when the server answered with an
+    /// HTTP status.
+    pub(crate) fn transport_cause(&self) -> Option<TileTransportCause> {
+        self.cause
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test(status: Option<u16>) -> Self {
         Self {
             message: format!("test failure {status:?}"),
             status,
+            cause: status.is_none().then_some(TileTransportCause::Unknown),
         }
     }
 
@@ -1120,7 +1135,7 @@ enum TileContact {
     None,
     Online,
     Refused,
-    TransportFailure,
+    TransportFailure(TileTransportCause),
 }
 
 fn handle_tile_request(
@@ -1145,7 +1160,9 @@ fn handle_tile_request(
         // A missing build key is rejected locally and already has its own UI.
         if provider.problem.is_none() {
             contact.set(match &result {
-                Err(e) if e.status.is_none() => TileContact::TransportFailure,
+                Err(e) if e.status.is_none() => TileContact::TransportFailure(
+                    e.transport_cause().unwrap_or(TileTransportCause::Unknown),
+                ),
                 Err(e) if matches!(e.status, Some(401 | 403)) => TileContact::Refused,
                 _ => TileContact::Online,
             });
@@ -1449,8 +1466,11 @@ pub fn run() {
                         TileContact::Online | TileContact::Refused if tile_fetch_stats_notify.transition_to_online() => {
                             let _ = app_handle.emit("tile-transport-success", ());
                         }
-                        TileContact::TransportFailure if tile_fetch_stats_notify.transition_to_offline() => {
-                            let _ = app_handle.emit("tile-transport-error", ());
+                        TileContact::TransportFailure(cause) if tile_fetch_stats_notify.transition_to_offline() => {
+                            let _ = app_handle.emit(
+                                "tile-transport-error",
+                                tile_network::TileTransportErrorPayload { cause },
+                            );
                         }
                         _ => {}
                     }
@@ -4095,24 +4115,15 @@ mod tests {
         );
     }
 
-    // === is_retryable_error tests ===
+    // === is_retryable_cause tests ===
 
     #[test]
-    fn test_is_retryable_error_status_code_not_retryable() {
-        // HTTP status codes should NOT be retried
-        let err = ureq::Error::StatusCode(404);
-        assert!(!is_retryable_error(&err));
-        let err = ureq::Error::StatusCode(500);
-        assert!(!is_retryable_error(&err));
-    }
-
-    #[test]
-    fn test_is_retryable_error_transport_is_retryable() {
-        // Transport errors (connection issues) SHOULD be retried
-        let err = ureq::Error::Io(std::io::Error::new(
-            std::io::ErrorKind::ConnectionReset,
-            "reset",
-        ));
-        assert!(is_retryable_error(&err));
+    fn test_is_retryable_cause_skips_tls_and_retries_transient_causes() {
+        assert!(!is_retryable_cause(TileTransportCause::Tls));
+        assert!(is_retryable_cause(TileTransportCause::Timeout));
+        assert!(is_retryable_cause(TileTransportCause::Dns));
+        assert!(is_retryable_cause(TileTransportCause::Refused));
+        assert!(is_retryable_cause(TileTransportCause::Dropped));
+        assert!(is_retryable_cause(TileTransportCause::Unknown));
     }
 }

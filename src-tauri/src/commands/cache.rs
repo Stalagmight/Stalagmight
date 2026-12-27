@@ -347,30 +347,32 @@ pub(crate) fn network_probe_origin(
 pub(crate) fn get_network_status_impl(check_url: &str) -> bool {
     const TIMEOUT: Duration = Duration::from_secs(5);
 
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TIMEOUT))
-        .build()
-        .new_agent();
+    let Ok(runtime) = crate::tile_network::tile_http_runtime() else {
+        return false;
+    };
+    let Ok(client) = crate::tile_network::tile_http_client(true) else {
+        return false;
+    };
 
     // HEAD request is lightweight - we only care about reachability
-    match agent.head(check_url).call() {
-        Ok(_) => {
-            // Any successful response means network is reachable
-            true
-        }
-        Err(ureq::Error::StatusCode(code)) => {
-            // HTTP error (4xx, 5xx) - network IS reachable, server responded
-            tracing::debug!(
-                status = code,
-                purpose = "check tile provider availability",
-                "Network reachable but tile server returned error status"
-            );
+    match runtime.block_on(client.head(check_url).timeout(TIMEOUT).send()) {
+        Ok(resp) => {
+            if !resp.status().is_success() {
+                // HTTP error (4xx, 5xx) - network IS reachable, server responded
+                tracing::debug!(
+                    status = resp.status().as_u16(),
+                    purpose = "check tile provider availability",
+                    "Network reachable but tile server returned error status"
+                );
+            }
             true
         }
         Err(e) => {
-            // Transport error (DNS, connection, timeout) - network is NOT reachable
+            // Transport error (DNS, connection, TLS, timeout) - network is NOT reachable
+            let cause = crate::tile_network::transport_cause(&e);
             tracing::debug!(
-                error = %e,
+                error = %e.without_url(),
+                cause = ?cause,
                 purpose = "check tile provider availability",
                 "Network status check failed due to transport error"
             );

@@ -139,32 +139,39 @@ fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<S
     tracing::debug!(url = %url, "Fetching tile attribution");
 
     // A key in a header rides along on a redirect, to whatever host it names
-    // (ureq strips only `Authorization` and `Cookie`), so a keyed request
-    // follows none: the 3xx is refused below instead.
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(ATTRIBUTION_FETCH_TIMEOUT))
-        .max_redirects(if key_header.is_some() { 0 } else { 10 })
-        .build()
-        .new_agent();
+    // (reqwest strips only `Authorization` and `Cookie`), so a keyed request
+    // uses the no-redirect client and refuses 3xx responses below.
+    let runtime = crate::tile_network::tile_http_runtime()?;
+    let client = crate::tile_network::tile_http_client(key_header.is_none())?;
 
-    let mut request = agent.get(url);
-    if let Some((header, key)) = key_header {
-        request = request.header(header, key);
-    }
-    let response = request
-        .call()
-        .map_err(|e| format!("Attribution network error: {e}"))?;
-    if response.status().is_redirection() {
-        return Err(format!(
-            "Attribution endpoint redirected ({}); not following it with the key",
-            response.status().as_u16()
-        ));
-    }
+    let body = runtime.block_on(async {
+        let mut request = client.get(url).timeout(ATTRIBUTION_FETCH_TIMEOUT);
+        if let Some((header, key)) = key_header {
+            request = request.header(header, key);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("Attribution network error: {}", e.without_url()))?;
+        if response.status().is_redirection() {
+            return Err(format!(
+                "Attribution endpoint redirected ({}); not following it with the key",
+                response.status().as_u16()
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "Attribution network error: http status: {}",
+                response.status().as_u16()
+            ));
+        }
 
-    let body = response
-        .into_body()
-        .read_to_vec()
-        .map_err(|e| format!("Failed to read attribution response: {e}"))?;
+        response
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Failed to read attribution response: {}", e.without_url()))
+    })?;
 
     parse_copyright_text(&body)
 }

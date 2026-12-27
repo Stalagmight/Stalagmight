@@ -78,9 +78,9 @@ proj4rs = "0.1"
 time = "0.3"
 tempfile = "3.24.0"
 
-# SpeleoDB's published async SDK and its native-file transport.
+# SpeleoDB's published async SDK, native-file transport, and map tile HTTP client.
 speleodb-api = "=0.9.0"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "system-proxy", "http2"] }
 # The TLS stack reqwest already uses (same version, no extra features). Named
 # directly only so a handshake / certificate failure can be told apart by its
 # typed `rustls::Error` (TransportCause::Tls) instead of by error text.
@@ -176,9 +176,15 @@ ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 anyhow = { workspace = true }
 directories = { workspace = true }
 sha2 = { workspace = true }
-# The tile fetch. The exact pin (and the `multipart` feature it exists for)
-# is explained on the speleodb member's entry (crates/speleodb).
-ureq = { workspace = true }
+# Map tile, tilemap, attribution, and reachability HTTP transport (#833).
+# Uses reqwest + rustls-platform-verifier (OS cert store), Happy Eyeballs
+# (IPv6/IPv4 race), system-proxy, and HTTP/2 pooling. `rustls` and `hyper`
+# are named directly only so transport failures are classified by typed error
+# (TileTransportCause) instead of by error text.
+reqwest = { workspace = true }
+rustls = { workspace = true }
+hyper = { workspace = true }
+tokio = { workspace = true }
 http = { workspace = true }
 image = { workspace = true }
 tauri-plugin-webdriver-automation = { git = "https://github.com/FumblingBarbell/tauri-webdriver", branch = "fix/resolve-element-refs-in-execute-sync", optional = true }

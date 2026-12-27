@@ -4,7 +4,15 @@
 //!
 //! Split out of `lib.rs` (#157). The protocol handler, the cache and overzoom
 //! stay there and call in through `fetch_tile_from_network` / `fetch_tilemap`.
+//!
+//! Transport (#833): all tile, tilemap, attribution, and reachability requests
+//! share two pooled `reqwest::Client` instances backed by one long-lived Tokio
+//! runtime (`tile-http`). `reqwest` 0.13 with `rustls` uses
+//! `rustls-platform-verifier` (OS certificate store), `hyper-util` Happy
+//! Eyeballs (IPv6/IPv4 address racing), OS system proxy settings, and HTTP/2
+//! multiplexing.
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::cache;
@@ -14,10 +22,14 @@ use crate::{
     TileFetchResponse, TileFetchStats, DEFAULT_CONTENT_TYPE,
 };
 
-/// HTTP request timeout for tile fetches
+/// HTTP request timeout for tile fetches.
 pub(crate) const TILE_FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// HTTP request timeout for tilemap API fetches
+/// TCP + TLS connect timeout so a blackholed host fails fast instead of
+/// burning the entire per-request budget on every retry attempt.
+pub(crate) const TILE_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// HTTP request timeout for tilemap API fetches.
 pub(crate) const TILEMAP_FETCH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Maximum retry attempts for transient network errors (total attempts = 1 + TILE_FETCH_MAX_RETRIES).
@@ -25,6 +37,76 @@ pub(crate) const TILE_FETCH_MAX_RETRIES: u32 = 2;
 /// Backoff delays between retries.
 pub(crate) const TILE_FETCH_RETRY_DELAYS: [Duration; 2] =
     [Duration::from_millis(200), Duration::from_millis(500)];
+
+/// Typed cause of a tile transport failure, emitted on `tile-transport-error`
+/// so the UI can distinguish browser-offline from TLS/firewall/antivirus blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TileTransportCause {
+    Timeout,
+    Tls,
+    Dns,
+    Refused,
+    Dropped,
+    Unknown,
+}
+
+/// Event payload emitted on `tile-transport-error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct TileTransportErrorPayload {
+    pub(crate) cause: TileTransportCause,
+}
+
+/// Long-lived Tokio runtime shared by all tile HTTP clients so pooled
+/// connections and HTTP/2 drivers always live on one runtime.
+pub(crate) fn tile_http_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .thread_name("tile-http")
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Could not initialize tile HTTP runtime: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn build_tile_http_client(follow_redirects: bool) -> Result<reqwest::Client, String> {
+    let redirect = if follow_redirects {
+        reqwest::redirect::Policy::limited(10)
+    } else {
+        reqwest::redirect::Policy::none()
+    };
+    reqwest::Client::builder()
+        .redirect(redirect)
+        .retry(reqwest::retry::never())
+        .connect_timeout(TILE_CONNECT_TIMEOUT)
+        .pool_idle_timeout(Some(Duration::from_secs(60)))
+        .pool_max_idle_per_host(6)
+        .user_agent(format!("Stalagmight/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| format!("Could not initialize tile HTTP client: {e}"))
+}
+
+/// Shared pooled `reqwest::Client` for tile, tilemap, attribution, and
+/// reachability requests.
+///
+/// Two clients exist because redirect policy is per-client:
+/// - `follow_redirects = true`: unkeyed requests (Esri, public endpoints).
+/// - `follow_redirects = false`: header-keyed requests (e.g. TomTom), because
+///   `reqwest` strips only `Authorization` and `Cookie` across redirects.
+pub(crate) fn tile_http_client(follow_redirects: bool) -> Result<&'static reqwest::Client, String> {
+    static UNKEYED: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    static KEYED: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+    let cell = if follow_redirects { &UNKEYED } else { &KEYED };
+    cell.get_or_init(|| build_tile_http_client(follow_redirects))
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 /// Read EVERY `Cache-Control` field line, joined the way RFC 9110 5.3 defines
 /// repeated fields: sending them on separate lines means exactly the same thing
@@ -62,33 +144,118 @@ pub(crate) fn read_cache_policy(headers: &http::HeaderMap) -> CachePolicy {
     policy
 }
 
-/// Split a `ureq` failure into "the provider answered" and "we could not reach
-/// it", preserving the status code in the first case.
-///
-/// This is the same distinction `is_retryable_error` already drew; the result
-/// used to be thrown away at the `Result<_, String>` boundary, which is what let
-/// a 403/404 be served off the stale path as though the provider were down.
-///
-/// The message goes through `TileProvider::redact`: a transport error may quote
-/// the request URL, and the URL carries the provider's key.
-pub(crate) fn classify_fetch_error(
-    err: &ureq::Error,
-    provider: &tile_providers::TileProvider,
-) -> TileFetchError {
-    let message = provider.redact(&format!("Network error: {err}"));
-    match err {
-        ureq::Error::StatusCode(code) => TileFetchError::status(*code, message),
-        _ => TileFetchError::transport(message),
+fn any_in_tree(
+    error: &(dyn std::error::Error + 'static),
+    test: impl Fn(&(dyn std::error::Error + 'static)) -> bool,
+) -> bool {
+    let mut pending = vec![error];
+    while let Some(link) = pending.pop() {
+        if test(link) {
+            return true;
+        }
+        if let Some(wrapped) = link
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+        {
+            pending.push(wrapped);
+        }
+        pending.extend(link.source());
+    }
+    false
+}
+
+fn io_kind(link: &(dyn std::error::Error + 'static)) -> Option<std::io::ErrorKind> {
+    link.downcast_ref::<std::io::Error>()
+        .map(std::io::Error::kind)
+}
+
+fn is_tls_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+    any_in_tree(error, <dyn std::error::Error>::is::<rustls::Error>)
+}
+
+fn is_dropped_link(link: &(dyn std::error::Error + 'static)) -> bool {
+    if let Some(hyper) = link.downcast_ref::<hyper::Error>() {
+        if hyper.is_incomplete_message()
+            || hyper.is_canceled()
+            || hyper.is_closed()
+            || hyper.is_body_write_aborted()
+        {
+            return true;
+        }
+    }
+    matches!(
+        io_kind(link),
+        Some(
+            std::io::ErrorKind::ConnectionReset
+                | std::io::ErrorKind::ConnectionAborted
+                | std::io::ErrorKind::BrokenPipe
+                | std::io::ErrorKind::NotConnected
+                | std::io::ErrorKind::UnexpectedEof
+                | std::io::ErrorKind::ConnectionRefused
+                | std::io::ErrorKind::NetworkUnreachable
+                | std::io::ErrorKind::HostUnreachable
+        )
+    )
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct TransportFlags {
+    timeout: bool,
+    dns: bool,
+    connect: bool,
+}
+
+/// Classify a `reqwest::Error` by walking its typed error tree rather than
+/// matching error text (mirrors `stalagmight-speleodb`'s classifier).
+pub(crate) fn transport_cause(error: &reqwest::Error) -> TileTransportCause {
+    cause_of_tree(
+        error,
+        TransportFlags {
+            timeout: error.is_timeout(),
+            dns: error.is_dns(),
+            connect: error.is_connect(),
+        },
+    )
+}
+
+fn cause_of_tree(
+    error: &(dyn std::error::Error + 'static),
+    flags: TransportFlags,
+) -> TileTransportCause {
+    if flags.timeout
+        || any_in_tree(error, |link| {
+            io_kind(link) == Some(std::io::ErrorKind::TimedOut)
+        })
+    {
+        TileTransportCause::Timeout
+    } else if flags.dns {
+        TileTransportCause::Dns
+    } else if is_tls_failure(error) {
+        TileTransportCause::Tls
+    } else if flags.connect {
+        TileTransportCause::Refused
+    } else if any_in_tree(error, is_dropped_link) {
+        TileTransportCause::Dropped
+    } else {
+        TileTransportCause::Unknown
     }
 }
 
-/// Returns true if the error is a transient transport error worth retrying.
-/// HTTP 4xx/5xx are NOT retried since the server understood the request.
-pub(crate) fn is_retryable_error(err: &ureq::Error) -> bool {
-    match err {
-        ureq::Error::StatusCode(_) => false, // Server responded - don't retry
-        _ => true, // Transport errors (DNS, timeout, connection reset, etc.)
-    }
+/// Whether a transport failure is worth retrying.
+///
+/// TLS handshake / certificate errors will not self-heal on a 200ms retry, so
+/// failing fast surfaces the exact cause without tripling latency.
+pub(crate) fn is_retryable_cause(cause: TileTransportCause) -> bool {
+    !matches!(cause, TileTransportCause::Tls)
+}
+
+fn classify_reqwest_error(
+    err: reqwest::Error,
+    provider: &tile_providers::TileProvider,
+) -> TileFetchError {
+    let cause = transport_cause(&err);
+    let message = provider.redact(&format!("Network error: {}", err.without_url()));
+    TileFetchError::transport_with_cause(cause, message)
 }
 
 /// The HTTP status an ArcGIS error body stands for, `None` for anything else.
@@ -122,7 +289,7 @@ fn arcgis_error_status(body: &[u8]) -> Option<u16> {
 ///
 /// If `stats` is provided, records in-flight / success / error metrics.
 /// Retries up to `TILE_FETCH_MAX_RETRIES` times on transient transport errors
-/// with exponential backoff (200ms, 500ms).
+/// (excluding TLS/certificate failures) with exponential backoff (200ms, 500ms).
 ///
 /// `if_none_match` turns this into a conditional request. Esri honours it: a
 /// matching validator comes back `304` with no body, which over real imagery
@@ -153,6 +320,12 @@ pub(crate) fn fetch_tile_from_network(
 
     tracing::debug!(host = %tile_provider.endpoint_host(), provider = %provider, "Fetching tile from network");
 
+    let key_header = tile_provider.key_header_value();
+    let runtime = tile_http_runtime()
+        .map_err(|e| TileFetchError::transport_with_cause(TileTransportCause::Unknown, e))?;
+    let client = tile_http_client(key_header.is_none())
+        .map_err(|e| TileFetchError::transport_with_cause(TileTransportCause::Unknown, e))?;
+
     if let Some(s) = stats {
         s.record_start();
     }
@@ -178,131 +351,120 @@ pub(crate) fn fetch_tile_from_network(
             std::thread::sleep(delay);
         }
 
-        // TomTom takes its key in a header, which keeps it out of the URL. A
-        // header rides along on a redirect, though, to whatever host it names
-        // (ureq strips only `Authorization` and `Cookie`), so a keyed request
-        // follows none: the 3xx is refused below instead.
-        let key_header = tile_provider.key_header_value();
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(TILE_FETCH_TIMEOUT))
-            .max_redirects(if key_header.is_some() { 0 } else { 10 })
-            .build()
-            .new_agent();
+        let attempt_result = runtime.block_on(async {
+            let mut request = client.get(&url).timeout(TILE_FETCH_TIMEOUT);
+            if let Some((header, key)) = key_header {
+                request = request.header(header, key);
+            }
+            if let Some(validator) = if_none_match {
+                request = request.header("If-None-Match", validator);
+            }
 
-        let mut request = agent.get(&url);
-        if let Some((header, key)) = key_header {
-            request = request.header(header, key);
-        }
-        if let Some(validator) = if_none_match {
-            request = request.header("If-None-Match", validator);
-        }
+            let response = request
+                .send()
+                .await
+                .map_err(|e| classify_reqwest_error(e, tile_provider))?;
 
-        match request.call() {
-            Ok(response) => {
+            let status = response.status();
+            let headers = response.headers().clone();
+
+            if status == http::StatusCode::NOT_MODIFIED {
+                let policy = read_cache_policy(&headers);
+                return Ok(TileFetchResponse::NotModified { policy });
+            }
+
+            // Only a keyed request sees a 3xx (see `Policy::none()` above).
+            if status.is_redirection() {
+                return Err(TileFetchError::status(
+                    status.as_u16(),
+                    "Provider redirected a keyed tile request; not following it".to_string(),
+                ));
+            }
+
+            if !status.is_success() {
+                return Err(TileFetchError::status(
+                    status.as_u16(),
+                    format!("Network error: http status: {}", status.as_u16()),
+                ));
+            }
+
+            let raw_content_type = headers
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(DEFAULT_CONTENT_TYPE);
+            let content_type = sanitize_content_type(raw_content_type);
+            let policy = read_cache_policy(&headers);
+            let etag = headers
+                .get("etag")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+
+            let body = response
+                .bytes()
+                .await
+                .map(|b| b.to_vec())
+                .map_err(|e| classify_reqwest_error(e, tile_provider))?;
+
+            if let Some(err_status) = arcgis_error_status(&body) {
+                // Logged by code only: the body is the service's text.
+                return Err(TileFetchError::status(
+                    err_status,
+                    format!("Provider answered with an ArcGIS error (as HTTP {err_status})"),
+                ));
+            }
+
+            Ok(TileFetchResponse::Fetched(FetchedTile {
+                data: body,
+                content_type,
+                policy,
+                etag,
+            }))
+        });
+
+        match attempt_result {
+            Ok(TileFetchResponse::NotModified { policy }) => {
                 let latency_ms = start.elapsed().as_millis() as u64;
-
-                // 304 arrives here as an ordinary Ok response - ureq only turns
-                // 4xx/5xx into errors, and its redirect handling leaves a
-                // body-less 3xx alone (verified against the live service).
-                if response.status() == 304 {
-                    // A 304 carries `Cache-Control` and `Age` too, and it is the
-                    // response that runs every day after the first - so both the
-                    // multi-value read and the age subtraction matter most here.
-                    let policy = read_cache_policy(response.headers());
-                    if let Some(s) = stats {
-                        s.record_success(latency_ms);
-                    }
-                    tracing::debug!(
-                        provider = %provider,
-                        z = z, y = y, x = x,
-                        "Cached tile revalidated (304), no body transferred"
-                    );
-                    return Ok(TileFetchResponse::NotModified { policy });
-                }
-
-                // Only a keyed request sees one (see `max_redirects` above).
-                if response.status().is_redirection() {
-                    if let Some(s) = stats {
-                        s.record_error();
-                    }
-                    return Err(TileFetchError::status(
-                        response.status().as_u16(),
-                        "Provider redirected a keyed tile request; not following it".to_string(),
-                    ));
-                }
-
-                // Sanitize content type - only allow whitelisted image types
-                let raw_content_type = response
-                    .headers()
-                    .get("content-type")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or(DEFAULT_CONTENT_TYPE);
-
-                let content_type = sanitize_content_type(raw_content_type);
-
-                // Read before `into_body` consumes the response.
-                let policy = read_cache_policy(response.headers());
-                let etag = response
-                    .headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_string);
-
-                let body = response.into_body().read_to_vec().map_err(|e| {
-                    if let Some(s) = stats {
-                        s.record_error();
-                    }
-                    // The provider answered; the body just did not arrive
-                    // intact. Treated as transport, because a truncated read is
-                    // a connection problem rather than a decision by the origin.
-                    TileFetchError::transport(format!("Failed to read response body: {e}"))
-                })?;
-
-                if let Some(status) = arcgis_error_status(&body) {
-                    if let Some(s) = stats {
-                        s.record_error();
-                    }
-                    // Logged by code only: the body is the service's text.
-                    return Err(TileFetchError::status(
-                        status,
-                        format!("Provider answered with an ArcGIS error (as HTTP {status})"),
-                    ));
-                }
-
                 if let Some(s) = stats {
                     s.record_success(latency_ms);
                 }
-
-                return Ok(TileFetchResponse::Fetched(FetchedTile {
-                    data: body,
-                    content_type,
-                    policy,
-                    etag,
-                }));
+                tracing::debug!(
+                    provider = %provider,
+                    z = z, y = y, x = x,
+                    "Cached tile revalidated (304), no body transferred"
+                );
+                return Ok(TileFetchResponse::NotModified { policy });
             }
-            Err(e) => {
-                if attempt < TILE_FETCH_MAX_RETRIES && is_retryable_error(&e) {
-                    // ureq's error text can echo the request URL, key included.
+            Ok(TileFetchResponse::Fetched(fetched)) => {
+                let latency_ms = start.elapsed().as_millis() as u64;
+                if let Some(s) = stats {
+                    s.record_success(latency_ms);
+                }
+                return Ok(TileFetchResponse::Fetched(fetched));
+            }
+            Err(err) => {
+                let retryable = err.transport_cause().is_some_and(is_retryable_cause);
+                if attempt < TILE_FETCH_MAX_RETRIES && retryable {
                     tracing::debug!(
-                        error = %tile_provider.redact(&e.to_string()),
+                        error = %err,
+                        cause = ?err.transport_cause(),
                         attempt = attempt + 1,
                         provider = %provider,
                         "Tile fetch failed, will retry"
                     );
-                    last_err = Some(classify_fetch_error(&e, tile_provider));
+                    last_err = Some(err);
                     continue;
                 }
 
-                // Final attempt or non-retryable error
+                // Final attempt or non-retryable error (HTTP status or TLS failure).
                 if let Some(s) = stats {
                     s.record_error();
                 }
-                return Err(classify_fetch_error(&e, tile_provider));
+                return Err(err);
             }
         }
     }
 
-    // Should not be reached, but just in case
+    // Should not be reached, but just in case.
     if let Some(s) = stats {
         s.record_error();
     }
@@ -319,7 +481,7 @@ pub(crate) struct TilemapResponse {
 /// Fetch tilemap data from the provider's tilemap API.
 ///
 /// Returns a Vec<bool> where true = tile available, false = no data.
-/// The vector contains TILEMAP_GRID_SIZE × TILEMAP_GRID_SIZE (16,384) entries.
+/// The vector contains TILEMAP_GRID_SIZE * TILEMAP_GRID_SIZE (16,384) entries.
 pub(crate) fn fetch_tilemap(
     provider: &tile_providers::TileProvider,
     z: u32,
@@ -331,20 +493,30 @@ pub(crate) fn fetch_tilemap(
 
     tracing::debug!(host = %provider.endpoint_host(), provider = %provider.name, z = z, base_y = base_y, base_x = base_x, "Fetching tilemap");
 
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(TILEMAP_FETCH_TIMEOUT))
-        .build()
-        .new_agent();
+    let runtime = tile_http_runtime()?;
+    let client = tile_http_client(true)?;
 
-    let response = agent
-        .get(&url)
-        .call()
-        .map_err(|e| provider.redact(&format!("Tilemap network error: {e}")))?;
+    let body = runtime.block_on(async {
+        let response = client
+            .get(&url)
+            .timeout(TILEMAP_FETCH_TIMEOUT)
+            .send()
+            .await
+            .map_err(|e| provider.redact(&format!("Tilemap network error: {}", e.without_url())))?;
 
-    let body = response
-        .into_body()
-        .read_to_vec()
-        .map_err(|e| format!("Failed to read tilemap response: {e}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "Tilemap network error: http status: {}",
+                response.status().as_u16()
+            ));
+        }
+
+        response
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Failed to read tilemap response: {}", e.without_url()))
+    })?;
 
     let tilemap_response: TilemapResponse =
         serde_json::from_slice(&body).map_err(|e| format!("Failed to parse tilemap JSON: {e}"))?;
@@ -371,6 +543,10 @@ mod tests {
     use super::*;
     use crate::config::imagery_services::{ImageryService, TOMTOM};
     use crate::test_http::{ok, redirect_to, LoopbackServer};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
 
     /// A TomTom-like provider (key in a header) whose tiles come from `origin`.
     fn header_keyed_provider(origin: &str) -> tile_providers::TileProvider {
@@ -401,6 +577,26 @@ mod tests {
         provider
     }
 
+    fn unkeyed_provider(origin: &str) -> tile_providers::TileProvider {
+        tile_providers::from_custom(&crate::config::CustomTileProviderConfig {
+            preset: None,
+            cache_enabled: true,
+            cache_ttl_days: None,
+            id: "custom-unkeyed".to_string(),
+            name: "Unkeyed".to_string(),
+            url_template: format!("{origin}/tile/{{z}}/{{x}}/{{y}}"),
+            api_key: String::new(),
+            attribution: "Test".to_string(),
+            tile_size: 256,
+            min_zoom: 0,
+            max_zoom: 19,
+            attribution_notice: None,
+            attribution_url: None,
+            service_info_url: None,
+            tilemap_url_template: None,
+        })
+    }
+
     /// Esri's answer to an expired key, as the live service sends it.
     #[test]
     fn an_arcgis_error_in_a_200_is_a_refusal_not_a_tile() {
@@ -412,9 +608,9 @@ mod tests {
             1,
             0,
             0,
-            &std::sync::Arc::default(),
-            &std::sync::Arc::default(),
-            &std::sync::Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
+            &Arc::default(),
             &crate::config::CacheConfig::default(),
         );
         assert_eq!(contact, crate::TileContact::Refused);
@@ -470,5 +666,210 @@ mod tests {
         let asked = origin.requests();
         assert!(!asked.is_empty());
         assert!(asked.iter().all(|head| !head.contains("tomtom-api-key")));
+    }
+
+    #[test]
+    fn unkeyed_tile_request_follows_redirect() {
+        let target = LoopbackServer::start(ok("image/png", b"\x89PNG-target"));
+        let origin = LoopbackServer::start(redirect_to(&format!("{}/moved", target.url())));
+        let provider = unkeyed_provider(&origin.url());
+
+        let resp = fetch_tile_from_network(&provider, 1, 0, 0, None, None).unwrap();
+        match resp {
+            TileFetchResponse::Fetched(tile) => {
+                assert_eq!(tile.data, b"\x89PNG-target");
+                assert_eq!(tile.content_type, "image/png");
+            }
+            TileFetchResponse::NotModified { .. } => panic!("expected Fetched"),
+        }
+        assert_eq!(target.requests().len(), 1);
+    }
+
+    #[test]
+    fn not_modified_304_returns_refreshed_policy() {
+        let resp_bytes = b"HTTP/1.1 304 Not Modified\r\nCache-Control: max-age=3600\r\nConnection: close\r\n\r\n".to_vec();
+        let origin = LoopbackServer::start(resp_bytes);
+        let provider = unkeyed_provider(&origin.url());
+
+        let resp = fetch_tile_from_network(&provider, 1, 0, 0, None, Some("\"etag-1\"")).unwrap();
+        match resp {
+            TileFetchResponse::NotModified { policy } => {
+                assert_eq!(policy.max_age_seconds, Some(3600));
+            }
+            TileFetchResponse::Fetched(_) => panic!("expected NotModified"),
+        }
+        let reqs = origin.requests();
+        assert_eq!(reqs.len(), 1);
+        assert!(reqs[0].contains("if-none-match: \"etag-1\""));
+    }
+
+    #[test]
+    fn http_error_statuses_are_not_retried() {
+        for (status_line, expected_code) in [
+            ("404 Not Found", 404u16),
+            ("500 Internal Server Error", 500u16),
+        ] {
+            let resp = format!(
+                "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes();
+            let origin = LoopbackServer::start(resp);
+            let provider = unkeyed_provider(&origin.url());
+
+            let err = fetch_tile_from_network(&provider, 1, 0, 0, None, None).unwrap_err();
+            assert_eq!(err.status_code(), Some(expected_code));
+            assert_eq!(err.transport_cause(), None);
+            assert_eq!(
+                origin.requests().len(),
+                1,
+                "HTTP {expected_code} must not be retried"
+            );
+        }
+    }
+
+    #[test]
+    fn shared_client_reuses_keep_alive_tcp_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = Arc::clone(&accepts);
+
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            accepts_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            for _ in 0..2 {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") {
+                    if stream.read(&mut byte).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    head.push(byte[0]);
+                }
+                let body = b"\x89PNG";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: keep-alive\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+                let _ = stream.write_all(body);
+                let _ = stream.flush();
+            }
+        });
+
+        let provider = unkeyed_provider(&format!("http://{addr}"));
+        assert!(fetch_tile_from_network(&provider, 1, 0, 0, None, None).is_ok());
+        assert!(fetch_tile_from_network(&provider, 1, 0, 1, None, None).is_ok());
+        handle.join().unwrap();
+
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "two sequential fetches to the same host must reuse the pooled TCP connection"
+        );
+    }
+
+    #[test]
+    fn tls_handshake_failure_is_classified_as_tls_and_not_retried() {
+        // An HTTPS request to a peer that answers immediately in plaintext fails
+        // inside rustls without waiting for any timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let accepts_bg = Arc::clone(&accepts);
+
+        let handle = std::thread::spawn(move || {
+            let _ = listener.set_nonblocking(false);
+            if let Ok((mut stream, _)) = listener.accept() {
+                accepts_bg.fetch_add(1, Ordering::SeqCst);
+                let mut buf = [0u8; 256];
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+                let _ = stream.flush();
+            }
+        });
+
+        let provider = unkeyed_provider(&format!("https://{addr}"));
+        let err = fetch_tile_from_network(&provider, 1, 0, 0, None, None).unwrap_err();
+        handle.join().unwrap();
+
+        assert_eq!(err.status_code(), None);
+        assert_eq!(err.transport_cause(), Some(TileTransportCause::Tls));
+        assert_eq!(
+            accepts.load(Ordering::SeqCst),
+            1,
+            "TLS failure must not be retried"
+        );
+    }
+
+    #[test]
+    fn cause_of_tree_classifies_every_transport_failure_kind() {
+        let timeout_io = std::io::Error::new(std::io::ErrorKind::TimedOut, "timed out");
+        assert_eq!(
+            cause_of_tree(&timeout_io, TransportFlags::default()),
+            TileTransportCause::Timeout
+        );
+
+        let other_io = std::io::Error::other("other");
+        assert_eq!(
+            cause_of_tree(
+                &other_io,
+                TransportFlags {
+                    timeout: true,
+                    dns: true,
+                    connect: true,
+                }
+            ),
+            TileTransportCause::Timeout
+        );
+        assert_eq!(
+            cause_of_tree(
+                &other_io,
+                TransportFlags {
+                    dns: true,
+                    ..TransportFlags::default()
+                }
+            ),
+            TileTransportCause::Dns
+        );
+
+        let tls_wrapped = std::io::Error::other(rustls::Error::General("bad cert".to_string()));
+        assert_eq!(
+            cause_of_tree(
+                &tls_wrapped,
+                TransportFlags {
+                    connect: true,
+                    ..TransportFlags::default()
+                }
+            ),
+            TileTransportCause::Tls
+        );
+        assert!(!is_retryable_cause(TileTransportCause::Tls));
+        assert!(is_retryable_cause(TileTransportCause::Timeout));
+        assert!(is_retryable_cause(TileTransportCause::Refused));
+
+        assert_eq!(
+            cause_of_tree(
+                &other_io,
+                TransportFlags {
+                    connect: true,
+                    ..TransportFlags::default()
+                }
+            ),
+            TileTransportCause::Refused
+        );
+
+        let reset_io = std::io::Error::new(std::io::ErrorKind::ConnectionReset, "reset");
+        assert_eq!(
+            cause_of_tree(&reset_io, TransportFlags::default()),
+            TileTransportCause::Dropped
+        );
+
+        assert_eq!(
+            cause_of_tree(&other_io, TransportFlags::default()),
+            TileTransportCause::Unknown
+        );
     }
 }
