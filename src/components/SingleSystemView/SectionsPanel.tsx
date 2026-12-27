@@ -399,13 +399,19 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   // row: a table that scrolls under a resting pointer hovers one row after the
   // other, which must not pull the list off the line the user moved to.
   const pointerRef = useRef<string | null>(null);
-  const pointerAtTableMoveRef = useRef<string | null>(null);
+  const pointerMovedRef = useRef(true);
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      pointerRef.current = `${e.clientX},${e.clientY}`;
+      const at = `${e.clientX},${e.clientY}`;
+      if (at !== pointerRef.current) pointerMovedRef.current = true;
+      pointerRef.current = at;
     };
     window.addEventListener('mousemove', onMove, { capture: true, passive: true });
-    return () => window.removeEventListener('mousemove', onMove, { capture: true });
+    window.addEventListener('pointermove', onMove, { capture: true, passive: true });
+    return () => {
+      window.removeEventListener('mousemove', onMove, { capture: true });
+      window.removeEventListener('pointermove', onMove, { capture: true });
+    };
   }, []);
 
   // Scroll the hovered line's row into view when it's off-screen (its group's
@@ -422,17 +428,6 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   // rest is "over" whatever slides under it (a dialog closes over the Data
   // table, the arrow keys scroll it), and following that would take the line
   // just selected out of view again (#920).
-  const pointerMovedRef = useRef(true);
-  useEffect(() => {
-    let last: { x: number; y: number } | null = null;
-    const onMove = (e: PointerEvent) => {
-      if (last && last.x === e.clientX && last.y === e.clientY) return;
-      last = { x: e.clientX, y: e.clientY };
-      pointerMovedRef.current = true;
-    };
-    window.addEventListener('pointermove', onMove, { capture: true, passive: true });
-    return () => window.removeEventListener('pointermove', onMove, { capture: true });
-  }, []);
   useEffect(() => {
     const container = listContainerRef.current;
     if (effectiveHoveredLineId === null) {
@@ -464,7 +459,6 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
       // them.) Checked at fire time - the hover can be set before the dropdown
       // opens.
       if (document.querySelector('[data-testid="data-table"] [data-dropdown-open]')) return;
-      if (isExternalHover && pointerRef.current !== null && pointerRef.current === pointerAtTableMoveRef.current) return;
       // Capture the pre-hover scroll position right before we actually move it -
       // NOT when the timer was armed. A skipped scroll (guard above, or a
       // non-external hover) then leaves preHoverScrollTopRef null, so a later
@@ -526,7 +520,6 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     const quiet = quietTableMoveRef.current;
     prevTableLineRef.current = tableLineId;
     quietTableMoveRef.current = null;
-    pointerAtTableMoveRef.current = tableLineId === null ? null : pointerRef.current;
     if (tableLineId === null || tableLineId === quiet) return;
     pendingRevealRef.current = { lineId: tableLineId, open: prev !== null && prev !== tableLineId };
   }, [tableRowKey, tableLineId]);
