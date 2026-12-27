@@ -237,6 +237,8 @@ export function viewState(patch: Partial<DataViewInput> = {}): DataViewInput {
     hiddenColumns: [],
     columnOrder: [],
     revealRowKeys: [],
+    filterRun: 0,
+    sortRun: 0,
     ...patch,
   };
 }

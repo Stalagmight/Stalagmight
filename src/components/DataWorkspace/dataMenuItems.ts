@@ -23,6 +23,7 @@ export interface DataMenuDeps {
   model: DataWorkspaceModel;
   view: DataView;
   nav: DataNav;
+  select: () => void;
   insert: (row: DataRow, where: 'before' | 'after') => void;
 }
 
@@ -79,12 +80,12 @@ export function dataMenuItems(fromRow: number, toRow: number, deps: DataMenuDeps
   }
 
   items.push(
-    { label: t('dataWorkspace.menu.showOnMap'), onClick: () => nav.showOnMap(row), testId: 'data-ctx-show-on-map', separatorBefore: true },
-    { label: t('dataWorkspace.menu.openInSurvey'), onClick: () => nav.openInSurvey(row), testId: 'data-ctx-open-in-survey' },
+    { label: t('dataWorkspace.menu.showOnMap'), onClick: () => { deps.select(); nav.showOnMap(row); }, testId: 'data-ctx-show-on-map', separatorBefore: true },
+    { label: t('dataWorkspace.menu.openInSurvey'), onClick: () => { deps.select(); nav.openInSurvey(row); }, testId: 'data-ctx-open-in-survey' },
   );
   const stored = view.rows.slice(fromRow, toRow + 1).filter((r) => r.kind !== 'draft');
   items.push({ label: t('dataWorkspace.menu.copyRowName'), onClick: () => nav.copyRowNames(stored), testId: 'data-ctx-copy-row-name' });
-  items.push({ label: t('dataWorkspace.menu.filterToLine'), onClick: () => nav.filterToLine(lineId), testId: 'data-ctx-filter-line', separatorBefore: true });
+  items.push({ label: t('dataWorkspace.menu.filterToLine'), onClick: () => { deps.select(); nav.filterToLine(lineId); }, testId: 'data-ctx-filter-line', separatorBefore: true });
   // Collapse works only in survey order with the line's header in the model
   // (model/view.ts); anywhere else the toggle would do nothing now and surprise
   // later, so it is not offered.
@@ -92,7 +93,7 @@ export function dataMenuItems(fromRow: number, toRow: number, deps: DataMenuDeps
     const { collapsedLines, toggleLineCollapsed } = useDataWorkspaceStore.getState();
     items.push({
       label: t(collapsedLines.includes(lineId) ? 'dataWorkspace.menu.expandLine' : 'dataWorkspace.menu.collapseLine'),
-      onClick: () => toggleLineCollapsed(lineId),
+      onClick: () => { deps.select(); toggleLineCollapsed(lineId); },
       testId: 'data-ctx-toggle-line',
     });
   }

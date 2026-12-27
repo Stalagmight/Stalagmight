@@ -209,6 +209,15 @@ describe('scrollTo', () => {
     expect(rectOf()).toBe('5,0,5,0');
   });
 
+  it("'top' shows the start of the grid while the row fits there, else puts the row under the header", () => {
+    // 400 px: the header and 11 rows.
+    const { rerender } = render(<SpreadsheetGrid<Row> {...base({ scrollTo: req({ row: 10, align: 'top' }) })} />);
+    expect(scrollToIndex).toHaveBeenLastCalledWith(0, { align: 'start' });
+    rerender(<SpreadsheetGrid<Row> {...base({ scrollTo: req({ row: 11, align: 'top', nonce: 2 }) })} />);
+    expect(scrollToIndex).toHaveBeenLastCalledWith(11, { align: 'start' });
+    expect(rectOf()).toBe('11,0,11,0');
+  });
+
   it('ignores an out-of-range row', () => {
     render(<SpreadsheetGrid<Row> {...base({ scrollTo: req({ row: 99 }) })} />);
     expect(scrollToIndex).not.toHaveBeenCalled();

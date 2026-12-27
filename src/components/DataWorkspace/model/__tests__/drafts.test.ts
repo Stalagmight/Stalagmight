@@ -17,7 +17,7 @@ const draft = (lineId: number, place: DraftPlace, over: Partial<ShotDraft> = {})
 });
 const rowOf = (d: ShotDraft, all: ShotDraft[] = [d]) => draftRowOf(ctx, all, d.key)!;
 
-const INPUT: DataViewInput = {
+const INPUT: DataViewInput = { filterRun: 0, sortRun: 0,
   filters: EMPTY_FILTERS, sort: null, collapsedLines: [], search: EMPTY_SEARCH, hiddenColumns: [], columnOrder: [], revealRowKeys: [],
 };
 function shown(drafts: ShotDraft[], input: Partial<DataViewInput> = {}, showLineHeaders = true): DataRow[] {
