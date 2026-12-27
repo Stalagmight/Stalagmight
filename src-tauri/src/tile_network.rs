@@ -84,7 +84,7 @@ fn build_tile_http_client(follow_redirects: bool) -> Result<reqwest::Client, Str
         .redirect(redirect)
         .retry(reqwest::retry::never())
         .connect_timeout(TILE_CONNECT_TIMEOUT)
-        .pool_idle_timeout(Some(Duration::from_secs(60)))
+        .pool_idle_timeout(Some(Duration::from_mins(1)))
         .pool_max_idle_per_host(6)
         .user_agent(format!("Stalagmight/{}", env!("CARGO_PKG_VERSION")))
         .build()
@@ -675,12 +675,10 @@ mod tests {
         let provider = unkeyed_provider(&origin.url());
 
         let resp = fetch_tile_from_network(&provider, 1, 0, 0, None, None).unwrap();
-        match resp {
-            TileFetchResponse::Fetched(tile) => {
-                assert_eq!(tile.data, b"\x89PNG-target");
-                assert_eq!(tile.content_type, "image/png");
-            }
-            TileFetchResponse::NotModified { .. } => panic!("expected Fetched"),
+        assert!(matches!(resp, TileFetchResponse::Fetched(_)));
+        if let TileFetchResponse::Fetched(tile) = resp {
+            assert_eq!(tile.data, b"\x89PNG-target");
+            assert_eq!(tile.content_type, "image/png");
         }
         assert_eq!(target.requests().len(), 1);
     }
@@ -692,11 +690,9 @@ mod tests {
         let provider = unkeyed_provider(&origin.url());
 
         let resp = fetch_tile_from_network(&provider, 1, 0, 0, None, Some("\"etag-1\"")).unwrap();
-        match resp {
-            TileFetchResponse::NotModified { policy } => {
-                assert_eq!(policy.max_age_seconds, Some(3600));
-            }
-            TileFetchResponse::Fetched(_) => panic!("expected NotModified"),
+        assert!(matches!(resp, TileFetchResponse::NotModified { .. }));
+        if let TileFetchResponse::NotModified { policy } = resp {
+            assert_eq!(policy.max_age_seconds, Some(3600));
         }
         let reqs = origin.requests();
         assert_eq!(reqs.len(), 1);
@@ -709,10 +705,9 @@ mod tests {
             ("404 Not Found", 404u16),
             ("500 Internal Server Error", 500u16),
         ] {
-            let resp = format!(
-                "HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-            )
-            .into_bytes();
+            let resp =
+                format!("HTTP/1.1 {status_line}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .into_bytes();
             let origin = LoopbackServer::start(resp);
             let provider = unkeyed_provider(&origin.url());
 
