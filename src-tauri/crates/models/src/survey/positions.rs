@@ -533,14 +533,13 @@ impl Project {
 
         let mut root_of = vec![0usize; n];
         let mut group_size = vec![0u32; n];
-        for d in 0..n {
+        for (d, slot) in root_of.iter_mut().enumerate() {
             let root = find(&mut parent, d);
-            root_of[d] = root;
+            *slot = root;
             group_size[root] += 1;
         }
         let mut multi_groups: HashMap<usize, Vec<usize>> = HashMap::new();
-        for d in 0..n {
-            let root = root_of[d];
+        for (d, &root) in root_of.iter().enumerate() {
             if group_size[root] == 1 {
                 z[d] = self.singleton_depth(topology, d, &mut scratch_slots);
             } else {
