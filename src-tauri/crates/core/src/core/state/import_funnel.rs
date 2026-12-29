@@ -74,8 +74,8 @@ use crate::models::station_naming::{
 };
 use crate::models::survey::changeset::{PreviewRow, RecordedPreview};
 use crate::models::survey::{
-    ArchivedStation, ClosureEnd, ClosureId, ClosureStrategy, EditContext, Line, Placement, Project,
-    Shot, ZeroDatum, MAX_SHOT_UUID_CHARS,
+    rule_k_pair, ArchivedStation, ClosureEnd, ClosureId, ClosureStrategy, EditContext, Line,
+    Placement, Project, RecordIndex, Shot, ShownIndex, SlotTexts, ZeroDatum, MAX_SHOT_UUID_CHARS,
 };
 use crate::models::{
     clamp_section_name, reminted_shot_uuid_avoiding, reverse_shots, sanitize_display_text,
@@ -248,6 +248,8 @@ pub(super) struct LineBuilder {
     seed_from: u64,
     /// Existing slots placements name, resolved on the project as it was.
     existing: HashMap<StationRef, StationId>,
+    /// Pre-import closure archives (unchanged during the per-line build loop).
+    shown: ShownIndex,
 }
 
 /// A line as built: its id, chain and what the epilogue needs.
@@ -289,6 +291,7 @@ impl LineBuilder {
             .into_iter()
             .filter_map(|slot| topology.station_at(slot).map(|s| (slot, s)))
             .collect();
+        let shown = project.shown_index();
         Self {
             uuids,
             next_line_id: project.next_line_id(),
@@ -297,7 +300,16 @@ impl LineBuilder {
             dedupe_from: HashMap::new(),
             seed_from: 1,
             existing,
+            shown,
         }
+    }
+
+    /// The name `station` shows under the pre-import closure archives.
+    fn shown_name<'p>(&self, project: &'p Project, station: StationId) -> Option<&'p str> {
+        project
+            .stations
+            .get(&self.shown.shown(station))
+            .map(|s| s.name.as_str())
     }
 
     /// The station at slot `index` of a line this builder made.
@@ -358,7 +370,14 @@ impl LineBuilder {
             names,
             junction_file_name,
             file_names,
-        } = station_names(project, config, n, junction, nameless_record.as_deref());
+        } = station_names(
+            project,
+            &self.shown,
+            config,
+            n,
+            junction,
+            nameless_record.as_deref(),
+        );
         let mut chain = Vec::with_capacity(n + 1);
         for (index, name) in names.into_iter().enumerate() {
             match junction {
@@ -434,12 +453,17 @@ impl LineBuilder {
                 .stations
                 .get(&j.station)
                 .is_some_and(|s| s.record_for(id).is_none())
-                && !project.is_closure_archived(j.station)
+                && !self.shown.is_archived(j.station)
         };
         let renamed = match junction {
-            Some(j) if native(&j) => {
-                letter_like_junction(project, &chain, j.index, j.station, &file_names)
-            }
+            Some(j) if native(&j) => letter_like_junction(
+                project,
+                &self.shown,
+                &chain,
+                j.index,
+                j.station,
+                &file_names,
+            ),
             _ => Vec::new(),
         };
         steps.push(ImportStep::CreateLine { line: id });
@@ -804,6 +828,7 @@ struct StationNames {
 /// known to be native ([`letter_like_junction`]).
 fn station_names(
     project: &Project,
+    shown_index: &ShownIndex,
     config: &ImportLineConfig,
     n: usize,
     junction: Option<Junction>,
@@ -836,8 +861,9 @@ fn station_names(
     // (its own, or a closure's kept end's, RS 5.1).
     let shown = junction.and_then(|j| {
         project
-            .shown_name(j.station)
-            .map(|name| (j.index, name.to_string()))
+            .stations
+            .get(&shown_index.shown(j.station))
+            .map(|s| (j.index, s.name.clone()))
     });
     let file_junction = shown
         .as_ref()
@@ -889,12 +915,17 @@ fn station_names(
 /// seeded name the file did not give is not reported.
 fn letter_like_junction(
     project: &mut Project,
+    shown_index: &ShownIndex,
     chain: &[StationId],
     index: usize,
     station: StationId,
     file_names: &[Option<String>],
 ) -> Vec<(String, String)> {
-    let Some(name) = project.shown_name(station).map(str::to_string) else {
+    let Some(name) = project
+        .stations
+        .get(&shown_index.shown(station))
+        .map(|s| s.name.clone())
+    else {
         return Vec::new();
     };
     let mut taken: HashSet<String> = chain
@@ -1159,6 +1190,9 @@ pub(super) fn import_lines(
     // be made.
     let mut skipped: Vec<String> = Vec::new();
     let mut unconnected: Vec<String> = Vec::new();
+    // Defer join receipt labels until after all lines are inserted so we do not
+    // rebuild `Topology` inside the per-line loop.
+    let mut pending_file_stations: Vec<(String, LineId, StationId, FileStation)> = Vec::new();
     for (idx, orig_config) in request.lines.iter().enumerate() {
         // Sanitised where the file-controlled name is born (0.6.0's F12c):
         // the DMP route never calls `decorate_receipt`.
@@ -1206,7 +1240,7 @@ pub(super) fn import_lines(
         outcome.warnings.extend(built.warnings);
         if let Some((_, station, target)) = built.junction {
             outcome.junctions.push(station);
-            let joined = project.shown_name(station);
+            let joined = builder.shown_name(project, station);
             for (file, now) in &built.renamed {
                 outcome.renamed_stations.push(format!(
                     "Line \"{line_name}\" joins station \"{}\", so its own station \"{}\" \
@@ -1216,12 +1250,13 @@ pub(super) fn import_lines(
                     receipt_reason(now),
                 ));
             }
-            if let Some(file_station) = &built.file_station {
-                let joined = slot_label(project, target.line_id, station);
-                match file_station_entry(&line_name, &joined, file_station) {
-                    Entry::Note(note) => outcome.identity_notes.push(note),
-                    Entry::Warning(warning) => outcome.identity_warnings.push(warning),
-                }
+            if let Some(file_station) = built.file_station {
+                pending_file_stations.push((
+                    line_name.clone(),
+                    target.line_id,
+                    station,
+                    file_station,
+                ));
             }
         }
         if let Some(error) = built.unplaced {
@@ -1254,6 +1289,16 @@ pub(super) fn import_lines(
         return Err(nothing_imported_message(&skipped));
     }
     project.settle_anchors(&before, &ctx);
+    if !pending_file_stations.is_empty() {
+        let mut texts = SlotTexts::new(project);
+        for (line_name, target_line, station, file_station) in &pending_file_stations {
+            let joined = slot_label_with(&mut texts, project, *target_line, *station);
+            match file_station_entry(line_name, &joined, file_station) {
+                Entry::Note(note) => outcome.identity_notes.push(note),
+                Entry::Warning(warning) => outcome.identity_warnings.push(warning),
+            }
+        }
+    }
 
     let mut labelled: Vec<(u32, LineId)> = created.iter().map(|(&i, &id)| (i, id)).collect();
     labelled.sort_unstable();
@@ -1593,22 +1638,26 @@ fn station_label(project: &Project, line: Option<LineId>, station: &str) -> Stri
 }
 
 /// The slot of `line` at `node` as a receipt names it: the line, and the
-/// name the slot shows (its node's shown identity).
-fn slot_label(project: &Project, line: LineId, node: StationId) -> String {
+/// name the slot shows (its node's shown identity), reusing a pass-scoped
+/// [`SlotTexts`].
+fn slot_label_with(
+    texts: &mut SlotTexts<'_>,
+    project: &Project,
+    line: LineId,
+    node: StationId,
+) -> String {
     // A dotted slot or a loop end qualified, as every plain text names it
     // (`Main / 1 (Side)`, RS-FX5).
     if let Some(text) = project
         .topology()
         .slot_on(node, line)
-        .and_then(|slot| project.slot_text(slot))
+        .and_then(|slot| texts.slot_text(slot))
     {
         return receipt_reason(&text);
     }
-    station_label(
-        project,
-        Some(line),
-        project.shown_name(node).unwrap_or_default(),
-    )
+    let shown = texts.shown_index().shown(node);
+    let name = project.stations.get(&shown).map_or("", |s| s.name.as_str());
+    station_label(project, Some(line), name)
 }
 
 /// The receipt entry for what became of the file's own station where line
@@ -1666,19 +1715,116 @@ fn archive_import_closures(
         return;
     }
     let made: HashSet<ClosureId> = outcome.closure_ids.iter().copied().collect();
-    for position in 0..project.closures.len() {
-        let closure = project.closures[position];
-        if !made.contains(&closure.id) {
-            continue;
-        }
-        let archived = import_closure_keep(project, closure.a, closure.b).map(|keep| {
-            if keep == closure.a {
-                ClosureEnd::B
-            } else {
-                ClosureEnd::A
+    let initial_shown = project.shown_index();
+    let has_preexisting_cycle = initial_shown
+        .archived_nodes()
+        .any(|node| initial_shown.resolve(node).is_none());
+    if has_preexisting_cycle {
+        for position in 0..project.closures.len() {
+            let closure = project.closures[position];
+            if !made.contains(&closure.id) {
+                continue;
             }
-        });
-        project.closures[position].archived = archived;
+            let archived = import_closure_keep(project, closure.a, closure.b).map(|keep| {
+                if keep == closure.a {
+                    ClosureEnd::B
+                } else {
+                    ClosureEnd::A
+                }
+            });
+            project.closures[position].archived = archived;
+        }
+    } else {
+        // Measure each line once and maintain the acyclic closure-archive
+        // forest incrementally so archiving C closures is O(C + L + S) instead
+        // of rebuilding ShownIndex and re-summing line lengths per closure.
+        let lengths = project.measured_lengths();
+        let topology = project.topology_arc();
+        let mut node_max_cache: HashMap<StationId, Option<f64>> = HashMap::new();
+        let mut node_max_len = |node: StationId| -> Option<f64> {
+            *node_max_cache.entry(node).or_insert_with(|| {
+                topology
+                    .slots_of(node)
+                    .iter()
+                    .filter_map(|slot| lengths.get(slot.line_id))
+                    .max_by(f64::total_cmp)
+            })
+        };
+        let mut kept_of: HashMap<StationId, StationId> = HashMap::new();
+        let mut root_of: HashMap<StationId, StationId> = HashMap::new();
+        let mut group_max: HashMap<StationId, Option<f64>> = HashMap::new();
+        for closure in &project.closures {
+            if let Some((archived, kept)) = closure.archive() {
+                kept_of.entry(archived).or_insert(kept);
+            }
+        }
+        for archived in initial_shown.archived_nodes() {
+            if let Some(root) = initial_shown.resolve(archived) {
+                root_of.insert(archived, root);
+                let len = node_max_len(archived);
+                let entry = group_max.entry(root).or_insert_with(|| node_max_len(root));
+                *entry = max_opt_f64(*entry, len);
+            }
+        }
+        let find_root =
+            |root_of: &mut HashMap<StationId, StationId>, start: StationId| -> StationId {
+                let mut cur = start;
+                while let Some(&next) = root_of.get(&cur) {
+                    if next == cur {
+                        break;
+                    }
+                    cur = next;
+                }
+                let root = cur;
+                let mut walk = start;
+                while walk != root {
+                    let Some(&next) = root_of.get(&walk) else {
+                        break;
+                    };
+                    root_of.insert(walk, root);
+                    walk = next;
+                }
+                root
+            };
+        for position in 0..project.closures.len() {
+            let closure = project.closures[position];
+            if !made.contains(&closure.id) {
+                continue;
+            }
+            let (a, b) = (closure.a, closure.b);
+            if a == b {
+                project.closures[position].archived = None;
+                continue;
+            }
+            let ra = find_root(&mut root_of, a);
+            let rb = find_root(&mut root_of, b);
+            let len_a = *group_max.entry(ra).or_insert_with(|| node_max_len(ra));
+            let len_b = *group_max.entry(rb).or_insert_with(|| node_max_len(rb));
+            let first = rule_k_pair((a, len_a), (b, len_b));
+            let other = if first == a { b } else { a };
+            let chosen = [first, other].into_iter().find(|&keep| {
+                let archived = if keep == a { b } else { a };
+                !kept_of.contains_key(&archived) && find_root(&mut root_of, keep) != archived
+            });
+            project.closures[position].archived = chosen.map(|keep| {
+                let (archived, end) = if keep == a {
+                    (b, ClosureEnd::B)
+                } else {
+                    (a, ClosureEnd::A)
+                };
+                kept_of.insert(archived, keep);
+                let root_kept = find_root(&mut root_of, keep);
+                let len_arch = *group_max
+                    .entry(archived)
+                    .or_insert_with(|| node_max_len(archived));
+                let entry = group_max
+                    .entry(root_kept)
+                    .or_insert_with(|| node_max_len(root_kept));
+                *entry = max_opt_f64(*entry, len_arch);
+                root_of.insert(archived, root_kept);
+                end
+            });
+        }
     }
     // The keeps above already hold C1 and C2; the normalisation every
     // upgrade and merge runs is the safety net. A dropped archive gives the
@@ -1693,23 +1839,29 @@ fn archive_import_closures(
         );
     }
 
+    let shown_index = project.shown_index();
+    let records = RecordIndex::of(project);
+    let mut home_lines: HashMap<StationId, Option<LineId>> = HashMap::new();
     for closure in project.closures.iter().filter(|c| made.contains(&c.id)) {
         // An end is named by its identity's home line (the line the user
         // knows it by), else the line the file attached the closure on.
-        let line_of = |identity: StationId, end: StationId| {
+        let mut line_of = |identity: StationId, end: StationId| {
             let via = if end == closure.a {
                 closure.a_via
             } else {
                 closure.b_via
             };
-            project.home_line(identity).or(via)
+            (*home_lines
+                .entry(identity)
+                .or_insert_with(|| records.home_line(project, identity)))
+            .or(via)
         };
         let Some((archived, kept)) = closure.archive() else {
             // Each end as the user sees it (an end another closure archives
             // shows its kept end).
-            let end = |node: StationId| {
-                let shown = project.shown(node);
-                let name = project.shown_name(node).unwrap_or_default();
+            let mut end = |node: StationId| {
+                let shown = shown_index.shown(node);
+                let name = project.stations.get(&shown).map_or("", |s| s.name.as_str());
                 station_label(project, line_of(shown, node), name)
             };
             outcome.identity_notes.push(format!(
@@ -1726,10 +1878,12 @@ fn archive_import_closures(
             line_of(archived, archived),
             own.map_or("", |s| s.name.as_str()),
         );
+        let shown_id = shown_index.shown(kept);
+        let shown_station = project.stations.get(&shown_id);
         let shown = station_label(
             project,
-            line_of(project.shown(kept), kept),
-            project.shown_name(kept).unwrap_or_default(),
+            line_of(shown_id, kept),
+            shown_station.map_or("", |s| s.name.as_str()),
         );
         // Every slot of the archived end now shows the kept end's comment
         // (RS 5.1): its own is hidden unless the kept end shows the same
@@ -1737,7 +1891,10 @@ fn archive_import_closures(
         let own_comment = own
             .and_then(|s| s.comment.as_deref())
             .filter(|c| !c.is_empty());
-        let comment_hidden = own_comment.is_some_and(|c| project.shown_comment(kept) != Some(c));
+        let kept_comment = shown_station
+            .and_then(|s| s.comment.as_deref())
+            .filter(|c| !c.is_empty());
+        let comment_hidden = own_comment.is_some_and(|c| kept_comment != Some(c));
         let (and_comment, back) = if comment_hidden {
             (", and its comment is hidden", " and comment")
         } else {
@@ -1754,6 +1911,14 @@ fn archive_import_closures(
                  Closure brings its own name{back} back"
             ));
         }
+    }
+}
+
+fn max_opt_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if x.total_cmp(&y).is_ge() { x } else { y }),
+        (Some(x), None) | (None, Some(x)) => Some(x),
+        (None, None) => None,
     }
 }
 

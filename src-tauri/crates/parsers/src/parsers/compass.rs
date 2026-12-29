@@ -1654,48 +1654,23 @@ pub fn convert_compass_to_import_configs(
         }
     }
 
-    // Pass 2b: index all station-name occurrences across every chain, then
-    // build the chain adjacency (two chains are neighbors iff they share a
-    // station name) and BFS from the anchor chain to assign a spanning-tree
-    // placement: anchor -> ZeroDatum, each reached chain -> FromImporting to
-    // its discovering neighbor. Unreachable components are seeded at Origin
-    // exactly once each (their members chain into them via FromImporting too).
-    let mut occurrences: HashMap<String, Vec<(usize, u32)>> = HashMap::new();
+    // Pass 2b: index station-name occurrences across every chain and BFS from
+    // the anchor chain to assign a spanning-tree placement: anchor -> ZeroDatum,
+    // each reached chain -> FromImporting to its discovering neighbor. Each
+    // station's occurrence list is expanded at most once on first BFS visit
+    // (avoiding an O(K^2) clique when K chains share a hub station), while
+    // sorting each popped parent's freshly discovered neighbors ascending so
+    // discovery order and parent selection stay deterministic. Unreachable
+    // components are seeded at Origin once each.
+    let mut occurrences: HashMap<&str, Vec<usize>> = HashMap::new();
     for (ci, chain) in chains.iter().enumerate() {
-        for (k, name) in chain.names.iter().enumerate() {
-            occurrences
-                .entry(name.clone())
-                .or_default()
-                .push((ci, k as u32));
-        }
-    }
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); chains.len()];
-    for occs in occurrences.values() {
-        for a in 0..occs.len() {
-            for b in (a + 1)..occs.len() {
-                let (ia, _) = occs[a];
-                let (ib, _) = occs[b];
-                if ia != ib {
-                    adjacency[ia].push(ib);
-                    adjacency[ib].push(ia);
-                }
+        for name in &chain.names {
+            let list = occurrences.entry(name.as_str()).or_default();
+            if list.last() != Some(&ci) {
+                list.push(ci);
             }
         }
     }
-    for nbrs in adjacency.iter_mut() {
-        nbrs.sort_unstable();
-        nbrs.dedup();
-    }
-
-    // Find a station shared between two chains, returning (child_idx, parent_idx).
-    let shared_station = |child: &PendingChain, parent: &PendingChain| -> Option<(u32, u32)> {
-        for (ci, cname) in child.names.iter().enumerate() {
-            if let Some(pi) = parent.names.iter().position(|pn| pn == cname) {
-                return Some((ci as u32, pi as u32));
-            }
-        }
-        None
-    };
 
     let anchor_chain_idx = anchor_name
         .as_deref()
@@ -1705,6 +1680,9 @@ pub fn convert_compass_to_import_configs(
     let mut visited = vec![false; chains.len()];
     let mut creation_order: Vec<usize> = Vec::with_capacity(chains.len());
     let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut seed_warnings: Vec<(usize, String)> = Vec::new();
+    let mut neighbors: Vec<usize> = Vec::new();
+    let mut parent_station_pos: HashMap<&str, u32> = HashMap::new();
 
     if let (Some(ac), Some(coords)) = (anchor_chain_idx, anchor_coordinates) {
         let aname = anchor_name.as_deref().unwrap_or("");
@@ -1723,16 +1701,38 @@ pub fn convert_compass_to_import_configs(
     }
 
     let mut next_root_warns = anchor_chain_idx.is_some();
+    let mut next_seed_scan = 0usize;
     loop {
         while let Some(parent_idx) = queue.pop_front() {
-            // Borrow-checker dance: copy the neighbor list before iterating.
-            let neighbors = adjacency[parent_idx].clone();
-            for nb in neighbors {
+            neighbors.clear();
+            for name in &chains[parent_idx].names {
+                if let Some(occs) = occurrences.remove(name.as_str()) {
+                    for ci in occs {
+                        if !visited[ci] {
+                            neighbors.push(ci);
+                        }
+                    }
+                }
+            }
+            if neighbors.is_empty() {
+                continue;
+            }
+            neighbors.sort_unstable();
+            neighbors.dedup();
+            parent_station_pos.clear();
+            for (pi, pn) in chains[parent_idx].names.iter().enumerate() {
+                parent_station_pos.entry(pn.as_str()).or_insert(pi as u32);
+            }
+            for &nb in &neighbors {
                 if visited[nb] {
                     continue;
                 }
                 if let Some((child_st, parent_st)) =
-                    shared_station(&chains[nb], &chains[parent_idx])
+                    chains[nb].names.iter().enumerate().find_map(|(ci, cname)| {
+                        parent_station_pos
+                            .get(cname.as_str())
+                            .map(|&pi| (ci as u32, pi))
+                    })
                 {
                     placement[nb] = Some(ImportPlacement::FromImporting {
                         import_station: child_st,
@@ -1746,26 +1746,34 @@ pub fn convert_compass_to_import_configs(
             }
         }
         // Seed the next disconnected component (if any) at Origin.
-        let next = (0..chains.len()).find(|&i| !visited[i]);
-        match next {
-            Some(seed) => {
-                placement[seed] = Some(ImportPlacement::Origin);
-                if next_root_warns {
-                    // Attach to the chain so a refused line never claims on
-                    // the receipt that it was "placed at origin".
-                    let warning = format!(
-                        "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
-                        chains[seed].label
-                    );
-                    ImportReceipt::push_capped_warning(&mut chains[seed].landed_warnings, warning);
-                }
-                next_root_warns = true;
-                visited[seed] = true;
-                creation_order.push(seed);
-                queue.push_back(seed);
-            }
-            None => break,
+        while next_seed_scan < chains.len() && visited[next_seed_scan] {
+            next_seed_scan += 1;
         }
+        if next_seed_scan < chains.len() {
+            let seed = next_seed_scan;
+            next_seed_scan += 1;
+            placement[seed] = Some(ImportPlacement::Origin);
+            if next_root_warns {
+                // Attach to the chain so a refused line never claims on
+                // the receipt that it was "placed at origin".
+                let warning = format!(
+                    "Line '{}' starts a separate component not connected to the georeferenced survey; placed at origin",
+                    chains[seed].label
+                );
+                seed_warnings.push((seed, warning));
+            }
+            next_root_warns = true;
+            visited[seed] = true;
+            creation_order.push(seed);
+            queue.push_back(seed);
+        } else {
+            break;
+        }
+    }
+    drop(occurrences);
+    drop(parent_station_pos);
+    for (seed, warning) in seed_warnings {
+        ImportReceipt::push_capped_warning(&mut chains[seed].landed_warnings, warning);
     }
 
     // Pass 2c: emit loop closures for shared stations not already unified by
@@ -4010,5 +4018,42 @@ mod tests {
             ),
             (0, 3, 0, 0)
         );
+    }
+
+    #[test]
+    fn shared_hub_station_bfs_scales_linearly_and_preserves_deterministic_order() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dat_path = dir.path().join("hub.dat");
+        let mut dat = String::new();
+        let branches = 1500usize;
+        for i in 0..branches {
+            dat.push_str(&synthetic_metric_survey(
+                &format!("B{i}"),
+                &format!("HUB S{i} 10.00 90.00 0.00 1.00 1.00 1.00 1.00\r\n"),
+            ));
+        }
+        std::fs::write(&dat_path, dat).unwrap();
+        let parsed = parse_compass(&dat_path).unwrap();
+        let (configs, closures, warnings) =
+            convert_compass_to_import_configs(&parsed, &CompassImportOptions::default()).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(configs.len(), branches);
+        assert!(closures.is_empty());
+        assert!(matches!(configs[0].placement, ImportPlacement::Origin));
+        for (idx, cfg) in configs.iter().enumerate().skip(1) {
+            assert_eq!(cfg.line_index as usize, idx);
+            assert!(
+                matches!(
+                    cfg.placement,
+                    ImportPlacement::FromImporting {
+                        import_station: 0,
+                        target_line_index: 0,
+                        target_station_index: 0,
+                    }
+                ),
+                "branch {idx} placement: {:?}",
+                cfg.placement
+            );
+        }
     }
 }

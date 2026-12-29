@@ -197,8 +197,32 @@ pub(super) fn join_contiguous_chains(
     let mut group_of: Vec<Option<usize>> = vec![None; n];
     let mut members_of: HashMap<usize, Vec<usize>> = HashMap::new();
     let mut refusals = JoinRefusals::default();
+    let mut next_root = 0usize;
+    let mut released_roots: std::collections::BinaryHeap<std::cmp::Reverse<usize>> =
+        std::collections::BinaryHeap::new();
 
-    while let Some(root) = (0..n).find(|&i| group_of[i].is_none() && parent_of[i].is_none()) {
+    loop {
+        let root = loop {
+            if let Some(std::cmp::Reverse(idx)) = released_roots.pop() {
+                if group_of[idx].is_none() && parent_of[idx].is_none() {
+                    break Some(idx);
+                }
+                continue;
+            }
+            while next_root < n && (group_of[next_root].is_some() || parent_of[next_root].is_some())
+            {
+                next_root += 1;
+            }
+            if next_root < n {
+                let idx = next_root;
+                next_root += 1;
+                break Some(idx);
+            }
+            break None;
+        };
+        let Some(root) = root else {
+            break;
+        };
         let mut members = vec![root];
         group_of[root] = Some(root);
         let mut uuids: std::collections::HashSet<&str> = lines[root]
@@ -227,6 +251,9 @@ pub(super) fn join_contiguous_chains(
                 // Hand the child back as a root so it is emitted in file order
                 // rather than stranded after everything else.
                 parent_of[child] = None;
+                if child < next_root {
+                    released_roots.push(std::cmp::Reverse(child));
+                }
                 break;
             }
             uuids.extend(lines[child].shots.iter().filter_map(|s| s.uuid.as_deref()));

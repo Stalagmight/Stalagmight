@@ -127,6 +127,7 @@ impl Project {
         let named = |c: &LoopClosure| moving.iter().any(|(id, _)| *id == c.id);
         let (first, rest): (Vec<usize>, Vec<usize>) =
             (0..original.len()).partition(|&i| named(&original[i]));
+        let mut placed_cache: Option<Vec<Option<usize>>> = None;
         for position in first.into_iter().chain(rest) {
             let fate = &mut fates[position];
             let closure = self.closures[position];
@@ -145,7 +146,7 @@ impl Project {
             if ca == cb {
                 continue;
             }
-            let placed = self.placement_datums();
+            let placed = placed_cache.get_or_insert_with(|| self.placement_datums());
             let (held_a, held_b) = (placed[ca].is_some(), placed[cb].is_some());
             if held_a && held_b {
                 report.kept_between_placed.push(closure.id);
@@ -168,6 +169,7 @@ impl Project {
                 self.closures = held;
                 continue;
             }
+            placed_cache = None;
             if pre.is_some() {
                 before_promotions = pre;
             }
