@@ -6,7 +6,7 @@ import { draftCellText, draftCellValue, draftCellEditable } from '../draftCells'
 import {
   draftRowOf, draftShotData, editDraft, isBlank, lineShotsOf, missingColumns, openRowBefore, requiredColumns, resolvePlace, showsCarriedDepth, withDrafts,
 } from '../drafts';
-import { buildRail } from '../links';
+import { buildRail, railCellAt } from '../links';
 import { buildDataRows } from '../rows';
 import { buildDataView, type DataViewInput } from '../view';
 
@@ -201,6 +201,16 @@ describe('drafts in the view', () => {
     const stored = shown([{ ...end, saving: true, shotsWhenSent: 3 }], { filters: only });
     expect(around(stored, end.key)).toEqual(['st:1:3', 'st:1:4']);
     expect(stored.find((r): r is DraftRow => r.key === end.key)).toMatchObject({ from: '3', to: '4' });
+  });
+
+  it('keeps the branch elbow and stored edges across runs of drafts', () => {
+    const drafts = Array.from({ length: 10 }, () => draft(2, { kind: 'start' }));
+    const rows = shown(drafts);
+    const at = (key: string) => railCellAt(rows, rows.findIndex((r) => r.key === key), ctx, true);
+    expect(at('sec:2')?.elbow?.down).toBe(true);
+    expect(at(drafts[0]!.key)?.above).toEqual({ style: 'dashed', edge: 'edge' });
+    expect(at('st:2:0')).toMatchObject({ above: { style: 'solid', edge: 'edge' }, elbow: null });
+    expect(railCellAt(rows, 1, ctx, false)).toBeNull();
   });
 
   it('are joined to the chain on the rail with a dashed line, past its ends too', () => {

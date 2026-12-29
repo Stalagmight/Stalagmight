@@ -105,6 +105,8 @@ export interface DraftRow extends DataRowBase {
   creditFrom: { shotId: number; shotIndex: number } | null;
   /** First of a run of unsaved rows. */
   first: boolean;
+  /** On the two ends of a displayed run, how many drafts the stored rail crosses. */
+  runLength?: number;
   /** Key of the unsaved row this one goes on from, null when it is a stored shot. */
   follows: string | null;
 }

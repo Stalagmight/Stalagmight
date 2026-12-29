@@ -39,7 +39,7 @@ import { DraftRowLabel } from './DraftRowLabel';
 import type { DataNav } from './useDataNavigation';
 import type { DataTint } from './useDataTint';
 import { buildGridColumns } from './dataGridColumns';
-import { buildRail } from './model/links';
+import { railCellAt } from './model/links';
 import { stationLinkItems } from './model/linkItems';
 import { constrainDataColumnOrder, shotBlockSpan } from './model/columnGroups';
 import { StationLinkChips } from './StationLinkChips';
@@ -263,13 +263,11 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   const viewRows: readonly DataGridRow[] = stage?.rows ?? view.rows;
   const rowsVersion = staged.viewVersion;
   const inserted = stage?.inserted ?? null;
-  const viewRail = useMemo(() => buildRail(view.rows, ctx, view.surveyOrder), [view.rows, view.surveyOrder, ctx]);
-  // The rail runs through the survey's rows only.
-  const rail = useMemo(() => {
-    if (!viewRail || !inserted) return viewRail;
-    const { at, count } = inserted;
-    return [...viewRail.slice(0, at), ...new Array<null>(count).fill(null), ...viewRail.slice(at)];
-  }, [viewRail, inserted]);
+  // Staged append rows have their own labels and leave the survey rail intact.
+  const railAt = useCallback(
+    (i: number) => railCellAt(view.rows, inserted && i >= inserted.at ? i - inserted.count : i, ctx, view.surveyOrder),
+    [view.rows, view.surveyOrder, ctx, inserted],
+  );
   const rowIndexByKey = useMemo(() => new Map(viewRows.map((r, i) => [r.key, i])), [viewRows]);
   const collapsed = useMemo(() => new Set(collapsedLines), [collapsedLines]);
   const navRevealed = useMemo(() => new Set(revealRowKeys), [revealRowKeys]);
@@ -558,12 +556,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   );
   const rowLabel = useCallback(
     (row: DataGridRow, i: number) => row.kind === 'append' ? <DraftRowLabel row={row} /> : row.kind === 'draft' ? (
-      <DataDraftLabel row={row} rail={rail?.[i] ?? null} lineName={namesItsLine(row, i) ? (ctx.lineNames.get(row.lineId) ?? null) : null} />
+      <DataDraftLabel row={row} rail={railAt(i)} lineName={namesItsLine(row, i) ? (ctx.lineNames.get(row.lineId) ?? null) : null} />
     ) : (
       <DataRowLabel
         row={row}
         ctx={ctx}
-        rail={rail?.[i] ?? null}
+        rail={railAt(i)}
         tint={tint.colorOf(row)}
         revealed={revealReason(row)}
         edited={view.editedRows.get(row.key)}
@@ -577,7 +575,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         withLine={namesItsLine(row, i)}
       />
     ),
-    [ctx, rail, tint, revealReason, view.editedRows, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
+    [ctx, railAt, tint, revealReason, view.editedRows, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
   );
   // The line the top rows belong to, in the header corner, once its header
   // row has scrolled away (or with headers off). Nothing while sorted: the
