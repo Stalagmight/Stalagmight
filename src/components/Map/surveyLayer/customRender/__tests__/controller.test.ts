@@ -99,6 +99,7 @@ const h = vi.hoisted(() => {
     updateDim(): void {}
     updateHide(): void {}
     updateHighlight(): void {}
+    uploadFlagRange(): void {}
     uploadCalls = 0;
     uploadLineVertexRange(): void {
       this.uploadCalls++;

@@ -307,6 +307,7 @@ const h = vi.hoisted(() => {
     updateDim(): void {}
     updateHide(): void {}
     updateHighlight(): void {}
+    uploadFlagRange(): void {}
     uploadLineVertexRange(): void {
       state.lineUploads++;
     }

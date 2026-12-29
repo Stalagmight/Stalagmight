@@ -65,7 +65,8 @@ import {
 import {
   EMPTY_HIDDEN_LINES,
   diffHiddenLineIds,
-  applyHiddenLinesToBuffers,
+  applyLineAttributeDelta,
+  changedDragLines,
 } from './visibilityMask';
 import { SurveyCustomLayer, type CustomRenderData } from './surveyCustomLayer';
 import {
@@ -892,33 +893,26 @@ export class SurveyCustomController {
     this.map.triggerRepaint();
   }
 
-  /**
-   * Point the custom layer at (or off, with null) the active drag's hidden
-   * feature set (SurveyLayer.setDragExclusion). The cheap drag-begin/end path:
-   * the buffers keep every feature, so this recomputes ONLY the two per-vertex
-   * hide arrays from the cached SoA and re-uploads just those GPU buffers -
-   * no reprojection, color packing, or full rebuild. State is stored regardless
-   * so the next full build (mid-drag flush / re-enable) reproduces it.
-   */
+  /** Apply both ends of a drag change, preserving any section visibility mask. */
   setDragHide(exclusion: CustomRenderExclusion | null): void {
+    const prev = this.hideState;
     this.hideState = exclusion ?? EMPTY_EXCLUSION;
-    if (!this.active || !this.layer || !this.lastData || !this.lastLookup || !this.lastSurveyData) {
-      return;
-    }
-    const survey = this.lastSurveyData;
+    if (!this.lastSurveyData) return;
+    const changed = changedDragLines(prev, this.hideState, this.lastSurveyData);
+    if (!changed.length) return;
+    if (this.patchAttribute('hide', changed) !== null) return;
+
+    const { lastSurveyData: survey, lastData: data, lastLookup: lookup, layer } = this;
+    if (!this.active || !layer || !data || !lookup) return;
     const exclude = this.lastParams?.exclude;
-    // Combine section-hidden lines with drag-hide so ending a drag never
-    // unhides hidden Sections.
     const hides = this.hasHide() ? this.hidePredicates(survey) : null;
-    const lineHide = hides
-      ? computeLineDim(survey, this.lastLookup, hides.hideForShot, exclude)
-      : new Float32Array(this.lastData.line.vertexCount);
-    const circleHide = hides
+    data.line.hide = hides
+      ? computeLineDim(survey, lookup, hides.hideForShot, exclude)
+      : new Float32Array(data.line.vertexCount);
+    data.circle.hide = hides
       ? computeCircleDim(survey, hides.hideForStation, exclude)
-      : new Float32Array(this.lastData.circle.vertexCount);
-    this.lastData.line.hide = lineHide;
-    this.lastData.circle.hide = circleHide;
-    this.layer.updateHide(lineHide, circleHide);
+      : new Float32Array(data.circle.vertexCount);
+    layer.updateHide(data.line.hide, data.circle.hide);
     this.map.triggerRepaint();
   }
 
@@ -968,42 +962,32 @@ export class SurveyCustomController {
     nextHidden: ReadonlySet<number>,
   ): boolean {
     const changed = diffHiddenLineIds(prevHidden, nextHidden);
-    if (changed.length === 0) return false;
-    const layer = this.layer;
-    const data = this.lastData;
-    const lookup = this.lastLookup;
-    const survey = this.lastSurveyData;
-    const lineIdxById = this.lineIdxById;
-    if (!this.active || !layer || !data || !lookup || !survey || !lineIdxById) return false;
-    if (this.lastParams?.exclude) return false;
+    return changed.length > 0 && this.patchAttribute('hide', changed, true) === true;
+  }
 
-    const hasDrag = this.hasDragHide();
-    const { hideForShot, hideForStation } = this.hidePredicates(survey);
-    const delta = applyHiddenLinesToBuffers(
-      changed,
-      nextHidden,
-      survey,
-      lineIdxById,
-      lookup,
-      data.line,
-      data.circle,
-      hasDrag,
-      hideForShot,
-      hideForStation,
+  /** Return null for a full rebuild of this flag and false for an empty patch.
+   *  Section toggles always patch their ranges, including large contiguous runs. */
+  private patchAttribute(attribute: 'hide' | 'highlight', changed: number[], section = false): boolean | null {
+    const { layer, lastData: data, lastLookup: lookup, lastSurveyData: survey, lineIdxById } = this;
+    if (!this.active || !layer || !data || !lookup || !survey || !lineIdxById) return null;
+    if (this.lastParams?.exclude || (!section && changed.length > survey.lines.length / 2)) return null;
+
+    const partial = attribute === 'hide' &&
+      (this.hideState.stationGlobalIndices?.size || this.hideState.shotGlobalIndices?.size);
+    const delta = applyLineAttributeDelta(
+      changed, survey, lineIdxById, lookup, data.line, data.circle, attribute,
+      attribute === 'highlight'
+        ? (id) => this.highlightLevel(id)
+        : (id) => Number(this.sectionHiddenLines.has(id) || this.hideState.lineIds?.has(id) === true),
+      partial ? this.hidePredicates(survey) : null,
     );
     if (!delta.anyChanged) return false;
-
     if (delta.lineRuns === null || delta.circleRuns === null) {
-      // Many fragmented lines changed: one full hide upload beats dozens of
-      // tiny sub-uploads.
-      layer.updateHide(data.line.hide, data.circle.hide);
+      if (attribute === 'hide') layer.updateHide(data.line.hide, data.circle.hide);
+      else layer.updateHighlight(data.line.highlight, data.circle.highlight);
     } else {
-      for (const [vStart, vCount] of delta.lineRuns) {
-        layer.uploadLineHideRange(vStart, vCount);
-      }
-      for (const [vStart, vCount] of delta.circleRuns) {
-        layer.uploadCircleHideRange(vStart, vCount);
-      }
+      for (const [start, count] of delta.lineRuns) layer.uploadFlagRange('line', attribute, start, count);
+      for (const [start, count] of delta.circleRuns) layer.uploadFlagRange('circle', attribute, start, count);
     }
     this.map.triggerRepaint();
     return true;
@@ -1015,8 +999,9 @@ export class SurveyCustomController {
    * leaves geometry / drag begins). See {@link refreshHighlight}.
    */
   setHighlight(lineIds: readonly number[]): void {
+    const prev = this.segmentHoverState;
     this.segmentHoverState = lineIds.length > 0 ? new Set(lineIds) : EMPTY_FEATURE_SET;
-    this.refreshHighlight();
+    this.refreshHighlight(diffHiddenLineIds(prev, this.segmentHoverState));
   }
 
   /**
@@ -1026,8 +1011,9 @@ export class SurveyCustomController {
    * hover level here. See {@link refreshHighlight}.
    */
   setLineHover(lineIds: readonly number[]): void {
+    const prev = this.lineHoverState;
     this.lineHoverState = lineIds.length > 0 ? new Set(lineIds) : EMPTY_FEATURE_SET;
-    this.refreshHighlight();
+    this.refreshHighlight(diffHiddenLineIds(prev, this.lineHoverState));
   }
 
   /**
@@ -1037,17 +1023,19 @@ export class SurveyCustomController {
    * {@link refreshHighlight}.
    */
   setLineSelect(lineIds: readonly number[]): void {
+    const prev = this.lineSelectState;
     this.lineSelectState = lineIds.length > 0 ? new Set(lineIds) : EMPTY_FEATURE_SET;
-    this.refreshHighlight();
+    this.refreshHighlight(diffHiddenLineIds(prev, this.lineSelectState));
   }
 
   /** Clear every emphasis source (segment hover, line hover, selection) in one
    *  refresh. Cheaper + clearer than three empty setters at a clear-all site. */
   clearHighlights(): void {
+    const changed = new Set([...this.segmentHoverState, ...this.lineHoverState, ...this.lineSelectState]);
     this.segmentHoverState = EMPTY_FEATURE_SET;
     this.lineHoverState = EMPTY_FEATURE_SET;
     this.lineSelectState = EMPTY_FEATURE_SET;
-    this.refreshHighlight();
+    this.refreshHighlight([...changed]);
   }
 
   /**
@@ -1102,16 +1090,9 @@ export class SurveyCustomController {
     };
   }
 
-  /**
-   * Recompute + re-upload the two per-vertex highlight-level arrays from the
-   * merged emphasis sources. Sibling of {@link setDimming}: the cheap
-   * per-interaction path recomputes ONLY the highlight arrays from the cached SoA
-   * (computeLine/CircleDim double as the per-vertex flag builders for any
-   * predicate) and re-uploads just those GPU buffers - no reprojection or color
-   * packing. State is stored on the source sets regardless so the next full build
-   * reproduces it.
-   */
-  private refreshHighlight(): void {
+  /** Re-evaluate the merged level on the lines that changed source membership. */
+  private refreshHighlight(changed: number[]): void {
+    if (!changed.length || this.patchAttribute('highlight', changed) !== null) return;
     if (!this.active || !this.layer || !this.lastData || !this.lastLookup || !this.lastSurveyData) {
       return;
     }
