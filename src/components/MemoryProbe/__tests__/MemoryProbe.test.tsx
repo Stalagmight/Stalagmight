@@ -82,4 +82,70 @@ describe('MemoryProbe rAF observer lifecycle', () => {
     expect(cancelRafSpy).toHaveBeenCalledWith(activeId);
     expect(pendingRafs.size).toBe(0);
   });
+
+  it('ref-counts overlapping mounts so unmounting one keeps the loop alive until the last unmounts', () => {
+    useUIStore.setState({ showMemoryStats: true });
+    const first = render(<MemoryProbe />);
+    const second = render(<MemoryProbe />);
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(pendingRafs.size).toBe(1);
+    const activeId = [...pendingRafs.keys()][0]!;
+
+    first.unmount();
+    expect(cancelRafSpy).not.toHaveBeenCalled();
+    expect(pendingRafs.size).toBe(1);
+
+    second.unmount();
+    expect(cancelRafSpy).toHaveBeenCalledWith(activeId);
+    expect(pendingRafs.size).toBe(0);
+  });
+
+  it('ignores a delayed rAF callback from an earlier epoch after stop and restart', () => {
+    useUIStore.setState({ showMemoryStats: true });
+    const first = render(<MemoryProbe />);
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    const [staleId, staleCb] = [...pendingRafs.entries()][0]!;
+
+    first.unmount();
+    expect(cancelRafSpy).toHaveBeenCalledWith(staleId);
+
+    const second = render(<MemoryProbe />);
+    expect(rafSpy).toHaveBeenCalledTimes(2);
+    expect(pendingRafs.size).toBe(1);
+
+    // Simulate a late rAF callback from the cancelled first epoch firing after
+    // the second mount restarted the loop: it must not schedule a duplicate loop.
+    staleCb(performance.now());
+    expect(rafSpy).toHaveBeenCalledTimes(2);
+    expect(pendingRafs.size).toBe(1);
+
+    second.unmount();
+    expect(pendingRafs.size).toBe(0);
+  });
+
+  it('does not retain a broken PerformanceObserver when observe() throws', () => {
+    const disconnect = vi.fn();
+    const observe = vi.fn(() => {
+      throw new Error('unsupported');
+    });
+    const origPO = globalThis.PerformanceObserver;
+    class FakePO {
+      static supportedEntryTypes = ['longtask'];
+      observe = observe;
+      disconnect = disconnect;
+    }
+    globalThis.PerformanceObserver = FakePO as unknown as typeof PerformanceObserver;
+    try {
+      useUIStore.setState({ showMemoryStats: true });
+      const { unmount } = render(<MemoryProbe />);
+      expect(observe).toHaveBeenCalledTimes(1);
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      unmount();
+      expect(disconnect).not.toHaveBeenCalled();
+      expect(pendingRafs.size).toBe(0);
+    } finally {
+      globalThis.PerformanceObserver = origPO;
+    }
+  });
 });
