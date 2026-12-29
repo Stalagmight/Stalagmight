@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CustomRenderMethodInput, Map as MaplibreMap } from 'maplibre-gl';
+import { SurveyGhostLayer } from '../surveyGhostLayer';
+import { buildGhostBuffers } from '../ghostTessellate';
 import { SurveyCustomLayer, type CustomRenderData } from '../surveyCustomLayer';
 import { buildLineBuffers, buildCircleBuffers, buildStationLookup, projectStationsRel } from '../tessellate';
 import { emptySurveyData, type SurveyData } from '../../../../../types/survey-data';
@@ -138,6 +140,34 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
       data.line.colorFrom, data.line.colorTo, data.circle.fill,
     ]);
     expect(gl.subDataCalls[2]!.data).toBe(data.circle.fill);
+  });
+
+  it('reuses ghost programs between drags and draws nothing while idle', () => {
+    const gl = new FakeGl();
+    const data = {
+      ...makeData(),
+      ...buildGhostBuffers({
+        features: [
+          { emit: 'point', coords: [[0, 0]], movingEnd: 'uniform', properties: { kind: 'station', color: '#ffffff' } },
+          { emit: 'line', coords: [[0, 0], [1, 1]], movingEnd: 'uniform', properties: { kind: 'shot', color: '#ffffff' } },
+        ],
+      }, { colorFor: () => [1, 2, 3, 255], strokeColor: [0, 0, 0, 255], fillAlpha: 1, widthMulFor: () => 1 }),
+    };
+    const layer = new SurveyGhostLayer('ghost', data);
+    layer.onAdd(fakeMap, asGl(gl));
+    layer.setOffset(5, 6);
+    layer.render(asGl(gl), renderOptions);
+    layer.setGeometry(null);
+    expect(gl.count('deleteBuffer')).toBe(17);
+    expect(gl.count('deleteProgram')).toBe(0);
+    layer.render(asGl(gl), renderOptions);
+    expect(gl.count('drawElements')).toBe(2);
+    layer.setGeometry(data);
+    layer.render(asGl(gl), renderOptions);
+    expect(gl.count('drawElements')).toBe(4);
+    expect(gl.count('createProgram')).toBe(2);
+    layer.onRemove(fakeMap, asGl(gl));
+    expect(gl.count('deleteProgram')).toBe(2);
   });
 
   it('frees both programs on remove, after which render draws nothing', () => {

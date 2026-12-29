@@ -3764,7 +3764,7 @@ export default class SurveyLayer {
     this.cancelDragRender();
     // Tear down the ghost (custom layer / stock follow listener + timer) so
     // nothing fires on a torn-down map.
-    this.dragGhost.end();
+    this.dragGhost.destroy();
 
     // Drop the touch long-press listeners and any pending hold. Done before the
     // live-style guard below, not inside it: the helper holds the canvas element

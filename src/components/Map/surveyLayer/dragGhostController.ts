@@ -140,7 +140,12 @@ export class DragGhostController {
    *  preview if it cannot start again. */
   reattach(): void {
     const layer = this.layer;
-    if (this.mode !== 'custom' || !layer) return;
+    if (!layer) return;
+    if (this.mode !== 'custom') {
+      // A worker restart can drop the idle layer without running onRemove.
+      if (!this.map.getLayer(layer.id)) this.removeLayer();
+      return;
+    }
     if (!reAddCustomLayer(this.map, layer)) {
       this.handleSelfDisable(layer.getDisabledReason() ?? 'unknown');
       return;
@@ -148,7 +153,7 @@ export class DragGhostController {
     this.map.triggerRepaint();
   }
 
-  /** Tear down both paths and remove the ghost (on drag end / cancel / destroy). */
+  /** Release drag geometry while keeping healthy programs linked. */
   end(): void {
     // Invalidate any pending self-disable restore and clear the coalescing guard
     // so a stale drag's deferred callback can't fire against the next drag.
@@ -156,10 +161,23 @@ export class DragGhostController {
     this.selfDisableScheduled = false;
     this.disarmStock();
     removeDragPreviewLayers(this.map);
-    removeCustomLayer(this.map, this.layer);
-    this.layer = null;
+    if (this.layer?.isDisabled()) this.removeLayer();
+    else if (this.layer && this.mode === 'custom') {
+      this.layer.setGeometry(null);
+      this.map.triggerRepaint();
+    }
     this.set = null;
     this.mode = 'idle';
+  }
+
+  destroy(): void {
+    this.end();
+    this.removeLayer();
+  }
+
+  private removeLayer(): void {
+    removeCustomLayer(this.map, this.layer);
+    this.layer = null;
   }
 
   /** Create + add the custom ghost layer. Returns false (so begin falls back to
@@ -167,24 +185,27 @@ export class DragGhostController {
   private startCustom(set: DragPreviewSet): boolean {
     try {
       const data = this.opts.ghostData(set);
-      const layer = new SurveyGhostLayer(this.layerId, data, (reason) => this.handleSelfDisable(reason));
-      // No beforeId: the ghost draws on top (above geometry + labels), matching
-      // the stock drag-preview layers' stacking.
-      addCustomLayer(this.map, layer);
+      if (this.layer && !this.map.getLayer(this.layerId)) this.removeLayer();
+      if (this.layer) {
+        this.layer.setGeometry(data);
+      } else {
+        this.layer = new SurveyGhostLayer(this.layerId, data, (reason) => this.handleSelfDisable(reason));
+        addCustomLayer(this.map, this.layer);
+      }
+      const layer = this.layer;
       if (layer.isDisabled()) {
-        removeCustomLayer(this.map, layer);
+        this.removeLayer();
         console.warn(
           `[dragGhost] custom ghost failed to initialize (${layer.getDisabledReason() ?? 'unknown'}); ` +
             'using stock drag preview',
         );
         return false;
       }
-      this.layer = layer;
       this.map.triggerRepaint();
       return true;
     } catch (e) {
       console.warn('[dragGhost] custom ghost threw on add; using stock drag preview', e);
-      if (this.map.getLayer?.(this.layerId)) this.map.removeLayer(this.layerId);
+      this.removeLayer();
       return false;
     }
   }
@@ -205,8 +226,7 @@ export class DragGhostController {
       if (gen !== this.dragGeneration) return; // superseded by a newer drag / teardown
       this.selfDisableScheduled = false;
       if (this.mode !== 'custom' || !this.set) return;
-      removeCustomLayer(this.map, this.layer);
-      this.layer = null;
+      this.removeLayer();
       this.mode = 'stock';
       this.startStock();
       // Replay the live offset so the stock ghost lands where the cursor is.

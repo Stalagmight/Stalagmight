@@ -24,6 +24,7 @@ const h = vi.hoisted(() => {
     readonly type = 'custom' as const;
     onSelfDisable: ((reason: string) => void) | null;
     private disabled: boolean;
+    setGeometry = vi.fn();
     setOffsetCalls: Array<[number, number]> = [];
 
     constructor(id: string, _data: unknown, onSelfDisable: ((reason: string) => void) | null = null) {
@@ -153,8 +154,29 @@ describe('custom path: synchronous, no GeoJSON source / worker', () => {
     expect(fake.setDataCount).toBe(0);
     expect(fake.sources.has(DRAG_PREVIEW_SOURCE)).toBe(false);
 
+    const first = h.layerState.last!;
     ctrl.end();
+    expect(ctrl.isCustom()).toBe(false);
+    expect(first.setGeometry).toHaveBeenLastCalledWith(null);
+    expect(fake.layers.has(GHOST_ID)).toBe(true);
+    expect(ctrl.begin(SET)).toBe('custom');
+    expect(h.layerState.last).toBe(first);
+    expect(first.setGeometry).toHaveBeenLastCalledWith(STUB_DATA);
+    ctrl.destroy();
     expect(fake.layers.has(GHOST_ID)).toBe(false);
+  });
+
+  it('creates a new layer after a style rebuild dropped the idle one', () => {
+    const fake = makeFakeMap();
+    const ctrl = new DragGhostController(fake.map, makeOptions());
+    ctrl.begin(SET);
+    const first = h.layerState.last!;
+    ctrl.end();
+    fake.layers.clear();
+    ctrl.reattach();
+    expect(ctrl.begin(SET)).toBe('custom');
+    expect(h.layerState.last).not.toBe(first);
+    ctrl.destroy();
   });
 });
 
