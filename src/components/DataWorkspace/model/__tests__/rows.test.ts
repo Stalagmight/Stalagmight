@@ -81,4 +81,24 @@ it('tracks displayed keys and order while ignoring staged append rows and value 
   expect(indexViewRows(buildDataRows(data, { showLineHeaders: true })).rowsVersion).toBe(rowsVersion);
   data.shotIds[0] = 999;
   expect(indexViewRows(buildDataRows(data, { showLineHeaders: true })).rowsVersion).not.toBe(rowsVersion);
+  const mkDraft = (key: string) => ({
+    kind: 'draft' as const,
+    key,
+    lineId: 1,
+    lineOrder: 0,
+    order: 0,
+    draft: { key, lineId: 1, place: { kind: 'end' as const }, data: {}, carry: 'offered' as const, saving: false, origin: null },
+    from: 'A',
+    to: 'B',
+    carriedDepth: null,
+    nextDepth: null,
+    creditFrom: null,
+    first: true,
+    follows: null,
+  });
+  const d1 = indexViewRows([rows[0]!, mkDraft('new:1'), mkDraft('custom-a')]).rowsVersion;
+  const d2 = indexViewRows([rows[0]!, mkDraft('custom-a'), mkDraft('new:1')]).rowsVersion;
+  const d3 = indexViewRows([rows[0]!, mkDraft('new:1'), mkDraft('custom-b')]).rowsVersion;
+  expect(d1).not.toBe(d2);
+  expect(d1).not.toBe(d3);
 });

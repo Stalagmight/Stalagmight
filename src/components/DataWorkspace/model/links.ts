@@ -186,9 +186,12 @@ export function shotLineStyle(flags: number): RailLine {
 
 /** Jump over the unsaved shots between two displayed survey rows. */
 function storedNeighbour(rows: readonly DataRow[], i: number, step: 1 | -1): StoredRow | undefined {
-  const adjacent = rows[i + step];
-  if (adjacent?.kind !== 'draft') return adjacent;
-  const other = rows[i + step * (1 + (adjacent.runLength ?? 1))];
+  let j = i + step;
+  while (rows[j]?.kind === 'draft') {
+    const draft = rows[j];
+    j += step * (draft?.kind === 'draft' ? (draft.runLength ?? 1) : 1);
+  }
+  const other = rows[j];
   return other?.kind === 'draft' ? undefined : other;
 }
 

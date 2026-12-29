@@ -271,6 +271,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
 
   // --- Derived rectangle ----------------------------------------------------
   const rect = useMemo(() => selectionRect(selection, colIndexOf), [selection, colIndexOf]);
+  const focusColIdx = colIndexOf(selection.focus.colKey);
+  const activeColIdx = colIndexOf(selection.active.colKey);
 
   // Host name-box feed: selection dims + active cell, on mount and every change.
   const onSelectionChangeRef = useRef(onSelectionChange);
@@ -283,8 +285,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       });
       return;
     }
-    // A hidden endpoint has index -1 until reconcileSelection moves it.
-    if (rect.c0 < 0 || rect.c1 < 0) return;
+    // A hidden endpoint or active column has index -1 until reconcileSelection moves it.
+    if (rect.c0 < 0 || rect.c1 < 0 || activeColIdx < 0) return;
     onSelectionChangeRef.current?.({
       rect: { ...rect, colKeys: colKeys.slice(rect.c0, rect.c1 + 1) },
       rows: rect.r1 - rect.r0 + 1,
@@ -292,9 +294,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
       activeRow: selection.active.row,
       activeColKey: selection.active.colKey,
     });
-  }, [rect, colKeys, selection.active.row, selection.active.colKey]);
-  const focusColIdx = colIndexOf(selection.focus.colKey);
-  const activeColIdx = colIndexOf(selection.active.colKey);
+  }, [rect, colKeys, activeColIdx, selection.active.row, selection.active.colKey]);
   const multiCell = !rectIsSingleCell(rect);
 
   // --- Helpers --------------------------------------------------------------

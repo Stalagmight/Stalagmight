@@ -113,9 +113,14 @@ export function indexViewRows(rows: readonly DataGridRow[]) {
     version = Math.imul(version ^ row.lineId, 16777619);
     const kind = row.kind === 'line' ? 1 : row.kind === 'station' ? 2 : row.kind === 'shot' ? 3 : 4;
     version = Math.imul(version ^ kind, 16777619);
-    const id = row.kind === 'station' ? row.stationIndex : row.kind === 'shot' ? row.shotId
-      : row.kind === 'draft' ? Number(row.key.slice(4)) : 0;
-    version = Math.imul(version ^ id, 16777619);
+    if (row.kind === 'draft') {
+      for (let j = 0; j < row.key.length; j++) {
+        version = Math.imul(version ^ row.key.charCodeAt(j), 16777619);
+      }
+    } else {
+      const id = row.kind === 'station' ? row.stationIndex : row.kind === 'shot' ? row.shotId : 0;
+      version = Math.imul(version ^ id, 16777619);
+    }
   }
   return { rowIndexByKey, rowsVersion: `${count}:${version >>> 0}` };
 }

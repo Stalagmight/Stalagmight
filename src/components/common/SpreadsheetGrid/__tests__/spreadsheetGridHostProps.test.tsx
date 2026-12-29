@@ -101,6 +101,25 @@ it('waits for a hidden selection endpoint to move to a visible column', () => {
   });
 });
 
+it('waits for a hidden middle active column to move before reporting selection', () => {
+  const onSelectionChange = vi.fn();
+  const props = base({ onSelectionChange });
+  const { rerender } = render(<SpreadsheetGrid {...props} />);
+  key('ArrowRight', { shiftKey: true });
+  key('ArrowRight', { shiftKey: true });
+  key('Tab');
+  expect(onSelectionChange).toHaveBeenLastCalledWith({
+    rows: 1, cols: 3, activeRow: 0, activeColKey: 'comment',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 2, colKeys: ['name', 'comment', 'tag'] },
+  });
+  onSelectionChange.mockClear();
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={['comment']} />);
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+    rows: 1, cols: 2, activeRow: 0, activeColKey: 'name',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 1, colKeys: ['name', 'tag'] },
+  });
+});
+
 it('reports an empty range with no visible columns, preserves activeRow, and recovers when one returns', () => {
   const onSelectionChange = vi.fn();
   const props = base({ onSelectionChange });
