@@ -631,7 +631,7 @@ impl AppState {
     /// `get_project_state`), this is [`Self::open_project_warnings`],
     /// Computed View failures included; any other project is laid out on
     /// its own and gets none. A project being opened is checked against its
-    /// own file instead ([`opened_project_warnings`]). Takes the project
+    /// own file instead ([`opened_project_warnings_with_aligned`]). Takes the project
     /// lock; never call it holding one.
     pub fn compute_project_warnings(&self, project: &Project) -> Vec<ProjectWarning> {
         let config_key = self.adjusted_config_key();

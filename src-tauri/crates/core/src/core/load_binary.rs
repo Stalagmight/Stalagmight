@@ -496,9 +496,9 @@ pub fn encode_envelope(result: &LoadProjectFullBinaryResult) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Pack a live [`crate::models::survey::Project`] and its memoised raw layout
-/// directly into the binary refresh envelope without building an intermediate
-/// `ProjectWire` (`Vec<crate::Shot>`) or `Vec<crate::Station>`.
+/// Convenience/test wrapper over [`pack_from_project_precomputed`] that computes
+/// alignment, frozen shots, and penetration on the fly and packs a live
+/// [`crate::models::survey::Project`] into the binary refresh envelope.
 pub fn pack_from_project(
     project: &crate::models::survey::Project,
     raw: &crate::models::survey::RawPositions,
@@ -516,10 +516,10 @@ pub fn pack_from_project(
     )
 }
 
-/// Pack a [`crate::models::survey::Project`] and its raw layout directly into
-/// a binary load/refresh envelope with explicit load metadata (`loading_id`,
-/// `display_settings`, `is_remote`), avoiding any intermediate `ProjectWire` or
-/// `Vec<crate::Station>` allocation on both initial open/reload and refresh.
+/// Convenience/test wrapper over [`pack_from_project_precomputed`] that computes
+/// alignment, frozen shots, and penetration on the fly with explicit load
+/// metadata (`loading_id`, `display_settings`, `is_remote`). Production load and
+/// refresh call [`pack_from_project_precomputed`] directly with cached views.
 pub fn pack_from_project_with_meta(
     project: &crate::models::survey::Project,
     raw: &crate::models::survey::RawPositions,

@@ -504,7 +504,16 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
             kind: ShotKind::Reference,
         });
         assert!(r.success, "{:?}", r.error);
-        let _ = f.state.project_state_wire().unwrap();
+        let wire = f.state.project_state_wire().unwrap();
+        let fresh = {
+            let project = f.state.get_project_state().unwrap();
+            let inc = f.state.include_reference_legs_in_distance();
+            project.project_state_wire(inc)
+        };
+        assert_eq!(
+            wire.stats.penetration_distance, fresh.stats.penetration_distance,
+            "SetShotKind must invalidate cached penetration distance"
+        );
         let _ = f.state.get_adjusted_stations().unwrap();
     });
     assert_eq!(c_kind.raw_positions, 0, "SetShotKind must keep raw warm");

@@ -263,19 +263,34 @@ pub(super) fn canonical_bytes(project: &Project, counters: Counters) -> Vec<u8> 
 /// text is equal bits).
 pub(super) fn derived_text(project: &Project, config: &ClosureAdjustmentConfig) -> String {
     let raw = project.raw_positions();
+    let aligned = if project.closures.is_empty() {
+        Vec::new()
+    } else {
+        project.closure_alignment(&raw)
+    };
+    let frozen = project.frozen_shots(&aligned);
+    let pen_no_ref = project.penetration(false);
+    let pen_ref = project.penetration(true);
     let adjusted = project.adjusted_positions_from(&raw, config);
-    format!("{raw:?}\n{adjusted:?}")
+    format!("{raw:?}\n{aligned:?}\n{frozen:?}\n{pen_no_ref:?}/{pen_ref:?}\n{adjusted:?}")
 }
 
 /// The same views through the app's memo (per revision).
 fn memo_derived_text(state: &AppState) -> Option<String> {
-    let raw = {
+    let (raw, aligned, frozen, pen_no_ref, pen_ref) = {
         let guard = state.project.lock().ok()?;
         let project = guard.as_ref()?;
-        state.raw_positions_of(project)
+        let raw = state.raw_positions_of(project);
+        let aligned = state.closure_alignment_of(project, &raw);
+        let frozen = state.frozen_shots_of(project, &aligned);
+        let pen_no_ref = state.penetration_distance_of(project, false);
+        let pen_ref = state.penetration_distance_of(project, true);
+        (raw, aligned, frozen, pen_no_ref, pen_ref)
     };
     let adjusted = state.adjusted_positions_arc()?;
-    Some(format!("{raw:?}\n{adjusted:?}"))
+    Some(format!(
+        "{raw:?}\n{aligned:?}\n{frozen:?}\n{pen_no_ref:?}/{pen_ref:?}\n{adjusted:?}"
+    ))
 }
 
 /// Where in the v2 file a line sits: the member it belongs to, and for the

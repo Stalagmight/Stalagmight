@@ -308,8 +308,8 @@ impl Project {
         //
         // `lens` holds the same edges' plain lengths and rides along the chosen path to give the
         // scootered distance and the runtime. It comes from the SAME builder, so it is aligned
-        // edge-for-edge with `adj` by construction - which is what `dijkstra_scaled_with_riders`
-        // requires, and why it indexes by position rather than by node pair.
+        // edge-for-edge with `adj` by construction - which is what
+        // `dijkstra_scaled_with_riders_until` requires, and why it indexes by position rather than by node pair.
         //
         // ⚠ `adj` is NOT a gas field any more; its weights are a basis. Anything reading it as
         // litres (the turn frontier reads only its edge SET, which is unchanged) must scale first.

@@ -86,7 +86,8 @@ part.
 
 **Against the absolute-coordinate solve** (2026-11-21): the whole Closures
 Computed View (`Project::adjusted_positions_from` on a given raw layout) in the
-profile the app ships with (`opt-level = "s"`, thin LTO), the minimum of three
+then-shipped release profile (`opt-level = "s"`, thin LTO; `stalagmight-models`,
+`stalagmight-persistence`, and `stalagmight-parsers` now override to `opt-level = 3`), the minimum of three
 interleaved rounds of 15 runs on a 16-core host under load from other builds,
 so the ratios matter more than the milliseconds. "Before" is `lsq.rs` and
 `adjust.rs` of 13523a421, everything else the same; `adjust_bench_tests.rs`
@@ -761,13 +762,15 @@ architecture unifies open, reload, post-edit refresh, and closure-adjusted
 geometry on the same binary, zero-intermediate-wire, lazy-frontend path:
 
 1. **Direct binary packing without intermediate `ProjectWire` / `Vec<Station>` (`load_binary.rs`, `wire/stations.rs`, `project_load.rs`):**
-   - `pack_from_project_with_meta` (and `pack_from_project` for refreshes) packs
+   - `pack_from_project_precomputed` (with `pack_from_project_with_meta` /
+     `pack_from_project` as convenience/test wrappers) packs
      shots directly from `&Project` (`ShotPacker`, with lazy credit-buffer
      allocation so uncredited surveys allocate zero credit bytes) and streams
      stations via `Project::visit_stations_wire` into `StationPacker` without
      allocating `ProjectWire` shot clones or a `Vec<Station>`.
-   - `AppState::project_state_binary` computes stats, frozen shots, and
-     validation warnings (`slot_warnings_with_raw`) from one consistent lock
+   - `AppState::project_state_binary` reuses memoised alignment, frozen shots,
+     and penetration distance alongside validation warnings
+     (`slot_warnings_with_raw_and_aligned`) from one consistent lock
      acquisition and runs msgpack encoding after dropping the project lock.
    - `do_load_project_full_binary` and `do_reload_project_full_binary` reuse
      the same direct packer so initial open and file reload skip intermediate
