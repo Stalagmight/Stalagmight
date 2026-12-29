@@ -1042,13 +1042,14 @@ impl AppState {
             if self.current_raw_revision() == raw_revision
                 && self.current_gas_revision() == gas_revision
             {
-                *cache = Some(super::app_state::DerivedCache::with_raw_refresh(
+                let entry = cache.get_or_insert_with(super::app_state::DerivedCache::default);
+                entry.seed_raw_refresh(
                     raw_revision,
                     raw,
                     aligned,
                     frozen,
                     Some((gas_revision, include_reference_legs, penetration)),
-                ));
+                );
             }
         }
         self.note_recent_project(path);

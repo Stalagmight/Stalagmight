@@ -225,3 +225,167 @@ fn max_opt_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
         (None, None) => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::survey::{ClosureStrategy, Line, LoopClosure, Shot, Station};
+    use crate::models::{ShotKind, SurveyDirection};
+
+    fn make_line(id: LineId, start: StationId, end: StationId, length: f64) -> Line {
+        Line {
+            id,
+            name: Some(format!("L{id}")),
+            color: "#ffffff".into(),
+            direction: SurveyDirection::In,
+            quality: 1.0,
+            azimuth_reference: None,
+            section_id: None,
+            legacy_surveyor: None,
+            legacy_date: None,
+            start,
+            hand_moves: std::collections::BTreeMap::new(),
+            next_shot_id: 2,
+            shots: vec![Shot {
+                id: id * 100_000 + 1,
+                uuid: format!("uuid-{id}-1"),
+                to: end,
+                azimuth_in: 0.0,
+                azimuth_out: 180.0,
+                length,
+                depth_in: 0.0,
+                depth_out: 0.0,
+                pitch_in: None,
+                pitch_out: None,
+                left: None,
+                right: None,
+                up: None,
+                down: None,
+                comment: None,
+                kind: ShotKind::default(),
+                marker_index: None,
+                temperature: None,
+                credit: None,
+            }],
+        }
+    }
+
+    fn make_project_with_lines(lengths: &[f64]) -> (Project, Vec<StationId>) {
+        let mut p = Project::new("ArchiveTest", None);
+        let mut ends = Vec::new();
+        for (idx, &len) in lengths.iter().enumerate() {
+            let lid = u32::try_from(idx + 1).unwrap_or(u32::MAX);
+            let s0 = u32::try_from(idx * 2 + 1).unwrap_or(u32::MAX);
+            let s1 = u32::try_from(idx * 2 + 2).unwrap_or(u32::MAX);
+            p.stations.insert(s0, Station::new(s0, format!("{lid}a")));
+            p.stations.insert(s1, Station::new(s1, format!("{lid}b")));
+            p.lines_mut().push(make_line(lid, s0, s1, len));
+            ends.push(s1);
+        }
+        (p, ends)
+    }
+
+    fn reference_archive(project: &mut Project, made: &[ClosureId]) {
+        let set: HashSet<ClosureId> = made.iter().copied().collect();
+        for pos in 0..project.closures.len() {
+            let c = project.closures[pos];
+            if !set.contains(&c.id) {
+                continue;
+            }
+            project.closures[pos].archived = import_closure_keep(project, c.a, c.b).map(|keep| {
+                if keep == c.a {
+                    ClosureEnd::B
+                } else {
+                    ClosureEnd::A
+                }
+            });
+        }
+        project.normalise_closure_archives();
+    }
+
+    #[test]
+    fn incremental_archiving_matches_reference_on_chains_ties_and_cycles() {
+        let (mut fast, ends) = make_project_with_lines(&[100.0, 20.0, 50.0, 50.0]);
+        let closures = [
+            (1_u64, ends[0], ends[1]),
+            (2_u64, ends[1], ends[2]),
+            (3_u64, ends[2], ends[3]),
+            (4_u64, ends[0], ends[3]),
+            (5_u64, ends[0], ends[0]),
+        ];
+        let mut made = Vec::new();
+        for (id, a, b) in closures {
+            fast.closures.push(LoopClosure {
+                id,
+                a,
+                a_via: None,
+                b,
+                b_via: None,
+                strategy: ClosureStrategy::Batch,
+                archived: None,
+            });
+            made.push(id);
+        }
+        let mut slow = fast.clone();
+
+        let mut outcome = ImportOutcome {
+            closure_ids: made.clone(),
+            ..ImportOutcome::default()
+        };
+        archive_import_closures(&mut fast, 1, &mut outcome);
+        reference_archive(&mut slow, &made);
+
+        assert_eq!(
+            fast.closures.iter().map(|c| c.archived).collect::<Vec<_>>(),
+            slow.closures.iter().map(|c| c.archived).collect::<Vec<_>>(),
+        );
+        assert_eq!(fast.closures[0].archived, Some(ClosureEnd::B));
+        assert_eq!(fast.closures[1].archived, Some(ClosureEnd::B));
+        assert_eq!(fast.closures[3].archived, None);
+        assert_eq!(fast.closures[4].archived, None);
+    }
+
+    #[test]
+    fn preexisting_archive_cycle_falls_back_to_reference() {
+        let (mut fast, ends) = make_project_with_lines(&[10.0, 20.0, 30.0]);
+        fast.closures.push(LoopClosure {
+            id: 1,
+            a: ends[0],
+            a_via: None,
+            b: ends[1],
+            b_via: None,
+            strategy: ClosureStrategy::Batch,
+            archived: Some(ClosureEnd::B),
+        });
+        fast.closures.push(LoopClosure {
+            id: 2,
+            a: ends[1],
+            a_via: None,
+            b: ends[0],
+            b_via: None,
+            strategy: ClosureStrategy::Batch,
+            archived: Some(ClosureEnd::B),
+        });
+        fast.closures.push(LoopClosure {
+            id: 3,
+            a: ends[1],
+            a_via: None,
+            b: ends[2],
+            b_via: None,
+            strategy: ClosureStrategy::Batch,
+            archived: None,
+        });
+        let mut slow = fast.clone();
+        let mut outcome = ImportOutcome {
+            closure_ids: vec![3],
+            ..ImportOutcome::default()
+        };
+        archive_import_closures(&mut fast, 1, &mut outcome);
+        reference_archive(&mut slow, &[3]);
+
+        assert_eq!(
+            fast.closures.iter().map(|c| c.archived).collect::<Vec<_>>(),
+            slow.closures.iter().map(|c| c.archived).collect::<Vec<_>>(),
+        );
+    }
+}

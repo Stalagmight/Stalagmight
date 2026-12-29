@@ -400,7 +400,7 @@ impl Project {
                 let cand = (slot.line_id, idx - 1);
                 best = Some(best.map_or(cand, |cur| cur.min(cand)));
             }
-            if chain.get(idx + 1) == Some(&other) {
+            if idx.checked_add(1).and_then(|next| chain.get(next)) == Some(&other) {
                 let cand = (slot.line_id, idx);
                 best = Some(best.map_or(cand, |cur| cur.min(cand)));
             }

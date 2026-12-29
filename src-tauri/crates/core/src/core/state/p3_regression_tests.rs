@@ -490,7 +490,7 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
     // 2. SetShotKind -> invalidates gas ONLY; raw and adjusted stay warm.
     let adj2 = f.adjusted_arc();
     let gas_before = f.gas().unwrap();
-    let (_, c_kind) = measure_perf_counts(|| {
+    let (wire_after_kind, c_kind) = measure_perf_counts(|| {
         let r = f.state.execute(Command::SetShotKind {
             line_id: f.line_b,
             shot_id: f
@@ -505,16 +505,8 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
         });
         assert!(r.success, "{:?}", r.error);
         let wire = f.state.project_state_wire().unwrap();
-        let fresh = {
-            let project = f.state.get_project_state().unwrap();
-            let inc = f.state.include_reference_legs_in_distance();
-            project.project_state_wire(inc)
-        };
-        assert_eq!(
-            wire.stats.penetration_distance, fresh.stats.penetration_distance,
-            "SetShotKind must invalidate cached penetration distance"
-        );
         let _ = f.state.get_adjusted_stations().unwrap();
+        wire
     });
     assert_eq!(c_kind.raw_positions, 0, "SetShotKind must keep raw warm");
     assert_eq!(
@@ -524,6 +516,15 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
     assert_eq!(c_kind.topology_builds, 0);
     assert!(Arc::ptr_eq(&raw0, &f.raw_arc()));
     assert!(Arc::ptr_eq(&adj2, &f.adjusted_arc()));
+    let fresh_wire = {
+        let project = f.state.get_project_state().unwrap();
+        let inc = f.state.get_config().gas.include_reference_legs;
+        project.project_state_wire(inc)
+    };
+    assert_eq!(
+        wire_after_kind.stats.penetration_distance, fresh_wire.stats.penetration_distance,
+        "SetShotKind must invalidate cached penetration distance"
+    );
 
     // Next gas read MUST recompute and reflect the Reference leg!
     let (gas_after, c_gas) = measure_perf_counts(|| f.gas().unwrap());
