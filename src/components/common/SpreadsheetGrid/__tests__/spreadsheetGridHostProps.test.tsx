@@ -101,20 +101,22 @@ it('waits for a hidden selection endpoint to move to a visible column', () => {
   });
 });
 
-it('reports an empty range with no visible columns and recovers when one returns', () => {
+it('reports an empty range with no visible columns, preserves activeRow, and recovers when one returns', () => {
   const onSelectionChange = vi.fn();
   const props = base({ onSelectionChange });
   const { rerender } = render(<SpreadsheetGrid {...props} />);
+  fireEvent.mouseDown(cell(5, 'name'), { button: 0 });
+  fireEvent.mouseUp(window);
   rerender(<SpreadsheetGrid {...props} hiddenColumns={COLUMNS.map((c) => c.key)} />);
   expect(onSelectionChange).toHaveBeenLastCalledWith({
-    rows: 0, cols: 0, activeRow: 0, activeColKey: '',
+    rows: 0, cols: 0, activeRow: 5, activeColKey: '',
     rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
   });
   onSelectionChange.mockClear();
   rerender(<SpreadsheetGrid {...props} hiddenColumns={['name', 'comment']} />);
   expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
-    rows: 1, cols: 1, activeRow: 0, activeColKey: 'tag',
-    rect: { r0: 0, r1: 0, c0: 0, c1: 0, colKeys: ['tag'] },
+    rows: 1, cols: 1, activeRow: 5, activeColKey: 'tag',
+    rect: { r0: 5, r1: 5, c0: 0, c1: 0, colKeys: ['tag'] },
   });
 });
 

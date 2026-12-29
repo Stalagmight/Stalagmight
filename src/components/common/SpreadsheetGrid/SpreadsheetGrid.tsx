@@ -278,7 +278,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   useEffect(() => {
     if (colKeys.length === 0) {
       onSelectionChangeRef.current?.({
-        rows: 0, cols: 0, activeRow: 0, activeColKey: '',
+        rows: 0, cols: 0, activeRow: selection.active.row, activeColKey: '',
         rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
       });
       return;

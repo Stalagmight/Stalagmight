@@ -33,6 +33,7 @@ vi.mock('../../../hooks/useEditingBlocked', () => ({
 
 import '../../../i18n';
 import { DataWorkspace } from '../DataWorkspace';
+import { DATA_COLUMNS } from '../columnsMeta';
 import { BackToDataChip } from '../BackToDataChip';
 import { DataMapPaneHeader } from '../DataMapPaneHeader';
 import { OpenInDataButton } from '../OpenInDataButton';
@@ -1001,6 +1002,19 @@ describe('DataWorkspace context menu and shortcuts', () => {
     fireEvent.contextMenu(screen.getByTestId('data-grid-header-length'));
     fireEvent.click(screen.getByTestId('data-header-menu-hide'));
     expect(useDataWorkspaceStore.getState().hiddenColumns).toContain('length');
+  });
+
+  it('hiding the last visible column preserves the active row in the store', () => {
+    const allExceptName = DATA_COLUMNS.map((c) => c.key).filter((k) => k !== 'name');
+    useDataWorkspaceStore.setState({ hiddenColumns: allExceptName });
+    render(<DataWorkspace />);
+    const row23 = screen.getByTestId('data-grid-cell-23-name');
+    fireEvent.mouseDown(row23, { button: 0 });
+    fireEvent.mouseUp(window);
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:3');
+    fireEvent.contextMenu(screen.getByTestId('data-grid-header-name'));
+    fireEvent.click(screen.getByTestId('data-header-menu-hide'));
+    expect(useDataWorkspaceStore.getState().activeRowKey).toBe('st:3:3');
   });
 });
 

@@ -98,19 +98,6 @@ export function lineRunPosition(row: DataEntityRow): number {
   return row.kind === 'station' ? row.stationIndex * 2 : row.shotIndex * 2 + 1;
 }
 
-/** Count stations / shots / lines in a row list (headers count lines). */
-export function countRows(rows: readonly DataRow[]): { stations: number; shots: number; lines: number } {
-  let stations = 0;
-  let shots = 0;
-  const lines = new Set<number>();
-  for (const r of rows) {
-    if (r.kind === 'station') stations++;
-    else if (r.kind === 'shot') shots++;
-    lines.add(r.lineId);
-  }
-  return { stations, shots, lines: lines.size };
-}
-
 /** Index the displayed rows and track their order for scroll restoration and
  *  editor tracking in the same pass. Mix the numeric parts of each survey key
  *  directly. Temporary paste rows have their own selection handling. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDataRows, countRows, heldRowId, indexViewRows, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
+import { buildDataRows, heldRowId, indexViewRows, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
 import { makeData } from '../../__tests__/dataFixtures';
 import { shotMaterialization } from '../../../../types/survey-data';
 
@@ -59,9 +59,8 @@ describe('buildDataRows', () => {
     expect(main(looped).filter((id) => id.startsWith('st:1:id10'))).toEqual(['st:1:id10', 'st:1:id10#2']);
   });
 
-  it('counts and positions rows', () => {
+  it('positions rows inside their line run', () => {
     const rows = buildDataRows(makeData(), { showLineHeaders: true });
-    expect(countRows(rows)).toEqual({ stations: 12, shots: 9, lines: 3 });
     const st = rows.find((r) => r.key === 'st:1:2');
     const sh = rows.find((r) => r.key === 'sh:1:103');
     if (st?.kind !== 'station' || sh?.kind !== 'shot') throw new Error('rows');

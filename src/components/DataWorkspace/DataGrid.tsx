@@ -728,7 +728,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
       selRef.current = sel;
       if (rightClicked.current) {
         rightClicked.current = false;
-        onActiveCellChange(sel.activeRow, sel.activeColKey);
+        if (sel.activeColKey) onActiveCellChange(sel.activeRow, sel.activeColKey);
       }
       const activeRow = viewRows[sel.activeRow];
       stageActive.current = activeRow ? { rowKey: activeRow.key, colKey: sel.activeColKey } : null;
