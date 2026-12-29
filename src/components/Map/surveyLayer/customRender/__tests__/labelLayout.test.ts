@@ -13,6 +13,7 @@ import {
 } from '../labelLayout';
 import { GlyphAtlas, SDF_BUFFER, SDF_FONT_SIZE, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
 import { LABEL_KIND } from '../labelShaders';
+import { shapeDescriptors, type LabelDescriptor } from '../labelTessellate';
 
 /**
  * Label layout / shaping (#customRender labels, Phase 1). Uses a deterministic
@@ -361,19 +362,54 @@ describe('ShapeCache', () => {
     expect(get('b')).not.toBe(keep);
   });
 
-  it('streams 120k distinct station IDs without LRU churn and resumes caching on smaller views', () => {
+  it('stops inserting at the ceiling without evicting early hits across 120k distinct IDs', () => {
     const atlas = makeAtlas();
     const cache = new ShapeCache();
     cache.fit(120_000);
-    let glyphs = 0;
-    for (let i = 0; i < 120_000; i++) {
+    const first = cache.get(LABEL_KIND.STATION_LABEL, '0', atlas);
+    let glyphs = first.glyphCount;
+    for (let i = 1; i < 120_000; i++) {
       glyphs += cache.get(LABEL_KIND.STATION_LABEL, String(i), atlas).glyphCount;
     }
     expect(glyphs).toBe(608_890);
-    expect(cache.size).toBe(0);
+    expect(cache.size).toBe(SHAPE_CACHE_CEILING);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '0', atlas)).toBe(first);
+    const overflow = cache.get(LABEL_KIND.STATION_LABEL, '119999', atlas);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '119999', atlas)).not.toBe(overflow);
+    expect(cache.size).toBe(SHAPE_CACHE_CEILING);
+
+    cache.fit(120_000);
+    // A changed viewport can keep a shared prefix and fill the rest with new text.
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '0', atlas)).toBe(first);
+    const next = cache.get(LABEL_KIND.SHOT_LABEL, 'new', atlas);
+    expect(cache.size).toBe(2);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '0', atlas)).toBe(first);
+    expect(cache.get(LABEL_KIND.SHOT_LABEL, 'new', atlas)).toBe(next);
     cache.fit(1);
-    const first = cache.get(LABEL_KIND.STATION_LABEL, '1', atlas);
-    expect(cache.get(LABEL_KIND.STATION_LABEL, '1', atlas)).toBe(first);
+    expect(cache.size).toBe(0);
+    const small = cache.get(LABEL_KIND.STATION_LABEL, '1', atlas);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '1', atlas)).toBe(small);
+  });
+
+  it('shares 360 repeated shot shapes alongside 50k station IDs in an oversized build', () => {
+    const descriptors = Array.from({ length: 100_001 }, (_, i): LabelDescriptor => ({
+      kind: i < 50_000 ? LABEL_KIND.STATION_LABEL : LABEL_KIND.SHOT_LABEL,
+      text: i < 50_000 ? String(i) : `${i % 360}° 4.0m 1.0m`,
+      anchorX: i, anchorY: 0, color: [0, 0, 0, 255], ordinal: i, flags: 0,
+    }));
+    const cache = new ShapeCache();
+    cache.fit(descriptors.length);
+    const atlas = makeAtlas();
+    const shapes = shapeDescriptors(descriptors, atlas, cache);
+    expect(shapes).toHaveLength(100_001);
+    expect(shapes[100_000]).toBe(shapes[99_640]);
+    expect(new Set(shapes).size).toBe(50_360);
+    expect(cache.size).toBe(50_360);
+    cache.fit(descriptors.length);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '0', atlas)).toBe(shapes[0]);
+    cache.clear();
+    expect(cache.size).toBe(0);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '0', makeAtlas())).not.toBe(shapes[0]);
   });
 
   it('fit stops at the ceiling and never drops below the starting cap', () => {

@@ -27,7 +27,7 @@
  * horizontal/vertical alignment + the offset; each line is aligned within the
  * block per the horizontal anchor.
  */
-import { LABEL_KIND, type LabelKind } from './labelShaders';
+import { LABEL_KIND, LABEL_KIND_COUNT, type LabelKind } from './labelShaders';
 import { SDF_FONT_SIZE, type GlyphAtlas } from './glyphAtlas';
 
 /** MapLibre default text line height, in em. */
@@ -262,35 +262,87 @@ export function shapeLabel(text: string, kind: LabelKind, atlas: GlyphAtlas): Sh
 /** Bound retained shapes independently of the size of the current view. */
 export const SHAPE_CACHE_CEILING = 100_000;
 
+interface MemoEntry {
+  shape: ShapedLabel;
+  pass: number;
+}
+
+/** Repeated large builds can reuse the same shapes without touching LRU
+ *  order. Each pass gets the full budget even if the viewport changes. */
+class OversizedShapeCache {
+  private readonly byKind = Array.from({ length: LABEL_KIND_COUNT }, () => new Map<string, MemoEntry>());
+  private pass = 0;
+  private used = 0;
+  size = 0;
+
+  beginPass(): void {
+    this.pass++;
+    this.used = 0;
+  }
+
+  get(kind: LabelKind, text: string, atlas: GlyphAtlas): ShapedLabel {
+    const hit = this.byKind[kind]!.get(text);
+    if (hit) {
+      if (hit.pass !== this.pass) {
+        hit.pass = this.pass;
+        this.used++;
+      }
+      return hit.shape;
+    }
+    const shape = shapeLabel(text, kind, atlas);
+    if (this.used === SHAPE_CACHE_CEILING) return shape;
+    if (this.size === SHAPE_CACHE_CEILING) this.discardUnused();
+    this.byKind[kind]!.set(text, { shape, pass: this.pass });
+    this.size++;
+    this.used++;
+    return shape;
+  }
+
+  /** At most once per pass, reclaim slots still held by earlier passes.
+   *  Once all slots belong to this pass, misses bypass the cache. */
+  private discardUnused(): void {
+    for (let k = 0; k < this.byKind.length; k++) {
+      const keep = new Map<string, MemoEntry>();
+      if (this.used > 0) {
+        for (const [text, entry] of this.byKind[k]!) {
+          if (entry.pass === this.pass) keep.set(text, entry);
+        }
+      }
+      this.byKind[k] = keep;
+    }
+    this.size = this.used;
+  }
+}
+
 /**
  * LRU of immutable shapes keyed by (kind, text). Glyph atlas pixel origins
- * stay fixed when the atlas grows. Oversized builds stream shapes directly
- * to the caller. Cycling them through a smaller LRU misses on every pass and
- * repeatedly scans deleted Map slots to find the oldest key.
+ * stay fixed when the atlas grows. Oversized builds share repeated shapes
+ * within a pass, stopping inserts at the ceiling to avoid eviction churn.
  */
 export class ShapeCache {
   private readonly entries = new Map<string, ShapedLabel>();
   private readonly floor: number;
   private max: number;
-  private streaming = false;
+  private oversized: OversizedShapeCache | null = null;
   private oldest: IterableIterator<string> | null = null;
 
   /** @param max Cap on cached labels, and the least {@link fit} sets. */
   constructor(max = 20000) {
-    this.floor = Math.max(1, max);
+    this.floor = Math.max(1, Math.min(max, SHAPE_CACHE_CEILING));
     this.max = this.floor;
   }
 
-  /** Bound the next pass to its visible labels. A smaller view releases
-   *  excess entries and a pass over the ceiling skips the cache entirely. */
+  /** Give each oversized pass the full capacity for its own working set. */
   fit(count: number): void {
     this.oldest = null;
     this.max = Math.max(this.floor, Math.min(count, SHAPE_CACHE_CEILING));
-    this.streaming = count > this.max;
-    if (this.streaming) {
-      this.clear();
+    if (count > SHAPE_CACHE_CEILING) {
+      this.entries.clear();
+      this.oversized ??= new OversizedShapeCache();
+      this.oversized.beginPass();
       return;
     }
+    this.oversized = null;
     for (const key of this.entries.keys()) {
       if (this.entries.size <= this.max) break;
       this.entries.delete(key);
@@ -299,7 +351,7 @@ export class ShapeCache {
 
   /** Shaped label for `(kind, text)` - cached across builds, shaping on a miss. */
   get(kind: LabelKind, text: string, atlas: GlyphAtlas): ShapedLabel {
-    if (this.streaming) return shapeLabel(text, kind, atlas);
+    if (this.oversized) return this.oversized.get(kind, text, atlas);
     const key = `${kind}\0${text}`;
     const hit = this.entries.get(key);
     if (hit !== undefined) {
@@ -323,11 +375,12 @@ export class ShapeCache {
   /** Drop all cached shapes (e.g. after an atlas reset). */
   clear(): void {
     this.oldest = null;
+    if (this.oversized) this.oversized = new OversizedShapeCache();
     this.entries.clear();
   }
 
   /** Current cached entry count (for tests / diagnostics). */
   get size(): number {
-    return this.entries.size;
+    return this.oversized?.size ?? this.entries.size;
   }
 }
