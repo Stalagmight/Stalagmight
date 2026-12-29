@@ -3,20 +3,20 @@
 //! station-graph model (`survey::ops_*`).
 //!
 //! The survey operations settle anchors, run the orphan-closure sweep
-//! (merge, detach, datum removal) and validate; this layer adds what is the
-//! command's, not the model's: 0.6.0's refusals that the model does not word
-//! (a merge on one line, a datum removal on a station without one, a slot
-//! that names no station), the entrance answer that rides Set Zero Datum, and
-//! the warnings that name the loop closures a sweep removed because their
-//! ends became one station (#738), each named by the stations it had BEFORE
-//! the command (E2).
+//! (merge, detach, datum removal), remove any closures newly left across one
+//! shot and validate; this layer adds the command-level refusals (a merge on
+//! one line, a datum removal on a station without one, a slot that names no
+//! station), the entrance answer that rides Set Zero Datum, and the warnings
+//! that name removed loop closures by the stations they had before the edit.
 
-use std::collections::BTreeMap;
-
+use super::command_shot::{
+    closure_warnings_for, ClosureNames, ACROSS_BY_DETACH, ACROSS_BY_MERGE, ACROSS_BY_REMOVE_DATUM,
+    ONE_POINT_BY_MERGE, ONE_POINT_BY_PROMOTION,
+};
 use super::commands::{Applied, Record};
-use crate::core::{Command, ValidationWarning, WarningSeverity};
-use crate::models::survey::{ClosureId, LoopClosure, NameAnswers, OpError, Project, SweepReport};
-use crate::models::{StationId, StationRef, StationRename, CLOSURE_REMOVED_MERGED_ENDS};
+use crate::core::Command;
+use crate::models::survey::{NameAnswers, OpError, Project};
+use crate::models::{StationId, StationRef, StationRename};
 
 /// 0.6.0's refusal of a merge between two stations of one line.
 const MERGE_SAME_LINE: &str = "Cannot merge stations from the same line";
@@ -30,104 +30,6 @@ const NO_SUCH_STATIONS: &str = "One or both stations do not exist";
 
 /// 0.6.0's refusal of Set Zero Datum at a slot that names no station.
 const NO_SUCH_STATION: &str = "Station does not exist";
-
-/// Why a closure the sweep after a user merge removed has one point for its
-/// two ends (0.6.0's `OnePointCause::Merge`).
-const ONE_POINT_BY_MERGE: &str = "the merge made its two stations one point.";
-
-/// Why a closure the sweep after an unmerge or a datum removal removed has
-/// one point for its two ends: another closure's promotion joined them
-/// (0.6.0's `OnePointCause::Promotion`).
-const ONE_POINT_BY_PROMOTION: &str =
-    "another loop closure became a merge, which made its two stations one point.";
-
-/// Every loop closure's two stations as the user read them before a command
-/// (`Main Line / 4`, each end on its `via` line), so a warning for a closure
-/// the command removed names the stations the user created it between: the
-/// command may retire a station into an alias (a merge) and a name read
-/// afterwards would be the survivor's. Each name is marked
-/// ([`Project::station_marked`], RS-PROSE), so a warning built from them
-/// splits into its message and its parts. Empty on a project without
-/// closures.
-#[derive(Debug, Default)]
-struct ClosureNames(BTreeMap<ClosureId, (String, String)>);
-
-impl ClosureNames {
-    fn of(project: &Project) -> Self {
-        Self(
-            project
-                .closures
-                .iter()
-                .map(|c| {
-                    (
-                        c.id,
-                        (
-                            project.station_marked(c.a, c.a_via),
-                            project.station_marked(c.b, c.b_via),
-                        ),
-                    )
-                })
-                .collect(),
-        )
-    }
-
-    /// `closure`'s two names as recorded, else as `after` reads them;
-    /// marked.
-    fn pair(&self, after: &Project, closure: &LoopClosure) -> (String, String) {
-        self.0.get(&closure.id).cloned().unwrap_or_else(|| {
-            (
-                after.station_marked(closure.a, closure.a_via),
-                after.station_marked(closure.b, closure.b_via),
-            )
-        })
-    }
-}
-
-/// The warnings for the closures a sweep removed because their two ends
-/// became one station (#738), as 0.6.0 worded them, ending with `why`. The
-/// frontend shows them in one toast (`notifyRemovedClosures`). Promotions are
-/// logged, not reported (0.6.0).
-fn swept_closure_warnings(
-    names: &ClosureNames,
-    after: &Project,
-    sweep: &SweepReport,
-    why: &str,
-    context: &str,
-) -> Vec<ValidationWarning> {
-    if !sweep.promoted.is_empty() {
-        tracing::info!(
-            promoted = sweep.promoted.len(),
-            context,
-            purpose = "a loop closure left as the only connection is a merge",
-            "Promoted loop closures to merges"
-        );
-    }
-    if !sweep.removed.is_empty() {
-        tracing::info!(
-            removed = sweep.removed.len(),
-            context,
-            purpose = "a loop closure between merged stations closes no loop",
-            "Removed loop closures whose two stations are one point"
-        );
-        tracing::debug!(
-            closure_ids = ?sweep.removed.iter().map(|c| c.id).collect::<Vec<_>>(),
-            context,
-            "Loop closures removed for merged ends"
-        );
-    }
-    sweep
-        .removed
-        .iter()
-        .map(|c| {
-            let (a, b) = names.pair(after, c);
-            ValidationWarning::marked_before_edit(
-                CLOSURE_REMOVED_MERGED_ENDS,
-                &format!("Removed loop closure {a} to {b}: {why}"),
-                WarningSeverity::Warning,
-            )
-        })
-        .collect()
-}
 
 fn text(error: OpError) -> String {
     error.to_string()
@@ -336,10 +238,12 @@ fn merge(
         "Stations merged"
     );
     Ok(Applied {
-        warnings: swept_closure_warnings(
+        warnings: closure_warnings_for(
             &names,
             project,
+            &outcome.removed_across_one_shot,
             &outcome.sweep,
+            ACROSS_BY_MERGE,
             ONE_POINT_BY_MERGE,
             "merge",
         ),
@@ -385,10 +289,12 @@ fn unmerge(
         record.refs.stations.push(detached.new_station);
     }
     Ok(Applied {
-        warnings: swept_closure_warnings(
+        warnings: closure_warnings_for(
             &names,
             project,
+            &outcome.removed_across_one_shot,
             &outcome.sweep,
+            ACROSS_BY_DETACH,
             ONE_POINT_BY_PROMOTION,
             "unmerge",
         ),
@@ -430,10 +336,12 @@ fn unmerge_pair(
     );
     record.refs.stations.push(outcome.value.new_station);
     Ok(Applied {
-        warnings: swept_closure_warnings(
+        warnings: closure_warnings_for(
             &names,
             project,
+            &outcome.removed_across_one_shot,
             &outcome.sweep,
+            ACROSS_BY_DETACH,
             ONE_POINT_BY_PROMOTION,
             "unmerge pair",
         ),
@@ -459,10 +367,12 @@ fn remove_datum(project: &mut Project, station_ref: StationRef) -> Result<Applie
         "Zero datum removed"
     );
     Ok(Applied {
-        warnings: swept_closure_warnings(
+        warnings: closure_warnings_for(
             &names,
             project,
+            &outcome.removed_across_one_shot,
             &outcome.sweep,
+            ACROSS_BY_REMOVE_DATUM,
             ONE_POINT_BY_PROMOTION,
             "remove zero datum",
         ),

@@ -213,8 +213,8 @@ impl Project {
             let epilogue = Epilogue {
                 ctx: EditContext::none(),
                 sweep: true,
+                remove_across_one_shot: true,
                 moving_ends: tie_ends,
-                ..Epilogue::default()
             };
             Ok((deleted, epilogue))
         })

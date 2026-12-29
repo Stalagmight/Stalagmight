@@ -110,23 +110,45 @@ impl ClosureNames {
     }
 }
 
-/// Why the sweep after an edit's own promotion removed a closure (#738):
-/// the end of a [`merged_ends_warnings`] message.
+/// Why the sweep after a user merge removed a closure.
+pub(super) const ONE_POINT_BY_MERGE: &str = "the merge made its two stations one point.";
+
+/// Why the sweep after an edit's own promotion removed a closure.
 pub(super) const ONE_POINT_BY_PROMOTION: &str =
     "another loop closure became a merge, which made its two stations one point.";
 
-/// The warning for a closure a delete removed because it left the closure
-/// across one shot (#737), as 0.6.0 worded it, its station names marked
-/// (`prose::unmark` gives the message).
+/// Why an edit left a closure across one shot, as the subject before
+/// `left its two stations at the two ends of one shot.`.
+pub(super) const ACROSS_BY_GAP_CLOSE: &str = "closing the gap";
+pub(super) const ACROSS_BY_SPLIT: &str = "splitting the line";
+pub(super) const ACROSS_BY_DELETE_LINE: &str = "deleting the line";
+pub(super) const ACROSS_BY_MERGE: &str = "the merge";
+pub(super) const ACROSS_BY_DETACH: &str = "detaching the line";
+pub(super) const ACROSS_BY_REMOVE_DATUM: &str = "removing the zero datum";
+
+/// The warning for a closure an edit removed because it left the closure
+/// across one shot, with station names marked (`prose::unmark` gives the
+/// plain message).
+pub(super) fn across_one_shot_marked(
+    names: &ClosureNames,
+    after: &Project,
+    c: &LoopClosure,
+    cause: &str,
+) -> String {
+    let (a, b) = names.pair(after, c);
+    format!(
+        "Removed loop closure {a} to {b}: {cause} left its two stations at the two ends of one shot."
+    )
+}
+
+/// The gap-close across-one-shot warning, with station names marked.
+#[cfg(test)]
 pub(super) fn closure_removed_marked(
     names: &ClosureNames,
     after: &Project,
     c: &LoopClosure,
 ) -> String {
-    let (a, b) = names.pair(after, c);
-    format!(
-        "Removed loop closure {a} to {b}: closing the gap left its two stations at the two ends of one shot."
-    )
+    across_one_shot_marked(names, after, c, ACROSS_BY_GAP_CLOSE)
 }
 
 /// The warnings for the closures an edit's sweep removed because their two
@@ -179,42 +201,58 @@ pub(super) fn log_sweep(sweep: &SweepReport, context: &str) {
 }
 
 /// Every warning an edit reports for the loop closures it removed: first
-/// those it left across one shot (#737), then those its sweep removed
-/// because their ends became one point (#738), each named as the user read
-/// it before the edit. The frontend shows them in one toast
-/// (`notifyRemovedClosures`). A promotion itself is logged, not reported
-/// (0.6.0).
-pub(super) fn closure_warnings(
+/// those it left across one shot, then those its sweep removed because their
+/// ends became one point, each named as the user read it before the edit. The
+/// frontend shows them in one toast (`notifyRemovedClosures`). Promotions are
+/// logged, not toasted.
+pub(super) fn closure_warnings_for(
     names: &ClosureNames,
     after: &Project,
-    report: &EditReport,
+    removed_across_one_shot: &[LoopClosure],
+    sweep: &SweepReport,
+    across_cause: &str,
+    one_point_why: &str,
     context: &str,
 ) -> Vec<ValidationWarning> {
-    log_sweep(&report.sweep, context);
-    let mut warnings: Vec<ValidationWarning> = report
-        .removed_across_one_shot
+    log_sweep(sweep, context);
+    let mut warnings: Vec<ValidationWarning> = removed_across_one_shot
         .iter()
         .map(|c| {
             tracing::info!(
                 closure_id = c.id,
                 context,
-                purpose = "drop a closure a delete left across one shot",
+                purpose = "drop a closure an edit left across one shot",
                 "Removed loop closure that now spans a single shot"
             );
             ValidationWarning::marked_before_edit(
                 CLOSURE_REMOVED_ACROSS_ONE_SHOT,
-                &closure_removed_marked(names, after, c),
+                &across_one_shot_marked(names, after, c, across_cause),
                 WarningSeverity::Warning,
             )
         })
         .collect();
-    warnings.extend(merged_ends_warnings(
+    warnings.extend(merged_ends_warnings(names, after, sweep, one_point_why));
+    warnings
+}
+
+/// [`closure_warnings_for`] for an `EditReport` whose merged-ends removals
+/// came from an orphan-closure promotion.
+pub(super) fn closure_warnings(
+    names: &ClosureNames,
+    after: &Project,
+    report: &EditReport,
+    across_cause: &str,
+    context: &str,
+) -> Vec<ValidationWarning> {
+    closure_warnings_for(
         names,
         after,
+        &report.removed_across_one_shot,
         &report.sweep,
+        across_cause,
         ONE_POINT_BY_PROMOTION,
-    ));
-    warnings
+        context,
+    )
 }
 
 /// The create-time validation warnings of the shot at `index` of `line`
@@ -409,7 +447,13 @@ pub(super) fn apply(
             );
             record.refs.stations.push(edited.value.station);
             Ok(super::commands::Applied {
-                warnings: closure_warnings(&names, project, &edited.report, "delete shot"),
+                warnings: closure_warnings(
+                    &names,
+                    project,
+                    &edited.report,
+                    ACROSS_BY_GAP_CLOSE,
+                    "delete shot",
+                ),
                 identities: project.identity_notice(&edited.report.identities),
                 ..super::commands::Applied::default()
             })

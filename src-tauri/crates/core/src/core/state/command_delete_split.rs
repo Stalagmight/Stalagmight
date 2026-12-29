@@ -12,7 +12,10 @@
 //! edit, the placeholder sub-command rows worded after it), and the
 //! warnings naming the closures the edit removed.
 
-use super::command_shot::{any_shot_frozen, closure_warnings, ClosureNames};
+use super::command_shot::{
+    any_shot_frozen, closure_warnings, ClosureNames, ACROSS_BY_DELETE_LINE, ACROSS_BY_GAP_CLOSE,
+    ACROSS_BY_SPLIT,
+};
 use super::commands::Record;
 use super::labels::{delete_shots_label, Label, ShotsDeleted};
 use super::AppState;
@@ -199,7 +202,7 @@ fn split_out(
     Ok((
         new_line,
         (
-            closure_warnings(&names, project, &edited.report, context),
+            closure_warnings(&names, project, &edited.report, ACROSS_BY_SPLIT, context),
             project.identity_notice(&edited.report.identities),
         ),
     ))
@@ -489,6 +492,7 @@ impl AppState {
                         &names,
                         project,
                         &edited.report,
+                        ACROSS_BY_GAP_CLOSE,
                         "delete shot range and shift",
                     ),
                     project.identity_notice(&edited.report.identities),
@@ -573,7 +577,13 @@ impl AppState {
                     },
                 ];
                 Ok((
-                    closure_warnings(&names, project, &edited.report, "delete last shot and line"),
+                    closure_warnings(
+                        &names,
+                        project,
+                        &edited.report,
+                        ACROSS_BY_DELETE_LINE,
+                        "delete last shot and line",
+                    ),
                     project.identity_notice(&edited.report.identities),
                 ))
             },

@@ -850,3 +850,267 @@ fn merging_project_files_with_a_closure_across_one_shot_warns_and_skips_it() {
     .unwrap();
     assert_skipped_and_warned(decoded.project);
 }
+
+// ---- random topology edits (Merge / Unmerge / RemoveZeroDatum / DeleteLine) ---------
+
+/// Adversarial: random multi-piece placed and unplaced surveys with `Batch`
+/// and `Move` closures, driven through random `MergeStations`,
+/// `UnmergeStations`, `UnmergeStationPair`, `RemoveZeroDatum`, and `DeleteLine`
+/// commands. After every command that succeeds:
+/// - the survey validates cleanly;
+/// - no closure is newly across one shot;
+/// - every closure reported as `CLOSURE_REMOVED_ACROSS_ONE_SHOT` really would
+///   be across one shot if put back at its pre-edit list position;
+/// - one Undo restores the closures exactly.
+///
+/// `STALAGMIGHT_780_FUZZ_CASES` widens the run.
+#[test]
+fn no_topology_edit_leaves_a_new_closure_across_one_shot() {
+    let cases = std::env::var("STALAGMIGHT_780_FUZZ_CASES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200);
+    let mut seed: u64 = 0x780_a11_709;
+    let mut next = |m: u64| -> u64 {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) % m.max(1)
+    };
+    let mut merge_removals = 0usize;
+    let mut sweep_removals = 0usize;
+    let mut checked = 0usize;
+
+    for _case in 0..cases {
+        let mut p = Project::new("fuzz-780", None);
+        let mut lines: Vec<LineId> = Vec::new();
+        // Build 2..=3 separate pieces, mostly placed (occasionally an unplaced
+        // third piece so merges with unplaced pieces are exercised too).
+        let pieces = 2 + next(2) as usize;
+        for piece in 0..pieces {
+            let shots: Vec<ShotData> = (0..(2 + next(3)))
+                .map(|_| shot(next(360) as f64, 4.0 + next(8) as f64))
+                .collect();
+            let root_name = format!("P{piece}L0");
+            let root = add(&mut p, &root_name, shots);
+            lines.push(root);
+            if piece < 2 || next(2) == 0 {
+                let root_start = st(&p, root, 0);
+                let gps = GpsCoordinates::new(
+                    20.5 + piece as f64 * 0.00015,
+                    -87.4 + piece as f64 * 0.00015,
+                    0.0,
+                )
+                .unwrap();
+                p.set_datum(root_start, Some(root), gps, None).unwrap();
+            }
+            if next(2) == 0 {
+                let len = p.line(root).unwrap().shots.len() as u64;
+                let junction = st(&p, root, next(len + 1) as usize);
+                let branch_shots: Vec<ShotData> = (0..(2 + next(2)))
+                    .map(|_| shot(next(360) as f64, 4.0 + next(6) as f64))
+                    .collect();
+                let branch = add_from(&mut p, &format!("P{piece}L1"), junction, branch_shots);
+                lines.push(branch);
+            }
+        }
+        let stations: Vec<StationId> = p.topology().stations().to_vec();
+        for _ in 0..(2 + next(5)) {
+            let x = stations[next(stations.len() as u64) as usize];
+            let y = stations[next(stations.len() as u64) as usize];
+            let strategy = if next(3) == 0 {
+                ClosureStrategy::Move
+            } else {
+                ClosureStrategy::Batch
+            };
+            let _ = p.create_closure(x, None, y, None, strategy, None, &[]);
+        }
+        let state = state_with(p);
+        for _step in 0..=next(3) {
+            let before = project(&state);
+            let before_across: HashSet<ClosureId> = before
+                .closures_across_one_shot()
+                .into_iter()
+                .map(|c| c.closure_id)
+                .collect();
+            let slots: Vec<StationRef> = before
+                .lines()
+                .iter()
+                .flat_map(|l| (0..=l.shots.len()).map(move |i| StationRef::new(l.id, i as u32)))
+                .collect();
+            if slots.len() < 2 {
+                break;
+            }
+            let (kind, cmd) = match next(6) {
+                0 | 1 => {
+                    let a = slots[next(slots.len() as u64) as usize];
+                    let b = slots[next(slots.len() as u64) as usize];
+                    (
+                        "merge",
+                        Command::MergeStations {
+                            station_a: a,
+                            station_b: b,
+                            keep: None,
+                            renames: None,
+                        },
+                    )
+                }
+                2 => {
+                    let junctions: Vec<StationRef> = slots
+                        .iter()
+                        .copied()
+                        .filter(|&s| {
+                            before
+                                .station_at(s)
+                                .is_some_and(|id| before.topology().is_junction(id))
+                        })
+                        .collect();
+                    if junctions.is_empty() {
+                        continue;
+                    }
+                    let pick = junctions[next(junctions.len() as u64) as usize];
+                    (
+                        "unmerge",
+                        Command::UnmergeStations {
+                            station_ref: pick,
+                            renames: None,
+                            rest_keep: None,
+                        },
+                    )
+                }
+                3 => {
+                    let pairs: Vec<(StationRef, StationRef)> = before
+                        .topology()
+                        .stations()
+                        .iter()
+                        .filter(|&&id| before.topology().is_junction(id))
+                        .filter_map(|&id| {
+                            let s = before.topology().slots_of(id);
+                            (s.len() >= 2).then(|| (s[0], s[1]))
+                        })
+                        .collect();
+                    if pairs.is_empty() {
+                        continue;
+                    }
+                    let (a, b) = pairs[next(pairs.len() as u64) as usize];
+                    (
+                        "unmerge_pair",
+                        Command::UnmergeStationPair {
+                            station_a: a,
+                            station_b: b,
+                            renames: None,
+                            rest_keep: None,
+                        },
+                    )
+                }
+                4 => {
+                    if before.datums.is_empty() {
+                        continue;
+                    }
+                    let d = &before.datums[next(before.datums.len() as u64) as usize];
+                    let Some(slot) = before.closure_end_slot(d.station, d.via) else {
+                        continue;
+                    };
+                    (
+                        "remove_datum",
+                        Command::RemoveZeroDatum { station_ref: slot },
+                    )
+                }
+                _ => {
+                    let line_ids: Vec<LineId> = before.lines().iter().map(|l| l.id).collect();
+                    if line_ids.len() < 2 {
+                        continue;
+                    }
+                    let line_id = line_ids[next(line_ids.len() as u64) as usize];
+                    ("delete_line", Command::DeleteLine { line_id })
+                }
+            };
+            let result = state.execute(cmd);
+            if !result.success {
+                continue;
+            }
+            let after = project(&state);
+            assert!(
+                after.validate().is_empty(),
+                "{kind} left invalid survey: {:?}",
+                after.validate()
+            );
+            for c in after.closures_across_one_shot() {
+                assert!(
+                    before_across.contains(&c.closure_id),
+                    "{kind} left closure {} newly across one shot (warnings: {:?})",
+                    c.closure_id,
+                    result.warnings
+                );
+            }
+            let reported = result
+                .warnings
+                .iter()
+                .filter(|w| w.code == CLOSURE_REMOVED_ACROSS_ONE_SHOT)
+                .count();
+            if reported > 0 {
+                if kind == "merge" {
+                    merge_removals += reported;
+                } else {
+                    sweep_removals += reported;
+                }
+                let gone: Vec<ClosureId> = before
+                    .closures
+                    .iter()
+                    .map(|c| c.id)
+                    .filter(|id| !after.closures.iter().any(|c| c.id == *id))
+                    .collect();
+                if gone.len() == reported {
+                    let order = |id: ClosureId| before.closures.iter().position(|c| c.id == id);
+                    for &id in &gone {
+                        let mut probe = after.clone();
+                        let back = before.closures.iter().find(|c| c.id == id).unwrap();
+                        if probe.stations.contains_key(&back.a)
+                            && probe.stations.contains_key(&back.b)
+                        {
+                            probe.closures.push(*back);
+                            probe.closures.sort_by_key(|c| order(c.id));
+                            assert!(
+                                probe
+                                    .closures_across_one_shot()
+                                    .iter()
+                                    .any(|c| c.closure_id == id),
+                                "{kind} falsely removed closure {id}"
+                            );
+                            checked += 1;
+                        }
+                    }
+                }
+            }
+            let after_closures = after.closures.clone();
+            assert!(state.undo().success, "{kind}: undo failed");
+            assert_eq!(
+                project(&state).closures,
+                before.closures,
+                "{kind}: undo did not restore closures"
+            );
+            assert!(state.redo().success, "{kind}: redo failed");
+            assert_eq!(
+                project(&state).closures,
+                after_closures,
+                "{kind}: redo did not reapply closures"
+            );
+        }
+    }
+    eprintln!(
+        "{cases} topology fuzz cases: {merge_removals} merge removals, \
+         {sweep_removals} sweep/other removals ({checked} checked as needed)"
+    );
+    assert!(
+        merge_removals > 0,
+        "no MergeStations case removed an across-one-shot closure; widen generator"
+    );
+    assert!(
+        sweep_removals > 0,
+        "no Unmerge/RemoveDatum/DeleteLine case removed an across-one-shot closure; widen generator"
+    );
+    assert!(
+        checked > 0,
+        "false-removal probe never exercised; widen generator"
+    );
+}

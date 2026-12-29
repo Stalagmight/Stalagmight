@@ -8,19 +8,16 @@
 //! its shots' validation warnings, the closures a delete's sweep removed, a
 //! reverse's line and re-emitted warnings.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
+use super::command_shot::{closure_warnings, ClosureNames, ACROSS_BY_DELETE_LINE};
 use super::commands::{Applied, Record};
 use super::AppState;
-use crate::core::{
-    Command, CommandResult, ReversedLine, ValidationWarning, Validator, WarningSeverity,
-};
+use crate::core::{Command, CommandResult, ReversedLine, ValidationWarning, Validator};
 use crate::models::station_naming::{dedupe_line_name, seed_line_name_from};
 use crate::models::survey::changeset::EntryLimits;
-use crate::models::survey::{ClosureId, LineMeta, Project, StartAt};
-use crate::models::{
-    LineId, SectionId, ShotData, SurveyDirection, CLOSURE_REMOVED_MERGED_ENDS, LINE_GONE,
-};
+use crate::models::survey::{LineMeta, Project, StartAt};
+use crate::models::{LineId, SectionId, ShotData, SurveyDirection, LINE_GONE};
 
 /// What a new line is called in its shots' labels when it has no name yet
 /// (0.6.0's `create_line`).
@@ -177,54 +174,6 @@ fn line_warnings(project: &Project, line: LineId) -> Vec<ValidationWarning> {
         .collect()
 }
 
-/// The closures on the project, each named by its ends as the user reads
-/// them now (`Line / station`), for warnings about closures an edit removes;
-/// marked ([`Project::station_marked`], RS-PROSE), so a warning built from
-/// them splits into its message and its parts.
-fn closure_labels(project: &Project) -> BTreeMap<ClosureId, (String, String)> {
-    project
-        .closures
-        .iter()
-        .map(|c| {
-            (
-                c.id,
-                (
-                    project.station_marked(c.a, c.a_via),
-                    project.station_marked(c.b, c.b_via),
-                ),
-            )
-        })
-        .collect()
-}
-
-/// The warnings for closures a delete's sweep removed because another
-/// closure's promotion made their two ends one station (#738), named by the
-/// stations they had before the delete (0.6.0's `merged_ends_warnings`). A
-/// closure never has two equal ends before an edit (invariant 7), so the
-/// cause is always a promotion.
-fn swept_closure_warnings(
-    labels: &BTreeMap<ClosureId, (String, String)>,
-    removed: &[crate::models::survey::LoopClosure],
-) -> Vec<ValidationWarning> {
-    removed
-        .iter()
-        .map(|closure| {
-            let (a, b) = labels
-                .get(&closure.id)
-                .cloned()
-                .unwrap_or_else(|| ("a station".to_string(), "a station".to_string()));
-            ValidationWarning::marked_before_edit(
-                CLOSURE_REMOVED_MERGED_ENDS,
-                &format!(
-                    "Removed loop closure {a} to {b}: another loop closure became a merge, \
-                     which made its two stations one point."
-                ),
-                WarningSeverity::Warning,
-            )
-        })
-        .collect()
-}
-
 /// The execute pipeline's mutation for the line family (`commands.rs`
 /// dispatches here; plan 9.1). Runs inside `run_recorded`, which snapshots,
 /// validates, captures and records around it; `record` is the entry being
@@ -272,7 +221,7 @@ pub(super) fn apply(
             if project.line(*line_id).is_none() {
                 return Err(LINE_GONE.to_string());
             }
-            let labels = closure_labels(project);
+            let names = ClosureNames::of(project);
             let deleted = project.delete_line(*line_id).map_err(|e| e.to_string())?;
             tracing::debug!(
                 line_id,
@@ -283,7 +232,13 @@ pub(super) fn apply(
                 "Line deleted"
             );
             Ok(Applied {
-                warnings: swept_closure_warnings(&labels, &deleted.report.sweep.removed),
+                warnings: closure_warnings(
+                    &names,
+                    project,
+                    &deleted.report,
+                    ACROSS_BY_DELETE_LINE,
+                    "delete line",
+                ),
                 identities: project.identity_notice(&deleted.report.identities),
                 ..Applied::default()
             })

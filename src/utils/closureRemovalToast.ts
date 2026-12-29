@@ -4,11 +4,9 @@ import { backendProse } from './prose';
 import { TOAST_KEYS } from './toastKeys';
 
 /**
- * The `CommandResult` warning code a delete with shift reports for each loop
- * closure it removed because, after the delete, the closure spans a single
- * shot (#737; `CLOSURE_REMOVED_ACROSS_ONE_SHOT` in the Rust models), and
- * Combine Lines for each tie it removed because, combined, the closure it
- * is or would become joins the two ends of one shot (#746).
+ * The `CommandResult` warning code an edit reports for each loop closure it
+ * removed because, after the edit, the closure spans a single shot
+ * (`CLOSURE_REMOVED_ACROSS_ONE_SHOT` in the Rust models).
  */
 export const CLOSURE_REMOVED_ACROSS_ONE_SHOT = 'CLOSURE_REMOVED_ACROSS_ONE_SHOT';
 

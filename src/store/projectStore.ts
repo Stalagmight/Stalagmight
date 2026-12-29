@@ -1906,11 +1906,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 
   // Batch execution - groups multiple commands into a single undo/redo unit
   executeBatch: async (commands: BatchCommand[]) => {
-    return executeCommand(
+    return notifyRemovedClosures(await executeCommand(
       'execute_batch',
       { commands },
       { purpose: 'apply batch edits', fields: { command_count: commands.length } }
-    );
+    ));
   },
 
   // Import/Export
