@@ -2,13 +2,16 @@
  * The status bar's selection summary: cell count, and for a selection inside
  * one numeric column its sum / average / min / max with the column's unit.
  */
+import type { GridSelectionInfo } from '../common/SpreadsheetGrid/gridProps';
 import type { DataColumnDef, DataColumnKey, DataModelCtx, DataRow } from './types';
 import { isEntityRow } from './model/rows';
 
-export interface SelectionRect {
-  r0: number;
-  r1: number;
-  colKeys: string[];
+export type SelectionRect = GridSelectionInfo['rect'];
+
+/** Enter and Tab move the active cell and give us a fresh slice of the same keys. */
+export function sameSelectionRect(a: SelectionRect | null, b: SelectionRect): boolean {
+  return a !== null && a.r0 === b.r0 && a.r1 === b.r1 && a.c0 === b.c0 && a.c1 === b.c1 &&
+    a.colKeys.length === b.colKeys.length && a.colKeys.every((key, i) => key === b.colKeys[i]);
 }
 
 export interface SelectionSummary {

@@ -61,7 +61,7 @@ import { columnsInView, gridScroller, rowsPerPage, useActiveCellInView, type Act
 import { useMeasurementWidths } from './useMeasurementWidths';
 import { DATA_SCROLL_BAR_HEIGHT, DataScrollBar } from './DataScrollBar';
 import type { GridSelectionInfo } from '../common/SpreadsheetGrid/gridProps';
-import { summarizeSelection, type SelectionSummary } from './selectionSummary';
+import { sameSelectionRect, summarizeSelection, type SelectionRect, type SelectionSummary } from './selectionSummary';
 
 /**
  * Where the active cell starts when nothing is remembered: the first of
@@ -683,6 +683,42 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   // ── Selection summary ─────────────────────────────────────────────────
   const { active: stageActive } = staged;
   const staging = stage !== null;
+  const summaryFrame = useRef<number | null>(null);
+  const summarized = useRef<SelectionRect | null>(null);
+  const cancelSummaryFrame = useCallback(() => {
+    if (summaryFrame.current !== null) cancelAnimationFrame(summaryFrame.current);
+    summaryFrame.current = null;
+  }, []);
+  const updateSummary = useCallback(() => {
+    const sel = selRef.current;
+    // Staged values are not data yet.
+    if (!sel || staging || sel.rows * sel.cols <= 1) {
+      cancelSummaryFrame();
+      summarized.current = null;
+      onSelectionSummary(null);
+      return;
+    }
+    if (sameSelectionRect(summarized.current, sel.rect)) return cancelSummaryFrame();
+    if (summaryFrame.current !== null) return;
+    // A drag can cross several ranges before paint. Read the latest one.
+    summaryFrame.current = requestAnimationFrame(() => {
+      summaryFrame.current = null;
+      const { rect, rows, cols } = selRef.current!;
+      summarized.current = rect;
+      onSelectionSummary(summarizeSelection(view.rows, rect, model.columnByKey, ctx, rows * cols));
+    });
+  }, [staging, view.rows, model.columnByKey, ctx, onSelectionSummary, cancelSummaryFrame]);
+
+  // Edits can change the values under a stationary selection.
+  useEffect(() => {
+    updateSummary();
+    return () => {
+      cancelSummaryFrame();
+      summarized.current = null;
+    };
+  }, [updateSummary, cancelSummaryFrame]);
+  useEffect(() => () => onSelectionSummary(null), [onSelectionSummary]);
+
   // A right-click moves the active cell without the grid reporting it as such;
   // the row it opens the menu for is the active row all the same (Alt+M, the
   // map and the Sections panel go by it).
@@ -696,18 +732,10 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
       }
       const activeRow = viewRows[sel.activeRow];
       stageActive.current = activeRow ? { rowKey: activeRow.key, colKey: sel.activeColKey } : null;
-      const cells = sel.rows * sel.cols;
-      // Staged values are not data yet: nothing to sum.
-      if (cells <= 1 || staging) {
-        onSelectionSummary(null);
-        return;
-      }
-      onSelectionSummary(summarizeSelection(view.rows, sel.rect, model.columnByKey, ctx, cells));
+      updateSummary();
     },
-    [onSelectionSummary, view.rows, viewRows, stageActive, staging, model.columnByKey, ctx, onActiveCellChange],
+    [viewRows, stageActive, onActiveCellChange, updateSummary],
   );
-
-  useEffect(() => () => onSelectionSummary(null), [onSelectionSummary]);
 
   const { hold } = staged;
   const recordPolicy = useMemo(() => {
