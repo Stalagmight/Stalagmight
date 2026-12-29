@@ -211,9 +211,10 @@ non-reference station that is no junction slot (its Station ID on another
 slot) and no loop end, so a branch's name sits on its first own station and
 never takes the label of the junction it starts on; a line whose every
 station is shared (a one-shot tie) takes the middle of that shot. A build
-also emits, hidden at an unreachable reveal, every label a shown line name
-beats (`shadowedByKind`), so turning line names off brings them back on the
-reveal-only rerun, with no rebuild. Below the 13.5 label band only line names are
+also emits, hidden at an unreachable reveal, labels directly shadowed by a shown
+line name (`shadowedByKind`), so turning line names off brings them back on a
+reveal-only rerun when no other labels were dropped by collisions (otherwise a
+coalesced viewport rebuild recovers collision-dropped labels). Below the 13.5 label band only line names are
 built, yet a jump / reference line's name must not show there only to lose
 its spot, and vanish, once the station and shot labels around it are built: the
 line-only build gathers the shown expensive kinds near each such name and
@@ -244,8 +245,10 @@ build bakes in; in names mode `buildLabelDescriptors` gives a named station its
 sanitized, length-capped name (`formatStationNameLabel`) and an unnamed station
 no label at all. Every other field of the descriptor is the ID label's, so names
 declutter, decimate, dim and hide with their geometry exactly like the IDs.
-Showing or hiding the current text is the usual uniform flip; switching between
-IDs and names is a rebuild, because the text lives in the glyph quads.
+Showing or hiding the current text is a uniform flip plus a reveal-only rerun
+when the kind is already built and no labels were collision-dropped (otherwise a
+coalesced viewport rebuild); switching between IDs and names always rebuilds,
+because the text lives in the glyph quads.
 
 **One station comment per junction.** On the station graph a junction is one
 station whose slots share a `StationId` and comment, so `buildLabelDescriptors`

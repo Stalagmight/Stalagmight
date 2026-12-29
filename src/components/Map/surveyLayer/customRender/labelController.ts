@@ -295,6 +295,7 @@ export class SurveyLabelController {
   /** Requested kinds, including those with no labels in this viewport. */
   private builtKinds = NO_KINDS;
   private hasCollisionDropped = false;
+  private visibilityRebuildQueued = false;
   /** One camera-settle viewport rebuild is queued (coalesces a moveend+zoomend
    *  burst into a single rebuild). */
   private viewportRebuildScheduled = false;
@@ -506,10 +507,7 @@ export class SurveyLabelController {
     }
     this.stationLabelText = mode;
     this.kindVisible[LABEL_KIND.STATION_LABEL] = true;
-    if (this.active) {
-      this.rebuildViewport();
-      this.pushStyle();
-    }
+    this.refreshVisibility(true);
   }
   setLineNamesVisible(visible: boolean): void {
     this.setKindVisible(LABEL_KIND.LINE_NAME, visible);
@@ -533,25 +531,34 @@ export class SurveyLabelController {
   /** Apply related toggles together so at most one build sees the final state. */
   private setKindsVisible(changes: [LabelKind, boolean][], overlapChanged = false): void {
     let changed = overlapChanged;
-    let hiding = overlapChanged && this.commentOverlapExempt;
     let rebuild = false;
     for (const [kind, visible] of changes) {
       if (this.kindVisible[kind] === visible) continue;
       this.kindVisible[kind] = visible;
       changed = true;
-      if (!visible) hiding = true;
       if (visible && !this.builtKinds.has(kind)) rebuild = true;
     }
-    if (changed) this.refreshVisibility(hiding, rebuild);
+    if (changed) this.refreshVisibility(rebuild);
   }
 
-  /** Removing a competitor can change the winner several overlaps away.
-   *  A reveal-only pass cannot recover a label absent from the buffers. */
-  private refreshVisibility(hiding: boolean, rebuild = false): void {
+  /** Adding or removing a competitor can change collision winners several
+   *  overlaps away, and a reveal-only pass cannot recover a label absent from
+   *  the buffers. Coalesce visibility-triggered rebuilds to one per microtask
+   *  so multi-setter UI toggles (e.g. Shots on/off) build at most once. */
+  private refreshVisibility(rebuild = false): void {
     if (!this.active) return;
     this.pushStyle();
-    if (rebuild || (hiding && this.hasCollisionDropped)) this.rebuildViewport();
-    else this.rerunReveal();
+    if (this.visibilityRebuildQueued) return;
+    if (!rebuild && !this.hasCollisionDropped) {
+      this.rerunReveal();
+      return;
+    }
+    this.visibilityRebuildQueued = true;
+    queueMicrotask(() => {
+      if (this.visibilityRebuildQueued && !this.destroyed) {
+        this.rebuildViewport();
+      }
+    });
   }
 
   /**
@@ -609,13 +616,13 @@ export class SurveyLabelController {
   setJumpShotsVisible(visible: boolean): void {
     if (this.jumpShotsVisible === visible) return;
     this.jumpShotsVisible = visible;
-    this.refreshVisibility(!visible);
+    this.refreshVisibility();
   }
 
   setReferenceShotsVisible(visible: boolean): void {
     if (this.referenceShotsVisible === visible) return;
     this.referenceShotsVisible = visible;
-    this.refreshVisibility(!visible);
+    this.refreshVisibility();
   }
 
   /** Build the current NON-zoom style inputs (DPR, per-kind toggle, halo colors,
@@ -661,6 +668,7 @@ export class SurveyLabelController {
    * (whole-survey, enabled kinds, no collision culling).
    */
   private build(params: LabelSyncParams): LabelRenderData {
+    this.visibilityRebuildQueued = false;
     const t0 = performance.now();
     const { surveyData, gpsOrigin } = params;
     this.lastThemeColors = params.themeColors;
@@ -1403,6 +1411,7 @@ export class SurveyLabelController {
    */
   dispose(): void {
     this.destroyed = true;
+    this.visibilityRebuildQueued = false;
     if (this.hookInstalled && typeof window !== 'undefined') {
       delete (window as unknown as Record<string, unknown>)[CUSTOM_LABELS_SYNC_HOOK];
       this.hookInstalled = false;

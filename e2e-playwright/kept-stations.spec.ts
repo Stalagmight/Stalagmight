@@ -689,8 +689,8 @@ test.describe('Kept-station dialogs at 1024x640 (RS-FX6)', () => {
  * label: the two overlapped at every zoom, so one of them never showed (in
  * the capture the junction's label, here Side's name), and turning names off
  * did not bring a lost station label back. The name now sits on Side's first
- * own station, so both show, and a line-name toggle shows the station label
- * a name covers without a rebuild. The oracle is the label layer's read-out
+ * own station, so both show, and a line-name toggle brings back the station
+ * label a name covers. The oracle is the label layer's read-out
  * (`__stalagmight_labels__`).
  */
 test.describe('Map labels at a junction (RS-FX8)', () => {
@@ -705,7 +705,7 @@ test.describe('Map labels at a junction (RS-FX8)', () => {
   const drawn = async (page: Page, kind: number, text: string, z: number) =>
     (await getMapLabels(page)).some((l) => l.kind === kind && l.text === text && l.kindVisible && l.revealZoom <= z);
 
-  test('the junction keeps its label beside the branch name, and a name toggle needs no rebuild', async ({ page }) => {
+  test('the junction keeps its label beside the branch name, and toggling names recovers covered station labels', async ({ page }) => {
     const [mainId, sideId] = await setUp(page);
     await page.evaluate(
       async ({ a, b, keep }) => {

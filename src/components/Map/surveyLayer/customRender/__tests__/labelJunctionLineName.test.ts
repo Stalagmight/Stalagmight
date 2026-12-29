@@ -269,7 +269,7 @@ describe('the junction keeps its label beside a branch name (N1)', () => {
     expect(revealOf(c, '7')).toBeLessThanOrEqual(REVEAL_CEILING);
   });
 
-  it('draws the junction label with line names on, and a toggle shows the station a name covered', () => {
+  it('draws the junction label with line names on, and a toggle shows the station a name covered', async () => {
     const c = new SurveyLabelController(cameraMap(18), undefined, { atlas: atlas() });
     c.setStationLabelMode('id');
     c.sync(params());
@@ -282,11 +282,13 @@ describe('the junction keeps its label beside a branch name (N1)', () => {
     // Branch itself lost its slot, so a toggle needs the full candidate set.
     expect(c.snapshot().some((label) => label.text === 'Branch')).toBe(false);
     c.setLineNamesVisible(false);
+    await Promise.resolve();
     expect(layer.updateCalls).toBe(1);
     expect(revealOf(c, '7')!).toBeLessThanOrEqual(REVEAL_CEILING);
     expect(revealOf(c, '5')!).toBeLessThanOrEqual(REVEAL_CEILING);
     // And back: the names win their spots again.
     c.setLineNamesVisible(true);
+    await Promise.resolve();
     expect(revealOf(c, '7')).toBeGreaterThan(REVEAL_CEILING);
     expect(revealOf(c, '8')!).toBeLessThanOrEqual(REVEAL_CEILING);
   });
