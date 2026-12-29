@@ -1223,6 +1223,7 @@ export const useGasPlanStore = create<GasPlanState>((set, get) => ({
     set({ loadedPlanId: null, loadedPlanBaseline: null, baselineAnchors: null, baselineAnchoredPins: null }),
 
   reset: () => {
+    maskedDropsCache = null;
     set(initialState());
     // After the set, not before: the subscription below re-arms the debounce on the pin change
     // this very reset just made, and a capture left armed would fire against the next project.

@@ -24,6 +24,8 @@ import { notifyRemovedClosures } from '../utils/closureRemovalToast';
 import { notifyIdentityChanges } from '../utils/identityNotice';
 import { lineNameOf } from '../utils/stationIdentity';
 import { useAdjustmentReportStore } from './adjustmentReportStore';
+import { useGasPlanStore } from './gasPlanStore';
+import { clearSectionVisibilityCache } from './sectionVisibility';
 import { afterSurveyEdit, applyEditAftermath, beforeSurveyEdit, type SurveyEdit } from '../utils/reverseAftermath';
 import { useUIStore } from './uiStore';
 import { splitSecondHalfColor } from '../utils/colors';
@@ -646,22 +648,29 @@ function clearOpenProjectState(set: (partial: Partial<ProjectStore>) => void): v
     surveyData: null,
     stationsAdjusted: null,
     surveyDataAdjusted: null,
+    adjustedLoading: false,
     stats: null,
     frozenShots: [],
+    warnings: [],
     isDirty: false,
     ...AUTOSAVE_FAILURE_CLEARED,
     ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
   });
+  // Drop stale survey retainers so a closed survey's typed arrays and reach
+  // field can be collected before another project opens.
+  useAdjustmentReportStore.getState().clear();
+  clearSectionVisibilityCache();
   // Losing a project bypasses the setView() cleanup funnel, so drop the gas
-  // sub-mode (#38) here too - a stale overlay/panel must not outlive the project.
+  // sub-mode and its cached reach field here too.
   useUIStore.getState().exitGasPlan();
+  useGasPlanStore.getState().reset();
   // Same bypass, same fix, for the Export-mode option set: `applyDisplaySettings`
   // resets it on load/create, but a CLOSE never reaches that funnel, so without
   // this the next project opened from a closed state would still inherit the
   // previous one's format/DPI/threshold. `exitGasPlan()` above only leaves the
   // sub-mode; it does not clear either store's values.
   useExportStore.getState().reset();
-  // #204: drop the SpeleoDB action-shell edit-state - no project is open.
+  // Drop the SpeleoDB action-shell edit-state - no project is open.
   useSpeleoStore.getState().clearLink();
 }
 
@@ -1018,6 +1027,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         });
         const tSetDone = performance.now();
         recordPerfTiming('store set(project+stations)', tSetDone - tSetStart);
+        useAdjustmentReportStore.getState().clear();
 
         // #270: resolve the SpeleoDB edit gate BEFORE `setView('single')` paints
         // the project. `refreshLinkStatus` below is fired unawaited, so until it
@@ -1265,6 +1275,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         isDirty: false,
         ...AUTOSAVE_FAILURE_CLEARED, ...HISTORY_BANNER_CLEARED, ...FILE_STATUS_CLEARED,
       });
+      useAdjustmentReportStore.getState().clear();
 
       // #270: a freshly created project is local by construction - it has no
       // `speleo_link` row until a later Publish - and saying so before the view
@@ -1457,6 +1468,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           frozenShots: state.frozen_shots,
           warnings: state.warnings,
         });
+        useAdjustmentReportStore.getState().clear();
         if (!projectSwitched(issued.projectKey, state.project.created_at ?? null)) {
           useUIStore.getState().pruneHiddenSections(state.project.cave_sections);
         }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Line } from '../../types/ipc/Line';
 import { emptySurveyData, type SurveyData } from '../../types/survey-data';
-import { computeMapHiddenLines, mapHiddenLines, revealedLineIds, selectMapSurveyView } from '../sectionVisibility';
+import { clearSectionVisibilityCache, computeMapHiddenLines, mapHiddenLines, revealedLineIds, selectMapSurveyView } from '../sectionVisibility';
 import type { Selection } from '../uiStore';
 
 const lines = [
@@ -45,6 +45,15 @@ describe('mapHiddenLines', () => {
     const hidden: Selection = { type: 'line', lineId: 1 };
     const next = mapHiddenLines(lines, { ...ui, selection: hidden, multiSelection: [hidden] });
     expect(next.key).toBe('2');
+  });
+
+  it('clearSectionVisibilityCache drops the memoized result', () => {
+    const ui = { hiddenSections: [7], selection: null, multiSelection: [] as Selection[] };
+    const first = mapHiddenLines(lines, ui);
+    clearSectionVisibilityCache();
+    const after = mapHiddenLines(lines, ui);
+    expect(after).not.toBe(first);
+    expect(after.key).toBe(first.key);
   });
 });
 
