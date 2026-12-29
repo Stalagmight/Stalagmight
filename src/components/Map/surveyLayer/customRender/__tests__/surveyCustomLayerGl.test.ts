@@ -142,9 +142,8 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
     expect(gl.subDataCalls[2]!.data).toBe(data.circle.fill);
   });
 
-  it('reuses ghost programs between drags and draws nothing while idle', () => {
-    const gl = new FakeGl();
-    const data = {
+  function makeGhostData() {
+    return {
       ...makeData(),
       ...buildGhostBuffers({
         features: [
@@ -153,6 +152,11 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
         ],
       }, { colorFor: () => [1, 2, 3, 255], strokeColor: [0, 0, 0, 255], fillAlpha: 1, widthMulFor: () => 1 }),
     };
+  }
+
+  it('reuses ghost programs between drags and draws nothing while idle', () => {
+    const gl = new FakeGl();
+    const data = makeGhostData();
     const layer = new SurveyGhostLayer('ghost', data);
     layer.onAdd(fakeMap, asGl(gl));
     layer.setOffset(5, 6);
@@ -168,6 +172,25 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
     expect(gl.count('createProgram')).toBe(2);
     layer.onRemove(fakeMap, asGl(gl));
     expect(gl.count('deleteProgram')).toBe(2);
+  });
+
+  it('checks all five frames for GL errors again on the second drag', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const gl = new FakeGl();
+    const disable = vi.fn();
+    const layer = new SurveyGhostLayer('ghost', makeGhostData(), disable);
+    layer.onAdd(fakeMap, asGl(gl));
+    for (let i = 0; i < 6; i++) layer.render(asGl(gl), renderOptions);
+    expect(gl.count('getError')).toBe(5);
+
+    layer.setGeometry(null);
+    layer.setGeometry(makeGhostData());
+    for (let i = 0; i < 4; i++) layer.render(asGl(gl), renderOptions);
+    vi.spyOn(gl, 'getError').mockReturnValueOnce(0x0505); // GL_OUT_OF_MEMORY
+    layer.render(asGl(gl), renderOptions);
+    expect(disable).toHaveBeenCalledWith('gl-error-0x505');
+    expect(layer.isDisabled()).toBe(true);
+    expect(gl.count('createProgram')).toBe(2);
   });
 
   it('frees both programs on remove, after which render draws nothing', () => {

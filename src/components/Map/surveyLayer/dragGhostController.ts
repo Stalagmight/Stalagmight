@@ -187,6 +187,8 @@ export class DragGhostController {
       const data = this.opts.ghostData(set);
       if (this.layer && !this.map.getLayer(this.layerId)) this.removeLayer();
       if (this.layer) {
+        // Labels may have been added above the idle ghost between drags.
+        this.map.moveLayer?.(this.layerId);
         this.layer.setGeometry(data);
       } else {
         this.layer = new SurveyGhostLayer(this.layerId, data, (reason) => this.handleSelfDisable(reason));

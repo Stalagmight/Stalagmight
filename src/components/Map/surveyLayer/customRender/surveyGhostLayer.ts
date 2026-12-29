@@ -169,8 +169,12 @@ export class SurveyGhostLayer implements CustomLayerInterface {
   setGeometry(data: GhostRenderData | null): void {
     this.data = data;
     this.setOffset(0, 0);
-    if (!data) this.freeGpu();
-    else if (!this.disabled) this.uploadBuffers(data);
+    if (!data) {
+      this.freeGpu();
+      return;
+    }
+    this.checkedFrames = 0;
+    if (!this.disabled) this.uploadBuffers(data);
   }
 
   onAdd(_map: MaplibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
