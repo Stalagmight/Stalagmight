@@ -6,8 +6,8 @@
 //! They are the only exporters: the 0.6.0 ones on `models::project` were
 //! deleted with the core switch. The writers they feed are the parent
 //! module's: the CSV escaping and number formats, the JSON records, the
-//! Ariane row writer and every pass after the rows are built (GPS stamping,
-//! the geometry repair, the SpeleoDB hardening), and the whole image
+//! Ariane row writer and every pass after the rows are built (GPS stamping
+//! and the geometry repair), and the whole image
 //! renderer, which draws a model-neutral sketch (`image_sketch.rs`).
 //!
 //! What the station graph changes in the files (declared, plan 12.2, and the
@@ -59,4 +59,4 @@ pub use tabular::{export_csv, export_json, json_export, write_csv, write_json};
 )]
 pub(crate) mod test_helpers;
 
-pub use super::tml::survey::{export_tml, export_tml_for_speleodb};
+pub use super::tml::survey::export_tml;

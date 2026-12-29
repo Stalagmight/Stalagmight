@@ -157,7 +157,7 @@ export function useSpeleoActions(): SpeleoActions {
   // #200 (D2): a push/unlock of a survey with NO georeferenced zero datum means the
   // server generates no new web-viewer GeoJSON. Surface the non-blocking notice; the
   // push itself already succeeded and is never blocked. Checked from the local
-  // project (the same zero-datum set export_tml roots the .tml anchor on).
+  // project's zero-datum set.
   const noteNoAnchorIfNeeded = useCallback(() => {
     if ((useProjectStore.getState().project?.zero_datums.length ?? 0) === 0) {
       raiseNoAnchorBanner();

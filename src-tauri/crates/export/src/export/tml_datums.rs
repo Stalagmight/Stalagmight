@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::models::{local_to_gps, GpsCoordinates};
 
-use super::{speleodb_anchor, ExportShot, TmlProfile};
+use super::ExportShot;
 
 /// A START row: the parentless, zero-length entrance Ariane roots a tree at.
 /// The GPS pass stamps its lat/lon.
@@ -158,7 +158,6 @@ pub(super) fn stamp_starts_at(
     input: DatumNodes,
     start_xy: impl Fn(i64) -> Option<(f64, f64)>,
     shots: &mut [ExportShot],
-    profile: TmlProfile,
 ) -> DatumGps {
     let DatumNodes {
         gps: all_gps,
@@ -225,20 +224,13 @@ pub(super) fn stamp_starts_at(
         } else {
             continue;
         };
-        (shot.latitude, shot.longitude) = match profile {
-            TmlProfile::User => (latitude, longitude),
-            TmlProfile::SpeleoDbSidecar => speleodb_anchor(latitude, longitude),
-        };
+        (shot.latitude, shot.longitude) = (latitude, longitude);
     }
 
-    // The SpeleoDB sidecar leaves the fixes out: its converter drops CLOSURE
-    // rows, so a fix START would reach the map preview as a lone anchor with
-    // nothing hanging off it - no gain, and a shape nobody has checked there.
-    //
-    // So does a file whose frame GPS cannot be placed: the frame's entrance
-    // stays at 0,0, and a fix START at its real GPS tied into that survey would
-    // have Ariane bend it across the globe to reach it.
-    if profile == TmlProfile::SpeleoDbSidecar || frame_gps.is_none() {
+    // A file whose frame GPS cannot be placed leaves the fixes out: the
+    // frame's entrance stays at 0,0, and a fix START at its real GPS tied into
+    // that survey would have Ariane bend it across the globe to reach it.
+    if frame_gps.is_none() {
         gps.fixes.clear();
     }
     gps
@@ -341,9 +333,9 @@ impl DatumGps {
                 "Ariane stores GPS on START rows only; {unwritten} GPS anchor(s) were not \
                  written: a datum that no longer resolves, whose station has no row in this \
                  file, whose GPS is not a point on the globe, or that shares its station with an earlier \
-                 datum (datums part-way through the survey are also left out of the \
-                 SpeleoDB sidecar, of a file with a shot that has no parent station, and of \
-                 a file whose frame datum's GPS is not a point on the globe)."
+                 datum (datums part-way through the survey are also left out of a file with a \
+                 shot that has no parent station, and of a file whose frame datum's GPS is not \
+                 a point on the globe)."
             );
         }
         DatumsLeftOut {

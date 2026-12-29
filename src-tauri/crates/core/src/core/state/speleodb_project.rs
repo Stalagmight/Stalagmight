@@ -330,7 +330,7 @@ impl AppState {
         }
 
         // 4. Initial push (BEST-EFFORT): acquire the lock (we are the creator/ADMIN, so
-        //    it is free), upload the snapshot + `.tml` render, then release. No fence -
+        //    it is free), upload the snapshot, then release. No fence -
         //    nothing can have raced a just-created project we hold the lock on.
         //
         //    CRUCIAL: the project now EXISTS on the server and is linked + dirty locally

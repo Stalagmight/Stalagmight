@@ -104,7 +104,7 @@ is written per shot:
 | LRUD | `Left`/`Right`/`Up`/`Down` | `0.0` for `None` - Ariane's format has no null, so an UNMEASURED passage dimension and one MEASURED as zero are written as the same `0.0`. See [The LRUD zero/null collision](#the-lrud-zeronull-collision). |
 | `shot.comment` | `Comment` / `CM` | Empty string if unset. Also carries the comment of the station the row ends at (`Station.comment`), joined with the shot comment via the ZWSP marker - see [Station-comment co-encoding](#station-comment-co-encoding). |
 | `shot.kind` | `Type` / `TY` | Both `Jump` and `Reference` export as `VIRTUAL`; `Normal` as `REAL`. Ariane has a single virtual category, so the #27 distinction is lossy on export by design (q9) and is preserved locally instead. |
-| `shot.uuid` | `UUID` / `UU` | Emitted for every block that stands for a real project shot - the forward blocks and the reversed / pre-zero-datum legs alike; omitted on the blocks the exporter synthesizes (START, CLOSURE, and the SpeleoDB VIRTUAL padding shot), and on a sidecar shot whose value is a per-document repeat or not a v4. See [Shot UUIDs](#shot-uuids). |
+| `shot.uuid` | `UUID` / `UU` | Emitted for every block that stands for a real project shot - the forward blocks and the reversed / pre-zero-datum legs alike; omitted on the blocks the exporter synthesizes (START and CLOSURE). See [Shot UUIDs](#shot-uuids). |
 | - | `Locked` / `LCK` | `false` for normal shots, `true` for START |
 | - | `Name` / `NM` | `"START"` for START, `"CLOSURE:CLOSURE"` for CLOSURE, empty otherwise |
 | - | `Profiletype` / `PT` | Always `VERTICAL` |
@@ -127,7 +127,7 @@ model (`Project::validate`, invariant 1 of the
   funnel), Add .stalx and Merge Projects bring ids from outside. A newcomer
   whose id the project already holds gets a derived replacement
   (`reminted_shot_uuid_avoiding`, a v5 hash of the line and the old id
-  re-stamped as a v4, so the SpeleoDB sidecar keeps it); the project keeps
+  re-stamped as a v4); the project keeps
   its own. Importing the same file twice therefore gives the second copy
   derived ids, and only the first copy round-trips to the file's `<UUID>`s.
 - **Older files are healed when they are converted.** A legacy (SQLite) file
@@ -144,10 +144,8 @@ model (`Project::validate`, invariant 1 of the
   from a copy of the project, [Undo/Redo](undo-redo.md)), so a project the
   app holds never repeats a uuid.
 - **The export keeps a safety net** that a valid project never trips: after
-  the rows are built, the user export re-mints a later occurrence of a uuid
-  (`remint_duplicate_uuids`), and the SpeleoDB sidecar drops it
-  (`harden_for_speleodb`), because a repeat would alias two shots onto one
-  GeoJSON feature id.
+  the rows are built, `remint_duplicate_uuids` re-mints any later occurrence
+  of a uuid so no exported document carries a repeated `<UUID>`.
 
 Keys stored OUTSIDE the project against an id a heal renamed - a dive-plan
 anchor, a legacy file's ignored warning while it is converted - still find
@@ -174,16 +172,12 @@ repeated within one line (minting a fresh id for later repeats), and re-mints
 any `<UUID>` already held by another line in the project
 (`reminted_shot_uuid_avoiding`) so shot uuids stay project-unique. Because
 valid non-v4 strings are adopted verbatim, `Shot::uuid` is not guaranteed to be
-a v4 we minted; under the inactive SpeleoDB sidecar compatibility profile (see
-[The SpeleoDB sidecar profile](#the-speleodb-sidecar-profile)), `speleodb_uuid`
-drops non-v4 values (Ariane itself writes v4s, so this affects only hand-edited
-or third-party files).
+a v4 we minted (Ariane itself writes v4s, so non-v4 values appear only in
+hand-edited or third-party files).
 
 Ariane 26.3.0's own Save fills any row missing `<UUID>` with a fresh v4
 (verified 2026-07-31), so the synthesized-shot gaps above do not survive a
-round-trip through Ariane itself. Every consumer of the file *as we export
-it* - SpeleoDB, the GeoJSON feature ids - still sees the omissions.
-It exists for the SpeleoDB sidecar profile and for any consumer that wants a
+round-trip through Ariane itself. It exists for any consumer that wants a
 stable per-shot key. Ariane 26+ round-trips it; Ariane 25 and older drop it silently,
 which is harmless here.
 
@@ -252,10 +246,6 @@ number of such fixes (#782). The rule for "has an accuracy" is the solve's own,
 programs treat differently. A fix at accuracy 0 (the default) is held on its GPS
 in both, and neither reads a placement datum's accuracy, so those raise nothing;
 an unwritten fix raises only `gps-anchors-not-written`.
-
-The SpeleoDB sidecar leaves the fix STARTs out. Its converter drops CLOSURE
-rows, so a fix START would reach the map preview as a lone anchor with nothing
-hanging off it. The sidecar counts the fixes as unwritten in its log.
 
 A file whose frame datum's GPS is not a point on the globe leaves the fixes
 out too, and counts them unwritten. That frame's entrance stays at `0,0`, and
@@ -328,7 +318,7 @@ invariant on the exporter alone:
   investigation typed all of its parentless roots START. Nothing downstream
   compensates.
 - `ensure_rooted_chain` in `src-tauri/crates/export/src/export/tml.rs` therefore refuses to
-  write an orphan root alongside closures (user profile), and warns when a
+  write an orphan root alongside closures, and warns when a
   file carries orphans without closures.
 
 ### Line connectivity
@@ -384,9 +374,7 @@ number although the app shows that id nowhere.
 In a valid project every `ID` is unique: each line is walked once, from the
 one station it shares with the lines walked before it (the forest invariant),
 so each station ends exactly one row (or stands under one START), and the
-synthesized rows are numbered above every station. `harden_for_speleodb`
-still checks the sidecar for a repeated `ID` (it would fail the whole file
-on the server), and logs one as an error.
+synthesized rows are numbered above every station.
 
 ## Color Format Conversion
 
@@ -484,44 +472,14 @@ visually centers Comment text on the station, not along the shot. A bare
 Ariane file has no markers at all, so every Comment line routes to the
 station.
 
-## The SpeleoDB sidecar profile
-
-Two things read our `.tml`: Ariane, and the `ariane.tml` sidecar SpeleoDB
-converts to GeoJSON for its map preview (see [SpeleoDB dev testing](speleodb-dev-testing.md)).
-The converter (`openspeleo_lib`) enforces rules Ariane never looks at, and when
-one is broken it either fails the whole file or silently skips the map - the
-upload still returns 200, so nothing surfaces to the user.
-
-`export_tml` and `export_tml_for_speleodb` therefore build the same document
-under different profiles. No push renders the sidecar today: since the move to
-the SpeleoDB SDK a push uploads the project file only. The profile is kept,
-and its tests pin it, for when the co-push returns. The **user** profile is what it has always been, down
-to the byte. The **sidecar** profile additionally:
-
-| Concession | Why |
-|------------|-----|
-| Rounds a repaired `Length` up to the next micrometre | The server re-derives `abs(Depth - parent.Depth) <= Length` from the DECIMAL STRINGS, and the six-decimal write can round a repaired tape back below the drop it was minted to cover |
-| Never emits exactly one `<SurveyData>` (pads with a VIRTUAL root) | A lone element parses as a dict in the server's decoder and crashes the conversion; zero is handled cleanly, two or more is the normal path |
-| Re-emits every `<Date>` as an ISO calendar date (`YYYY-MM-DD`), year clamped to `[1900, 2035]` | A missing, empty or non-ISO date fails the whole file; outside IGRF's range the declination silently becomes 0.0. Only `YYYY-MM-DD` is parsed - anything else, including a full ISO 8601 datetime, falls back to the placeholder and loses its real survey date |
-| Emits `<UUID>` only for a v4 not already used in the file | The field is typed `UUID4`; a repeat aliases two shots onto one GeoJSON feature (the model keeps shot UUIDs unique; this is the safety net) |
-| Nudges a zero latitude or longitude by a micro-degree, and clamps out-of-range ones | Both components must exceed `1e-7` or the map is skipped, so a survey on the equator or the prime meridian gets none. No datum still means no anchor |
-| Replaces U+220E in line and explorer names with a space | The server groups shots into lines by hashing the line-identity fields joined with that character |
-| Normalises `Azimut` for every shot type | Only REAL shots are normalised server-side |
-
-None of this touches the project: the transformations run on the export
-representation, and only for the throwaway sidecar. Past 25,000 shots the
-sidecar render warns that the server may fail to build the preview - nothing is
-dropped or capped.
-
 ## Implementation
 
 | Component | File | Role |
 |-----------|------|------|
-| Rows | `src-tauri/crates/export/src/export/tml_survey.rs` | The walk over the station graph, Station IDs, comments, CLOSURE rows; `export_tml` and `export_tml_for_speleodb` (re-exported as `export::survey`) |
-| Export logic | `src-tauri/crates/export/src/export/tml.rs` | XML generation, ZIP packaging, the GPS stamp, the geometry repair, the orphan guard, the two profiles |
+| Rows | `src-tauri/crates/export/src/export/tml_survey.rs` | The walk over the station graph, Station IDs, comments, CLOSURE rows; `export_tml` (re-exported as `export::survey::export_tml`) |
+| Export logic | `src-tauri/crates/export/src/export/tml.rs` | XML generation, ZIP packaging, the GPS stamp, the geometry repair, the orphan guard |
 | XML text safety | `src-tauri/crates/export/src/export/xml.rs` | Shared XML 1.0 illegal-character stripping (C0 controls other than tab/LF/CR, plus `U+FFFE`/`U+FFFF`) and escaping |
 | Export command | `src-tauri/src/commands/export.rs` | `export_tml` IPC handler |
-| SpeleoDB sidecar | `export_tml_for_speleodb` | The sidecar profile; nothing in a push calls it today (see above) |
 | Store method | `src/store/projectStore.ts` | `exportTml()` frontend binding |
 | Export workspace | `src/components/SingleSystemView/ExportPanel.tsx`, `src/components/Dialogs/ExportControls.tsx` | UI with the TML format option (Survey Data -> TML) and the unanchored-sections notice |
 

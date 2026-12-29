@@ -1,7 +1,7 @@
 //! The Ariane rows of a station-graph project (plan 10.5): the front end of
 //! the TML/TMLU export on `models::survey`. Everything after the rows are
-//! built (GPS on the STARTs, the geometry repair, the SpeleoDB hardening, the
-//! orphan guard and the XML) is the parent module's.
+//! built (GPS on the STARTs, the geometry repair, the orphan guard and the
+//! XML) is the parent module's.
 //!
 //! The walk is 0.6.0's, read off the station graph instead of the merge list
 //! (plan Deviations X2):
@@ -53,10 +53,10 @@ use super::super::survey::shot_credit;
 use super::super::xml::sanitize_xml_text;
 use super::datums::{closure_shot, stamp_starts_at, start_shot, DatumNodes};
 use super::{
-    color_to_ariane, enforce_ariane_geometry_invariants, export_uuid, harden_for_speleodb,
-    names_for_path, pitch_to_inclination, remint_duplicate_uuids, reverse_pre_zero_azimuth,
-    reversed_pitch, row_date, row_explorer, write_document, write_output, AzimuthExport,
-    DocumentHead, ExportShot, Names, TmlProfile,
+    color_to_ariane, enforce_ariane_geometry_invariants, export_uuid, names_for_path,
+    pitch_to_inclination, remint_duplicate_uuids, reverse_pre_zero_azimuth, reversed_pitch,
+    row_date, row_explorer, write_document, write_output, AzimuthExport, DocumentHead, ExportShot,
+    Names,
 };
 
 /// Export a station-graph project to Ariane TML (`.tml` = ZIP) or TMLU
@@ -67,32 +67,12 @@ use super::{
 /// the reader would assume, and the export command is the only moment the
 /// user is looking.
 pub fn export_tml(project: &Project, path: &Path) -> Result<Vec<ExportNote>> {
-    export_with_profile(project, path, TmlProfile::User)
-}
-
-/// The SpeleoDB co-push sidecar (#196) of a station-graph project: the same
-/// document, hardened for `openspeleo_lib`'s GeoJSON conversion (see
-/// `TmlProfile` and `harden_for_speleodb`). Its notes go to the log with the
-/// rest of the push: no user is watching it.
-pub fn export_tml_for_speleodb(project: &Project, path: &Path) -> Result<()> {
-    export_with_profile(project, path, TmlProfile::SpeleoDbSidecar).map(|_| ())
-}
-
-fn export_with_profile(
-    project: &Project,
-    path: &Path,
-    profile: TmlProfile,
-) -> Result<Vec<ExportNote>> {
-    let (xml, notes) = build_xml(project, names_for_path(path), profile)?;
+    let (xml, notes) = build_xml(project, names_for_path(path))?;
     write_output(path, &xml)?;
     Ok(notes)
 }
 
-pub(super) fn build_xml(
-    project: &Project,
-    n: &Names,
-    profile: TmlProfile,
-) -> Result<(Vec<u8>, Vec<ExportNote>)> {
+pub(super) fn build_xml(project: &Project, n: &Names) -> Result<(Vec<u8>, Vec<ExportNote>)> {
     let azimuth_export = AzimuthExport::decide_from(
         project
             .lines()
@@ -100,7 +80,7 @@ pub(super) fn build_xml(
             .filter(|line| !line.shots.is_empty())
             .map(|line| project.azimuth_reference_for(line)),
     );
-    let (rows, left_out) = build_rows(project, profile, azimuth_export);
+    let (rows, left_out) = build_rows(project, azimuth_export);
     write_document(
         &DocumentHead {
             cave_name: &project.name,
@@ -110,7 +90,6 @@ pub(super) fn build_xml(
         &rows,
         left_out,
         n,
-        profile,
     )
 }
 
@@ -135,7 +114,6 @@ pub(super) struct LeftOut {
 /// The finished rows, plus what they could not carry.
 pub(super) fn build_rows(
     project: &Project,
-    profile: TmlProfile,
     azimuth_export: AzimuthExport,
 ) -> (Vec<ExportShot>, LeftOut) {
     if project.lines().is_empty() {
@@ -207,14 +185,11 @@ pub(super) fn build_rows(
         let station = StationId::try_from(start).ok()?;
         raw.xy(station).map(|[x, y]| (x, y))
     };
-    let datum_gps = stamp_starts_at(nodes, start_xy, &mut rows, profile);
-    enforce_ariane_geometry_invariants(&mut rows, profile);
+    let datum_gps = stamp_starts_at(nodes, start_xy, &mut rows);
+    enforce_ariane_geometry_invariants(&mut rows);
     let datums = datum_gps.append_fix_starts(&mut rows, next_id);
 
-    match profile {
-        TmlProfile::SpeleoDbSidecar => harden_for_speleodb(&mut rows),
-        TmlProfile::User => xml_illegal_chars += remint_duplicate_uuids(&mut rows),
-    }
+    xml_illegal_chars += remint_duplicate_uuids(&mut rows);
     (
         rows,
         LeftOut {

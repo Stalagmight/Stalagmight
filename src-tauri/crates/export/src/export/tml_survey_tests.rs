@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use super::super::{AzimuthExport, TmlProfile, SHORT};
+use super::super::{AzimuthExport, SHORT};
 use super::{build_rows, build_xml};
 use crate::export::note::ExportNote;
 use crate::export::survey::test_helpers::{cave, dotted_twelve, gps_at, meta, project, run, Cave};
@@ -20,7 +20,7 @@ fn rows(project: &Project) -> Vec<super::ExportShot> {
             .filter(|l| !l.shots.is_empty())
             .map(|l| project.azimuth_reference_for(l)),
     );
-    build_rows(project, TmlProfile::User, decision).0
+    build_rows(project, decision).0
 }
 
 fn id(s: StationId) -> i64 {
@@ -163,7 +163,7 @@ fn a_reversed_row_mirrors_its_shot() {
 fn every_datum_is_on_a_start() {
     let cave = cave();
     let decision = AzimuthExport::Magnetic;
-    let (rows, left_out) = build_rows(&cave.project, TmlProfile::User, decision);
+    let (rows, left_out) = build_rows(&cave.project, decision);
     assert_eq!(left_out.datums, 0);
     let frame = row(&rows, id(cave.t[0]));
     assert!((frame.latitude - cave.project.datums[0].gps.latitude).abs() < 1e-12);
@@ -248,11 +248,9 @@ fn a_closure_archived_end_keeps_its_node_and_writes_no_comment() {
 fn a_left_out_entrance_comment_is_an_export_note() {
     const NOTE: &str = "station-comments-not-written";
     let mut cave = cave();
-    for profile in [TmlProfile::User, TmlProfile::SpeleoDbSidecar] {
-        let (_, left_out) = build_rows(&cave.project, profile, AzimuthExport::Magnetic);
-        assert_eq!(left_out.station_comments, 1, "{profile:?}");
-    }
-    let (_, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (_, left_out) = build_rows(&cave.project, AzimuthExport::Magnetic);
+    assert_eq!(left_out.station_comments, 1);
+    let (_, notes) = build_xml(&cave.project, &SHORT).unwrap();
     assert_eq!(
         notes.iter().filter(|n| n.code == NOTE).count(),
         1,
@@ -260,13 +258,13 @@ fn a_left_out_entrance_comment_is_an_export_note() {
     );
 
     cave.project.station_mut(cave.t[0]).unwrap().comment = None;
-    let (_, left_out) = build_rows(&cave.project, TmlProfile::User, AzimuthExport::Magnetic);
+    let (_, left_out) = build_rows(&cave.project, AzimuthExport::Magnetic);
     assert_eq!(left_out.station_comments, 0);
-    let (_, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (_, notes) = build_xml(&cave.project, &SHORT).unwrap();
     assert!(!notes.iter().any(|n| n.code == NOTE), "{notes:?}");
 }
 
-/// Same project, same bytes, for both containers and both profiles.
+/// Same project, same bytes, for both containers.
 #[test]
 fn exporting_twice_gives_the_same_bytes() {
     let cave = cave();
@@ -278,11 +276,6 @@ fn exporting_twice_gives_the_same_bytes() {
         super::export_tml(&cave.project, &two).unwrap();
         assert_eq!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
     }
-    let one = dir.path().join("one-sidecar.tml");
-    let two = dir.path().join("two-sidecar.tml");
-    super::export_tml_for_speleodb(&cave.project, &one).unwrap();
-    super::export_tml_for_speleodb(&cave.project, &two).unwrap();
-    assert_eq!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
 }
 
 /// Export, re-import through the Ariane parser: every shot comes back once,
@@ -349,7 +342,7 @@ fn a_simple_survey_matches_the_legacy_document_byte_for_byte() {
     p.datums.push(ZeroDatum::new(start, gps_at(0.0, 0.0)));
     assert!(p.validate().is_empty());
 
-    let (ours, notes) = build_xml(&p, &SHORT, TmlProfile::User).unwrap();
+    let (ours, notes) = build_xml(&p, &SHORT).unwrap();
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(String::from_utf8(ours).unwrap(), LEGACY_SIMPLE_TMLU);
 }
@@ -506,7 +499,7 @@ fn a_second_datum_on_one_station_is_reported_unwritten() {
         .datums
         .push(ZeroDatum::new(station, gps_at(1.0, 1.0)));
     assert!(cave.project.validate().is_empty());
-    let (xml, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (xml, notes) = build_xml(&cave.project, &SHORT).unwrap();
     // The fixture's entrance station carries a comment, which a START cannot
     // (N-14).
     assert_eq!(
@@ -656,12 +649,6 @@ fn ariane_exports_strip_xml_illegal_chars_and_emit_note() {
         );
     }
 
-    // SpeleoDB sidecar shares the same XML writer and must also be strictly valid XML 1.0.
-    let sidecar = dir.path().join("sidecar.tml");
-    super::export_tml_for_speleodb(&cave.project, &sidecar).unwrap();
-    let sidecar_xml = read_exported_xml(&sidecar);
-    assert_strict_xml_1_0(&sidecar_xml, "sidecar.tml");
-
     // Export sanitization must never mutate the in-memory project.
     assert_eq!(cave.project.name, "Cave\u{FFFE}One");
     assert_eq!(
@@ -736,7 +723,7 @@ fn dropped_entrance_comment_with_illegal_char_does_not_emit_xml_strip_note() {
     let mut cave = cave();
     cave.project.station_mut(cave.t[0]).unwrap().comment = Some("Entrance\u{000B}Note".to_string());
 
-    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT).unwrap();
     assert_strict_xml_1_0(&String::from_utf8(xml_bytes).unwrap(), "dropped-entrance");
     assert!(notes
         .iter()
@@ -767,7 +754,7 @@ fn hostile_shot_uuids_with_xml_illegal_chars_never_emit_empty_or_duplicate() {
     trunk_shots[1].uuid = "shared-id\u{000B}".to_string();
     trunk_shots[2].uuid = "shared-id".to_string();
 
-    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT).unwrap();
     let xml = String::from_utf8(xml_bytes).unwrap();
     assert_strict_xml_1_0(&xml, "hostile-uuids");
     assert!(
@@ -867,7 +854,7 @@ fn illegal_explorer_names_fall_back_to_unknown_and_report_note() {
             date: None,
         }));
 
-    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT).unwrap();
     let xml = String::from_utf8(xml_bytes).unwrap();
     assert_strict_xml_1_0(&xml, "illegal-explorers");
     assert!(notes.iter().any(|n| n.code == "invalid-xml-chars-removed"));
@@ -891,7 +878,7 @@ fn illegal_explorer_names_fall_back_to_unknown_and_report_note() {
         "<Explorer>Alice</Explorer><Surveyor></Surveyor>"
     );
 
-    let (vt_xml, vt_notes) = build_xml(&vt_only_cave, &SHORT, TmlProfile::User).unwrap();
+    let (vt_xml, vt_notes) = build_xml(&vt_only_cave, &SHORT).unwrap();
     assert_strict_xml_1_0(&String::from_utf8(vt_xml).unwrap(), "leading-vt-explorer");
     assert!(
         vt_notes
@@ -915,7 +902,7 @@ fn illegal_only_comments_omit_stray_zwsp_and_trailing_newline() {
     cave.project.line_mut(cave.trunk).unwrap().shots[1].comment = Some("keep".to_string());
     cave.project.station_mut(cave.t[2]).unwrap().comment = Some("\u{000B}".to_string());
 
-    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT, TmlProfile::User).unwrap();
+    let (xml_bytes, notes) = build_xml(&cave.project, &SHORT).unwrap();
     let xml = String::from_utf8(xml_bytes).unwrap();
     assert_strict_xml_1_0(&xml, "illegal-only-comments");
     assert!(

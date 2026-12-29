@@ -81,7 +81,7 @@ fn three_entrance_cave(with_fixes: bool) -> Cave {
     }
 }
 
-fn export(project: &Project, profile: TmlProfile) -> (Vec<ExportShot>, usize) {
+fn export(project: &Project) -> (Vec<ExportShot>, usize) {
     let decision = AzimuthExport::decide_from(
         project
             .lines()
@@ -89,7 +89,7 @@ fn export(project: &Project, profile: TmlProfile) -> (Vec<ExportShot>, usize) {
             .filter(|line| !line.shots.is_empty())
             .map(|line| project.azimuth_reference_for(line)),
     );
-    let (rows, left_out) = build_rows(project, profile, decision);
+    let (rows, left_out) = build_rows(project, decision);
     (rows, left_out.datums)
 }
 
@@ -126,7 +126,7 @@ fn fix_shape(shots: &[ExportShot], gps: (f64, f64)) -> (&ExportShot, &ExportShot
 #[test]
 fn every_datum_gets_a_start_carrying_its_own_gps() {
     let cave = three_entrance_cave(true);
-    let (shots, unwritten) = export(&cave.project, TmlProfile::User);
+    let (shots, unwritten) = export(&cave.project);
 
     assert_eq!(unwritten, 0, "every datum is written");
     for gps in [PLACEMENT, FIX_AT_LINE_START, FIX_MID_LINE] {
@@ -145,7 +145,7 @@ fn every_datum_gets_a_start_carrying_its_own_gps() {
 #[test]
 fn a_fix_start_is_tied_to_its_station_by_a_zero_length_closure() {
     let cave = three_entrance_cave(true);
-    let (shots, _) = export(&cave.project, TmlProfile::User);
+    let (shots, _) = export(&cave.project);
 
     // S0 is the junction M2, so its node is the Main row that ends at M2.
     let (start, tie, row) = fix_shape(&shots, FIX_AT_LINE_START);
@@ -190,7 +190,7 @@ fn a_shotless_line_at_a_junction_leaves_no_orphan_and_the_fix_is_written() {
     let project = s.build();
     assert_eq!(gps_fixes(&project), 1, "fixture rot: A1 is a fix");
 
-    let (shots, unwritten) = export(&project, TmlProfile::User);
+    let (shots, unwritten) = export(&project);
     assert!(
         !shots.iter().any(is_orphan_root),
         "B hangs off the junction"
@@ -250,7 +250,7 @@ fn an_orphan_with_a_fix_and_no_closures_still_exports() {
         frame: Some(0),
         frame_xy: Some((0.0, 0.0)),
     };
-    let stamped = stamp_starts_at(nodes, |_| Some((0.0, 0.0)), &mut rows, TmlProfile::User);
+    let stamped = stamp_starts_at(nodes, |_| Some((0.0, 0.0)), &mut rows);
     let left_out = stamped.append_fix_starts(&mut rows, 10);
 
     assert!(rows.iter().all(|s| s.shot_type != "CLOSURE"));
@@ -261,7 +261,7 @@ fn an_orphan_with_a_fix_and_no_closures_still_exports() {
         "Ariane does not pin a fix the file does not hold"
     );
     assert!(
-        ensure_rooted_chain(&rows, TmlProfile::User).is_ok(),
+        ensure_rooted_chain(&rows).is_ok(),
         "an orphan with no closure must still export, as it did before fixes"
     );
 
@@ -270,7 +270,7 @@ fn an_orphan_with_a_fix_and_no_closures_still_exports() {
     closure.shot_type = "CLOSURE";
     closure.closure_to_id = 1;
     rows.push(closure);
-    let refused = ensure_rooted_chain(&rows, TmlProfile::User);
+    let refused = ensure_rooted_chain(&rows);
     assert!(refused.unwrap_err().to_string().contains("loop closures"));
 }
 
@@ -283,7 +283,7 @@ fn a_fix_start_sits_at_its_rows_repaired_depth() {
     // survey's depth and the zero-length tie would measure a 4 m drop.
     let cave = three_entrance_cave(true);
     let surveyed = cave.project.line(cave.lp).unwrap().shots[1].depth_out;
-    let (shots, _) = export(&cave.project, TmlProfile::User);
+    let (shots, _) = export(&cave.project);
     let (start, tie, row) = fix_shape(&shots, FIX_MID_LINE);
     assert_eq!(row.uuid, uuid_of(&cave.project, cave.lp, 1));
     assert_eq!(
@@ -299,15 +299,6 @@ fn a_fix_start_sits_at_its_rows_repaired_depth() {
 }
 
 #[test]
-fn the_sidecar_leaves_the_fixes_out_and_counts_them() {
-    let cave = three_entrance_cave(true);
-    let (shots, unwritten) = export(&cave.project, TmlProfile::SpeleoDbSidecar);
-    assert_eq!(shots.iter().filter(|s| s.shot_type == "START").count(), 1);
-    assert!(shots.iter().all(|s| s.shot_type != "CLOSURE"));
-    assert_eq!(unwritten, 2);
-}
-
-#[test]
 fn two_datums_on_one_station_still_count_one_as_unwritten() {
     // M2 is S0: two GPS positions for one point is a conflict the file
     // cannot carry, so the later datum is reported, not written as a START
@@ -319,7 +310,7 @@ fn two_datums_on_one_station_still_count_one_as_unwritten() {
         ..ZeroDatum::new(m2, gps((20.1, -87.1)))
     });
     assert!(cave.project.validate().is_empty());
-    let (shots, unwritten) = export(&cave.project, TmlProfile::User);
+    let (shots, unwritten) = export(&cave.project);
     assert_eq!(unwritten, 1);
     assert!(start_at(&shots, (20.1, -87.1)).is_empty());
     assert_eq!(start_at(&shots, FIX_AT_LINE_START).len(), 1);
@@ -415,17 +406,15 @@ fn a_datumless_entrance_start_sits_where_the_survey_puts_it() {
     let (s, _, _) = main_and_detached((100.0, 50.0));
     let project = s.build();
 
-    for profile in [TmlProfile::User, TmlProfile::SpeleoDbSidecar] {
-        let (shots, unwritten) = export(&project, profile);
-        assert_eq!(unwritten, 0);
-        let (east, north) = local_of(start_of(&shots, "Detached"));
-        assert!(
-            (east - 100.0).abs() < 1e-3 && (north - 50.0).abs() < 1e-3,
-            "{profile:?}: the detached START must sit at its surveyed offset, got {east},{north}"
-        );
-        let (east, north) = local_of(start_of(&shots, "Main"));
-        assert!(east.abs() < 1e-3 && north.abs() < 1e-3);
-    }
+    let (shots, unwritten) = export(&project);
+    assert_eq!(unwritten, 0);
+    let (east, north) = local_of(start_of(&shots, "Detached"));
+    assert!(
+        (east - 100.0).abs() < 1e-3 && (north - 50.0).abs() < 1e-3,
+        "the detached START must sit at its surveyed offset, got {east},{north}"
+    );
+    let (east, north) = local_of(start_of(&shots, "Main"));
+    assert!(east.abs() < 1e-3 && north.abs() < 1e-3);
 }
 
 #[test]
@@ -452,7 +441,7 @@ fn a_detached_piece_keeps_its_own_start_position() {
         "fixture rot: B must not sit on A's entrance, or nothing can collapse"
     );
 
-    let (shots, _) = export(&project, TmlProfile::User);
+    let (shots, _) = export(&project);
     let a = start_of(&shots, "A");
     let b = start_of(&shots, "B");
     assert!(
@@ -507,17 +496,15 @@ fn a_fix_gps_off_the_globe_is_unwritten() {
         "fixture rot: all three must be GPS fixes, or this proves nothing"
     );
 
-    for profile in [TmlProfile::User, TmlProfile::SpeleoDbSidecar] {
-        let (shots, unwritten) = export(&cave.project, profile);
-        assert_eq!(unwritten, 3, "{profile:?}: every bad fix is counted");
-        assert_eq!(
-            shots.iter().filter(|s| s.shot_type == "START").count(),
-            1,
-            "{profile:?}: only the placement START"
-        );
-        assert!(shots.iter().all(|s| s.shot_type != "CLOSURE"));
-        assert!(starts_are_on_the_globe(&shots));
-    }
+    let (shots, unwritten) = export(&cave.project);
+    assert_eq!(unwritten, 3, "every bad fix is counted");
+    assert_eq!(
+        shots.iter().filter(|s| s.shot_type == "START").count(),
+        1,
+        "only the placement START"
+    );
+    assert!(shots.iter().all(|s| s.shot_type != "CLOSURE"));
+    assert!(starts_are_on_the_globe(&shots));
 }
 
 #[test]
@@ -540,16 +527,14 @@ fn an_entrance_datum_off_the_globe_is_unwritten_and_its_start_is_surveyed() {
         "fixture rot: Detached must sit at (100, 50), got {at:?}"
     );
 
-    for profile in [TmlProfile::User, TmlProfile::SpeleoDbSidecar] {
-        let (shots, unwritten) = export(&project, profile);
-        assert_eq!(unwritten, 1, "{profile:?}");
-        assert!(starts_are_on_the_globe(&shots));
-        let (east, north) = local_of(start_of(&shots, "Detached"));
-        assert!(
-            (east - 100.0).abs() < 1e-3 && (north - 50.0).abs() < 1e-3,
-            "{profile:?}: the START falls back to its surveyed spot, got {east},{north}"
-        );
-    }
+    let (shots, unwritten) = export(&project);
+    assert_eq!(unwritten, 1);
+    assert!(starts_are_on_the_globe(&shots));
+    let (east, north) = local_of(start_of(&shots, "Detached"));
+    assert!(
+        (east - 100.0).abs() < 1e-3 && (north - 50.0).abs() < 1e-3,
+        "the START falls back to its surveyed spot, got {east},{north}"
+    );
 }
 
 #[test]
@@ -567,7 +552,7 @@ fn a_datumless_start_is_measured_from_the_frame_station_not_the_origin() {
         "fixture rot: the frame station must sit off the origin"
     );
 
-    let (shots, _) = export(&project, TmlProfile::User);
+    let (shots, _) = export(&project);
     let (east, north) = local_of(start_of(&shots, "Detached"));
     assert!(
         (east - 100.0).abs() < 1e-3 && (north - 50.0).abs() < 1e-3,
@@ -610,7 +595,7 @@ fn dated_cave_with_mid_line_closures() -> Project {
 #[test]
 fn closure_rows_carry_the_date_and_people_of_their_row() {
     let project = dated_cave_with_mid_line_closures();
-    let (shots, _) = export(&project, TmlProfile::User);
+    let (shots, _) = export(&project);
     let closures: Vec<&ExportShot> = shots.iter().filter(|s| s.shot_type == "CLOSURE").collect();
     assert_eq!(closures.len(), 2, "the loop closure and the fix's tie");
     for closure in closures {
@@ -681,17 +666,12 @@ fn a_frame_gps_off_the_globe_leaves_the_fixes_out() {
         "fixture rot: the datum on L2 must be a GPS fix"
     );
 
-    for profile in [TmlProfile::User, TmlProfile::SpeleoDbSidecar] {
-        let (shots, unwritten) = export(&cave.project, profile);
-        assert_eq!(unwritten, 2, "{profile:?}: the frame and the fix");
-        assert!(
-            shots.iter().all(|s| s.shot_type != "CLOSURE"),
-            "{profile:?}"
-        );
-        let starts: Vec<&ExportShot> = shots.iter().filter(|s| s.shot_type == "START").collect();
-        assert_eq!(starts.len(), 1, "{profile:?}: only the frame's entrance");
-        assert_eq!((starts[0].latitude, starts[0].longitude), (0.0, 0.0));
-    }
+    let (shots, unwritten) = export(&cave.project);
+    assert_eq!(unwritten, 2, "the frame and the fix");
+    assert!(shots.iter().all(|s| s.shot_type != "CLOSURE"));
+    let starts: Vec<&ExportShot> = shots.iter().filter(|s| s.shot_type == "START").collect();
+    assert_eq!(starts.len(), 1, "only the frame's entrance");
+    assert_eq!((starts[0].latitude, starts[0].longitude), (0.0, 0.0));
 }
 
 /// The accuracy note's count for `project`, checked against the notes the
@@ -737,7 +717,7 @@ fn a_written_fix_with_an_accuracy_is_noted() {
         let label = format!("{placement:?} {junction:?} {mid_line:?}");
         assert_eq!(accuracy_note(&cave.project), expected, "{label}");
         assert_eq!(
-            export(&cave.project, TmlProfile::User).1,
+            export(&cave.project).1,
             0,
             "{label}: every datum is written, so the other GPS note stays quiet"
         );
@@ -789,21 +769,13 @@ fn an_unwritten_fix_with_an_accuracy_is_not_noted_as_pinned() {
     });
     raw_datum(&mut cave.project, cave.lp, 3, 500.0, -87.0);
     cave.project.datums[4].accuracy_m = Some(500.0);
-    assert_eq!(export(&cave.project, TmlProfile::User).1, 2);
+    assert_eq!(export(&cave.project).1, 2);
     assert_eq!(accuracy_note(&cave.project), 0);
 
     // Beside a written one, only the written one counts.
     cave.project.datums[2].accuracy_m = Some(5.0);
-    assert_eq!(export(&cave.project, TmlProfile::User).1, 2);
+    assert_eq!(export(&cave.project).1, 2);
     assert_eq!(accuracy_note(&cave.project), 1);
-
-    // The sidecar writes no fix at all.
-    let (_, left_out) = build_rows(
-        &cave.project,
-        TmlProfile::SpeleoDbSidecar,
-        AzimuthExport::Magnetic,
-    );
-    assert_eq!(left_out.fix_accuracies, 0);
 
     // Nor does a file whose frame GPS is off the globe.
     cave.project.datums[0].gps.latitude = 95.0;
