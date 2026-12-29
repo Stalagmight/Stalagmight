@@ -71,6 +71,17 @@ describe('mapCoordsToMeters (pseudo mode)', () => {
 // ---------------------------------------------------------------------------
 
 describe('metersToMapCoords (GPS mode)', () => {
+  it('refreshes the projection frame on either coordinate change, even in place', () => {
+    const origin = { latitude: 21, longitude: -89 };
+    const first = metersToMapCoords(12, 35, origin);
+    expect(metersToMapCoords(12, 35, { ...origin })).toEqual(first);
+    origin.latitude = 22;
+    expect(metersToMapCoords(0, 0, origin)[1]).toBeCloseTo(22, 10);
+    origin.longitude = -88;
+    expect(mapCoordsToMeters(-88, 22, origin)).toEqual({ x: 0, y: 0 });
+    expect(metersToMapCoords(12, 35, { latitude: 21, longitude: -89 })).toEqual(first);
+  });
+
   it('maps origin meters to origin GPS', () => {
     const origin = { latitude: 45, longitude: -90 };
     const [lng, lat] = metersToMapCoords(0, 0, origin);

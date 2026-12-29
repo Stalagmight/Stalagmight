@@ -259,25 +259,21 @@ export function shapeLabel(text: string, kind: LabelKind, atlas: GlyphAtlas): Sh
   return { glyphCount: glyphs.length, glyphs };
 }
 
-/** The most labels {@link ShapeCache.fit} lets the cache hold, at about 1.9 KB
- *  a label: a survey of some 90,000 shots. Past it a build re-shapes the labels
- *  the cap cannot hold, as every build did before `fit`. */
+/** Bound retained shapes independently of the size of the current view. */
 export const SHAPE_CACHE_CEILING = 100_000;
 
 /**
- * LRU cache of {@link ShapedLabel} keyed by `(kind, text)`, shared across
- * camera-driven rebuilds so a pan / zoom-out re-scope only RE-PROJECTS + RE-COLLIDES
- * unchanged labels, never re-shapes them (shaping = wrap + per-glyph pen advance,
- * the dominant CPU cost of a build on a large survey). Safe to share a
- * {@link ShapedLabel} across builds: it is immutable and stores ATLAS PIXEL rects,
- * whose origins never move (the atlas grows by doubling height, so a glyph's
- * `(ax, ay)` is stable - see `glyphAtlas.ts`). Insertion-ordered {@link Map} gives
- * O(1) LRU: a hit re-inserts (moves to newest); an overflow evicts the oldest key.
+ * LRU of immutable shapes keyed by (kind, text). Glyph atlas pixel origins
+ * stay fixed when the atlas grows. Oversized builds stream shapes directly
+ * to the caller. Cycling them through a smaller LRU misses on every pass and
+ * repeatedly scans deleted Map slots to find the oldest key.
  */
 export class ShapeCache {
   private readonly entries = new Map<string, ShapedLabel>();
   private readonly floor: number;
   private max: number;
+  private streaming = false;
+  private oldest: IterableIterator<string> | null = null;
 
   /** @param max Cap on cached labels, and the least {@link fit} sets. */
   constructor(max = 20000) {
@@ -285,18 +281,16 @@ export class ShapeCache {
     this.max = this.floor;
   }
 
-  /**
-   * Size the cap to `count` labels, the build about to shape, between the
-   * starting cap and {@link SHAPE_CACHE_CEILING}. A build walks its labels in
-   * the same order every time, so a cap below its label count evicts each entry
-   * just before the next build asks for it: every lookup misses and every label
-   * is re-shaped (a 20k-shot survey has ~21.7k labels against the default 20k).
-   * A smaller build (a zoomed-in view, another project) lowers the cap again and
-   * drops the oldest entries past it, so a large survey's labels do not outlive
-   * it.
-   */
+  /** Bound the next pass to its visible labels. A smaller view releases
+   *  excess entries and a pass over the ceiling skips the cache entirely. */
   fit(count: number): void {
+    this.oldest = null;
     this.max = Math.max(this.floor, Math.min(count, SHAPE_CACHE_CEILING));
+    this.streaming = count > this.max;
+    if (this.streaming) {
+      this.clear();
+      return;
+    }
     for (const key of this.entries.keys()) {
       if (this.entries.size <= this.max) break;
       this.entries.delete(key);
@@ -305,6 +299,7 @@ export class ShapeCache {
 
   /** Shaped label for `(kind, text)` - cached across builds, shaping on a miss. */
   get(kind: LabelKind, text: string, atlas: GlyphAtlas): ShapedLabel {
+    if (this.streaming) return shapeLabel(text, kind, atlas);
     const key = `${kind}\0${text}`;
     const hit = this.entries.get(key);
     if (hit !== undefined) {
@@ -316,7 +311,10 @@ export class ShapeCache {
     const shaped = shapeLabel(text, kind, atlas);
     this.entries.set(key, shaped);
     if (this.entries.size > this.max) {
-      const oldest = this.entries.keys().next().value;
+      // A pan can replace the whole working set even below the ceiling.
+      // A live iterator skips deleted keys once and follows LRU touches.
+      this.oldest ??= this.entries.keys();
+      const oldest = this.oldest.next().value;
       if (oldest !== undefined) this.entries.delete(oldest);
     }
     return shaped;
@@ -324,6 +322,7 @@ export class ShapeCache {
 
   /** Drop all cached shapes (e.g. after an atlas reset). */
   clear(): void {
+    this.oldest = null;
     this.entries.clear();
   }
 

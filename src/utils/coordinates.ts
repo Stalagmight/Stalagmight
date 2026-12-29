@@ -17,8 +17,8 @@ type Ecef = { x: number; y: number; z: number };
 type Enu = { east: number; north: number; up: number };
 
 type OriginFrame = {
-  latRad: number;
-  lonRad: number;
+  latitude: number;
+  longitude: number;
   sinLat: number;
   cosLat: number;
   sinLon: number;
@@ -55,18 +55,24 @@ function ecefToGps(ecef: Ecef): { latitude: number; longitude: number } {
   };
 }
 
-function buildOriginFrame(origin: { latitude: number; longitude: number }): OriginFrame {
+// A projection pass shares one origin. Snapshot both coordinates so an edit
+// in place invalidates the frame just like switching surveys.
+let lastFrame: OriginFrame | undefined;
+
+function originFrame(origin: { latitude: number; longitude: number }): OriginFrame {
+  if (lastFrame?.latitude === origin.latitude && lastFrame.longitude === origin.longitude) return lastFrame;
   const latRad = toRadians(origin.latitude);
   const lonRad = toRadians(origin.longitude);
-  return {
-    latRad,
-    lonRad,
+  lastFrame = {
+    latitude: origin.latitude,
+    longitude: origin.longitude,
     sinLat: Math.sin(latRad),
     cosLat: Math.cos(latRad),
     sinLon: Math.sin(lonRad),
     cosLon: Math.cos(lonRad),
     ecef: gpsToEcef(origin.latitude, origin.longitude),
   };
+  return lastFrame;
 }
 
 function ecefToEnu(ecef: Ecef, origin: OriginFrame): Enu {
@@ -107,7 +113,7 @@ function gpsToEnu(
   gps: { latitude: number; longitude: number },
   origin: { latitude: number; longitude: number }
 ): Enu {
-  const frame = buildOriginFrame(origin);
+  const frame = originFrame(origin);
   const ecef = gpsToEcef(gps.latitude, gps.longitude);
   return ecefToEnu(ecef, frame);
 }
@@ -116,7 +122,7 @@ function enuToGps(
   enu: Enu,
   origin: { latitude: number; longitude: number }
 ): { latitude: number; longitude: number } {
-  const frame = buildOriginFrame(origin);
+  const frame = originFrame(origin);
   const ecef = enuToEcef(enu, frame);
   return ecefToGps(ecef);
 }

@@ -343,6 +343,39 @@ describe('ShapeCache', () => {
     expect(cache.get(LABEL_KIND.LINE_NAME, 'd', atlas)).toBe(built[3]);
   });
 
+  it('keeps LRU order through repeated eviction, touches and an atlas reset', () => {
+    const cache = new ShapeCache(2);
+    const atlas = makeAtlas();
+    const get = (s: string) => cache.get(LABEL_KIND.STATION_LABEL, s, atlas);
+    get('a');
+    const keep = get('b');
+    for (let i = 0; i < 100; i++) {
+      get(String(i));
+      expect(get('b')).toBe(keep);
+    }
+    cache.clear();
+    get('c');
+    get('d');
+    get('e');
+    expect(cache.size).toBe(2);
+    expect(get('b')).not.toBe(keep);
+  });
+
+  it('streams 120k distinct station IDs without LRU churn and resumes caching on smaller views', () => {
+    const atlas = makeAtlas();
+    const cache = new ShapeCache();
+    cache.fit(120_000);
+    let glyphs = 0;
+    for (let i = 0; i < 120_000; i++) {
+      glyphs += cache.get(LABEL_KIND.STATION_LABEL, String(i), atlas).glyphCount;
+    }
+    expect(glyphs).toBe(608_890);
+    expect(cache.size).toBe(0);
+    cache.fit(1);
+    const first = cache.get(LABEL_KIND.STATION_LABEL, '1', atlas);
+    expect(cache.get(LABEL_KIND.STATION_LABEL, '1', atlas)).toBe(first);
+  });
+
   it('fit stops at the ceiling and never drops below the starting cap', () => {
     const cache = new ShapeCache();
     const cap = () => (cache as unknown as { max: number }).max;
