@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 
 import { buildResult, type BinaryEnvelope } from '../loadProjectBinary';
+import { lazyShotCredits } from '../projectPeople';
 import { shotMaterialization } from '../../types/survey-data';
 
 const SHOT_FLOAT_FIELDS = 12;
@@ -97,6 +98,19 @@ describe('loadProjectBinary decodes per-shot credit (v7)', () => {
     });
     expect('credit' in shots[1]!).toBe(false);
     expect(shots[2]!.credit).toEqual({ surveyors: [{ name: 'Bo', email: 'bo@example.org' }], explorers: [], date: null });
+  });
+
+  it('reads each credit by line position before expanding the shot array', () => {
+    const before = shotMaterialization.count;
+    const { project } = buildResult(envelope([0, NONE, 1]), 0);
+    const line = project.lines[0]!;
+    const read = lazyShotCredits(line)!;
+    expect(read(0)?.date).toBe('2024-02-03');
+    expect(read(1)).toBeUndefined();
+    expect(read(2)?.surveyors[0]?.name).toBe('Bo');
+    expect(shotMaterialization.count).toBe(before);
+    expect(line.shots[0]!.credit).toBe(read(0));
+    expect(lazyShotCredits(line)).toBeUndefined();
   });
 
   it('shares one credit object per distinct line credit', () => {

@@ -23,13 +23,17 @@ import { useStablePeopleOrder } from '../../hooks/useStablePeopleOrder';
 import { setSource } from '../../utils/telemetry';
 import { CreditDateInput, CreditPeopleFields } from '../common/CreditFields';
 import { Panel } from '../common/Panel';
-import { shotCredit } from '../../utils/lineCredit';
+import { lazyShotCredits } from '../../utils/projectPeople';
+import { detailShot } from './detailShots';
+import { EMPTY_CREDIT, shotCredit } from '../../utils/lineCredit';
 import { applyCreditEdit, aggregateCredits, type CreditRole } from '../../utils/creditEdit';
 import type { CreditEdit, CreditTargets, Project, Line, Shot, SurveyCredit } from '../../types/ipc.generated';
 import type { PersonLike } from '../../utils/people';
 import { formatNumber } from '../../i18n/format';
 import { toPerson } from '../../store/recentPeople';
 import { findLineById } from '../../utils/findStation';
+
+const NO_EDITS: CreditEdit[] = [];
 
 export interface CreditDetailProps {
   targets: CreditTargets;
@@ -52,7 +56,7 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
   const editingBlocked = useEditingBlocked() || noShots;
   // Edits sent but not refreshed yet, valid only for the credits they were made on.
   const [overlay, setOverlay] = useState<{ on: readonly SurveyCredit[]; edits: CreditEdit[] } | null>(null);
-  const edits = overlay && overlay.on === credits ? overlay.edits : [];
+  const edits = overlay && overlay.on === credits ? overlay.edits : NO_EDITS;
 
   const aggregate = useMemo(
     () => aggregateCredits(edits.length === 0 ? credits : credits.map((c) => edits.reduce(applyCreditEdit, c))),
@@ -107,8 +111,9 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
 }
 
 /** The credits of a line's shots, in order. */
-export function lineCredits(line: Pick<Line, 'shots'>): SurveyCredit[] {
-  return line.shots.map(shotCredit);
+export function lineCredits(line: Pick<Line, 'shots'>, count: number): SurveyCredit[] {
+  const at = lazyShotCredits(line);
+  return at ? Array.from({ length: count }, (_, i) => at(i) ?? EMPTY_CREDIT) : line.shots.map(shotCredit);
 }
 
 export type ShotPick = { line: Line; shot: Shot };
@@ -119,15 +124,16 @@ export type ShotPick = { line: Line; shot: Shot };
  */
 export function useSelectedShots(project: Pick<Project, 'lines'> | null): ShotPick[] | null {
   const multiSelection = useUIStore((s) => s.multiSelection);
+  const data = useProjectStore((s) => s.surveyData);
   return useMemo(() => {
     if (multiSelection.length < 2 || multiSelection.some((s) => s.type !== 'shot')) return null;
     const picks = multiSelection.flatMap((s) => {
       const line = findLineById(project?.lines, s.lineId);
-      const shot = line?.shots.find((x) => x.id === s.shotId);
+      const shot = line && s.shotId !== undefined ? detailShot(line, s.shotId, data)?.shot : undefined;
       return line && shot ? [{ line, shot }] : [];
     });
     return picks.length > 1 ? picks : null;
-  }, [multiSelection, project]);
+  }, [multiSelection, project, data]);
 }
 
 /** The Detail panel for several selected shots: their shared survey credit. */

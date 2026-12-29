@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
+import { lineShotCount } from '../../types/survey-data';
 import { findLineById } from '../../utils/findStation';
 import { isEditingBlockedNow } from '../../hooks/useEditingBlocked';
 import { getErrorMessage } from '../../utils/ipc';
@@ -47,14 +48,15 @@ export default function ReverseLineDialog() {
   // reverse-ing a different set than the one on screen.
   const lines = lineIds
     .map((id) => findLineById(project?.lines, id))
-    .filter((s): s is NonNullable<typeof s> => s !== undefined);
+    .filter((s): s is NonNullable<typeof s> => s !== undefined)
+    .map((line) => ({ id: line.id, count: lineShotCount(line) }));
   const hasMissing = lines.length < lineIds.length;
   // The lines this dialog would ACTUALLY renumber. A shot-less line is a single station
   // and reverses to itself, so the backend treats it as a no-op - counting it in the title, the
   // confirm label or the enabled state would promise work that will not happen, and selecting
   // only such lines would enable Confirm, fire a completed-reverse telemetry event and close
   // the dialog having done nothing.
-  const changing = lines.filter((s) => s.shots.length > 0);
+  const changing = lines.filter((s) => s.count > 0);
   const changingCount = changing.length;
 
   const isMulti = changingCount > 1;
@@ -146,11 +148,11 @@ export default function ReverseLineDialog() {
             {lines.map((s) => (
               <li key={s.id}>
                 <Prose text={prose.line(s.id)} />
-                {s.shots.length > 0 && (
+                {s.count > 0 && (
                   <span className="text-text-tertiary">
                     {' '}
                     <Prose
-                      text={`(will run from ${prose.station({ line_id: s.id, station_index: s.shots.length })} to ${prose.station({ line_id: s.id, station_index: 0 })})`}
+                      text={`(will run from ${prose.station({ line_id: s.id, station_index: s.count })} to ${prose.station({ line_id: s.id, station_index: 0 })})`}
                     />
                   </span>
                 )}

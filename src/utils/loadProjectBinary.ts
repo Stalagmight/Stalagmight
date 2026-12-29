@@ -474,16 +474,20 @@ export function buildResult(env: BinaryEnvelope, totalBytes: number): LoadProjec
     const shotOffset = sh.shot_offset;
     const shotCount = sh.shot_count;
     const lineCredits = sh.credits;
+    // A credit is shared by every shot carrying it. Details can read the
+    // same index without expanding the whole line into Shot objects.
+    let decoded: SurveyCredit[] | undefined;
+    const credits = () => decoded ??= lineCredits.map((c) => decodeCredit(c, people));
+    const creditAt = (index: number) => {
+      if (index < 0 || index >= shotCount) return undefined;
+      const id = shotsCredit?.[shotOffset + index];
+      return id === undefined || id === NO_CREDIT ? undefined : credits()[id];
+    };
     const materializeShots = (): Shot[] => {
       const shots: Shot[] = new Array(shotCount);
-      // The line's distinct credits, resolved once and SHARED by every shot
-      // that carries them - treat a shot's `credit` as immutable.
-      const credits: SurveyCredit[] = lineCredits.map((c) => decodeCredit(c, people));
       for (let j = 0; j < shotCount; j++) {
-        const globalIdx = shotOffset + j;
-        const shot = getShot(surveyData, globalIdx);
-        const creditIdx = shotsCredit === null ? NO_CREDIT : shotsCredit[globalIdx]!;
-        const credit = creditIdx === NO_CREDIT ? undefined : credits[creditIdx];
+        const shot = getShot(surveyData, shotOffset + j);
+        const credit = creditAt(j);
         if (credit !== undefined) shot.credit = credit;
         shots[j] = shot;
       }
@@ -525,7 +529,7 @@ export function buildResult(env: BinaryEnvelope, totalBytes: number): LoadProjec
     });
     // Expose shot count and distinct credits without materializing `line.shots`.
     noteLazyLineShotCount(line, shotCount);
-    noteLazyLineCredits(line, () => lineCredits.map((c) => decodeCredit(c, people)));
+    noteLazyLineCredits(line, credits, creditAt);
     return line;
   });
 

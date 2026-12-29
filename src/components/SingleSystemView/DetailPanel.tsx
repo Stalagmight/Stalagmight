@@ -20,7 +20,7 @@ import { DetailLink } from '../common/DetailLink';
 import { EntityBlob } from '../common/EntityBlob';
 import { shotPillEnds } from '../common/shotEndMarks';
 import { syntacticLevelAtLeast } from '../../theme/syntacticPalette';
-import type { Station, Shot, Line, Project, ProjectStats as ProjectStatsType, ClosureRef, LoopClosure, StationRef } from '../../types/project';
+import type { Station, Line, Project, ProjectStats as ProjectStatsType, ClosureRef, LoopClosure, StationRef } from '../../types/project';
 import type { ProjectWarning } from '../../types/commands';
 import { warningMessageBody } from '../../utils/stationIdentity';
 import { messageBodyParts } from '../../utils/warningProse';
@@ -33,7 +33,10 @@ import { formatFixed, formatLength, formatPercent, formatNumber, formatDate } fr
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { useActiveStations } from '../../hooks/useActiveStations';
 import { setSource, trackContextMenuAction } from '../../utils/telemetry';
-import { SHOT_KIND_LABEL_KEY, nextShotKind, surveyedLength } from '../../utils/shotKind';
+import { lineShotCount } from '../../types/survey-data';
+import { lineMeasurements } from './lineMeasurements';
+import { useDetailShot, type DetailShot } from './detailShots';
+import { SHOT_KIND_LABEL_KEY, nextShotKind } from '../../utils/shotKind';
 import { countUnresolvedErrors } from '../../utils/validation';
 import { shotCredit } from '../../utils/lineCredit';
 import { CreditDetail, MultiShotDetail, lineCredits, useSelectedShots } from './CreditDetail';
@@ -167,6 +170,8 @@ function DetailsContent({ selection, project, stations }: DetailsContentProps) {
   const stats = useProjectStore((s) => s.stats);
   // Several shots selected (and nothing else): edit their survey credit together.
   const multiShots = useSelectedShots(project);
+  const shotLine = !multiShots && selection?.type === 'shot' ? findLineById(project?.lines, selection.lineId) : undefined;
+  const selected = useDetailShot(shotLine, selection?.shotId);
   if (multiShots) return <MultiShotDetail picks={multiShots} />;
 
   if (!selection) {
@@ -182,14 +187,7 @@ function DetailsContent({ selection, project, stations }: DetailsContentProps) {
     }
   }
 
-  if (selection.type === 'shot' && selection.lineId !== undefined && selection.shotId !== undefined) {
-    const line = findLineById(project?.lines, selection.lineId);
-    const shot = line?.shots.find((s) => s.id === selection.shotId);
-
-    if (line && shot) {
-      return <ShotDetail line={line} shot={shot} stations={stations} />;
-    }
-  }
+  if (shotLine && selected) return <ShotDetail line={shotLine} {...selected} stations={stations} />;
 
   if (selection.type === 'line' && selection.lineId !== undefined) {
     const line = findLineById(project?.lines, selection.lineId);
@@ -280,7 +278,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
     return warnings.find((w) => warningKey(w) === key) ?? queuedWarning;
   }, [queuedWarning, warnings]);
   const activeLine = activeWarning ? findLineById(project?.lines, activeWarning.lineId) : undefined;
-  const activeShot = activeWarning && activeLine ? activeLine.shots.find((s) => s.id === activeWarning.shotId) : undefined;
+  const activeShot = useDetailShot(activeLine, activeWarning?.shotId)?.shot;
 
   // Full focus on the shot under resolution (issue #57), for both a single
   // Resolve and every step of Resolve all. Selecting it does what clicking its
@@ -671,7 +669,7 @@ function StationDetail({ station }: { station: Station }) {
   // large lines.
   const lineMeta = findLineById(surveyData?.lines, lineId);
   const line = lineMeta ? undefined : findLineById(project?.lines, lineId);
-  const lineShotCount = lineMeta ? lineMeta.shotCount : (line?.shots.length ?? 0);
+  const shotCount = lineMeta?.shotCount ?? (line ? lineShotCount(line) : 0);
   const hasLine = lineMeta !== undefined || line !== undefined;
   const shotIdAt = (index: number): number | undefined => {
     if (lineMeta && surveyData) {
@@ -699,12 +697,12 @@ function StationDetail({ station }: { station: Station }) {
   const nextShotPosition = stationIndex + 1; // station_index + 1 for display
 
   // Check if shots exist
-  const prevShotExists = hasLine && prevShotIndex >= 0 && prevShotIndex < lineShotCount;
-  const nextShotExists = hasLine && nextShotIndex >= 0 && nextShotIndex < lineShotCount;
+  const prevShotExists = hasLine && prevShotIndex >= 0 && prevShotIndex < shotCount;
+  const nextShotExists = hasLine && nextShotIndex >= 0 && nextShotIndex < shotCount;
 
   // Determine if we should show prev/next shot links
   const isFirstStation = stationIndex === 0;
-  const isLastStation = hasLine ? stationIndex >= lineShotCount : true;
+  const isLastStation = hasLine ? stationIndex >= shotCount : true;
 
   const handleEdit = () => {
     setSource('detail-panel');
@@ -924,7 +922,7 @@ function computeInclination(depthIn: number, depthOut: number, length: number): 
   return (Math.asin(clamped) * 180) / Math.PI;
 }
 
-function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations: Station[] }) {
+function ShotDetail({ line, shot, shotIndex, stations }: DetailShot & { line: Line; stations: Station[] }) {
   const { t } = useTranslation();
   const setShotKind = useProjectStore((s) => s.setShotKind);
   const editingBlocked = useEditingBlocked();
@@ -936,7 +934,7 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
 
   // The shot at array index i runs from station i to station i + 1; the
   // indexes address them (and key their test ids), the names label them.
-  const shotIndex = line.shots.indexOf(shot);
+  const shotCount = lineShotCount(line);
   const startStationIndex = shotIndex;
   const endStationIndex = shotIndex + 1;
   const startStationPosition = startStationIndex;
@@ -956,11 +954,11 @@ function ShotDetail({ line, shot, stations }: { line: Line; shot: Shot; stations
   };
 
   const deleteRefusal = useProjectStore((s) =>
-    lockedShotsRefusal({ start: shotIndex, end: shotIndex, total: line.shots.length }, (i) => s.isShotFrozen(line.id, i)),
+    lockedShotsRefusal({ start: shotIndex, end: shotIndex, total: shotCount }, (i) => s.isShotFrozen(line.id, i)),
   );
   const handleDelete = () => {
     setSource('detail-panel');
-    const { dialog, data } = getDeleteShotDialog(line.id, shot.id, line.shots.length);
+    const { dialog, data } = getDeleteShotDialog(line.id, shot.id, shotCount);
     openDialog(dialog, data);
   };
 
@@ -1154,19 +1152,13 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
   );
   const precision = useDecimalPrecision();
 
-  // Who surveyed the line and when: the aggregate over its shots, editable.
-  const credits = useMemo(() => lineCredits(line), [line]);
-
-  // Calculate line statistics
-  // Length leaves out Reference shots, matching the project total it is a
-  // share of (#689); the average is over the same shots.
-  const { length: lineLength, shotCount: lengthShotCount } = surveyedLength(line.shots);
-  const shotCount = line.shots.length;
-  const referenceCount = line.shots.filter((s) => s.kind !== 'Normal').length;
+  const data = useProjectStore((s) => s.surveyData);
+  const { length: lineLength, shotCount, lengthShotCount, referenceCount, referenceLength } = useMemo(
+    () => lineMeasurements(line, findLineById(data?.lines, line.id), data),
+    [line, data],
+  );
+  const credits = useMemo(() => lineCredits(line, shotCount), [line, shotCount]);
   const avgShotLength = lengthShotCount > 0 ? lineLength / lengthShotCount : null;
-  // Reference length is left out of the line length; say so, or a line of
-  // Reference shots reads "0.0 m" with no reason next to a table of real lengths.
-  const referenceLength = line.shots.reduce((sum, s) => (s.kind === 'Reference' ? sum + s.length : sum), 0);
   const contributionPercent = totalProjectLength > 0
     ? (lineLength / totalProjectLength) * 100
     : 0;
@@ -1182,11 +1174,11 @@ function LineDetail({ line, stations, totalProjectLength }: LineDetailProps) {
   // Last station: index = shots.length, position = shots.length (0-indexed)
   const firstStationIndex = 0;
   const firstStationPosition = 0;
-  const lastStationIndex = line.shots.length; // Number of shots = last station index
+  const lastStationIndex = shotCount;
   const lastStationPosition = lastStationIndex;
 
   // Single station case: when there are 0 shots, there's only station 0 (position 1)
-  const hasSingleStation = line.shots.length === 0;
+  const hasSingleStation = shotCount === 0;
 
   // Validate station targets exist
   const firstStationExists = hasStation(stations, line.id, firstStationIndex);
