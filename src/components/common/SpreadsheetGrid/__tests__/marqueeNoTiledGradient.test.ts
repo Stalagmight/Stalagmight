@@ -100,12 +100,25 @@ function splitTopLevel(text: string, sep: string): string[] {
 
 const animates = (r: CssRule) => r.decls.has('animation') || r.decls.has('animation-name');
 const paintsGradient = (r: CssRule) => /gradient\(/.test(`${r.decls.get('background-image') ?? ''} ${r.decls.get('background') ?? ''}`);
-/** Untiled only when every layer says `no-repeat` (CSS repeats by default). */
+/** Untiled only when every layer says `no-repeat` on both axes (CSS repeats by default). */
+const layerIsUntiled = (layer: string, fromShorthand: boolean): boolean => {
+  const tokens = layer.trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return false;
+  if (!fromShorthand) {
+    return tokens.every((t) => t === 'no-repeat');
+  }
+  const repeatTokens = tokens.filter((t) =>
+    /^(?:repeat|repeat-x|repeat-y|space|round|no-repeat)$/.test(t),
+  );
+  return repeatTokens.length > 0 && repeatTokens.every((t) => t === 'no-repeat');
+};
+
 const tiles = (r: CssRule) => {
   const repeat = r.decls.get('background-repeat') ?? '';
   const shorthand = r.decls.get('background') ?? '';
+  const fromShorthand = !repeat;
   const layers = splitTopLevel(repeat || shorthand, ',');
-  return layers.length === 0 || layers.some((l) => !/\bno-repeat\b/.test(l));
+  return layers.length === 0 || layers.some((l) => !layerIsUntiled(l, fromShorthand));
 };
 
 const ALL = cssFiles(SRC).map(parseRules);
@@ -116,6 +129,14 @@ describe('CSS never tiles a gradient pattern', () => {
     expect(RULES.some((r) => r.selector.includes('.sg-marching-ants'))).toBe(true);
     expect(RULES.some((r) => r.selector.includes('.sg-cut-marquee'))).toBe(true);
     expect(RULES.some((r) => r.selector === '.dw-revealed-mark')).toBe(true);
+    // Negative control: one-axis repeat still counts as tiling.
+    expect(
+      tiles({
+        file: 'synthetic.css',
+        selector: '.tiled',
+        decls: new Map([['background-repeat', 'repeat no-repeat']]),
+      }),
+    ).toBe(true);
   });
 
   it('no animated rule repeats a gradient tile', () => {

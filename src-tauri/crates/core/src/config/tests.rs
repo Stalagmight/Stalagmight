@@ -2212,6 +2212,24 @@ fn test_legacy_pressure_defaults_upgrade_while_keeping_custom_jsc() {
     assert_eq!(cfg.strict_threshold, 0.66);
     assert_eq!(cfg.poll_interval_seconds, 10.0);
     assert_eq!(cfg.jsc_force_ram_size_mb, 1024);
+
+    // Nonzero kill_threshold must never be auto-migrated: an inverted legacy
+    // kill (0.10 below 0.40) stays disabled instead of deriving strict 0.08.
+    let mut bad_kill: WebkitMemoryConfig = toml::from_str(
+        "enabled = true\nmemory_limit_mb = 550\nconservative_threshold = 0.25\n\
+         strict_threshold = 0.4\nkill_threshold = 0.1\npoll_interval_seconds = 1.0\n",
+    )
+    .unwrap();
+    bad_kill.normalize();
+    assert_eq!(bad_kill.memory_limit_mb, 550);
+    assert_eq!(bad_kill.kill_threshold, 0.0);
+
+    // Endpoints 0.0 and 1.0 are excluded for conservative/strict by WebKitGTK.
+    let mut endpoints: WebkitMemoryConfig =
+        toml::from_str("conservative_threshold = 0.0\nstrict_threshold = 1.0\n").unwrap();
+    endpoints.normalize();
+    assert_eq!(endpoints.conservative_threshold, 0.33);
+    assert_eq!(endpoints.strict_threshold, 0.66);
 }
 
 #[test]

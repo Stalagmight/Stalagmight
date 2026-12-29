@@ -1828,10 +1828,20 @@ export const useUIStore = create<UIStore>((set) => ({
     }
     set(colorModeFlags(mode));
   },
-  setDistanceGradientOrigin: (distanceGradientOrigin) =>
+  setDistanceGradientOrigin: (distanceGradientOrigin) => {
+    // Clear any snapshotted distance field too when clearing the origin (e.g.
+    // on project close while an export blocks `exitGasPlan()`).
+    if (distanceGradientOrigin === null && prePlanDisplay) {
+      prePlanDisplay = {
+        ...prePlanDisplay,
+        distanceGradientOrigin: null,
+        distanceField: null,
+      };
+    }
     // Clear the cached field so stale colors from the previous origin aren't shown
     // under the new origin's legend/marker while the new field is being fetched.
-    set({ distanceGradientOrigin, distanceField: null }),
+    set({ distanceGradientOrigin, distanceField: null });
+  },
   setDistanceField: (distanceField) => set({ distanceField }),
   // Top-level workspace mode (#38 follow-up) - runtime-only, never persisted.
   appMode: APP_MODE_DEFAULT,

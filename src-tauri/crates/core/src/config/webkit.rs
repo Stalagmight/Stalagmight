@@ -67,12 +67,14 @@ impl<'de> Deserialize<'de> for WebkitMemoryConfig {
         // A config saved after hand-tuning an unrelated field (e.g.
         // `jsc_force_ram_size_mb`) serializes all seven fields, pinning the
         // earlier pressure tuple (550 / 0.25 / 0.4 / 1.0). Treat that exact
-        // tuple as omitted so those users inherit the updated defaults while
-        // keeping their other explicit overrides.
+        // tuple as omitted ONLY when kill_threshold is unset or 0.0 so a
+        // misordered explicit kill (e.g. kill = 0.1 below strict = 0.4) is
+        // never turned into an active kill threshold.
         if raw.memory_limit_mb == Some(550)
             && raw.conservative_threshold == Some(0.25)
             && raw.strict_threshold == Some(0.4)
             && raw.poll_interval_seconds == Some(1.0)
+            && matches!(raw.kill_threshold, None | Some(0.0))
         {
             raw.memory_limit_mb = None;
             raw.conservative_threshold = None;
@@ -84,10 +86,12 @@ impl<'de> Deserialize<'de> for WebkitMemoryConfig {
         let valid_pos_kill = raw
             .kill_threshold
             .filter(|&k| is_valid_fraction(k) && k > 0.0);
-        let valid_cons = raw.conservative_threshold.filter(|&c| is_valid_fraction(c));
+        let valid_cons = raw
+            .conservative_threshold
+            .filter(|&c| is_valid_open_fraction(c));
 
         // When a user sets only a subset of the pressure thresholds, choose a
-        // strictly ordered default (`conservative < strict < kill`) for any
+        // strictly ordered default (`0 < conservative < strict < kill`) for any
         // omitted neighbor so WebKitGTK accepts every setter and `normalize()`
         // keeps the explicit override. Fully explicit misordered configs stay
         // verbatim for `normalize()` to reset.
@@ -107,7 +111,7 @@ impl<'de> Deserialize<'de> for WebkitMemoryConfig {
         });
 
         let conservative_threshold = raw.conservative_threshold.unwrap_or_else(|| {
-            if is_valid_fraction(strict_threshold) && default_cons >= strict_threshold {
+            if is_valid_open_fraction(strict_threshold) && default_cons >= strict_threshold {
                 (strict_threshold * 0.5).min(default_cons)
             } else {
                 default_cons
@@ -153,11 +157,11 @@ impl WebkitMemoryConfig {
     /// out-of-range value falls back to its default. Called from
     /// `Config::normalize()` on load.
     pub fn normalize(&mut self) {
-        clamp_fraction(
+        clamp_open_fraction(
             &mut self.conservative_threshold,
             default_webkit_mem_conservative(),
         );
-        clamp_fraction(&mut self.strict_threshold, default_webkit_mem_strict());
+        clamp_open_fraction(&mut self.strict_threshold, default_webkit_mem_strict());
         // kill_threshold defaults to 0.0 (never kill); still bound it to [0, 1].
         if !is_valid_fraction(self.kill_threshold) {
             self.kill_threshold = 0.0;
@@ -184,9 +188,14 @@ fn is_valid_fraction(value: f64) -> bool {
     value.is_finite() && (0.0..=1.0).contains(&value)
 }
 
-/// Reset `value` to `fallback` unless it is a finite fraction in `[0, 1]`.
-fn clamp_fraction(value: &mut f64, fallback: f64) {
-    if !is_valid_fraction(*value) {
+/// WebKitGTK requires conservative and strict thresholds strictly in `(0, 1)`.
+fn is_valid_open_fraction(value: f64) -> bool {
+    value.is_finite() && value > 0.0 && value < 1.0
+}
+
+/// Reset `value` to `fallback` unless it is a finite fraction in `(0, 1)`.
+fn clamp_open_fraction(value: &mut f64, fallback: f64) {
+    if !is_valid_open_fraction(*value) {
         *value = fallback;
     }
 }
