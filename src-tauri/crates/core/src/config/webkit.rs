@@ -113,20 +113,27 @@ fn default_true() -> bool {
     true
 }
 
+/// Linux WebKitGTK soft memory budget defaults.
+///
+/// WebKitGTK checks thresholds against total process RSS (~250 MB blank WebGL,
+/// ~400 MB empty home). A 220 MB / 1 s strict tier fired `Critical::Yes` every
+/// second, discarding JIT code at 1 Hz and hitting a compositor Skia GL-lock
+/// deadlock when promise images were in flight. These defaults set conservative
+/// at ~1014 MB, strict at ~2028 MB, poll at 10 s, and keep JSC at 700 MB.
 pub fn default_webkit_mem_limit_mb() -> u32 {
-    550
+    3072
 }
 
 pub fn default_webkit_mem_conservative() -> f64 {
-    0.25
+    0.33
 }
 
 pub fn default_webkit_mem_strict() -> f64 {
-    0.4
+    0.66
 }
 
 pub fn default_webkit_mem_poll() -> f64 {
-    1.0
+    10.0
 }
 
 pub fn default_webkit_jsc_force_ram_size_mb() -> u32 {
