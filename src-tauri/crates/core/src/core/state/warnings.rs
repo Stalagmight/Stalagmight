@@ -99,19 +99,29 @@ fn project_warnings(
     ignores: &[IgnoredWarning],
     failures: &[AdjustmentFailure],
 ) -> Vec<ProjectWarning> {
-    let ignored = Ignored::of(ignores);
-    let mut all = shot_warnings(project, &ignored);
-    all.extend(gps_gap_warnings(project, raw, &ignored));
     let aligned = if project.closures.is_empty() {
         Vec::new()
     } else {
         project.closure_alignment(raw)
     };
-    all.extend(closure_across_one_shot_warnings(project, &aligned));
+    project_warnings_with_aligned(project, raw, &aligned, ignores, failures)
+}
+
+fn project_warnings_with_aligned(
+    project: &Project,
+    raw: &RawPositions,
+    aligned: &[bool],
+    ignores: &[IgnoredWarning],
+    failures: &[AdjustmentFailure],
+) -> Vec<ProjectWarning> {
+    let ignored = Ignored::of(ignores);
+    let mut all = shot_warnings(project, &ignored);
+    all.extend(gps_gap_warnings(project, raw, &ignored));
+    all.extend(closure_across_one_shot_warnings(project, aligned));
     all.extend(adjustment_failure_warnings(project, failures, &ignored));
     all.extend(unconnected_piece_warnings(project, &ignored));
     all.extend(junction_depth_spread_warnings(
-        project, raw, &aligned, &ignored,
+        project, raw, aligned, &ignored,
     ));
     // Stable: the rows of one shot keep the order of the kinds above.
     all.sort_by(|a, b| {
@@ -129,14 +139,16 @@ fn project_warnings(
 }
 
 /// The warnings of a project being opened (the load result's list): checked
-/// against its own file's ignores, from its raw layout `raw`. No Computed View
-/// has been solved for it yet, so it has no failure warning.
-pub(super) fn opened_project_warnings(
+/// against its own file's ignores, from its raw layout `raw` and precomputed
+/// closure alignment `aligned`. No Computed View has been solved for it yet,
+/// so it has no failure warning.
+pub(super) fn opened_project_warnings_with_aligned(
     project: &Project,
     raw: &RawPositions,
+    aligned: &[bool],
     file: &FileState,
 ) -> Vec<ProjectWarning> {
-    project_warnings(project, raw, file.ignored_warnings(), &[])
+    project_warnings_with_aligned(project, raw, aligned, file.ignored_warnings(), &[])
 }
 
 /// A warning row on shot `shot_index` of `line_id`, about nothing else.
@@ -640,21 +652,23 @@ impl AppState {
     /// its lock), under the closure-adjustment config keyed `config_key`.
     fn slot_warnings(&self, project: &Project, config_key: u64) -> Vec<ProjectWarning> {
         let raw = self.raw_positions_of(project);
-        self.slot_warnings_with_raw(project, &raw, config_key)
+        let aligned = self.closure_alignment_of(project, &raw);
+        self.slot_warnings_with_raw_and_aligned(project, &raw, &aligned, config_key)
     }
 
-    /// [`Self::slot_warnings`] when the caller already holds `raw` for the
-    /// same project lock acquisition (used by `project_state_binary` so state
-    /// and warnings share one consistent snapshot).
-    pub(super) fn slot_warnings_with_raw(
+    /// [`Self::slot_warnings`] when the caller already holds `raw` and `aligned`
+    /// for the same project lock acquisition (used by `project_state_binary` so
+    /// state and warnings share one consistent snapshot and alignment pass).
+    pub(super) fn slot_warnings_with_raw_and_aligned(
         &self,
         project: &Project,
         raw: &RawPositions,
+        aligned: &[bool],
         config_key: u64,
     ) -> Vec<ProjectWarning> {
         let ignores = self.with_file(|file| file.ignored_warnings().to_vec());
         let failures = self.memoised_adjustment_failures(config_key);
-        project_warnings(project, raw, &ignores, &failures)
+        project_warnings_with_aligned(project, raw, aligned, &ignores, &failures)
     }
 
     /// The cache key of the closure-adjustment config in force now. Takes

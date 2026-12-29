@@ -950,11 +950,20 @@ impl AppState {
         progress.start_phase(LoadingPhase::ComputingStations);
         let include_reference_legs = self.get_config().gas.include_reference_legs;
         let raw = Arc::new(opened.project.raw_positions());
+        let aligned = Arc::new(if opened.project.closures.is_empty() {
+            Vec::new()
+        } else {
+            opened.project.closure_alignment(&raw)
+        });
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ComputingStations);
         progress.start_phase(LoadingPhase::ValidatingData);
-        let warnings =
-            super::warnings::opened_project_warnings(&opened.project, &raw, &opened.file);
+        let warnings = super::warnings::opened_project_warnings_with_aligned(
+            &opened.project,
+            &raw,
+            &aligned,
+            &opened.file,
+        );
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ValidatingData);
         progress.start_phase(LoadingPhase::LoadingSettings);
@@ -970,6 +979,7 @@ impl AppState {
         progress.complete_phase(LoadingPhase::LoadingSettings);
         progress.start_phase(LoadingPhase::Finalizing);
         cancelled(progress)?;
+        let frozen = Arc::new(opened.project.frozen_shots(&aligned));
         let output = match format {
             LoadFormat::Wire => {
                 let envelope = opened
@@ -983,17 +993,22 @@ impl AppState {
                     is_remote,
                 )))
             }
-            LoadFormat::Binary => LoadedOutput::Binary(Box::new(
-                crate::core::load_binary::pack_from_project_with_meta(
-                    &opened.project,
-                    &raw,
-                    include_reference_legs,
-                    warnings,
-                    progress.loading_id(),
-                    display_settings,
-                    is_remote,
-                ),
-            )),
+            LoadFormat::Binary => {
+                let penetration = opened.project.penetration(include_reference_legs);
+                LoadedOutput::Binary(Box::new(
+                    crate::core::load_binary::pack_from_project_precomputed(
+                        &opened.project,
+                        &raw,
+                        &aligned,
+                        (*frozen).clone(),
+                        penetration,
+                        warnings,
+                        progress.loading_id(),
+                        display_settings,
+                        is_remote,
+                    ),
+                ))
+            }
         };
         // The raw layout of the committed revision, keyed by the revision the
         // commit made: the load does not take `command_lock`, so an edit may
@@ -1023,7 +1038,12 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.current_raw_revision() == raw_revision {
-                *cache = Some(super::app_state::DerivedCache::with_raw(raw_revision, raw));
+                *cache = Some(super::app_state::DerivedCache::with_raw_refresh(
+                    raw_revision,
+                    raw,
+                    aligned,
+                    frozen,
+                ));
             }
         }
         self.note_recent_project(path);

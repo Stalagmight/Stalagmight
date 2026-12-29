@@ -24,6 +24,23 @@ impl Project {
         if self.datums.is_empty() || n == 0 {
             return Vec::new();
         }
+        // Fast-exit when no closure is aligned: each topology component has at
+        // most one placement datum, so a shot can only be frozen if it lies on
+        // a shot cycle (invalid model). An undirected multigraph with `V`
+        // vertices, `E` edges and `C` connected components is a forest iff
+        // `E == V - C`; in that case every shot is a bridge with at most one
+        // placement datum in its component, so nothing can be frozen.
+        let any_aligned = self
+            .closures
+            .iter()
+            .zip(aligned)
+            .any(|(_, &is_aligned)| is_aligned);
+        if !any_aligned {
+            let shot_count: usize = self.lines().iter().map(|line| line.shots.len()).sum();
+            if shot_count == n.saturating_sub(topology.components().len()) {
+                return Vec::new();
+            }
+        }
         let mut is_datum = vec![false; n];
         let mut any = false;
         for d in self.placement_datums().into_iter().flatten() {
@@ -156,5 +173,69 @@ impl Project {
         self.frozen_shots(&aligned)
             .iter()
             .any(|f| f.line_id == line && f.shot_index == index)
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test module: known-valid literals")]
+mod tests {
+    use super::*;
+    use crate::survey::{ClosureStrategy, LineMeta, StartAt, ZeroDatum};
+    use crate::{GpsCoordinates, ShotData};
+
+    fn shot(len: f64, az: f64) -> ShotData {
+        ShotData {
+            azimuth_in: az,
+            azimuth_out: az,
+            length: len,
+            depth_in: 10.0,
+            depth_out: 10.0,
+            ..ShotData::default()
+        }
+    }
+
+    #[test]
+    fn fast_exit_skips_forest_without_aligned_closures_and_preserves_cyclic_invalid_models() {
+        let mut project = Project::new("frozen-fast-exit", None);
+        let gps = GpsCoordinates::new(20.0, -87.0, 0.0).unwrap();
+        let line_id = project
+            .add_line(
+                LineMeta {
+                    name: Some("Main".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot(10.0, 0.0), shot(10.0, 90.0), shot(10.0, 180.0)],
+            )
+            .unwrap();
+        let chain = project.topology().chain(line_id).unwrap().to_vec();
+        project.push_datum(ZeroDatum {
+            via: Some(line_id),
+            ..ZeroDatum::new(chain[0], gps)
+        });
+        // Batch closure is not aligned (`aligned = [false]`), so forest fast-exit fires.
+        project.push_closure(
+            chain[0],
+            Some(line_id),
+            chain[3],
+            Some(line_id),
+            ClosureStrategy::Batch,
+        );
+        let raw = project.raw_positions();
+        let aligned = project.closure_alignment(&raw);
+        assert_eq!(aligned, vec![false]);
+        assert!(project.frozen_shots(&aligned).is_empty());
+
+        // Switching to Tie aligns the closure -> loop shots become frozen.
+        project.closures[0].strategy = ClosureStrategy::Tie;
+        let aligned_tie = project.closure_alignment(&project.raw_positions());
+        assert_eq!(aligned_tie, vec![true]);
+        assert_eq!(project.frozen_shots(&aligned_tie).len(), 3);
+
+        // Invalid cyclic shot graph with no aligned closures must NOT falsely fast-exit.
+        project.closures.clear();
+        project.lines_mut()[0].shots[2].to = chain[0];
+        let frozen_cycle = project.frozen_shots(&[]);
+        assert_eq!(frozen_cycle.len(), 3);
     }
 }

@@ -529,6 +529,40 @@ pub fn pack_from_project_with_meta(
     display_settings: DisplaySettings,
     is_remote: bool,
 ) -> LoadProjectFullBinaryResult {
+    let aligned = project.closure_alignment(raw);
+    let frozen_shots = project.frozen_shots(&aligned);
+    let penetration_distance = project.penetration(include_reference_legs);
+    pack_from_project_precomputed(
+        project,
+        raw,
+        &aligned,
+        frozen_shots,
+        penetration_distance,
+        warnings,
+        loading_id,
+        display_settings,
+        is_remote,
+    )
+}
+
+/// [`pack_from_project_with_meta`] reusing memoised closure alignment, frozen
+/// shots and penetration distance so refreshes avoid recomputing geometry-only
+/// graph walks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "packs precomputed refresh artifacts alongside explicit load envelope metadata"
+)]
+pub fn pack_from_project_precomputed(
+    project: &crate::models::survey::Project,
+    raw: &crate::models::survey::RawPositions,
+    aligned: &[bool],
+    frozen_shots: Vec<FrozenShotRef>,
+    penetration_distance: f64,
+    warnings: Vec<ProjectWarning>,
+    loading_id: u64,
+    display_settings: DisplaySettings,
+    is_remote: bool,
+) -> LoadProjectFullBinaryResult {
     let shot_count: usize = project.lines().iter().map(|line| line.shots.len()).sum();
     let mut shot_packer = ShotPacker::with_capacity(shot_count);
     let mut lines_meta: Vec<LineHeaderBinary> = Vec::with_capacity(project.lines().len());
@@ -581,11 +615,9 @@ pub fn pack_from_project_with_meta(
     let mut station_packer = StationPacker::with_capacity(project.slot_count());
     project.visit_stations_wire(raw, |idx, station| station_packer.push(idx, station));
 
-    let aligned = project.closure_alignment(raw);
     let stats = project
-        .survey_stats(raw, include_reference_legs)
+        .survey_stats_with_penetration(raw, penetration_distance)
         .to_project_stats();
-    let frozen_shots = project.frozen_shots(&aligned);
 
     let project_header = ProjectHeaderBinary {
         name: project.name.clone(),
@@ -601,7 +633,7 @@ pub fn pack_from_project_with_meta(
         lines: lines_meta,
         station_merges: project.station_merges_wire(),
         zero_datums: project.zero_datums_wire_with(raw),
-        loop_closures: project.loop_closures_wire(raw, &aligned),
+        loop_closures: project.loop_closures_wire(raw, aligned),
         // Neither field is read by the frontend decoder (per-slot comments
         // ride `station_comments`), so binary load and refresh skip scanning for them.
         station_offsets: Vec::new(),
