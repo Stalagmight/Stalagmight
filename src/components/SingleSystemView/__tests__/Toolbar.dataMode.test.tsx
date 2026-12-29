@@ -54,6 +54,16 @@ beforeEach(() => {
 });
 
 describe('Toolbar in Data', () => {
+  it('measures the header again only when a layout input changes', () => {
+    useUIStore.setState({ appMode: 'data' });
+    renderToolbar();
+    const measure = vi.spyOn(screen.getByTestId('toolbar'), 'getBoundingClientRect');
+    act(() => useUIStore.setState({ activeTool: 'measure' }));
+    expect(measure).not.toHaveBeenCalled();
+    act(() => useDataWorkspaceStore.setState({ mapPaneOpen: true }));
+    expect(measure).toHaveBeenCalled();
+  });
+
   it('shows Import and Undo/Redo, but no tools or Display menu while the map pane is closed', () => {
     useUIStore.setState({ appMode: 'data' });
     renderToolbar();

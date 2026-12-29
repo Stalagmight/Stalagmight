@@ -401,7 +401,7 @@ export default function Toolbar({
     t,
   ]);
 
-  // Measure + fit pass, after each render:
+  // Measure when the available space, content width or condense stage changes.
   //  1. If the carousel can't fit in the free gap between the two clusters, drop one
   //     more label (priority order above) to widen the gap, until it fits or we're
   //     at the max.
@@ -452,7 +452,18 @@ export default function Toolbar({
     // (so a wide right cluster can't overlap "Export").
     const windowCenter = h.width / 2;
     setCarouselLeft(Math.max(minCenter, Math.min(maxCenter, windowCenter)));
-  });
+  }, [
+    condense,
+    setCondenseBoth,
+    headerWidth,
+    appMode,
+    showMapControls,
+    dataTableFullScreen,
+    showToolbarIcons,
+    editingBlocked,
+    showNavigationTools,
+    t,
+  ]);
 
   const splitToolbar = headerWidth > 0 && headerWidth < 720;
   const { displayCondensed, importCondensed, historyCondensed, tight, centerInFlow, clusterCls, centerCls } =

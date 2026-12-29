@@ -1,4 +1,5 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
+import { createStore, type StoreApi } from 'zustand';
 import { useProjectStore, type ProjectStore } from '../store/projectStore';
 import { isDmpImportStarting, isDmpImportUnderWay, useUIStore } from '../store/uiStore';
 import type { CommandResult } from '../types/commands';
@@ -10,7 +11,8 @@ export type AutoSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
 export interface AutoSaveState {
   status: AutoSaveStatus;
-  countdown: number;
+  /** Only the status bar subscribes to the one-second ticks. */
+  countdownStore: StoreApi<number>;
   cancelPending: () => void;
 }
 
@@ -32,7 +34,8 @@ export function useAutoSave(): AutoSaveState {
     const initial = useProjectStore.getState();
     return initial.isDirty && initial.autosaveFailure !== null ? 'error' : 'idle';
   });
-  const [countdown, setCountdown] = useState(0);
+  const [countdownStore] = useState(() => createStore<number>(() => 0));
+  const setCountdown = countdownStore.setState;
 
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -59,7 +62,7 @@ export function useAutoSave(): AutoSaveState {
       flashRef.current = null;
     }
     setCountdown(0);
-  }, []);
+  }, [setCountdown]);
 
   const cancelPending = useCallback(() => {
     clearAllTimers();
@@ -321,9 +324,9 @@ export function useAutoSave(): AutoSaveState {
       unsubUi();
       clearAllTimers();
     };
-  }, [clearAllTimers, cancelPending, flash]);
+  }, [clearAllTimers, cancelPending, flash, setCountdown]);
 
-  return { status, countdown, cancelPending };
+  return { status, countdownStore, cancelPending };
 }
 
 /** Whether the save prompt for a changed, moved or deleted file is open. */

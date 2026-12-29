@@ -16,7 +16,7 @@ import { useEffect } from 'react';
 
 const mounts = vi.hoisted(() => ({ map: 0, workspace: 0 }));
 
-vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue({}) }));
+vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue([]) }));
 vi.mock('../../Map/MapCanvas', () => ({
   default: function MapCanvasStub() {
     useEffect(() => {
@@ -39,7 +39,13 @@ vi.mock('../../DataWorkspace/DataMapPaneHeader', () => ({
 vi.mock('../../DataWorkspace/BackToDataChip', () => ({
   BackToDataChip: () => <div data-testid="back-to-data-chip-stub" />,
 }));
-vi.mock('../Toolbar', () => ({ default: () => <div data-testid="toolbar" /> }));
+const renderToolbar = vi.hoisted(() => vi.fn());
+vi.mock('../Toolbar', () => ({
+  default: () => {
+    renderToolbar();
+    return <div data-testid="toolbar" />;
+  },
+}));
 vi.mock('../SpeleoBanner', () => ({ SpeleoBanner: () => null }));
 vi.mock('../LeftWorkspace', () => ({ LeftWorkspace: () => <div data-testid="left-workspace-stub" /> }));
 vi.mock('../LinesPanel', () => ({ default: () => <div data-testid="lines-panel-stub" /> }));
@@ -55,9 +61,6 @@ vi.mock('../useProjectMenuItems', () => ({ useProjectMenuItems: () => [] }));
 vi.mock('../../../hooks/useKeyboardShortcuts', () => ({ useKeyboardShortcuts: () => {} }));
 vi.mock('../../../hooks/useOnboardingStep', () => ({
   useOnboardingStep: () => ({ flowId: null, stepId: null }),
-}));
-vi.mock('../../../hooks/useAutoSave', () => ({
-  useAutoSave: () => ({ status: 'idle', countdown: 0 }),
 }));
 vi.mock('../../../store/speleoCollaboratorsStore', () => ({ useCollaboratorsSync: () => {} }));
 vi.mock('../../../hooks/useProject', () => ({
@@ -77,6 +80,7 @@ import SingleSystemView from '../SingleSystemView';
 import { useUIStore } from '../../../store/uiStore';
 import { useSpeleoStore } from '../../../store/speleoStore';
 import { useDataWorkspaceStore, MAP_PANE_DEFAULT_WIDTH, MAP_PANE_MIN_WIDTH } from '../../DataWorkspace/store';
+import { makeProject } from '../../DataWorkspace/__tests__/dataFixtures';
 import { DATA_WORKSPACE_MIN_WIDTH, mapPaneMaxWidth } from '../DataModeLayout';
 import { useProjectStore } from '../../../store/projectStore';
 import { defaultConfig, type Config } from '../../../types/config';
@@ -116,6 +120,35 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+it('ticks the autosave status without rendering the toolbar again', () => {
+  vi.useFakeTimers();
+  const config = structuredClone(defaultConfig) as Config;
+  config.general.auto_save = true;
+  config.general.auto_save_interval_seconds = 30;
+  const previous = useProjectStore.getState();
+  useProjectStore.setState({
+    project: { ...makeProject(), file_path: '/tmp/synthetic.stalx' },
+    config,
+    isDirty: false,
+  });
+  const view = render(<SingleSystemView />);
+  try {
+    act(() => useProjectStore.setState({ isDirty: true }));
+    expect(screen.getByTestId('save-status').textContent).toBe('Auto-save in 30s');
+    const before = renderToolbar.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    for (let seconds = 29; seconds >= 27; seconds--) {
+      act(() => vi.advanceTimersByTime(1000));
+      expect(screen.getByTestId('save-status').textContent).toBe(`Auto-save in ${seconds}s`);
+      expect(renderToolbar).toHaveBeenCalledTimes(before);
+    }
+  } finally {
+    view.unmount();
+    useProjectStore.setState(previous);
+    vi.useRealTimers();
+  }
 });
 
 describe('SingleSystemView and the persisted Data view', () => {

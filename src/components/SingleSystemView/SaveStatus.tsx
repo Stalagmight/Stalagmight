@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { useStore, type StoreApi } from 'zustand';
 import type { AutoSaveStatus } from '../../hooks/useAutoSave';
 import { selectFileReadOnly } from '../../hooks/useEditingBlocked';
 import { useProjectStore } from '../../store/projectStore';
@@ -14,19 +15,20 @@ import { useSpeleoStore } from '../../store/speleoStore';
  */
 export function SaveStatus({
   status,
-  countdown,
+  countdownStore,
   isDirty,
   retryDisabled = false,
   onSave,
 }: {
   status: AutoSaveStatus;
-  countdown: number;
+  countdownStore: StoreApi<number>;
   isDirty: boolean;
   /** A line is being placed: the project may hold part of an import. */
   retryDisabled?: boolean;
   onSave: () => void;
 }) {
   const { t } = useTranslation();
+  const countdown = useStore(countdownStore);
   const linked = useSpeleoStore((s) => s.remoteProjectId !== null);
   const fileReadOnly = useProjectStore(selectFileReadOnly);
   const legacyFileOnDisk = useProjectStore((s) => s.legacyFileOnDisk);
