@@ -71,19 +71,21 @@ pub(super) struct DerivedCache {
 }
 
 impl DerivedCache {
-    /// A cache seeded with raw layout, closure alignment and frozen shots for
-    /// `raw_revision`.
+    /// A cache seeded with raw layout, closure alignment, frozen shots, and an
+    /// optional penetration distance entry `(gas_revision,
+    /// include_reference_legs, penetration)`.
     pub(super) fn with_raw_refresh(
         raw_revision: u64,
         raw: Arc<RawPositions>,
         aligned: Arc<Vec<bool>>,
         frozen: Arc<Vec<FrozenShotRef>>,
+        penetration: Option<(u64, bool, f64)>,
     ) -> Self {
         Self {
             raw: Some((raw_revision, raw)),
             aligned: Some((raw_revision, aligned)),
             frozen: Some((raw_revision, frozen)),
-            penetration: None,
+            penetration,
             adjusted: None,
             snapshot: None,
             gas: None,

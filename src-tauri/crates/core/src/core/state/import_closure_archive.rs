@@ -1,8 +1,8 @@
-//! Incremental closure archiving for imported loop closures (RS 9).
+//! Incremental closure archiving for imported loop closures.
 //!
-//! Extracted from `import_funnel.rs` to keep the import funnel within the
-//! Rust production file-size budget while avoiding per-closure `ShownIndex`
-//! and line-length rebuilds (`O(C^2 log C)` -> `O(C + L + S)`).
+//! Maintains the acyclic closure-archive forest and per-component maximum line
+//! lengths across an import batch so archiving `C` closures runs in
+//! `O(C + L + S)`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,8 +11,8 @@ use crate::models::{LineId, StationId};
 
 use super::import_funnel::{station_label, ImportOutcome};
 
-/// Archive one end of each loop closure this import created (RS 9), decided in
-/// list order once the lines are classified, and record the resulting notes and
+/// Archive one end of each loop closure this import created, decided in list
+/// order once the lines are classified, and record the resulting notes and
 /// warnings on `outcome`.
 pub(super) fn archive_import_closures(
     project: &mut Project,
@@ -44,8 +44,7 @@ pub(super) fn archive_import_closures(
         }
     } else {
         // Measure each line once and maintain the acyclic closure-archive
-        // forest incrementally so archiving C closures is O(C + L + S) instead
-        // of rebuilding ShownIndex and re-summing line lengths per closure.
+        // forest incrementally so archiving C closures stays O(C + L + S).
         let lengths = project.measured_lengths();
         let topology = project.topology_arc();
         let mut node_max_cache: HashMap<StationId, Option<f64>> = HashMap::new();
@@ -138,7 +137,7 @@ pub(super) fn archive_import_closures(
     if !unarchived.is_empty() {
         tracing::warn!(
             count = unarchived.len(),
-            purpose = "archive one end of each imported loop closure (RS 9)",
+            purpose = "archive one end of each imported loop closure",
             "The closure normalisation dropped imported archives"
         );
     }

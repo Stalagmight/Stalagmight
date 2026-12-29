@@ -231,13 +231,16 @@ impl Topology {
     /// order, index). Empty when `dense` is out of range.
     #[inline]
     pub fn slots_of_dense(&self, dense: usize) -> &[StationRef] {
-        match (
-            self.slot_offsets.get(dense),
-            self.slot_offsets.get(dense + 1),
-        ) {
-            (Some(&start), Some(&end)) => &self.slots[start..end],
-            _ => &[],
-        }
+        let Some(&start) = self.slot_offsets.get(dense) else {
+            return &[];
+        };
+        let Some(&end) = dense
+            .checked_add(1)
+            .and_then(|next| self.slot_offsets.get(next))
+        else {
+            return &[];
+        };
+        &self.slots[start..end]
     }
 
     /// When station `dense` has exactly one slot and line ids are unique,
@@ -248,7 +251,7 @@ impl Topology {
             return None;
         }
         let start = *self.slot_offsets.get(dense)?;
-        let end = *self.slot_offsets.get(dense + 1)?;
+        let end = *self.slot_offsets.get(dense.checked_add(1)?)?;
         if end - start == 1 {
             Some((self.slots[start], self.slot_line_pos[start] as usize))
         } else {
@@ -546,5 +549,34 @@ mod tests {
         assert_eq!(sparse.dense(1), Some(0));
         assert_eq!(sparse.dense(10_000_000), Some(1));
         assert_eq!(sparse.dense(42), None);
+    }
+
+    #[test]
+    fn slots_of_dense_out_of_range_and_usize_max_return_empty() {
+        let line = Line {
+            id: 1,
+            name: None,
+            color: String::new(),
+            direction: SurveyDirection::In,
+            quality: 1.0,
+            azimuth_reference: None,
+            section_id: None,
+            legacy_surveyor: None,
+            legacy_date: None,
+            start: 1,
+            shots: Vec::new(),
+            hand_moves: BTreeMap::new(),
+            next_shot_id: 0,
+        };
+        let topo = Topology::build(&[line]);
+        assert_eq!(topo.slots_of_dense(0), &[StationRef::new(1, 0)]);
+        assert!(topo.slots_of_dense(1).is_empty());
+        assert!(topo.slots_of_dense(usize::MAX).is_empty());
+        assert_eq!(topo.single_slot_with_pos(usize::MAX), None);
+
+        let empty = Topology::build(&[]);
+        assert!(empty.slots_of_dense(0).is_empty());
+        assert!(empty.slots_of_dense(usize::MAX).is_empty());
+        assert_eq!(empty.single_slot_with_pos(usize::MAX), None);
     }
 }

@@ -238,4 +238,77 @@ mod tests {
         let frozen_cycle = project.frozen_shots(&[]);
         assert_eq!(frozen_cycle.len(), 3);
     }
+
+    #[test]
+    fn multi_datum_single_tree_freezes_nothing_and_aligned_closure_between_anchored_components_freezes_bridges(
+    ) {
+        let mut project = Project::new("frozen-multi-datum", None);
+        let gps_a = GpsCoordinates::new(20.0, -87.0, 0.0).unwrap();
+        let gps_b = GpsCoordinates::new(20.001, -87.0, 0.0).unwrap();
+
+        // Component 1: a0 --(0)--> a1 --(1)--> a2 with two datums on one tree.
+        // Only the first datum is the component's placement datum; the second
+        // is a GPS fix and freezes nothing.
+        let line_a = project
+            .add_line(
+                LineMeta {
+                    name: Some("A".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot(10.0, 0.0), shot(10.0, 0.0)],
+            )
+            .unwrap();
+        let chain_a = project.topology().chain(line_a).unwrap().to_vec();
+        project.push_datum(ZeroDatum {
+            via: Some(line_a),
+            ..ZeroDatum::new(chain_a[0], gps_a)
+        });
+        project.push_datum(ZeroDatum {
+            via: Some(line_a),
+            ..ZeroDatum::new(chain_a[2], gps_b)
+        });
+        assert_eq!(project.placement_datums(), vec![Some(0)]);
+        assert!(project.frozen_shots(&[]).is_empty());
+
+        // Component 2: b0 --(0)--> b1 --(1)--> b2 with its own placement datum at b2.
+        let line_b = project
+            .add_line(
+                LineMeta {
+                    name: Some("B".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot(10.0, 0.0), shot(10.0, 0.0)],
+            )
+            .unwrap();
+        let chain_b = project.topology().chain(line_b).unwrap().to_vec();
+        project.push_datum(ZeroDatum {
+            via: Some(line_b),
+            ..ZeroDatum::new(chain_b[2], gps_b)
+        });
+
+        // Without an aligned closure joining the two anchored components,
+        // every shot remains unfrozen.
+        assert!(project.frozen_shots(&[]).is_empty());
+
+        // Joining a1 and b1 with an aligned Tie freezes the bridge path
+        // between the two placement datums (a0->a1 and b1->b2), while leaving
+        // dangling branches (a1->a2 and b0->b1) unfrozen.
+        project.push_closure(
+            chain_a[1],
+            Some(line_a),
+            chain_b[1],
+            Some(line_b),
+            ClosureStrategy::Tie,
+        );
+        let aligned = project.closure_alignment(&project.raw_positions());
+        assert_eq!(aligned, vec![true]);
+        let frozen: Vec<(LineId, u32)> = project
+            .frozen_shots(&aligned)
+            .into_iter()
+            .map(|f| (f.line_id, f.shot_index))
+            .collect();
+        assert_eq!(frozen, vec![(line_a, 0), (line_b, 1)]);
+    }
 }

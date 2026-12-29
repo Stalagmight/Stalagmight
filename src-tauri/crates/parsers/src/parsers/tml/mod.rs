@@ -947,8 +947,8 @@ fn extract_closures(lines: &[TmlSection], shot_by_id: &HashMap<i64, &RawShot>) -
     }
 
     let mut closures = Vec::new();
-    // Lazily indexed first line hanging off each START shot id so START-target
-    // closures resolve in O(1) instead of scanning all lines per closure.
+    // Lazily indexed map from each START shot id to the first line in `lines`
+    // order hanging off it, for O(1) START-target closure resolution.
     let mut start_target_line: Option<HashMap<i64, usize>> = None;
 
     for (si, line) in lines.iter().enumerate() {

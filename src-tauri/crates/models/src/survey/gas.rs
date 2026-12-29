@@ -247,8 +247,8 @@ impl Project {
         let n = stations.len();
         // The MEASURED positions (#34): per dense station, z without any line's hand move.
         let coords = dense_coords(topology, positions);
-        // RS 6: which nodes show one station across a loop-closure tie. Nothing collapses
-        // when no closure archives an end, keeping such a project's field unchanged.
+        // Display-identity map across archived loop-closure ends. Nothing collapses
+        // when no closure archives an end.
         let shown_index = self.shown_index();
 
         let entrance_roots = || -> Vec<usize> {
@@ -705,8 +705,8 @@ impl Project {
             conservative,
         );
 
-        // RS 6: the runs of the node route that show one station collapse to one entry, after
-        // every number above was measured on the node route.
+        // Collapse consecutive route nodes that display as one station across an
+        // archived closure tie, after every metric above was measured on the node route.
         let runs = Runs::of(route.len(), |i| {
             !shown_index.is_empty()
                 && route_shots[i].is_none()

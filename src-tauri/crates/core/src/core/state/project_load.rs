@@ -406,7 +406,7 @@ impl AppState {
         &self,
         opened: Opened,
         if_changed: IfChanged,
-    ) -> Result<u64, NotCommitted> {
+    ) -> Result<(u64, u64), NotCommitted> {
         if opened.replacing.is_none() {
             self.speleodb_release_held_lock_detached();
         }
@@ -443,9 +443,10 @@ impl AppState {
         let io = CommitOpenIo::flush_outgoing();
         self.commit_opened_locked(&mut proj_guard, opened, None, io);
         let raw_revision = self.current_raw_revision();
+        let gas_revision = self.current_gas_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
-        Ok(raw_revision)
+        Ok((raw_revision, gas_revision))
     }
 
     /// [`Self::commit_opened`] under the caller's `project` guard, in ONE
@@ -980,11 +981,15 @@ impl AppState {
         progress.start_phase(LoadingPhase::Finalizing);
         cancelled(progress)?;
         let frozen = Arc::new(opened.project.frozen_shots(&aligned));
+        let penetration = opened.project.penetration(include_reference_legs);
         let output = match format {
             LoadFormat::Wire => {
-                let envelope = opened
-                    .project
-                    .load_envelope_input_with(&raw, include_reference_legs);
+                let envelope = opened.project.load_envelope_input_cached(
+                    &raw,
+                    &aligned,
+                    (*frozen).clone(),
+                    penetration,
+                );
                 LoadedOutput::Wire(Box::new(LoadProjectFullResult::from_envelope(
                     progress.loading_id(),
                     envelope,
@@ -993,22 +998,19 @@ impl AppState {
                     is_remote,
                 )))
             }
-            LoadFormat::Binary => {
-                let penetration = opened.project.penetration(include_reference_legs);
-                LoadedOutput::Binary(Box::new(
-                    crate::core::load_binary::pack_from_project_precomputed(
-                        &opened.project,
-                        &raw,
-                        &aligned,
-                        (*frozen).clone(),
-                        penetration,
-                        warnings,
-                        progress.loading_id(),
-                        display_settings,
-                        is_remote,
-                    ),
-                ))
-            }
+            LoadFormat::Binary => LoadedOutput::Binary(Box::new(
+                crate::core::load_binary::pack_from_project_precomputed(
+                    &opened.project,
+                    &raw,
+                    &aligned,
+                    (*frozen).clone(),
+                    penetration,
+                    warnings,
+                    progress.loading_id(),
+                    display_settings,
+                    is_remote,
+                ),
+            )),
         };
         // The raw layout of the committed revision, keyed by the revision the
         // commit made: the load does not take `command_lock`, so an edit may
@@ -1023,9 +1025,9 @@ impl AppState {
             );
         }
         self.set_unrecognised_shot_kinds(progress.loading_id(), unrecognised);
-        let raw_revision =
+        let (raw_revision, gas_revision) =
             match self.commit_opened(opened, if_changed) {
-                Ok(raw_revision) => raw_revision,
+                Ok(revisions) => revisions,
                 Err(NotCommitted::ChangedWhileOpening) => return Ok(None),
                 Err(NotCommitted::SessionMoved) => return Err(LoadError::new(
                     RELOAD_REFUSED_CODE,
@@ -1037,12 +1039,15 @@ impl AppState {
                 .derived
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.current_raw_revision() == raw_revision {
+            if self.current_raw_revision() == raw_revision
+                && self.current_gas_revision() == gas_revision
+            {
                 *cache = Some(super::app_state::DerivedCache::with_raw_refresh(
                     raw_revision,
                     raw,
                     aligned,
                     frozen,
+                    Some((gas_revision, include_reference_legs, penetration)),
                 ));
             }
         }

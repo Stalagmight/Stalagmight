@@ -1719,8 +1719,15 @@ pub fn convert_compass_to_import_configs(
             }
             neighbors.sort_unstable();
             neighbors.dedup();
-            parent_station_pos.clear();
-            for (pi, pn) in chains[parent_idx].names.iter().enumerate() {
+            let parent_names = &chains[parent_idx].names;
+            if parent_station_pos.capacity() > 256
+                && parent_names.len().saturating_mul(8) < parent_station_pos.capacity()
+            {
+                parent_station_pos = HashMap::with_capacity(parent_names.len());
+            } else {
+                parent_station_pos.clear();
+            }
+            for (pi, pn) in parent_names.iter().enumerate() {
                 parent_station_pos.entry(pn.as_str()).or_insert(pi as u32);
             }
             for &nb in &neighbors {

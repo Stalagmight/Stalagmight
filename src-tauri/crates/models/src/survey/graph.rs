@@ -357,10 +357,11 @@ impl Project {
         })
     }
 
-    /// Look up the lowest `(line_id, shot_index)` shot directly joining stations
-    /// `a` and `b` via `topology` in O(min(deg(a), deg(b))), avoiding building a
-    /// whole-survey shot map. Falls back to scanning shots only on invalid
-    /// models with duplicate `LineId`s.
+    /// Look up the first shot directly joining stations `a` and `b` in
+    /// `(line_id, line-list position, shot_index)` order via `topology` in
+    /// O(min(deg(a), deg(b))). Falls back to scanning shots in
+    /// [`Self::for_each_shot_edge`] order on invalid models with duplicate
+    /// `LineId`s.
     pub(crate) fn shot_between_stations(
         &self,
         topology: &Topology,
@@ -368,16 +369,19 @@ impl Project {
         b: StationId,
     ) -> Option<ShotLocation> {
         if topology.has_duplicate_line_ids() {
-            let mut best: Option<(LineId, usize)> = None;
+            let mut found: Option<ShotLocation> = None;
             self.for_each_shot_edge(|edge| {
-                if (edge.from_station == a && edge.to_station == b)
-                    || (edge.from_station == b && edge.to_station == a)
+                if found.is_none()
+                    && ((edge.from_station == a && edge.to_station == b)
+                        || (edge.from_station == b && edge.to_station == a))
                 {
-                    let cand = (edge.line.id, edge.index);
-                    best = Some(best.map_or(cand, |cur| cur.min(cand)));
+                    found = Some(ShotLocation {
+                        line: edge.line.id,
+                        index: edge.index,
+                    });
                 }
             });
-            return best.map(|(line, index)| ShotLocation { line, index });
+            return found;
         }
         let slots_a = topology.slots_of(a);
         let slots_b = topology.slots_of(b);
@@ -855,4 +859,71 @@ fn dijkstra_to_goal(
         }
     }
     (dist, pred)
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test module: known-valid literals")]
+mod tests {
+    use super::*;
+    use crate::survey::{LineMeta, StartAt};
+    use crate::ShotData;
+
+    fn shot(len: f64) -> ShotData {
+        ShotData {
+            azimuth_in: 0.0,
+            azimuth_out: 0.0,
+            length: len,
+            depth_in: 10.0,
+            depth_out: 10.0,
+            ..ShotData::default()
+        }
+    }
+
+    #[test]
+    fn shot_between_stations_preserves_traversal_order_with_duplicate_line_ids() {
+        let mut project = Project::new("dup-line-id-order", None);
+        // First line in list order (id 1): s0 --(idx 0)--> s1 --(idx 1)--> s2
+        let l1 = project
+            .add_line(
+                LineMeta {
+                    name: Some("First".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot(10.0), shot(10.0)],
+            )
+            .unwrap();
+        let chain1 = project.topology().chain(l1).unwrap().to_vec();
+        let (s1, s2) = (chain1[1], chain1[2]);
+
+        // Second line starts at s1 and goes to s2 at shot_index 0, then
+        // reassign its id to collide with l1.
+        let l2 = project
+            .add_line(
+                LineMeta {
+                    name: Some("Second".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::Station(s1),
+                vec![shot(5.0)],
+            )
+            .unwrap();
+        let l2_pos = project.lines().iter().position(|l| l.id == l2).unwrap();
+        project.lines_mut()[l2_pos].shots[0].to = s2;
+        project.lines_mut()[l2_pos].id = l1;
+
+        let topology = project.topology();
+        assert!(topology.has_duplicate_line_ids());
+
+        // `for_each_shot_edge` visits (l1, pos 0, idx 1) before (l1, pos 1, idx 0).
+        let map = project.shot_between_map();
+        let d1 = topology.dense(s1).unwrap();
+        let d2 = topology.dense(s2).unwrap();
+        let expected = map
+            .get(&(d1.min(d2), d1.max(d2)))
+            .map(|&(line, index)| ShotLocation { line, index });
+        assert_eq!(expected, Some(ShotLocation { line: l1, index: 1 }));
+        assert_eq!(project.shot_between_stations(topology, s1, s2), expected);
+        assert_eq!(project.shot_between_stations(topology, s2, s1), expected);
+    }
 }

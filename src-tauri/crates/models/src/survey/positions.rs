@@ -590,7 +590,7 @@ impl Project {
         let Some(line) = self.lines.get(pos) else {
             return 0.0;
         };
-        let mut sum = 0.0;
+        let mut sum = -0.0_f64;
         let mut count = 0usize;
         if index > 0 {
             if let Some(shot) = line.shots.get(index - 1) {
@@ -612,7 +612,7 @@ impl Project {
     /// Allocation-free mean of depth readings at `slots`, summed left-to-right in
     /// the given slot order (bit-exact with [`Self::depth_readings_at`]).
     fn mean_depth_direct(&self, topology: &Topology, slots: &[StationRef]) -> f64 {
-        let mut sum = 0.0;
+        let mut sum = -0.0_f64;
         let mut count = 0usize;
         for &slot in slots {
             let Some(line) = topology
@@ -763,5 +763,115 @@ pub(super) fn is_aligned(
         | ClosureStrategy::LeastSquaresWeighted
         | ClosureStrategy::ProportionalByLength
         | ClosureStrategy::EqualDistribution => false,
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test module: known-valid literals")]
+mod tests {
+    use super::*;
+    use crate::survey::{LineMeta, StartAt};
+    use crate::ShotData;
+
+    fn shot_with_depths(depth_in: f64, depth_out: f64) -> ShotData {
+        ShotData {
+            azimuth_in: 0.0,
+            azimuth_out: 0.0,
+            length: 10.0,
+            depth_in,
+            depth_out,
+            ..ShotData::default()
+        }
+    }
+
+    #[test]
+    fn negative_zero_depth_averaging_matches_iterator_sum_identity() {
+        let mut project = Project::new("neg-zero-depths", None);
+
+        // Line 1: s0 (endpoint) -- s1 (junction) -- s2 (endpoint, tied to s3)
+        let l1 = project
+            .add_line(
+                LineMeta {
+                    name: Some("L1".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot_with_depths(-0.0, -0.0), shot_with_depths(-0.0, -0.0)],
+            )
+            .unwrap();
+        let c1 = project.topology().chain(l1).unwrap().to_vec();
+
+        // Line 2 branches from junction s1 with all -0.0 readings.
+        let l2 = project
+            .add_line(
+                LineMeta {
+                    name: Some("L2".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::Station(c1[1]),
+                vec![shot_with_depths(-0.0, -0.0)],
+            )
+            .unwrap();
+        let c2 = project.topology().chain(l2).unwrap().to_vec();
+
+        // Line 3 is a separate component whose start s3 is rigidly tied to s2,
+        // and whose end s4 has mixed (-0.0, +0.0) readings.
+        let l3 = project
+            .add_line(
+                LineMeta {
+                    name: Some("L3".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![shot_with_depths(-0.0, -0.0), shot_with_depths(0.0, 0.0)],
+            )
+            .unwrap();
+        let c3 = project.topology().chain(l3).unwrap().to_vec();
+        project.push_closure(c1[2], Some(l1), c3[0], Some(l3), ClosureStrategy::Tie);
+
+        // Line 4 has zero shots (count == 0 -> explicit +0.0).
+        let l4 = project
+            .add_line(
+                LineMeta {
+                    name: Some("Empty".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                Vec::new(),
+            )
+            .unwrap();
+        let empty_station = project.topology().chain(l4).unwrap()[0];
+
+        let raw = project.raw_positions();
+        let neg_zero = (-0.0_f64).to_bits();
+        let pos_zero = 0.0_f64.to_bits();
+
+        // Endpoint (single slot, 1 reading = -0.0)
+        assert_eq!(raw.z(c1[0]).unwrap().to_bits(), neg_zero);
+        assert_eq!(raw.z(c2[1]).unwrap().to_bits(), neg_zero);
+        // Junction (multi-slot untied station, 3 readings all -0.0)
+        assert_eq!(raw.z(c1[1]).unwrap().to_bits(), neg_zero);
+        // Tied group (c1[2] and c3[0], all readings -0.0)
+        assert_eq!(raw.z(c1[2]).unwrap().to_bits(), neg_zero);
+        assert_eq!(raw.z(c3[0]).unwrap().to_bits(), neg_zero);
+        // Middle station with (-0.0 + +0.0) / 2 -> +0.0 (matching Iterator::sum)
+        assert_eq!(raw.z(c3[1]).unwrap().to_bits(), pos_zero);
+        // Zero-shot station (count == 0) -> explicit +0.0
+        assert_eq!(raw.z(empty_station).unwrap().to_bits(), pos_zero);
+
+        // Cross-check every station against depth_readings_at().into_iter().sum().
+        for &station in project.topology().stations() {
+            let readings = project.depth_readings_of(&raw, station);
+            let expected = if readings.is_empty() {
+                0.0
+            } else {
+                readings.iter().map(|&(_, d)| d).sum::<f64>() / readings.len() as f64
+            };
+            assert_eq!(
+                raw.z(station).unwrap().to_bits(),
+                expected.to_bits(),
+                "station {station} depth bits must match Iterator::sum"
+            );
+        }
     }
 }

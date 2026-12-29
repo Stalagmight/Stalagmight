@@ -12,7 +12,7 @@
 //! `line_offsets` is gone (plan 9.2), which is a new envelope version (8 ->
 //! 9, see docs/survey-model.md, "Wire API").
 
-use crate::StationRef;
+use crate::{FrozenShotRef, StationRef};
 
 use super::super::{Project, RawPositions};
 use super::ProjectStateWire;
@@ -51,6 +51,21 @@ impl Project {
         raw: &RawPositions,
         include_reference_legs: bool,
     ) -> LoadEnvelopeInput {
+        let aligned = self.closure_alignment(raw);
+        let frozen_shots = self.frozen_shots(&aligned);
+        let penetration = self.penetration(include_reference_legs);
+        self.load_envelope_input_cached(raw, &aligned, frozen_shots, penetration)
+    }
+
+    /// [`Self::load_envelope_input`] from precomputed raw layout, closure
+    /// alignment, frozen shots, and penetration distance.
+    pub fn load_envelope_input_cached(
+        &self,
+        raw: &RawPositions,
+        aligned: &[bool],
+        frozen_shots: Vec<FrozenShotRef>,
+        penetration_distance: f64,
+    ) -> LoadEnvelopeInput {
         let mut station_offsets = Vec::new();
         let mut station_comments_map = Vec::new();
         for line in self.lines() {
@@ -70,9 +85,84 @@ impl Project {
             }
         }
         LoadEnvelopeInput {
-            state: self.project_state_wire_with(raw, include_reference_legs),
+            state: self.project_state_wire_cached(raw, aligned, frozen_shots, penetration_distance),
             station_offsets,
             station_comments_map,
         }
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "test module: known-valid literals")]
+mod tests {
+    use super::*;
+    use crate::survey::{ClosureStrategy, LineMeta, StartAt, ZeroDatum};
+    use crate::{GpsCoordinates, ShotData};
+
+    #[test]
+    fn load_envelope_input_cached_matches_load_envelope_input_with() {
+        let mut project = Project::new("envelope-cached", None);
+        let l1 = project
+            .add_line(
+                LineMeta {
+                    name: Some("Main".into()),
+                    ..LineMeta::default()
+                },
+                StartAt::New,
+                vec![
+                    ShotData {
+                        azimuth_in: 0.0,
+                        azimuth_out: 0.0,
+                        length: 12.5,
+                        depth_in: 5.0,
+                        depth_out: 5.0,
+                        ..ShotData::default()
+                    },
+                    ShotData {
+                        azimuth_in: 90.0,
+                        azimuth_out: 90.0,
+                        length: 7.5,
+                        depth_in: 5.0,
+                        depth_out: 6.0,
+                        ..ShotData::default()
+                    },
+                ],
+            )
+            .unwrap();
+        let chain = project.topology().chain(l1).unwrap().to_vec();
+        project.push_datum(ZeroDatum {
+            via: Some(l1),
+            ..ZeroDatum::new(chain[0], GpsCoordinates::new(20.0, -87.0, 0.0).unwrap())
+        });
+        project.push_closure(chain[0], Some(l1), chain[2], Some(l1), ClosureStrategy::Tie);
+
+        let raw = project.raw_positions();
+        let aligned = project.closure_alignment(&raw);
+        let frozen = project.frozen_shots(&aligned);
+        let penetration = project.penetration(false);
+
+        let via_with = project.load_envelope_input_with(&raw, false);
+        let via_cached = project.load_envelope_input_cached(&raw, &aligned, frozen, penetration);
+
+        assert_eq!(via_cached.station_offsets, via_with.station_offsets);
+        assert_eq!(
+            via_cached.station_comments_map,
+            via_with.station_comments_map
+        );
+        let frozen_pairs = |v: &[FrozenShotRef]| -> Vec<(u32, u32)> {
+            v.iter().map(|f| (f.line_id, f.shot_index)).collect()
+        };
+        assert_eq!(
+            frozen_pairs(&via_cached.state.frozen_shots),
+            frozen_pairs(&via_with.state.frozen_shots)
+        );
+        assert_eq!(
+            via_cached.state.stats.penetration_distance.to_bits(),
+            via_with.state.stats.penetration_distance.to_bits()
+        );
+        assert_eq!(
+            via_cached.state.stations.len(),
+            via_with.state.stations.len()
+        );
     }
 }
