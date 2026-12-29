@@ -18,7 +18,7 @@ import { useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useToastClearance } from '../../hooks/useToastClearance';
 import { DataModelContext, DataViewContext } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
-import { buildDataView, type DataViewInput } from './model/view';
+import { buildDataView, matchingSearch, type DataViewInput } from './model/view';
 import { withDrafts } from './model/drafts';
 import { dropLostDrafts } from './draftActions';
 import { useSteadyRows } from './useSteadyRows';
@@ -112,12 +112,13 @@ export function DataWorkspace() {
   const project = useProjectStore((s) => s.project);
   const editingBlocked = useEditingBlocked();
   const model = useDataWorkspaceModel();
+  const search = useDataWorkspaceStore(useShallow((s) => matchingSearch(s.search)));
   const viewInput = useDataWorkspaceStore(
     useShallow((s) => ({
       filters: s.filters,
       sort: s.sort,
       collapsedLines: s.collapsedLines,
-      search: s.search,
+      search,
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
       revealRowKeys: s.revealRowKeys,

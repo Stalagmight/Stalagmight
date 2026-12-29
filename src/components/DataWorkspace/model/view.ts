@@ -49,6 +49,7 @@ import type {
   EditedValue,
   SearchColKey,
   SearchMatch,
+  SearchState,
 } from '../types';
 import { ROW_ISSUES_KEY, ROW_LINKS_KEY, ROW_NAME_KEY } from '../types';
 import type { DataWorkspaceState } from '../store';
@@ -61,9 +62,23 @@ import { issuesText, rowWarnings } from './columns';
 
 export type DataViewInput = Pick<
   DataWorkspaceState,
-  'filters' | 'sort' | 'collapsedLines' | 'search' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys' | 'filterRun' | 'sortRun'
+  'filters' | 'sort' | 'collapsedLines' | 'hiddenColumns' | 'columnOrder' | 'revealRowKeys' | 'filterRun' | 'sortRun'
 > &
-  Partial<Pick<DataWorkspaceState, 'addedLineId'>>;
+  Partial<Pick<DataWorkspaceState, 'addedLineId'>> & { search: Omit<SearchState, 'replacement' | 'replaceOpen'> };
+
+/** The view depends only on the find options, even while the user is typing a replacement. */
+export function matchingSearch(search: SearchState): DataViewInput['search'] {
+  const { open, query, matchCase, wholeWord, regex, rowScope, columnScope, columns, onlyMatchingRows } = search;
+  return { open, query, matchCase, wholeWord, regex, rowScope, columnScope, columns, onlyMatchingRows };
+}
+
+/** Fixed-point measurements use locale digits, signs and separators. Station IDs use ASCII. */
+function canMatchNumber(search: DataViewInput['search'], locale: string): boolean {
+  if (search.regex) return true;
+  const chars = '0123456789' + new Intl.NumberFormat(locale).format(-9876543210.1);
+  for (const ch of search.query) if (!chars.includes(ch)) return false;
+  return true;
+}
 
 const appliesTo = (col: DataColumnDef, row: DataEntityRow): boolean =>
   col.appliesTo === 'both' || col.appliesTo === row.kind;
@@ -149,6 +164,7 @@ export function buildDataView(
   let matchTotal = 0;
   let matchLimitReached = false;
   if (searching) {
+    const searchable = canMatchNumber(search, ctx.locale) ? scopeCols : scopeCols.filter((c) => c.valueType !== 'number');
     const spans: number[] = [];
     // The gutter's row name and a station's link chips are always on screen
     // (no column to hide): searched like shown columns, but not under the
@@ -159,10 +175,11 @@ export function buildDataView(
     const linksAt = linksColumnPosition(ordered);
     const orderIndex = new Map(ordered.map((c, k) => [c.key, k]));
     /** Push the matches of one text; true when the limit is reached. */
-    const collect = (i: number, row: DataEntityRow, colKey: SearchColKey, text: string, lockReason: SearchMatch['lockReason']) => {
+    const collect = (i: number, row: DataEntityRow, colKey: SearchColKey, text: string, col?: DataColumnDef) => {
       spans.length = 0;
       const found = findInText(text, compiled, spans, MAX_SEARCH_MATCHES - matchTotal);
       if (found === 0) return false;
+      const lockReason = col ? col.lockReason(row, ctx) : 'computed';
       let list = rowMatches[i];
       if (!list) rowMatches[i] = list = [];
       for (let k = 0; k < spans.length; k += 2) {
@@ -185,15 +202,15 @@ export function buildDataView(
           }
         }
         // The issue icon at the end of the gutter name.
-        if (collect(i, row, ROW_ISSUES_KEY, issuesText(rowWarnings(ctx, row)), 'computed')) {
+        if (ctx.warningsByShot.size && collect(i, row, ROW_ISSUES_KEY, issuesText(rowWarnings(ctx, row)))) {
           matchLimitReached = true;
           break outer;
         }
       }
       let linksText = searchPseudo && row.kind === 'station' ? linksSearchText(stationLinkItems(ctx, row)) : '';
-      for (const col of scopeCols) {
+      for (const col of searchable) {
         if (linksText !== '' && orderIndex.get(col.key)! >= linksAt) {
-          const full = collect(i, row, ROW_LINKS_KEY, linksText, 'computed');
+          const full = collect(i, row, ROW_LINKS_KEY, linksText);
           linksText = '';
           if (full) {
             matchLimitReached = true;
@@ -202,14 +219,14 @@ export function buildDataView(
         }
         if (!appliesTo(col, row)) continue;
         const before = matchTotal;
-        const full = collect(i, row, col.key, col.text(row, ctx), col.lockReason(row, ctx));
+        const full = collect(i, row, col.key, col.text(row, ctx), col);
         if (matchTotal > before && hidden.has(col.key)) revealedColumns.add(col.key);
         if (full) {
           matchLimitReached = true;
           break outer;
         }
       }
-      if (linksText !== '' && collect(i, row, ROW_LINKS_KEY, linksText, 'computed')) {
+      if (linksText !== '' && collect(i, row, ROW_LINKS_KEY, linksText)) {
         matchLimitReached = true;
         break outer;
       }

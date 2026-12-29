@@ -9,7 +9,7 @@
  * it yet.
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { SpreadsheetGridProps } from '../../common/SpreadsheetGrid';
 import type { DataColumnKey, DataRow } from '../types';
@@ -43,6 +43,7 @@ vi.mock('../../common/SpreadsheetGrid', async (importOriginal) => {
 });
 
 import '../../../i18n';
+import * as viewModel from '../model/view';
 import { DataWorkspace } from '../DataWorkspace';
 import { useDataWorkspaceStore } from '../store';
 import { resetDataWorkspaceViewPersistenceForTests } from '../useDataWorkspaceViewPersistence';
@@ -86,6 +87,27 @@ const renderPart = (node: ReactNode) => {
   const { container } = render(<div>{node}</div>);
   return { getByTestId: (id: string) => within(container).getByTestId(id) as HTMLElement };
 };
+
+it('reuses the search results while typing a replacement and rebuilds on a new query', () => {
+  const { setSearch } = useDataWorkspaceStore.getState();
+  setSearch({ open: true, replaceOpen: true, query: 'Main' });
+  const build = vi.spyOn(viewModel, 'buildDataView');
+  try {
+    render(<DataWorkspace />);
+    expect(build).toHaveBeenCalled();
+    build.mockClear();
+    const rows = grid().rows;
+    for (const value of ['s', 'su', 'sum']) fireEvent.change(screen.getByTestId('data-replace-input'), { target: { value } });
+    expect(useDataWorkspaceStore.getState().search.replacement).toBe('sum');
+    act(() => setSearch({ replaceOpen: false }));
+    expect(grid().rows).toBe(rows);
+    expect(build).not.toHaveBeenCalled();
+    act(() => setSearch({ query: 'Branch' }));
+    expect(build).toHaveBeenCalled();
+  } finally {
+    build.mockRestore();
+  }
+});
 
 describe('line header rows start in the gutter', () => {
   it('asks the grid to start the header content right after the rail', () => {
