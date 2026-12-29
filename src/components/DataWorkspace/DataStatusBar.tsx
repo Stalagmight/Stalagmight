@@ -6,11 +6,11 @@
  * line breaks between its figures (#926).
  */
 import { Fragment, useMemo } from 'react';
+import { useStore, type StoreApi } from 'zustand';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from './store';
 import { formatFixed, formatNumber } from '../../i18n/format';
-import type { DataModelCtx, DataRow, DataView } from './types';
-import { countRows } from './model/rows';
+import type { DataModelCtx, DataView } from './types';
 import { decimalsOf } from './model/ctx';
 import { columnUnit, type SelectionSummary } from './selectionSummary';
 import type { DataColumnKey } from './types';
@@ -36,19 +36,18 @@ function Figures({ parts }: { parts: readonly string[] }) {
 }
 
 export function DataStatusBar({
-  rows,
   view,
   ctx,
-  selection,
+  selectionStore,
 }: {
-  rows: readonly DataRow[];
   view: DataView;
   ctx: DataModelCtx;
-  selection: SelectionSummary | null;
+  selectionStore: StoreApi<SelectionSummary | null>;
 }) {
   const { t } = useTranslation();
-  const all = useMemo(() => countRows(rows), [rows]);
-  const total = all.stations + all.shots;
+  const selection = useStore(selectionStore);
+  const { stationCount, shotCount, lines } = ctx.data;
+  const total = stationCount + shotCount;
   // "Showing X of Y" is about the filters only; collapsed lines are a view
   // choice and get their own note (all-collapsed used to read "Showing 0 of 64").
   const shown = view.filteredCount;
@@ -88,9 +87,9 @@ export function DataStatusBar({
           <Figures
             parts={[
               n('dataWorkspace.status.rows', total),
-              n('dataWorkspace.status.stations', all.stations),
-              n('dataWorkspace.status.shots', all.shots),
-              n('dataWorkspace.status.lines', all.lines),
+              n('dataWorkspace.status.stations', stationCount),
+              n('dataWorkspace.status.shots', shotCount),
+              n('dataWorkspace.status.lines', lines.length),
             ]}
           />
         </span>

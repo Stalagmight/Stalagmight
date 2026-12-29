@@ -111,6 +111,28 @@ export function countRows(rows: readonly DataRow[]): { stations: number; shots: 
   return { stations, shots, lines: lines.size };
 }
 
+/** Index the displayed rows and track their order for scroll restoration and
+ *  editor tracking in the same pass. Mix the numeric parts of each survey key
+ *  directly. Temporary paste rows have their own selection handling. */
+export function indexViewRows(rows: readonly DataGridRow[]) {
+  const rowIndexByKey = new Map<string, number>();
+  let version = 0;
+  let count = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    rowIndexByKey.set(row.key, i);
+    if (row.kind === 'append') continue;
+    count++;
+    version = Math.imul(version ^ row.lineId, 16777619);
+    const kind = row.kind === 'line' ? 1 : row.kind === 'station' ? 2 : row.kind === 'shot' ? 3 : 4;
+    version = Math.imul(version ^ kind, 16777619);
+    const id = row.kind === 'station' ? row.stationIndex : row.kind === 'shot' ? row.shotId
+      : row.kind === 'draft' ? Number(row.key.slice(4)) : 0;
+    version = Math.imul(version ^ id, 16777619);
+  }
+  return { rowIndexByKey, rowsVersion: `${count}:${version >>> 0}` };
+}
+
 export type ParsedRowKey =
   | { kind: 'line'; lineId: number }
   | { kind: 'station'; lineId: number; stationIndex: number }

@@ -27,7 +27,7 @@ import { confirmSharedEdits } from './confirmSharedEdits';
 import { valueText } from './model/columns';
 import { buildEditCommands } from './model/edits';
 import { orderColumns } from './model/search';
-import { isEntityRow, placedRowsVersion, rowsVersionOf, shotRowKey } from './model/rows';
+import { isEntityRow, placedRowsVersion, shotRowKey } from './model/rows';
 import {
   buildStage,
   columnsToReveal,
@@ -48,8 +48,6 @@ export interface StagedPasteControl {
   /** Hidden columns shown while a paste into them, or a new shot that needs
    *  them, is staged. */
   revealed: readonly DataColumnKey[];
-  /** Changes with the rows the table shows. */
-  viewVersion: string;
   commitEditor: MutableRefObject<(() => boolean) | null>;
   /** The grid's active cell. */
   active: MutableRefObject<{ rowKey: string; colKey: string } | null>;
@@ -82,7 +80,6 @@ export function useStagedPaste(
   const active = useRef<{ rowKey: string; colKey: string } | null>(null);
 
   const rows = view?.rows;
-  const viewVersion = useMemo(() => (rows ? rowsVersionOf(rows) : ''), [rows]);
   const blocked = model?.ctx.editingBlocked ?? true;
   // A stage placed on other rows is not drawn, not even for the frame before it
   // is dropped below.
@@ -263,5 +260,5 @@ export function useStagedPaste(
     [model],
   );
 
-  return { paste, stage, revealed, viewVersion, active, commitEditor, hold, choose, proceed, advance, cancel, canType, type };
+  return { paste, stage, revealed, active, commitEditor, hold, choose, proceed, advance, cancel, canType, type };
 }

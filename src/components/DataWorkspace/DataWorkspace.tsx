@@ -12,6 +12,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { createStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
@@ -174,7 +175,9 @@ export function DataWorkspace() {
   const editing = useDataEditing(model, view);
   const staged = useStagedPaste(model, view, editing.reportSkipped);
   const tint = useDataTint(model);
-  const [selection, setSelection] = useState<SelectionSummary | null>(null);
+  // Only the status bar subscribes to range changes during a drag.
+  const [selection] = useState(() => createStore<SelectionSummary | null>(() => null));
+  const setSelection = useCallback((value: SelectionSummary | null) => selection.setState(value, true), [selection]);
 
   const footRef = useRef<HTMLDivElement | null>(null);
   useToastClearance(footRef, 'data-workspace');
@@ -326,7 +329,7 @@ export function DataWorkspace() {
               </div>
               <div ref={footRef} className="flex shrink-0 flex-col" data-testid="data-foot">
                 <DataNotices />
-                {model && view && <DataStatusBar rows={model.rows} view={view} ctx={model.ctx} selection={selection} />}
+                {model && view && <DataStatusBar view={view} ctx={model.ctx} selectionStore={selection} />}
               </div>
             </div>
           </DataNavContext.Provider>

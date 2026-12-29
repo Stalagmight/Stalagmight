@@ -18,7 +18,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 }));
 
 import { SpreadsheetGrid, type SpreadsheetGridProps } from '../SpreadsheetGrid';
-import type { CellMarks, GridColumn, GridScrollRequest } from '../types';
+import { HEADER_HEIGHT, ROW_HEIGHT, type CellMarks, type GridColumn, type GridScrollRequest } from '../types';
 
 interface Row {
   id: number;
@@ -60,6 +60,32 @@ const rectOf = () => screen.getByTestId('grid-selection-overlay').getAttribute('
 const key = (k: string, init: Partial<KeyboardEventInit> = {}) => fireEvent.keyDown(scroller(), { key: k, ...init });
 
 beforeEach(() => scrollToIndex.mockClear());
+
+it('reveals an editor immediately without scheduling a scroll back to its row', () => {
+  render(<SpreadsheetGrid<Row> {...base()} />);
+  const el = scroller();
+  Object.defineProperty(el, 'clientHeight', { value: HEADER_HEIGHT + 5 * ROW_HEIGHT });
+  fireEvent.mouseDown(cell(10, 'name'), { button: 0 });
+  fireEvent.mouseUp(window);
+  el.scrollTop = 0;
+  scrollToIndex.mockClear();
+  key('F2');
+  expect(el.scrollTop).toBe(6 * ROW_HEIGHT);
+  expect(scrollToIndex).not.toHaveBeenCalled();
+});
+
+it('reports normalized selection bounds and visible keys across a reversed range', () => {
+  const onSelectionChange = vi.fn();
+  render(<SpreadsheetGrid<Row> {...base({ onSelectionChange, columnOrder: ['comment', 'tag', 'name'] })} />);
+  fireEvent.mouseDown(cell(4, 'name'), { button: 0 });
+  fireEvent.mouseUp(window);
+  key('ArrowUp', { shiftKey: true });
+  key('ArrowLeft', { shiftKey: true });
+  expect(onSelectionChange).toHaveBeenLastCalledWith({
+    rows: 2, cols: 2, activeRow: 4, activeColKey: 'name',
+    rect: { r0: 3, r1: 4, c0: 1, c1: 2, colKeys: ['tag', 'name'] },
+  });
+});
 
 describe('header sort affordance', () => {
   it('shows a button on sortable columns only, cycling asc -> desc -> none', () => {

@@ -109,6 +109,19 @@ it('reuses the search results while typing a replacement and rebuilds on a new q
   }
 });
 
+it('summarizes the exact selection without rerendering the grid host', () => {
+  render(<DataWorkspace />);
+  const props = grid();
+  const r0 = rowIndex('sh:1:101');
+  const r1 = rowIndex('sh:1:102');
+  act(() => props.onSelectionChange!({
+    rows: r1 - r0 + 1, cols: 1, activeRow: r1, activeColKey: 'length',
+    rect: { r0, r1, c0: 0, c1: 0, colKeys: ['length'] },
+  }));
+  expect(screen.getByTestId('data-status-selection')).toHaveTextContent('3 cells · Σ Length 14.8 m');
+  expect(grid()).toBe(props);
+});
+
 describe('line header rows start in the gutter', () => {
   it('asks the grid to start the header content right after the rail', () => {
     render(<DataWorkspace />);

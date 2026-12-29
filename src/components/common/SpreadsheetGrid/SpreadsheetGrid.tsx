@@ -277,12 +277,13 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   onSelectionChangeRef.current = onSelectionChange;
   useEffect(() => {
     onSelectionChangeRef.current?.({
+      rect: { ...rect, colKeys: colKeys.slice(rect.c0, rect.c1 + 1) },
       rows: rect.r1 - rect.r0 + 1,
       cols: rect.c1 - rect.c0 + 1,
       activeRow: selection.active.row,
       activeColKey: selection.active.colKey,
     });
-  }, [rect, selection.active.row, selection.active.colKey]);
+  }, [rect, colKeys, selection.active.row, selection.active.colKey]);
   const focusColIdx = colIndexOf(selection.focus.colKey);
   const activeColIdx = colIndexOf(selection.active.colKey);
   const multiCell = !rectIsSingleCell(rect);
@@ -479,10 +480,11 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   // user scrolls away, and the next key would write into it unseen.
   const revealCell = useCallback(
     (rowIdx: number, colIdx: number) => {
-      virtualizer.scrollToIndex(rowIdx, { align: 'auto' });
+      // A deferred scroll retry can pull a newer draft back out of view.
+      showRow(rowIdx);
       scrollColIntoView(colIdx);
     },
-    [virtualizer, scrollColIntoView],
+    [showRow, scrollColIntoView],
   );
   const activateCell = useCallback(
     (rowIdx: number, colIdx: number, dir: 1 | -1): boolean => {

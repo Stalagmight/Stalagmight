@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDataRows, countRows, heldRowId, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
+import { buildDataRows, countRows, heldRowId, indexViewRows, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
 import { makeData } from '../../__tests__/dataFixtures';
 import { shotMaterialization } from '../../../../types/survey-data';
 
@@ -68,4 +68,18 @@ describe('buildDataRows', () => {
     expect(lineRunPosition(st)).toBe(4);
     expect(lineRunPosition(sh)).toBe(5);
   });
+});
+
+it('tracks displayed keys and order while ignoring staged append rows and value edits', () => {
+  const rows = buildDataRows(makeData(), { showLineHeaders: true });
+  const { rowsVersion } = indexViewRows(rows);
+  const staged = indexViewRows([rows[0]!, { kind: 'append', slot: 'shot', lineId: 1, step: 1, key: 'draft:shot:1', from: 'A', to: 'B' }, ...rows.slice(1)]);
+  expect(staged.rowsVersion).toBe(rowsVersion);
+  expect(staged.rowIndexByKey.get(rows[1]!.key)).toBe(2);
+  expect(indexViewRows([...rows].reverse()).rowsVersion).not.toBe(rowsVersion);
+  const data = makeData();
+  data.shotLength[0] = 90;
+  expect(indexViewRows(buildDataRows(data, { showLineHeaders: true })).rowsVersion).toBe(rowsVersion);
+  data.shotIds[0] = 999;
+  expect(indexViewRows(buildDataRows(data, { showLineHeaders: true })).rowsVersion).not.toBe(rowsVersion);
 });

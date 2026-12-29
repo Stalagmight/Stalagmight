@@ -83,7 +83,11 @@ export function useDataWorkspaceModel(): DataWorkspaceModel | null {
   }, [data]);
 
   const rows = useMemo<StoredRow[]>(() => (data ? buildDataRows(data, { showLineHeaders }) : []), [data, showLineHeaders]);
-  const rowByKey = useMemo(() => new Map(rows.map((r) => [r.key, r])), [rows]);
+  const rowByKey = useMemo(() => {
+    const byKey = new Map<string, StoredRow>();
+    for (const row of rows) byKey.set(row.key, row);
+    return byKey;
+  }, [rows]);
 
   const warningsByShot = useMemo(() => {
     const m = new Map<string, ProjectWarning[]>();

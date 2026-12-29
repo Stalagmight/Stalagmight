@@ -7,6 +7,16 @@ import type { CSSProperties, ReactNode } from 'react';
 import type { GridColumn, CellEdit, CellMarks, GridEntryFlow, GridExtraMenuItem, GridScrollRequest, EDIT_HELD } from './types';
 import type { GridLabels } from './gridLabels';
 import type { RowDelete } from './gridDelete';
+import type { Rect } from './gridGeometry';
+
+export interface GridSelectionInfo {
+  rows: number;
+  cols: number;
+  activeRow: number;
+  activeColKey: string;
+  /** Inclusive bounds, plus the selected column keys in visible order. */
+  rect: Rect & { colKeys: string[] };
+}
 
 export interface SpreadsheetGridProps<Row> {
   columns: GridColumn<Row>[];
@@ -165,7 +175,7 @@ export interface SpreadsheetGridProps<Row> {
   labels?: Partial<GridLabels>;
   /** Fired whenever the selection rectangle or active cell changes (and once
    *  on mount) - lets a host render its own name-box/indicator. */
-  onSelectionChange?: (sel: { rows: number; cols: number; activeRow: number; activeColKey: string }) => void;
+  onSelectionChange?: (sel: GridSelectionInfo) => void;
   /** Host-provided context-menu entries appended after the built-in ones
    *  (e.g. "Remove draft row"). Called with the selection's row range when the
    *  menu opens; return [] to add nothing for that selection. */
