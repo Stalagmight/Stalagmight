@@ -126,6 +126,20 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
     expect(gl.subDataCalls[1]).toEqual({ target: gl.COPY_WRITE_BUFFER, offset: 0, data: data.line.indices });
   });
 
+  it('sub-uploads only endpoint colors and fills during preview', () => {
+    const gl = new FakeGl();
+    const data = makeData();
+    const layer = new SurveyCustomLayer('custom-survey', data);
+    layer.onAdd(fakeMap, asGl(gl));
+    const allocations = gl.count('bufferData');
+    layer.updatePreviewColors();
+    expect(gl.count('bufferData')).toBe(allocations);
+    expect(gl.subDataCalls.map((call) => call.data)).toEqual([
+      data.line.colorFrom, data.line.colorTo, data.circle.fill,
+    ]);
+    expect(gl.subDataCalls[2]!.data).toBe(data.circle.fill);
+  });
+
   it('frees both programs on remove, after which render draws nothing', () => {
     const gl = new FakeGl();
     const layer = new SurveyCustomLayer('custom-survey', makeData());

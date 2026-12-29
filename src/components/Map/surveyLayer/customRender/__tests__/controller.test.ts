@@ -88,6 +88,10 @@ const h = vi.hoisted(() => {
 
     // Buffer sub-uploads the controller's incremental / color-only fast paths
     // call; the fake just records that they ran (no GL).
+    previewCalls = 0;
+    updatePreviewColors(): void {
+      this.previewCalls++;
+    }
     updateColorsCalls = 0;
     updateColors(): void {
       this.updateColorsCalls++;
@@ -543,18 +547,34 @@ describe('SurveyCustomController color-only fast path', () => {
     const layer = h.layerState.last!;
     // Preview: colours only - no rebuild, no geometry upload.
     expect(c.previewColors(ctx({ showDepthGradient: true }))).toBe(true);
-    expect(layer.updateColorsCalls).toBe(1);
+    expect(layer.previewCalls).toBe(1);
+    expect(layer.updateColorsCalls).toBe(0);
     expect(layer.updateCalls).toBe(0);
     expect(layer.uploadCalls).toBe(0);
     // The user reverts (hover, then Escape): the committed context comes back
     // unchanged, which would normally be a no-op - but the buffers hold the
     // preview's approximate colours, so the controller recolours exactly.
     c.sync({ ...base, surveyData, colorCtx: committed });
-    expect(layer.updateColorsCalls).toBe(2);
+    expect(layer.updateColorsCalls).toBe(1);
     expect(layer.updateCalls).toBe(0);
     // ...and only once: a further identical sync is a no-op again.
     c.sync({ ...base, surveyData, colorCtx: committed });
-    expect(layer.updateColorsCalls).toBe(2);
+    expect(layer.updateColorsCalls).toBe(1);
+  });
+
+  it('drops preview order on a structural rebuild and on dispose', () => {
+    const c = new SurveyCustomController(makeFakeMap().map);
+    const p = makeParams();
+    const cache = c as unknown as { previewOrder: Uint32Array | null };
+    c.sync(p);
+    c.previewColors(p.colorCtx);
+    expect(cache.previewOrder).toBeInstanceOf(Uint32Array);
+    c.sync({ ...p, gpsOrigin: { latitude: 21, longitude: -89 } });
+    expect(cache.previewOrder).toBeNull();
+    c.previewColors(p.colorCtx);
+    expect(cache.previewOrder).toBeInstanceOf(Uint32Array);
+    c.dispose();
+    expect(cache.previewOrder).toBeNull();
   });
 
   it('a preview before the layer is live is refused (the caller syncs instead)', () => {

@@ -353,8 +353,8 @@ export class SurveyCustomController {
   /** The colour buffers hold a live colour-scale preview (approximate), so the
    *  next sync must recolour exactly even if its colour globals look unchanged. */
   private previewed = false;
-  /** Segment -> shot order for the preview's flat loop, keyed by the built data. */
-  private previewOrder: { data: CustomRenderData; order: Uint32Array } | null = null;
+  /** Segment order stays valid until a structural rebuild replaces the buffers. */
+  private previewOrder: Uint32Array | null = null;
   private lastStationRel: StationRel | null = null;
   private lastAllReference: Float32Array | null = null;
   private lastLineBounds: Float32Array | null = null;
@@ -701,6 +701,7 @@ export class SurveyCustomController {
       writeLineBounds(lineBounds, i, lookup.get(id), stationRel);
     }
     this.lastData = data;
+    this.previewOrder = null;
     this.lastLookup = lookup;
     this.lastSurveyData = surveyData;
     this.lastStationRel = stationRel;
@@ -1295,7 +1296,7 @@ export class SurveyCustomController {
   /**
    * Live colour-scale preview (palette hover, Levels drag): recolour the CURRENT
    * geometry with `colorCtx` through LUT-backed resolvers and re-upload only the
-   * four colour buffers. No labels, no geometry, no snapshot change - the next
+   * endpoints and fills. No labels, no geometry, no snapshot change - the next
    * {@link sync} replaces these approximate colours with exact ones. Returns
    * false when there is nothing live to recolour (the caller then syncs).
    */
@@ -1308,12 +1309,9 @@ export class SurveyCustomController {
     const circle = this.lastData?.circle;
     const lookup = this.lastLookup;
     if (!params || params.exclude || !data || !layer || !lineBufs || !circle || !lookup) return false;
-    const built = this.lastData!;
-    if (this.previewOrder?.data !== built) {
-      this.previewOrder = { data: built, order: segmentShotOrder(data, lookup) };
-    }
-    writePreviewColors(data, this.previewOrder.order, makePreviewResolvers(data, colorCtx), lineBufs, circle.fill);
-    layer.updateColors(lineBufs.colorFrom, lineBufs.colorTo, circle.fill, circle.stroke);
+    this.previewOrder ??= segmentShotOrder(data, lookup);
+    writePreviewColors(data, this.previewOrder, makePreviewResolvers(data, colorCtx), lineBufs, circle.fill);
+    layer.updatePreviewColors();
     this.previewed = true;
     this.map.triggerRepaint();
     return true;
@@ -1357,6 +1355,7 @@ export class SurveyCustomController {
     }
     this.lastParams = null;
     this.lastData = null;
+    this.previewOrder = null;
     this.lastLookup = null;
     this.lastSurveyData = null;
     this.lastStationRel = null;

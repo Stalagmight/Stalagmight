@@ -394,6 +394,19 @@ export class SurveyCustomLayer implements CustomLayerInterface {
     }
   }
 
+  /** Preview writes into the existing, fixed-length arrays. Their GPU stores
+   *  are allocated together in uploadBuffers. Strokes never depend on Levels. */
+  updatePreviewColors(): void {
+    const { gl, data, lineGpu, circleGpu } = this;
+    if (!gl || !data || this.disabled || !lineGpu || !circleGpu) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineGpu.colorFrom);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.line.colorFrom);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineGpu.colorTo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.line.colorTo);
+    gl.bindBuffer(gl.ARRAY_BUFFER, circleGpu.fill);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.circle.fill);
+  }
+
   /** `gl.bufferSubData` a `[vStart, vStart+vCount)` vertex slice of one attribute
    *  from `src` (interleave `elemPerVertex`), reusing the WebGL2 srcOffset/length
    *  overload so no temporary slice is allocated. */
