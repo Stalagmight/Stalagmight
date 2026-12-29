@@ -2191,6 +2191,9 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
               gutterWidth={gutterWidth}
               offsets={offsets}
               testIdPrefix={testIdPrefix}
+              scrollRef={scrollRef}
+              viewportHeight={height > HEADER_HEIGHT ? Math.max(0, height - stripHeight - HEADER_HEIGHT) : 0}
+              viewportWidth={availWidth}
               onMoveBorderDown={onMoveBorderDown}
               onFillHandleDown={onFillHandleDown}
               onFillHandleDoubleClick={onFillHandleDoubleClick}

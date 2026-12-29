@@ -316,15 +316,29 @@
     repeating-linear-gradient(180deg, transparent 0 4px, var(--sg-ants-color) 4px 8px);
   background-repeat: no-repeat;
   background-size:
-    calc(100% + 8px) 2px,
-    calc(100% + 8px) 2px,
-    2px calc(100% + 8px),
-    2px calc(100% + 8px);
+    calc(100% + 8px) var(--sg-ants-top-h, 2px),
+    calc(100% + 8px) var(--sg-ants-bottom-h, 2px),
+    var(--sg-ants-left-w, 2px) calc(100% + 8px),
+    var(--sg-ants-right-w, 2px) calc(100% + 8px);
   background-position: -8px 0, 0 100%, 0 0, 100% -8px;
   animation: sg-ants 0.6s linear infinite;
 }
 .sg-cut-marquee {
   --sg-ants-color: var(--cc-warning);
+}
+/* Suppress clipped marquee edges so clamping to the viewport never paints a
+   fake border at the clip boundary. */
+.sg-marquee-clip-top {
+  --sg-ants-top-h: 0px;
+}
+.sg-marquee-clip-bottom {
+  --sg-ants-bottom-h: 0px;
+}
+.sg-marquee-clip-left {
+  --sg-ants-left-w: 0px;
+}
+.sg-marquee-clip-right {
+  --sg-ants-right-w: 0px;
 }
 
 /* Fill-drag preview border. */

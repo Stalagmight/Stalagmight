@@ -140,9 +140,11 @@ describe('CSS never tiles a gradient pattern', () => {
     ).toEqual([]);
   });
 
-  it('draws .dw-revealed-mark as an untiled repeating-linear-gradient', () => {
+  it('draws .dw-revealed-mark as an untiled top-anchored repeating-linear-gradient', () => {
     const mark = RULES.find((r) => r.selector === '.dw-revealed-mark');
-    expect(mark?.decls.get('background-image')).toContain('repeating-linear-gradient(');
+    expect(mark?.decls.get('background-image')).toBe(
+      'repeating-linear-gradient(180deg, transparent 0 3px, var(--cc-accent) 3px 6px)',
+    );
     expect(mark?.decls.get('background-repeat')).toBe('no-repeat');
     expect(mark?.decls.has('background-size')).toBe(false);
   });
@@ -158,11 +160,24 @@ describe('the copy / cut marquee still marches one 8px period clockwise', () => 
       layer.split(/\s+/).map((v) => (v === '0' ? 0 : v.endsWith('px') ? Number(v.slice(0, -2)) : v)),
     );
 
-  it('is drawn by the same rule for both marquees, untiled, four edges', () => {
+  it('is drawn by the same rule for both marquees, untiled, four edges, with cut warning override', () => {
     expect(marquee?.selector).toBe('.sg-marching-ants, .sg-cut-marquee');
     expect(splitTopLevel(marquee?.decls.get('background-image') ?? '', ',')).toHaveLength(4);
     expect(marquee?.decls.get('background-repeat')).toBe('no-repeat');
     expect(marquee?.decls.get('animation')).toBe('sg-ants 0.6s linear infinite');
+
+    const cutRule = RULES.find((r) => r.selector === '.sg-cut-marquee');
+    expect(cutRule?.decls.get('--sg-ants-color')).toBe('var(--cc-warning)');
+
+    for (const [sel, prop] of [
+      ['.sg-marquee-clip-top', '--sg-ants-top-h'],
+      ['.sg-marquee-clip-bottom', '--sg-ants-bottom-h'],
+      ['.sg-marquee-clip-left', '--sg-ants-left-w'],
+      ['.sg-marquee-clip-right', '--sg-ants-right-w'],
+    ] as const) {
+      const rule = RULES.find((r) => r.selector === sel);
+      expect(rule?.decls.get(prop), sel).toBe('0px');
+    }
   });
 
   it('moves top right, right down, bottom left and left up by exactly 8px a cycle', () => {

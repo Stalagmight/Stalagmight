@@ -267,7 +267,7 @@
   bottom: 3px;
   right: 0;
   width: 2px;
-  background-image: repeating-linear-gradient(0deg, var(--cc-accent) 0 3px, transparent 3px 6px);
+  background-image: repeating-linear-gradient(180deg, transparent 0 3px, var(--cc-accent) 3px 6px);
   background-repeat: no-repeat;
 }
 
