@@ -133,6 +133,22 @@ describe('colour-scale preview resolvers', () => {
     expect(palette.rgb).toHaveBeenCalledTimes(calls);
   });
 
+  it('retains the eight most recently used palettes even while older palettes stay reachable', () => {
+    const base = resolveChoice({ id: 'mpl.viridis', reversed: false }, 'depth', theme);
+    const palettes = Array.from({ length: 9 }, (_, i) => ({ ...base, key: `test-${i}` }));
+    const sample = (i: number) =>
+      makePreviewResolvers(data, depthCtx({ palette: palettes[i]!, scale: null })).fillForStation(0);
+    const first = sample(0);
+    const second = sample(1);
+    for (let i = 2; i < 8; i++) sample(i);
+    expect(sample(0)).toBe(first);
+    sample(8);
+    expect(sample(0)).toBe(first);
+    const rebaked = sample(1);
+    expect(rebaked).not.toBe(second);
+    expect(rebaked).toEqual(second);
+  });
+
   it('uses the exact resolvers outside depth / scaled-distance mode', () => {
     const ctx: DisplayColorContext = {
       showDepthGradient: false, depthRange: { min: -125, max: 0 }, themeColors: theme, showIssueSeverity: false,

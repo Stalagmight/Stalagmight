@@ -60,7 +60,11 @@ function ecefToGps(ecef: Ecef): { latitude: number; longitude: number } {
 let lastFrame: OriginFrame | undefined;
 
 function originFrame(origin: { latitude: number; longitude: number }): OriginFrame {
-  if (lastFrame?.latitude === origin.latitude && lastFrame.longitude === origin.longitude) return lastFrame;
+  if (
+    lastFrame &&
+    Object.is(lastFrame.latitude, origin.latitude) &&
+    Object.is(lastFrame.longitude, origin.longitude)
+  ) return lastFrame;
   const latRad = toRadians(origin.latitude);
   const lonRad = toRadians(origin.longitude);
   lastFrame = {
