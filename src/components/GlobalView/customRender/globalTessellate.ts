@@ -29,47 +29,56 @@ import { lngLatToMercator } from '../../Map/surveyLayer/mercatorCoords';
 import { packCssColor } from '../../Map/surveyLayer/customRender/colorPack';
 import { generateSystemColor, type SystemGeometry } from '../systemColor';
 
-/**
- * Extract unique station positions from a system's shots. Returns
- * `[lng, lat, allShotsReference]` per unique station; `allShotsReference` is
- * true when the station only ever appears on reference shots. Mirrors the stock
- * global build's station derivation (the shared single source of truth for both
- * the vector-tile path and the custom render path).
- */
-export function extractSystemStations(shots: GeometryShot[]): [number, number, boolean][] {
-  const stationCoords = new Map<string, [number, number]>();
-  const stationsWithNonReferenceShot = new Set<string>();
+type SystemStation = [lng: number, lat: number, allReference: boolean];
 
+/** Match toFixed(8) grouping, including the sign of a negative value that
+ *  rounds to zero. A product exactly at a half can have rounded there from
+ *  either side, so resolve that rare boundary with decimal rounding. */
+function coordinateKey(value: number): number {
+  const magnitude = Math.abs(value);
+  const scaled = magnitude * 1e8;
+  const rounded = scaled % 1 === 0.5
+    ? Math.round(Number(magnitude.toFixed(8)) * 1e8)
+    : Math.round(scaled);
+  return value < 0 ? -1 - rounded : rounded;
+}
+
+/** Preserve first-seen coordinates and order. A normal leg at either end
+ *  clears the reference-only flag of the entire station. */
+export function extractSystemStations(shots: GeometryShot[]): SystemStation[] {
+  const stations = new Map<number | string, SystemStation>();
+  // Pack two local 26-bit offsets exactly. Distant outliers use a pair key.
+  const range = 2 ** 25;
+  let originX = 0;
+  let originY = 0;
+  const visit = (point: readonly number[], normal: boolean): void => {
+    const [lng, lat] = point;
+    if (lng === undefined || lat === undefined) return;
+    const x = coordinateKey(lng);
+    const y = coordinateKey(lat);
+    if (!stations.size) {
+      originX = x;
+      originY = y;
+    }
+    const dx = x - originX;
+    const dy = y - originY;
+    const key = Math.abs(dx) < range && Math.abs(dy) < range
+      ? (dx + range) * (2 * range) + (dy + range)
+      : `${x},${y}`;
+    const station = stations.get(key);
+    if (!station) stations.set(key, [lng, lat, !normal]);
+    else if (normal) station[2] = false;
+  };
   for (const shot of shots) {
-    let fromKey: string | undefined;
-    let toKey: string | undefined;
-
-    if (shot.from.length >= 2) {
-      const fromX = shot.from[0];
-      const fromY = shot.from[1];
-      if (fromX === undefined || fromY === undefined) continue;
-      fromKey = `${fromX.toFixed(8)},${fromY.toFixed(8)}`;
-      if (!stationCoords.has(fromKey)) stationCoords.set(fromKey, [fromX, fromY]);
-    }
-    if (shot.to.length >= 2) {
-      const toX = shot.to[0];
-      const toY = shot.to[1];
-      if (toX === undefined || toY === undefined) continue;
-      toKey = `${toX.toFixed(8)},${toY.toFixed(8)}`;
-      if (!stationCoords.has(toKey)) stationCoords.set(toKey, [toX, toY]);
-    }
-
-    if (shot.kind === 'Normal') {
-      if (fromKey) stationsWithNonReferenceShot.add(fromKey);
-      if (toKey) stationsWithNonReferenceShot.add(toKey);
-    }
+    visit(shot.from, shot.kind === 'Normal');
+    visit(shot.to, shot.kind === 'Normal');
   }
+  return Array.from(stations.values());
+}
 
-  return Array.from(stationCoords.entries()).map(([key, coords]) => [
-    coords[0],
-    coords[1],
-    !stationsWithNonReferenceShot.has(key),
-  ]);
+/** Aligned by system position, even when two entries share a file path. */
+export function extractGlobalStations(systems: SystemGeometry[]): SystemStation[][] {
+  return systems.map((system) => extractSystemStations(system.geometry.shots));
 }
 
 /** GPU-ready shot-quad buffers for all systems. */
@@ -194,6 +203,7 @@ const CIRCLE_CY = [-1, -1, 1, 1];
 export function buildGlobalBuffers(
   systems: SystemGeometry[],
   opts: GlobalBuildOptions,
+  stations = extractGlobalStations(systems),
 ): GlobalBuildResult {
   const [anchorX, anchorY] = computeAnchor(systems);
   const systemIndex = new Map<string, number>();
@@ -216,17 +226,10 @@ export function buildGlobalBuffers(
     byteLength: 0,
   };
 
-  // Station quads are appended per system; the total is not known up front
-  // (dedup is per system), so collect into growable arrays then pack.
-  const centerList: number[] = [];
-  const fillList: number[] = [];
-  const allRefList: number[] = [];
-  const dimList: number[] = [];
-  const systemList: number[] = [];
-  const selectedList: number[] = [];
-
+  const circle = allocateCircles(stations.reduce((total, list) => total + list.length, 0));
+  let station = 0;
   let seg = 0;
-  for (const system of systems) {
+  for (const [index, system] of systems.entries()) {
     const filePath = system.metadata.file_path;
     let si = systemIndex.get(filePath);
     if (si === undefined) {
@@ -277,14 +280,32 @@ export function buildGlobalBuffers(
       seg++;
     }
 
-    for (const [lng, lat, allRef] of extractSystemStations(system.geometry.shots)) {
+    for (const [lng, lat, allRef] of stations[index]!) {
       const [mx, my] = lngLatToMercator(lng, lat);
-      centerList.push(mx - anchorX, my - anchorY);
-      fillList.push(cr, cg, cb, ca);
-      allRefList.push(allRef ? 1 : 0);
-      dimList.push(dim);
-      systemList.push(si);
-      selectedList.push(sel);
+      const base = station * 4;
+      for (let c = 0; c < 4; c++) {
+        const v = base + c;
+        circle.center[v * 2] = mx - anchorX;
+        circle.center[v * 2 + 1] = my - anchorY;
+        circle.corner[v * 2] = CIRCLE_CX[c]!;
+        circle.corner[v * 2 + 1] = CIRCLE_CY[c]!;
+        circle.fill[v * 4] = cr;
+        circle.fill[v * 4 + 1] = cg;
+        circle.fill[v * 4 + 2] = cb;
+        circle.fill[v * 4 + 3] = ca;
+        circle.allReference[v] = allRef ? 1 : 0;
+        circle.dim[v] = dim;
+        circle.system[v] = si;
+        circle.selected[v] = sel;
+      }
+      const io = station * 6;
+      circle.indices[io] = base;
+      circle.indices[io + 1] = base + 1;
+      circle.indices[io + 2] = base + 2;
+      circle.indices[io + 3] = base;
+      circle.indices[io + 4] = base + 2;
+      circle.indices[io + 5] = base + 3;
+      station++;
     }
   }
 
@@ -294,20 +315,10 @@ export function buildGlobalBuffers(
     line.dim.byteLength + line.system.byteLength + line.selected.byteLength +
     line.indices.byteLength;
 
-  const circle = packCircleBuffers(centerList, fillList, allRefList, dimList, systemList, selectedList);
   return { anchorX, anchorY, line, circle, systemIndex };
 }
 
-/** Expand the per-station scalar lists into interleaved quad buffers. */
-function packCircleBuffers(
-  centerList: number[],
-  fillList: number[],
-  allRefList: number[],
-  dimList: number[],
-  systemList: number[],
-  selectedList: number[],
-): GlobalCircleBuffers {
-  const stationCount = allRefList.length;
+function allocateCircles(stationCount: number): GlobalCircleBuffers {
   const verts = stationCount * 4;
   const center = new Float32Array(verts * 2);
   const corner = new Float32Array(verts * 2);
@@ -317,38 +328,6 @@ function packCircleBuffers(
   const system = new Float32Array(verts);
   const selected = new Float32Array(verts);
   const indices = new Uint32Array(stationCount * 6);
-
-  for (let s = 0; s < stationCount; s++) {
-    const cx = centerList[s * 2]!;
-    const cy = centerList[s * 2 + 1]!;
-    const fr = fillList[s * 4]!;
-    const fg = fillList[s * 4 + 1]!;
-    const fb = fillList[s * 4 + 2]!;
-    const fa = fillList[s * 4 + 3]!;
-    const base = s * 4;
-    for (let c = 0; c < 4; c++) {
-      const v = base + c;
-      center[v * 2] = cx;
-      center[v * 2 + 1] = cy;
-      corner[v * 2] = CIRCLE_CX[c]!;
-      corner[v * 2 + 1] = CIRCLE_CY[c]!;
-      fill[v * 4] = fr;
-      fill[v * 4 + 1] = fg;
-      fill[v * 4 + 2] = fb;
-      fill[v * 4 + 3] = fa;
-      allReference[v] = allRefList[s]!;
-      dim[v] = dimList[s]!;
-      system[v] = systemList[s]!;
-      selected[v] = selectedList[s]!;
-    }
-    const io = s * 6;
-    indices[io] = base;
-    indices[io + 1] = base + 1;
-    indices[io + 2] = base + 2;
-    indices[io + 3] = base;
-    indices[io + 4] = base + 2;
-    indices[io + 5] = base + 3;
-  }
 
   const byteLength =
     center.byteLength + corner.byteLength + fill.byteLength + allReference.byteLength +

@@ -57,6 +57,22 @@ const systemB = makeSystem('b.tml', 'Bravo', [
 const NO_OPTS = { searchTerm: null, selectedIds: new Set<string>() };
 
 describe('extractSystemStations', () => {
+  it('matches decimal keys at ties, signed zero, and distant coordinates', () => {
+    const values = [0, -0, -1e-10, 1e-10, 1.000000005, 1.00000001, -1.000000005, -1, 180, -180];
+    for (let i = 0; i < 200; i++) values.push(-87 + i * 1e-8 + 5e-9, -87 + i * 1e-8);
+    const shots = values.map((x, i) => shot([x, 21], [0, 21], i % 2 ? 'Normal' : 'Reference'));
+    const expected = new Map<string, [number, number, boolean]>();
+    for (const leg of shots) {
+      for (const point of [leg.from, leg.to]) {
+        const key = point.map((n) => n.toFixed(8)).join(',');
+        const first = expected.get(key);
+        if (!first) expected.set(key, [point[0]!, point[1]!, leg.kind !== 'Normal']);
+        else if (leg.kind === 'Normal') first[2] = false;
+      }
+    }
+    expect(extractSystemStations(shots)).toEqual([...expected.values()]);
+  });
+
   it('dedups stations and flags reference-only ones', () => {
     const stations = extractSystemStations(systemB.geometry.shots);
     expect(stations).toHaveLength(3);

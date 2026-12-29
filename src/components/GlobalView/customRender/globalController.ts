@@ -28,6 +28,7 @@ import {
 } from '../../Map/surveyLayer/customRender/styleRestore';
 import {
   buildGlobalBuffers,
+  extractGlobalStations,
   recomputeDimFlags,
   recomputeSelectedFlags,
   type GlobalBuildResult,
@@ -132,9 +133,10 @@ export class GlobalCustomController {
     if (this.fatal) return;
     this.systems = systems;
     this.metadataById = new Map(systems.map((s) => [s.metadata.file_path, s.metadata]));
-    this.hitIndex = new GlobalHitIndex(systems);
+    const stations = extractGlobalStations(systems);
+    this.hitIndex = new GlobalHitIndex(systems, stations);
 
-    const data = this.buildData();
+    const data = this.buildData(stations);
     if (!this.active) this.enable(data);
     else this.layer?.update(data);
   }
@@ -145,11 +147,11 @@ export class GlobalCustomController {
     if (this.active) this.sync(this.systems);
   }
 
-  private buildData(): GlobalCustomRenderData {
+  private buildData(stations: ReturnType<typeof extractGlobalStations>): GlobalCustomRenderData {
     const build = buildGlobalBuffers(this.systems, {
       searchTerm: this.searchTerm,
       selectedIds: this.selectedIds,
-    });
+    }, stations);
     this.build = build;
     const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
     const data: GlobalCustomRenderData = {
