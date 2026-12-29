@@ -733,6 +733,7 @@ export function shadowedByKind(
   const step = input.step && input.step > 0 ? input.step : REVEAL_LADDER_STEP;
   const start = LABEL_KIND_STYLE[kind].minzoom;
   const end = input.buildZoom + (input.slack ?? EMIT_SLACK);
+  if (end + 1e-9 < start) return out;
   const zoom = start + Math.floor((end - start) / step + 1e-9) * step;
   const worldPixelScale = input.worldPixelScale * 2 ** (zoom - input.buildZoom);
   const cellSize = input.cellSize && input.cellSize > 0 ? input.cellSize : DEFAULT_CELL_PX;

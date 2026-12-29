@@ -143,7 +143,7 @@ export class DragGhostController {
     if (!layer) return;
     if (this.mode !== 'custom') {
       // A worker restart can drop the idle layer without running onRemove.
-      if (!this.map.getLayer(layer.id)) this.removeLayer();
+      if (!this.map.getLayer?.(layer.id)) this.removeLayer();
       return;
     }
     if (!reAddCustomLayer(this.map, layer)) {
@@ -185,7 +185,7 @@ export class DragGhostController {
   private startCustom(set: DragPreviewSet): boolean {
     try {
       const data = this.opts.ghostData(set);
-      if (this.layer && !this.map.getLayer(this.layerId)) this.removeLayer();
+      if (this.layer && !this.map.getLayer?.(this.layerId)) this.removeLayer();
       if (this.layer) {
         // Labels may have been added above the idle ghost between drags.
         this.map.moveLayer?.(this.layerId);

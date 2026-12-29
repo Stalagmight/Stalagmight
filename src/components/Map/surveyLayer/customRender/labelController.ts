@@ -555,9 +555,9 @@ export class SurveyLabelController {
     }
     this.visibilityRebuildQueued = true;
     queueMicrotask(() => {
-      if (this.visibilityRebuildQueued && !this.destroyed) {
-        this.rebuildViewport();
-      }
+      if (!this.visibilityRebuildQueued) return;
+      this.visibilityRebuildQueued = false;
+      if (!this.destroyed) this.rebuildViewport();
     });
   }
 

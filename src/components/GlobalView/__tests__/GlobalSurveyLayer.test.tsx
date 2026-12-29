@@ -39,7 +39,8 @@ function setup() {
     getPitch: () => 0,
   } as unknown as MaplibreMap;
   const onSystemHover = vi.fn();
-  const layer = new GlobalSurveyLayer(map, { onSystemHover });
+  const onSystemContextMenu = vi.fn();
+  const layer = new GlobalSurveyLayer(map, { onSystemHover, onSystemContextMenu });
   const tooltip = container.querySelector('.globalview-survey-tooltip')!;
   const move = (x: number) => handlers.get('mousemove')!({
     point: { x, y: 1 }, originalEvent: new MouseEvent('mousemove', { clientX: x }),
@@ -85,15 +86,20 @@ describe('GlobalSurveyLayer hover', () => {
     layer.destroy();
   });
 
-  it('cancels a pending pick on leave and on teardown', () => {
-    const { layer, canvas, frames, move, flush } = setup();
+  it('cancels a pending pick on leave, contextmenu, and teardown', () => {
+    const { layer, canvas, frames, move, flush, onSystemHover } = setup();
     move(30);
     canvas.dispatchEvent(new MouseEvent('mouseleave'));
     expect(frames.size).toBe(0);
+    move(51);
+    canvas.dispatchEvent(new MouseEvent('contextmenu', { clientX: 51, clientY: 10 }));
+    expect(frames.size).toBe(0);
+    flush();
+    expect(onSystemHover).not.toHaveBeenCalled();
     move(50);
     layer.destroy();
     expect(frames.size).toBe(0);
     flush();
-    expect(pick).not.toHaveBeenCalled();
+    expect(pick).toHaveBeenCalledTimes(1); // contextmenu pick only
   });
 });

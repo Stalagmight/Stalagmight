@@ -240,8 +240,9 @@ export default class GlobalSurveyLayer {
       if (hit) {
         // Prevent default browser context menu when we handle the event
         e.preventDefault();
-        // Hide tooltip while context menu is open
+        // Hide tooltip and cancel any queued hover pick while context menu is open
         this.contextMenuOpen = true;
+        this.cancelHover();
         this.hideTooltip();
         this.callbacks.onSystemContextMenu(hit.systemId, e);
       }
@@ -260,6 +261,7 @@ export default class GlobalSurveyLayer {
         // Empty map under the finger: no menu, so nothing to swallow the tap for.
         if (!hit) return false;
         this.contextMenuOpen = true;
+        this.cancelHover();
         this.hideTooltip();
         const fakeEvent = new MouseEvent('contextmenu', {
           clientX: pressPoint.clientX,
