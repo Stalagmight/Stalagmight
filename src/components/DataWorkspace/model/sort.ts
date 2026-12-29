@@ -19,6 +19,21 @@ function makeCollator(locale: string): Intl.Collator {
   }
 }
 
+/** Decimal recovery maps each stored float back to a number that rounds
+ *  to that same float. Their ordering is identical. Pins, however, are
+ *  already decimal values and must compare in that domain. */
+function sortMeasurements(rows: readonly DataEntityRow[], values: Float32Array, sign: number): DataEntityRow[] {
+  const measured: DataEntityRow[] = [];
+  const empty: DataEntityRow[] = [];
+  for (const row of rows) {
+    if (row.kind === 'shot' && Number.isFinite(values[row.g])) measured.push(row);
+    else empty.push(row);
+  }
+  measured.sort((a, b) => sign * (values[a.g]! - values[b.g]!) || a.order - b.order);
+  empty.sort((a, b) => a.order - b.order);
+  return measured.concat(empty);
+}
+
 /** 0 = number, 1 = text, 2 = empty. */
 type Rank = 0 | 1 | 2;
 
@@ -30,6 +45,10 @@ export function sortRows(
   /** Values to sort some rows by instead of the ones they hold now. */
   pins?: ReadonlyMap<string, { value: number | string | null }>,
 ): DataEntityRow[] {
+  const sign = dir === 'asc' ? 1 : -1;
+  const raw = !pins?.size && col.shotValues?.(ctx);
+  if (raw) return sortMeasurements(rows, raw, sign);
+
   const n = rows.length;
   const ranks = new Uint8Array(n);
   const nums = new Float64Array(n);
@@ -48,8 +67,8 @@ export function sortRows(
     } else ranks[i] = 2;
   }
   const collator = makeCollator(ctx.locale);
-  const sign = dir === 'asc' ? 1 : -1;
-  const idx = Array.from({ length: n }, (_, i) => i);
+  const idx: number[] = [];
+  for (let i = 0; i < n; i++) idx.push(i);
   idx.sort((a, b) => {
     const ra = ranks[a] as Rank;
     const rb = ranks[b] as Rank;

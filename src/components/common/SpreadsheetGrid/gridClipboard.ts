@@ -45,6 +45,22 @@ const UNICODE_MINUS_RE = /[\u2212\uFE63\uFF0D]/g;
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+const patterns = new Map<string, { decimal: string; grouped: RegExp; stripGroup: RegExp }>();
+
+function numberPatterns(locale: string) {
+  const cached = patterns.get(locale);
+  if (cached) return cached;
+  const { decimal, group } = getLocaleSeparators(locale);
+  // Space-like group separators (fr-FR uses NBSP / narrow NBSP) accept any space.
+  const groupPat = /^\s$/.test(group) ? SPACE_CLASS : escapeRegExp(group);
+  const grouped = new RegExp(
+    `^[+-]?\\d{1,3}(?:${groupPat}\\d{3})+(?:${escapeRegExp(decimal)}\\d+)?$`
+  );
+  const result = { decimal, grouped, stripGroup: new RegExp(groupPat, 'g') };
+  patterns.set(locale, result);
+  return result;
+}
+
 /**
  * Parse a typed/pasted string into a number using the active locale's
  * separators. Returns `undefined` when the input is empty or not a finite
@@ -66,20 +82,15 @@ export function parseLocaleNumber(raw: string, locale: string): number | undefin
   // parse back.
   const s = raw.trim().replace(UNICODE_MINUS_RE, '-');
   if (s === '') return undefined;
-  const { decimal, group } = getLocaleSeparators(locale);
-  // Space-like group separators (fr-FR uses NBSP / narrow NBSP) accept any space.
-  const groupPat = /^\s$/.test(group) ? SPACE_CLASS : escapeRegExp(group);
-  const grouped = new RegExp(
-    `^[+-]?\\d{1,3}(?:${groupPat}\\d{3})+(?:${escapeRegExp(decimal)}\\d+)?$`
-  );
+  const { decimal, grouped, stripGroup } = numberPatterns(locale);
   if (grouped.test(s)) {
-    let normalized = s.replace(new RegExp(groupPat, 'g'), '');
-    if (decimal !== '.') normalized = normalized.split(decimal).join('.');
+    let normalized = s.replace(stripGroup, '');
+    if (decimal !== '.') normalized = normalized.replace(decimal, '.');
     const n = Number(normalized);
     if (Number.isFinite(n)) return n;
   }
   // Ungrouped: swap a single locale decimal separator to '.'.
-  if (decimal !== '.' && s.split(decimal).length === 2) {
+  if (decimal !== '.' && s.includes(decimal)) {
     const n = Number(s.replace(decimal, '.'));
     if (Number.isFinite(n)) return n;
   }

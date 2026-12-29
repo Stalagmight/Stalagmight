@@ -211,6 +211,8 @@ export interface DataColumnDef extends DataColumnMeta {
   /** Raw value for sort / filter: a number, a string, or null when empty /
    *  not applicable. Numbers stay numbers (sort numerically). */
   value(row: DataEntityRow, ctx: DataModelCtx): number | string | null;
+  /** Direct float32 storage for a shot measurement, when its order agrees with value(). */
+  shotValues?(ctx: DataModelCtx): Float32Array;
   /** Display text. This is what the cell shows AND what search matches, so the
    *  two can never disagree. '' when empty or not applicable. */
   text(row: DataEntityRow, ctx: DataModelCtx): string;

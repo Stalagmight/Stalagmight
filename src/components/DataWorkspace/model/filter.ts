@@ -144,10 +144,24 @@ export function compileCondition(cond: FilterCondition, col: DataColumnDef, ctx:
     const target = parseLocaleNumber(cond.value, ctx.locale)!;
     const targetDecimals = minimalDecimals(target);
     const { decimal } = getLocaleSeparators(ctx.locale);
+    // Even at zero decimals, values more than a unit apart cannot round
+    // together. Compare in storage precision first: f32() round-trips to
+    // exactly this slot, so only readings near the boundary need formatting.
+    const raw = col.shotValues?.(ctx);
+    const lower = Math.fround(target - 1);
+    const upper = Math.fround(target + 1);
     /** -1 / 0 / 1 against the target at the comparison precision; null = no value. */
     const cmp = (row: DataEntityRow): number | null => {
+      if (raw && row.kind === 'shot') {
+        const slot = raw[row.g]!;
+        if (!Number.isFinite(slot)) return null;
+        if (slot < lower) return -1;
+        if (slot > upper) return 1;
+      }
       const v = col.value(row, ctx);
       if (typeof v !== 'number' || !Number.isFinite(v)) return null;
+      if (v === target) return 0;
+      if (Math.abs(v - target) > 1) return v > target ? 1 : -1;
       const scale = 10 ** Math.max(shownDecimals(col.text(row, ctx), decimal), targetDecimals);
       const a = roundHalfAway(v * scale);
       const b = roundHalfAway(target * scale);
@@ -379,7 +393,7 @@ export function runFilters(
 
   return {
     verdicts,
-    rowsPassing: (held) => rowsPassing(rows, filters, scope, held, groups.shot.length > 0, groups.station.length > 0),
+    rowsPassing: (held) => rowsPassing(rows, ctx, filters, scope, held, groups.shot.length > 0, groups.station.length > 0),
     failingColumns,
   };
 }
@@ -387,6 +401,7 @@ export function runFilters(
 /** Project the rows' own verdicts onto their neighbours (see the header). */
 function rowsPassing(
   rows: readonly StoredRow[],
+  ctx: DataModelCtx,
   filters: FilterState,
   scope: ReturnType<typeof resolveScope> | null,
   verdicts: Uint8Array,
@@ -403,20 +418,18 @@ function rowsPassing(
   const shotOwn = new Map<number, Uint8Array>();
   const stationOwn = new Map<number, Uint8Array>();
   if (shotOnly || stationOnly) {
-    const maxShot = new Map<number, number>();
-    const maxStation = new Map<number, number>();
-    for (const row of rows) {
-      if (row.kind === 'shot') maxShot.set(row.lineId, Math.max(maxShot.get(row.lineId) ?? -1, row.shotIndex));
-      else if (row.kind === 'station')
-        maxStation.set(row.lineId, Math.max(maxStation.get(row.lineId) ?? -1, row.stationIndex));
-    }
-    for (const [sid, max] of maxShot) shotOwn.set(sid, new Uint8Array(max + 1));
-    for (const [sid, max] of maxStation) stationOwn.set(sid, new Uint8Array(max + 2));
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!;
       if ((verdicts[i]! & OWN_HOLDS) === 0) continue;
-      if (row.kind === 'shot') shotOwn.get(row.lineId)![row.shotIndex] = 1;
-      else if (row.kind === 'station') stationOwn.get(row.lineId)![row.stationIndex] = 1;
+      if (row.kind === 'shot' && shotOnly) {
+        let shots = shotOwn.get(row.lineId);
+        if (!shots) shotOwn.set(row.lineId, (shots = new Uint8Array(ctx.linesById.get(row.lineId)!.shotCount)));
+        shots[row.shotIndex] = 1;
+      } else if (row.kind === 'station' && stationOnly) {
+        let stations = stationOwn.get(row.lineId);
+        if (!stations) stationOwn.set(row.lineId, (stations = new Uint8Array(ctx.linesById.get(row.lineId)!.shotCount + 1)));
+        stations[row.stationIndex] = 1;
+      }
     }
   }
 

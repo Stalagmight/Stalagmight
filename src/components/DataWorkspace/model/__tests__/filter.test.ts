@@ -4,6 +4,8 @@ import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS } from '../../store';
 import { DATA_COLUMN_BY_KEY } from '../../columnsMeta';
 import type { DataColumnDef, DataModelCtx, StoredRow, FilterCondition, FilterState } from '../../types';
 import { makeColumns, makeCtx, makeData, makeRows, warning, type LineSeed } from './fixtures';
+import { buildColumnDefs } from '../columns';
+import { sortRows } from '../sort';
 import { linesOnly } from '../lineScope';
 
 const LINES: LineSeed[] = [
@@ -343,5 +345,37 @@ describe('conditionProblem / opsForValueType', () => {
     expect(opsForValueType('text')).not.toContain('gt');
     expect(opsForValueType('date')).toContain('lt');
     expect(opsForValueType('enum')).toEqual(['eq', 'neq', 'empty', 'notEmpty']);
+  });
+});
+
+describe('float32 measurement comparisons', () => {
+  const values = [10.4, 10.04, 10.4, 0.001, 3.25, -3.25, 0, 9.96, NaN, 123.45];
+  const data = makeData([{ id: 1, name: 'L', shots: values.map((length) => ({ length })) }]);
+  const rows = makeRows(data).filter((r) => r.kind !== 'line');
+  const length = buildColumnDefs().find((col) => col.key === 'length')!;
+
+  it('uses the displayed precision near a boundary, including tiny lengths and negative halves', () => {
+    const ctx = makeCtx(data, { precision: 1 });
+    const pick = (target: string) => {
+      const match = compileCondition(cond('length', 'eq', target), length, ctx)!;
+      return rows.filter(match).map((row) => row.g);
+    };
+    expect(pick('10.4')).toEqual([0, 2]);
+    expect(pick('10')).toEqual([1, 7]);
+    expect(pick('10.04')).toEqual([1]);
+    expect(pick('0')).toEqual([6]);
+    expect(pick('-3.3')).toEqual([5]);
+  });
+
+  it('sorts raw readings with the same ties, blanks and pinned decimals as the column values', () => {
+    const ctx = makeCtx(data);
+    const ordinary = { ...length };
+    delete ordinary.shotValues;
+    const pins = new Map([['sh:1:100002', { value: 10.4 }]]);
+    for (const dir of ['asc', 'desc'] as const) {
+      for (const held of [undefined, pins]) {
+        expect(sortRows(rows, length, dir, ctx, held)).toEqual(sortRows(rows, ordinary, dir, ctx, held));
+      }
+    }
   });
 });
