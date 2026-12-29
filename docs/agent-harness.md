@@ -501,11 +501,11 @@ back to back on one session.
 | `seed-large-project` | A fractal fixture opens cleanly into a multi-line single-system view. |
 | `undo-redo-churn` | Create N lines, undo N + redo N; the cheap state signature returns to baseline. |
 | `undo-redo-fuzz` | Seeded random mutations interleaved with random undo/redo walks; an EXACT normalized `get_project_state` roundtrip at every history depth (see below). |
-| `undo-persistence-fuzz` | Builds an undo stack across a fixed multi-command coverage plan (keyed to the historical `UndoData`-era command map), saves/closes/reopens it, then walks the whole RESTORED history down and back up (see below). |
+| `undo-persistence-fuzz` | Builds an undo stack covering every live `HistoryEntry` / `Changeset` shape and command category, inspects the saved `.stalx` v2 `history` JSON on disk, saves/closes/reopens it, then walks the whole RESTORED history down and back up (see below). |
 | `dialog-cycling` | Opening/closing dialogs leaves no residue and no DOM growth. |
 | `tool-switch-spam` | `activeTool` tracks every switch. |
 | `map-storm` | A seeded `jumpTo` barrage does not stall the main thread. |
-| `save-under-churn` | Mutate+save leaves `isDirty=false`, checks for leftover `*.stalx.tmp` (known gap, #890: does not match the unique `<prefix>.<pid>.<seq>.<rand>.tmp` names of the current atomic writer), and reopens clean. |
+| `save-under-churn` | Mutate+save leaves `isDirty=false`, checks for leftover staging temp files via `isLeftoverTempName` (unique `<prefix>.<pid>.<seq>.<rand>.tmp`, legacy `*.stalx.tmp`, export/SpeleoDB/restore staging files), and reopens clean. |
 | `import-repeatedly` | Re-importing a `.tml` keeps the undo stack at or under 100. |
 | `import-dialog-fuzz` | Generates DMP/Ariane/Compass/Walls/GPX files and walks the real import UI at random; per-step coherence plus a per-flow undo-roundtrip / residue / accounting / receipt / temp-file contract (see below). |
 | `export-roundtrip-fuzz` | Exports every format through the Export workspace panel and the raw store action at hostile destination paths; file/result agreement, refusal parity, a svg/png/pdf differential, byte identity, round-trip convergence, shot survival, and every way out of the workspace returning to the mode it was entered from (see below). |
@@ -769,20 +769,22 @@ purpose rather than by luck.
 
 Every iteration is one complete, independent cycle:
 
-1. open a fresh copy of the fixture with its persisted undo history stripped;
+1. open a fresh copy of the fixture with its persisted undo history stripped
+   (temporarily raising `undo_persist_limit` when needed so the whole coverage
+   plan fits on disk, and restoring it in `finally`);
 2. run a fixed COVERAGE PLAN (`undoPersistenceCoverage.ts`) whose targets and
-   values are seeded but whose SET and ORDER are not. **Staleness note (#890)**: the
-   live Rust backend replaced per-command `UndoData` enum variants with a single
-   uniform `HistoryEntry` / `Changeset` model (`core/undo.rs`,
-   `models/src/survey/changeset/entry.rs`), while `undoPersistenceCoverage.ts`
-   still retains its historical `UndoData`-era command-type mapping; its
-   "variant coverage" check therefore exercises that broad set of command types
-   across save/reopen, but does **not** establish exhaustive coverage of all
-   live `HistoryEntry` / `Changeset` shapes;
+   values are seeded but whose SET and ORDER are not, covering every reachable
+   live `HistoryEntry` / `Changeset` wire shape and command category
+   (`line_structure`, `line_metadata`, `shot_structure`, `shot_edit`,
+   `station_topology`, `station_metadata`, `loop_closure`, `zero_datum`,
+   `placement_move`, `cave_section`, `project_settings`, `batch`);
 3. assert the shot ids really have diverged from positional order (the collision
    precondition), rather than assuming the plan produced it;
 4. undo a few entries so the REDO stack is non-empty at save time;
-5. save, close, reopen - both stack lengths must come back exactly; and
+5. save, assert no leftover staging temp files remain beside the file, white-box
+   inspect the saved `.stalx` v2 `history.{undo,redo}` JSON on disk
+   (`e2e/agent/lib/persistedHistory.ts`), then close and reopen - both stack
+   lengths and `commandType` sequences must come back identical; and
 6. unwind through every restored undo entry to depth 0, then redo back to the
    top, **through the restored redo entries**, which nothing else in the harness
    had ever exercised.
@@ -794,16 +796,31 @@ acted as a wall hiding stale-id bugs beneath it, so putting snapshot-pair
 commands low and id-bearing entries contiguous at the top exposed two defects on
 the third iteration. On the current changeset engine, every entry is a uniform
 `HistoryEntry` with uuid-keyed shot runs, so that wall no longer exists, though
-the scenario keeps the same step ordering.
+the scenario keeps the diverged-id shot block at the top so the reload lands
+inside it.
 
-Beyond the main fuzzer's three oracles it adds two of its own: COVERAGE (every
-restored entry's `commandType` must be recognized by the historical
-`VARIANT_BY_COMMAND_TYPE` table, and on full non-replay runs every guaranteed
-historical variant group must appear on the RESTORED stack - note several
-commands map to `Delta`, and shrinker replay skips the guarantee) and STACK
-SURVIVAL (both lengths must equal what they were at save time). The harness
-still reports legacy `ProjectSnapshotPair` once per run as out of scope from
-the pre-changeset mapping.
+Beyond the main fuzzer's oracles it adds three of its own:
+- **Wire inspection + live shape coverage**: parses the saved `.stalx` v2
+  `history` JSON directly (`inspectPersistedHistoryFile`) to assert valid entry
+  versions (`v: 2|3`), non-empty `ops`, zero structural wire issues, and (on
+  full non-replay runs) the presence of every guaranteed `HistoryEntry` /
+  `Changeset` shape (`entry:v3-label-parts`, `entry:refs`,
+  `entry:recorded-preview`, `ops:project.{name,settings}`,
+  `ops:stations.{add,del,name,comment,archived}`, `ops:order`,
+  `ops:lines.{create,delete,meta,meta.sec}`,
+  `ops:shots.{rows,copy-forward,copy-edits,copy-reversed}`, `ops:datums`,
+  `ops:placements`, `ops:sections`, `ops:counters`, `ops:credits`, plus
+  topology-dependent `ops:closures`). `Changeset` fields owned outside
+  in-session editing (`project.location`, `project.created`,
+  `stations.external`, legacy migrated `lines[].meta.hand`, `file_hashes`,
+  `line_hashes`) are logged once per run as out of scope.
+- **Command-category coverage**: every restored entry's `commandType` must
+  match the persisted `.stalx` `k` sequence and be recognized by
+  `CATEGORY_BY_COMMAND_TYPE` (pinned by `persistedHistory.test.ts` against
+  every undoable arm of `src-tauri/crates/core/src/core/undo/history_item.rs::command_kind`),
+  and on full non-replay runs every guaranteed category must appear.
+- **Stack survival**: both restored stack lengths must equal what they were at
+  save time.
 
 | Env var | Effect |
 |---|---|
@@ -1293,11 +1310,14 @@ consumed, which is what resolves it there.)
   lines since an internal cursor. A `dropped`/`ring-overflow` warning means the
   500-entry ring rotated past the cursor.
 - **Full sweep** (`check_problems`): cheap sweep plus leftover write-staging
-  files (`*.stalx.tmp`, `*.download.tmp`, `*.vacuum.tmp` via
-  `isLeftoverTempName` in `e2e/agent/lib/oracles.ts` - **known coverage gap,
-  #890**: like `saveUnderChurn.ts`, this suffix allowlist misses the unique
-  `<prefix>.<pid>.<seq>.<rand>.tmp` staging names written by the current
-  `stalx_v2::write_atomic_slices` writer) beside `projectStore.projectPath`,
+  files beside `projectStore.project.file_path` via `isLeftoverTempName` in
+  `e2e/agent/lib/oracles.ts` (matching `stalx_v2::write_atomic_slices` unique
+  `<prefix>.<pid>.<seq>.<8hex>.tmp` siblings including 255-byte-clamped names,
+  legacy `*.stalx.tmp` / `*.download.tmp` / `*.vacuum.tmp`, export staging
+  `.<name>.<uuid32>.stalagmight-export.tmp`, SpeleoDB `owner.json.tmp` and
+  `.speleodb-push-*.stalx`, backup-restore `.restore-*` / `.previous-*`
+  staging siblings, and `-(journal|wal|shm).set-aside` parked sidecars while
+  ignoring unrelated `scratch.tmp` files),
   `get_memory_stats` vs a session baseline (total RSS > baseline*1.5 + 300MB =
   warning, with per-process breakdown), and a read-only responsiveness probe (a
   hung IPC = possible command-lock deadlock, fatal).

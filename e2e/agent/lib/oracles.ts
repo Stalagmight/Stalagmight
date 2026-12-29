@@ -66,67 +66,86 @@ export function newOracleState(): OracleState {
 }
 
 /**
- * Suffixes of the write-staging files that a crashed/aborted write can strand
- * beside the project. Every producer of one belongs here:
+ * Leftover write-staging filenames that a crashed or aborted write can strand
+ * beside a project. Every producer that stages into the project directory
+ * belongs here:
  *
- *  - `.stalx.tmp`        - the atomic `.stalx` v2 write
- *    (`persistence::stalx_v2::write_atomic`), `<file>.tmp`: every save, Save a
- *    Copy, salvage and SpeleoDB copy goes through it.
- *  - `.download.tmp`     - 0.6.0's SpeleoDB dump extract, which appended to the
- *    WHOLE file name, so an open remote project staged at
- *    `project.stalx.download.tmp` - a name that does not end in `.stalx.tmp`,
- *    and in exactly the directory this oracle scans (an open SpeleoDB
- *    project's path IS `<cache>/speleodb/<uuid>/project.stalx`).
- *  - `.vacuum.tmp`       - 0.6.0's push snapshot, a SQLite `VACUUM INTO`
- *    staged at `snapshot.stalx.vacuum.tmp` in that same directory.
+ *  - `stalx_v2::write_atomic_slices` (`crates/persistence/src/persistence/stalx_v2/atomic.rs`):
+ *    - current unique sibling: `<prefix>.<pid>.<seq>.<8-lowercase-hex>.tmp`
+ *      clamped to `MAX_COMPONENT_BYTES = 255` UTF-8 bytes (for long filenames,
+ *      `<prefix>` is truncated at a UTF-8 boundary before `.stalx`), matching
+ *      the exact canonical decimal u32 PID, decimal u64 sequence, and 8
+ *      lowercase hex digits that `sweep_stale_temps` validates;
+ *    - legacy recovery name: `<name>.stalx.tmp`.
+ *  - `export::atomic_write::write_atomic` (`crates/export/src/export/atomic_write.rs`):
+ *    `.<name>.<32-lowercase-hex-uuid>.stalagmight-export.tmp`, staged beside
+ *    the export target (which may be the project directory).
+ *  - `speleodb_cached::write_owner_for` (`crates/core/src/core/state/speleodb_cached.rs`):
+ *    `owner.json.tmp`, staged inside `<cache>/speleodb/<uuid>/` right beside
+ *    `project.stalx`.
+ *  - `speleodb_push::write_push_snapshot` (`crates/core/src/core/state/speleodb_push.rs`):
+ *    `.speleodb-push-<6-alnum>.stalx`, staged in the project's cache directory.
+ *  - `project_restore` (`crates/core/src/core/state/project_restore.rs`):
+ *    `.<prefix>.restore-<6-alnum>.stalx` and `.<prefix>.previous-<6-alnum>`,
+ *    staged beside the project during backup restoration (`stage_from`, `park`).
+ *  - `SetAsideSidecars` (`crates/core/src/core/state/speleodb_sidecars.rs`):
+ *    `<prefix>-(journal|wal|shm).set-aside`, parked SQLite sidecars during
+ *    SpeleoDB cache install and backup restore.
+ *  - Legacy 0.6.0 SpeleoDB suffixes (retained for regression detection):
+ *    `*.download.tmp` (dump extract) and `*.vacuum.tmp` (SQLite `VACUUM INTO`).
  *
- * The last two have no producer in this build (the native transfer and the
- * v2 file replaced both); they stay listed, so a regression back to either, or
- * a leftover reaching a run's project folder, is still reported.
- *
- * Note the app's own recovery scanner (`commands/recovery.rs`) treats ANY trailing
- * `.tmp` as leftover, so it needs no such list; this narrower allowlist is the
- * harness's alone, and is the only one that can silently fall behind a producer.
- *
- * ## EXPORTS ADD NOTHING HERE, because no export stages
- *
- * Audited for `export-roundtrip-fuzz` (wave 4), since a leaked staging file is
- * exactly what a fuzzer that aims exports at hostile paths would produce. Every
- * export writer opens the DESTINATION and writes into it, so a failure mid-write
- * leaves a TRUNCATED artifact at the real path rather than a `.tmp` beside it -
- * which is why `exportOracles.ts`'s X1 checks the destination's own size and
- * shape and does not look for a staging suffix that cannot exist:
- *
- *   export/csv.rs:9        `std::fs::File::create(path)`, unbuffered `writeln!`
- *                          per row, no flush, no rename
- *   export/json.rs:14      `std::fs::write(path, json)`
- *   export/tml.rs:275,276  `std::fs::write(path, xml)` (TMLU, and the
- *                          any-other-extension fallback)
- *   export/tml.rs:460      `std::fs::File::create(path)` -> `ZipWriter` (TML)
- *   export/image.rs:400    `std::fs::write(path, svg)`
- *   export/image.rs:443    `pixmap.save_png(path)`
- *   export/image.rs:469    `std::fs::write(path, pdf)`
- *   commands/export.rs:441 `std::fs::write(&path, rendered)` (dive profile,
- *                          both wire formats)
- *
- * Functions read and confirmed staging-free: `export::csv::export_csv`,
- * `export::json::export_json`, `export::tml::{export_tml, export_with_profile,
- * write_output, write_zip}`, `export::image::{export_image,
- * export_image_with_stations, export_svg, export_png, export_pdf}`,
- * `commands::export::export_dive_profile`. `commands::export::preview_svg_export`
- * writes no file at all.
- *
- * So a `.tmp` seen during an export run belongs to a SAVE, not to the export -
- * `write_atomic` (`.stalx.tmp`, for the save, Merge and every other project
- * write) - and the suffixes below already cover it. This paragraph is the record that
- * the question was asked; if an export ever grows a staging write, its suffix
- * goes in the list and this note comes out.
+ * Unrelated `.tmp` files such as `scratch.tmp`, `backup.123.tmp`, or
+ * `notes.json.tmp` are deliberately ignored so user files in the same folder
+ * never trigger false positives.
  */
 const LEFTOVER_TEMP_SUFFIXES = ['.stalx.tmp', '.download.tmp', '.vacuum.tmp'] as const;
 
+const MAX_ATOMIC_COMPONENT_BYTES = 255;
+const MAX_U32 = 0xffff_ffff;
+const MAX_U64 = 0xffff_ffff_ffff_ffffn;
+
+/**
+ * Matches `stalx_v2::atomic::unique_temp_path`:
+ * `<non-empty-prefix>.<pid>.<seq>.<rand_tag:08x>.tmp` with canonical decimal
+ * u32 PID, canonical decimal u64 seq, and 8 lowercase hex digits.
+ * Uses `/s` (`dotAll`) so POSIX filenames containing newlines cannot bypass it.
+ */
+const UNIQUE_ATOMIC_TEMP_RE = /^.+\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,19})\.([0-9a-f]{8})\.tmp$/s;
+
+/** Matches `export::atomic_write::temp_path_for`: `.<name>.<uuid32>.stalagmight-export.tmp`. */
+const EXPORT_ATOMIC_TEMP_RE = /^\..+\.[0-9a-f]{32}\.stalagmight-export\.tmp$/s;
+
+/** Matches `speleodb_push::write_push_snapshot`: `.speleodb-push-XXXXXX.stalx`. */
+const SPELEODB_PUSH_TEMP_RE = /^\.speleodb-push-[A-Za-z0-9]{6}\.stalx$/;
+
+/** Matches `project_restore::{stage_from, park}` staging siblings. */
+const RESTORE_STAGE_TEMP_RE = /^\..+\.restore-[A-Za-z0-9]{6}\.stalx$/s;
+const RESTORE_PARKED_TEMP_RE = /^\..+\.previous-[A-Za-z0-9]{6}$/s;
+
+/** Matches `SetAsideSidecars::take` (`speleodb_sidecars.rs`) parked sidecars. */
+const SET_ASIDE_SIDECAR_TEMP_RE = /^.+-(?:journal|wal|shm)\.set-aside$/s;
+
+function isUniqueAtomicSaveTemp(name: string): boolean {
+  if (Buffer.byteLength(name, 'utf8') > MAX_ATOMIC_COMPONENT_BYTES) return false;
+  const match = UNIQUE_ATOMIC_TEMP_RE.exec(name);
+  if (!match) return false;
+  const pid = Number(match[1]);
+  if (!Number.isInteger(pid) || pid < 0 || pid > MAX_U32) return false;
+  const seq = BigInt(match[2] ?? '0');
+  return seq >= 0n && seq <= MAX_U64;
+}
+
 /** Whether a directory entry is a leftover write-staging file. */
 export function isLeftoverTempName(name: string): boolean {
-  return LEFTOVER_TEMP_SUFFIXES.some((suffix) => name.endsWith(suffix));
+  if (LEFTOVER_TEMP_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
+  if (name === 'owner.json.tmp') return true;
+  if (isUniqueAtomicSaveTemp(name)) return true;
+  if (EXPORT_ATOMIC_TEMP_RE.test(name)) return true;
+  if (SPELEODB_PUSH_TEMP_RE.test(name)) return true;
+  if (RESTORE_STAGE_TEMP_RE.test(name)) return true;
+  if (RESTORE_PARKED_TEMP_RE.test(name)) return true;
+  if (SET_ASIDE_SIDECAR_TEMP_RE.test(name)) return true;
+  return false;
 }
 
 /** Warn lines that are known-benign dev noise; kept tiny and explicit. */
@@ -225,12 +244,12 @@ export async function fullSweep(target: OracleTarget, state: OracleState): Promi
 
   // 4. (Project integrity: the app's own, see the module docs.)
 
-  // 5. Leftover write-staging temp files next to the project (atomic save, and
-  //     the SpeleoDB dump extract - see LEFTOVER_TEMP_SUFFIXES).
+  // 5. Leftover write-staging temp files next to the project (atomic save,
+  //     exports, SpeleoDB staging, backup restore - see isLeftoverTempName).
   try {
     const projectPath = await target.exclusive(async () => {
-      const v = (await readStore(target.browser, 'project', 'projectPath')) as { value?: unknown };
-      return typeof v.value === 'string' ? v.value : null;
+      const v = (await readStore(target.browser, 'project', 'project.file_path')) as { value?: unknown };
+      return typeof v.value === 'string' && v.value.length > 0 ? v.value : null;
     });
     if (projectPath) {
       const dir = path.dirname(projectPath);
