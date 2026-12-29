@@ -86,6 +86,7 @@ import {
   type ConfirmedOverlapInfo,
 } from '../../utils/batchImportHelpers';
 import {
+  buildTemporalPairs,
   collectExistingAnchorsForTemporalRerank,
   distanceMapFromField,
   rerankSuggestionsByTemporalPlan,
@@ -1931,11 +1932,9 @@ export default function DmpNewImportDialog({
   }, [dmpFile.lines]);
 
   const ensureTemporalDistances = useCallback(async (pool: CrossLineSuggestion[]) => {
+    if (buildTemporalPairs(dmpFile.lines).length === 0) return;
     const anchors = collectExistingAnchorsForTemporalRerank(pool, connectionsRef.current, dmpFile.lines);
-    const missing = anchors.filter((ref) => {
-      const key = `${ref.line_id}:${ref.station_index}`;
-      return !temporalDistanceFetchedOriginsRef.current.has(key);
-    });
+    const missing = anchors.filter((ref) => !temporalDistanceFetchedOriginsRef.current.has(`${ref.line_id}:${ref.station_index}`));
 
     await Promise.all(missing.map(async (origin) => {
       const key = `${origin.line_id}:${origin.station_index}`;
@@ -1954,7 +1953,7 @@ export default function DmpNewImportDialog({
         debugLog('[dmp-temporal-rerank] distance fetch failed', origin, e);
       }
     }));
-  }, []);
+  }, [dmpFile.lines]);
 
   const pickFromPool = useCallback(async () => {
     const connected = new Set(connectionsRef.current.map((c) => c.importLineIndex));

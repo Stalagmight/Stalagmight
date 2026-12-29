@@ -56,21 +56,59 @@ impl GasReach {
     /// scooter park point is reported as one of them.
     pub fn to_wire(&self, project: &Project, waypoints: &[StationRef]) -> GasReachField {
         let topology = project.topology();
+        let slot_count = project.slot_count();
 
-        let mut station_refs = Vec::new();
-        let mut gas_to_reach = Vec::new();
-        let mut reachable = Vec::new();
-        let mut turn_frontier = Vec::new();
-        for line in project.lines() {
-            for (index, station) in line.stations().enumerate() {
-                let slot = StationRef::new(line.id, index as u32);
-                station_refs.push(slot);
-                gas_to_reach.push(self.gas_at(station));
-                reachable.push(self.is_reachable(station));
-                if self.turn_frontier.binary_search(&station).is_ok()
-                    && topology.first_slot(station) == Some(slot)
-                {
-                    turn_frontier.push(slot);
+        let mut station_refs = Vec::with_capacity(slot_count);
+        let mut gas_to_reach = Vec::with_capacity(slot_count);
+        let mut reachable = Vec::with_capacity(slot_count);
+        let mut turn_frontier = Vec::with_capacity(self.turn_frontier.len());
+        if self.stations == topology.stations() {
+            let is_frontier = if self.turn_frontier.is_empty() {
+                Vec::new()
+            } else {
+                let mut mask = vec![false; topology.stations().len()];
+                for &s in &self.turn_frontier {
+                    if let Some(d) = topology.dense(s) {
+                        mask[d] = true;
+                    }
+                }
+                mask
+            };
+            for line in project.lines() {
+                for (index, station) in line.stations().enumerate() {
+                    let slot = StationRef::new(line.id, index as u32);
+                    station_refs.push(slot);
+                    if let Some(d) = topology.dense(station) {
+                        gas_to_reach.push(self.gas_to_reach.get(d).copied().flatten());
+                        reachable.push(self.reachable.get(d).copied().unwrap_or(false));
+                        if is_frontier.get(d).copied().unwrap_or(false)
+                            && topology.slots_of_dense(d).first() == Some(&slot)
+                        {
+                            turn_frontier.push(slot);
+                        }
+                    } else {
+                        gas_to_reach.push(None);
+                        reachable.push(false);
+                    }
+                }
+            }
+        } else {
+            for line in project.lines() {
+                for (index, station) in line.stations().enumerate() {
+                    let slot = StationRef::new(line.id, index as u32);
+                    station_refs.push(slot);
+                    let idx = self.index(station);
+                    gas_to_reach
+                        .push(idx.and_then(|i| self.gas_to_reach.get(i).copied().flatten()));
+                    reachable.push(
+                        idx.and_then(|i| self.reachable.get(i).copied())
+                            .unwrap_or(false),
+                    );
+                    if self.turn_frontier.binary_search(&station).is_ok()
+                        && topology.first_slot(station) == Some(slot)
+                    {
+                        turn_frontier.push(slot);
+                    }
                 }
             }
         }

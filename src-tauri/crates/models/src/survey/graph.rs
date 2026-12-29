@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::{LineId, PathShot, RulerEndpoint, StationId, StationRef};
 
-use super::{Line, Project, RawPositions, Topology};
+use super::{Line, Project, RawPositions, ShotLocation, Topology};
 
 /// Horizontal and vertical position of a station, for the coordinate-weighted
 /// graph consumers (distance field, ruler, gas). Implemented by the raw and the
@@ -272,11 +272,41 @@ impl Project {
             .collect()
     }
 
+    /// Build two position-aligned weighted survey graphs in one pass over
+    /// shots and closures, returning `(adj_a, adj_b, closure_edges)`.
+    pub(crate) fn survey_graph_weighted_pair(
+        &self,
+        mut weights: impl FnMut(ShotEdge<'_>) -> (f64, f64),
+    ) -> (
+        Vec<Vec<(usize, f64)>>,
+        Vec<Vec<(usize, f64)>>,
+        Vec<(usize, usize)>,
+    ) {
+        let n = self.topology().stations().len();
+        let mut adj_a: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+        let mut adj_b: Vec<Vec<(usize, f64)>> = vec![Vec::new(); n];
+        self.for_each_shot_edge(|edge| {
+            let (wa, wb) = weights(edge);
+            adj_a[edge.from].push((edge.to, wa));
+            adj_a[edge.to].push((edge.from, wa));
+            adj_b[edge.from].push((edge.to, wb));
+            adj_b[edge.to].push((edge.from, wb));
+        });
+        let closure_edges = self.closure_edges_by_id();
+        for &(a, b) in &closure_edges {
+            adj_a[a].push((b, 0.0));
+            adj_a[b].push((a, 0.0));
+            adj_b[a].push((b, 0.0));
+            adj_b[b].push((a, 0.0));
+        }
+        (adj_a, adj_b, closure_edges)
+    }
+
     /// The survey graph with each shot weighted by `shot_weight` and every
     /// closure at zero cost (today's `build_survey_graph_weighted`). The edge
     /// emission order is fixed (shots by line id then index, then closures by
     /// id), so two graphs built with different weights are aligned edge for
-    /// edge, which [`dijkstra_scaled_with_riders`] relies on. An unusable leg
+    /// edge, which [`dijkstra_scaled_with_riders_until`] relies on. An unusable leg
     /// gets an infinite weight rather than being left out, so the edge set is
     /// the same for every weighting.
     pub(crate) fn survey_graph_weighted(
@@ -327,9 +357,57 @@ impl Project {
         })
     }
 
+    /// Look up the lowest `(line_id, shot_index)` shot directly joining stations
+    /// `a` and `b` via `topology` in O(min(deg(a), deg(b))), avoiding building a
+    /// whole-survey shot map. Falls back to scanning shots only on invalid
+    /// models with duplicate `LineId`s.
+    pub(crate) fn shot_between_stations(
+        &self,
+        topology: &Topology,
+        a: StationId,
+        b: StationId,
+    ) -> Option<ShotLocation> {
+        if topology.has_duplicate_line_ids() {
+            let mut best: Option<(LineId, usize)> = None;
+            self.for_each_shot_edge(|edge| {
+                if (edge.from_station == a && edge.to_station == b)
+                    || (edge.from_station == b && edge.to_station == a)
+                {
+                    let cand = (edge.line.id, edge.index);
+                    best = Some(best.map_or(cand, |cur| cur.min(cand)));
+                }
+            });
+            return best.map(|(line, index)| ShotLocation { line, index });
+        }
+        let slots_a = topology.slots_of(a);
+        let slots_b = topology.slots_of(b);
+        let (pivot_slots, other) = if slots_a.len() <= slots_b.len() {
+            (slots_a, b)
+        } else {
+            (slots_b, a)
+        };
+        let mut best: Option<(LineId, usize)> = None;
+        for &slot in pivot_slots {
+            let Some(chain) = topology.chain(slot.line_id) else {
+                continue;
+            };
+            let idx = slot.station_index as usize;
+            if idx > 0 && chain.get(idx - 1) == Some(&other) {
+                let cand = (slot.line_id, idx - 1);
+                best = Some(best.map_or(cand, |cur| cur.min(cand)));
+            }
+            if chain.get(idx + 1) == Some(&other) {
+                let cand = (slot.line_id, idx);
+                best = Some(best.map_or(cand, |cur| cur.min(cand)));
+            }
+        }
+        best.map(|(line, index)| ShotLocation { line, index })
+    }
+
     /// Shot lookup by dense end pair: `(min, max) -> (line, shot index)`. In a
     /// valid model (a forest of simple chains) at most one shot joins two
     /// stations; with an invalid one the lowest `(line id, index)` wins.
+    #[cfg(test)]
     pub(crate) fn shot_between_map(&self) -> BTreeMap<(usize, usize), (LineId, usize)> {
         let mut map: BTreeMap<(usize, usize), (LineId, usize)> = BTreeMap::new();
         self.for_each_shot_edge(|edge| {
@@ -671,35 +749,46 @@ impl Ord for Node {
     }
 }
 
-/// Multi-source Dijkstra (today's `Project::dijkstra`): the distance to every
-/// node, `INFINITY` when unreachable.
+/// Multi-source distance-only Dijkstra: the distance to every node, `INFINITY`
+/// when unreachable (skips unused predecessor and rider vectors).
 pub(crate) fn dijkstra(adj: &[Vec<(usize, f64)>], roots: &[usize]) -> Vec<f64> {
-    dijkstra_with_preds(adj, roots).0
-}
-
-/// Multi-source Dijkstra with the predecessor tree (today's
-/// `Project::dijkstra_with_preds`): `pred[v]` is `usize::MAX` for a root or
-/// an unreachable node.
-pub(crate) fn dijkstra_with_preds(
-    adj: &[Vec<(usize, f64)>],
-    roots: &[usize],
-) -> (Vec<f64>, Vec<usize>) {
-    let (dist, _, pred) = dijkstra_scaled_with_riders(adj, adj, roots, 1.0, [0.0, 0.0]);
-    (dist, pred)
+    let n = adj.len();
+    let mut dist = vec![f64::INFINITY; n];
+    let mut heap: BinaryHeap<std::cmp::Reverse<Node>> = BinaryHeap::new();
+    for &r in roots {
+        if r < n {
+            dist[r] = 0.0;
+            heap.push(std::cmp::Reverse(Node(0.0, r)));
+        }
+    }
+    while let Some(std::cmp::Reverse(Node(d, u))) = heap.pop() {
+        if d > dist[u] {
+            continue;
+        }
+        for &(v, w) in &adj[u] {
+            let nd = d + w;
+            if nd < dist[v] {
+                dist[v] = nd;
+                heap.push(std::cmp::Reverse(Node(nd, v)));
+            }
+        }
+    }
+    dist
 }
 
 /// Dijkstra over a scaled cost graph carrying two position-aligned riders
-/// along each shortest path. Copied from
-/// `models/src/project/pathfinding.rs` (`Project::dijkstra_scaled_with_riders`)
-/// unchanged; see that function for the contract (`cost` and `rider` from the
-/// same builder, edge for edge; a rider is the second quantity along the
-/// COST-optimal path, not its own minimum).
-pub(crate) fn dijkstra_scaled_with_riders(
+/// along each shortest path, with an optional early-exit `stop_at` node:
+/// once `stop_at` is settled, its distance, riders, and shortest-path
+/// predecessors are final because all edge weights are non-negative.
+/// (`cost` and `rider` must come from the same builder, edge for edge; a rider
+/// is the second quantity along the COST-optimal path, not its own minimum.)
+pub(crate) fn dijkstra_scaled_with_riders_until(
     cost: &[Vec<(usize, f64)>],
     rider: &[Vec<(usize, f64)>],
     roots: &[usize],
     cost_scale: f64,
     rider_scales: [f64; 2],
+    stop_at: Option<usize>,
 ) -> (Vec<f64>, [Vec<f64>; 2], Vec<usize>) {
     let n = cost.len();
     let mut dist = vec![f64::INFINITY; n];
@@ -717,6 +806,9 @@ pub(crate) fn dijkstra_scaled_with_riders(
     while let Some(std::cmp::Reverse(Node(d, u))) = heap.pop() {
         if d > dist[u] {
             continue;
+        }
+        if stop_at == Some(u) {
+            break;
         }
         let (ru0, ru1) = (riders[0][u], riders[1][u]);
         for (k, &(v, w)) in cost[u].iter().enumerate() {
