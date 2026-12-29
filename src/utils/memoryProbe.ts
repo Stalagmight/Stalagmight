@@ -122,17 +122,16 @@ export function getPerfTimings(): Record<string, { ms: number; ts: number }> {
 
 /**
  * Long-task observer: any task >50ms that blocks the main thread shows up
- * here. The back-button "frozen then snap" symptom should produce one
- * dominant long task spanning React commit + paint + GC; this surfaces it.
+ * here. WebKitGTK does not implement the `longtask` entryType, so we also run
+ * a rAF-chain frame-gap detector while the probe panel is visible.
  *
- * Registered once per module load; observer survives HMR.
- *
- * WebKitGTK does NOT implement `longtask` entryType, so we fall back to a
- * rAF-chain frame-gap detector (any inter-frame interval >50ms is a freeze).
+ * Started on demand when the MemoryProbe panel is shown and cancelled when it
+ * hides so the app does not tick a 60 Hz requestAnimationFrame loop while idle.
  */
 let longTaskObserver: PerformanceObserver | null = null;
-let frameGapDetectorRunning = false;
+let frameGapRafId: number | null = null;
 let longTaskCounter = 0;
+
 export function startLongTaskObserver(): void {
   if (typeof PerformanceObserver !== 'undefined' && !longTaskObserver) {
     try {
@@ -159,14 +158,14 @@ export function startLongTaskObserver(): void {
   // ~1 s window so the panel doesn't fill with `freeze #N` entries from
   // every minor stall. Threshold raised to 200 ms - short stalls are
   // noise; we only care about user-perceptible ones.
-  if (!frameGapDetectorRunning) {
-    frameGapDetectorRunning = true;
+  if (frameGapRafId === null && typeof requestAnimationFrame === 'function') {
     let last = performance.now();
     let worstInWindow = 0;
     let windowStart = last;
     const FREEZE_THRESHOLD_MS = 200;
     const WINDOW_MS = 1000;
     const tick = () => {
+      if (frameGapRafId === null) return;
       const now = performance.now();
       const gap = now - last;
       if (gap > FREEZE_THRESHOLD_MS && gap > worstInWindow) {
@@ -181,9 +180,23 @@ export function startLongTaskObserver(): void {
         worstInWindow = 0;
       }
       last = now;
-      requestAnimationFrame(tick);
+      frameGapRafId = requestAnimationFrame(tick);
     };
-    requestAnimationFrame(tick);
+    frameGapRafId = requestAnimationFrame(tick);
+  }
+}
+
+/** Disconnect the long-task observer and cancel the rAF frame-gap loop. */
+export function stopLongTaskObserver(): void {
+  if (longTaskObserver) {
+    longTaskObserver.disconnect();
+    longTaskObserver = null;
+  }
+  if (frameGapRafId !== null) {
+    if (typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(frameGapRafId);
+    }
+    frameGapRafId = null;
   }
 }
 
