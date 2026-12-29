@@ -72,11 +72,23 @@ export function matchingSearch(search: SearchState): DataViewInput['search'] {
   return { open, query, matchCase, wholeWord, regex, rowScope, columnScope, columns, onlyMatchingRows };
 }
 
+const numericCharsByLocale = new Map<string, ReadonlySet<string> | null>();
+
 /** Fixed-point measurements use locale digits, signs and separators. Station IDs use ASCII. */
 function canMatchNumber(search: DataViewInput['search'], locale: string): boolean {
   if (search.regex) return true;
-  const chars = '0123456789' + new Intl.NumberFormat(locale).format(-9876543210.1);
-  for (const ch of search.query) if (!chars.includes(ch)) return false;
+  let chars = numericCharsByLocale.get(locale);
+  if (chars === undefined) {
+    try {
+      chars = new Set('0123456789' + new Intl.NumberFormat(locale).format(-9876543210.1));
+    } catch {
+      // Without a known alphabet we cannot rule out a numeric match.
+      chars = null;
+    }
+    numericCharsByLocale.set(locale, chars);
+  }
+  if (chars === null) return true;
+  for (const ch of search.query) if (!chars.has(ch)) return false;
   return true;
 }
 

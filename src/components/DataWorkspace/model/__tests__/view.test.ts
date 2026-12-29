@@ -474,3 +474,24 @@ it('formats numeric cells only for possible hits and checks locks only on matchi
   text.mockReturnValue('-1.234,5');
   for (const query of ['-', '.', ',', '234,5']) expect(find(query).matches).toHaveLength(5);
 });
+
+it('reuses the numeric search characters for each locale across queries', () => {
+  const { rows, ctx, columns } = setup();
+  const format = vi.spyOn(Intl, 'NumberFormat');
+  try {
+    for (const [locale, query] of [['en-CA', 's'], ['fr-CA', 'su'], ['en-CA', 'sum']] as const) {
+      ctx.locale = locale;
+      buildDataView(rows, columns, ctx, viewState({ search: search(query) }));
+    }
+    expect(format.mock.calls).toEqual([['en-CA'], ['fr-CA']]);
+  } finally {
+    format.mockRestore();
+  }
+});
+
+it('still searches numeric columns when Intl rejects the locale', () => {
+  const { rows, ctx, columns } = setup();
+  ctx.locale = 'invalid_locale';
+  const state = viewState({ search: search('35', { columnScope: 'custom', columns: ['length'] }) });
+  expect(buildDataView(rows, columns, ctx, state).matches).toMatchObject([{ colKey: 'length' }]);
+});
