@@ -37,13 +37,6 @@ export interface GlobalSurveyLayerCallbacks {
   onSystemContextMenu?: (filePath: string, event: MouseEvent) => void;
 }
 
-/** Scalar tooltip fields carried by a resolved hit (name + length + station count). */
-interface TooltipProps {
-  name?: string | undefined;
-  totalLength?: number | undefined;
-  stationCount?: number | undefined;
-}
-
 /** Normalize a MapLibre `PointLike` (Point or `[x, y]`) to plain `{x, y}` for
  *  the geometry hit index. */
 function pointLikeToXY(point: maplibregl.PointLike): { x: number; y: number } {
@@ -84,6 +77,10 @@ export default class GlobalSurveyLayer {
 
   // Tooltip element
   private tooltip: HTMLDivElement | null = null;
+  private tooltipRows: { name: HTMLDivElement; length: HTMLDivElement; stations: HTMLDivElement } | null = null;
+  private tooltipContent: { systemId: string; language: string; width: number; height: number } | null = null;
+  private hoverFrame: number | null = null;
+  private pendingMove: maplibregl.MapMouseEvent | null = null;
 
   // Track if context menu is open (suppress tooltip while open)
   private contextMenuOpen = false;
@@ -153,15 +150,11 @@ export default class GlobalSurveyLayer {
    */
   setPrecision(precision: DecimalPrecision): void {
     this.precision = precision;
+    this.tooltipContent = null;
   }
 
-  /**
-   * Resolve the system under a screen point (station priority, then shot) via the
-   * custom renderer's index-based geometry hit index. Returns the systemId plus
-   * the tooltip scalars, or null for empty space (or when the renderer is
-   * inactive / the survey is hidden).
-   */
-  private pickSystemAt(point: maplibregl.PointLike): { systemId: string; properties: TooltipProps } | null {
+  /** Click and context-menu picks are synchronous. Hover picks run once per frame. */
+  private pickSystemAt(point: maplibregl.PointLike): { systemId: string } | null {
     if (!this.customRender) return null;
     const xy = pointLikeToXY(point);
     // Camera key so the hit index reprojects only when the camera moved, not on
@@ -170,17 +163,29 @@ export default class GlobalSurveyLayer {
     const c = this.map.getCenter();
     const cv = this.map.getCanvas();
     const cameraKey = `${this.map.getZoom()}|${c.lng}|${c.lat}|${this.map.getBearing()}|${this.map.getPitch()}|${cv.width}|${cv.height}`;
-    const hit = this.customRender.pick((c2) => this.map.project(c2), xy.x, xy.y, cameraKey);
-    if (!hit) return null;
-    const meta = this.customRender.getSystemMetadata(hit.systemId);
-    return {
-      systemId: hit.systemId,
-      properties: {
-        name: meta?.name,
-        totalLength: meta?.total_length ?? undefined,
-        stationCount: meta?.station_count ?? undefined,
-      },
-    };
+    return this.customRender.pick((c2) => this.map.project(c2), xy.x, xy.y, cameraKey);
+  }
+
+  private cancelHover(): void {
+    if (this.hoverFrame !== null) cancelAnimationFrame(this.hoverFrame);
+    this.hoverFrame = null;
+    this.pendingMove = null;
+  }
+
+  private flushHover(): void {
+    this.hoverFrame = null;
+    const event = this.pendingMove;
+    this.pendingMove = null;
+    if (!event) return;
+    const id = this.pickSystemAt(event.point)?.systemId ?? null;
+    if (id !== null) this.updateTooltip(event.originalEvent, id);
+    else this.hideTooltip();
+    if (id === this.hoveredSystemId) return;
+    this.hoveredSystemId = id;
+    this.map.getCanvas().style.cursor = id !== null ? 'pointer' : '';
+    this.callbacks.onFeatureHover?.(id !== null);
+    this.callbacks.onSystemHover?.(id);
+    this.customRender?.setHover(id);
   }
 
   private initializeEventHandlers(): void {
@@ -201,35 +206,15 @@ export default class GlobalSurveyLayer {
     };
     this.map.on('dblclick', this.boundDoubleClick);
 
-    // Unified mousemove handler for hover detection and tooltip
-    this.boundMouseMove = (e: maplibregl.MapMouseEvent) => {
-      const hit = this.pickSystemAt(e.point);
-      const newHoveredSystemId = hit?.systemId ?? null;
-
-      // Update tooltip position and content
-      this.updateTooltip(newHoveredSystemId ? e.originalEvent : null, hit?.properties ?? null);
-
-      if (newHoveredSystemId !== this.hoveredSystemId) {
-        this.hoveredSystemId = newHoveredSystemId;
-
-        // Update cursor
-        if (newHoveredSystemId) {
-          this.map.getCanvas().style.cursor = 'pointer';
-          this.callbacks.onFeatureHover?.(true);
-        } else {
-          this.map.getCanvas().style.cursor = '';
-          this.callbacks.onFeatureHover?.(false);
-        }
-
-        this.callbacks.onSystemHover?.(newHoveredSystemId);
-        // Hover is a cheap uniform update on the custom layer.
-        this.customRender?.setHover(newHoveredSystemId);
-      }
+    this.boundMouseMove = (e) => {
+      this.pendingMove = e;
+      this.hoverFrame ??= requestAnimationFrame(() => this.flushHover());
     };
     this.map.on('mousemove', this.boundMouseMove);
 
     // Clear hover on mouse leave
     this.boundMapLeave = () => {
+      this.cancelHover();
       if (this.hoveredSystemId) {
         this.hoveredSystemId = null;
         this.map.getCanvas().style.cursor = '';
@@ -298,6 +283,7 @@ export default class GlobalSurveyLayer {
       this.systemColors.set(system.metadata.file_path, generateSystemColor(system.metadata.file_path));
     }
 
+    this.tooltipContent = null;
     this.customRender?.sync(systems);
     // Re-resolve hover against the freshly rebuilt system-index map (selection is
     // baked into the rebuilt buffers by sync()).
@@ -383,6 +369,7 @@ export default class GlobalSurveyLayer {
    */
   applyThemeColors(colors: MapThemeColors): void {
     this.themeColors = colors;
+    this.tooltipContent = null;
 
     if (!hasLiveStyle(this.map)) return;
 
@@ -418,65 +405,38 @@ export default class GlobalSurveyLayer {
       box-shadow: 0 2px 8px rgba(0,0,0,0.3);
       display: none;
     `;
-    // Append to map container
+    const name = document.createElement('div');
+    name.style.cssText = 'font-weight: 600; margin-bottom: 4px;';
+    const length = document.createElement('div');
+    const stations = document.createElement('div');
+    this.tooltipRows = { name, length, stations };
+    this.tooltip.append(name, length, stations);
     this.map.getContainer().appendChild(this.tooltip);
   }
 
-  /**
-   * Update tooltip position and content.
-   */
-  private updateTooltip(
-    event: MouseEvent | null,
-    properties: TooltipProps | null
-  ): void {
-    if (!this.tooltip) return;
+  private updateTooltip(event: MouseEvent, systemId: string): void {
+    const { tooltip, tooltipRows: rows } = this;
+    if (!tooltip || !rows || this.contextMenuOpen) return;
 
-    // Don't show tooltip if context menu is open
-    if (this.contextMenuOpen) return;
-
-    if (!event || !properties) {
-      this.hideTooltip();
-      return;
+    // The tooltip is unwrapped. Only new content needs formatting and measuring.
+    if (this.tooltipContent?.systemId !== systemId || this.tooltipContent.language !== i18n.language) {
+      const meta = this.customRender?.getSystemMetadata(systemId);
+      const length = meta?.total_length ?? 0;
+      const lengthPrec = this.precision?.length ?? 1;
+      const lengthStr = length >= 1000
+        ? `${formatFixed(length / 1000, undefined, lengthPrec)} ${i18n.t('common.units.kilometers')}`
+        : `${formatFixed(length, undefined, lengthPrec)} ${i18n.t('common.units.meters')}`;
+      const count = meta?.station_count ?? 0;
+      rows.name.textContent = meta?.name ?? i18n.t('globalView.tooltip.unknown');
+      rows.length.textContent = i18n.t('globalView.tooltip.length', { length: lengthStr });
+      rows.stations.textContent = i18n.t('globalView.tooltip.stations', {
+        count, countFormatted: formatNumber(count),
+      });
+      rows.length.style.color = rows.stations.style.color = this.themeColors.grayText ?? '#aaa';
+      tooltip.style.display = 'block';
+      const { width, height } = tooltip.getBoundingClientRect();
+      this.tooltipContent = { systemId, language: i18n.language, width, height };
     }
-
-    // Format total length
-    const length = properties.totalLength ?? 0;
-    const lengthPrec = this.precision?.length ?? 1;
-    let lengthStr: string;
-    if (length >= 1000) {
-      lengthStr = `${formatFixed(length / 1000, undefined, lengthPrec)} ${i18n.t('common.units.kilometers')}`;
-    } else {
-      lengthStr = `${formatFixed(length, undefined, lengthPrec)} ${i18n.t('common.units.meters')}`;
-    }
-
-    // Build tooltip content using textContent to avoid XSS
-    const name = properties.name ?? i18n.t('globalView.tooltip.unknown');
-    const stationCount = properties.stationCount ?? 0;
-
-    // Clear existing content
-    this.tooltip.textContent = '';
-
-    // Name row
-    const nameDiv = document.createElement('div');
-    nameDiv.style.cssText = 'font-weight: 600; margin-bottom: 4px;';
-    nameDiv.textContent = name;
-    this.tooltip.appendChild(nameDiv);
-
-    // Length row
-    const grayText = this.themeColors?.grayText ?? '#aaa';
-    const lengthDiv = document.createElement('div');
-    lengthDiv.style.color = grayText;
-    lengthDiv.textContent = i18n.t('globalView.tooltip.length', { length: lengthStr });
-    this.tooltip.appendChild(lengthDiv);
-
-    // Station count row
-    const stationDiv = document.createElement('div');
-    stationDiv.style.color = grayText;
-    stationDiv.textContent = i18n.t('globalView.tooltip.stations', {
-      count: stationCount,
-      countFormatted: formatNumber(stationCount),
-    });
-    this.tooltip.appendChild(stationDiv);
 
     // Position tooltip near cursor (offset by 15px)
     const container = this.map.getContainer();
@@ -484,27 +444,21 @@ export default class GlobalSurveyLayer {
     const x = event.clientX - rect.left + 15;
     const y = event.clientY - rect.top + 15;
 
-    // Temporarily make visible but hidden for measurement
-    this.tooltip.style.visibility = 'hidden';
-    this.tooltip.style.display = 'block';
-
-    // Measure tooltip dimensions
-    const tooltipRect = this.tooltip.getBoundingClientRect();
-    const maxX = container.clientWidth - tooltipRect.width - 10;
-    const maxY = container.clientHeight - tooltipRect.height - 10;
+    const maxX = container.clientWidth - this.tooltipContent.width - 10;
+    const maxY = container.clientHeight - this.tooltipContent.height - 10;
 
     // Clamp position to keep tooltip within container bounds (min 0)
-    this.tooltip.style.left = `${Math.max(0, Math.min(x, maxX))}px`;
-    this.tooltip.style.top = `${Math.max(0, Math.min(y, maxY))}px`;
-    this.tooltip.style.visibility = 'visible';
+    tooltip.style.left = `${Math.max(0, Math.min(x, maxX))}px`;
+    tooltip.style.top = `${Math.max(0, Math.min(y, maxY))}px`;
   }
 
   /**
    * Hide the tooltip.
    */
   private hideTooltip(): void {
-    if (this.tooltip) {
+    if (this.tooltip && this.tooltip.style.display !== 'none') {
       this.tooltip.style.display = 'none';
+      this.tooltipContent = null;
     }
   }
 
@@ -512,6 +466,7 @@ export default class GlobalSurveyLayer {
    * Destroy the layer, removing all sources and event handlers.
    */
   destroy(): void {
+    this.cancelHover();
     // Tear down the custom layer (removes it) so it never outlives Global View
     // (#customRender).
     this.customRender?.destroy();
@@ -547,6 +502,8 @@ export default class GlobalSurveyLayer {
       this.tooltip.parentNode.removeChild(this.tooltip);
     }
     this.tooltip = null;
+    this.tooltipRows = null;
+    this.tooltipContent = null;
 
     // Clear bound handlers
     this.boundClick = null;
