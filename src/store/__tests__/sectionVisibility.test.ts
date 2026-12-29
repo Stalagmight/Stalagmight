@@ -55,6 +55,24 @@ describe('mapHiddenLines', () => {
     expect(after).not.toBe(first);
     expect(after.key).toBe(first.key);
   });
+
+  it('keeps result identity stable across interleaved line arrays on WeakMap cache hits', () => {
+    const linesA = [{ id: 1, cave_section_id: 7 }, { id: 3 }] as unknown as Line[];
+    const linesB = [{ id: 2, cave_section_id: 7 }] as unknown as Line[];
+    const ui = { hiddenSections: [7], selection: null, multiSelection: [] as Selection[] };
+
+    const resA = mapHiddenLines(linesA, ui);
+    const resB = mapHiddenLines(linesB, ui);
+    expect(resA.key).toBe('1');
+    expect(resB.key).toBe('2');
+
+    // WeakMap hit on linesA updates lastResult back to resA.
+    expect(mapHiddenLines(linesA, ui)).toBe(resA);
+    // Recomputing linesA with a new selection that does not change hidden lines
+    // must reuse resA's identity instead of allocating a fresh MapHiddenLines.
+    const other: Selection = { type: 'line', lineId: 3 };
+    expect(mapHiddenLines(linesA, { ...ui, selection: other, multiSelection: [other] })).toBe(resA);
+  });
 });
 
 describe('selectMapSurveyView', () => {

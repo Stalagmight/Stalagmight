@@ -93,6 +93,7 @@ export function mapHiddenLines(
     prev.selection === ui.selection &&
     prev.multiSelection === ui.multiSelection
   ) {
+    lastResult = prev.result;
     return prev.result;
   }
   const next = computeMapHiddenLines(

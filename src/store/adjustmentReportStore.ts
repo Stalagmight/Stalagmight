@@ -21,11 +21,20 @@ export interface AdjustmentReportState {
   /** The `stationsAdjusted` array the report was fetched for. */
   forStations: readonly Station[] | null;
   /**
+   * Whether the latest solve for the open project reported failures. Preserved
+   * across in-session refreshes (`invalidateForRefresh`) so the next clean
+   * solve still refreshes the Warnings tab to drop a cleared failure entry.
+   */
+  hadFailures: boolean;
+  /**
    * Fetch the report for `forStations`. `onFailures` runs when it names a
    * failed part, or the report it replaces did, so the Warnings tab (whose
    * failure entry is read from the same solve) gains or drops that entry.
    */
   load: (forStations: readonly Station[], onFailures?: () => Promise<void> | void) => Promise<void>;
+  /** Drop report/station retainers during an in-session refresh while keeping `hadFailures`. */
+  invalidateForRefresh: () => void;
+  /** Full reset for project close or project replacement. */
   clear: () => void;
 }
 
@@ -35,6 +44,7 @@ let requestSeq = 0;
 export const useAdjustmentReportStore = create<AdjustmentReportState>((set, get) => ({
   report: null,
   forStations: null,
+  hadFailures: false,
   load: async (forStations, onFailures) => {
     const seq = ++requestSeq;
     try {
@@ -42,17 +52,26 @@ export const useAdjustmentReportStore = create<AdjustmentReportState>((set, get)
         purpose: 'report what the closure-adjusted view left out',
       });
       if (seq !== requestSeq) return;
-      const hadFailures = (get().report?.failures.length ?? 0) > 0;
-      set({ report, forStations });
-      if (hadFailures || report.failures.length > 0) await onFailures?.();
+      const hadFailures = get().hadFailures || (get().report?.failures?.length ?? 0) > 0;
+      const hasFailures = (report?.failures?.length ?? 0) > 0;
+      set({ report, forStations, hadFailures: hasFailures });
+      if (hadFailures || hasFailures) await onFailures?.();
     } catch (e) {
       if (seq !== requestSeq) return;
       console.warn('Failed to load the adjustment report:', e);
       set({ report: null, forStations: null });
     }
   },
+  invalidateForRefresh: () => {
+    requestSeq += 1;
+    set((s) => ({
+      report: null,
+      forStations: null,
+      hadFailures: s.hadFailures || (s.report?.failures.length ?? 0) > 0,
+    }));
+  },
   clear: () => {
     requestSeq += 1;
-    set({ report: null, forStations: null });
+    set({ report: null, forStations: null, hadFailures: false });
   },
 }));
