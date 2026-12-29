@@ -83,6 +83,14 @@ pub(super) enum Answers<'a> {
 }
 
 impl Answers<'_> {
+    /// Station IDs explicitly renamed by a caller dialog (empty under RuleL).
+    pub(super) fn station_ids(self) -> Vec<StationId> {
+        match self {
+            Self::Given(renames) => renames.iter().map(|(id, _)| *id).collect(),
+            Self::RuleL => Vec::new(),
+        }
+    }
+
     /// Apply the renames and return the collisions still standing (the op's
     /// own, judged after the sweep, [`Project::refuse_unanswered`]); with
     /// rule L none: the epilogue letters them. `asked` gives the stations

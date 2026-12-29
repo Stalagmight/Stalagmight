@@ -302,6 +302,13 @@ mod issue_756_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod issue_780_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     clippy::indexing_slicing,
     reason = "test module: panics on a failed assumption are the point"
 )]

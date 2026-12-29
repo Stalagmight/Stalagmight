@@ -150,6 +150,8 @@ pub struct DeleteSplitPreview {
     /// Closures the sweep then promotes to a junction or removes.
     pub promoted_closures: Vec<Promotion>,
     pub swept_closures: Vec<LoopClosure>,
+    /// Closures removed because the split left them newly across one shot.
+    pub across_one_shot: Vec<LoopClosure>,
     /// Where the split leaves the stations.
     pub layout: LayoutChange,
     /// What the split does to identities: its restores, letters and the
@@ -197,6 +199,7 @@ impl Project {
             removed_closures: edited.value.closures_removed,
             promoted_closures: edited.report.pre_edit_promotions(),
             swept_closures: edited.report.pre_edit_swept(),
+            across_one_shot: edited.report.pre_edit_across_one_shot(),
             layout: self.layout_change(raw, &copy, &slots),
             identities: edited.report.identities,
         })
@@ -460,7 +463,7 @@ impl Project {
         let epilogue = Epilogue {
             ctx: EditContext::line(line),
             sweep: true,
-            remove_across_one_shot: false,
+            remove_across_one_shot: true,
             moving_ends: left.moving_ends,
         };
         Ok((deleted, epilogue))

@@ -620,6 +620,23 @@ impl Project {
         (tx.steps == 0).then(|| Arc::clone(&tx.before))
     }
 
+    /// The closures skipped as across one shot before the active outer
+    /// transaction began, so a later step in a batch sees what was already
+    /// skipped before step 0.
+    pub(super) fn outer_tx_skipped_before(&self) -> Option<Vec<ClosureId>> {
+        let tx = self.tx.0.as_deref()?;
+        if tx.before.closures.is_empty() {
+            return Some(Vec::new());
+        }
+        if tx.steps == 0 {
+            if let Some(raw) = tx.raw.as_deref() {
+                return Some(tx.before.skipped_closure_ids(raw));
+            }
+        }
+        let raw = tx.before.raw_positions();
+        Some(tx.before.skipped_closure_ids(&raw))
+    }
+
     /// Clear the pre-edit cached `RawPositions` on the active outer
     /// transaction before mutating `self`, so any post-mutation internal call
     /// (such as `sweep_orphan_closures` taking its own `anchor_snapshot`)

@@ -5,7 +5,6 @@ import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { findStation } from '../../utils/findStation';
 import { getErrorMessage } from '../../utils/ipc';
-import { notifyRemovedClosures } from '../../utils/closureRemovalToast';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { Button } from '../common/Button';
 import { StationBlob } from '../common/EntityBlob';
@@ -159,10 +158,9 @@ export default function MergeDialog() {
         : {};
       // When preCommands exist (snap-to-merge), batch move + merge as single undo operation
       const mergeCmd: BatchCommand = { type: 'merge_stations', station_a: stationA, station_b: stationB, ...answered };
-      // The store's mergeStations toasts a closure the merge removed (#738/#741);
-      // the batch reports it the same way, so toast it here too.
+      // Both store actions toast any closures removed by the merge.
       const result = preCommands
-        ? notifyRemovedClosures(await executeBatch([...preCommands, mergeCmd]))
+        ? await executeBatch([...preCommands, mergeCmd])
         : await mergeStations(stationA, stationB, answered);
       if (result.success) {
         clearMergeStations();

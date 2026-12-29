@@ -125,9 +125,9 @@ pub const JUNCTION_DEPTH_SPREAD_START: &str = "JUNCTION_DEPTH_SPREAD_START";
 /// (gauge, tide); more than half a metre is worth a look.
 pub const JUNCTION_DEPTH_SPREAD_M: f64 = 0.5;
 
-/// `CommandResult` warning code for a loop closure a delete-with-shift removed
-/// because, after the delete, it tied the two ends of one shot together
-/// (#737). The frontend shows each one as a toast.
+/// `CommandResult` warning code for a loop closure an edit removed because,
+/// after the edit, it tied the two ends of one shot together. The frontend
+/// shows each one as a toast.
 pub const CLOSURE_REMOVED_ACROSS_ONE_SHOT: &str = "CLOSURE_REMOVED_ACROSS_ONE_SHOT";
 
 /// `CommandResult` warning code for a loop closure an edit's orphan-closure

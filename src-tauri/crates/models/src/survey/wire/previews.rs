@@ -124,7 +124,7 @@ impl Project {
                 .iter()
                 .chain(&split.swept_closures)
                 .collect(),
-            across_one_shot: &[],
+            across_one_shot: &split.across_one_shot,
             promoted: &split.promoted_closures,
             layout: &split.layout,
             identities: &split.identities,

@@ -3,12 +3,12 @@
 //! ([`OpOutcome`]) and the one command pipeline ([`Project::run_op`]).
 //!
 //! Every command runs the M0 protocol: snapshot the anchors, mutate, then the
-//! epilogue (RS 3): drop stale attachments (archived record lines included,
-//! A2), give every station left with no native line the archived identity
-//! naming its lines (`Project::restore_archived_identities`, A4 and RS 4.3),
-//! settle the anchors (plan 4.1), run the orphan-closure sweep when the
-//! command is a topology edit (plan 5.5), normalise the closure archives
-//! (C1, C2, RS 5.4), settle the name collisions the epilogue made by rule L
+//! epilogue: drop stale attachments (archived record lines included), give
+//! every station left with no native line the archived identity naming its
+//! lines (`Project::restore_archived_identities`), settle the anchors, run
+//! the orphan-closure sweep when the command is a topology edit and remove
+//! any closures the edit newly left across one shot, normalise the closure
+//! archives, settle the name collisions the epilogue made by rule L
 //! (`Project::letter_collisions`), then [`Project::validate`]. A command that
 //! carries the user's renames (merge, detach, closures) applies them right
 //! after its mutation ([`Project::run_op_answered`]) and refuses a collision
@@ -33,7 +33,7 @@ use crate::{LineId, StationId, StationRef};
 
 use super::{
     AnchorReport, AnchorSnapshot, BuildError, ClosureId, EditContext, IdentityReport,
-    LetteredStation, Project, RestoredIdentity, SweepReport, Violation,
+    LetteredStation, LoopClosure, Project, RestoredIdentity, SweepReport, Violation,
 };
 
 /// Why a command was refused. Nothing was changed.
@@ -203,13 +203,17 @@ fn first_violation(violations: &[Violation]) -> String {
 }
 
 /// What a successful command did: its own result, what the anchor algorithm
-/// did, what the orphan-closure sweep did (empty when it did not run), and
-/// what the epilogue did to identities.
+/// did, what the orphan-closure sweep did (empty when it did not run), which
+/// closures the epilogue removed as newly across one shot, and what the
+/// epilogue did to identities.
 #[derive(Debug, Clone, PartialEq)]
 pub struct OpOutcome<T> {
     pub value: T,
     pub anchors: AnchorReport,
     pub sweep: SweepReport,
+    /// Closures removed because the op left them newly across one shot, as
+    /// they were when removed, in list order.
+    pub removed_across_one_shot: Vec<LoopClosure>,
     /// Nodes under another id after the command, `(old, new)`: the command's
     /// own (a merge keeping its moving station) and the epilogue's restores.
     pub reidentified: Vec<(StationId, StationId)>,
@@ -224,6 +228,7 @@ impl<T> OpOutcome<T> {
             value,
             anchors: AnchorReport::default(),
             sweep: SweepReport::default(),
+            removed_across_one_shot: Vec::new(),
             reidentified: Vec::new(),
             identities: IdentityReport::default(),
         }
@@ -235,6 +240,7 @@ impl<T> OpOutcome<T> {
             value: f(self.value),
             anchors: self.anchors,
             sweep: self.sweep,
+            removed_across_one_shot: self.removed_across_one_shot,
             reidentified: self.reidentified,
             identities: self.identities,
         }
@@ -248,6 +254,7 @@ struct Epilogue {
     ctx: EditContext,
     anchors: AnchorReport,
     sweep: SweepReport,
+    removed_across_one_shot: Vec<LoopClosure>,
     unarchived: Vec<ClosureId>,
     lettered: Vec<LetteredStation>,
 }
@@ -314,20 +321,43 @@ impl Project {
                 .outer_tx_before()
                 .or_else(|| may_affect_identities.then(|| std::sync::Arc::new(self.clone())));
             let before = self.anchor_snapshot();
+            let skipped_before = match sweep {
+                Sweep::Run => self
+                    .outer_tx_skipped_before()
+                    .unwrap_or_else(|| self.skipped_closure_ids(before.positions())),
+                Sweep::Skip => Vec::new(),
+            };
             // Drop the pre-edit cached raw layout before `op(self)` mutates
             // datums, placements, closures, or lines so any internal
             // post-mutation `anchor_snapshot()` (e.g. inside
             // `sweep_orphan_closures`) computes fresh positions.
             self.clear_outer_tx_raw();
             let (value, ctx) = op(self)?;
+            let renamed = answers.station_ids();
             let own_collisions = answers.apply(self, |p| {
                 let mut probe = p.clone();
                 probe
-                    .epilogue(sweep, &before, ctx.clone(), backup.as_deref(), &[])
+                    .epilogue(
+                        sweep,
+                        &before,
+                        &skipped_before,
+                        ctx.clone(),
+                        backup.as_deref(),
+                        &[],
+                        &[],
+                    )
                     .map(|e| probe.offered_letters(&e.lettered))
                     .unwrap_or_default()
             })?;
-            let done = self.epilogue(sweep, &before, ctx, backup.as_deref(), &own_collisions)?;
+            let done = self.epilogue(
+                sweep,
+                &before,
+                &skipped_before,
+                ctx,
+                backup.as_deref(),
+                &own_collisions,
+                &renamed,
+            )?;
             let identities = IdentityReport {
                 restored: done.restored,
                 unarchived: done.unarchived,
@@ -343,26 +373,48 @@ impl Project {
                 value,
                 anchors: done.anchors,
                 sweep: done.sweep,
+                removed_across_one_shot: done.removed_across_one_shot,
                 reidentified: done.ctx.reidentified,
                 identities,
             });
         }
         let backup = self.clone();
         let before = self.anchor_snapshot();
+        let skipped_before = match sweep {
+            Sweep::Run => self.skipped_closure_ids(before.positions()),
+            Sweep::Skip => Vec::new(),
+        };
         let result = op(self).and_then(|(value, ctx)| {
             // The stations a rename may address are those the op's own
             // collisions name, each with the letters they offer it, worked
             // out as its preview lists them: the epilogue run with rule L on
             // a copy of the state right after the mutation, and the other
             // answer of each collision (only when there are renames).
+            let renamed = answers.station_ids();
             let own_collisions = answers.apply(self, |p| {
                 let mut probe = p.clone();
                 probe
-                    .epilogue(sweep, &before, ctx.clone(), Some(&backup), &[])
+                    .epilogue(
+                        sweep,
+                        &before,
+                        &skipped_before,
+                        ctx.clone(),
+                        Some(&backup),
+                        &[],
+                        &[],
+                    )
                     .map(|e| probe.offered_letters(&e.lettered))
                     .unwrap_or_default()
             })?;
-            let done = self.epilogue(sweep, &before, ctx, Some(&backup), &own_collisions)?;
+            let done = self.epilogue(
+                sweep,
+                &before,
+                &skipped_before,
+                ctx,
+                Some(&backup),
+                &own_collisions,
+                &renamed,
+            )?;
             let violations = self.validate();
             if violations.is_empty() {
                 let identities = IdentityReport {
@@ -376,6 +428,7 @@ impl Project {
                     value,
                     anchors: done.anchors,
                     sweep: done.sweep,
+                    removed_across_one_shot: done.removed_across_one_shot,
                     reidentified: done.ctx.reidentified,
                     identities,
                 })
@@ -389,37 +442,47 @@ impl Project {
         result
     }
 
-    /// The epilogue after an op's mutation (module docs): drop stale
-    /// attachments, restore (A4), settle the anchors against `before`,
-    /// sweep, normalise the closure archives, refuse a collision of `own`
-    /// (the op's own collisions its renames left) still standing
-    /// ([`Self::refuse_unanswered`]), then letter what is left by rule L
-    /// against `backup` (the state before the op).
+    /// The epilogue after an op's mutation: drop stale attachments, restore
+    /// archived identities, settle anchors against `before`, sweep orphan
+    /// closures, remove closures newly across one shot, normalise closure
+    /// archives, refuse any unanswered collision in `own` or on a caller-
+    /// supplied rename (`renamed`), then letter what is left by rule L against
+    /// `backup`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal pipeline step threading pre-edit snapshots and caller collision context"
+    )]
     fn epilogue(
         &mut self,
         sweep: Sweep,
         before: &AnchorSnapshot,
+        skipped_before: &[ClosureId],
         ctx: EditContext,
         backup: Option<&Project>,
         own: &[(LineId, String)],
+        renamed: &[StationId],
     ) -> Result<Epilogue, OpError> {
         self.drop_stale_attachments();
         let restored = self.restore_archived_identities();
         let pairs: Vec<(StationId, StationId)> = restored.iter().map(|r| (r.old, r.new)).collect();
         let ctx = ctx.with_reidentified(&pairs);
         let anchors = self.settle_anchors(before, &ctx);
-        let sweep = match sweep {
+        let sweep_report = match sweep {
             Sweep::Run => self.sweep_orphan_closures(),
             Sweep::Skip => SweepReport::default(),
         };
-        let mut unarchived = sweep.unarchived.clone();
+        let removed_across_one_shot = match sweep {
+            Sweep::Run => self.remove_closures_newly_across_one_shot(skipped_before),
+            Sweep::Skip => Vec::new(),
+        };
+        let mut unarchived = sweep_report.unarchived.clone();
         unarchived.extend(self.normalise_closure_archives());
-        self.refuse_unanswered(own, &sweep)?;
+        self.refuse_unanswered(own, renamed, &sweep_report)?;
         // Every letter the command gave: the sweep's (it letters every
         // collision standing when its promotions end, the command's own
         // included) and the final pass's, so a preview lists them all and
         // the notice names each.
-        let mut lettered = sweep.lettered.clone();
+        let mut lettered = sweep_report.lettered.clone();
         if let Some(backup) = backup {
             lettered.extend(self.letter_collisions(backup));
         } else {
@@ -429,7 +492,8 @@ impl Project {
             restored,
             ctx,
             anchors,
-            sweep,
+            sweep: sweep_report,
+            removed_across_one_shot,
             unarchived,
             lettered,
         })
@@ -500,30 +564,54 @@ impl Project {
 
     /// Refuse with [`OpError::NameTaken`] when one of `own` (the collisions
     /// an op with a dialog's renames left right after its mutation) still
-    /// stands, or the sweep lettered it ([`Self::run_op_answered`]).
+    /// stands or was lettered by the sweep, or when a station explicitly
+    /// renamed by the caller (`renamed`) still collides after the epilogue
+    /// drops closure archives.
     pub(super) fn refuse_unanswered(
         &self,
         own: &[(LineId, String)],
+        renamed: &[StationId],
         sweep: &SweepReport,
     ) -> Result<(), OpError> {
-        if own.is_empty() {
-            return Ok(());
+        if !own.is_empty() {
+            let lettered = sweep
+                .lettered
+                .iter()
+                .map(|l| (l.line, l.from.clone()))
+                .find(|pair| own.contains(pair));
+            let standing = || {
+                self.name_collisions()
+                    .into_iter()
+                    .map(|c| (c.line, c.name))
+                    .find(|pair| own.contains(pair))
+            };
+            if let Some((line, name)) = lettered.or_else(standing) {
+                return Err(OpError::NameTaken { line, name });
+            }
         }
-        let lettered = sweep
-            .lettered
-            .iter()
-            .map(|l| (l.line, l.from.clone()))
-            .find(|pair| own.contains(pair));
-        let standing = || {
-            self.name_collisions()
+        if !renamed.is_empty() {
+            if let Some(l) = sweep
+                .lettered
+                .iter()
+                .find(|l| renamed.contains(&l.station) || renamed.contains(&l.other))
+            {
+                return Err(OpError::NameTaken {
+                    line: l.line,
+                    name: l.from.clone(),
+                });
+            }
+            if let Some(c) = self
+                .name_collisions()
                 .into_iter()
-                .map(|c| (c.line, c.name))
-                .find(|pair| own.contains(pair))
-        };
-        match lettered.or_else(standing) {
-            Some((line, name)) => Err(OpError::NameTaken { line, name }),
-            None => Ok(()),
+                .find(|c| c.identities.iter().any(|s| renamed.contains(s)))
+            {
+                return Err(OpError::NameTaken {
+                    line: c.line,
+                    name: c.name,
+                });
+            }
         }
+        Ok(())
     }
 
     /// `station` when it lies on some line, else [`OpError::UnknownStation`].

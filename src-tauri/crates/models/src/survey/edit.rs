@@ -309,10 +309,10 @@ impl EditReport {
         swept.map(|c| self.pre_edit_closure(c)).collect()
     }
 
-    /// The closures removed as newly across one shot, under pre-edit ids.
+    /// The closures removed as newly across one shot, as they were before the
+    /// edit (in list order).
     pub fn pre_edit_across_one_shot(&self) -> Vec<LoopClosure> {
-        let across = self.removed_across_one_shot.iter().copied();
-        across.map(|c| self.pre_edit_closure(c)).collect()
+        self.removed_across_one_shot.clone()
     }
 }
 
@@ -448,10 +448,14 @@ impl Project {
         self.clear_outer_tx_raw();
         let (value, epilogue) = edit(self)?;
         let skipped_before = if epilogue.remove_across_one_shot {
-            match (original, pre_skipped) {
-                (Some(orig), _) => orig.skipped_closure_ids(before.positions()),
-                (None, Some(ids)) => ids,
-                (None, None) => Vec::new(),
+            if let Some(ids) = self.outer_tx_skipped_before() {
+                ids
+            } else {
+                match (original, pre_skipped) {
+                    (Some(orig), _) => orig.skipped_closure_ids(before.positions()),
+                    (None, Some(ids)) => ids,
+                    (None, None) => Vec::new(),
+                }
             }
         } else {
             Vec::new()
@@ -487,7 +491,38 @@ impl Project {
             SweepReport::default()
         };
         let removed_across_one_shot = if epilogue.remove_across_one_shot {
-            self.remove_closures_newly_across_one_shot(skipped_before)
+            let removed = self.remove_closures_newly_across_one_shot(skipped_before);
+            // Resolve each removed closure against the pre-edit state by its
+            // immutable id, so callers and previews see the endpoints and via
+            // hints as they stood before repoint_vias or sweep promotions.
+            match original {
+                Some(orig) => removed
+                    .into_iter()
+                    .map(|c| {
+                        orig.closures
+                            .iter()
+                            .find(|was| was.id == c.id)
+                            .copied()
+                            .unwrap_or(c)
+                    })
+                    .collect(),
+                None => removed
+                    .into_iter()
+                    .map(|c| {
+                        let pre = |id: StationId| {
+                            reidentified
+                                .iter()
+                                .find(|(_, new)| *new == id)
+                                .map_or(id, |(old, _)| *old)
+                        };
+                        LoopClosure {
+                            a: pre(c.a),
+                            b: pre(c.b),
+                            ..c
+                        }
+                    })
+                    .collect(),
+            }
         } else {
             Vec::new()
         };
