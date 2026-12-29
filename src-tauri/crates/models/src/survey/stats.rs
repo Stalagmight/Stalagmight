@@ -89,10 +89,8 @@ impl Project {
             max_depth,
             station_count: topology.stations().len(),
             slot_count: shot_count + self.lines().len(),
-            junction_count: topology
-                .stations()
-                .iter()
-                .filter(|&&s| topology.is_junction(s))
+            junction_count: (0..topology.stations().len())
+                .filter(|&d| topology.is_junction_dense(d))
                 .count(),
             loop_count: self.closures.len(),
             penetration_distance: self.penetration(include_reference),

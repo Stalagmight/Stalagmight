@@ -16,6 +16,18 @@ use super::Line;
 /// many lines, by a set past it.
 const LINES_OF_SCAN: usize = 16;
 
+/// Sentinel in [`Topology::station_to_dense`] for a station id not on any chain.
+const NO_DENSE: u32 = u32::MAX;
+
+/// Minimum direct-table length for [`Topology::station_to_dense`] even on small
+/// surveys, so normal station ids always hit O(1) lookup.
+const DIRECT_LOOKUP_MIN_CAP: usize = 4096;
+
+/// Maximum ratio of `max_station_id + 1` to `stations.len()` for building the
+/// direct-mapped [`Topology::station_to_dense`] table; sparser ids fall back to
+/// binary search.
+const DIRECT_LOOKUP_MAX_FACTOR: usize = 4;
+
 /// A connected component: stations joined by shots, junctions joined because
 /// they are one station.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +64,10 @@ pub struct Topology {
     chains: Vec<Vec<StationId>>,
     /// Every station on some chain, ascending (the dense index space).
     stations: Vec<StationId>,
+    /// Direct-mapped `station_id -> dense_index` (`NO_DENSE` when absent) when
+    /// station ids are dense enough to fit within `DIRECT_LOOKUP_MAX_FACTOR`;
+    /// empty when sparse (falling back to binary search over `stations`).
+    station_to_dense: Vec<u32>,
     /// CSR offsets into `slots`: station `stations[d]` owns
     /// `slots[slot_offsets[d]..slot_offsets[d + 1]]`.
     slot_offsets: Vec<usize>,
@@ -87,7 +103,9 @@ impl Topology {
         let mut stations: Vec<StationId> = chains.iter().flatten().copied().collect();
         stations.sort_unstable();
         stations.dedup();
-        let dense = |station: StationId| stations.binary_search(&station).unwrap_or(0);
+        let station_to_dense = build_station_to_dense(&stations);
+        let dense =
+            |station: StationId| lookup_dense(&stations, &station_to_dense, station).unwrap_or(0);
 
         // Slots: (dense station, line position, StationRef), stably grouped by
         // station so each group keeps (line order, index).
@@ -155,6 +173,7 @@ impl Topology {
             dup_slots,
             chains,
             stations,
+            station_to_dense,
             slot_offsets,
             slots,
             slot_line_pos,
@@ -197,16 +216,50 @@ impl Topology {
     }
 
     /// The dense index of `station` (its position in [`Self::stations`]).
+    #[inline]
     pub fn dense(&self, station: StationId) -> Option<usize> {
-        self.stations.binary_search(&station).ok()
+        lookup_dense(&self.stations, &self.station_to_dense, station)
+    }
+
+    /// The direct-mapped `station_id -> dense_index` table (empty if sparse),
+    /// for derived views indexed parallel to [`Self::stations`].
+    pub(super) fn station_to_dense(&self) -> &[u32] {
+        &self.station_to_dense
+    }
+
+    /// The slots of the station at dense index `dense`, sorted by (line list
+    /// order, index). Empty when `dense` is out of range.
+    #[inline]
+    pub fn slots_of_dense(&self, dense: usize) -> &[StationRef] {
+        match (
+            self.slot_offsets.get(dense),
+            self.slot_offsets.get(dense + 1),
+        ) {
+            (Some(&start), Some(&end)) => &self.slots[start..end],
+            _ => &[],
+        }
+    }
+
+    /// When station `dense` has exactly one slot and line ids are unique,
+    /// returns `(slot, line_list_position)` in O(1) without a map lookup.
+    #[inline]
+    pub(super) fn single_slot_with_pos(&self, dense: usize) -> Option<(StationRef, usize)> {
+        if self.dup_slots.is_some() {
+            return None;
+        }
+        let start = *self.slot_offsets.get(dense)?;
+        let end = *self.slot_offsets.get(dense + 1)?;
+        if end - start == 1 {
+            Some((self.slots[start], self.slot_line_pos[start] as usize))
+        } else {
+            None
+        }
     }
 
     /// The slots of `station`, sorted by (line list order, index). Empty for a
     /// station on no chain.
     pub fn slots_of(&self, station: StationId) -> &[StationRef] {
-        self.dense(station).map_or(&[], |d| {
-            &self.slots[self.slot_offsets[d]..self.slot_offsets[d + 1]]
-        })
+        self.dense(station).map_or(&[], |d| self.slots_of_dense(d))
     }
 
     /// The lines `station` is on, in list order (once each, even if an invalid
@@ -236,13 +289,20 @@ impl Topology {
         lines
     }
 
-    /// Whether `station` is on two or more lines (no allocation, and it stops
-    /// at the first slot of a second line).
-    pub fn is_junction(&self, station: StationId) -> bool {
-        let slots = self.slots_of(station);
+    /// Whether the station at dense index `dense` is on two or more lines.
+    #[inline]
+    pub fn is_junction_dense(&self, dense: usize) -> bool {
+        let slots = self.slots_of_dense(dense);
         slots
             .first()
             .is_some_and(|first| slots.iter().any(|slot| slot.line_id != first.line_id))
+    }
+
+    /// Whether `station` is on two or more lines (no allocation, and it stops
+    /// at the first slot of a second line).
+    pub fn is_junction(&self, station: StationId) -> bool {
+        self.dense(station)
+            .is_some_and(|d| self.is_junction_dense(d))
     }
 
     /// The first slot of `station` (its address on the wire).
@@ -298,6 +358,45 @@ impl Topology {
             _ => false,
         }
     }
+}
+
+/// Build a compact direct-mapped `station_id -> dense_index` table when
+/// `stations` (sorted ascending) is dense enough; returns an empty vector when
+/// sparse so lookups fall back to binary search.
+pub(super) fn build_station_to_dense(stations: &[StationId]) -> Vec<u32> {
+    let Some(&max_id) = stations.last() else {
+        return Vec::new();
+    };
+    let Some(table_len) = usize::try_from(max_id).ok().and_then(|m| m.checked_add(1)) else {
+        return Vec::new();
+    };
+    let cap = stations
+        .len()
+        .saturating_mul(DIRECT_LOOKUP_MAX_FACTOR)
+        .max(DIRECT_LOOKUP_MIN_CAP);
+    if stations.len() >= u32::MAX as usize || table_len > cap {
+        return Vec::new();
+    }
+    let mut table = vec![NO_DENSE; table_len];
+    for (d, &station) in stations.iter().enumerate() {
+        table[station as usize] = d as u32;
+    }
+    table
+}
+
+/// Resolve `station` to its dense index in `stations`, using the direct table
+/// when present and falling back to binary search when sparse.
+#[inline]
+pub(super) fn lookup_dense(
+    stations: &[StationId],
+    station_to_dense: &[u32],
+    station: StationId,
+) -> Option<usize> {
+    if !station_to_dense.is_empty() {
+        let idx = *station_to_dense.get(station as usize)?;
+        return (idx != NO_DENSE).then_some(idx as usize);
+    }
+    stations.binary_search(&station).ok()
 }
 
 /// Union-find root of `x` with path halving: the one helper every
@@ -412,5 +511,40 @@ mod tests {
         assert_eq!(dup_topo.slot_on(1, 150), Some(StationRef::new(150, 0)));
         assert_eq!(dup_topo.slot_on(1, 1), Some(StationRef::new(1, 0)));
         assert_eq!(dup_topo.slot_on(1, 999), None);
+    }
+
+    #[test]
+    fn dense_lookup_uses_direct_table_when_compact_and_falls_back_when_sparse() {
+        let make_line = |id: LineId, start: StationId| Line {
+            id,
+            name: None,
+            color: String::new(),
+            direction: SurveyDirection::In,
+            quality: 1.0,
+            azimuth_reference: None,
+            section_id: None,
+            legacy_surveyor: None,
+            legacy_date: None,
+            start,
+            shots: Vec::new(),
+            hand_moves: BTreeMap::new(),
+            next_shot_id: 0,
+        };
+
+        // Compact station ids -> direct lookup table populated.
+        let compact = Topology::build(&[make_line(1, 10), make_line(2, 25), make_line(3, 5)]);
+        assert!(!compact.station_to_dense.is_empty());
+        assert_eq!(compact.dense(5), Some(0));
+        assert_eq!(compact.dense(10), Some(1));
+        assert_eq!(compact.dense(25), Some(2));
+        assert_eq!(compact.dense(7), None);
+        assert_eq!(compact.dense(100_000), None);
+
+        // Sparse station ids -> binary-search fallback without huge allocation.
+        let sparse = Topology::build(&[make_line(1, 1), make_line(2, 10_000_000)]);
+        assert!(sparse.station_to_dense.is_empty());
+        assert_eq!(sparse.dense(1), Some(0));
+        assert_eq!(sparse.dense(10_000_000), Some(1));
+        assert_eq!(sparse.dense(42), None);
     }
 }

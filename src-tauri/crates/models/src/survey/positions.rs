@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::{gps_to_local, StationId, StationRef};
 
-use super::topology::find;
+use super::topology::{find, lookup_dense};
 use super::{ClosureStrategy, LoopClosure, Project, Topology};
 
 /// A snap (`Move` closure) is rigid while its ends are closer than this,
@@ -111,6 +111,7 @@ pub struct RawPositions {
     frame: Option<usize>,
     anchors: Vec<Anchor>,
     stations: Vec<StationId>,
+    station_to_dense: Vec<u32>,
     xy: Vec<[f64; 2]>,
     z: Vec<f64>,
     issues: Vec<PositionIssue>,
@@ -240,8 +241,9 @@ impl RawPositions {
         out
     }
 
+    #[inline]
     fn index(&self, station: StationId) -> Option<usize> {
-        self.stations.binary_search(&station).ok()
+        lookup_dense(&self.stations, &self.station_to_dense, station)
     }
 }
 
@@ -375,6 +377,7 @@ impl Project {
             frame: self.frame_datum(),
             anchors,
             stations: topology.stations().to_vec(),
+            station_to_dense: topology.station_to_dense().to_vec(),
             xy: layout.xy,
             z,
             issues,
@@ -407,19 +410,22 @@ impl Project {
         }
         layout.xy[d0] = at;
         layout.placed[d0] = true;
-        let mut queue = VecDeque::from([start]);
-        while let Some(station) = queue.pop_front() {
-            let Some(d) = topology.dense(station) else {
-                continue;
-            };
+        let mut queue = VecDeque::from([d0]);
+        let mut sorted_slots: Vec<StationRef> = Vec::new();
+        while let Some(d) = queue.pop_front() {
             let p = layout.xy[d];
             // Lines in id order, not display order: reordering the line list
             // must not change a single bit of a position.
-            let mut slots = topology.slots_of(station).to_vec();
-            if slots.len() > 1 {
-                slots.sort_unstable();
-            }
-            for slot in slots {
+            let raw_slots = topology.slots_of_dense(d);
+            let slots: &[StationRef] = if raw_slots.len() <= 1 {
+                raw_slots
+            } else {
+                sorted_slots.clear();
+                sorted_slots.extend_from_slice(raw_slots);
+                sorted_slots.sort_unstable();
+                &sorted_slots
+            };
+            for &slot in slots {
                 let Some(position) = topology.line_position(slot.line_id) else {
                     continue;
                 };
@@ -433,7 +439,7 @@ impl Project {
                         if !layout.placed[d] {
                             layout.xy[d] = shown;
                             layout.placed[d] = true;
-                            queue.push_back(station);
+                            queue.push_back(d);
                         }
                     }
                 });
@@ -493,35 +499,63 @@ impl Project {
     /// Depth of every station (plan 3.4), indexed like `topology.stations()`.
     fn depths(&self, topology: &Topology, xy: &[[f64; 2]], anchors: &[Anchor]) -> Vec<f64> {
         let n = topology.stations().len();
+        let mut z = vec![0.0; n];
+        if n == 0 {
+            return z;
+        }
         let position_of = |s: StationId| topology.dense(s).map(|d| xy[d]);
-        let mut parent: Vec<usize> = (0..n).collect();
+        let mut parent: Vec<usize> = Vec::new();
         for closure in &self.closures {
             if !is_aligned(topology, anchors, closure, position_of) {
                 continue;
             }
             if let (Some(a), Some(b)) = (topology.dense(closure.a), topology.dense(closure.b)) {
+                if a == b {
+                    continue;
+                }
+                if parent.is_empty() {
+                    parent = (0..n).collect();
+                }
                 let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
                 if ra != rb {
                     parent[ra.max(rb)] = ra.min(rb);
                 }
             }
         }
-        // Members of each tie group, by root (ascending dense index).
-        let mut members: Vec<Vec<usize>> = vec![Vec::new(); n];
+
+        let mut scratch_slots: Vec<StationRef> = Vec::new();
+        if parent.is_empty() {
+            for (d, out_z) in z.iter_mut().enumerate() {
+                *out_z = self.singleton_depth(topology, d, &mut scratch_slots);
+            }
+            return z;
+        }
+
+        let mut root_of = vec![0usize; n];
+        let mut group_size = vec![0u32; n];
         for d in 0..n {
             let root = find(&mut parent, d);
-            members[root].push(d);
+            root_of[d] = root;
+            group_size[root] += 1;
         }
-        let mut z = vec![0.0; n];
-        for group in members.iter().filter(|group| !group.is_empty()) {
-            let mut slots: Vec<StationRef> = group
-                .iter()
-                .flat_map(|&d| topology.slots_of(topology.stations()[d]).iter().copied())
-                .collect();
-            if slots.len() > 1 {
-                slots.sort_unstable();
+        let mut multi_groups: HashMap<usize, Vec<usize>> = HashMap::new();
+        for d in 0..n {
+            let root = root_of[d];
+            if group_size[root] == 1 {
+                z[d] = self.singleton_depth(topology, d, &mut scratch_slots);
+            } else {
+                multi_groups.entry(root).or_default().push(d);
             }
-            let depth = self.mean_depth(&slots);
+        }
+        for group in multi_groups.values() {
+            scratch_slots.clear();
+            for &d in group {
+                scratch_slots.extend_from_slice(topology.slots_of_dense(d));
+            }
+            if scratch_slots.len() > 1 {
+                scratch_slots.sort_unstable();
+            }
+            let depth = self.mean_depth_direct(topology, &scratch_slots);
             for &d in group {
                 z[d] = depth;
             }
@@ -529,15 +563,81 @@ impl Project {
         z
     }
 
-    /// The mean of the depth readings at `slots` ([`Self::depth_readings_at`]),
-    /// summed in the given order; `0.0` with no reading. Today's
-    /// `compute_station_depth`.
-    fn mean_depth(&self, slots: &[StationRef]) -> f64 {
-        let depths = self.depth_readings_at(slots);
-        if depths.is_empty() {
+    /// Mean depth of an untied station at dense index `dense`, avoiding per-station
+    /// temporary vectors while preserving exact sorted-slot summation order.
+    fn singleton_depth(
+        &self,
+        topology: &Topology,
+        dense: usize,
+        scratch_slots: &mut Vec<StationRef>,
+    ) -> f64 {
+        if let Some((slot, pos)) = topology.single_slot_with_pos(dense) {
+            return self.single_slot_mean_depth(pos, slot.station_index as usize);
+        }
+        let raw_slots = topology.slots_of_dense(dense);
+        if raw_slots.len() <= 1 {
+            self.mean_depth_direct(topology, raw_slots)
+        } else {
+            scratch_slots.clear();
+            scratch_slots.extend_from_slice(raw_slots);
+            scratch_slots.sort_unstable();
+            self.mean_depth_direct(topology, scratch_slots)
+        }
+    }
+
+    /// Mean depth of a single slot at line list position `pos` and chain index `index`.
+    #[inline]
+    fn single_slot_mean_depth(&self, pos: usize, index: usize) -> f64 {
+        let Some(line) = self.lines.get(pos) else {
+            return 0.0;
+        };
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        if index > 0 {
+            if let Some(shot) = line.shots.get(index - 1) {
+                sum += shot.depth_out;
+                count += 1;
+            }
+        }
+        if let Some(shot) = line.shots.get(index) {
+            sum += shot.depth_in;
+            count += 1;
+        }
+        if count == 0 {
             0.0
         } else {
-            depths.iter().sum::<f64>() / depths.len() as f64
+            sum / count as f64
+        }
+    }
+
+    /// Allocation-free mean of depth readings at `slots`, summed left-to-right in
+    /// the given slot order (bit-exact with [`Self::depth_readings_at`]).
+    fn mean_depth_direct(&self, topology: &Topology, slots: &[StationRef]) -> f64 {
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for &slot in slots {
+            let Some(line) = topology
+                .line_position(slot.line_id)
+                .and_then(|pos| self.lines.get(pos))
+            else {
+                continue;
+            };
+            let index = slot.station_index as usize;
+            if index > 0 {
+                if let Some(shot) = line.shots.get(index - 1) {
+                    sum += shot.depth_out;
+                    count += 1;
+                }
+            }
+            if let Some(shot) = line.shots.get(index) {
+                sum += shot.depth_in;
+                count += 1;
+            }
+        }
+        if count == 0 {
+            0.0
+        } else {
+            sum / count as f64
         }
     }
 
