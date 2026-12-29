@@ -22,7 +22,7 @@ import type { Map as MaplibreMap } from 'maplibre-gl';
 import { emptySurveyData, type SurveyData } from '../../../../../types/survey-data';
 import type { MapThemeColors } from '../../../../../utils/themeColors';
 import { GlyphAtlas, SDF_BUFFER, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
-import { LABEL_KIND } from '../labelShaders';
+import { LABEL_FLAG, LABEL_KIND } from '../labelShaders';
 import { buildLabelDescriptors, type LabelBuildContext, type LabelDescriptor } from '../labelTessellate';
 import { REVEAL_CEILING, REVEAL_NEVER, shadowedByKind } from '../labelReveal';
 import type { ExtentEm } from '../labelLayout';
@@ -144,6 +144,10 @@ describe('a line name anchors on an own station (N1)', () => {
 });
 
 describe('shadowedByKind', () => {
+  const input = {
+    buildZoom: 14, worldPixelScale: 1000, hideReference: false, hideJump: false,
+    kindVisible: [true, true, true, true, true, true, true],
+  };
   const extent: ExtentEm = { minX: 0, maxX: 2, minY: 0, maxY: 1 };
   const at = (kind: number, x: number): LabelDescriptor =>
     ({ kind, text: 'x', anchorX: x, anchorY: 0, color: [0, 0, 0, 255], ordinal: 0, flags: 0 }) as unknown as LabelDescriptor;
@@ -153,8 +157,25 @@ describe('shadowedByKind', () => {
     // Station 1 is dropped and under the name; station 2 is far away (1 unit x
     // 1000 px); station 3 sits under the name but cleared (finite reveal).
     const reveal = [10, REVEAL_NEVER, REVEAL_NEVER, 15];
-    const out = shadowedByKind(descs, [extent, extent, extent, extent], reveal, LABEL_KIND.LINE_NAME, 18, 1000);
+    const out = shadowedByKind(descs, [extent, extent, extent, extent], reveal, LABEL_KIND.LINE_NAME, input);
     expect([...out]).toEqual([1]);
+  });
+
+  it('excludes unreachable tiers, separated boxes and names that cannot block a slot', () => {
+    const descs = [
+      at(LABEL_KIND.LINE_NAME, 0),
+      { ...at(LABEL_KIND.STATION_LABEL, 0), ordinal: 1 },
+      at(LABEL_KIND.SHOT_LABEL, 0.02),
+      at(LABEL_KIND.STATION_LABEL, 0),
+    ];
+    const shadows = (nameReveal: number, options = input) => [...shadowedByKind(
+      descs, descs.map(() => extent), [nameReveal, Infinity, Infinity, Infinity], LABEL_KIND.LINE_NAME, options,
+    )];
+    expect(shadows(10)).toEqual([3]);
+    expect(shadows(REVEAL_NEVER)).toEqual([]);
+    expect(shadows(10, { ...input, kindVisible: [true, true, false] })).toEqual([]);
+    descs[0]!.flags = LABEL_FLAG.ALL_REFERENCE;
+    expect(shadows(10, { ...input, hideReference: true })).toEqual([]);
   });
 });
 

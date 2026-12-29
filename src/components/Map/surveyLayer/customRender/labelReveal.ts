@@ -713,25 +713,25 @@ function firstClearLevel(
 }
 
 /**
- * The labels a build would drop (`reveal` {@link REVEAL_NEVER}) whose box,
- * at the build zoom, overlaps a label of `kind` (RS-FX8, N1). Line names
- * place first at every zoom from z10, so a station label under one never
- * clears and is not emitted; a toggle of that kind reruns the reveal over the
- * EMITTED set only, so the station label could not come back when line names
- * are turned off. The controller emits these too (hidden, at an unreachable
- * reveal), and the rerun lets them win once the kind is off. Grid-bucketed,
- * so the cost is linear in the labels; `kind`'s own labels are never listed.
+ * A line-name toggle can uncover a dropped label only once decimation
+ * admits it. Test overlap at the final ladder step, where a label blocked
+ * only by a name must still be blocked. Only actual winners cast shadows.
  */
 export function shadowedByKind(
   descriptors: readonly LabelDescriptor[],
   extents: readonly (ExtentEm | null)[],
   reveal: ArrayLike<number>,
   kind: LabelKind,
-  zoom: number,
-  worldPixelScale: number,
-  cellSize: number = DEFAULT_CELL_PX,
+  input: RevealInput,
 ): Set<number> {
   const out = new Set<number>();
+  if (!input.kindVisible[kind]) return out;
+  const step = input.step && input.step > 0 ? input.step : REVEAL_LADDER_STEP;
+  const start = LABEL_KIND_STYLE[kind].minzoom;
+  const end = input.buildZoom + (input.slack ?? EMIT_SLACK);
+  const zoom = start + Math.floor((end - start) / step + 1e-9) * step;
+  const worldPixelScale = input.worldPixelScale * 2 ** (zoom - input.buildZoom);
+  const cellSize = input.cellSize && input.cellSize > 0 ? input.cellSize : DEFAULT_CELL_PX;
   const box = (i: number): ScreenBox | null => {
     const extent = extents[i];
     if (!extent) return null;
@@ -741,13 +741,17 @@ export function shadowedByKind(
   };
   const grid: BoxGrid = new Map();
   for (let i = 0; i < descriptors.length; i++) {
-    if (descriptors[i]!.kind !== kind) continue;
+    const desc = descriptors[i]!;
+    if (desc.kind !== kind || reveal[i]! > zoom || !isCandidate(desc, input)) continue;
     const b = box(i);
     if (b) insertBox(grid, b, cellSize);
   }
   if (grid.size === 0) return out;
   for (let i = 0; i < descriptors.length; i++) {
-    if (reveal[i] !== REVEAL_NEVER || descriptors[i]!.kind === kind) continue;
+    const desc = descriptors[i]!;
+    if (reveal[i] !== REVEAL_NEVER || desc.kind === kind) continue;
+    const first = (desc.flags & LABEL_FLAG.FIRST_IN_LINE) !== 0;
+    if (decimationAdmitZoom(desc.kind, desc.ordinal, first, LABEL_KIND_STYLE[desc.kind].minzoom) > zoom) continue;
     const b = box(i);
     if (b && !fits(grid, b, cellSize)) out.add(i);
   }

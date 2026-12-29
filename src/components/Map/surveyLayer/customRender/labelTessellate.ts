@@ -276,8 +276,7 @@ export function buildLabelDescriptors(
   viewport?: ViewportRel | readonly ViewportRel[],
 ): LabelDescriptor[] {
   const descriptors: LabelDescriptor[] = [];
-  // Kind filter (Phase 2 builds station labels only; Phase 3 drops the arg to
-  // build all five). Absent = every kind, so existing callers are unchanged.
+  if (kinds?.size === 0) return descriptors;
   const wants = (k: LabelKind): boolean => kinds === undefined || kinds.has(k);
   // Viewport filter (§4): keep only anchors inside the padded viewport. Absent =
   // whole-survey. Note the ORDINAL loops still run in full below (a shot's global
