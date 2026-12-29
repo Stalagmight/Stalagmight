@@ -712,11 +712,15 @@ function firstClearLevel(
   return from;
 }
 
-/**
- * A line-name toggle can uncover a dropped label only once decimation
- * admits it. Test overlap at the final ladder step, where a label blocked
- * only by a name must still be blocked. Only actual winners cast shadows.
- */
+/** Use the ladder's tolerance when distinguishing a collision from a
+ *  label whose decimation tier is beyond the build horizon. */
+export function admittedByZoom(desc: LabelDescriptor, zoom: number): boolean {
+  const first = (desc.flags & LABEL_FLAG.FIRST_IN_LINE) !== 0;
+  return decimationAdmitZoom(desc.kind, desc.ordinal, first, LABEL_KIND_STYLE[desc.kind].minzoom) <= zoom + 1e-9;
+}
+
+/** Find direct overlaps with winning names at the final ladder step.
+ *  Keeping these labels lets a simple name toggle reuse the buffers. */
 export function shadowedByKind(
   descriptors: readonly LabelDescriptor[],
   extents: readonly (ExtentEm | null)[],
@@ -742,7 +746,7 @@ export function shadowedByKind(
   const grid: BoxGrid = new Map();
   for (let i = 0; i < descriptors.length; i++) {
     const desc = descriptors[i]!;
-    if (desc.kind !== kind || reveal[i]! > zoom || !isCandidate(desc, input)) continue;
+    if (desc.kind !== kind || reveal[i]! > zoom + 1e-9 || !isCandidate(desc, input)) continue;
     const b = box(i);
     if (b) insertBox(grid, b, cellSize);
   }
@@ -750,8 +754,7 @@ export function shadowedByKind(
   for (let i = 0; i < descriptors.length; i++) {
     const desc = descriptors[i]!;
     if (reveal[i] !== REVEAL_NEVER || desc.kind === kind) continue;
-    const first = (desc.flags & LABEL_FLAG.FIRST_IN_LINE) !== 0;
-    if (decimationAdmitZoom(desc.kind, desc.ordinal, first, LABEL_KIND_STYLE[desc.kind].minzoom) > zoom) continue;
+    if (!admittedByZoom(desc, zoom)) continue;
     const b = box(i);
     if (b && !fits(grid, b, cellSize)) out.add(i);
   }

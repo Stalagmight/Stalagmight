@@ -152,6 +152,15 @@ describe('shadowedByKind', () => {
   const at = (kind: number, x: number): LabelDescriptor =>
     ({ kind, text: 'x', anchorX: x, anchorY: 0, color: [0, 0, 0, 255], ordinal: 0, flags: 0 }) as unknown as LabelDescriptor;
 
+  it('uses the reveal ladder tolerance for both the winner and the decimation floor', () => {
+    const descs = [at(LABEL_KIND.LINE_NAME, 0), { ...at(LABEL_KIND.STATION_LABEL, 0), ordinal: 2 }];
+    const shadows = (delta: number) => shadowedByKind(
+      descs, [extent, extent], [16, REVEAL_NEVER], LABEL_KIND.LINE_NAME, { ...input, step: (6 - delta) / 12 },
+    );
+    expect([...shadows(5e-10)]).toEqual([1]);
+    expect([...shadows(2e-9)]).toEqual([]);
+  });
+
   it('lists the dropped labels under a label of the kind, and nothing else', () => {
     const descs = [at(LABEL_KIND.LINE_NAME, 0), at(LABEL_KIND.STATION_LABEL, 0), at(LABEL_KIND.STATION_LABEL, 1), at(LABEL_KIND.STATION_LABEL, 0)];
     // Station 1 is dropped and under the name; station 2 is far away (1 unit x
@@ -248,6 +257,18 @@ describe('the junction keeps its label beside a branch name (N1)', () => {
   const revealOf = (c: SurveyLabelController, text: string) =>
     c.snapshot().find((l) => l.kind === LABEL_KIND.STATION_LABEL && l.text === text)?.revealZoom;
 
+  it('reuses the buffers when the only covered station is retained under Main', () => {
+    const c = new SurveyLabelController(cameraMap(18), undefined, { atlas: atlas() });
+    c.setStationLabelMode('id');
+    c.sync({ ...params(), hiddenLineIds: new Set([2]) });
+    const layer = h.state.last!;
+    expect(revealOf(c, '7')).toBeGreaterThan(REVEAL_CEILING);
+    c.setLineNamesVisible(false);
+    expect(layer.updateCalls).toBe(0);
+    expect(layer.revealCalls).toBe(1);
+    expect(revealOf(c, '7')).toBeLessThanOrEqual(REVEAL_CEILING);
+  });
+
   it('draws the junction label with line names on, and a toggle shows the station a name covered', () => {
     const c = new SurveyLabelController(cameraMap(18), undefined, { atlas: atlas() });
     c.setStationLabelMode('id');
@@ -258,10 +279,10 @@ describe('the junction keeps its label beside a branch name (N1)', () => {
     // Main's first station (7) sits under Main's name: emitted, hidden.
     expect(revealOf(c, '7')).toBeGreaterThan(REVEAL_CEILING);
 
-    const updates = layer.updateCalls;
+    // Branch itself lost its slot, so a toggle needs the full candidate set.
+    expect(c.snapshot().some((label) => label.text === 'Branch')).toBe(false);
     c.setLineNamesVisible(false);
-    // No rebuild: the reveal-only rerun shows the covered station.
-    expect(layer.updateCalls).toBe(updates);
+    expect(layer.updateCalls).toBe(1);
     expect(revealOf(c, '7')!).toBeLessThanOrEqual(REVEAL_CEILING);
     expect(revealOf(c, '5')!).toBeLessThanOrEqual(REVEAL_CEILING);
     // And back: the names win their spots again.

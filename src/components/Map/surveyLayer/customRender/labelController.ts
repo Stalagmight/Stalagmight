@@ -1,8 +1,8 @@
 /**
  * Owns the survey label layer and its glyph atlas. A sync builds visible
  * kinds in the padded viewport, gated by zoom. Enabling a missing kind or
- * changing station text rebuilds the quads. Hiding or re-enabling a built
- * kind changes the uniform and recomputes collision reveals in place.
+ * changing station text rebuilds the quads. Hiding a kind reuses the
+ * buffers unless a collision cost another label its place in them.
  * Camera settles rebuild only on a coverage or zoom-band change.
  * While the font loads, the latest sync waits for the atlas.
  */
@@ -37,6 +37,7 @@ import {
   EMIT_SLACK,
   ADAPTIVE_EMIT_MAX,
   emitSlackFor,
+  admittedByZoom,
   shadowedByKind,
   type RevealInput,
   type RevealReservation,
@@ -293,7 +294,7 @@ export class SurveyLabelController {
   private fullLabelsBuilt = false;
   /** Requested kinds, including those with no labels in this viewport. */
   private builtKinds = NO_KINDS;
-  private droppedComments = false;
+  private hasCollisionDropped = false;
   /** One camera-settle viewport rebuild is queued (coalesces a moveend+zoomend
    *  burst into a single rebuild). */
   private viewportRebuildScheduled = false;
@@ -497,8 +498,7 @@ export class SurveyLabelController {
   setShotLabelsVisible(visible: boolean): void {
     this.setKindVisible(LABEL_KIND.SHOT_LABEL, visible);
   }
-  /** Hiding preserves the baked text until the next build. Switching between
-   *  IDs and names always needs fresh quads and collision candidates. */
+  /** Switching between IDs and names needs fresh quads and collision candidates. */
   setStationLabelMode(mode: StationLabelText | 'off'): void {
     if (mode === 'off' || mode === this.stationLabelText) {
       this.setKindVisible(LABEL_KIND.STATION_LABEL, mode !== 'off');
@@ -533,26 +533,25 @@ export class SurveyLabelController {
   /** Apply related toggles together so at most one build sees the final state. */
   private setKindsVisible(changes: [LabelKind, boolean][], overlapChanged = false): void {
     let changed = overlapChanged;
-    let rebuild = overlapChanged && this.commentOverlapExempt && this.droppedComments;
+    let hiding = overlapChanged && this.commentOverlapExempt;
+    let rebuild = false;
     for (const [kind, visible] of changes) {
       if (this.kindVisible[kind] === visible) continue;
       this.kindVisible[kind] = visible;
       changed = true;
-      // Below the band, even a hide can free a virtual name's reserved slot.
-      if ((visible && !this.builtKinds.has(kind)) ||
-          (this.builtLineOnly() && kind !== LABEL_KIND.LINE_NAME && this.builtKinds.has(LABEL_KIND.LINE_NAME))) {
-        rebuild = true;
-      }
+      if (!visible) hiding = true;
+      if (visible && !this.builtKinds.has(kind)) rebuild = true;
     }
-    if (!changed || !this.active) return;
-    this.pushStyle();
-    if (rebuild) this.rebuildViewport();
-    else this.rerunReveal();
+    if (changed) this.refreshVisibility(hiding, rebuild);
   }
 
-  /** Whether the last build was the line-only one below the label band. */
-  private builtLineOnly(): boolean {
-    return !this.lastBuiltWantFull && this.lastBuildZoom !== undefined && this.lastBuildZoom >= LINE_NAME_MIN_ZOOM;
+  /** Removing a competitor can change the winner several overlaps away.
+   *  A reveal-only pass cannot recover a label absent from the buffers. */
+  private refreshVisibility(hiding: boolean, rebuild = false): void {
+    if (!this.active) return;
+    this.pushStyle();
+    if (rebuild || (hiding && this.hasCollisionDropped)) this.rebuildViewport();
+    else this.rerunReveal();
   }
 
   /**
@@ -607,23 +606,16 @@ export class SurveyLabelController {
     return !this.jumpShotsVisible;
   }
 
-  /** Mirror setShowJumps (label half), #27. */
   setJumpShotsVisible(visible: boolean): void {
+    if (this.jumpShotsVisible === visible) return;
     this.jumpShotsVisible = visible;
-    if (this.active) {
-      this.pushStyle();
-      this.rerunReveal();
-    }
+    this.refreshVisibility(!visible);
   }
 
-  /** Mirror setShowReferenceShots (label half): flip the shader uniform, then
-   *  re-declutter (reference-hide changes the collision candidate set). */
   setReferenceShotsVisible(visible: boolean): void {
+    if (this.referenceShotsVisible === visible) return;
     this.referenceShotsVisible = visible;
-    if (this.active) {
-      this.pushStyle();
-      this.rerunReveal();
-    }
+    this.refreshVisibility(!visible);
   }
 
   /** Build the current NON-zoom style inputs (DPR, per-kind toggle, halo colors,
@@ -692,7 +684,7 @@ export class SurveyLabelController {
     const hasData = surveyData.stationCount > 0;
     const kinds = this.kindsToBuild(zoom, hasData);
     this.builtKinds = kinds;
-    this.droppedComments = false;
+    this.hasCollisionDropped = false;
     const vpCtx = zoom === undefined ? null : this.computeViewportContext(anchorX, anchorY);
 
     const tDesc0 = performance.now();
@@ -757,8 +749,9 @@ export class SurveyLabelController {
       for (let i = 0; i < descriptors.length; i++) {
         const never = full[i]! === REVEAL_NEVER;
         if (never && reserved === undefined && !underNames?.has(i)) {
-          const kind = descriptors[i]!.kind;
-          if (kind === LABEL_KIND.STATION_COMMENT || kind === LABEL_KIND.SHOT_COMMENT) this.droppedComments = true;
+          if (!this.hasCollisionDropped && extents[i] && admittedByZoom(descriptors[i]!, zoom + emitSlack)) {
+            this.hasCollisionDropped = true;
+          }
           continue;
         }
         keptDesc.push(descriptors[i]!);
@@ -1036,10 +1029,7 @@ export class SurveyLabelController {
    * off the render loop (a toggled-off kind frees space; a toggled-on kind is
    * decluttered against immediately). No-op without a world-pixel scale
    * (unit-test fakes / below-gate builds) - the toggle stays a pure uniform flip
-   * there. Note: labels that were NOT emitted (reveal past the horizon at build
-   * time) can only reappear at the next settle / edit rebuild - an accepted deep
-   * approximation, since freed space beyond the emit slack is rare and a camera
-   * nudge rebuilds.
+   * there.
    */
   private rerunReveal(): void {
     if (

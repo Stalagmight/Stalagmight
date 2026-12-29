@@ -1539,6 +1539,86 @@ describe('SurveyLabelController reveal rerun on toggle', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
+  it('recovers the station comment when the overlapping shot comment is switched off', () => {
+    const params = commentParams();
+    params.surveyData.stationCoords.fill(0);
+    const build = () => {
+      const c = cameraController(makeCameraMap(18).map);
+      c.setLineNamesVisible(false);
+      c.sync(params);
+      c.setStationCommentsVisible(true);
+      return c;
+    };
+    const c = build();
+    expect(c.snapshot().map((d) => d.text)).toEqual(['stn']);
+    c.setShotCommentsVisible(true);
+    expect(c.snapshot().map((d) => d.text)).toEqual(['sht']);
+    c.setShotCommentsVisible(false);
+    expect(c.snapshot()).toEqual(build().snapshot());
+  });
+
+  it('recovers a Reference comment when its overlapping Jump is hidden', () => {
+    const params = makeParams();
+    const d = params.surveyData;
+    d.stationCoords.fill(0);
+    d.shotFlags.set([shotKindToFlags('Jump'), shotKindToFlags('Reference')]);
+    d.shotComments = new Map([[0, 'jump'], [1, 'reference']]);
+    const build = (jumps: boolean, references = true) => {
+      const c = cameraController(makeCameraMap(18).map);
+      c.setLineNamesVisible(false);
+      c.setJumpShotsVisible(jumps);
+      c.setReferenceShotsVisible(references);
+      c.setShotCommentsVisible(true);
+      c.sync(params);
+      return c;
+    };
+    const c = build(true);
+    expect(c.snapshot().map((label) => label.text)).toEqual(['jump']);
+    c.setJumpShotsVisible(false);
+    expect(c.snapshot()).toEqual(build(false).snapshot());
+    expect(c.snapshot().find((label) => label.text === 'reference')?.revealZoom).toBe(14);
+
+    const hideReferences = build(true);
+    hideReferences.setReferenceShotsVisible(false);
+    expect(hideReferences.snapshot()).toEqual(build(true, false).snapshot());
+  });
+
+  it('recovers A at z16 when hiding Main changes which station wins the slot', () => {
+    const params = makeParams();
+    const d = params.surveyData;
+    d.lines[0]!.name = 'Main';
+    d.lines[1]!.name = null;
+    d.stationNames = new Map([[1, 'B'], [2, 'A']]);
+    // At z18 B just clears Main while A still overlaps it. By z22 A
+    // clears Main but still overlaps B. Alone, A gets the slot first at z16.
+    d.stationCoords.set([0, 0, 0, 2.24, 0, 0, 2.12, 0, 0]);
+    const build = (names: boolean) => {
+      const c = cameraController(makeCameraMap(16).map);
+      c.setLineNamesVisible(names);
+      c.setStationLabelMode('name');
+      c.sync(params);
+      return c;
+    };
+    const c = build(true);
+    expect(c.snapshot().map((label) => [label.text, label.revealZoom])).toEqual([['B', 18], ['Main', 10]]);
+    c.setLineNamesVisible(false);
+    expect(c.snapshot()).toEqual(build(false).snapshot());
+    expect(c.snapshot().map((label) => [label.text, label.revealZoom])).toEqual([['A', 16]]);
+  });
+
+  it('keeps the reveal-only path when only decimation and empty text prevent emission', () => {
+    const params = makeParams();
+    params.surveyData.lines[1]!.name = null;
+    const c = cameraController(makeCameraMap(14).map, { adaptiveEmitMax: 0 });
+    c.setShotLabelsVisible(true);
+    c.sync(params);
+    expect(c.snapshot().map((d) => d.kind)).toEqual([LABEL_KIND.SHOT_LABEL, LABEL_KIND.LINE_NAME]);
+    const layer = h.layerState.last!;
+    c.setLineNamesVisible(false);
+    expect(layer.updateCalls).toBe(0);
+    expect(layer.revealCalls).toBe(1);
+  });
+
   it('hiding a built kind reruns only the reveal pass', () => {
     const cam = makeCameraMap(18); // has bounds → reveal + rerunReveal actually run
     const c = cameraController(cam.map);
@@ -1681,6 +1761,13 @@ describe('SurveyLabelController jump line names below the label band', () => {
     // buffer, hidden at every zoom the map reaches, so a reveal-only rerun
     // still sees the slot it holds.
     const hidden = (r: number[]) => r.length > 0 && r.every((z) => z > REVEAL_CEILING);
+    c.setStationLabelMode('id');
+    expect(hidden(jumpNameReveals(layer))).toBe(true);
+    // The reserved slots are still in memory, so a reveal pass can free them.
+    const updates = layer.updateCalls;
+    c.setStationLabelMode('off');
+    expect(layer.updateCalls).toBe(updates);
+    expect(Math.max(...jumpNameReveals(layer))).toBeLessThan(13.5);
     c.setStationLabelMode('id');
     expect(hidden(jumpNameReveals(layer))).toBe(true);
     // A rerun (jumps hidden, then shown again) leaves it hidden.
