@@ -87,6 +87,37 @@ it('reports normalized selection bounds and visible keys across a reversed range
   });
 });
 
+it('waits for a hidden selection endpoint to move to a visible column', () => {
+  const onSelectionChange = vi.fn();
+  const props = base({ onSelectionChange });
+  const { rerender } = render(<SpreadsheetGrid {...props} />);
+  key('ArrowRight', { shiftKey: true });
+  key('ArrowRight', { shiftKey: true });
+  onSelectionChange.mockClear();
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={['name']} />);
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+    rows: 1, cols: 2, activeRow: 0, activeColKey: 'comment',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 1, colKeys: ['comment', 'tag'] },
+  });
+});
+
+it('reports an empty range with no visible columns and recovers when one returns', () => {
+  const onSelectionChange = vi.fn();
+  const props = base({ onSelectionChange });
+  const { rerender } = render(<SpreadsheetGrid {...props} />);
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={COLUMNS.map((c) => c.key)} />);
+  expect(onSelectionChange).toHaveBeenLastCalledWith({
+    rows: 0, cols: 0, activeRow: 0, activeColKey: '',
+    rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
+  });
+  onSelectionChange.mockClear();
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={['name', 'comment']} />);
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+    rows: 1, cols: 1, activeRow: 0, activeColKey: 'tag',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 0, colKeys: ['tag'] },
+  });
+});
+
 describe('header sort affordance', () => {
   it('shows a button on sortable columns only, cycling asc -> desc -> none', () => {
     const onSortChange = vi.fn();
