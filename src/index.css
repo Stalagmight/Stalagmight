@@ -1021,6 +1021,12 @@ html, body, #root {
   /* Prevents WKWebView rubber-band window scroll on macOS (#43) */
   overflow: hidden;
   overscroll-behavior: none;
+  /* Prevent native browser page-scale pinch-zoom on non-map UI chrome when
+     WebView2 pinch zoom is enabled for map trackpad gestures (#833). Scrollable
+     panels keep pan-x/pan-y; map canvases override via MapLibre CSS (`none`)
+     and `resolveMapTouchAction` (`manipulation` / `none`), and drag handles
+     override with `none`. */
+  touch-action: pan-x pan-y;
 }
 
 body {

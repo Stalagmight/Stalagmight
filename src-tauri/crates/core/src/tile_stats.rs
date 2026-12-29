@@ -3,7 +3,7 @@
 //! actual event emission (`tile-transport-error` / `tile-transport-success`)
 //! and drives it off the transition latch here.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 /// Lock-free tile fetch statistics using atomic counters.
 ///
@@ -17,8 +17,11 @@ pub struct TileFetchStats {
     total_latency_ms: AtomicU64,
     last_latency_ms: AtomicU64,
     in_flight: AtomicU64,
-    /// true = we've notified the frontend that tiles are failing
-    notified_offline: AtomicBool,
+    /// 0 = online (notified / initial); non-zero = last emitted offline cause code.
+    /// Re-emits when transitioning from online -> offline OR when the failure
+    /// cause changes (e.g. a transient `timeout` followed by a `tls` handshake
+    /// block), so the UI upgrades its hint instead of staying stuck (#833).
+    offline_cause_code: AtomicU8,
 }
 
 /// Snapshot of tile fetch statistics at a point in time.
@@ -44,7 +47,7 @@ impl TileFetchStats {
             total_latency_ms: AtomicU64::new(0),
             last_latency_ms: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
-            notified_offline: AtomicBool::new(false),
+            offline_cause_code: AtomicU8::new(0),
         }
     }
 
@@ -79,22 +82,21 @@ impl TileFetchStats {
         }
     }
 
-    /// Latch the online→offline transition: `true` exactly once per
-    /// transition, until [`Self::transition_to_online`] re-arms it. The app
-    /// crate emits `tile-transport-error` on `true` - the emission is Tauri's,
-    /// but the once-per-transition bookkeeping belongs with the counters.
-    pub fn transition_to_offline(&self) -> bool {
-        self.notified_offline
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+    /// Latch an online→offline transition or a change in offline cause: returns
+    /// `true` on the first failure after being online AND whenever a different
+    /// non-zero `cause_code` arrives before [`Self::transition_to_online`]
+    /// re-arms the online state. Duplicate failures with the same cause code
+    /// return `false`.
+    pub fn transition_to_offline(&self, cause_code: u8) -> bool {
+        debug_assert!(cause_code != 0, "offline cause code must be non-zero");
+        let code = if cause_code == 0 { 1 } else { cause_code };
+        self.offline_cause_code.swap(code, Ordering::SeqCst) != code
     }
 
     /// Latch the offline→online transition (the mirror of
     /// [`Self::transition_to_offline`]); the app crate emits
     /// `tile-transport-success` on `true`.
     pub fn transition_to_online(&self) -> bool {
-        self.notified_offline
-            .compare_exchange(true, false, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok()
+        self.offline_cause_code.swap(0, Ordering::SeqCst) != 0
     }
 }

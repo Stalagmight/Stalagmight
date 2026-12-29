@@ -136,35 +136,54 @@ fn cache() -> &'static Mutex<HashMap<String, CacheEntry>> {
 /// Read the credit from a provider's service-metadata or caption endpoint,
 /// sending `key_header` (name, key) with the request when given.
 fn fetch_copyright_text(url: &str, key_header: Option<(&str, &str)>) -> Result<String, String> {
-    tracing::debug!(url = %url, "Fetching tile attribution");
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_default();
+    tracing::debug!(host = %host, "Fetching tile attribution");
 
     // A key in a header rides along on a redirect, to whatever host it names
-    // (ureq strips only `Authorization` and `Cookie`), so a keyed request
-    // follows none: the 3xx is refused below instead.
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(ATTRIBUTION_FETCH_TIMEOUT))
-        .max_redirects(if key_header.is_some() { 0 } else { 10 })
-        .build()
-        .new_agent();
+    // (reqwest strips only `Authorization` and `Cookie`), so a keyed request
+    // uses the no-redirect client and refuses 3xx responses below.
+    let runtime = crate::tile_network::tile_http_runtime()?;
+    let client = crate::tile_network::tile_http_client(key_header.is_none())?;
 
-    let mut request = agent.get(url);
-    if let Some((header, key)) = key_header {
-        request = request.header(header, key);
-    }
-    let response = request
-        .call()
-        .map_err(|e| format!("Attribution network error: {e}"))?;
-    if response.status().is_redirection() {
-        return Err(format!(
-            "Attribution endpoint redirected ({}); not following it with the key",
-            response.status().as_u16()
-        ));
-    }
+    let body = runtime.block_on(async {
+        let mut request = client.get(url).timeout(ATTRIBUTION_FETCH_TIMEOUT);
+        if let Some((header, key)) = key_header {
+            request = request.header(header, key);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| format!("Attribution network error: {}", e.without_url()))?;
+        if response.status().is_redirection() {
+            return Err(format!(
+                "Attribution endpoint redirected ({}); not following it with the key",
+                response.status().as_u16()
+            ));
+        }
+        if !response.status().is_success() {
+            return Err(format!(
+                "Attribution network error: http status: {}",
+                response.status().as_u16()
+            ));
+        }
 
-    let body = response
-        .into_body()
-        .read_to_vec()
-        .map_err(|e| format!("Failed to read attribution response: {e}"))?;
+        crate::tile_network::read_body_limited(
+            response,
+            crate::tile_network::MAX_ATTRIBUTION_BODY_BYTES,
+        )
+        .await
+        .map_err(|e| match e {
+            crate::tile_network::BodyReadError::Oversized { limit } => {
+                format!("Attribution response exceeded maximum size ({limit} bytes)")
+            }
+            crate::tile_network::BodyReadError::Transport(err) => {
+                format!("Failed to read attribution response: {}", err.without_url())
+            }
+        })
+    })?;
 
     parse_copyright_text(&body)
 }
@@ -568,5 +587,17 @@ mod tests {
             text.ends_with('\u{2026}'),
             "a clipped credit must not present itself as the whole list"
         );
+    }
+
+    #[test]
+    fn an_oversized_attribution_response_is_rejected() {
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            crate::tile_network::MAX_ATTRIBUTION_BODY_BYTES + 1
+        )
+        .into_bytes();
+        let server = crate::test_http::LoopbackServer::start(resp);
+        let err = fetch_copyright_text(&format!("{}/info?f=json", server.url()), None).unwrap_err();
+        assert!(err.contains("maximum size"), "unexpected error: {err}");
     }
 }

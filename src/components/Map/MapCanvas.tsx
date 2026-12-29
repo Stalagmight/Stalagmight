@@ -25,7 +25,11 @@ import { heldSnapStation, nearestSnapStation, type SnapCandidate } from './dragS
 import { isMutatingTool, shouldResetNavigationTool, toolCursor } from '../../utils/toolUtils';
 import { mapGestureMode } from '../../utils/mapGestures';
 import { attachDragReleaseForwarder } from '../../utils/mapDragRelease';
-import { wheelZoomRateForLevels, ZOOM_LEVELS_PER_NOTCH_DEFAULT } from '../../utils/zoomRate';
+import {
+  wheelZoomRateForLevels,
+  wrapInvertedWheelHandler,
+  ZOOM_LEVELS_PER_NOTCH_DEFAULT,
+} from '../../utils/zoomRate';
 import { hasAdjustmentInputs } from '../../utils/closures';
 import { useShallow } from 'zustand/react/shallow';
 import {
@@ -1831,25 +1835,14 @@ function MapCanvas() {
 
   // Invert scroll: MapLibre has no public wheel-direction option, but its
   // HandlerManager looks up `scrollZoom.wheel` at dispatch time, so replacing
-  // the method on the instance is a stable interception point. The proxy flips
-  // deltaY only; every other read (clientX/Y for the zoom anchor, deltaMode,
-  // preventDefault, the retained _lastWheelEvent) forwards to the original
-  // event, with methods bound so invocation stays legal.
+  // the method on the instance is a stable interception point. Trackpad
+  // pinch-to-zoom (`e.ctrlKey === true`) stays un-inverted (#833).
   const invertScroll = config?.map.controls.invert_scroll ?? false;
   useEffect(() => {
     if (!mapLoaded || !map.current || !invertScroll) return;
     const sz = map.current.scrollZoom as unknown as { wheel: (e: WheelEvent) => void };
     const orig = sz.wheel.bind(map.current.scrollZoom);
-    sz.wheel = (e: WheelEvent) =>
-      orig(
-        new Proxy(e, {
-          get(target, prop) {
-            if (prop === 'deltaY') return -target.deltaY;
-            const v = Reflect.get(target, prop);
-            return typeof v === 'function' ? v.bind(target) : v;
-          },
-        }) as WheelEvent
-      );
+    sz.wheel = wrapInvertedWheelHandler(orig);
     return () => {
       sz.wheel = orig;
     };

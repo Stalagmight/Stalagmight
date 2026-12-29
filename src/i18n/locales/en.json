@@ -3749,6 +3749,16 @@
       "title": "This map needs WebGL2",
       "body": "Your graphics driver did not provide WebGL2, so the map cannot be drawn. Updating the driver may help. The rest of the app still works."
     },
+    "imageryStatus": {
+      "offlineDetail": "No internet connection. Cached map imagery is shown where available.",
+      "unreachableLabel": "Map imagery unreachable",
+      "unreachableDetail": "Map imagery can't be reached - a firewall, antivirus, or network proxy may be blocking Stalagmight.",
+      "tlsLabel": "Map imagery blocked",
+      "tlsDetail": "Map imagery couldn't verify a secure connection - an antivirus (HTTPS scanning) or network proxy may be intercepting Stalagmight.",
+      "dnsLabel": "Map imagery unreachable",
+      "dnsDetail": "Map imagery server address couldn't be found - check your internet connection, DNS, or proxy settings.",
+      "detailsAria": "Show map imagery connection details"
+    },
     "attribution": {
       "expandAria": "Show map imagery sources",
       "collapsed": "by {{source}}",

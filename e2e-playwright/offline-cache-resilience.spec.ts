@@ -48,4 +48,63 @@ test.describe('Offline Cache Resilience', () => {
 
     await expect(page.getByTestId('offline-indicator')).toBeHidden({ timeout: 10000 });
   });
+
+  test('surfaces blocked-imagery details on tile-transport-error while online and recovers on success (#833)', async ({ page }) => {
+    test.setTimeout(60000);
+
+    await setupMockedPage(page);
+    await createProject(page, 'Blocked Imagery Scenario');
+
+    // Keep browser online, make backend probe fail, and emit a typed tile-transport-error.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __MOCK_SET_NETWORK_STATUS__?: (status: boolean) => void;
+        __TAURI_INTERNALS__?: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> };
+      };
+      w.__MOCK_SET_NETWORK_STATUS__?.(false);
+      void w.__TAURI_INTERNALS__?.invoke('plugin:event|emit', {
+        event: 'tile-transport-error',
+        payload: { cause: 'timeout' },
+      });
+    });
+
+    const indicator = page.getByTestId('offline-indicator');
+    await expect(indicator).toBeVisible({ timeout: 5000 });
+    await expect(indicator).toHaveAttribute('data-offline-reason', 'timeout');
+    await expect(indicator).toContainText('Map imagery unreachable');
+
+    // Clicking pins the actionable tooltip naming firewall / antivirus / proxy.
+    await page.getByTestId('offline-indicator-trigger').click();
+    const tooltip = page.getByTestId('offline-indicator-tooltip');
+    await expect(tooltip).toBeVisible({ timeout: 5000 });
+    await expect(tooltip).toContainText(/firewall, antivirus, or network proxy/i);
+
+    // TLS cause switches to the certificate / HTTPS scanning hint.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__?: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> };
+      };
+      void w.__TAURI_INTERNALS__?.invoke('plugin:event|emit', {
+        event: 'tile-transport-error',
+        payload: { cause: 'tls' },
+      });
+    });
+    await expect(indicator).toHaveAttribute('data-offline-reason', 'tls');
+    await expect(indicator).toContainText('Map imagery blocked');
+    await expect(tooltip).toContainText(/HTTPS scanning/i);
+
+    // Recovery via tile-transport-success clears the indicator.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __MOCK_SET_NETWORK_STATUS__?: (status: boolean) => void;
+        __TAURI_INTERNALS__?: { invoke: (cmd: string, args: Record<string, unknown>) => Promise<unknown> };
+      };
+      w.__MOCK_SET_NETWORK_STATUS__?.(true);
+      void w.__TAURI_INTERNALS__?.invoke('plugin:event|emit', {
+        event: 'tile-transport-success',
+        payload: null,
+      });
+    });
+    await expect(indicator).toBeHidden({ timeout: 5000 });
+  });
 });
