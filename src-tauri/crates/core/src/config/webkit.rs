@@ -60,9 +60,25 @@ impl<'de> Deserialize<'de> for WebkitMemoryConfig {
     where
         D: serde::Deserializer<'de>,
     {
-        let raw = RawWebkitMemoryConfig::deserialize(deserializer)?;
+        let mut raw = RawWebkitMemoryConfig::deserialize(deserializer)?;
         let default_cons = default_webkit_mem_conservative();
         let default_strict = default_webkit_mem_strict();
+
+        // A config saved after hand-tuning an unrelated field (e.g.
+        // `jsc_force_ram_size_mb`) serializes all seven fields, pinning the
+        // earlier pressure tuple (550 / 0.25 / 0.4 / 1.0). Treat that exact
+        // tuple as omitted so those users inherit the updated defaults while
+        // keeping their other explicit overrides.
+        if raw.memory_limit_mb == Some(550)
+            && raw.conservative_threshold == Some(0.25)
+            && raw.strict_threshold == Some(0.4)
+            && raw.poll_interval_seconds == Some(1.0)
+        {
+            raw.memory_limit_mb = None;
+            raw.conservative_threshold = None;
+            raw.strict_threshold = None;
+            raw.poll_interval_seconds = None;
+        }
 
         let kill_threshold = raw.kill_threshold.unwrap_or(0.0);
         let valid_pos_kill = raw
@@ -71,26 +87,27 @@ impl<'de> Deserialize<'de> for WebkitMemoryConfig {
         let valid_cons = raw.conservative_threshold.filter(|&c| is_valid_fraction(c));
 
         // When a user sets only a subset of the pressure thresholds, choose a
-        // compatible default for any omitted neighbor so `normalize()` does not
-        // clobber their explicit override. Fully explicit inverted configs are
-        // kept verbatim so `normalize()` resets them identically as before.
+        // strictly ordered default (`conservative < strict < kill`) for any
+        // omitted neighbor so WebKitGTK accepts every setter and `normalize()`
+        // keeps the explicit override. Fully explicit misordered configs stay
+        // verbatim for `normalize()` to reset.
         let strict_threshold = raw.strict_threshold.unwrap_or_else(|| {
             let mut s = default_strict;
             if let Some(k) = valid_pos_kill {
-                if s > k {
+                if s >= k {
                     s = (k * 0.8).min(default_strict);
                 }
-                if let Some(c) = valid_cons.filter(|&c| c <= k && s < c) {
-                    s = c;
+                if let Some(c) = valid_cons.filter(|&c| c < k && s <= c) {
+                    s = (c + k) * 0.5;
                 }
-            } else if let Some(c) = valid_cons.filter(|&c| c > s) {
+            } else if let Some(c) = valid_cons.filter(|&c| c >= s) {
                 s = ((c + 1.0) * 0.5).max(default_strict);
             }
             s
         });
 
         let conservative_threshold = raw.conservative_threshold.unwrap_or_else(|| {
-            if is_valid_fraction(strict_threshold) && default_cons > strict_threshold {
+            if is_valid_fraction(strict_threshold) && default_cons >= strict_threshold {
                 (strict_threshold * 0.5).min(default_cons)
             } else {
                 default_cons
@@ -148,17 +165,16 @@ impl WebkitMemoryConfig {
         if !self.poll_interval_seconds.is_finite() || self.poll_interval_seconds <= 0.0 {
             self.poll_interval_seconds = default_webkit_mem_poll();
         }
-        // Keep the pressure ladder monotonic: conservative release before strict.
-        // An inverted pair is meaningless, so reset both to their defaults.
-        if self.conservative_threshold > self.strict_threshold {
+        // Keep the pressure ladder strictly monotonic: conservative < strict.
+        // WebKitGTK rejects equal or inverted pairs, so reset both to defaults.
+        if self.conservative_threshold >= self.strict_threshold {
             self.conservative_threshold = default_webkit_mem_conservative();
             self.strict_threshold = default_webkit_mem_strict();
         }
-        // A nonzero kill threshold BELOW strict would terminate the web process
-        // before the pressure ladder ever runs (killing the UI at a fraction of
-        // the limit instead of recovering memory). Zero stays the documented
-        // "never kill" sentinel; a misordered nonzero value fails safe back to 0.
-        if self.kill_threshold != 0.0 && self.kill_threshold < self.strict_threshold {
+        // A nonzero kill threshold at or below strict is rejected by WebKitGTK
+        // or would terminate the web process before the pressure ladder runs.
+        // Zero stays the documented "never kill" sentinel.
+        if self.kill_threshold != 0.0 && self.kill_threshold <= self.strict_threshold {
             self.kill_threshold = 0.0;
         }
     }
@@ -177,11 +193,10 @@ fn clamp_fraction(value: &mut f64, fallback: f64) {
 
 /// Linux WebKitGTK soft memory budget defaults.
 ///
-/// WebKitGTK checks thresholds against total process RSS (~250 MB blank WebGL,
-/// ~400 MB empty home). A 220 MB / 1 s strict tier fired `Critical::Yes` every
-/// second, discarding JIT code at 1 Hz and hitting a compositor Skia GL-lock
-/// deadlock when promise images were in flight. These defaults set conservative
-/// at ~1014 MB, strict at ~2028 MB, poll at 10 s, and keep JSC at 700 MB.
+/// WebKitGTK compares thresholds against total process RSS (~250 MB blank WebGL,
+/// ~400 MB empty home). Setting conservative at ~1014 MB, strict at ~2028 MB,
+/// poll at 10 s, and JSC at 700 MB keeps RSS bounded without triggering
+/// continuous critical memory releases and JIT code flushes during normal use.
 pub fn default_webkit_mem_limit_mb() -> u32 {
     3072
 }
