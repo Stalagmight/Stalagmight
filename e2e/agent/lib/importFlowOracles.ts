@@ -20,8 +20,9 @@
  *                        when the import itself was correct.
  *   F4 RECEIPT         - the warnings list is capped and the details toggle
  *                        appears exactly when there is something behind it.
- *   F5 TEMP FILES      - no `.stalx.tmp` / `.download.tmp` / `.vacuum.tmp`
- *                        left beside the project.
+ *   F5 TEMP FILES      - no leftover write-staging files (`isLeftoverTempName`:
+ *                        unique/legacy `.stalx` save temps, export temps,
+ *                        SpeleoDB/restore staging files) left beside the project.
  *
  * Every one of them THROWS. There is no tolerance, no classifier and no
  * known-bug list, per the delete-when-fixed contract the undo fuzzers follow: a

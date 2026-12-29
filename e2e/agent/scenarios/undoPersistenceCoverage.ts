@@ -1,130 +1,127 @@
 /**
  * The COVERAGE PLAN for `undo-persistence-fuzz`: a fixed sequence of mutations
- * chosen so that every UndoData variant the live app can actually produce is
- * present on the undo stack when the run crosses the save/reload boundary.
+ * chosen so that every reachable live `HistoryEntry` / `Changeset` wire shape
+ * (`src-tauri/crates/models/src/survey/changeset/`) and every live command
+ * category (`src-tauri/crates/core/src/core/undo/history_item.rs::command_kind`)
+ * is present on the persisted stack when the run crosses the save/reload
+ * boundary.
  *
  * ## Why a plan and not a random draw
  *
  * `undo-redo-fuzz` draws its mutations at random, which is right for finding
- * unexpected interactions but wrong for a scenario whose hypothesis is "bug 8's
- * mechanism afflicts every id-bearing variant". A random stream reaches a given
- * variant by luck and a short run may miss several, so the coverage claim would
- * be unfalsifiable. Here the ORDER and the SET are fixed; only the targets and
- * the values are drawn from `ctx.rng()`, so different seeds still exercise
- * different lines, stations, geometry and text while every run makes the same
- * coverage promise. The scenario then re-reads `get_undo_stack` and ASSERTS the
- * promised variants are really there.
+ * unexpected interactions but wrong for a scenario whose hypothesis is
+ * "persisted history entries across every live Changeset shape survive save,
+ * reload (with shot-id renumbering), full unwind, and full rewind". A random
+ * stream reaches a given shape by luck and a short run may miss several, so the
+ * coverage claim would be unfalsifiable. Here the ORDER and the SET are fixed;
+ * only the targets and the values are drawn from `ctx.rng()`, so different
+ * seeds still exercise different lines, stations, geometry, metadata, and text
+ * while every run makes the same coverage promise. The scenario then inspects
+ * BOTH the saved `.stalx` v2 `history` JSON on disk (`lib/persistedHistory.ts`)
+ * AND the restored `get_undo_stack` / `get_redo_stack` items after reopen, and
+ * ASSERTS the promised shapes and categories are really there.
  *
- * ## Which variants the app can actually produce
+ * ## Live Changeset model (replaced retired `UndoData` variants)
  *
- * `AppState::generate_undo_data` / `finalize_undo_data`
- * (src-tauri/src/core/state/undo_capture.rs) plus the two paths that push
- * their own entry (`execute_batch`, `execute_move_comment`) are the ONLY
- * producers (the integrity Repair, a third, is gone). Measured against
- * them, one `UndoData` variant never reaches a stack - see
- * `UNREACHABLE_VARIANTS`.
+ * The station-graph backend (`src-tauri/crates/core/src/core/undo.rs`,
+ * `src-tauri/crates/models/src/survey/changeset/entry.rs`) stores every undo
+ * and redo step as one uniform `HistoryEntry` carrying:
  *
- * ## The variant map
+ *   - envelope: `v` (2 or 3), `t` (UTC RFC 3339), `k` (`command_kind`),
+ *     `label`, `label_parts` (v3 prose pills), `refs`, and `preview` (recorded
+ *     preview rows);
+ *   - `ops: Changeset`: `project`, `stations`, `order`, `lines` (line images,
+ *     field-level `meta` edits, and uuid-keyed `ShotSide` copy runs / literal
+ *     rows), `datums`, `placements`, `closures`, `sections`, `file_hashes`,
+ *     `line_hashes`, `counters`, and `credits`.
  *
- * `get_undo_stack` gives the frontend a `commandType` (the snake_case `Command`
- * name, `commands/history.rs::get_command_type`) and a description, never the
- * `UndoData` variant. So the mapping below is transcribed from
- * `undo_capture.rs`, one row per command, and is the thing to re-check when that
- * file changes.
+ * `CATEGORY_BY_COMMAND_TYPE` below is pinned against
+ * `src-tauri/crates/core/src/core/undo/history_item.rs::command_kind` by a unit
+ * test (`e2e/agent/lib/persistedHistory.test.ts`), so adding a new undoable
+ * command in Rust without categorizing it here fails CI immediately.
  */
 import type { ScenarioContext } from './framework';
 import type { TargetingDigest } from '../lib/fuzzOracleCore';
+import type { HistoryShape } from '../lib/persistedHistory';
 
 /**
- * `src-tauri/src/models/id_stride.rs`. The loader renumbers every shot to
- * `line_id * FEATURE_ID_STRIDE + sequence_order`
+ * `src-tauri/crates/models/src/id_stride.rs`. The loader renumbers every shot
+ * to `line_id * FEATURE_ID_STRIDE + sequence_order`
  * (`Line::assign_session_shot_ids`), and the in-session allocator hands out ids
  * from the same space - which is why a stale persisted id would COLLIDE rather
- * than miss (0.6.0's file persisted them; a v2 history names shots by uuid). Mirrored here so the scenario can prove, before it saves, that the
+ * than miss (a v2 history names shots by uuid and forgets session ids across
+ * reload). Mirrored here so the scenario can prove, before it saves, that the
  * ids it is about to persist really have diverged from positional order.
  */
 export const FEATURE_ID_STRIDE = 100_000;
 
-/** The `UndoData` variants a live command can produce. */
-export type UndoVariant =
-  | 'CreatedLineSnapshot'
-  | 'CreatedShotSnapshot'
-  | 'PreviousValues(shot)'
-  | 'PreviousValues(line)'
-  | 'InverseCommand'
-  | 'ClosureInfo'
-  | 'ZeroDatumInfo'
-  | 'SegmentMoveInfo'
-  | 'Delta';
+/**
+ * Semantic command categories covering every undoable `command_kind` arm in
+ * `src-tauri/crates/core/src/core/undo/history_item.rs`.
+ */
+export type CommandCategory =
+  | 'line_structure'
+  | 'line_metadata'
+  | 'shot_structure'
+  | 'shot_edit'
+  | 'station_topology'
+  | 'station_metadata'
+  | 'loop_closure'
+  | 'zero_datum'
+  | 'placement_move'
+  | 'cave_section'
+  | 'project_settings'
+  | 'batch'
+  | 'import_merge';
 
 /**
- * `UndoHistoryItem.commandType` -> the `UndoData` variant that command's entry
- * carries. Transcribed from `undo_capture.rs`; every row is a `match` arm there.
- * A command captured as two whole-project snapshots (`ProjectSnapshotPair`) is
- * STORED as the compact `Delta` between them (`UndoData::compact`), so that is
- * the variant its entry carries.
- *
- * Two rows are conditional in the Rust and unconditional here, deliberately:
- *
- *   - `create_loop_closure` produces `ClosureInfo` for `Move` /
- *     `LeastSquaresWeighted` and a `ProjectSnapshotPair` for
- *     `ProportionalByLength` / `EqualDistribution` - but those two strategies are
- *     rejected outright by `Project::create_loop_closure`
- *     (models/project/mutations.rs "Closure distribution strategies are
- *     deferred"), so no entry is ever pushed for them. The plan only ever asks
- *     for `Move`.
- *   - `reverse_line` produces a `ProjectSnapshotPair` only for a line with
- *     shots; a shot-less line reverses to itself and pushes nothing at all
- *     (so no row is created to be mapped). The plan only ever reverses a
- *     populated line.
+ * `UndoHistoryItem.commandType` (and persisted `HistoryEntry.k`) -> live
+ * `CommandCategory`. Every undoable arm of
+ * `src-tauri/crates/core/src/core/undo/history_item.rs::command_kind` has a row
+ * here (pinned by `e2e/agent/lib/persistedHistory.test.ts`).
  */
-export const VARIANT_BY_COMMAND_TYPE: Readonly<Record<string, UndoVariant>> = {
-  create_line: 'CreatedLineSnapshot',
-  create_shot: 'CreatedShotSnapshot',
-  update_shot: 'PreviousValues(shot)',
-  update_line_metadata: 'PreviousValues(line)',
-  // `PreviousValues`, not the `InverseCommand` it used to be: that variant is a
-  // newtype around `Command` with nowhere to record the target shot's uuid, and
-  // the in-session id the inverse command names is renumbered by the loader
-  // (issue #413, finding 12). `set_station_comment` still produces
-  // `InverseCommand`, so the variant is still covered.
-  set_shot_kind: 'PreviousValues(shot)',
-  set_station_comment: 'InverseCommand',
-  create_loop_closure: 'ClosureInfo',
-  remove_loop_closure: 'ClosureInfo',
-  set_zero_datum: 'ZeroDatumInfo',
-  // Captured as a snapshot pair (the removal can convert a closure), so a
-  // compact delta.
-  remove_zero_datum: 'Delta',
-  move_line: 'SegmentMoveInfo',
-  move_segment: 'SegmentMoveInfo',
-  delete_line: 'Delta',
-  delete_shot: 'Delta',
-  reverse_line: 'Delta',
-  merge_stations: 'Delta',
-  unmerge_stations: 'Delta',
-  unmerge_station_pair: 'Delta',
-  move_station: 'Delta',
-  move_comment: 'Delta',
-  batch: 'Delta',
+export const CATEGORY_BY_COMMAND_TYPE: Readonly<Record<string, CommandCategory>> = {
+  create_line: 'line_structure',
+  delete_line: 'line_structure',
+  reverse_line: 'line_structure',
+  update_line_metadata: 'line_metadata',
+  create_shot: 'shot_structure',
+  delete_shot: 'shot_structure',
+  update_shot: 'shot_edit',
+  set_shot_kind: 'shot_edit',
+  edit_shot_credit: 'shot_edit',
+  merge_stations: 'station_topology',
+  unmerge_stations: 'station_topology',
+  unmerge_station_pair: 'station_topology',
+  create_loop_closure: 'loop_closure',
+  remove_loop_closure: 'loop_closure',
+  set_zero_datum: 'zero_datum',
+  remove_zero_datum: 'zero_datum',
+  set_station_comment: 'station_metadata',
+  set_station_name: 'station_metadata',
+  move_comment: 'station_metadata',
+  move_line: 'placement_move',
+  move_segment: 'placement_move',
+  move_station: 'placement_move',
+  batch: 'batch',
+  untrack_import: 'import_merge',
+  merge_projects: 'import_merge',
+  add_project_file: 'import_merge',
+  create_cave_section: 'cave_section',
+  update_cave_section: 'cave_section',
+  delete_cave_section: 'cave_section',
+  move_lines_to_cave_section: 'cave_section',
+  apply_cave_section_color: 'cave_section',
+  update_project_settings: 'project_settings',
+  set_surface_elevation: 'project_settings',
 };
 
-/**
- * `UndoData` variants that exist in `src-tauri/src/core/undo.rs` and have a
- * restore arm in `undo()`/`redo()`, but which no live entry holds.
- *
- * Verified by grepping every construction site outside `#[cfg(test)]`: only
- * `undo_capture.rs` and `app_state.rs` build `UndoData`, and between them they
- * emit exactly the nine variants above plus `None` - and the snapshot pair that
- * `UndoData::compact` turns into a `Delta` before it is pushed.
- *
- * This matters for the scope of this scenario: a stale-id defect in one of these
- * arms is unreachable from a project whose persisted history was stripped, so
- * the hunt is bounded by this list rather than by the enum.
- */
-export const UNREACHABLE_VARIANTS: Readonly<Record<string, string>> = {
-  ProjectSnapshotPair: 'a capture shape only: every pair is stored as a compact Delta',
-};
+/** Safe own-property lookup on `CATEGORY_BY_COMMAND_TYPE` (rejects prototype keys). */
+export function categoryOfCommandType(commandType: string): CommandCategory | undefined {
+  return Object.hasOwn(CATEGORY_BY_COMMAND_TYPE, commandType)
+    ? CATEGORY_BY_COMMAND_TYPE[commandType]
+    : undefined;
+}
 
 /** One `projectStore` action plus its args, exactly as the bridge dispatches it. */
 export interface CoverageAction {
@@ -140,26 +137,15 @@ export interface CoverageAction {
  *
  * That single change was the repro for finding 13 (the stale-id WEDGE): a
  * line that has had a shot deleted has handed out more ids than it has shots,
- * so the newest persisted id ran PAST the renumbered range and the undo hit
- * nothing, failed, and was pushed back by `undo_inner` - after which every entry
- * beneath it was unreachable for good, and the unwind could not continue.
+ * so the newest persisted id ran PAST the renumbered range and an id-based undo
+ * missed instead of colliding. Fixed in the changeset engine (shots are keyed
+ * by uuid), and kept as an opt-in regression arrangement: with the delete on
+ * the SPARE line the target's ids stay inside the renumbered range (a stale id
+ * would COLLIDE), and with it on the target they run past it (a stale id would
+ * MISS). Both are worth exercising; only one can be the default.
  *
- * THE WEDGE IS FIXED (b9c9d649): undo data addresses a shot by `Shot::uuid`, and
- * a load-time applicability pass drops an entry whose target no longer resolves
- * instead of leaving it to fail forever. So the flag is no longer terminal - a
- * run with it set walks the whole restored stack - and the repro line above is
- * kept as a regression check that must pass CLEAN.
- *
- * It stays off by default because the two arrangements are different id-space
- * shapes and the default is the one the plan's coverage promises are written
- * against: with the delete on the SPARE line the target's ids stay inside the
- * renumbered range (a stale id would COLLIDE), and with it on the target they
- * run past it (a stale id would MISS). Both are worth exercising; only one can
- * be the default.
- *
- * Read at CALL time, never frozen into a const: it is part of a trace header, so
- * `pnpm agent:fuzz-shrink` restores it from inside its own `main()` - long after
- * this module was imported. Same rule as the knobs in `undoRedoFuzz.ts`.
+ * Read at CALL time, never frozen into a const: it is part of a trace header,
+ * so `pnpm agent:fuzz-shrink` restores it from inside its own `main()`.
  */
 export function deleteInTarget(): boolean {
   return process.env.STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET === '1';
@@ -168,68 +154,67 @@ export function deleteInTarget(): boolean {
 /** State the plan carries between its steps. */
 export interface CoverageMemo {
   /**
-   * The line every shot-level step targets.
-   *
-   * Deliberately a FRESH line rather than one of the fixture's: it is
-   * disconnected, has no zero datum and is in no loop, so `delete_shot`'s
-   * "part of a loop / anchored to a zero datum" guard cannot refuse the undo of
-   * a shot insert. That guard was open bug 6 (fixed in 72595cc6 - an undo now
-   * routes through the guard-free `remove_created_shot`), and the choice of a
-   * fresh, unanchored line is kept: it is what makes the plan's promises hold
-   * on ANY fixture, rather than only on one whose topology happens to cooperate.
-   *
-   * It also never has a shot DELETED from it (unless `deleteInTarget()` is set),
-   * which is what keeps every id it hands out inside the range the loader
-   * renumbers into - see that constant for why that matters.
+   * The fresh line most steps target. Disconnected initially, no zero datum,
+   * not in a loop, so the plan's promises hold on ANY fixture rather than only
+   * on one whose topology happens to cooperate.
    */
   createdLineId: number | null;
   /**
-   * A second fresh line, whose only job is to be the victim of the plan's
-   * mid-line delete without disturbing the target's id space.
+   * A second fresh line used as the victim of `deleteShotMid` (when
+   * `!deleteInTarget()`) and `deleteLineSpare` without disturbing the target
+   * line's id space.
    */
   spareLineId: number | null;
+  /** The cave section created by `createCaveSection` so `updateCaveSection` can edit it. */
+  caveSectionId: number | null;
   /** Closure ids present before the plan's `createLoopClosure` step. */
   closureIdsBefore: number[];
 }
 
 export function newCoverageMemo(): CoverageMemo {
-  return { createdLineId: null, spareLineId: null, closureIdsBefore: [] };
+  return {
+    createdLineId: null,
+    spareLineId: null,
+    caveSectionId: null,
+    closureIdsBefore: [],
+  };
 }
 
 export interface CoverageStep {
   /** Stable name; used in metrics (`step:<name>`) and the action history. */
   name: string;
-  /** The variant this step exists to put on the stack. */
-  variant: UndoVariant;
+  /** The live command category this step exercises. */
+  category: CommandCategory;
+  /** The persisted `HistoryEntry` / `Changeset` wire shapes this step guarantees on disk. */
+  shapes: readonly HistoryShape[];
   /**
    * True when NO fixture topology can refuse this step. A guaranteed step that
    * pushes no entry is a bug in the plan and fails the scenario; a
    * topology-dependent one is logged and counted instead.
    */
   guaranteed: boolean;
-  /** Why the step is here, one line, shown in the coverage report. */
+  /** Why the step is here, one line, shown in failure diagnostics. */
   purpose: string;
-  /** Set when the step creates a line the plan needs to keep hold of. */
-  remembers?: 'target' | 'spare';
+  /** Set when the step creates an entity the plan needs to keep hold of. */
+  remembers?: 'target' | 'spare' | 'caveSection';
   build(ctx: ScenarioContext, digest: TargetingDigest, memo: CoverageMemo): CoverageAction | null;
 }
 
 // ---------------------------------------------------------------------------
 // Value generators. Deliberately NOT shared with `undoRedoFuzzActions.ts`.
 //
-// That module's generators are boundary-biased on purpose (empty strings, 1e3 m
-// displacements, zero-length shots), which is exactly right for a scenario whose
-// job is to find input-shaped failures. Here every step MUST succeed, because a
-// refused step is a hole in the coverage claim, so the ranges below are nominal
-// and well inside every validator. Keeping them local also means this scenario
-// can never perturb the main fuzzer's draw stream or its documented repro seeds.
+// That module's generators are boundary-biased on purpose, which is right for
+// input-shaped fuzzing. Here every step MUST succeed so the coverage promise
+// holds on every seed and fixture, so the ranges below are nominal and well
+// inside every validator. Keeping them local also keeps `undo-redo-fuzz`'s
+// draw stream and documented repro seeds untouched.
 // ---------------------------------------------------------------------------
 
 const COLORS = ['#3388FF', '#FF8833', '#33CC66', '#CC33AA', '#FFCC00', '#6666FF'] as const;
 /**
  * Kinds that differ from `Normal`, which is what every shot this plan creates
- * starts as. Setting `Normal` would be a forward no-op with a no-op inverse, and
- * an undo landing on the WRONG shot would then be unobservable.
+ * starts as. Setting `Normal` would be a forward no-op with a no-op inverse,
+ * and an undo landing on the WRONG shot would then be unobservable.
  */
 const NON_DEFAULT_SHOT_KINDS = ['Jump', 'Reference'] as const;
 const SURVEY_DIRECTIONS = ['in', 'out'] as const;
@@ -299,17 +284,8 @@ function shotsOf(digest: TargetingDigest, lineId: number): number[] {
  * The digest lists a line's shot ids in payload (i.e. positional) order, and
  * the loader renumbers position `i` to `lineId * FEATURE_ID_STRIDE + i`. So a
  * persisted id `ids[i]` addresses position `ids[i] - lineId * STRIDE` after
- * the reload, and it is a COLLISION exactly when that number is a different, but
- * still valid, position.
- *
- * Targeting such a shot deliberately is what turns "a stale id might hit the
- * wrong shot" into a property the plan guarantees. Picking uniformly instead
- * leaves it to luck: a run where every id happens to sit at its own position
- * exercises the same code and observes nothing, which is how a coverage claim
- * quietly becomes vacuous.
- *
- * Returns null when the line has no colliding shot; callers fall back to any
- * shot rather than dropping the step, since the entry is still worth having.
+ * the reload, and it is a COLLISION exactly when that number is a different,
+ * but still valid, position.
  */
 function pickCollidingShot(
   ctx: ScenarioContext,
@@ -342,64 +318,52 @@ function target(memo: CoverageMemo): number | null {
 }
 
 // ---------------------------------------------------------------------------
-// The plan. The ORDER is the most load-bearing thing in this file, and it is not
-// the obvious one. It was corrected after a 60-iteration run showed the first
-// arrangement could not expose a single stale-id defect.
+// The coverage plan.
 //
-// ## Why the snapshot-captured steps sit low in the stack
+// Every live `Changeset` section and `HistoryEntry` envelope shape is placed
+// deliberately:
 //
-// `Shot::id` IS serialized inside a project snapshot (models/shot.rs has no
-// `skip` on it). Before compact undo entries, a `ProjectSnapshotPair` restored
-// the whole recorded project verbatim, so the moment a walk crossed ONE such
-// entry the project was back in the PRE-SAVE id space - and every stale id in
-// every entry beyond it was suddenly valid again: a snapshot-pair entry healed
-// the very corruption this scenario looks for. The exposed window was exactly
-// from the depth the reload lands on down to the first pair beneath it; in the
-// first arrangement every pair sat ABOVE the id-bearing steps, so that window
-// was two or three entries wide and contained none of them (60 iterations
-// reported only known bugs).
-//
-// A snapshot-captured command is now STORED as a compact `Delta`, which
-// restores only what its command changed and settles the shot ids it puts back
-// against the live ones (`ProjectDelta::apply` in core/undo/delta.rs). It no
-// longer resets the id space, so it no longer shrinks the window - but the
-// arrangement below is kept, because it still puts every id-bearing entry where
-// the reload lands first.
-//
-// ## The arrangement that follows from that
-//
-//   1-2   the fresh target line and the spare one the delete uses.
-//   3-8   every ProjectSnapshotPair step, as LOW in the stack as their
-//         preconditions allow, so they are the last thing a walk reaches.
-//   9-14  the graph and metadata entries, whose undo data names lines and
-//         uuid-anchored stations rather than shot ids (`StationKey` is
-//         `LineStart` / `AfterShot(uuid)`, models/station.rs), so they are
-//         id-safe and belong outside the window too. Two of them are the
-//         `updateLine` PAIR: one clears name/surveyor/date to explicit null,
-//         the next sets all three from null, so both directions of
-//         `LineUpdates`' double_option cross the save/reload boundary
-//         (issue #413 finding 5).
-//   15-19 EVERY id-bearing entry, contiguous, at the top: two `CreateShot`s
-//         (bug 8's own variant, both anchor forms), two `UpdateShot`s
-//         (`PreviousValues { shot_id }`, whose undo calls
-//         `update_shot(line, stale_id)` and whose redo re-executes
-//         `Command::UpdateShot` with the same id) and a `SetShotKind` (also
-//         `PreviousValues` since #413, and id-bearing on the redo). Their undo
-//         data now also records the target's `shot_uuid`, which is what the
-//         restore paths address by - the ids are still written, still stale
-//         after the reload, and still what a regression would fall back to.
-//
-// `MAX_PRE_SAVE_UNDOS` is 4 and this block is 5 entries deep, so wherever the
-// pre-save undos leave the cursor, the reload lands INSIDE the block and the
-// unwind starts on an id-bearing entry against the loader's renumbered ids.
+//   1-4   fresh target + spare lines, mid-line shot delete, and full line
+//         delete (`ops.order`, `ops.lines.create/delete`, `ops.stations.add/del`,
+//         `ops.shots.rows`, `ops.shots.copy-forward`, `ops.counters`, `ops.credits`).
+//   5-12  geometry & graph steps: `moveStation` (`ops.shots.copy-edits`),
+//         `reverseLine` (`ops.shots.copy-reversed`),
+//         `executeBatch` (`batch`, `entry:recorded-preview`), `moveLine`
+//         (`ops.placements`), `mergeStations` (`ops.stations.archived`),
+//         `createLoopClosure` / `removeLoopClosure` (`ops.closures`),
+//         `zeroDatum` (`ops.datums`).
+//   13-14 cave sections: `createCaveSection` (`ops.sections`, `ops.lines.meta.sec`,
+//         `entry:refs`) and `updateCaveSection`.
+//   15-21 metadata & settings: `updateLineClear` / `updateLine` (`ops.lines.meta`
+//         in both null <-> value directions), `editShotCredit` (`ops.credits`,
+//         `ops.shots.copy-edits`), `setStationName` (`ops.stations.name`),
+//         `updateStationComment` (`ops.stations.comment`), `updateProjectSettings`
+//         (`ops.project.name`, `ops.project.settings`), `setSurfaceElevation`
+//         (`ops.project.settings`).
+//   22-26 shot-level entries contiguous at the top (`createShotBefore`,
+//         `createShotAfter`, `updateShot`, `setShotKind`, `updateShotTop`):
+//         5 entries deep against `MAX_PRE_SAVE_UNDOS = 4`, so wherever the
+//         pre-save undos leave the cursor, the reload lands INSIDE the
+//         diverged-id shot block and both undo and redo cross renumbered shot
+//         ids.
 // ---------------------------------------------------------------------------
 
 export const COVERAGE_STEPS: readonly CoverageStep[] = [
   {
     name: 'createLine',
-    variant: 'CreatedLineSnapshot',
+    category: 'line_structure',
+    shapes: [
+      'entry:v3-label-parts',
+      'entry:refs',
+      'ops:order',
+      'ops:lines.create',
+      'ops:shots.rows',
+      'ops:stations.add',
+      'ops:counters',
+      'ops:credits',
+    ],
     guaranteed: true,
-    purpose: 'CreatedLineSnapshot { line_id, line_data }, and the fresh target line',
+    purpose: 'create_line: LineImage creation, literal Rows, station add, order, counters, credits',
     remembers: 'target',
     build(ctx) {
       const data = nominalLine(ctx);
@@ -408,12 +372,12 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'createLineSpare',
-    variant: 'CreatedLineSnapshot',
+    category: 'line_structure',
+    shapes: ['ops:order', 'ops:lines.create', 'ops:shots.rows', 'ops:stations.add'],
     guaranteed: true,
     purpose:
-      'a second fresh line, so the DeleteShot pair path has a victim that is NOT the target. ' +
-      'A delete leaves the line with fewer shots than ids handed out, and the plan needs the ' +
-      'targets ids to stay inside the range the loader renumbers into (see deleteInTarget)',
+      'a second fresh line used as the victim for deleteShotMid (default) and deleteLineSpare ' +
+      'without disturbing the target lines id space',
     remembers: 'spare',
     build(ctx) {
       const data = nominalLine(ctx);
@@ -422,19 +386,17 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'deleteShotMid',
-    variant: 'Delta',
+    category: 'shot_structure',
+    shapes: ['ops:shots.rows', 'ops:shots.copy-forward', 'ops:stations.del'],
     guaranteed: true,
     purpose:
-      'the DeleteShot ProjectSnapshotPair path. Runs on the SPARE line by default; ' +
-      'STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET=1 moves it onto the target, which is the ' +
-      'repro for finding 13 (the stale-id wedge)',
+      'delete_shot mid-line: literal deleted Rows on before + Forward CopyRun on after + station del; ' +
+      'STALAGMIGHT_PERSIST_FUZZ_DELETE_IN_TARGET=1 moves it onto the target line',
     build(ctx, digest, memo) {
       const lineId = deleteInTarget() ? target(memo) : memo.spareLineId;
       if (lineId === null) return null;
       const shotIds = shotsOf(digest, lineId);
       if (shotIds.length < 3) return null;
-      // A middle shot, never an end one: removing an end shot leaves the
-      // remaining ids in positional order again on one side.
       const shotId = shotIds[1 + ctx.randInt(0, shotIds.length - 3)];
       if (shotId === undefined) return null;
       return {
@@ -445,13 +407,27 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     },
   },
   {
-    name: 'moveStation',
-    variant: 'Delta',
+    name: 'deleteLineSpare',
+    category: 'line_structure',
+    shapes: ['ops:order', 'ops:lines.delete', 'ops:shots.rows', 'ops:stations.del'],
     guaranteed: true,
-    purpose:
-      'a snapshot-captured entry recorded BEFORE the save (stored as a compact Delta): undoing ' +
-      'or redoing it after the reload must neither revert a save heal (finding 11) nor put a ' +
-      'PRE-RENUMBER shot id back beside the renumbered ones',
+    purpose: 'delete_line on spare line: whole before LineImage deletion + order removal + station del',
+    build(_ctx, _digest, memo) {
+      const lineId = memo.spareLineId;
+      if (lineId === null) return null;
+      return {
+        action: 'deleteLine',
+        args: [lineId],
+        label: `deleteLine(spare=${lineId})`,
+      };
+    },
+  },
+  {
+    name: 'moveStation',
+    category: 'placement_move',
+    shapes: ['ops:shots.copy-edits'],
+    guaranteed: true,
+    purpose: 'move_station: rewrites adjacent shot geometry (and/or placement) across save/reopen',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -467,9 +443,10 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'reverseLine',
-    variant: 'Delta',
+    category: 'line_structure',
+    shapes: ['ops:shots.copy-reversed'],
     guaranteed: true,
-    purpose: 'the ReverseLine pair path, and it re-orders the diverged line once more',
+    purpose: 'reverse_line: reversed/flipped CopyRun mode across save/reopen',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -484,9 +461,10 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'executeBatch',
-    variant: 'Delta',
+    category: 'batch',
+    shapes: ['entry:recorded-preview', 'ops:shots.copy-edits', 'ops:placements'],
     guaranteed: true,
-    purpose: 'one entry covering several sub-commands (execute_batch pushes its own pair)',
+    purpose: 'batch: multi-subcommand Changeset with recorded preview rows',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -506,21 +484,17 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
             { type: 'move_line', line_id: lineId, offset: nominalOffset(ctx) },
           ],
         ],
-        label: `executeBatch(updShot+mvSec,s=${lineId})`,
+        label: `executeBatch(updShot+mvLine,s=${lineId})`,
       };
     },
   },
   {
     name: 'moveLine',
-    variant: 'SegmentMoveInfo',
+    category: 'placement_move',
+    shapes: ['ops:placements'],
     guaranteed: true,
-    purpose: 'SegmentMoveInfo { affected_lines, previous_offsets } - line ids, which DO persist',
-    build(ctx, digest, memo) {
-      // Runs before the merge and before the zero datum, both of which would
-      // refuse it: `Cannot move a segment whose rigid group holds a zero datum`
-      // (core/state/command_move.rs) applies to the whole rigid group, so once
-      // the fresh line is merged into a fixture component that carries one
-      // (naharon ships several) the move is rejected and the variant is lost.
+    purpose: 'move_line: Placement list change before merging into any datum-anchored component',
+    build(ctx, _digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
       return {
@@ -532,11 +506,11 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'mergeStations',
-    variant: 'Delta',
+    category: 'station_topology',
+    shapes: ['ops:stations.del', 'ops:stations.archived'],
     guaranteed: true,
     purpose:
-      'the MergeStations pair path, and the connectivity createLoopClosure needs. One side is ' +
-      'always the FRESH line, so "stations are already connected" cannot refuse it',
+      'merge_stations: archives the merged station into kept.archived and supplies connectivity for loop closure',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -559,18 +533,15 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'createLoopClosure',
-    variant: 'ClosureInfo',
+    category: 'loop_closure',
+    shapes: ['ops:closures'],
     guaranteed: false,
-    purpose:
-      'ClosureInfo from the CREATE side. Topology-dependent: the merge above supplies the ' +
-      'connectivity, but the pair must also be unmerged and not already closed',
+    purpose: 'create_loop_closure: ListChange<LoopClosure> addition (topology-dependent)',
     build(ctx, digest, memo) {
       memo.closureIdsBefore = [...digest.c].sort((a, b) => a - b);
       const lineId = target(memo);
       if (lineId === null) return null;
       const own = stationsOf(digest, lineId);
-      // Station 0 of the fresh line: the merge above used its LAST station,
-      // so this pair is connected but not itself merged.
       const ownIndex = own[0];
       const merged = [...digest.m].sort(
         (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2] || a[3] - b[3],
@@ -593,21 +564,12 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'removeLoopClosure',
-    variant: 'ClosureInfo',
+    category: 'loop_closure',
+    shapes: ['ops:closures'],
     guaranteed: false,
-    purpose:
-      'ClosureInfo from the REMOVE side (a different arm of the same match in undo.rs). ' +
-      'Topology-dependent: it needs a closure to exist, which is either the one above or one ' +
-      'the fixture shipped',
+    purpose: 'remove_loop_closure: ListChange<LoopClosure> removal (topology-dependent)',
     build(ctx, digest, memo) {
       const ids = [...digest.c].sort((a, b) => a - b);
-      // Prefer the closure the step above created. Removing it puts the target
-      // line back to being a pendant of the survey graph, so the shot inserts
-      // that follow are not inserts INTO A LOOP - which `delete_shot` refused,
-      // wedging their undo (bug 6, fixed in 72595cc6; the preference is kept
-      // because it keeps the plan's shape independent of that fix). On a fixture
-      // that shipped closures the
-      // fallback is any of them, which is still a real ClosureInfo entry.
       const fresh = ids.filter((id) => !memo.closureIdsBefore.includes(id));
       const pool = fresh.length > 0 ? fresh : ids;
       const id = pool[ctx.randInt(0, pool.length - 1)];
@@ -621,12 +583,11 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'zeroDatum',
-    variant: 'ZeroDatumInfo',
+    category: 'zero_datum',
+    shapes: ['ops:datums'],
     guaranteed: true,
     purpose:
-      'ZeroDatumInfo { station_ref, previous_gps, previous_offsets }. Adaptive: a fixture that ' +
-      'already has datums (naharon) gets a REMOVE, one that has none (fractal) gets a SET, so ' +
-      'the variant is reached on both without tripping the one-datum-per-component guard',
+      'set_zero_datum / remove_zero_datum: ListChange<ZeroDatum> adaptive to whether the fixture already carries datums',
     build(ctx, digest, memo) {
       const existing = [...digest.z].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
       const first = existing[0];
@@ -652,52 +613,65 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     },
   },
   {
-    name: 'updateLineClear',
-    variant: 'PreviousValues(line)',
+    name: 'createCaveSection',
+    category: 'cave_section',
+    shapes: ['ops:sections', 'ops:lines.meta', 'ops:lines.meta.sec', 'ops:counters'],
     guaranteed: true,
-    purpose:
-      'PreviousValues { line_id, shot_id: None } that CLEARS name/surveyor/date to explicit ' +
-      'null. Forward: Some(None) must serialize as an explicit null in the persisted command, so ' +
-      'the redo re-clears after a reload. Undo: the capture is Some(Some(old)) and must put all ' +
-      'three back. Issue #413 finding 5 broke both halves',
-    build(ctx, digest, memo) {
+    purpose: 'create_cave_section: ListChange<Section> + LineMetaEdit.sec + counters',
+    remembers: 'caveSection',
+    build(ctx, _digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
-      // Explicit nulls, deliberately. `createLine` gave the target a
-      // non-null name/surveyor/date (`nominalLine`), so this step is the
-      // value -> null direction and the step after it is the null -> value one.
-      // Together they cover both sides of LineUpdates' double_option.
+      return {
+        action: 'createCaveSection',
+        args: [`persist-sec-${ctx.randInt(1000, 9999)}`, '#3388FF', [lineId]],
+        label: `createCaveSection(line=${lineId})`,
+      };
+    },
+  },
+  {
+    name: 'updateCaveSection',
+    category: 'cave_section',
+    shapes: ['ops:sections'],
+    guaranteed: true,
+    purpose: 'update_cave_section: in-place Section rename and recolor in ops.sections',
+    build(ctx, _digest, memo) {
+      const sectionId = memo.caveSectionId;
+      if (sectionId === null) return null;
+      return {
+        action: 'updateCaveSection',
+        args: [sectionId, { name: `persist-sec-upd-${ctx.randInt(1000, 9999)}`, color: '#FF8833' }],
+        label: `updateCaveSection(sec=${sectionId})`,
+      };
+    },
+  },
+  {
+    name: 'updateLineClear',
+    category: 'line_metadata',
+    shapes: ['ops:lines.meta'],
+    guaranteed: true,
+    purpose:
+      'update_line_metadata clearing nullable surveyor/date (value -> null direction of LineUpdates double_option; line names are required)',
+    build(ctx, _digest, memo) {
+      const lineId = target(memo);
+      if (lineId === null) return null;
       return {
         action: 'updateLine',
-        args: [lineId, { name: null, surveyor: null, date: null, quality: ctx.randInt(1, 5) }],
-        label: `updateLine(s=${lineId},clear name/surveyor/date)`,
+        args: [lineId, { surveyor: null, date: null, quality: ctx.randInt(1, 5) }],
+        label: `updateLine(s=${lineId},clear surveyor/date)`,
       };
     },
   },
   {
     name: 'updateLine',
-    variant: 'PreviousValues(line)',
+    category: 'line_metadata',
+    shapes: ['ops:lines.meta'],
     guaranteed: true,
     purpose:
-      'PreviousValues { line_id, shot_id: None } over EVERY updatable field, on a line ' +
-      'whose name/surveyor/date the step before it set to null - so the capture is Some(None) ' +
-      'and the undo has to restore a previously-null value, which is finding 5 exactly',
-    build(ctx, digest, memo) {
+      'update_line_metadata restoring nullable fields from null + color/direction/quality',
+    build(ctx, _digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
-      // All six fields, including the three nullable ones. They were EXCLUDED
-      // here while issue #413 finding 5 was open: `LineUpdates` carried only
-      // `#[serde(default)]` on name/surveyor/date, so a captured `Some(None)`
-      // ("this line had none, restore that") serialized to the same `null` as
-      // `None` ("leave it alone") and read back as the latter - the undo left the
-      // new value in place. Every iteration would have failed on that in-session
-      // defect before the persistence walk it exists to run had started.
-      //
-      // Fixed in b9c9d649 (double_option + skip_serializing_if, schema v17), so
-      // the restriction is lifted: this is the harness-tier, end-to-end proof
-      // that a Some(None) line field survives capture -> save -> reload ->
-      // undo -> redo. The oracle was never relaxed for it - an unexpected change
-      // to any of these fields always failed - only the INPUT was narrowed.
       return {
         action: 'updateLine',
         args: [
@@ -716,10 +690,55 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     },
   },
   {
-    name: 'updateStationComment',
-    variant: 'InverseCommand',
+    name: 'editShotCredit',
+    category: 'shot_edit',
+    shapes: ['ops:credits', 'ops:shots.copy-edits'],
     guaranteed: true,
-    purpose: 'InverseCommand(SetStationComment { station_ref }) - a positional ref, not an id',
+    purpose: 'edit_shot_credit: multi-shot SurveyCredit table entry + CopyRun credit edits',
+    build(ctx, _digest, memo) {
+      const lineId = target(memo);
+      if (lineId === null) return null;
+      const suffix = ctx.randInt(100, 999);
+      return {
+        action: 'editShotCredit',
+        args: [
+          { type: 'line', line_id: lineId },
+          {
+            set_surveyors: [{ name: `Credit Surveyor ${suffix}` }],
+            set_explorers: [{ name: `Credit Explorer ${suffix}` }],
+            set_date: `20${ctx.randInt(10, 26)}-0${ctx.randInt(1, 9)}-2${ctx.randInt(0, 8)}`,
+          },
+        ],
+        label: `editShotCredit(line=${lineId})`,
+      };
+    },
+  },
+  {
+    name: 'setStationName',
+    category: 'station_metadata',
+    shapes: ['ops:stations.name'],
+    guaranteed: true,
+    purpose: 'set_station_name: StationChanges.name FieldCol<String> across save/reopen',
+    build(ctx, digest, memo) {
+      const lineId = target(memo);
+      if (lineId === null) return null;
+      const stations = stationsOf(digest, lineId);
+      // Pick an interior station (index 1) so it is never the merged endpoint or station 0.
+      const index = stations[1] ?? stations[0];
+      if (index === undefined) return null;
+      return {
+        action: 'setStationName',
+        args: [toRef(lineId, index), `P${ctx.randInt(100, 999)}`],
+        label: `setStationName(${lineId}/${index})`,
+      };
+    },
+  },
+  {
+    name: 'updateStationComment',
+    category: 'station_metadata',
+    shapes: ['ops:stations.comment'],
+    guaranteed: true,
+    purpose: 'set_station_comment: StationChanges.comment FieldCol<Option<String>>',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -734,12 +753,50 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
     },
   },
   {
+    name: 'updateProjectSettings',
+    category: 'project_settings',
+    shapes: ['ops:project.name', 'ops:project.settings'],
+    guaranteed: true,
+    purpose: 'update_project_settings: ProjectChanges.name + ProjectChanges.settings (validation)',
+    build(ctx) {
+      const validation = {
+        warn_shot_length_min: rounded(ctx, 0.2, 0.8, 2),
+        warn_shot_length_max: rounded(ctx, 35, 65, 1),
+        warn_depth_change_per_shot_max: rounded(ctx, 8, 20, 1),
+        warn_azimuth_deviation_max: rounded(ctx, 15, 35, 1),
+        azimuth_diff_threshold: rounded(ctx, 2, 6, 1),
+        pitch_diff_threshold: rounded(ctx, 2, 6, 1),
+        inclination_depth_diff_threshold: rounded(ctx, 0.5, 2.5, 2),
+      };
+      return {
+        action: 'updateProjectSettings',
+        args: [`Persist Survey ${ctx.randInt(1000, 9999)}`, validation],
+        label: 'updateProjectSettings(name+validation)',
+      };
+    },
+  },
+  {
+    name: 'setSurfaceElevation',
+    category: 'project_settings',
+    shapes: ['ops:project.settings'],
+    guaranteed: true,
+    purpose: 'set_surface_elevation: ProjectChanges.settings.surface_elevation',
+    build(ctx) {
+      const elevation = rounded(ctx, 1, 250, 2);
+      return {
+        action: 'setSurfaceElevation',
+        args: [elevation],
+        label: `setSurfaceElevation(${elevation})`,
+      };
+    },
+  },
+  {
     name: 'createShotBefore',
-    variant: 'CreatedShotSnapshot',
+    category: 'shot_structure',
+    shapes: ['ops:shots.rows', 'ops:shots.copy-forward', 'ops:stations.add'],
     guaranteed: true,
     purpose:
-      'CreatedShotSnapshot with a BEFORE anchor: the id comes from the allocator while the ' +
-      'position is 0, so ids stop matching positional order - bug 8s precondition',
+      'create_shot with a BEFORE anchor: allocated id lands at position 0, diverging ids from positions',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -755,9 +812,10 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'createShotAfter',
-    variant: 'CreatedShotSnapshot',
+    category: 'shot_structure',
+    shapes: ['ops:shots.rows', 'ops:shots.copy-forward', 'ops:stations.add'],
     guaranteed: true,
-    purpose: 'CreatedShotSnapshot with an AFTER anchor (the other redo path in undo.rs)',
+    purpose: 'create_shot with an AFTER anchor mid-line',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -773,11 +831,11 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'updateShot',
-    variant: 'PreviousValues(shot)',
+    category: 'shot_edit',
+    shapes: ['ops:shots.copy-forward', 'ops:shots.copy-edits'],
     guaranteed: true,
     purpose:
-      'PreviousValues { line_id, shot_id: Some(..) } on the DIVERGED line: undo calls ' +
-      'update_shot(line, stale_id) and redo re-executes Command::UpdateShot with the same id',
+      'update_shot on the diverged line: CopyRun with measurement edits targeting a post-reload colliding shot',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -800,12 +858,11 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'setShotKind',
-    variant: 'PreviousValues(shot)',
+    category: 'shot_edit',
+    shapes: ['ops:shots.copy-forward', 'ops:shots.copy-edits'],
     guaranteed: true,
     purpose:
-      'PreviousValues { shot_uuid } from a SetShotKind on the DIVERGED line: the undo ' +
-      'restores the previous kind by uuid, and the redo re-executes a Command that still ' +
-      'names the shot by its in-session id',
+      'set_shot_kind on the diverged line: CopyRun kind edit targeting a post-reload colliding shot',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -813,10 +870,6 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
       const shotIds = shotsOf(digest, lineId).sort((a, b) => a - b);
       const shotId = collide?.shotId ?? shotIds[ctx.randInt(0, shotIds.length - 1)];
       if (shotId === undefined) return null;
-      // NEVER `Normal`. Every shot the plan creates starts `Normal`, so setting
-      // `Normal` would be a forward no-op whose inverse is also a no-op - and an
-      // undo that lands on the WRONG shot would then be invisible. `Jump` /
-      // `Reference` make the difference observable, which is the whole point.
       const kind = ctx.pick(NON_DEFAULT_SHOT_KINDS);
       return {
         action: 'setShotKind',
@@ -829,12 +882,11 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
   {
     name: 'updateShotTop',
-    variant: 'PreviousValues(shot)',
+    category: 'shot_edit',
+    shapes: ['ops:shots.copy-forward', 'ops:shots.copy-edits'],
     guaranteed: true,
     purpose:
-      'a SECOND PreviousValues { shot_id } entry, so the id-bearing block at the top of the ' +
-      'stack is five deep - one more than MAX_PRE_SAVE_UNDOS. That is what guarantees the ' +
-      'reload lands inside the block whatever the pre-save undo count draws',
+      'a second shot edit at the top so the diverged-id shot block is 5 deep (one past MAX_PRE_SAVE_UNDOS)',
     build(ctx, digest, memo) {
       const lineId = target(memo);
       if (lineId === null) return null;
@@ -853,14 +905,24 @@ export const COVERAGE_STEPS: readonly CoverageStep[] = [
   },
 ];
 
-/** Every variant the plan promises, in first-appearance order. */
-export const PLANNED_VARIANTS: readonly UndoVariant[] = [
-  ...new Set(COVERAGE_STEPS.map((step) => step.variant)),
+/** Every command category the plan exercises, in first-appearance order. */
+export const PLANNED_CATEGORIES: readonly CommandCategory[] = [
+  ...new Set(COVERAGE_STEPS.map((step) => step.category)),
 ];
 
-/** Variants a guaranteed step promises; a run missing one of these has a broken plan. */
-export const GUARANTEED_VARIANTS: readonly UndoVariant[] = [
-  ...new Set(COVERAGE_STEPS.filter((step) => step.guaranteed).map((step) => step.variant)),
+/** Command categories promised by guaranteed steps; missing one means the plan broke. */
+export const GUARANTEED_CATEGORIES: readonly CommandCategory[] = [
+  ...new Set(COVERAGE_STEPS.filter((step) => step.guaranteed).map((step) => step.category)),
+];
+
+/** Every `HistoryEntry` / `Changeset` wire shape the plan exercises. */
+export const PLANNED_HISTORY_SHAPES: readonly HistoryShape[] = [
+  ...new Set(COVERAGE_STEPS.flatMap((step) => step.shapes)),
+];
+
+/** `HistoryEntry` / `Changeset` wire shapes promised by guaranteed steps on disk. */
+export const GUARANTEED_HISTORY_SHAPES: readonly HistoryShape[] = [
+  ...new Set(COVERAGE_STEPS.filter((step) => step.guaranteed).flatMap((step) => step.shapes)),
 ];
 
 /**

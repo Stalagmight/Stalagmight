@@ -22,6 +22,7 @@ function projectState(overrides: Record<string, unknown> = {}): Record<string, u
       file_path: '/tmp/a.stalx',
       next_line_id: 9,
       next_closure_id: 3,
+      next_cave_section_id: 7,
       lines: [
         {
           id: 4,
@@ -112,9 +113,10 @@ describe('canonicalProjectSnapshot', () => {
       'project.file_path',
       'project.next_line_id',
       'project.next_closure_id',
+      'project.next_cave_section_id',
       'project.lines.*.next_shot_id',
     ]);
-    for (const key of ['modified_at', 'file_path', 'next_line_id', 'next_closure_id']) {
+    for (const key of ['modified_at', 'file_path', 'next_line_id', 'next_closure_id', 'next_cave_section_id']) {
       expect(key in parsed.project).toBe(false);
     }
     expect('next_shot_id' in (parsed.project.lines[0] as object)).toBe(false);
@@ -404,6 +406,27 @@ describe('checkProjectInvariants', () => {
       violationsAfter((state) => {
         (state.stats as { station_count: number }).station_count = 5;
       }).some((v) => v.includes('stats.station_count 5 != 4 station(s)')),
+    ).toBe(true);
+  });
+
+  it('fires on duplicate cave section ids and ids at or above next_cave_section_id', () => {
+    expect(
+      violationsAfter((state) => {
+        const project = state.project as Record<string, unknown>;
+        project.next_cave_section_id = 3;
+        project.cave_sections = [
+          { id: 1, name: 'A', color: '#111' },
+          { id: 1, name: 'B', color: '#222' },
+        ];
+      }).some((v) => v.includes('duplicate cave section id 1')),
+    ).toBe(true);
+
+    expect(
+      violationsAfter((state) => {
+        const project = state.project as Record<string, unknown>;
+        project.next_cave_section_id = 2;
+        project.cave_sections = [{ id: 2, name: 'A', color: '#111' }];
+      }).some((v) => v.includes('cave section id 2 is at or above next_cave_section_id 2')),
     ).toBe(true);
   });
 
