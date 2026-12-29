@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { type Line, type LineId } from '../../types/project';
 import { useUIStore, type Selection } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
-import { type LineMetadata } from '../../types/survey-data';
+import { findLineById } from '../../types/survey-index';
 import {
   useEditingBlocked,
   isEditingBlockedNow,
@@ -277,7 +277,11 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   treeRef.current = tree;
   const rows = tree.rows;
   const positions = useMemo(() => treePositions(rows), [rows]);
-  const rowIndexByKey = useMemo(() => new Map(rows.map((r, i) => [r.key, i])), [rows]);
+  const rowIndexByKey = useMemo(() => {
+    const index = new Map<string, number>();
+    for (let i = 0; i < rows.length; i++) index.set(rows[i]!.key, i);
+    return index;
+  }, [rows]);
 
   const selectedNames = useMemo(() => {
     if (selectedLineIds.size < 2) return undefined;
@@ -316,23 +320,22 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
   // (it may instead start dragging the whole selection).
   const deferredClickRef = useRef<LineId | null>(null);
 
-  // Flat survey-data arrays back the per-row stats (length / reference count).
-  // Subscribing here rebuilds the id -> metadata lookup below whenever the data
-  // changes, without any component re-render caused by reading it per row.
   const surveyData = useProjectStore((s) => s.surveyData);
   const updateLine = useProjectStore((s) => s.updateLine);
   const updateCaveSection = useProjectStore((s) => s.updateCaveSection);
 
-  // O(1) line-id -> metadata lookup, built once per surveyData change. This
-  // replaces the former per-row `surveyData.lines.find(...)`, which made a
-  // panel open O(n^2) (~2x10^8 comparisons at 14k lines). Each row now reads
-  // its shot range straight from the flat arrays via this map.
-  const lineMetaById = useMemo(() => {
-    const map = new Map<LineId, LineMetadata>();
-    if (surveyData) {
-      for (const meta of surveyData.lines) map.set(meta.id, meta);
-    }
-    return map;
+  // Group totals and virtual rows share each line's readings. Collapsing a
+  // Section changes the tree, while a flat list needs only visible lines.
+  const statsFor = useMemo(() => {
+    const cache = new WeakMap<Line, ReturnType<typeof calculateLineStats>>();
+    return (line: Line) => {
+      let stats = cache.get(line);
+      if (!stats) {
+        stats = calculateLineStats(line, findLineById(surveyData?.lines, line.id), surveyData);
+        cache.set(line, stats);
+      }
+      return stats;
+    };
   }, [surveyData]);
 
   // Each group's total length, for its header. Only once the list is a tree.
@@ -341,23 +344,24 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
     if (!tree.grouped) return out;
     for (const line of lines) {
       const group = tree.groupOfLine.get(line.id) ?? UNGROUPED_GROUP_ID;
-      const { length } = calculateLineStats(line, lineMetaById.get(line.id), surveyData);
+      const { length } = statsFor(line);
       out.set(group, (out.get(group) ?? 0) + length);
     }
     return out;
-  }, [tree, lines, lineMetaById, surveyData]);
+  }, [tree, lines, statsFor]);
 
   // Virtualize the list: only the visible window (plus overscan) mounts, so a
   // 14k-line project no longer builds ~14k <li> subtrees on open. Same
   // scroll idiom as SpreadsheetGrid / DetailPanel's warnings list. The scroll
   // element is the `sections-list` container, whose scrollTop the hover
   // save/restore logic and the scroll e2e specs read and write directly.
+  const getItemKey = useCallback((i: number) => rows[i]?.key ?? i, [rows]);
   const rowVirtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => listContainerRef.current,
     estimateSize: (i) => (rows[i]?.kind === 'group' ? GROUP_ROW_ESTIMATED_HEIGHT : LINE_ROW_ESTIMATED_HEIGHT),
     // Measurements follow the row, not its slot, across a collapse.
-    getItemKey: (i) => rows[i]?.key ?? i,
+    getItemKey,
     overscan: 8,
     // The rows sit LIST_PADDING_PX lower than the virtualizer thinks: a row
     // scrolled to at the bottom would lose that much of its last line.
@@ -1314,8 +1318,7 @@ export default function SectionsPanel({ lines }: SectionsPanelProps) {
                       dropGroup={row.group}
                       dimmed={row.hidden}
                       inDropTarget={dropTarget !== null && row.group === dropTarget}
-                      meta={lineMetaById.get(line.id)}
-                      surveyData={surveyData}
+                      stats={statsFor(line)}
                       isSelected={selectedLineId === line.id || selectedLineIds.has(line.id)}
                       inMultiSelection={selectedLineIds.size > 1 && selectedLineIds.has(line.id)}
                       isHovered={effectiveHoveredLineId === line.id}

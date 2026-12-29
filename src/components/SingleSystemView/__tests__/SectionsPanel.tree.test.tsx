@@ -15,6 +15,7 @@ vi.mock('../../../utils/ipc', () => ({ invokeIpc: vi.fn().mockResolvedValue(unde
 
 import '../../../i18n';
 import SectionsPanel from '../SectionsPanel';
+import { surveyDataFromLegacy } from '../../../types/survey-data';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { useSpeleoStore } from '../../../store/speleoStore';
@@ -76,6 +77,22 @@ describe('SectionsPanel tree', () => {
     expect(screen.getByTestId('line-row-2')).toHaveAttribute('aria-posinset', '2');
     expect(screen.getByTestId('section-stats-7')).toHaveTextContent('2 lines');
     expect(screen.getByTestId('sections-ungrouped-stats')).toHaveTextContent('1 line');
+  });
+
+  it('reuses line readings across collapse and expansion and refreshes on new data', () => {
+    const data = surveyDataFromLegacy(lines, []);
+    data.lines[0]!.shotCount = 1;
+    data.shotFlags = new Uint8Array(1);
+    const read = vi.fn((values: Float32Array, key: string | symbol) => Reflect.get(values, key));
+    data.shotLength = new Proxy(Float32Array.of(12), { get: read });
+    act(() => useProjectStore.setState({ surveyData: data }));
+    expect(read).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(header(), { key: 'ArrowLeft' });
+    fireEvent.keyDown(header(), { key: 'ArrowRight' });
+    expect(screen.getByTestId('line-row-1')).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+    act(() => useProjectStore.setState({ surveyData: { ...data } }));
+    expect(read).toHaveBeenCalledTimes(2);
   });
 
   it('Left collapses, Right expands then steps in, Left on a line goes to its header', () => {
