@@ -14,15 +14,15 @@ import type { Person, Project, Line, SurveyCredit } from '../types/ipc.generated
 import { dedupePeople } from './people';
 
 type CreditAt = (index: number) => SurveyCredit | undefined;
-const lazyCredits = new WeakMap<object, { distinct: () => readonly SurveyCredit[]; at: CreditAt }>();
+const lazyCredits = new WeakMap<object, { distinct: () => readonly SurveyCredit[]; at?: CreditAt }>();
 const cache = new WeakMap<object, { shots: unknown; people: Person[] }>();
 
 /**
  * Register the distinct credits of a line whose `shots` are still a lazy
- * getter. The per-shot reader takes a zero-based index within that line.
+ * getter. The optional per-shot reader takes a zero-based index within that line.
  */
-export function noteLazyLineCredits(line: object, distinct: () => readonly SurveyCredit[], at: CreditAt = () => undefined): void {
-  lazyCredits.set(line, { distinct, at });
+export function noteLazyLineCredits(line: object, distinct: () => readonly SurveyCredit[], at?: CreditAt): void {
+  lazyCredits.set(line, at ? { distinct, at } : { distinct });
 }
 
 /** True while `line.shots` is the binary loader's unmaterialized getter. */
@@ -68,8 +68,8 @@ export function projectPeople(project: Pick<Project, 'lines'> | null | undefined
   return dedupePeople(project.lines.flatMap(linePeople));
 }
 
-/** Binary lines expose the credit index separately from the lazy shot array. */
+/** Without a per-shot index, callers must read the credit from the shot itself. */
 export function lazyShotCredits(line: object): CreditAt | undefined {
-  const hint = lazyCredits.get(line);
-  return hint && isLazy(line) ? hint.at : undefined;
+  const at = lazyCredits.get(line)?.at;
+  return at && isLazy(line) ? at : undefined;
 }
