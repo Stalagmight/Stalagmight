@@ -29,7 +29,7 @@
               positions are compared bit for bit"
 )]
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
@@ -936,9 +936,9 @@ fn gated_commands(line: LineId, first: ShotId) -> Vec<(&'static str, Command)> {
 ///
 /// When a new state-mutating entry is added, route it through
 /// `begin_edit` (`edit_admission`), add its name here, a call to the test below
-/// and one to `edit_admission_tests` (which fails without it);
-/// [`every_public_mutation_method_is_enumerated`] fails until the name is
-/// here.
+/// and one to `edit_admission_tests` (which fails without it).
+/// `mutation_scan_tests` reads what the public methods do and fails until the
+/// name is here, or when one changes the project before it is admitted.
 pub(super) const MUTATION_ENTRYPOINTS: &[&str] = &[
     // `execute`, one probe per gated command variant (`gated_commands`).
     "execute",
@@ -1246,66 +1246,6 @@ fn gate_rejects_every_mutation_entrypoint_with_edit_disabled_code() {
         assert_eq!(state.speleodb_open_link().unwrap().undo_mode, mode);
         assert!(!dirty_bit(&state));
     }
-}
-
-/// Every public method of the `state` module that looks like a mutation
-/// entry point (`execute_*`, `track_*`, `set_*_for_path`, `*_gated`) is in
-/// [`MUTATION_ENTRYPOINTS`], so a new one cannot be added without the
-/// tripwire knowing (the follow-up the 0.6.0 list asked for: a hand list
-/// alone does not see a new method); and every name in the list is a public
-/// method that exists (a rename cannot leave a stale entry).
-#[test]
-fn every_public_mutation_method_is_enumerated() {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core/state");
-    let mut found = BTreeSet::new();
-    let mut public = BTreeSet::new();
-    for entry in std::fs::read_dir(&dir).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_string_lossy().into_owned();
-        let is_test = name == "tests.rs"
-            || name.ends_with("_tests.rs")
-            || name.ends_with("_kit.rs")
-            || name.ends_with("_fixtures.rs")
-            || name == "tests_support.rs";
-        if path.extension().is_none_or(|ext| ext != "rs") || is_test {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path).unwrap();
-        for line in text.lines() {
-            let Some(rest) = line.trim_start().strip_prefix("pub fn ") else {
-                continue;
-            };
-            let method: String = rest
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            public.insert(method.clone());
-            let looks_like_a_mutation = method.starts_with("execute_")
-                || method.starts_with("track_")
-                || (method.starts_with("set_") && method.ends_with("_for_path"))
-                || method.ends_with("_gated");
-            if looks_like_a_mutation {
-                found.insert(method);
-            }
-        }
-    }
-    assert!(
-        found.contains("execute_split_line") && found.contains("track_line_hashes"),
-        "the scan sees the state module: {found:?}"
-    );
-    let missing: Vec<_> = found
-        .iter()
-        .filter(|m| !MUTATION_ENTRYPOINTS.contains(&m.as_str()))
-        .collect();
-    assert!(
-        missing.is_empty(),
-        "route these through begin_edit and add them to MUTATION_ENTRYPOINTS: {missing:?}"
-    );
-    let stale: Vec<_> = MUTATION_ENTRYPOINTS
-        .iter()
-        .filter(|m| !public.contains(**m))
-        .collect();
-    assert!(stale.is_empty(), "no such public method: {stale:?}");
 }
 
 pub(super) fn import_config(name: &str) -> crate::models::ImportLineConfig {

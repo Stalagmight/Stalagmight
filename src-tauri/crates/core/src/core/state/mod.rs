@@ -392,6 +392,13 @@ mod multi_datum_steps_fuzz;
 mod multi_datum_tests;
 #[cfg(test)]
 #[expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod mutation_scan_tests;
+#[cfg(test)]
+#[expect(
     clippy::unwrap_used,
     reason = "test module: panics on a failed assumption are the point"
 )]

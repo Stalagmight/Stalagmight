@@ -127,8 +127,8 @@ revision fencing and lock-ownership races.
 `edit_admission_tests` runs every mutation entry point from the same two starting
 states, a finished lock check that found the lock gone and an interval that ran
 out, against a loopback server that counts requests; the compiler holds a new
-recorded edit to the check, and a name scan (`every_public_mutation_method_is_enumerated`)
-holds the usual unrecorded names to the table.
+recorded edit to the check, and a source scan (`mutation_scan_tests`) holds every
+other public method that changes the open project to it.
 Credential-file tests cover malformed/unreadable input without resetting general
 preferences, preservation during unrelated saves, rollback after a failed settings
 write, owner-only permissions and token-safe diagnostics. Native installation tests
