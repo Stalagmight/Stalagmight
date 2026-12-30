@@ -223,7 +223,10 @@ describe('a survey only the open of an old file changed', () => {
     useQuitWait.setState({ waiting: true, step: 'force', error: null });
     await forceQuitNow();
     expect(saveProject).not.toHaveBeenCalled();
-    expect(useQuitWait.getState()).toMatchObject({ waiting: false, error: null });
+    // Dialog stays mounted in 'forcing' until the close path clears it,
+    // so the user never sees a dead screen if the quit attempt is refused (#671).
+    expect(useQuitWait.getState()).toMatchObject({ waiting: true, step: 'forcing', error: null });
+    useQuitWait.setState({ waiting: false, step: 'wait', error: null });
   });
 
   it('"Quit now" still saves once the user has edited', async () => {

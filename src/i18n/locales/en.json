@@ -5513,7 +5513,8 @@
     "back": "Back",
     "forceConfirm": "Quit without waiting",
     "forcing": "Quitting…",
-    "saveFailed": "Your changes could not be saved on this computer, so Stalagmight did not quit."
+    "saveFailed": "Your changes could not be saved on this computer, so Stalagmight did not quit.",
+    "closeFailed": "Stalagmight could not close the window. Your changes are still saved on this computer."
   },
   "speleoExitPrompt": {
     "title": "Your changes are not on SpeleoDB yet",

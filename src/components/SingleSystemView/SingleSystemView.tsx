@@ -844,7 +844,7 @@ export default function SingleSystemView() {
           testId="sections"
           tabLabels={panelLabels.sections}
           indicatorDot={sectionsUnuploaded}
-          indicatorLabel={sectionsUnuploaded ? t('speleodb.workspaceTab.unuploaded', { defaultValue: 'Changes on this computer have not been uploaded' }) : undefined}
+          indicatorLabel={sectionsUnuploaded ? t('speleodb.workspaceTab.unuploaded') : undefined}
           tabTop={SECTIONS_TAB_TOP}
           // When the Data panel is open (pinned OR hover-floating), compress this
           // bar (if minimized) so it stops at the Data panel's top instead of

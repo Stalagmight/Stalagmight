@@ -243,7 +243,7 @@ export async function forceQuitNow(): Promise<void> {
     if (useQuitWait.getState().waiting) {
       useQuitWait.setState({
         step: 'force',
-        error: i18n.t('quitWait.closeFailed', { defaultValue: 'Could not close the window.' }),
+        error: i18n.t('quitWait.closeFailed'),
       });
       watchUntilDrained();
     }

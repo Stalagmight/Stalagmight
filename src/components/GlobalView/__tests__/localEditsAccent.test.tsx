@@ -111,9 +111,9 @@ describe('recents local-edit accent (#270)', () => {
     // view while passing a test that only checked the <tr>'s style attribute.
     const accentOf = (row: HTMLElement) =>
       row.querySelector('td')?.getAttribute('style') ?? '';
-    expect(accentOf(dirtyRow)).toContain('var(--sh-comment)');
-    expect(accentOf(cleanRow)).not.toContain('var(--sh-comment)');
-    expect(dirtyRow.getAttribute('style') ?? '').not.toContain('var(--sh-comment)');
+    expect(accentOf(dirtyRow)).toContain(UNPUSHED_ACCENT);
+    expect(accentOf(cleanRow)).not.toContain(UNPUSHED_ACCENT);
+    expect(dirtyRow.getAttribute('style') ?? '').not.toContain(UNPUSHED_ACCENT);
   });
 
   it('leaves every row unaccented when the local state is unavailable', () => {
@@ -143,7 +143,7 @@ describe('recents local-edit accent (#270)', () => {
     const cardTestId = `system-card-${testIdPart(DIRTY_PROJECT.file_path)}`;
     const card = screen.getByTestId(cardTestId);
     expect(card).toHaveAttribute('data-local-edits', 'true');
-    expect(card.getAttribute('style')).toContain('var(--sh-comment)');
+    expect(card.getAttribute('style')).toContain(UNPUSHED_ACCENT);
     // No "!" badge on the card: the SpeleoDB tab is where there is an action to take.
     expect(screen.queryByTestId('speleodb-status-unpushed-badge')).not.toBeInTheDocument();
     // The mark itself carries the shared un-uploaded accent.

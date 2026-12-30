@@ -19,7 +19,7 @@ interface PanelOpenerTabProps {
   /** Show a small warning dot on the closed opener tab (e.g. un-uploaded SpeleoDB changes, #671). */
   indicatorDot?: boolean;
   /** Accessible explanation for the indicator dot. */
-  indicatorLabel?: string;
+  indicatorLabel?: string | undefined;
   /** Show the open-state controls while the panel is visually present (open OR
    *  sliding out), and only fall back to the opener label/arrow once fully
    *  minified - avoids the tab flickering its contents mid-transition. Defaults

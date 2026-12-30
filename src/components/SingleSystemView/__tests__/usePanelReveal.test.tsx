@@ -161,3 +161,29 @@ it('programmatic reveal preserves preferences and focus keeps a floating dock ac
   expect(result.current.isOpen).toBe(false);
   vi.useRealTimers();
 });
+
+it('revealTemporarily is a no-op when already pinned open (#671)', () => {
+  vi.useFakeTimers();
+  useUIStore.setState({ sectionsPanelMode: 'pin', sectionsPanelOpen: true });
+  const { result, rerender } = renderHook(
+    ({ forcedClosed }: { forcedClosed: boolean }) =>
+      usePanelReveal('sections', { forcedClosed }),
+    { initialProps: { forcedClosed: false } },
+  );
+
+  expect(result.current.isPinnedOpen).toBe(true);
+  act(() => result.current.revealTemporarily());
+  expect(result.current.isFloatingOpen).toBe(false);
+
+  // Switching to hover or squeezing the viewport later must not reveal a stuck floating panel.
+  rerender({ forcedClosed: true });
+  expect(result.current.isFloatingOpen).toBe(false);
+  expect(result.current.isOpen).toBe(false);
+
+  act(() => {
+    useUIStore.setState({ sectionsPanelMode: 'hover', sectionsPanelOpen: false });
+  });
+  rerender({ forcedClosed: false });
+  expect(result.current.isFloatingOpen).toBe(false);
+  vi.useRealTimers();
+});

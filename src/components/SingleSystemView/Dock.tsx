@@ -54,7 +54,7 @@ interface DockProps {
   /** Show a small warning dot on the closed opener tab (e.g. un-uploaded SpeleoDB changes, #671). */
   indicatorDot?: boolean;
   /** Accessible explanation for the indicator dot. */
-  indicatorLabel?: string;
+  indicatorLabel?: string | undefined;
   /** Top offset (px) for the side tab so it aligns with the panel's header /
    *  content divider. Ignored for the bottom edge (the tab is bottom-anchored). */
   tabTop?: number;
