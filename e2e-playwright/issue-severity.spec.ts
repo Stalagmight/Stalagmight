@@ -370,8 +370,10 @@ test.describe('Issue Severity coloring (#22)', () => {
       }).__E2E_TEST__;
       stores.uiStore.getState().setDataTableHeight(650);
     });
+    await page.keyboard.press('Control+3');
+    await expect(page.getByTestId('data-table')).toBeVisible();
     const map = page.getByTestId('map-canvas');
-    await expect.poll(async () => (await map.boundingBox())!.height).toBeLessThanOrEqual(210);
+    await expect.poll(async () => (await map.boundingBox())!.height).toBe(200);
     const toggle = page.getByTestId('issue-legend-key-toggle');
     const before = await toggle.boundingBox();
     await toggle.click();
