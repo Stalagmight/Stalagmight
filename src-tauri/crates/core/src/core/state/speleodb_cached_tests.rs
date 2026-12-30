@@ -1398,10 +1398,12 @@ fn purge_cleans_debris_folders_without_counting_or_probing_them() {
     crate::test_helpers::with_isolated_config(|| {
         let (url, seen) = loopback(held_by_me_until_released);
         let temp = tempfile::tempdir().expect("temp");
-        // Create an empty UUID folder with leftover debris and NO `project.stalx`.
+        // Create an empty UUID folder with known disposable cache leftovers
+        // (`owner.json.tmp`, SQLite WAL sidecar) and NO `project.stalx`.
         let debris_dir = temp.path().join(ELSEWHERE);
         std::fs::create_dir_all(&debris_dir).expect("mkdir debris");
-        std::fs::write(debris_dir.join("leftover.tmp"), b"debris").expect("write debris");
+        std::fs::write(debris_dir.join("owner.json.tmp"), b"debris").expect("write debris");
+        std::fs::write(debris_dir.join("project.stalx-wal"), b"wal").expect("write wal");
 
         let state = AppState::new().expect("state");
         sign_in(&state, &url, ME);
@@ -1427,21 +1429,26 @@ fn purge_cleans_debris_folders_without_counting_or_probing_them() {
 }
 
 #[test]
-fn purge_debris_preserves_retained_dive_plans_and_unexpected_files() {
+fn purge_debris_preserves_retained_dive_plans_interrupted_saves_and_unexpected_files() {
     crate::test_helpers::with_isolated_config(|| {
         let (url, seen) = loopback(held_by_me_until_released);
         let temp = tempfile::tempdir().expect("temp");
-        // Cache folder with absent `project.stalx`, disposable debris, a
-        // retained `.plnx` dive plan, and an unexpected user file.
+        // Cache folder with absent `project.stalx`, known disposable leftovers,
+        // a retained `.plnx` dive plan, a recoverable interrupted-save `.tmp`
+        // (`atomic.rs` naming), and an arbitrary `.tmp` / user file.
         let dir = temp.path().join(ELSEWHERE);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let plan_path = dir.join("project.plnx");
+        let interrupted_save = dir.join("project.stalx.1234.1.deadbeef.tmp");
+        let user_tmp = dir.join("notes.tmp");
         let note_path = dir.join("user-notes.txt");
-        let tmp_path = dir.join("leftover.tmp");
+        let owner_tmp = dir.join("owner.json.tmp");
         let wal_path = dir.join("project.stalx-wal");
         std::fs::write(&plan_path, b"dive-plan-data").expect("write plan");
+        std::fs::write(&interrupted_save, b"complete-interrupted-save").expect("write save");
+        std::fs::write(&user_tmp, b"arbitrary-tmp").expect("write user tmp");
         std::fs::write(&note_path, b"keep me").expect("write note");
-        std::fs::write(&tmp_path, b"disposable").expect("write tmp");
+        std::fs::write(&owner_tmp, b"disposable").expect("write owner tmp");
         std::fs::write(&wal_path, b"disposable-wal").expect("write wal");
 
         let state = AppState::new().expect("state");
@@ -1452,13 +1459,21 @@ fn purge_debris_preserves_retained_dive_plans_and_unexpected_files() {
         assert!(report.locks_unchecked.is_empty(), "{report:?}");
         assert!(seen.lock().expect("log").is_empty());
 
-        // Disposable leftovers are gone, while retained dive plans and
-        // unexpected files survive intact.
-        assert!(!tmp_path.exists(), "tmp debris should be removed");
+        // Known disposable leftovers are gone, while retained dive plans,
+        // recoverable interrupted saves, and arbitrary user files survive.
+        assert!(!owner_tmp.exists(), "owner.json.tmp should be removed");
         assert!(!wal_path.exists(), "wal debris should be removed");
         assert_eq!(
             std::fs::read(&plan_path).expect("plan must survive"),
             b"dive-plan-data"
+        );
+        assert_eq!(
+            std::fs::read(&interrupted_save).expect("interrupted save must survive"),
+            b"complete-interrupted-save"
+        );
+        assert_eq!(
+            std::fs::read(&user_tmp).expect("arbitrary .tmp must survive"),
+            b"arbitrary-tmp"
         );
         assert_eq!(
             std::fs::read(&note_path).expect("unexpected file must survive"),
@@ -1474,17 +1489,18 @@ fn clean_debris_aborts_if_survey_reappears_before_cleanup() {
         let dir = temp.path().join(ELSEWHERE);
         std::fs::create_dir_all(&dir).expect("mkdir");
         let survey = dir.join("project.stalx");
-        let tmp_path = dir.join("leftover.tmp");
+        let wal_path = dir.join("project.stalx-wal");
         std::fs::write(&survey, b"reappeared-survey").expect("write survey");
-        std::fs::write(&tmp_path, b"tmp").expect("write tmp");
+        std::fs::write(&wal_path, b"wal").expect("write wal");
 
         let state = AppState::new().expect("state");
-        assert!(
-            !state.clean_debris_cache_dir(temp.path(), ELSEWHERE),
-            "cleanup must abort when project.stalx is present"
+        assert_eq!(
+            state.clean_debris_cache_dir(temp.path(), ELSEWHERE),
+            super::speleodb_cached::DebrisCleanup::SurveyReappeared,
+            "cleanup must report SurveyReappeared when project.stalx is present"
         );
         assert!(survey.exists(), "reappeared survey must remain untouched");
-        assert!(tmp_path.exists(), "nothing should be removed once aborted");
+        assert!(wal_path.exists(), "nothing should be removed once aborted");
     });
 }
 

@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const { performQuitMock, invokeIpcMock } = vi.hoisted(() => ({
+const { performQuitMock, clearQuitConfirmationMock, invokeIpcMock } = vi.hoisted(() => ({
   performQuitMock: vi.fn(),
+  clearQuitConfirmationMock: vi.fn(),
   invokeIpcMock: vi.fn().mockResolvedValue(false),
 }));
 
@@ -11,6 +12,7 @@ vi.mock('../ipc', () => ({
 
 vi.mock('../quit', () => ({
   abandonUpdateRestart: vi.fn(),
+  clearQuitConfirmation: clearQuitConfirmationMock,
   performQuit: performQuitMock,
   quitApp: vi.fn(),
 }));
@@ -28,6 +30,7 @@ describe('forceQuitNow close-refusal recovery (#671)', () => {
   beforeEach(() => {
     resetQuitWaitForTests();
     performQuitMock.mockReset();
+    clearQuitConfirmationMock.mockReset();
     invokeIpcMock.mockResolvedValue(false);
   });
 
@@ -61,12 +64,13 @@ describe('forceQuitNow close-refusal recovery (#671)', () => {
     expect(useQuitWait.getState().waiting).toBe(true);
     expect(useQuitWait.getState().step).toBe('force');
     expect(useQuitWait.getState().error).toBeTruthy();
+    expect(clearQuitConfirmationMock).toHaveBeenCalledOnce();
 
     releaseWork();
     await held;
   });
 
-  it('recovers automatically if the close request is silently dropped and never enters the close listener', async () => {
+  it('recovers and expires quitConfirmedUntil if close delivery is silently dropped', async () => {
     vi.useFakeTimers();
     let releaseWork!: () => void;
     const held = holdQuitDuring(
@@ -87,6 +91,7 @@ describe('forceQuitNow close-refusal recovery (#671)', () => {
     expect(useQuitWait.getState().waiting).toBe(true);
     expect(useQuitWait.getState().step).toBe('force');
     expect(useQuitWait.getState().error).toBeTruthy();
+    expect(clearQuitConfirmationMock).toHaveBeenCalledOnce();
 
     releaseWork();
     await held;
@@ -102,5 +107,6 @@ describe('forceQuitNow close-refusal recovery (#671)', () => {
     // Window close listener fires with forcedQuitArmed === true -> accepts close and clears wait.
     expect(deferQuitUntilWorkDone()).toBe(false);
     expect(useQuitWait.getState()).toMatchObject({ waiting: false, step: 'wait', error: null });
+    expect(clearQuitConfirmationMock).not.toHaveBeenCalled();
   });
 });

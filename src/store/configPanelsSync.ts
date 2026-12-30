@@ -1,4 +1,4 @@
-import type { PanelsConfig } from '../types/config';
+import type { Config, PanelsConfig } from '../types/config';
 import type { PanelMode, SizedPanelId } from './uiStore';
 import { PANEL_SIZE_BOUNDS } from '../components/SingleSystemView/layoutConstants';
 import { clampRound } from '../utils/clamp';
@@ -7,8 +7,12 @@ import { invokeIpc } from '../utils/ipc';
 let syncConfigPanelsCallback: ((patch: Partial<PanelsConfig>) => void) | null = null;
 let readConfigPanelsCallback: (() => PanelsConfig | null) | null = null;
 
-/** Per-field monotonic sequence numbers so a failed older IPC never rolls back a newer write. */
+/** Per-field monotonic sequence numbers so an older failed IPC never rolls back a newer write. */
 const fieldWriteSeq: Partial<Record<keyof PanelsConfig, number>> = {};
+/** Active in-flight IPC count per field. */
+const fieldInFlightCount: Partial<Record<keyof PanelsConfig, number>> = {};
+/** Last backend-confirmed value per field, so overlapping rejections restore the real persisted value. */
+const fieldLastConfirmed: Partial<Record<keyof PanelsConfig, unknown>> = {};
 
 /**
  * Registered by `projectStore` at module load so `savePanelSizes` and
@@ -21,6 +25,26 @@ export function registerConfigPanelsSync(
 ): void {
   syncConfigPanelsCallback = sync;
   readConfigPanelsCallback = read ?? null;
+}
+
+/** One-line store binder so `projectStore` stays compact and below its file-size ratchet. */
+export function bindProjectStoreConfigPanels(store: {
+  getState: () => { config: Config | null };
+  setState: (partial: { config: Config }) => void;
+}): void {
+  registerConfigPanelsSync(
+    (patch) => {
+      const current = store.getState().config;
+      if (!current) return;
+      store.setState({
+        config: {
+          ...current,
+          panels: { ...current.panels, ...patch },
+        },
+      });
+    },
+    () => store.getState().config?.panels ?? null,
+  );
 }
 
 const IPC_SIZE_FIELD_BY_PANEL: Record<SizedPanelId, string> = {
@@ -46,28 +70,49 @@ export type PanelLayoutFields = {
   dataTableMode: PanelMode;
 };
 
-function beginOptimisticPanelWrite(patch: Partial<PanelsConfig>): () => void {
+function beginOptimisticPanelWrite(patch: Partial<PanelsConfig>): {
+  commit: () => void;
+  rollback: () => void;
+} {
   const before = readConfigPanelsCallback?.() ?? null;
-  const capturedSeqs: Array<[keyof PanelsConfig, number]> = [];
+  const captured: Array<[keyof PanelsConfig, number, unknown]> = [];
   for (const key of Object.keys(patch) as Array<keyof PanelsConfig>) {
+    const active = fieldInFlightCount[key] ?? 0;
+    if (active === 0 && before) {
+      fieldLastConfirmed[key] = before[key];
+    }
+    fieldInFlightCount[key] = active + 1;
     const nextSeq = (fieldWriteSeq[key] ?? 0) + 1;
     fieldWriteSeq[key] = nextSeq;
-    capturedSeqs.push([key, nextSeq]);
+    captured.push([key, nextSeq, patch[key]]);
   }
   syncConfigPanelsCallback?.(patch);
-  return () => {
-    if (!before) return;
-    const rollback: Partial<PanelsConfig> = {};
-    let hasRollback = false;
-    for (const [key, seq] of capturedSeqs) {
-      if (fieldWriteSeq[key] === seq) {
-        (rollback as Record<string, unknown>)[key] = before[key];
-        hasRollback = true;
+
+  return {
+    commit: () => {
+      for (const [key, seq, value] of captured) {
+        fieldInFlightCount[key] = Math.max(0, (fieldInFlightCount[key] ?? 1) - 1);
+        // Record the acknowledged value whenever no newer write has already
+        // confirmed; for the latest write, this is always authoritative.
+        if (fieldWriteSeq[key] === seq || (fieldInFlightCount[key] ?? 0) === 0) {
+          fieldLastConfirmed[key] = value;
+        }
       }
-    }
-    if (hasRollback) {
-      syncConfigPanelsCallback?.(rollback);
-    }
+    },
+    rollback: () => {
+      const revert: Partial<PanelsConfig> = {};
+      let hasRevert = false;
+      for (const [key, seq] of captured) {
+        fieldInFlightCount[key] = Math.max(0, (fieldInFlightCount[key] ?? 1) - 1);
+        if (fieldWriteSeq[key] === seq && key in fieldLastConfirmed) {
+          (revert as Record<string, unknown>)[key] = fieldLastConfirmed[key];
+          hasRevert = true;
+        }
+      }
+      if (hasRevert) {
+        syncConfigPanelsCallback?.(revert);
+      }
+    },
   };
 }
 
@@ -77,17 +122,18 @@ export async function persistPanelSize(panel: SizedPanelId, size: number): Promi
   const { min, max } = PANEL_SIZE_BOUNDS[panel];
   const clamped = clampRound(size, min, max);
   const fields = { [IPC_SIZE_FIELD_BY_PANEL[panel]]: clamped };
-  const rollback = beginOptimisticPanelWrite({ [CONFIG_SIZE_FIELD_BY_PANEL[panel]]: clamped });
+  const write = beginOptimisticPanelWrite({ [CONFIG_SIZE_FIELD_BY_PANEL[panel]]: clamped });
   try {
     await invokeIpc('update_panel_sizes', fields, { purpose: 'persist panel layout', fields });
+    write.commit();
   } catch (e) {
-    rollback();
+    write.rollback();
     console.error('Failed to save panel sizes:', e);
   }
 }
 
 export async function persistPanelLayout(fields: PanelLayoutFields): Promise<void> {
-  const rollback = beginOptimisticPanelWrite({
+  const write = beginOptimisticPanelWrite({
     sections_panel_open: fields.sectionsPanelOpen,
     sections_panel_mode: fields.sectionsPanelMode,
     detail_panel_open: fields.detailPanelOpen,
@@ -100,8 +146,9 @@ export async function persistPanelLayout(fields: PanelLayoutFields): Promise<voi
       purpose: 'persist panel reveal layout',
       fields,
     });
+    write.commit();
   } catch (e) {
-    rollback();
+    write.rollback();
     console.error('Failed to save panel layout:', e);
   }
 }

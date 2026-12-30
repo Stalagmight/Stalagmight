@@ -501,6 +501,7 @@ export default function GlobalView() {
     recentProjects: recentProjects.filter((p) => !p.is_remote),
     loading,
     contextMenu,
+    overlayOpen: speleoMenu !== null || removeCopyTarget !== null,
     mapRef,
     setSelectedProjectId: (selection) => {
       setRemoteSelectionActive(false);

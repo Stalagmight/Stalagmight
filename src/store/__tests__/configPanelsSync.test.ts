@@ -84,4 +84,40 @@ describe('configPanelsSync (#671)', () => {
     expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(390);
     errSpy.mockRestore();
   });
+
+  it('restores last confirmed value (240, never optimistic 350) when two overlapping writes both reject in either order', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    // Order 1: first rejects, then second rejects
+    let rejectA!: (err: Error) => void;
+    let rejectB!: (err: Error) => void;
+    invokeMock
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectA = reject; }))
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectB = reject; }));
+
+    const pA = useUIStore.getState().savePanelSizes('sections', 350);
+    const pB = useUIStore.getState().savePanelSizes('sections', 390);
+    rejectA(new Error('fail 1'));
+    await pA;
+    rejectB(new Error('fail 2'));
+    await pB;
+    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(240);
+
+    // Order 2: second rejects first, then first rejects
+    let rejectC!: (err: Error) => void;
+    let rejectD!: (err: Error) => void;
+    invokeMock
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectC = reject; }))
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectD = reject; }));
+
+    const pC = useUIStore.getState().savePanelSizes('sections', 350);
+    const pD = useUIStore.getState().savePanelSizes('sections', 390);
+    rejectD(new Error('fail 2 first'));
+    await pD;
+    rejectC(new Error('fail 1 second'));
+    await pC;
+    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(240);
+
+    errSpy.mockRestore();
+  });
 });

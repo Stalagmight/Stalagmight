@@ -8472,7 +8472,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               server_error: null,
               unwound: false,
               undo_mode: 'full',
-              project_id: overrides?.is_remote === true ? 'remote' : null,
+              project_id:
+                overrides?.is_remote === true
+                  ? '00000000-0000-4000-8000-000000000001'
+                  : null,
               ...overrides,
             };
           }
@@ -8517,7 +8520,9 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 : null;
             const permission = (overrides.permission as Permission | null | undefined) ?? 'READ_AND_WRITE';
             const lockHolder = (overrides.lock_holder as string | null | undefined) ?? null;
-            const verified = userEmail !== null && overrides.verification !== 'unavailable';
+            const localOnly = args?.localOnly === true;
+            const verified = !localOnly && userEmail !== null && overrides.verification !== 'unavailable';
+            const hasReleaseContext = userEmail !== null && overrides.release_context !== null;
             const access: SpeleoFileAccess = {
               project: {
                 id: projectId,
@@ -8529,7 +8534,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               },
               endpoint,
               verification: verified ? 'verified' : 'unavailable',
-              release_context: verified
+              release_context: hasReleaseContext
                 ? {
                     project_modified_at: currentProject?.modified_at ?? new Date().toISOString(),
                     project_edits: '0',

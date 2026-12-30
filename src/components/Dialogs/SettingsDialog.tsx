@@ -526,10 +526,16 @@ export default function SettingsDialog() {
     backendConfigRef.current = config;
     if (!config || !previous || config === previous) return;
     if (originalConfigRef.current) {
-      originalConfigRef.current = rebaseSpeleoOwnedFields(originalConfigRef.current, config, previous);
+      originalConfigRef.current = {
+        ...rebaseSpeleoOwnedFields(originalConfigRef.current, config, previous),
+        panels: rebasePanelFields(originalConfigRef.current.panels, config.panels, previous.panels),
+      };
     }
     if (localConfigRef.current) {
-      const rebased = rebaseSpeleoOwnedFields(localConfigRef.current, config, previous);
+      const rebased = {
+        ...rebaseSpeleoOwnedFields(localConfigRef.current, config, previous),
+        panels: rebasePanelFields(localConfigRef.current.panels, config.panels, previous.panels),
+      };
       localConfigRef.current = rebased;
       setLocalConfig(rebased);
     }
@@ -642,11 +648,12 @@ export default function SettingsDialog() {
         // the three panel dimensions; overlay only explicitly edited dimensions
         // onto live `saved.panels` so dock resizes or open/mode changes are
         // preserved without discarding explicit Settings edits or resets (#671).
+        const baselinePanels = originalConfigRef.current?.panels ?? previous?.panels;
         const next = {
           ...rebased,
           ...(saved?.map_palette ? { map_palette: saved.map_palette } : {}),
-          ...(saved?.panels && previous?.panels
-            ? { panels: rebasePanelFields(rebased.panels, saved.panels, previous.panels) }
+          ...(saved?.panels && baselinePanels
+            ? { panels: rebasePanelFields(rebased.panels, saved.panels, baselinePanels) }
             : {}),
         };
         const result = await updateConfig(next);

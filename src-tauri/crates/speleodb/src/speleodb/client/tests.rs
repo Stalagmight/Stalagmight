@@ -1856,13 +1856,21 @@ fn list_projection_rejects_non_canonical_uuid_spellings() {
         );
     }
 
-    let ok = list_projection(json!([{
-        "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
-        "name": "Synthetic",
-        "type": "STALAGMIGHT",
-        "permission": "ADMIN",
-    }]))
-    .expect("canonical UUID should parse");
+    let ok = list_projection(json!([
+        {
+            "id": "0F8FAD5B-D9CB-469F-A165-70867728950E",
+            "name": "Unrelated Ariane",
+            "type": "ARIANE",
+            "permission": "ADMIN",
+        },
+        {
+            "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "name": "Synthetic",
+            "type": "STALAGMIGHT",
+            "permission": "ADMIN",
+        },
+    ]))
+    .expect("canonical STALAGMIGHT UUID should parse even beside non-STALAGMIGHT rows");
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].id, "0f8fad5b-d9cb-469f-a165-70867728950e");
 }

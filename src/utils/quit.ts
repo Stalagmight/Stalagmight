@@ -57,6 +57,15 @@ export function consumeQuitConfirmation(): boolean {
   return confirmed;
 }
 
+/**
+ * Clear an armed quit confirmation without consuming it (e.g. when a forced
+ * quit's close request timed out before reaching the close listener, so a
+ * subsequent close or watcher-triggered quit still runs every exit guard).
+ */
+export function clearQuitConfirmation(): void {
+  quitConfirmedUntil = 0;
+}
+
 /** Test-only reset so a leaked confirmation can't bleed across cases. */
 export function resetQuitConfirmationForTests(): void {
   quitConfirmedUntil = 0;

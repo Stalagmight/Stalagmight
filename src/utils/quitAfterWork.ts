@@ -35,7 +35,7 @@ import { useSpeleoNetworkStore } from '../store/speleoNetworkStore';
 import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
 import { invokeIpc } from './ipc';
-import { abandonUpdateRestart, performQuit, quitApp } from './quit';
+import { abandonUpdateRestart, clearQuitConfirmation, performQuit, quitApp } from './quit';
 import { saveOpenProjectLocally } from './saveOpenProjectLocally';
 import { useSpeleoExitPrompt } from './speleoExit';
 import { useReleaseFailurePrompt } from './speleoReleaseFailure';
@@ -220,6 +220,10 @@ export function abandonForcedQuit(): void {
 
 function recoverFailedForcedQuit(): void {
   abandonForcedQuit();
+  // Expire quitConfirmedUntil alongside forcedQuitArmed so a dropped close
+  // cannot leave a stale 10s confirmation that bypasses unsaved-changes or
+  // SpeleoDB upload prompts on the next close or watcher drain (#671).
+  clearQuitConfirmation();
   if (useQuitWait.getState().waiting && useQuitWait.getState().step === 'forcing') {
     useQuitWait.setState({
       step: 'force',

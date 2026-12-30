@@ -69,22 +69,29 @@ export default function EditShotDialog() {
   }, [shot]);
 
   const validateForm = (): boolean => {
-    const lengthVal = parseFloat(length);
-    if (isNaN(lengthVal) || lengthVal <= 0) {
-      setError('Length must be greater than 0');
-      return false;
+    if (!shot) return false;
+    if (length !== shot.length.toString()) {
+      const lengthVal = parseFloat(length);
+      if (isNaN(lengthVal) || lengthVal <= 0) {
+        setError('Length must be greater than 0');
+        return false;
+      }
     }
 
-    const azInVal = parseFloat(azimuthIn);
-    if (isNaN(azInVal) || azInVal < -360 || azInVal > 360) {
-      setError('Azimuth In must be between -360 and 360');
-      return false;
+    if (azimuthIn !== shot.azimuth_in.toString()) {
+      const azInVal = parseFloat(azimuthIn);
+      if (isNaN(azInVal) || azInVal < -360 || azInVal > 360) {
+        setError('Azimuth In must be between -360 and 360');
+        return false;
+      }
     }
 
-    const azOutVal = parseFloat(azimuthOut);
-    if (isNaN(azOutVal) || azOutVal < -360 || azOutVal > 360) {
-      setError('Azimuth Out must be between -360 and 360');
-      return false;
+    if (azimuthOut !== shot.azimuth_out.toString()) {
+      const azOutVal = parseFloat(azimuthOut);
+      if (isNaN(azOutVal) || azOutVal < -360 || azOutVal > 360) {
+        setError('Azimuth Out must be between -360 and 360');
+        return false;
+      }
     }
 
     return true;

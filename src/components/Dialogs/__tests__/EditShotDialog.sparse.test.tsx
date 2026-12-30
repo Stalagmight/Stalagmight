@@ -72,4 +72,53 @@ describe('EditShotDialog sparse updates (#671)', () => {
     await waitFor(() => expect(updateShotMock).toHaveBeenCalledOnce());
     expect(updateShotMock).toHaveBeenCalledWith(1, 10, { comment: 'updated note' });
   });
+
+  it('allows comment-only edits on a saved zero-length shot without rejecting unchanged length', async () => {
+    const lines = [
+      {
+        id: 1,
+        name: 'Main',
+        color: '#4ea8de',
+        direction: 'in' as const,
+        quality: 0,
+        next_shot_id: 11,
+        reverse_parity: false,
+        gauge_shot_uuid: null,
+        gauge_neighbour_uuid: null,
+        shots: [
+          {
+            id: 10,
+            azimuth_in: 45,
+            azimuth_out: 225,
+            length: 0,
+            depth_in: 10,
+            depth_out: 10,
+            pitch_in: null,
+            pitch_out: null,
+            left: null,
+            right: null,
+            up: null,
+            down: null,
+            kind: 'Normal' as const,
+            marker_index: null,
+            temperature: null,
+            comment: 'tie',
+          },
+        ],
+      },
+    ];
+    useProjectStore.setState({
+      project: { name: 'Test', lines, stations: [] } as unknown as Project,
+      surveyData: surveyDataFromLegacy(lines, []),
+      updateShot: updateShotMock,
+    });
+
+    render(<EditShotDialog />);
+    const commentInput = screen.getByDisplayValue('tie');
+    fireEvent.change(commentInput, { target: { value: 'tie note' } });
+    fireEvent.click(screen.getByRole('button', { name: /save/i }));
+
+    await waitFor(() => expect(updateShotMock).toHaveBeenCalledOnce());
+    expect(updateShotMock).toHaveBeenCalledWith(1, 10, { comment: 'tie note' });
+  });
 });

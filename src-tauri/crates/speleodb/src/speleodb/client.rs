@@ -818,11 +818,6 @@ fn list_projection(value: serde_json::Value) -> Result<Vec<Project>, SpeleoDbErr
             .and_then(serde_json::Value::as_str)
             .ok_or_else(invalid)?;
         let parsed = uuid::Uuid::parse_str(id).map_err(|_| invalid())?;
-        // Match `validate_project_id` in core: accept canonical lowercase
-        // hyphenated UUIDs only, so a row that lists can never be refused on open.
-        if parsed.hyphenated().to_string() != id {
-            return Err(invalid());
-        }
         let name = row
             .get("name")
             .and_then(serde_json::Value::as_str)
@@ -833,6 +828,12 @@ fn list_projection(value: serde_json::Value) -> Result<Vec<Project>, SpeleoDbErr
             .ok_or_else(invalid)?;
         if kind != "STALAGMIGHT" {
             continue;
+        }
+        // Match `validate_project_id` in core: accept canonical lowercase
+        // hyphenated UUIDs only for STALAGMIGHT rows, so a row that lists can
+        // never be refused on open while unrelated project types never block it.
+        if parsed.hyphenated().to_string() != id {
+            return Err(invalid());
         }
         let permission = row
             .get("permission")

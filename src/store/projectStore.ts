@@ -28,7 +28,7 @@ import { useGasPlanStore } from './gasPlanStore';
 import { clearSectionVisibilityCache } from './sectionVisibility';
 import { afterSurveyEdit, applyEditAftermath, beforeSurveyEdit, type SurveyEdit } from '../utils/reverseAftermath';
 import { useUIStore } from './uiStore';
-import { registerConfigPanelsSync } from './configPanelsSync';
+import { bindProjectStoreConfigPanels } from './configPanelsSync';
 import { splitSecondHalfColor } from '../utils/colors';
 import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
@@ -2298,16 +2298,4 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 };
 });
 
-registerConfigPanelsSync(
-  (patch) => {
-    const current = useProjectStore.getState().config;
-    if (!current) return;
-    useProjectStore.setState({
-      config: {
-        ...current,
-        panels: { ...current.panels, ...patch },
-      },
-    });
-  },
-  () => useProjectStore.getState().config?.panels ?? null,
-);
+bindProjectStoreConfigPanels(useProjectStore);

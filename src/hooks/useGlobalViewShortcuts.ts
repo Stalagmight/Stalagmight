@@ -74,6 +74,8 @@ interface UseGlobalViewShortcutsOptions {
   loading: { isLoading: boolean };
   /** Context menu state */
   contextMenu: ContextMenuState;
+  /** Whether a Home-owned overlay (SpeleoDB context menu, Remove Copy prompt) is open */
+  overlayOpen?: boolean;
   /** Ref to map component for spatial navigation */
   mapRef: React.RefObject<GlobalViewMapHandle | null>;
   /** Callbacks */
@@ -91,6 +93,7 @@ export function useGlobalViewShortcuts({
   recentProjects,
   loading,
   contextMenu,
+  overlayOpen = false,
   mapRef,
   setSelectedProjectId,
   setMultiSelectedIds,
@@ -121,6 +124,7 @@ export function useGlobalViewShortcuts({
   const recentProjectsRef = useRef(recentProjects);
   const loadingRef = useRef(loading);
   const contextMenuVisibleRef = useRef(contextMenu.visible);
+  const overlayOpenRef = useRef(overlayOpen);
 
   useEffect(() => {
     multiSelectedIdsRef.current = multiSelectedIds;
@@ -129,7 +133,8 @@ export function useGlobalViewShortcuts({
     recentProjectsRef.current = recentProjects;
     loadingRef.current = loading;
     contextMenuVisibleRef.current = contextMenu.visible;
-  }, [multiSelectedIds, selectedProjectId, activeTab, recentProjects, loading, contextMenu.visible]);
+    overlayOpenRef.current = overlayOpen;
+  }, [multiSelectedIds, selectedProjectId, activeTab, recentProjects, loading, contextMenu.visible, overlayOpen]);
 
   // Store callbacks in refs to avoid stale closures
   const handleProjectOpenRef = useRef(handleProjectOpen);
@@ -173,7 +178,7 @@ export function useGlobalViewShortcuts({
       // and respects independent overlays (`isScreenBusy`), but BEFORE the
       // input guard so it works while focus is in the Home search box.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',') {
-        if (isScreenBusy(uiState)) return;
+        if (overlayOpenRef.current || isScreenBusy(uiState)) return;
         e.preventDefault();
         uiState.openDialog('settings');
         return;
