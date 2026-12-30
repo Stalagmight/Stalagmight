@@ -128,7 +128,6 @@ const savedState = (overrides: Partial<SavedManualPlacingState>): SavedManualPla
   segmentAnchor: { lineIndex: 0, stationIndex: 0 },
   directPlacements: [],
   skippedSuggestions: [],
-  segmentSkipCounts: [],
   lineEdits: [],
   ...overrides,
 });

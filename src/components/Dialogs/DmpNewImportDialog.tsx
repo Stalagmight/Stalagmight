@@ -183,7 +183,6 @@ export interface SavedManualPlacingState {
   segmentAnchor: { lineIndex: number; stationIndex: number };
   directPlacements: DirectPlacement[];
   skippedSuggestions: Array<[number, SavedSkippedSuggestionEntry]>;
-  segmentSkipCounts: Array<[string, number]>;
   lineEdits: Array<[number, LineEditState]>;
   confirmedOverlaps?: Array<[number, ConfirmedOverlapInfo]>;
   existingShotUpdates?: ExistingShotUpdateLocal[];
@@ -360,6 +359,8 @@ export function buildBatchImport(
   alreadyImported?: Map<number, number>,
   deferImportConnectedTo?: Set<number>,
   resolvedTheme = 'dark',
+  /** Lines the user chose not to import. Never emitted, and nothing is placed by them. */
+  discarded: ReadonlySet<number> = new Set(),
 ): {
   configs: BackendImportLineConfig[];
   unreachable: number[];
@@ -371,7 +372,10 @@ export function buildBatchImport(
   // several passes over the same order.
   const emptyLines = new Set<number>();
   // Build adjacency + connections including any fallback anchors for disconnected components
-  const allConnections = [...connections];
+  const allConnections = connections.filter((c) =>
+    !discarded.has(c.importLineIndex) &&
+    !(c.targetImportIndex != null && discarded.has(c.targetImportIndex)));
+  const keptPlacements = (directPlacements ?? []).filter((dp) => !discarded.has(dp.anchorLineIndex));
   const adjacency = buildAdjacency(allConnections);
   const deferredImportSet = deferImportConnectedTo && deferImportConnectedTo.size > 0
     ? collectImportConnectedComponents(deferImportConnectedTo, adjacency)
@@ -379,10 +383,8 @@ export function buildBatchImport(
 
   // Direct placement map: line index → ImportPlacement (for manual_placing phase)
   const directPlacementMap = new Map<number, ImportPlacement>();
-  if (directPlacements) {
-    for (const dp of directPlacements) {
-      directPlacementMap.set(dp.anchorLineIndex, dp.placement);
-    }
+  for (const dp of keptPlacements) {
+    directPlacementMap.set(dp.anchorLineIndex, dp.placement);
   }
 
   // Lines connected to existing project lines (anchors)
@@ -394,7 +396,7 @@ export function buildBatchImport(
     }
   }
   // Direct placements also anchor their lines
-  for (const dp of directPlacements ?? []) {
+  for (const dp of keptPlacements) {
     if (!deferredImportSet.has(dp.anchorLineIndex)) {
       anchored.add(dp.anchorLineIndex);
     }
@@ -1095,11 +1097,6 @@ export default function DmpNewImportDialog({
     new Set(saved?.discardedIndices ?? [])
   );
 
-  // Skip counter per segment (prevent infinite loops)
-  const segmentSkipCountRef = useRef<Map<string, number>>(
-    saved ? new Map(saved.segmentSkipCounts) : new Map()
-  );
-
   // Guard against React StrictMode double-firing the mount effect
   // When restoring from saved state, skip the init effect entirely
   const importStartedRef = useRef(!!saved);
@@ -1195,6 +1192,28 @@ export default function DmpNewImportDialog({
   const chooseSegmentAnchorLine = useCallback((segment: number[]): number => {
     return segment.find((idx) => skippedIndicesRef.current.has(idx)) ?? segment[0]!;
   }, []);
+
+  /** The skipped suggestion a segment can still be placed by. One onto a line
+   *  the user chose not to import has nothing to join. */
+  const suggestionFor = useCallback((segment: number[]): SkippedSuggestionPlacement | null => {
+    for (const idx of segment) {
+      const skipped = skippedSuggestionsRef.current.get(idx);
+      const target = skipped?.suggestion.targetImportIndex;
+      if (skipped && (target == null || !discardedIndicesRef.current.has(target))) return skipped;
+    }
+    return null;
+  }, []);
+
+  /** Move the placement screen to a segment. Entry, Place, Next and Skip all
+   *  come through here, so the segment starts on the same mode whichever one led
+   *  to it, with nothing carried over from the segment before. */
+  const openSegment = useCallback((segment: number[]) => {
+    commitSegmentAnchor({ lineIndex: chooseSegmentAnchorLine(segment), stationIndex: 0 });
+    setSegmentPlacementMode(suggestionFor(segment) ? 'suggestion' : 'manual');
+    setFromExistingLineId(null);
+    setFromExistingStationIdx(0);
+    setError(null);
+  }, [chooseSegmentAnchorLine, commitSegmentAnchor, suggestionFor]);
 
   const selectedIndices = useMemo(
     () => Array.from(selectionConfig.selectedIndices).sort((a, b) => a - b),
@@ -2038,7 +2057,6 @@ export default function DmpNewImportDialog({
     segmentAnchor: anchor,
     directPlacements,
     skippedSuggestions: Array.from(skippedSuggestionsRef.current.entries()),
-    segmentSkipCounts: Array.from(segmentSkipCountRef.current.entries()),
     lineEdits: Array.from(lineEditsRef.current.entries()),
     confirmedOverlaps: Array.from(confirmedOverlapsRef.current.entries()),
     existingShotUpdates: [...existingShotUpdatesRef.current],
@@ -2200,12 +2218,7 @@ export default function DmpNewImportDialog({
         const segments = computeUnreachableSegments(unreachable, connectionsRef.current);
         if (segments.length > 0) {
           setSegmentQueue(segments);
-          segmentSkipCountRef.current = new Map();
-
-          // Initialize anchor to first line's station 0
-          const firstSegment = segments[0]!;
-          commitSegmentAnchor({ lineIndex: chooseSegmentAnchorLine(firstSegment), stationIndex: 0 });
-          setSegmentPlacementMode('manual');
+          openSegment(segments[0]!);
           setAutoStartManualPlacementPending(true);
           // The shot table follows the suggestion first and nothing ever cleared
           // it, so entering manual placing with an exhausted pool left the grid
@@ -2224,7 +2237,7 @@ export default function DmpNewImportDialog({
       transitionToPlacingInFlightRef.current = false;
       suggestionActionInFlightRef.current = false;
     }
-  }, [zeroDatumConfig, dmpFile, selectionConfig, overlapMode, onComplete, commitLines, reportEmptyLines, resolvedTheme]);
+  }, [zeroDatumConfig, dmpFile, selectionConfig, overlapMode, onComplete, commitLines, reportEmptyLines, resolvedTheme, openSegment]);
 
   // On mount: import zero datum line and fire suggest_all_import_placements
   useEffect(() => {
@@ -2378,6 +2391,7 @@ export default function DmpNewImportDialog({
           earlyImportedRef.current,
           undefined,
           resolvedTheme,
+          discardedIndicesRef.current,
         );
         reportEmptyLines(emptyLines);
 
@@ -2474,6 +2488,7 @@ export default function DmpNewImportDialog({
           earlyImportedRef.current,
           refusedEarlyImportRef.current ? skippedIndicesRef.current : undefined,
           resolvedTheme,
+          discardedIndicesRef.current,
         ));
         reportEmptyLines(emptyLines);
 
@@ -2506,16 +2521,8 @@ export default function DmpNewImportDialog({
         const segments = computeUnreachableSegments(remaining, connectionsRef.current);
         if (segments.length > 0) {
           setSegmentQueue(segments);
-          segmentSkipCountRef.current = new Map();
-
-          const firstSegment = segments[0]!;
-          commitSegmentAnchor({ lineIndex: chooseSegmentAnchorLine(firstSegment), stationIndex: 0 });
-          const hasSuggestion = firstSegment.some(idx => skippedSuggestionsRef.current.has(idx));
-          setSegmentPlacementMode(hasSuggestion ? 'suggestion' : 'manual');
-          setFromExistingLineId(null);
-          setFromExistingStationIdx(0);
+          openSegment(segments[0]!);
           setAutoStartManualPlacementPending(true);
-          setError(null);
           setCurrentSuggestion(null);
           setPhase('manual_placing');
           return;
@@ -2543,16 +2550,8 @@ export default function DmpNewImportDialog({
       const segments = computeUnreachableSegments(remaining, connectionsRef.current);
       if (segments.length > 0) {
         setSegmentQueue(segments);
-        segmentSkipCountRef.current = new Map();
-
-        const firstSegment = segments[0]!;
-        commitSegmentAnchor({ lineIndex: chooseSegmentAnchorLine(firstSegment), stationIndex: 0 });
-        const hasSuggestion = firstSegment.some(idx => skippedSuggestionsRef.current.has(idx));
-        setSegmentPlacementMode(hasSuggestion ? 'suggestion' : 'manual');
-        setFromExistingLineId(null);
-        setFromExistingStationIdx(0);
+        openSegment(segments[0]!);
         setAutoStartManualPlacementPending(true);
-        setError(null);
         setCurrentSuggestion(null);
         setPhase('manual_placing');
         return;
@@ -3043,15 +3042,10 @@ export default function DmpNewImportDialog({
     return result.length > 0 ? result : null;
   }, [segmentPlacementMode, fromExistingLineId, fromExistingStationIdx, projectLines, projectMerges, segmentAnchor, segmentPreviewLines, emittedAnchorStation]);
 
-  // Current segment's skipped suggestion (if any line in the segment had one)
-  const segmentSkippedSuggestion = useMemo(() => {
-    if (!currentSegment) return null;
-    for (const idx of currentSegment) {
-      const suggestion = skippedSuggestionsRef.current.get(idx);
-      if (suggestion) return suggestion;
-    }
-    return null;
-  }, [currentSegment]);
+  const segmentSkippedSuggestion = useMemo(
+    () => (currentSegment ? suggestionFor(currentSegment) : null),
+    [currentSegment, suggestionFor],
+  );
 
   // Advance to next segment or transition to placing
   const advanceSegmentQueue = useCallback(() => {
@@ -3062,16 +3056,10 @@ export default function DmpNewImportDialog({
         setPhase('placing');
         return [];
       }
-      // Initialize anchor for next segment
-      const firstSegment = next[0]!;
-      commitSegmentAnchor({ lineIndex: chooseSegmentAnchorLine(firstSegment), stationIndex: 0 });
-      const hasSuggestion = firstSegment.some(idx => skippedSuggestionsRef.current.has(idx));
-      setSegmentPlacementMode(hasSuggestion ? 'suggestion' : 'manual');
-      setFromExistingLineId(null);
-      setFromExistingStationIdx(0);
+      openSegment(next[0]!);
       return next;
     });
-  }, [chooseSegmentAnchorLine, commitSegmentAnchor]);
+  }, [openSegment]);
 
   // Place segment handler
   const handleSegmentPlace = useCallback(() => {
@@ -3145,11 +3133,6 @@ export default function DmpNewImportDialog({
 
   // Skip segment handler - appends to end of queue
   const handleSegmentSkip = useCallback(() => {
-    if (!currentSegment) return;
-    const key = currentSegment.join(',');
-    const count = (segmentSkipCountRef.current.get(key) ?? 0) + 1;
-    segmentSkipCountRef.current.set(key, count);
-
     setSegmentQueue((prev) => {
       if (prev.length <= 1) {
         // Only one segment left - can't skip, it stays
@@ -3157,16 +3140,10 @@ export default function DmpNewImportDialog({
       }
       const [first, ...rest] = prev;
       const next = [...rest, first!];
-      // Initialize anchor for next segment
-      const nextSeg = next[0]!;
-      commitSegmentAnchor({ lineIndex: chooseSegmentAnchorLine(nextSeg), stationIndex: 0 });
-      const hasSuggestion = nextSeg.some(idx => skippedSuggestionsRef.current.has(idx));
-      setSegmentPlacementMode(hasSuggestion ? 'suggestion' : 'origin');
-      setFromExistingLineId(null);
-      setFromExistingStationIdx(0);
+      openSegment(next[0]!);
       return next;
     });
-  }, [currentSegment, chooseSegmentAnchorLine, commitSegmentAnchor]);
+  }, [openSegment]);
 
   // Station click handler for segment preview. The index arrives in the
   // preview's own (emitted) numbering - see the note on the two spaces.
@@ -3261,6 +3238,7 @@ export default function DmpNewImportDialog({
         earlyImportedRef.current,
         undefined,
         resolvedTheme,
+        discardedIndicesRef.current,
       );
       reportEmptyLines(emptyLines);
 

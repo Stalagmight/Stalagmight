@@ -23,7 +23,7 @@ import { suggestionTargetStationProse } from '../../utils/importStationProse';
 import { Prose } from '../common/Prose';
 import { toEmittedStationIndex } from '../common/emittedShots';
 
-export type SegmentPlacementMode = 'suggestion' | 'origin' | 'fromExisting' | 'manual' | 'discard';
+export type SegmentPlacementMode = 'suggestion' | 'fromExisting' | 'manual' | 'discard';
 
 export interface SegmentAnchor {
   lineIndex: number;

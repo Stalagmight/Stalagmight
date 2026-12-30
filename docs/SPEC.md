@@ -1858,11 +1858,11 @@ Each MNemo section in the file is offered as one line. After selecting lines, th
 │  └──────────────────────┘                                        │
 │                                                                  │
 │  ┌─ Placement ───────────────────────────────────────────────────┐│
-│  │ (●) At Origin (0,0)                                          ││
-│  │ (○) From Existing Station                                    ││
-│  │     Connect [Line ▼] Station [# ▼] → [Start/End ▼]          ││
-│  │ (○) Manual Placement                                         ││
-│  │     Click on map to position                                 ││
+│  │ (○) From existing station                                    ││
+│  │ (●) Manual placement     Station [Station 0 ▼]               ││
+│  │ (○) Do not place                                             ││
+│  │     Its lines are not imported                               ││
+│  │ [ Place on map ]                                             ││
 │  └───────────────────────────────────────────────────────────────┘│
 │                                                                  │
 │  ┌─ Shot Table ──────────────────────────────────────────────────┐│
@@ -1889,7 +1889,13 @@ Each MNemo section in the file is offered as one line. After selecting lines, th
 - Interactive preview with pan/zoom and click-to-select-station
 - Placement modes (exclusive radio group): **Suggested connection** (when one was
   skipped), **From existing station**, **Manual placement** (click on map), **Do
-  not place** (skip the segment)
+  not place** (its lines are not imported, and a suggested connection to one of
+  them is no longer offered)
+  - Moving on to a segment with Place segment, Next or Skip selects its
+    suggested connection if it has one, otherwise manual placement. Coming back
+    from the map with Esc selects manual placement
+  - **Skip (place later)** moves the segment to the back of the queue and opens
+    the next one. It is offered while more than one segment is waiting
   - GPS placement is not a mode here: if the import needs a zero datum, it is
     set beforehand via the separate line-selection and configuration
     dialogs (§7.10)

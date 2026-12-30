@@ -60,7 +60,6 @@ const twoToPlace: SavedManualPlacingState = {
   segmentAnchor: { lineIndex: 0, stationIndex: 0 },
   directPlacements: [],
   skippedSuggestions: [],
-  segmentSkipCounts: [],
   lineEdits: [],
 };
 
