@@ -1,6 +1,6 @@
 /**
  * The Survey Issues legend: the colour ramp while Survey Issues paints the map,
- * the Errors labels key while those labels are on, nothing otherwise.
+ * the optional key while Errors labels are on, nothing otherwise.
  */
 import { describe, it, expect, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
@@ -68,23 +68,66 @@ describe('IssueLegend', () => {
     expect(screen.getByTestId('issue-legend-key-toggle')).toHaveAttribute('aria-expanded', 'false');
   });
 
-  it('keeps toggle gestures and Escape off the map', () => {
-    const map = vi.fn();
+  it('lets presses and drag releases reach document listeners while keeping wheel events off the map', async () => {
+    const user = userEvent.setup();
+    const wheel = vi.fn();
+    const pointerDown = vi.fn();
+    const pointerUp = vi.fn();
     render(
-      <div onPointerDown={map} onPointerUp={map} onMouseDown={map} onClick={map} onWheel={map} onKeyDown={map}>
+      <div onWheel={wheel}>
         <IssueLegend showRamp showKey />
       </div>,
     );
-    const toggle = screen.getByTestId('issue-legend-key-toggle');
-    fireEvent.pointerDown(toggle);
-    fireEvent.mouseDown(toggle);
-    fireEvent.pointerUp(toggle);
-    fireEvent.click(toggle);
-    fireEvent.wheel(toggle);
-    fireEvent.keyDown(toggle, { key: 'Escape' });
-    expect(map).not.toHaveBeenCalled();
-    fireEvent.keyDown(toggle, { key: 'Escape' });
-    expect(map).toHaveBeenCalledOnce();
+    document.addEventListener('pointerdown', pointerDown);
+    document.addEventListener('pointerup', pointerUp);
+    try {
+      const toggle = screen.getByTestId('issue-legend-key-toggle');
+      await user.click(toggle);
+      expect(pointerDown).toHaveBeenCalledOnce();
+      expect(pointerUp).toHaveBeenCalledOnce();
+      fireEvent.pointerUp(screen.getByTestId('issue-legend'));
+      expect(pointerUp).toHaveBeenCalledTimes(2);
+      fireEvent.wheel(toggle);
+      expect(wheel).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('pointerdown', pointerDown);
+      document.removeEventListener('pointerup', pointerUp);
+    }
+  });
+
+  it.each(['issue-legend', 'issue-legend-key-toggle'])('dismisses the open cog on a click on %s', async (id) => {
+    const user = userEvent.setup();
+    render(<IssueLegend showRamp showKey />);
+    await user.click(screen.getByTestId('issues-legend-settings-button'));
+    expect(screen.getByTestId('color-scale-popover-issues')).toBeVisible();
+    await user.click(screen.getByTestId(id));
+    expect(screen.queryByTestId('color-scale-popover-issues')).toBeNull();
+  });
+
+  it('gives the open cog first Escape, then the key, then the map', async () => {
+    const user = userEvent.setup();
+    const mapEscape = vi.fn();
+    render(
+      <div onKeyDown={(e) => { if (e.key === 'Escape') mapEscape(); }}>
+        <IssueLegend showRamp showKey />
+      </div>,
+    );
+    await user.click(screen.getByTestId('issues-legend-settings-button'));
+    await user.tab();
+    expect(screen.getByTestId('issue-legend-key-toggle')).toHaveFocus();
+    await user.keyboard(' ');
+    expect(screen.getByTestId('color-scale-popover-issues')).toBeVisible();
+    expect(screen.getByTestId('issue-legend-key')).toBeVisible();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('color-scale-popover-issues')).toBeNull();
+    expect(screen.getByTestId('issue-legend-key')).toBeVisible();
+    mapEscape.mockClear();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByTestId('issue-legend-key')).toBeNull();
+    expect(mapEscape).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(mapEscape).toHaveBeenCalledOnce();
   });
 
   it.each(['depth', 'distance', 'gas'])('clears the whole %s legend, including any external cog', (kind) => {

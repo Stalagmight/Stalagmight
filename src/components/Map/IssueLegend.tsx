@@ -93,10 +93,6 @@ export function IssueLegend({
         data-ramp={showRamp}
         data-beside={!!besideSelector}
         style={{ background: textHaloAlt, color: textColor }}
-        onPointerDown={(e) => e.stopPropagation()}
-        onPointerUp={(e) => e.stopPropagation()}
-        onMouseDown={(e) => e.stopPropagation()}
-        onClick={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
       >
         {/* Grow up from the bottom anchor. Keep both controls at the same
@@ -142,7 +138,7 @@ export function IssueLegend({
                 setKeyOpen((open) => !open);
               }}
               onKeyDown={(e) => {
-                if (e.key !== 'Escape' || !keyOpen) return;
+                if (e.key !== 'Escape' || !keyOpen || document.querySelector('[data-dropdown-open]')) return;
                 e.preventDefault();
                 e.stopPropagation();
                 setKeyOpen(false);
