@@ -9,7 +9,7 @@ import { splitSecondHalfColor } from '../../../utils/colors';
 import { findLineById, findStation } from '../../../utils/findStation';
 import { stationGlobalIndexOf } from '../../../utils/stationIdentity';
 import { getThemeColor } from '../../../utils/themeColors';
-import { deleteDrawing, type DeleteDrawing } from './deleteDrawing';
+import { deleteDrawing, type DeleteDrawing } from './deleteDrawingGeometry';
 import type { DeleteChoice, DeleteOutcomes, DeleteTarget } from './deleteOutcome';
 
 /** A station's `[x, y, z]` in the open project (metres east, north, down). */
