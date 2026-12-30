@@ -234,9 +234,20 @@ export async function forceQuitNow(): Promise<void> {
     }
   }
   forcedQuitArmed = true;
-  useQuitWait.setState({ waiting: false, step: 'wait', error: null });
-  // A refused close never reaches the listener, so nothing else would drop the arm.
-  performQuit(abandonForcedQuit);
+  // Keep QuitWaitDialog visible in `forcing` until the close listener accepts
+  // the quit (which calls `endWait()` via `deferQuitUntilWorkDone`). If the
+  // window close is refused, restore the force step with an error and resume
+  // watching so the app never leaves nothing on screen (#671).
+  performQuit(() => {
+    abandonForcedQuit();
+    if (useQuitWait.getState().waiting) {
+      useQuitWait.setState({
+        step: 'force',
+        error: i18n.t('quitWait.closeFailed', { defaultValue: 'Could not close the window.' }),
+      });
+      watchUntilDrained();
+    }
+  });
 }
 
 /** Tell the backend this exit may cut the operation in flight. Best-effort. */

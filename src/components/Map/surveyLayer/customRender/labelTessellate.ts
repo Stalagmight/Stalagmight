@@ -27,6 +27,7 @@
  */
 import type { GpsOrigin, DecimalPrecision } from '../../../../types/config';
 import { type SurveyData, shotKindFromFlags } from '../../../../types/survey-data';
+import { f32 } from '../../../../utils/f32';
 import { metersToMapCoords } from '../../../../utils/coordinates';
 import { lngLatToMercator } from '../mercatorCoords';
 import { packCssColor, type Rgba8 } from './colorPack';
@@ -387,7 +388,7 @@ export function buildLabelDescriptors(
       const shotId = data.shotIds[shotGlobalIdx]!;
       if (wantShotLabel && shotInView) descriptors.push({
         kind: LABEL_KIND.SHOT_LABEL,
-        text: formatShotLabel(azimuthIn, length, labelDepth, ctx.precision),
+        text: formatShotLabel(f32(azimuthIn), f32(length), labelDepth, ctx.precision),
         anchorX: ax,
         anchorY: ay,
         color: packCssColor(resolveShotLabelColor(avgDepth, colorCtx)),

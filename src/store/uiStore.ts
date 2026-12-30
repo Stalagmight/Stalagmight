@@ -38,6 +38,17 @@ import { isInlineToast } from '../utils/inlineToasts';
 import { getGroupForTool } from '../utils/toolGroups';
 export { NON_INTERACTIVE_TOOLS, isNonInteractiveTool };
 
+let syncConfigPanelsCallback: ((patch: Partial<PanelsConfig>) => void) | null = null;
+
+/**
+ * Registered by `projectStore` at module load so `savePanelSizes` /
+ * `savePanelLayout` keep `projectStore.config.panels` in sync without creating
+ * a circular import (#671).
+ */
+export function registerConfigPanelsSync(cb: (patch: Partial<PanelsConfig>) => void): void {
+  syncConfigPanelsCallback = cb;
+}
+
 export type ResolvedTheme = 'dark' | 'light' | 'cave' | 'dracula' | 'one_dark' | 'solarized_light' | 'catppuccin_latte' | 'nord' | 'catppuccin_mocha';
 
 export type ViewType = 'global' | 'single';
@@ -1495,7 +1506,18 @@ export const useUIStore = create<UIStore>((set) => ({
     // persisted (which would reload the panel collapsed - there is no "unset"
     // sentinel, the stored u32 is taken at face value).
     const { min, max } = PANEL_SIZE_BOUNDS[panel];
-    const fields = { [PANEL_WIDTH_FIELDS[panel]]: clampRound(size, min, max) };
+    const clamped = clampRound(size, min, max);
+    const fieldName = PANEL_WIDTH_FIELDS[panel];
+    const fields = { [fieldName]: clamped };
+    // Keep projectStore.config.panels in sync so saving unrelated settings
+    // later never posts stale panel widths back to disk (#671).
+    const snakeField: Record<typeof fieldName, keyof PanelsConfig> = {
+      sectionsPanelWidth: 'sections_panel_width',
+      detailPanelWidth: 'detail_panel_width',
+      dataTableHeight: 'data_table_height',
+      wizardMapPanelWidth: 'wizard_map_panel_width',
+    };
+    syncConfigPanelsCallback?.({ [snakeField[fieldName]]: clamped });
     try {
       await invokeIpc('update_panel_sizes', fields, { purpose: 'persist panel layout', fields });
     } catch (e) {
@@ -1519,6 +1541,14 @@ export const useUIStore = create<UIStore>((set) => ({
       dataTableOpen: s.dataTableOpen,
       dataTableMode: s.dataTableMode,
     };
+    syncConfigPanelsCallback?.({
+      sections_panel_open: fields.sectionsPanelOpen,
+      sections_panel_mode: fields.sectionsPanelMode,
+      detail_panel_open: fields.detailPanelOpen,
+      detail_panel_mode: fields.detailPanelMode,
+      data_table_open: fields.dataTableOpen,
+      data_table_mode: fields.dataTableMode,
+    });
     try {
       await invokeIpc('update_panel_layout', fields, {
         purpose: 'persist panel reveal layout',

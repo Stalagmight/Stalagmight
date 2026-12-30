@@ -84,20 +84,9 @@ export function rowWarnings(ctx: DataModelCtx, row: DataEntityRow): ProjectWarni
   return row.kind === 'shot' ? shotWarnings(ctx, row) : stationWarnings(ctx, row);
 }
 
-/**
- * A Float32Array slot as the number the user typed: the shortest decimal that
- * is the same float32 (8.300000190734863 -> 8.3). The SoA stores shots as
- * float32, so without this the editor would seed, and a fill / move would
- * write, float32 noise. NaN stays NaN.
- */
-export function f32(v: number): number {
-  if (!Number.isFinite(v)) return v;
-  for (let p = 1; p <= 9; p++) {
-    const n = Number(v.toPrecision(p));
-    if (Math.fround(n) === v) return n;
-  }
-  return v;
-}
+import { f32 } from '../../../utils/f32';
+
+export { f32 };
 
 /** The angle legs of a shot as the IPC types them (NaN pitch = null). */
 export function shotLegs(ctx: DataModelCtx, row: ShotRow) {

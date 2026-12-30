@@ -332,11 +332,13 @@ export default function SingleSystemView() {
     useUIStore.setState({ leftWorkspaceVisible: sectionsPresent && sectionsReveal.isOpen });
   }, [sectionsPresent, sectionsReveal.isOpen]);
   const revealLeft = sectionsReveal.revealTemporarily;
+  const sectionsOpenRef = useRef(sectionsReveal.isOpen);
+  sectionsOpenRef.current = sectionsReveal.isOpen;
   const lastReveal = useRef(revealNonce);
   useLayoutEffect(() => {
     if (lastReveal.current === revealNonce) return;
     lastReveal.current = revealNonce;
-    revealLeft();
+    if (!sectionsOpenRef.current) revealLeft();
     const frame = requestAnimationFrame(() => document.getElementById('workspace-tab-speleodb')?.focus());
     return () => cancelAnimationFrame(frame);
   }, [revealNonce, revealLeft]);
@@ -345,8 +347,6 @@ export default function SingleSystemView() {
   // Only a closed panel is revealed: a temporary reveal of an open one would
   // outlive it, floating the panel open again when it is next closed.
   const pendingNewSectionId = useUIStore((s) => s.pendingNewSection?.id ?? null);
-  const sectionsOpenRef = useRef(sectionsReveal.isOpen);
-  sectionsOpenRef.current = sectionsReveal.isOpen;
   useLayoutEffect(() => {
     if (pendingNewSectionId !== null && !sectionsOpenRef.current) revealLeft();
   }, [pendingNewSectionId, revealLeft]);

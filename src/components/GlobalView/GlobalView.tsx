@@ -817,7 +817,7 @@ export default function GlobalView() {
     hasRecentItems,
     speleoLoggedIn,
     activeTab,
-    recentProjects.length,
+    listItems.length,
     gpsProjectCount,
     hasGpsProjects,
     t,
@@ -839,6 +839,21 @@ export default function GlobalView() {
   const brandCondensed = headerCondense >= 1;
   const actionsCondensed = headerCondense >= 2;
   const tabsCondensed = headerCondense >= 3;
+
+  // Open Settings with Cmd/Ctrl+, on the Home screen too, matching SingleSystemView (#671).
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+        event.preventDefault();
+        const ui = useUIStore.getState();
+        if (ui.activeDialog !== 'settings') {
+          ui.openDialog('settings');
+        }
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   // Hamburger menu contents. The New/Open/Settings/Debug/Quit rows are all
   // shared with the in-project menu (appMenuItems) - one door (#407), so the
@@ -910,7 +925,7 @@ export default function GlobalView() {
   return (
     <div data-testid="global-view" className="flex-1 min-h-0 flex flex-col">
       {/* Header - left: menu + primary actions, center: title, right: Map|List toggle */}
-      <header ref={headerRef} className="grid grid-cols-[1fr_auto_1fr] items-center px-4 py-3 border-b border-border">
+      <header ref={headerRef} className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-3 px-4 py-3 border-b border-border">
         <div className="flex items-center gap-3 justify-self-start">
           <AppMenu items={menuItems} aria-label={t('globalView.menu.aria')} />
           <Button
@@ -984,7 +999,7 @@ export default function GlobalView() {
                 }`}
               >
                 {(showToolbarIcons || tabsCondensed) && <ListIcon size={16} />}
-                {!tabsCondensed && <>{t('globalView.tabs.list')} ({formatNumber(recentProjects.length)})</>}
+                {!tabsCondensed && <>{t('globalView.tabs.list')} ({formatNumber(listItems.length)})</>}
               </button>
             </div>
           )}
@@ -1251,8 +1266,8 @@ export default function GlobalView() {
       <footer className="px-4 py-2 border-t border-border text-sm text-text-secondary flex justify-between">
         <span>
           {t('globalView.status.systems', {
-            count: recentProjects.length,
-            countFormatted: formatNumber(recentProjects.length),
+            count: listItems.length,
+            countFormatted: formatNumber(listItems.length),
           })}
           {selectedCount > 1 && ` | ${t('globalView.status.selected', {
             count: selectedCount,

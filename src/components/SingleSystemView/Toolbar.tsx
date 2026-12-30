@@ -473,7 +473,7 @@ export default function Toolbar({
     : { left: carouselLeft ?? '50%' };
 
   return (
-    <header ref={headerRef} className={`relative flex items-center justify-between px-4 py-2 border-b border-border bg-panel ${splitToolbar ? 'flex-wrap gap-y-1' : ''}`} data-testid="toolbar">
+    <header ref={headerRef} className={`relative flex items-center justify-between min-h-[49px] px-4 py-2 border-b border-border bg-panel ${splitToolbar ? 'flex-wrap gap-y-1' : ''}`} data-testid="toolbar">
       {/* Left section: hamburger menu, Import, then Undo/Redo */}
       <div
         ref={leftRef}
@@ -595,7 +595,7 @@ export default function Toolbar({
             onClick={() => { setSource('toolbar'); closeExport(); }}
             disabled={exportRunning}
             size="sm"
-            className={`sh-tool ${tight ? '!px-1' : 'ml-1'}`}
+            className={`sh-tool h-8 ${tight ? '!px-1' : 'ml-1'}`}
             style={{ '--o': toolAccentVar('pan') } as CSSProperties}
             aria-label={importCondensed ? t('exportPanel.close') : undefined}
             title={exportRunning ? t('exportPanel.inProgress') : t('exportPanel.closeHint')}

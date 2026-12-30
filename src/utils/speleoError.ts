@@ -108,10 +108,12 @@ export function humanizeSpeleoError(
 ): string {
   const framed = selfFramedLine(e, opts.endpoint);
   if (framed !== null) return framed;
-  // Strip a trailing period so "…credentials." reads cleanly after our prefix.
+  // Strip trailing periods from both sides so "...open read-only." + ": detail."
+  // never produces "...open read-only.: detail".
   const msg = getErrorMessage(e).replace(/\.\s*$/, '');
   if (!contextPrefix) return msg;
-  return `${contextPrefix}: ${msg}`;
+  const prefix = contextPrefix.replace(/\.\s*$/, '');
+  return `${prefix}: ${msg}`;
 }
 
 /**
