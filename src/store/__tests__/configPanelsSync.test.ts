@@ -14,7 +14,8 @@ import type { Config } from '../../types/config';
 
 describe('configPanelsSync (#671)', () => {
   beforeEach(() => {
-    invokeMock.mockClear();
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue(undefined);
     useProjectStore.setState({
       config: {
         panels: {
@@ -57,5 +58,30 @@ describe('configPanelsSync (#671)', () => {
       data_table_open: true,
       data_table_mode: 'pin',
     });
+  });
+
+  it('rolls back optimistic panel width if update_panel_sizes rejects', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    invokeMock.mockRejectedValueOnce(new Error('disk full'));
+    await useUIStore.getState().savePanelSizes('sections', 380);
+    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(240);
+    errSpy.mockRestore();
+  });
+
+  it('does not let an older rejected panel write overwrite a newer successful write', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let rejectFirst!: (err: Error) => void;
+    invokeMock
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectFirst = reject; }))
+      .mockResolvedValueOnce(undefined);
+
+    const first = useUIStore.getState().savePanelSizes('sections', 350);
+    const second = useUIStore.getState().savePanelSizes('sections', 410);
+    await second;
+    rejectFirst(new Error('stale failure'));
+    await first;
+
+    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(410);
+    errSpy.mockRestore();
   });
 });

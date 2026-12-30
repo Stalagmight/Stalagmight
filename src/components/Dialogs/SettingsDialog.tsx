@@ -373,6 +373,29 @@ function mergeConfig(base: Config, updates: Partial<Config>): Config {
   return result;
 }
 
+/**
+ * Preserve live dock layout/dimensions while honouring any panel dimensions
+ * explicitly edited or reset in Settings -> Advanced (#671).
+ */
+export function rebasePanelFields(
+  draft: Config['panels'],
+  saved: Config['panels'],
+  previous: Config['panels'],
+): Config['panels'] {
+  return {
+    ...saved,
+    ...(draft.sections_panel_width !== previous.sections_panel_width
+      ? { sections_panel_width: draft.sections_panel_width }
+      : {}),
+    ...(draft.detail_panel_width !== previous.detail_panel_width
+      ? { detail_panel_width: draft.detail_panel_width }
+      : {}),
+    ...(draft.data_table_height !== previous.data_table_height
+      ? { data_table_height: draft.data_table_height }
+      : {}),
+  };
+}
+
 /** Account actions own these fields even while unrelated preferences are staged. */
 function rebaseSpeleoOwnedFields(current: Config, saved: Config, previous: Config): Config {
   const session = useSpeleoStore.getState().session;
@@ -615,14 +638,16 @@ export default function SettingsDialog() {
         const saved = useProjectStore.getState().config;
         const previous = backendConfigRef.current;
         const rebased = saved && previous ? rebaseSpeleoOwnedFields(draft, saved, previous) : draft;
-        // Settings never edits the palette or panel layout (the legend cog,
-        // export panel, and resizable docks own them), so send the live ones:
-        // changes made before or while this dialog was open must not be
-        // reverted by the snapshot it opened with (#671).
+        // Settings never edits the map palette, and only Advanced Settings edits
+        // the three panel dimensions; overlay only explicitly edited dimensions
+        // onto live `saved.panels` so dock resizes or open/mode changes are
+        // preserved without discarding explicit Settings edits or resets (#671).
         const next = {
           ...rebased,
           ...(saved?.map_palette ? { map_palette: saved.map_palette } : {}),
-          ...(saved?.panels ? { panels: saved.panels } : {}),
+          ...(saved?.panels && previous?.panels
+            ? { panels: rebasePanelFields(rebased.panels, saved.panels, previous.panels) }
+            : {}),
         };
         const result = await updateConfig(next);
         if (!result.success) {

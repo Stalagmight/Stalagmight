@@ -2298,13 +2298,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
 };
 });
 
-registerConfigPanelsSync((patch) => {
-  const current = useProjectStore.getState().config;
-  if (!current) return;
-  useProjectStore.setState({
-    config: {
-      ...current,
-      panels: { ...current.panels, ...patch },
-    },
-  });
-});
+registerConfigPanelsSync(
+  (patch) => {
+    const current = useProjectStore.getState().config;
+    if (!current) return;
+    useProjectStore.setState({
+      config: {
+        ...current,
+        panels: { ...current.panels, ...patch },
+      },
+    });
+  },
+  () => useProjectStore.getState().config?.panels ?? null,
+);
