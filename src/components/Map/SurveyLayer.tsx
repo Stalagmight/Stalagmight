@@ -51,6 +51,7 @@ import { activeStationSeverity } from './surveyLayer/customRender/tessellate';
 import { SurveyLabelController } from './surveyLayer/customRender/labelController';
 import { overlayInputFrom } from './surveyLayer/customRender/overlayColor';
 import { sameColorScaleInput, type ColorScaleInput } from '../../utils/palettes/scale';
+import { FocusHaloController, type FocusHaloSnapshot } from './surveyLayer/customRender/focusHaloController';
 import { MeasurePathController } from './surveyLayer/customRender/measurePathController';
 import { isStyleRestoring, onStyleRestored } from './surveyLayer/customRender/styleRestore';
 import type { MeasurePathRenderData } from './surveyLayer/customRender/surveyMeasurePathLayer';
@@ -84,6 +85,7 @@ import { shouldSuppressMapError, type MapErrorEventLike } from './surveyLayer/ma
 import { diffDroppedLineIds } from './surveyLayer/lineDiff';
 import { collectVisibleColocatedDragStations } from './hiddenColocated';
 import { InteractOverlayHideController, overlayPaintDigest, overlayTouchesRemovedLines } from './surveyLayer/interactOverlayHide';
+import { buildFocusHalo, haloSelectionKey, sameHaloInputs, type FocusHaloInputs } from './surveyLayer/focusHaloTargets';
 import { raisedLineOf } from './surveyLayer/raisedLine';
 import type { SemanticMapTarget } from './surveyLayer/semanticTarget';
 import { SemanticTargetPreference } from './surveyLayer/semanticTargetPreference';
@@ -165,7 +167,7 @@ export default class SurveyLayer {
 
   private static readonly DEFAULTS = {
     station: { radius: 4, hit_area: 10, hover_radius: 6, selection_radius: 5 },
-    shot: { width: 2, hit_area: 8, hover_width: 4, selection_width: 3 },
+    shot: { width: 2, hit_area: 8, hover_width: 4, selection_width: 5 },
   };
 
   // Visual state
@@ -438,6 +440,11 @@ export default class SurveyLayer {
   // the stock feature-state tint this stage (identical pixels), so stage 2b can
   // delete the stock path.
   private measurePath: MeasurePathController | null = null;
+  /** Outline around the selected / hovered features, below the survey geometry,
+   *  and the state it was last built from. */
+  private focusHalo: FocusHaloController | null = null;
+  private focusHaloInputs: FocusHaloInputs | null = null;
+  private imageryVisible = false;
   /** Dispose for the device-pixel-ratio watcher (custom layers bake dpr). */
   private dprWatcherDispose: (() => void) | undefined;
   /** Dispose for the re-add after a style rebuild (context / worker restore). */
@@ -478,6 +485,7 @@ export default class SurveyLayer {
     this.measurePath = new MeasurePathController(map, {
       onFatal: (reason) => this.handleRenderFatal(reason),
     });
+    this.focusHalo = new FocusHaloController(map);
     // The custom layers bake devicePixelRatio into their device-pixel sizes, so a
     // DPR change (window dragged to a different-scale monitor) must rebuild them.
     this.dprWatcherDispose = watchDevicePixelRatio(() => this.handleDprChange());
@@ -485,10 +493,11 @@ export default class SurveyLayer {
   }
 
   /** MapLibre rebuilt the style without the custom layers; put them back in
-   *  their original z-order (geometry, measure tint above it, labels, then the
-   *  drag ghost on top). */
+   *  their original z-order (geometry, focus halo below it, measure tint above
+   *  it, labels, then the drag ghost on top). */
   private reattachCustomLayers(): void {
     this.customRender?.reattach();
+    this.focusHalo?.reattach();
     this.measurePath?.reattach();
     this.customLabels?.reattach();
     this.dragGhost.reattach();
@@ -520,6 +529,7 @@ export default class SurveyLayer {
   private handleDprChange(): void {
     this.resyncCustomRenderFromStore(); // geometry + labels
     this.syncCustomMeasurePath(); // measure-path tint
+    this.syncFocusHalo();
   }
 
   setCallbacks(callbacks: SurveyLayerCallbacks) {
@@ -1589,6 +1599,7 @@ export default class SurveyLayer {
    */
   private refreshInteractOverlay(): void {
     if (!hasLiveStyle(this.map)) return;
+    this.syncFocusHalo();
     const source = this.map.getSource(this.interactSourceId);
     if (!source || source.type !== 'geojson') return;
 
@@ -1624,7 +1635,9 @@ export default class SurveyLayer {
       const fid = this.parseFeatureId(hoveredShot);
       // Old behavior: no hover feedback for anchored/immovable shots.
       if (fid === null || (!this.isLineAnchored(lineIdFromKey(hoveredShot)) && !this.isShotImmovable(fid))) {
-        const f = this.shotOverlayFeature(hoveredShot, this.getShotHoverWidth());
+        // Never thinner than the selection it may also be.
+        const selectedWidth = hoveredShot === this.selectedShotId ? this.getShotSelectionWidth() : 0;
+        const f = this.shotOverlayFeature(hoveredShot, Math.max(this.getShotHoverWidth(), selectedWidth));
         if (f) features.push(f);
       }
     }
@@ -1669,6 +1682,37 @@ export default class SurveyLayer {
 
     this.lastOverlayDigest = overlayPaintDigest(features);
     (source as maplibregl.GeoJSONSource).setData({ type: 'FeatureCollection', features });
+  }
+
+  /** Outline the focused features. Every refresh of the interact overlay lands
+   *  here; the inputs decide whether anything needs rebuilding. */
+  private syncFocusHalo(): void {
+    if (!this.focusHalo || !hasLiveStyle(this.map)) return;
+    const inputs: FocusHaloInputs = {
+      geoIndex: this.geoIndex, hiddenLines: this.hiddenLines, themeColors: this.themeColors,
+      dpr: window.devicePixelRatio || 1, imagery: this.imageryVisible,
+      selectedLineId: this.selectedLineId, selectedShotId: this.selectedShotId, selectedStationId: this.selectedStationId,
+      previewLineIds: this.previewLineIds, hoveredLineId: this.hoveredLineId, hoveredShotId: this.hoveredShotId, hoveredSegmentLineIds: this.hoveredSegmentLineIds,
+      hoveredStationId: this.hoveredStationId, snappedStationId: this.snappedStationId, highlightedStationIds: this.highlightedStationIds,
+      shotsVisible: this.shotsVisible, stationsVisible: this.stationsVisible,
+      jumpsVisible: this.showJumpsCached, referencesVisible: this.showReferenceShotsCached,
+      anchoredLineIds: this.anchoredLineIds, immovableStationIds: this.immovableStationFeatureIds, immovableShotIds: this.immovableShotFeatureIds,
+      dragId: this.dragOverlayOffset ? this.dragGeneration : null, dragMovingShots: this.dragMovingShots, dragMovingStations: this.dragMovingStationKeys,
+      sizes: {
+        shotWidth: this.getShotWidth(), shotHover: this.getShotHoverWidth(), shotSelected: this.getShotSelectionWidth(),
+        stationRadius: this.getStationRadius(), stationStroke: SurveyLayer.STATION_STROKE_PX,
+        stationHover: this.getStationHoverRadius(), stationSelected: this.getStationSelectionRadius(),
+      },
+    };
+    if (sameHaloInputs(this.focusHaloInputs, inputs)) return;
+    this.focusHaloInputs = inputs;
+    this.focusHalo.setHalo(buildFocusHalo(inputs), haloSelectionKey(inputs));
+  }
+
+  /** Satellite imagery went on or off under the survey. */
+  setImageryVisible(visible: boolean): void {
+    this.imageryVisible = visible;
+    this.syncFocusHalo();
   }
 
   /** The color context matching the last build (see features.ts helpers). */
@@ -2342,6 +2386,7 @@ export default class SurveyLayer {
     const selected = this.selectedLineId !== null ? [Number(this.selectedLineId)] : [];
     // `?? []`: a layer built without its constructor (the tests' Object.create) has no field yet.
     this.customRender?.setLineSelect([...selected, ...(this.previewLineIds ?? [])]);
+    this.syncFocusHalo();
   }
 
   // Depth gradient accessors - return current depth mode state
@@ -2400,6 +2445,7 @@ export default class SurveyLayer {
     this.map.setLayoutProperty(this.interactStationsLayerId, 'visibility', visibility);
     // Note: stationsHighlightLayerId intentionally NOT hidden - it shows only
     // snapped/origin stations even when the main stations layer is hidden.
+    this.syncFocusHalo();
     // Drop/restore the measured-path station discs with the stations toggle.
     this.syncCustomMeasurePath();
   }
@@ -2716,6 +2762,7 @@ export default class SurveyLayer {
     this.dragPreviewActive = true;
     if (this.dragGhost.begin(this.dragPreviewSet) === 'custom') this.setDragExclusion(exclusion);
     else this.setDragExclusionWhenPreviewReady(exclusion);
+    this.focusHalo?.setOffset(0, 0);
     this.renderOverlayFollow(0, 0);
   }
 
@@ -2733,7 +2780,7 @@ export default class SurveyLayer {
       shotsVisible: this.shotsVisible,
       stationsVisible: this.stationsVisible,
       selShotWidth: this.getShotSelectionWidth(),
-      hoverShotWidth: this.getShotHoverWidth(),
+      hoverShotWidth: Math.max(this.getShotHoverWidth(), this.getShotSelectionWidth()),
       selRadius: this.getStationSelectionRadius(),
       hoverRadius: this.getStationHoverRadius(),
       hoveredShotId: this.hoveredShotId,
@@ -2777,6 +2824,7 @@ export default class SurveyLayer {
     this.dragCommitPending = false;
     this.dragMovingStationKeys.clear();
     this.dragMovingShots.clear();
+    this.focusHalo?.setOffset(0, 0);
     this.lastInteractKey = null;
     this.refreshInteractOverlay();
   }
@@ -3140,13 +3188,14 @@ export default class SurveyLayer {
     if (this.dragPreviewActive) this.setDragExclusion(pending.exclusion);
   }
 
-  /** Drive both followers from a pointermove offset. The GHOST is driven
-   *  SYNCHRONOUSLY by the controller (custom path: one shader-uniform write +
-   *  triggerRepaint, no worker; stock fallback: the single-flight bake / translate
+  /** Drive every follower from a pointermove offset. The GHOST (and the focus
+   *  halo, the same way) is driven SYNCHRONOUSLY by the controller (custom path:
+   *  one shader-uniform write + triggerRepaint, no worker; stock fallback: the single-flight bake / translate
    *  machine). The interact overlay follow stays rAF-coalesced (one small setData
    *  per frame). */
   private scheduleDragRender(dx: number, dy: number): void {
     this.dragGhost.move(dx, dy);
+    this.focusHalo?.setOffset(dx, dy);
     this.pendingDragOffset = { dx, dy };
     if (this.dragUpdateRaf !== null) return;
     this.dragUpdateRaf = requestAnimationFrame(() => {
@@ -3713,8 +3762,14 @@ export default class SurveyLayer {
     return { mode: this.dragGhost.isCustom() ? 'custom' : 'stock', dx: off.dx, dy: off.dy };
   }
 
+  /** What the focus halo outlines and whether it is pulsing (E2E). */
+  focusHaloSnapshot(): FocusHaloSnapshot | null {
+    return this.focusHalo?.snapshot() ?? null;
+  }
+
   releaseVtRegistry(): void {
     this.cancelPreviewFrames();
+    this.focusHalo?.dispose();
     this.customRender?.dispose();
     this.customLabels?.dispose();
     // The DPR watcher's matchMedia listener is a JS resource that survives
@@ -3744,6 +3799,8 @@ export default class SurveyLayer {
     this.customRender = null;
     this.customLabels?.destroy();
     this.customLabels = null;
+    this.focusHalo?.destroy();
+    this.focusHalo = null;
     // Remove the dedicated custom measure-path layer (#26, stage 2a).
     this.measurePath?.destroy();
     this.measurePath = null;
@@ -3799,62 +3856,22 @@ export default class SurveyLayer {
       // The custom survey geometry / labels / measured-path layers are removed by
       // their controllers' destroy() calls above; only the auxiliary GeoJSON
       // overlays are owned here.
-      if (this.map.getLayer(this.stationsHighlightLayerId)) {
-        this.map.removeLayer(this.stationsHighlightLayerId);
-      }
-      if (this.map.getLayer(this.gasRouteLayerId)) {
-        this.map.removeLayer(this.gasRouteLayerId);
-      }
-      // Interact overlay layers (#mem)
-      if (this.map.getLayer(this.interactShotsLayerId)) {
-        this.map.removeLayer(this.interactShotsLayerId);
-      }
-      if (this.map.getLayer(this.interactShotsMeasuredLayerId)) {
-        this.map.removeLayer(this.interactShotsMeasuredLayerId);
-      }
-      if (this.map.getLayer(this.interactStationsLayerId)) {
-        this.map.removeLayer(this.interactStationsLayerId);
-      }
-      if (this.map.getLayer(this.loopClosuresLayerId)) {
-        this.map.removeLayer(this.loopClosuresLayerId);
-      }
-      // Remove ghost line layers
-      if (this.map.getLayer(this.ghostShotsLayerId)) {
-        this.map.removeLayer(this.ghostShotsLayerId);
-      }
-      if (this.map.getLayer(this.ghostStationsLayerId)) {
-        this.map.removeLayer(this.ghostStationsLayerId);
-      }
-      if (this.map.getLayer(this.ghostMergeLayerId)) {
-        this.map.removeLayer(this.ghostMergeLayerId);
-      }
-      // Remove ghost hitbox layers (the main hitbox layers were removed, #mem)
-      if (this.map.getLayer(this.ghostStationsHitboxLayerId)) {
-        this.map.removeLayer(this.ghostStationsHitboxLayerId);
-      }
-      if (this.map.getLayer(this.ghostShotsHitboxLayerId)) {
-        this.map.removeLayer(this.ghostShotsHitboxLayerId);
+      for (const id of [
+        this.stationsHighlightLayerId, this.gasRouteLayerId,
+        this.interactShotsLayerId, this.interactShotsMeasuredLayerId, this.interactStationsLayerId,
+        this.loopClosuresLayerId,
+        this.ghostShotsLayerId, this.ghostStationsLayerId, this.ghostMergeLayerId,
+        this.ghostStationsHitboxLayerId, this.ghostShotsHitboxLayerId,
+      ]) {
+        if (this.map.getLayer(id)) this.map.removeLayer(id);
       }
 
       // Remove all sources after layers are removed
-      if (this.map.getSource(this.sourceId + '-loop-closures')) {
-        this.map.removeSource(this.sourceId + '-loop-closures');
-      }
-      if (this.map.getSource(this.sourceId + '-gas-route')) {
-        this.map.removeSource(this.sourceId + '-gas-route');
-      }
-      // Remove ghost line sources
-      if (this.map.getSource(this.sourceId + '-ghost-shots')) {
-        this.map.removeSource(this.sourceId + '-ghost-shots');
-      }
-      if (this.map.getSource(this.sourceId + '-ghost-stations')) {
-        this.map.removeSource(this.sourceId + '-ghost-stations');
-      }
-      if (this.map.getSource(this.sourceId + '-ghost-merge')) {
-        this.map.removeSource(this.sourceId + '-ghost-merge');
-      }
-      if (this.map.getSource(this.interactSourceId)) {
-        this.map.removeSource(this.interactSourceId);
+      for (const id of [
+        ...['-loop-closures', '-gas-route', '-ghost-shots', '-ghost-stations', '-ghost-merge'].map((s) => this.sourceId + s),
+        this.interactSourceId,
+      ]) {
+        if (this.map.getSource(id)) this.map.removeSource(id);
       }
     } catch {
       // Map already destroyed during unmount, cleanup not needed

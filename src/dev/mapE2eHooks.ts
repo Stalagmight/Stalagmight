@@ -23,6 +23,7 @@ export interface MapE2eSurveyLayer {
   enumerateGeometry(): unknown;
   measuredPathDrawnCounts(): { shots: number; stations: number };
   dragGhostOffset(): unknown;
+  focusHaloSnapshot(): unknown;
   setSemanticTargetPreference(target: SemanticMapTarget): void;
   labelSnapshot(): unknown;
 }
@@ -43,6 +44,7 @@ interface HookWindow {
   __stalagmight_geometry__?: () => unknown;
   __stalagmight_measured__?: () => unknown;
   __stalagmight_drag_ghost__?: () => unknown;
+  __stalagmight_focus_halo__?: () => unknown;
   __stalagmight_to_meters__?: (lng: number, lat: number) => { x: number; y: number };
   __stalagmight_map_interaction__?: () => number;
   __stalagmight_set_map_target__?: (target: SemanticMapTarget) => boolean;
@@ -60,6 +62,8 @@ interface HookWindow {
  *   `{shots, stations}`; the tint is a custom GL layer with no feature-state.
  * - `__stalagmight_drag_ghost__()` - the live drag-preview offset `{mode, dx, dy}`,
  *   so a drag test never reaches into the ghost layer's private fields.
+ * - `__stalagmight_focus_halo__()` - the outlined shots and stations per group, and
+ *   whether the arrival pulse is still running.
  * - `__stalagmight_labels__()` - the emitted map labels `{kind, text, revealZoom,
  *   kindVisible, score?}`: a label draws while its kind is visible and the live
  *   zoom is at least its revealZoom.
@@ -75,6 +79,7 @@ export function installMapE2eHooks(sources: MapE2eHookSources): () => void {
   w.__stalagmight_measured__ = () =>
     sources.surveyLayer()?.measuredPathDrawnCounts() ?? { shots: 0, stations: 0 };
   w.__stalagmight_drag_ghost__ = () => sources.surveyLayer()?.dragGhostOffset() ?? null;
+  w.__stalagmight_focus_halo__ = () => sources.surveyLayer()?.focusHaloSnapshot() ?? null;
   w.__stalagmight_to_meters__ = (lng, lat) => sources.toMeters(lng, lat);
   w.__stalagmight_labels__ = () => sources.surveyLayer()?.labelSnapshot() ?? [];
   if (sources.controls) {
@@ -87,6 +92,7 @@ export function installMapE2eHooks(sources: MapE2eHookSources): () => void {
     delete w.__stalagmight_geometry__;
     delete w.__stalagmight_measured__;
     delete w.__stalagmight_drag_ghost__;
+    delete w.__stalagmight_focus_halo__;
     delete w.__stalagmight_to_meters__;
     delete w.__stalagmight_labels__;
     delete w.__stalagmight_map_interaction__;

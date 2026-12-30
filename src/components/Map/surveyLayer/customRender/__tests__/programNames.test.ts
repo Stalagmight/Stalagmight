@@ -19,6 +19,18 @@ import {
   MEASURE_CIRCLE_ATTRIBS,
 } from '../surveyMeasurePathLayer';
 import {
+  HALO_LINE_UNIFORMS,
+  HALO_LINE_ATTRIBS,
+  HALO_CIRCLE_UNIFORMS,
+  HALO_CIRCLE_ATTRIBS,
+} from '../focusHaloLayer';
+import {
+  HALO_LINE_VERTEX_SRC,
+  HALO_LINE_FRAGMENT_SRC,
+  HALO_CIRCLE_VERTEX_SRC,
+  HALO_CIRCLE_FRAGMENT_SRC,
+} from '../focusHaloShaders';
+import {
   LINE_VERTEX_SRC,
   LINE_FRAGMENT_SRC,
   CIRCLE_VERTEX_SRC,
@@ -226,6 +238,26 @@ describe('surveyMeasurePathLayer program name lists match the GLSL (#339)', () =
   });
 });
 
+describe('focusHaloLayer program name lists match the GLSL', () => {
+  it('cover every uniform and attribute the two programs declare', () => {
+    expect(asSet(HALO_LINE_UNIFORMS)).toEqual(
+      asSet([...declaredUniforms(HALO_LINE_VERTEX_SRC), ...declaredUniforms(HALO_LINE_FRAGMENT_SRC)]),
+    );
+    expect(asSet(HALO_CIRCLE_UNIFORMS)).toEqual(
+      asSet([...declaredUniforms(HALO_CIRCLE_VERTEX_SRC), ...declaredUniforms(HALO_CIRCLE_FRAGMENT_SRC)]),
+    );
+    expect(asSet(HALO_LINE_ATTRIBS)).toEqual(asSet(declaredAttribs(HALO_LINE_VERTEX_SRC)));
+    expect(asSet(HALO_CIRCLE_ATTRIBS)).toEqual(asSet(declaredAttribs(HALO_CIRCLE_VERTEX_SRC)));
+  });
+
+  it('the scraper sees the counts the location cache is sized for', () => {
+    expect(HALO_LINE_UNIFORMS.length).toBe(8);
+    expect(HALO_LINE_ATTRIBS.length).toBe(7);
+    expect(HALO_CIRCLE_UNIFORMS.length).toBe(9);
+    expect(HALO_CIRCLE_ATTRIBS.length).toBe(4);
+  });
+});
+
 describe('the scraper parses every declaration form the shaders use (#339)', () => {
   // A declaration the scraper cannot parse (new qualifier, non-standard prefix)
   // would vanish from BOTH sides of the set-equality pins above and pass
@@ -245,6 +277,10 @@ describe('the scraper parses every declaration form the shaders use (#339)', () 
     ['measure line fragment', MEASURE_LINE_FRAGMENT_SRC],
     ['measure circle vertex', MEASURE_CIRCLE_VERTEX_SRC],
     ['measure circle fragment', MEASURE_CIRCLE_FRAGMENT_SRC],
+    ['halo line vertex', HALO_LINE_VERTEX_SRC],
+    ['halo line fragment', HALO_LINE_FRAGMENT_SRC],
+    ['halo circle vertex', HALO_CIRCLE_VERTEX_SRC],
+    ['halo circle fragment', HALO_CIRCLE_FRAGMENT_SRC],
   ];
   const vertexSources = sources.filter(([label]) => label.endsWith('vertex'));
 

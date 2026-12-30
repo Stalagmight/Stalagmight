@@ -618,6 +618,25 @@ export async function getMeasuredPathCounts(
   });
 }
 
+/** What the focus halo outlines around the selected and hovered features. */
+export interface FocusHaloState {
+  shots: number;
+  stations: number;
+  /** In draw order; `selected` = the selection (or a dialog preview of it). */
+  groups: { selected: boolean; shots: number; stations: number }[];
+  /** The arrival pulse is still animating, and its current strength (0..1). */
+  pulsing: boolean;
+  strength: number;
+}
+
+/** The focus halo as drawn, or null before the map exists. */
+export async function getFocusHalo(page: Page): Promise<FocusHaloState | null> {
+  return page.evaluate(() => {
+    const w = window as unknown as { __stalagmight_focus_halo__?: () => FocusHaloState | null };
+    return w.__stalagmight_focus_halo__?.() ?? null;
+  });
+}
+
 /** Which drag-preview path is drawing, and the live cursor delta in CSS px. */
 export interface DragGhostState {
   mode: 'custom' | 'stock';

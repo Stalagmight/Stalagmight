@@ -6,7 +6,9 @@ import {
   getDrawnGeometry,
   getShotScreenPositions,
   readCanvasPixel,
+  readCanvasPixelBlock,
   countCanvasInk,
+  getFocusHalo,
   type PixelRgba,
   type ScreenPoint,
   type LineSeed,
@@ -89,19 +91,22 @@ const lineSeeds: LineSeed[] = [
 // exposes no read-back, so the honest oracle is the painted pixel.
 //
 // The shader turns the level into a SIZE bump only (colors are unchanged): shot
-// lines widen by hover_width/width = 4/2 = 2x or selection_width/width = 3/2 =
-// 1.5x, and station discs grow by hover_radius/radius = 6/4 = 1.5x or
+// lines widen by hover_width/width = 4/2 = 2x or selection_width/width = 5/2 =
+// 2.5x, and station discs grow by hover_radius/radius = 6/4 = 1.5x or
 // selection_radius/radius = 5/4 = 1.25x. So "is this line emphasized" is
 // "does a fixed block around its geometry hold more ink", and the two levels are
 // ordered: none < selection < hover.
 //
 // STATION discs are the probe of choice. The mock backend lays every station out
 // on one straight horizontal line (`coordinates: {x: index * 10, y: 0}`), so a
-// shot line is exactly axis-aligned at an integer y and the selection level's
-// extra 0.5 px of half-width falls entirely between pixel centers: measured, a
-// selected shot line paints byte-identical to an unselected one. A disc boundary
-// crosses the pixel grid at every angle, so its area grows measurably at both
+// shot line is exactly axis-aligned and its width only counts whole pixels. A disc
+// boundary crosses the pixel grid at every angle, so its area grows measurably at both
 // levels (measured 112 -> 156 -> 216 ink for none -> selection -> hover).
+//
+// The focus halo (focus-halo.spec.ts) paints around the emphasized line as well,
+// and a selected line's fills the whole probe block. Ink still separates an
+// emphasized line from a plain one, but not the two levels on the same pixels:
+// compare the blocks themselves for that.
 
 /** CSS-px block sampled around a station center (fits the 1.5x hover disc). */
 const STATION_BLOCK = 21;
@@ -844,31 +849,32 @@ test.describe('Line Highlighting', () => {
       expect(probesB.length).toBeGreaterThan(0);
       const baseInkA = await settledInk(page, probesA, bg);
 
+      const blocks = (probes: ScreenPoint[]): Promise<number[][]> =>
+        Promise.all(probes.map((p) => readCanvasPixelBlock(page, p.x, p.y, STATION_BLOCK)));
+
       // Select line A, then park the pointer so A carries the selection level
       // and nothing carries hover.
       const lineRowA = page.locator(`[data-testid="line-row-${lineA}"]`);
       await lineRowA.click();
       await pollSelectionState(page, (sel) => sel?.type === 'line' && sel?.lineId === lineA);
       await moveMouseOffLines(page);
-      const inkASelected = await pollInk(page, probesA, bg, (ink) => ink > baseInkA);
-      const inkBWithASelectedOnly = await settledInk(page, probesB, bg);
+      await pollInk(page, probesA, bg, (ink) => ink > baseInkA);
+      await expect.poll(async () => (await getFocusHalo(page))?.pulsing).toBe(false);
+      const selectedA = await blocks(probesA);
+      const selectedB = await blocks(probesB);
 
       // Hover line B.
       const lineRowB = page.locator(`[data-testid="line-row-${lineB}"]`);
       await lineRowB.hover();
       await pollHoveredLineId(page, (id) => id === lineB);
 
-      // B's pixels gain emphasis on top of what A's selection already painted
-      // there (hover widens more than selection), so B is hover-emphasized.
-      expect(
-        await pollInk(page, probesB, bg, (ink) => ink > inkBWithASelectedOnly)
-      ).toBeGreaterThan(inkBWithASelectedOnly);
+      // B's pixels change on top of what A's selection already painted there,
+      // so B is hover-emphasized, and both halos are drawn.
+      await expect.poll(() => blocks(probesB)).not.toEqual(selectedB);
+      expect((await getFocusHalo(page))?.groups.map((g) => g.selected)).toEqual([true, false]);
 
-      // A keeps its selection emphasis, unchanged: still above the unemphasized
-      // baseline and still at exactly the selection level (it never gains hover).
-      const inkAAfter = await inkAt(page, probesA, bg);
-      expect(inkAAfter).toBeGreaterThan(baseInkA);
-      expect(inkAAfter).toBe(inkASelected);
+      // A keeps exactly its selection emphasis (it never gains hover).
+      expect(await blocks(probesA)).toEqual(selectedA);
     });
   });
 

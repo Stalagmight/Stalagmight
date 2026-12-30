@@ -277,6 +277,7 @@ const EMPTY_EXCLUSION: CustomRenderExclusion = {};
 /** Emphasis levels stored in the per-vertex highlight flag, mirroring the stock
  *  feature-state bumps. Hover wins over selection when a line is in both
  *  (matches the stock paint case order: `hover` before `selected`). */
+const HIGHLIGHT_HOVER_SELECTED = 3;
 const HIGHLIGHT_HOVER = 2;
 const HIGHLIGHT_SELECT = 1;
 const HIGHLIGHT_NONE = 0;
@@ -814,11 +815,11 @@ export class SurveyCustomController {
   }
 
   /** Merged emphasis level for one line: hover (2) if in either hover source,
-   *  else selection (1) if selected, else none (0). Hover wins over selection,
-   *  matching the stock paint case order (`hover` before `selected`). */
+   *  3 if it is selected as well, else selection (1) if selected, else none (0).
+   *  Hover wins over selection, except that it never thins a selected line. */
   private highlightLevel(lineId: number): number {
     if (this.segmentHoverState.has(lineId) || this.lineHoverState.has(lineId)) {
-      return HIGHLIGHT_HOVER;
+      return this.lineSelectState.has(lineId) ? HIGHLIGHT_HOVER_SELECTED : HIGHLIGHT_HOVER;
     }
     if (this.lineSelectState.has(lineId)) return HIGHLIGHT_SELECT;
     return HIGHLIGHT_NONE;
@@ -834,7 +835,7 @@ export class SurveyCustomController {
   stationSizeMul(lineId: number, zeroDatum: boolean): number {
     const level = this.highlightLevel(lineId);
     const d = this.lastData;
-    if (level === HIGHLIGHT_HOVER && d) return d.circleHoverSizeMul;
+    if (level >= HIGHLIGHT_HOVER && d) return d.circleHoverSizeMul;
     if (level === HIGHLIGHT_SELECT && d) return d.circleSelectSizeMul;
     return zeroDatum ? 2 : 1;
   }
@@ -848,13 +849,14 @@ export class SurveyCustomController {
   shotWidthMul(lineId: number): number {
     const level = this.highlightLevel(lineId);
     const d = this.lastData;
+    if (level === HIGHLIGHT_HOVER_SELECTED && d) return Math.max(d.lineHoverWidthMul, d.lineSelectWidthMul);
     if (level === HIGHLIGHT_HOVER && d) return d.lineHoverWidthMul;
     if (level === HIGHLIGHT_SELECT && d) return d.lineSelectWidthMul;
     return 1;
   }
 
   /** Per-station / per-shot highlight predicates resolving the merged emphasis
-   *  level for a feature's line (0 none, 1 selection, 2 hover). */
+   *  level for a feature's line (0 none, 1 selection, 2 hover, 3 both). */
   private highlightPredicates(surveyData: SurveyData): {
     highlightForStation: (g: number) => number;
     highlightForShot: (globalShotIdx: number, lineId: number) => number;

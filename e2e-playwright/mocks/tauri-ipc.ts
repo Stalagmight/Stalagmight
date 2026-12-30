@@ -5894,7 +5894,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   width: 2.0,
                   hit_area: 8.0,
                   hover_width: 4.0,
-                  selection_width: 3.0,
+                  selection_width: 5.0,
+                  defaults_revision: 1,
                 },
                 snap: {
                   threshold: 10.0,
@@ -6408,7 +6409,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                   width: 2.0,
                   hit_area: mockConfigOverrides.map?.shot?.hit_area ?? 8.0,
                   hover_width: 4.0,
-                  selection_width: 3.0,
+                  selection_width: 5.0,
+                  defaults_revision: 1,
                 },
                 snap: {
                   threshold: 10.0,

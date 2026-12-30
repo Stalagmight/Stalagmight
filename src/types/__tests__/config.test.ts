@@ -250,6 +250,7 @@ describe('Config type safety', () => {
           hit_area: 12.0,
           hover_width: 6.0,
           selection_width: 5.0,
+          defaults_revision: 1,
         },
       },
     };

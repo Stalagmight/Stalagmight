@@ -617,7 +617,7 @@ describe('SurveyCustomController highlight width/radius resolution (C2)', () => 
     c.sync(makeParams()); // shotWidthPx 2, stationRadiusPx 3, no hover/selection px
     const d = dataOf();
     expect(d.lineHoverWidthMul).toBe(2); // default 4/2
-    expect(d.lineSelectWidthMul).toBe(1.5); // default 3/2
+    expect(d.lineSelectWidthMul).toBe(2.5); // default 5/2
     expect(d.circleHoverSizeMul).toBe(1.5); // default 6/4
     expect(d.circleSelectSizeMul).toBe(1.25); // default 5/4
   });
@@ -657,6 +657,18 @@ describe('SurveyCustomController highlight width/radius resolution (C2)', () => 
     expect(c.stationSizeMul(1, false)).toBeCloseTo(2.5); // hover wins over selection
     c.clearHighlights();
     expect(c.stationSizeMul(1, true)).toBe(2);
+  });
+
+  it('shotWidthMul never thins a selected line that is hovered', () => {
+    const { map } = makeFakeMap();
+    const c = new SurveyCustomController(map);
+    c.sync({ ...makeParams(), shotWidthPx: 2, shotHoverWidthPx: 4, shotSelectionWidthPx: 5 });
+    c.setLineHover([1]);
+    expect(c.shotWidthMul(1)).toBeCloseTo(2);
+    c.setLineSelect([1]);
+    expect(c.shotWidthMul(1)).toBeCloseTo(2.5);
+    c.setLineHover([]);
+    expect(c.shotWidthMul(1)).toBeCloseTo(2.5);
   });
 
   it('shotWidthMul follows the line shader: hover, then selection, else 1', () => {

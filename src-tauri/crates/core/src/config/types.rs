@@ -171,9 +171,29 @@ pub struct ShotConfig {
     /// Width when selected (0.5-20.0, typically > width)
     #[serde(default = "default_shot_selection_width")]
     pub selection_width: f64,
+    /// Which default widths this table was written under. Every save writes the
+    /// widths, so a stored one can be a former default nobody chose; see
+    /// `ShotConfig::adopt_new_defaults`. Absent (0) in older files.
+    #[serde(default)]
+    pub defaults_revision: u32,
 }
 
+/// The current [`ShotConfig::defaults_revision`]. 1: `selection_width` 3 -> 5.
+const SHOT_DEFAULTS_REVISION: u32 = 1;
+
 impl ShotConfig {
+    /// Move a width still at its former default to the current one, once: the
+    /// revision then keeps a former default the user picks later.
+    fn adopt_new_defaults(&mut self) {
+        const FORMER_SELECTION_WIDTH: f64 = 3.0;
+        if self.defaults_revision < SHOT_DEFAULTS_REVISION {
+            if (self.selection_width - FORMER_SELECTION_WIDTH).abs() < f64::EPSILON {
+                self.selection_width = default_shot_selection_width();
+            }
+            self.defaults_revision = SHOT_DEFAULTS_REVISION;
+        }
+    }
+
     pub fn normalize(&mut self) {
         if !self.width.is_finite() {
             self.width = default_shot_width();
@@ -201,6 +221,7 @@ impl Default for ShotConfig {
             hit_area: default_shot_hit_area(),
             hover_width: default_shot_hover_width(),
             selection_width: default_shot_selection_width(),
+            defaults_revision: SHOT_DEFAULTS_REVISION,
         }
     }
 }
@@ -218,7 +239,7 @@ fn default_shot_hover_width() -> f64 {
 }
 
 fn default_shot_selection_width() -> f64 {
-    3.0
+    5.0
 }
 
 /// Snap-to-station configuration for precision tools
@@ -1682,6 +1703,7 @@ impl Config {
         }
 
         self.map.controls.zoom_speed = migrate_zoom_speed(self.map.controls.zoom_speed);
+        self.map.shot.adopt_new_defaults();
         self.panels.hide_newly_arrived_station_columns();
         self.panels.hide_newly_arrived_shot_columns();
     }

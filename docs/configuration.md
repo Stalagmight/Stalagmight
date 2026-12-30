@@ -198,6 +198,9 @@ hit_area = 10                       # Clickable/hoverable area radius in pixels 
 [map.shot]
 width = 2                           # Visual line width in pixels (0.5-20)
 hit_area = 8                        # Clickable/hoverable area width in pixels (0.5-20, >= width)
+hover_width = 4                     # Line width while hovered (0.5-20)
+selection_width = 5                 # Line width while selected (0.5-20)
+defaults_revision = 1               # Written by the app: which defaults the widths above were saved under
 
 [map.snap]
 threshold = 10                      # Snap detection radius in pixels (1-50)
