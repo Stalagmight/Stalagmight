@@ -312,6 +312,52 @@ test.describe('Issue Severity coloring (#22)', () => {
     expect(await isToggleOn(page, 'showDepthGradient')).toBe(false);
   });
 
+  test('the Errors key expands above stationary controls and stays clear of Depth', async ({ page }) => {
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showIssueSeverity');
+    await toggleDisplayOption(page, 'showShotErrors');
+    await page.keyboard.press('Escape');
+
+    const card = page.getByTestId('issue-legend');
+    const cog = card.getByTestId('issues-legend-settings-button');
+    const toggle = card.getByTestId('issue-legend-key-toggle');
+    const key = card.getByTestId('issue-legend-key');
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(key).toBeHidden();
+    const before = await toggle.boundingBox();
+    await toggle.click();
+    await expect(key).toBeVisible();
+    expect(await toggle.boundingBox()).toEqual(before);
+    await page.mouse.click(before!.x + before!.width / 2, before!.y + before!.height / 2);
+    await expect(key).toBeHidden();
+
+    await toggle.press('Enter');
+    await expect(key).toBeVisible();
+    await cog.click();
+    const popover = page.getByTestId('color-scale-popover-issues');
+    await expect(popover).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
+    await expect(key).toBeVisible();
+    await toggle.press('Escape');
+    await expect(key).toBeHidden();
+
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showDepthGradient');
+    await page.keyboard.press('Escape');
+    await expect(card.getByTestId('issue-legend-ramp')).toHaveCount(0);
+    await expect(cog).toBeVisible();
+    const depthCog = await page.getByTestId('depth-legend-settings-button').boundingBox();
+    const compact = await card.boundingBox();
+    expect(compact!.x).toBeGreaterThan(depthCog!.x + depthCog!.width);
+    expect(compact!.height).toBeLessThan(50);
+    const beside = await toggle.boundingBox();
+    await toggle.press('Space');
+    await expect(key).toBeVisible();
+    expect(await toggle.boundingBox()).toEqual(beside);
+    expect((await card.boundingBox())!.x).toBe(compact!.x);
+  });
+
   test('the Warnings tab turns on Survey Issues and Errors for the visit; leaving brings the saved settings back', async ({ page }) => {
     // The visit is DERIVED from the tab (issue #57, finding #6) - never written to
     // the saved flags - so assert the rendered colors and the Display menu, not a
