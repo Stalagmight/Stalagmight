@@ -1,115 +1,68 @@
 /**
- * The find box: query, match case / whole word / regex toggles, the match
- * count, previous / next, the replace toggle and the search options.
+ * The find box: query, a badge for each match mode that is on (so a hidden
+ * option never explains "No results" by surprise), the match count, previous /
+ * next, and the options menu, which holds everything else.
  *
  * The input is instant; the query reaches the view pipeline debounced
- * (`QUERY_DEBOUNCE_MS`). Enter / Shift+Enter go to the next / previous match
+ * (`useQueryDraft`). Enter / Shift+Enter go to the next / previous match
  * (Enter right after typing just applies the query, which already selects the
  * first match from the active row). Escape clears the query, then closes find.
- * Alt+C / Alt+W / Alt+R toggle the options while the box has focus.
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
+import { useMemo, type KeyboardEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import { compileSearch } from '../model/search';
 import type { DataView } from '../types';
 import { formatNumber } from '../../../i18n/format';
-import { ChevronDownIcon, ChevronRightIcon, ChevronUpIcon, CloseIcon } from '../../common/icons';
+import { ChevronDownIcon, ChevronUpIcon, CloseIcon } from '../../common/icons';
 import { SearchIcon } from './toolbarIcons';
 import { FIELD_BOX_CLASS, FIELD_INPUT_CLASS, iconButtonClass } from './ToolbarMenu';
+import { formatShortcut } from '../../../utils/shortcuts';
 import { FindOptionsMenu } from './FindOptionsMenu';
+import { MATCH_MODES, type MatchMode, type MatchModeKey } from './matchModes';
 import type { FindNavigation } from './useFindNavigation';
-import { replaceShortcutKey } from './useFindShortcuts';
-
-export const QUERY_DEBOUNCE_MS = 150;
-
-type Toggle = 'matchCase' | 'wholeWord' | 'regex';
-
-/** Alt+<key> (by physical key, so macOS's Option characters don't matter). */
-const ALT_TOGGLES: Record<string, Toggle> = { KeyC: 'matchCase', KeyW: 'wholeWord', KeyR: 'regex' };
+import type { QueryDraft } from './useQueryDraft';
 
 interface FindBarProps {
   view: DataView;
   nav: FindNavigation;
+  draft: QueryDraft;
   inputRef: RefObject<HTMLInputElement>;
   /** Find was closed with Escape: hand focus back to the grid. */
   onClosed: () => void;
+  optionsOpen: boolean;
+  onOptionsOpenChange: (open: boolean) => void;
+  onToggleReplace: () => void;
+  onToggleMode: (key: MatchModeKey) => void;
 }
 
-export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
+export function FindBar({ view, nav, draft, inputRef, onClosed, optionsOpen, onOptionsOpenChange, onToggleReplace, onToggleMode }: FindBarProps) {
   const { t } = useTranslation();
   const search = useDataWorkspaceStore((s) => s.search);
   const currentMatch = useDataWorkspaceStore((s) => s.currentMatch);
   const setSearch = useDataWorkspaceStore((s) => s.setSearch);
   const closeSearch = useDataWorkspaceStore((s) => s.closeSearch);
-  const [draft, setDraft] = useState(search.query);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  // The query can change from outside (Clear all, project reset): follow it
-  // unless the user is mid-typing.
-  useEffect(() => {
-    if (timer.current === null) setDraft(search.query);
-  }, [search.query]);
-  useEffect(() => () => {
-    if (timer.current !== null) clearTimeout(timer.current);
-  }, []);
-
-  const cancelPending = () => {
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = null;
-  };
-  const commit = useCallback(
-    (query: string) => {
-      if (timer.current !== null) clearTimeout(timer.current);
-      timer.current = null;
-      const s = useDataWorkspaceStore.getState().search;
-      // Re-committing the same query would rebuild the whole view for nothing.
-      if (s.query !== query || !s.open) setSearch({ query, open: true });
-    },
-    [setSearch],
-  );
-
-  const onChange = (value: string) => {
-    setDraft(value);
-    if (!useDataWorkspaceStore.getState().search.open) setSearch({ open: true });
-    if (timer.current !== null) clearTimeout(timer.current);
-    timer.current = setTimeout(() => commit(value), QUERY_DEBOUNCE_MS);
-  };
-
-  const toggle = (key: Toggle) => {
-    const s = useDataWorkspaceStore.getState().search;
-    setSearch({ [key]: !s[key], open: true });
-  };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     // Enter that confirms an IME composition is not a command.
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') {
       e.preventDefault();
-      if (timer.current !== null) commit(draft);
-      else if (e.shiftKey) nav.prev();
+      if (draft.flush()) return;
+      if (e.shiftKey) nav.prev();
       else nav.next();
       return;
     }
     if (e.key === 'Escape') {
       e.preventDefault();
       e.stopPropagation();
-      if (draft !== '') {
-        setDraft('');
-        commit('');
-      } else {
-        // A pending commit (type, delete, Escape within the debounce) must not reopen find.
-        cancelPending();
+      if (draft.text !== '') draft.commit('');
+      else {
+        // Emptied by hand just now: close on the empty query, not the one before it.
+        draft.flush();
         closeSearch();
         onClosed();
       }
-      return;
-    }
-    const alt = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey ? ALT_TOGGLES[e.code] : undefined;
-    if (alt) {
-      e.preventDefault();
-      e.stopPropagation();
-      toggle(alt);
     }
   };
 
@@ -134,20 +87,24 @@ export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
     }
   }
 
-  const toggleButton = (key: Toggle, glyph: ReactNode, title: string, testId: string) => (
-    <button
-      type="button"
-      className={`${iconButtonClass(search[key])} font-mono`}
-      aria-pressed={search[key]}
-      title={title}
-      aria-label={title}
-      onClick={() => toggle(key)}
-      onMouseDown={(e) => e.preventDefault() /* keep focus in the input */}
-      data-testid={testId}
-    >
-      {glyph}
-    </button>
-  );
+  const badge = (m: MatchMode) => {
+    const title = t('dataToolbar.find.modeOn', { mode: t(m.label), shortcut: formatShortcut(m.shortcut) });
+    return (
+      <button
+        key={m.key}
+        type="button"
+        className={`${iconButtonClass(true)} font-mono hover:bg-accent-30`}
+        title={title}
+        aria-label={title}
+        onMouseDown={(e) => e.preventDefault() /* keep focus in the input */}
+        onClick={() => onToggleMode(m.key)}
+        data-match-mode={m.key}
+        data-testid={`data-find-badge-${m.testId}`}
+      >
+        <span className={m.glyphClass}>{m.glyph}</span>
+      </button>
+    );
+  };
 
   return (
     <div
@@ -161,9 +118,10 @@ export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
       <input
         ref={inputRef}
         type="text"
-        value={draft}
-        onChange={(e) => onChange(e.target.value)}
+        value={draft.text}
+        onChange={(e) => draft.type(e.target.value)}
         onKeyDown={onKeyDown}
+        onBlur={() => draft.flush()}
         onFocus={() => {
           if (!useDataWorkspaceStore.getState().search.open) setSearch({ open: true });
         }}
@@ -175,7 +133,7 @@ export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
         className={FIELD_INPUT_CLASS}
         data-testid="data-find-input"
       />
-      {draft !== '' && (
+      {draft.text !== '' && (
         <button
           type="button"
           className={iconButtonClass(false)}
@@ -183,8 +141,7 @@ export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
           aria-label={t('dataToolbar.find.clear')}
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
-            setDraft('');
-            commit('');
+            draft.commit('');
             inputRef.current?.focus();
           }}
           data-testid="data-find-clear"
@@ -192,9 +149,7 @@ export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
           <CloseIcon size={10} />
         </button>
       )}
-      {toggleButton('matchCase', 'Aa', t('dataToolbar.find.matchCase'), 'data-find-match-case')}
-      {toggleButton('wholeWord', <span className="underline underline-offset-2">ab</span>, t('dataToolbar.find.wholeWord'), 'data-find-whole-word')}
-      {toggleButton('regex', '.*', t('dataToolbar.find.regex'), 'data-find-regex')}
+      {MATCH_MODES.filter((m) => search[m.key]).map(badge)}
       {/* Room is reserved only while there is a count: an idle find box stays
           narrow enough for the toolbar to keep its labels. */}
       <span
@@ -231,18 +186,7 @@ export function FindBar({ view, nav, inputRef, onClosed }: FindBarProps) {
       >
         <ChevronDownIcon size={14} />
       </button>
-      <button
-        type="button"
-        className={iconButtonClass(search.replaceOpen)}
-        title={search.replaceOpen ? t('dataToolbar.find.closeReplace') : t(replaceShortcutKey())}
-        aria-label={search.replaceOpen ? t('dataToolbar.find.closeReplace') : t(replaceShortcutKey())}
-        aria-expanded={search.replaceOpen}
-        onClick={() => setSearch({ replaceOpen: !search.replaceOpen, open: true })}
-        data-testid="data-find-replace-toggle"
-      >
-        {search.replaceOpen ? <ChevronDownIcon size={14} /> : <ChevronRightIcon size={14} />}
-      </button>
-      <FindOptionsMenu />
+      <FindOptionsMenu open={optionsOpen} onOpenChange={onOptionsOpenChange} onToggleReplace={onToggleReplace} />
     </div>
   );
 }

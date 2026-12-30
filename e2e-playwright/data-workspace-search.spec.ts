@@ -82,12 +82,134 @@ test.describe('Data workspace - find / replace', () => {
     await find(page, 'sump');
     await expect(page.getByTestId('data-find-count')).toHaveText('1 of 4');
     await expect(page.locator(MATCH_MARK).first()).toBeVisible();
-    await page.getByTestId('data-find-match-case').click();
+    await page.getByTestId('data-find-options').click();
+    await page.getByTestId('data-find-match-case').check();
     await expect(page.getByTestId('data-find-count')).toHaveText('1 of 3');
-    await page.getByTestId('data-find-match-case').click();
-    await page.getByTestId('data-find-regex').click();
+    await page.getByTestId('data-find-match-case').uncheck();
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 4');
+    await page.getByTestId('data-find-regex').check();
+    await page.keyboard.press('Escape');
     await find(page, 'su(mp');
     await expect(page.getByTestId('data-find-error')).toBeVisible();
+  });
+
+  test('a match mode that is on shows as a badge, which turns it off', async ({ page }) => {
+    await find(page, 'SUMP');
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 4');
+    await page.keyboard.press('Alt+c');
+    await expect(page.getByTestId('data-find-count')).toHaveText('No results');
+    // From inside the options menu the shortcuts work too.
+    await page.getByTestId('data-find-options').click();
+    await page.keyboard.press('Alt+w');
+    await expect(page.getByTestId('data-find-whole-word')).toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('data-find-options-menu')).toHaveCount(0);
+    await expect(page.getByTestId('data-find-input')).toHaveValue('SUMP');
+    await page.getByTestId('data-find-badge-whole-word').click();
+    await page.getByTestId('data-find-badge-match-case').click();
+    await expect(page.locator('[data-testid^="data-find-badge-"]')).toHaveCount(0);
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 4');
+  });
+
+  test('keys pressed in the options menu stay in it: matches found, the map pane open', async ({ page }) => {
+    await page.getByTestId('data-map-toggle').click();
+    await expect(page.getByTestId('data-map-pane-header')).toBeVisible();
+    await find(page, 'sump');
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 4');
+    await page.getByTestId('data-find-options').click();
+    const menu = page.getByTestId('data-find-options-menu');
+    const focusInMenu = () => expect.poll(() => menu.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+    await focusInMenu();
+    // Each one moves find to a match in the table, which must not take the keyboard.
+    await page.keyboard.press('Alt+c');
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 3');
+    await focusInMenu();
+    await page.keyboard.press('Alt+w');
+    await expect(page.getByTestId('data-find-whole-word')).toBeChecked();
+    await focusInMenu();
+    const satellite = () => page.evaluate(() => (window as unknown as { __E2E_TEST__: { uiStore: { getState: () => { showSatellite: boolean } } } }).__E2E_TEST__.uiStore.getState().showSatellite);
+    const before = await satellite();
+    await page.keyboard.press('b');
+    await page.keyboard.press('Delete');
+    expect(await satellite()).toBe(before);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(menu).toBeVisible();
+  });
+
+  test('Replace right after typing works on the new query', async ({ page }) => {
+    await find(page, 'sump');
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 4');
+    const before = (await batchCalls(page)).length;
+    // No wait for the count: the keys come faster than the search does.
+    await page.getByTestId('data-find-input').fill('nowhere');
+    await page.keyboard.press('Control+h');
+    await expect(page.getByTestId('data-replace-input')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('data-find-count')).toHaveText('No results');
+    expect((await batchCalls(page)).length).toBe(before);
+    expect(await shotComments(page)).toContain('sump entrance');
+  });
+
+  test('Escape closes the options menu first, then clears, then closes find', async ({ page }) => {
+    await find(page, 'sump');
+    await page.getByTestId('data-find-options').click();
+    await expect(page.getByTestId('data-find-options-menu')).toBeVisible();
+    // The menu stays open while Ctrl+F takes the keyboard back to the find box.
+    await page.keyboard.press('Control+f');
+    await expect(page.getByTestId('data-find-input')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('data-find-options-menu')).toHaveCount(0);
+    await expect(page.getByTestId('data-find-input')).toHaveValue('sump');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('data-find-input')).toHaveValue('');
+    await expect(page.getByTestId('data-find-input')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('data-find-input')).not.toBeFocused();
+  });
+
+  test('the match pulses when find moves to it, in a cell and in the gutter, and only then', async ({ page }) => {
+    // Held time: the pulse lasts until the test lets it run out, on any host.
+    await page.clock.install();
+    await page.clock.pauseAt(Date.now() + 60_000);
+    const grid = page.locator('.dw-grid');
+    const typed = async (query: string) => {
+      await find(page, query);
+      await page.clock.runFor(200);
+      await expect(grid).toHaveAttribute('data-find-pulse', /^[01]$/);
+    };
+    const runOut = async () => {
+      await page.clock.runFor(1000);
+      await expect(grid).not.toHaveAttribute('data-find-pulse', /./);
+    };
+    const animationOf = (sel: string) => grid.locator(sel).first().evaluate((el) => getComputedStyle(el).animationName);
+    const mark = 'mark.sg-mark-current';
+    const cell = '.sg-cell-match-current';
+
+    await typed('sump entrance');
+    await expect(page.getByTestId('data-find-count')).toHaveText('1 of 1');
+    const first = await animationOf(mark);
+    expect(first).toMatch(/^dw-find-pulse-[01]$/);
+    expect(await animationOf(cell)).toBe(first);
+
+    // The only match: stepping stays on it, and starts the pulse over.
+    await page.keyboard.press('Enter');
+    await expect.poll(() => animationOf(mark)).not.toBe(first);
+    expect(await animationOf(mark)).toMatch(/^dw-find-pulse-[01]$/);
+
+    // Run out: a row scrolled away and back is drawn anew, and must not pulse.
+    await runOut();
+    expect([await animationOf(mark), await animationOf(cell)]).toEqual(['none', 'none']);
+
+    // A match in a row's name: the gutter label glows as a cell would.
+    await typed('3 \u2192 4');
+    await expect(grid.locator('.sg-gutter .sg-mark-current').first()).toBeVisible();
+    expect(await animationOf('.sg-gutter .sg-mark-current')).toMatch(/^dw-find-pulse-[01]$/);
+    expect(await animationOf('.dw-gutter-match-current')).toMatch(/^dw-find-pulse-[01]$/);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.keyboard.press('Enter');
+    await expect(grid).toHaveAttribute('data-find-pulse', /^[01]$/);
+    expect(await animationOf('.sg-gutter .sg-mark-current')).toBe('none');
   });
 
   test('next / previous scroll the grid to the match', async ({ page }) => {
@@ -120,7 +242,9 @@ test.describe('Data workspace - find / replace', () => {
 
   test('Replace all asks first, then is ONE batch (one undo step)', async ({ page }) => {
     await find(page, 'sump');
+    await page.getByTestId('data-find-options').click();
     await page.getByTestId('data-find-replace-toggle').click();
+    await expect(page.getByTestId('data-replace-input')).toBeFocused();
     await page.getByTestId('data-replace-input').fill('siphon');
     const before = (await batchCalls(page)).length;
     await page.getByTestId('data-replace-all').click();

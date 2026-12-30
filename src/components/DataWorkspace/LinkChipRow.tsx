@@ -13,6 +13,7 @@ import { cloneElement, useEffect, useLayoutEffect, useRef, useState, type CSSPro
 import { useTranslation } from 'react-i18next';
 import { Tooltip } from '../common/Tooltip';
 import { useUIStore } from '../../store/uiStore';
+import { matchClass } from './matchClass';
 
 /** `gap-1` between chips. */
 export const CHIP_GAP = 4;
@@ -43,6 +44,9 @@ export interface LinkChip {
   key: string;
   /** The chip's full text, for the "+N" pill's list. */
   label: string;
+  /** It holds a find match / the current one ("+N" shows it for a hidden chip). */
+  hit?: boolean;
+  current?: boolean;
   node: ReactElement<{ className?: string }>;
 }
 
@@ -74,6 +78,8 @@ export function LinkChipRow({ chips, testId, moreTestId }: { chips: readonly Lin
   // 0 = not laid out (hidden, or a test DOM): show them all.
   const shown = widths && avail > 0 ? fitChips(widths, avail) : chips.length;
   const hidden = chips.length - shown;
+  const behind = chips.slice(shown);
+  const moreMatch = matchClass(behind.some((c) => c.hit), behind.some((c) => c.current));
   return (
     <span ref={rowRef} className="flex w-full min-w-0 items-center gap-1 overflow-hidden" data-testid={testId}>
       {chips.slice(0, shown).map((c, i) =>
@@ -90,7 +96,7 @@ export function LinkChipRow({ chips, testId, moreTestId }: { chips: readonly Lin
           tooltipTestId={`${moreTestId}-list`}
         >
           <span
-            className="sh-pill inline-flex cursor-default items-center rounded-full px-2 py-0.5 text-xs leading-none tabular-nums text-text-secondary"
+            className={`sh-pill inline-flex cursor-default items-center rounded-full px-2 py-0.5 text-xs leading-none tabular-nums text-text-secondary${moreMatch}`}
             style={{ '--o': 'var(--cc-text-secondary)' } as CSSProperties}
             aria-label={t('dataWorkspace.links.moreAria', { count: hidden })}
             data-testid={moreTestId}

@@ -13,7 +13,7 @@ import { AlertCircleIcon, AlertTriangleIcon, LockIcon } from '../common/icons';
 import type { DataEntityRow, DataModelCtx, ShotRow } from './types';
 import { isShotFrozen, rowWarnings } from './model/columns';
 import { dataRowPart } from './dataTestIds';
-import { matchClass } from './StationLinkChips';
+import { matchClass } from './matchClass';
 
 const stop = (e: { stopPropagation(): void }) => e.stopPropagation();
 

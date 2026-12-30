@@ -37,7 +37,7 @@ import { DATA_COLUMNS } from '../columnsMeta';
 import { BackToDataChip } from '../BackToDataChip';
 import { DataMapPaneHeader } from '../DataMapPaneHeader';
 import { OpenInDataButton } from '../OpenInDataButton';
-import { useDataWorkspaceStore } from '../store';
+import { FIND_PULSE_MS, useDataWorkspaceStore } from '../store';
 import { resetDataWorkspaceViewPersistenceForTests } from '../useDataWorkspaceViewPersistence';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore, type Selection } from '../../../store/uiStore';
@@ -278,10 +278,34 @@ describe('Find in row names', () => {
     act(() => useDataWorkspaceStore.getState().setCurrentMatch(1));
     expect(nameOf('st-3-0').querySelector('.dw-name-match-current')).not.toBeNull();
     expect(nameOf('sh-3-2').querySelector('.dw-name-match-current')).toBeNull();
+    // Its gutter label is what glows when find moves to it.
+    expect([...document.querySelectorAll('.dw-gutter-match-current')]).toEqual([nameOf('st-3-0').closest('.dw-gutter-match-current')]);
     // A pill is outlined instead.
     expect(nameOf('st-3-3').querySelector('.sh-lpill')).toHaveClass('dw-match-outline');
     // Rows of other lines do not match.
     expect(nameOf('st-1-1').querySelector('mark, .dw-name-match')).toBeNull();
+  });
+});
+
+describe('DataWorkspace find pulse', () => {
+  it('marks the grid 0 and 1 in turn while a pulse runs, and not after', () => {
+    vi.useFakeTimers();
+    render(<DataWorkspace />);
+    const frame = document.querySelector<HTMLElement>('.dw-grid')!;
+    const pulse = () => act(() => useDataWorkspaceStore.getState().pulseFind());
+    expect(frame).not.toHaveAttribute('data-find-pulse');
+    pulse();
+    const first = frame.dataset.findPulse!;
+    pulse();
+    expect([first, frame.dataset.findPulse].sort()).toEqual(['0', '1']);
+    act(() => void vi.advanceTimersByTime(FIND_PULSE_MS + 50));
+    expect(frame).not.toHaveAttribute('data-find-pulse');
+  });
+
+  it('is left behind with the project', () => {
+    act(() => useDataWorkspaceStore.getState().pulseFind());
+    act(() => useDataWorkspaceStore.getState().resetForProject());
+    expect(useDataWorkspaceStore.getState().findPulse).toBeNull();
   });
 });
 
