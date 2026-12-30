@@ -61,7 +61,7 @@ pnpm lint:test-ids:test && pnpm lint:test-ids
 pnpm lint:no-em-dash:test && pnpm lint:no-em-dash
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 for m in src-tauri/crates/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check; done   # CI runs this loop, not --all
-TELEMETRY_ENDPOINT=http://localhost/dummy cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry --all-targets
+TELEMETRY_ENDPOINT=http://localhost/dummy cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry,ipc-typegen --all-targets
 TELEMETRY_ENDPOINT=http://localhost/dummy cargo test --manifest-path src-tauri/Cargo.toml --workspace --features telemetry
 git diff --exit-code src-tauri/bindings && test -z "$(git ls-files --others --exclude-standard src-tauri/bindings)"
 for v in compass_data igrf; do cargo test --locked --manifest-path src-tauri/vendor/$v/Cargo.toml; done
