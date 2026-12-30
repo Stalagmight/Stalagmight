@@ -356,10 +356,21 @@ test.describe('Issue Severity coloring (#22)', () => {
     expect(compact!.x).toBeGreaterThan(depthCog!.x + depthCog!.width);
     expect(compact!.height).toBeLessThan(50);
     const beside = await toggle.boundingBox();
-    await toggle.press('Space');
+    await cog.click();
+    await expect(popover).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Space');
     await expect(key).toBeVisible();
     expect(await toggle.boundingBox()).toEqual(beside);
-    expect((await card.boundingBox())!.x).toBe(compact!.x);
+    const expanded = await card.boundingBox();
+    expect(expanded!.x).toBe(compact!.x);
+    await expect.poll(async () => (await popover.boundingBox())?.x).toBeGreaterThan(expanded!.x + expanded!.width);
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
+    await expect(key).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(key).toBeHidden();
   });
 
   test('the expanded key and ramp remain usable above a tall data table', async ({ page }) => {

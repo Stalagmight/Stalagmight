@@ -11,6 +11,7 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args: unknown[]) => invoke(
 
 import '../../../../i18n';
 import { IssueLegend } from '../../IssueLegend';
+import { ISSUE_METRICS } from '../../surveyLayer/issueScale';
 import { useColorScaleStore } from '../../../../store/colorScaleStore';
 import { useProjectStore } from '../../../../store/projectStore';
 import { defaultConfig } from '../../../../types/config';
@@ -65,6 +66,45 @@ describe('Survey Issues colour cog', () => {
     expect(screen.queryByTestId('issue-legend-key-length')).toBeNull();
     expect(screen.getByTestId('issue-scale-summary-length')).toHaveTextContent('Off');
     expect(invoke.mock.calls.map(([c]) => c)).not.toContain('save_display_setting');
+  });
+
+  it('explains an empty key until an error is switched back on', () => {
+    render(<IssueLegend showRamp showKey />);
+    fireEvent.click(screen.getByTestId('issue-legend-key-toggle'));
+    fireEvent.click(screen.getByTestId('issues-legend-settings-button'));
+    for (const id of ISSUE_METRICS) fireEvent.click(screen.getByTestId(`issue-scale-enable-${id}`));
+    expect(screen.getByTestId('issue-legend-key-none')).toHaveTextContent(
+      'All errors are switched off in the color settings.',
+    );
+    fireEvent.click(screen.getByTestId('issue-scale-enable-length'));
+    expect(screen.queryByTestId('issue-legend-key-none')).toBeNull();
+    expect(screen.getByTestId('issue-legend-key-length')).toBeVisible();
+  });
+
+  it('keeps the editor beside the card when the key expands or a neighboring legend grows', ({ onTestFinished }) => {
+    const resize = new Map<Element, () => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: () => void) {}
+      observe(el: Element) { resize.set(el, this.callback); }
+      disconnect() {}
+    });
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    render(<IssueLegend showRamp={false} showKey />);
+    const card = screen.getByTestId('issue-legend');
+    const slot = screen.getByTestId('issue-legend-slot');
+    let left = 10;
+    vi.spyOn(card, 'getBoundingClientRect').mockImplementation(() =>
+      new DOMRect(left, 300, screen.queryByTestId('issue-legend-key') ? 190 : 70, 38),
+    );
+    fireEvent.click(screen.getByTestId('issues-legend-settings-button'));
+    const editor = screen.getByTestId('color-scale-popover-issues');
+    expect(editor).toHaveStyle({ left: '86px' });
+    fireEvent.click(screen.getByTestId('issue-legend-key-toggle'));
+    act(() => resize.get(card)?.());
+    expect(editor).toHaveStyle({ left: '206px' });
+    left += 100;
+    act(() => resize.get(slot)?.());
+    expect(editor).toHaveStyle({ left: '306px' });
   });
 
   it('the combine mode persists and explains itself', async () => {

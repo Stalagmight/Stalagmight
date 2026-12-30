@@ -23,7 +23,7 @@ export interface LegendCogPopoverProps {
 }
 
 /**
- * The small cog beside a map legend and the popover it opens. The popover
+ * The small cog beside or inside a map legend and the popover it opens. The popover
  * renders into document.body (the legend sits in a z-index:1 box the side
  * panels and data table would paint over) and closes on an outside click or
  * Escape.
@@ -61,23 +61,25 @@ export function LegendCogPopover({ id, title, width, cardRef, onClose, children 
     onCloseRef.current();
   };
 
-  // Re-place the popover when its content grows or shrinks (a row expanded).
+  // Reposition when the editor or its anchor changes size.
   const [contentKey, setContentKey] = useState(0);
   const bodyRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = bodyRef.current;
     if (!open || !el || typeof ResizeObserver === 'undefined') return undefined;
-    let last = el.offsetHeight;
-    const ro = new ResizeObserver(() => {
-      if (el.offsetHeight !== last) {
-        last = el.offsetHeight;
-        setContentKey((k) => k + 1);
-      }
-    });
+    const ro = new ResizeObserver(() => setContentKey((k) => k + 1));
     ro.observe(el);
+    const card = cardRef?.current;
+    if (card) {
+      ro.observe(card);
+      // The slot stretches to the map's right edge. A wider neighboring
+      // legend shrinks the slot and moves the card without resizing it.
+      const slot = card.closest('[data-legend-slot]');
+      if (slot) ro.observe(slot);
+    }
     return () => ro.disconnect();
-  }, [open]);
+  }, [open, cardRef]);
   const style = useAnchoredFixedMenu(open, cogRef, popRef, {
     align: 'center',
     besideRef: cardRef,
