@@ -29,10 +29,11 @@ missing variable names. Diagnostics distinguish disabled, incomplete configurati
 and execution; authentication/API/assertion/cleanup failures after validation fail
 the test. Credentials are never printed.
 The live suite uses a 120-second timeout for API requests and uploads, and a
-120-second read-idle timeout for downloads with a bounded total download ceiling
-(`DOWNLOAD_CEILING` in `client.rs`).
-`SPELEODB_API_TIMEOUT_MS` overrides these budgets. Connections retain the
-application's 30-second timeout. Uploads are not automatically retried.
+120-second read-idle timeout for downloads, overridden by
+`SPELEODB_API_TIMEOUT_MS`. Downloads also enforce a separate fixed total
+download ceiling (`DOWNLOAD_CEILING` in `client.rs`) that is not changed by
+`SPELEODB_API_TIMEOUT_MS`. Connections retain the application's 30-second
+timeout. Uploads are not automatically retried.
 
 ## Commands
 
