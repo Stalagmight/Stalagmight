@@ -241,9 +241,11 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.task }}
           save-if: ${{ github.event_name != 'pull_request' }}
+      # `ipc-typegen` is what makes `--all-targets` reach the gen_ipc_types example:
+      # cargo skips an example whose required feature is off.
       - name: Clippy (deny-level lint gate)
         if: matrix.task == 'clippy'
-        run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --features telemetry --all-targets
+        run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --features telemetry,ipc-typegen --all-targets
       # Catch code that only type-checks with debug assertions enabled (#541).
       - name: Release-profile compile check
         if: matrix.task == 'release'

@@ -1562,11 +1562,22 @@ warns and leaves no phantom recent-projects entry), and
 
 ### Registering a new mutation entry point
 
-`MUTATION_ENTRYPOINTS` (in the core `state` test suite; `git grep
-MUTATION_ENTRYPOINTS`) is a hand-maintained tripwire. Any recipe that bypasses
-the generic `execute()` must call `guard_mutation(..)` and be added there, or
-the read-only edit-gate test will not cover it. The recorded hash-tracking
-edits (`track_imported_file`, `track_line_hashes`) are such entry points.
+A public `AppState` method that changes the open survey must call
+`begin_edit(..)` (`edit_admission.rs`) before the change, or take the
+`EditPermit` that call returns. Then add its name to `MUTATION_ENTRYPOINTS`
+(`misc_state_tests.rs`), a call to the read-only test beside that list, and one
+to the table in `edit_admission_tests.rs`.
+
+`mutation_scan_tests.rs` fails until that is done. It reads what the production
+code of the `state` module does, not what a method is called: `mark_dirty` or a
+mutable hold on `self.project` is a write, and calls to other functions of the
+module are followed. A public method that can write before it is admitted must be
+on `NOT_AN_EDIT` with its reason. That list is for opening, saving and closing
+whole projects, never for an edit, and it does not excuse a method that asks for
+an admission from `MUTATION_ENTRYPOINTS`. The scan works on source text, so it
+has limits, such as taking code in the order it is written. The module docs say
+what it reads.
+
 `speleodb_edit_gate_tests.rs` and `speleodb_session.rs` carry the sibling
 tripwires (every gate site, the slot commits, the BASE advances), and
 `speleodb_lock_loss_tests.rs` the one for reads of a SpeleoDB lock: each must

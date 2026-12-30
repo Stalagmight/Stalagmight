@@ -117,7 +117,7 @@ pnpm gen:updater-manifest:test                                     # updater man
 cargo fmt --manifest-path src-tauri/Cargo.toml --check             # Rust formatting (root package)
 for m in src-tauri/crates/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check; done   # every workspace member
 TELEMETRY_ENDPOINT=http://localhost/dummy \
-  cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry --all-targets   # deny-level lints
+  cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry,ipc-typegen --all-targets   # deny-level lints
 TELEMETRY_ENDPOINT=http://localhost/dummy \
   cargo test --manifest-path src-tauri/Cargo.toml --workspace --features telemetry       # Rust tests
 git diff --exit-code src-tauri/bindings && test -z "$(git ls-files --others --exclude-standard src-tauri/bindings)"  # ts-rs bindings stay clean

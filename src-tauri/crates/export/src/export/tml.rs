@@ -334,7 +334,7 @@ fn write_document(
     ensure_rooted_chain(shots)?;
 
     let mut buf = Vec::new();
-    let mut writer = Writer::new_with_indent(Cursor::new(&mut buf), b' ', 4);
+    let mut writer = Writer::new_with_indent(Cursor::new(&mut buf), ' ', 4);
 
     // <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
     writer.write_event(Event::Decl(BytesDecl::new(

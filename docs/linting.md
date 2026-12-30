@@ -7,10 +7,13 @@ and Clippy in `rust-checks`. Both feed the combined `check` result.
 | Gate | Command | Config |
 |------|---------|--------|
 | Format | `cargo fmt --manifest-path src-tauri/Cargo.toml --check`, then `for m in src-tauri/crates/*/Cargo.toml; do cargo fmt --manifest-path "$m" --check; done` | `src-tauri/rustfmt.toml` (stable defaults, `edition` pinned; applies to every member) |
-| Lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry --all-targets` | `src-tauri/Cargo.toml` → `[workspace.lints.clippy]` / `[workspace.lints.rust]`, inherited by every member via `[lints] workspace = true` |
+| Lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry,ipc-typegen --all-targets` | `src-tauri/Cargo.toml` → `[workspace.lints.clippy]` / `[workspace.lints.rust]`, inherited by every member via `[lints] workspace = true` |
 
 Run `cargo fmt` and `cargo clippy` locally before pushing (they're in the
 [Pre-Push Checklist](../CLAUDE.md)).
+
+`ipc-typegen` is in the lint command because `--all-targets` skips an example whose
+required feature is off, and `gen_ipc_types` is one.
 
 ## Formatting: rustfmt scope and adoption
 
@@ -113,7 +116,7 @@ When adding lints, **measure the hit count on the real tree first** - a
 conceptually-good lint can be unusable in practice:
 
 ```bash
-cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry --all-targets \
+cargo clippy --manifest-path src-tauri/Cargo.toml --workspace --features telemetry,ipc-typegen --all-targets \
   --message-format=json -- -W clippy::<candidate> | \
   python3 -c "import json,sys; print(sum('clippy::<candidate>' in l for l in sys.stdin))"
 ```

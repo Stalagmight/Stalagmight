@@ -20,7 +20,7 @@ use std::fmt::Write as _;
 use std::io::Cursor;
 
 use anyhow::Result;
-use quick_xml::events::{BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{BytesComment, BytesDecl, BytesEnd, BytesStart, Event};
 use quick_xml::Writer;
 
 use crate::models::config::GasUnits;
@@ -241,10 +241,12 @@ fn render_subsurface_xml(
 ) -> Result<String> {
     let points = &field.route_profile;
     let mut buf = Vec::new();
-    let mut writer = Writer::new_with_indent(Cursor::new(&mut buf), b' ', 2);
+    let mut writer = Writer::new_with_indent(Cursor::new(&mut buf), ' ', 2);
 
     writer.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))?;
-    writer.write_event(Event::Comment(BytesText::new(DISCLAIMER)))?;
+    let disclaimer = BytesComment::new(DISCLAIMER)
+        .map_err(|at| anyhow::anyhow!("the disclaimer ends an XML comment at byte {at}"))?;
+    writer.write_event(Event::Comment(disclaimer))?;
 
     let mut divelog = BytesStart::new("divelog");
     divelog.push_attribute(("program", "stalagmight"));

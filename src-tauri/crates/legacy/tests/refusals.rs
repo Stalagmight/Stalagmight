@@ -1,5 +1,10 @@
 //! (c) What the legacy open refuses, and that it never writes to the input.
-#![expect(clippy::unwrap_used, reason = "test setup and assertions")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    reason = "test setup and assertions"
+)]
 
 use std::path::Path;
 
@@ -205,4 +210,53 @@ fn an_unbounded_sqlite_deadline_does_not_overflow_and_loads_valid_file() {
     };
     let survey = open_bytes(&written(), &opts).unwrap();
     assert!(!survey.project.lines.is_empty());
+}
+
+/// Every setting is optional: one that does not hold what it should reads as
+/// not set, and the file opens with every line, shot and measurement it has.
+#[test]
+fn a_damaged_setting_never_costs_more_than_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("damaged.stalx");
+    let original = written();
+    // The lines as they serialize: identities, names, and each shot's readings.
+    let lines = |project: &m::Project| serde_json::to_value(&project.lines).unwrap();
+    let intact = open_bytes(&original, &OpenOptions::default()).unwrap();
+    let intact = lines(&intact.project);
+    let shots = |line: &serde_json::Value| line["shots"].as_array().map_or(0, Vec::len);
+    assert!(
+        intact.as_array().unwrap().iter().map(shots).sum::<usize>() > 5,
+        "the comparison has shots to compare"
+    );
+
+    // Every setting the reader knows, whether this file holds it or not.
+    let keys = [
+        "counter_parity_shots",
+        "default_azimuth_reference",
+        "held_gauges",
+        "next_cave_section_id",
+        "next_station_id",
+        "pending_kind_classification",
+        "surface_elevation",
+        "validation",
+    ];
+
+    let values = [
+        "", "{", "[{\"a\":", "[1,2,3]", "[[[1]]]", "\"text\"", "not json",
+    ];
+    for key in keys {
+        for value in values {
+            std::fs::write(&path, &original).unwrap();
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO project_settings (key, value) VALUES (?1, ?2)",
+                    [key, value],
+                )
+                .unwrap();
+            let opened = open_path(&path, &OpenOptions::default())
+                .unwrap_or_else(|e| panic!("{key} = {value:?} was refused: {e}"));
+            assert_eq!(lines(&opened.project), intact, "{key} = {value:?}");
+        }
+    }
 }

@@ -5,8 +5,10 @@
 //! `#x9 | #xA | #xD | [#x20-#xD7FF] | [#xE000-#xFFFD] | [#x10000-#x10FFFF]`.
 //! Characters outside this set are forbidden even as numeric character
 //! references, and `quick_xml::events::BytesText::new` only escapes XML markup
-//! metacharacters (`&`, `<`, `>`, `"`, `'`), writing illegal characters as raw
-//! bytes that make strict XML readers reject the entire document.
+//! metacharacters (`&`, `<`, `>`, `"`, `'`) and the carriage return (`&#13;`,
+//! which a reader would otherwise turn into a line feed). It writes illegal
+//! characters as raw bytes that make strict XML readers reject the entire
+//! document.
 
 use std::borrow::Cow;
 use std::io::Write;

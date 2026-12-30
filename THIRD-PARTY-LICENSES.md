@@ -11,12 +11,12 @@ from the dependency lockfiles - do not edit by hand. CI fails if this file is
 stale or hand-edited; regenerate after any dependency change.
 
 <!-- lockfile-hashes
-Cargo.lock=3d91de08f1e21b6fe028524ef0a8abb0e499c71e41d372ca3fe456ac7b9f0c95
-pnpm-lock.yaml=0fdfd981c7d0b4501862c826a85107c7215a26e0e458742aea8fb1b914f08549
+Cargo.lock=068ec63d69c365f25fee6619deb64718b0a024c7e69de2caa16a5dd967ae6287
+pnpm-lock.yaml=04df2d11646da385b782504f826dcb2a3e9e7d31952f5d59e52220f1666db4d8
 gen-third-party-licenses.mjs=de05dcca7ccbfed12082a2a0e3d1f9812b0c289f1ed08cccf481fb287e73eaab
 about.toml=c7bd02edf652dab73230740c94195d391bfe6e103f17f226c8e0c2e517df1c46
 vendored-data=bad1b327c327fe6282c67b53275285ab563b1f14e77e440f270d2b18153fe394
-bundle-body=0e21fb788fa0c4218ae81f5669273565a8c538d2c424ed3716b582c6364315c4
+bundle-body=3d7281da90a62fce7e8e6a9194d528db8a17b096e0f60dd7766a570c749b9ef1
 -->
 
 ## npm packages
@@ -1564,7 +1564,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT
 
-Applies to: `protocol-buffers-schema 3.6.0`, `resolve-protobuf-schema 2.1.0`
+Applies to: `protocol-buffers-schema 3.6.1`, `resolve-protobuf-schema 2.1.0`
 
 ````text
 The MIT License (MIT)
@@ -3804,7 +3804,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ### Community Data License Agreement Permissive 2.0
 
-Applies to: `webpki-root-certs 1.0.11`, `webpki-roots 1.0.5`
+Applies to: `webpki-root-certs 1.0.11`, `webpki-roots 1.0.12`
 
 ````text
 # Community Data License Agreement - Permissive - Version 2.0
@@ -3907,7 +3907,7 @@ CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ### ISC License
 
-Applies to: `rustls-webpki 0.103.9`
+Applies to: `rustls-webpki 0.103.17`
 
 ````text
 Except as otherwise noted, this project is licensed under the following
@@ -3953,7 +3953,7 @@ Applies to: `untrusted 0.9.0`
 
 ### MIT License
 
-Applies to: `adler2 2.0.1`, `anyhow 1.0.100`, `async-channel 2.5.0`, `async-executor 1.13.3`, `async-io 2.6.0`, `async-lock 3.4.2`, `async-process 2.5.0`, `async-recursion 1.1.1`, `async-signal 0.2.13`, `async-task 4.7.1`, `async-trait 0.1.89`, `atomic-waker 1.1.2`, `blocking 1.6.2`, `camino 1.2.2`, `cargo-platform 0.1.9`, `cargo_metadata 0.19.2`, `compass_data 0.0.7`, `concurrent-queue 2.5.0`, `displaydoc 0.2.5`, `dtoa 1.0.11`, `dyn-clone 1.0.20`, `endi 1.1.1`, `erased-serde 0.4.9`, `event-listener 5.4.1`, `event-listener-strategy 0.5.4`, `fastrand 2.3.0`, `futures-lite 2.6.1`, `hermit-abi 0.5.2`, `itoa 1.0.17`, `kuchikiki 0.8.8-speedreader`, `linux-raw-sys 0.11.0`, `num_enum 0.7.5`, `num_enum_derive 0.7.5`, `once_cell 1.21.3`, `ordered-stream 0.2.0`, `parking 2.2.1`, `pathdiff 0.2.3`, `pin-project-lite 0.2.16`, `piper 0.2.4`, `polling 3.11.0`, `proc-macro-crate 1.3.1`, `proc-macro-crate 2.0.2`, `proc-macro-crate 3.4.0`, `proc-macro2 1.0.105`, `quote 1.0.43`, `rustc-hash 2.1.1`, `rustix 1.1.3`, `rustversion 1.0.22`, `semver 1.0.27`, `serde 1.0.228`, `serde-untagged 0.1.9`, `serde_bytes 0.11.19`, `serde_core 1.0.228`, `serde_derive 1.0.228`, `serde_derive_internals 0.29.1`, `serde_json 1.0.149`, `serde_repr 0.1.20`, `servo_arc 0.2.0`, `simd_cesu8 1.2.0`, `syn 1.0.109`, `syn 2.0.114`, `syn 3.0.9`, `system-deps 6.2.2`, `thiserror 1.0.69`, `thiserror 2.0.21`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.21`, `typeid 1.0.3`, `unicode-ident 1.0.22`, `utf-8 0.7.6`, `wasi 0.11.1+wasi-snapshot-preview1`, `wasi 0.9.0+wasi-snapshot-preview1`, `wasm-streams 0.4.2`, `wasm-streams 0.5.0`, `wit-bindgen 0.46.0`, `x11 2.21.0`, `x11-dl 2.21.0`, `zmij 1.0.14`, `zvariant_utils 3.3.0`
+Applies to: `adler2 2.0.1`, `anyhow 1.0.105`, `async-channel 2.5.0`, `async-executor 1.13.3`, `async-io 2.6.0`, `async-lock 3.4.2`, `async-process 2.5.0`, `async-recursion 1.1.1`, `async-signal 0.2.13`, `async-task 4.7.1`, `async-trait 0.1.89`, `atomic-waker 1.1.2`, `blocking 1.6.2`, `camino 1.2.2`, `cargo-platform 0.1.9`, `cargo_metadata 0.19.2`, `compass_data 0.0.7`, `concurrent-queue 2.5.0`, `displaydoc 0.2.5`, `dtoa 1.0.11`, `dyn-clone 1.0.20`, `endi 1.1.1`, `erased-serde 0.4.9`, `event-listener 5.4.2`, `event-listener-strategy 0.5.4`, `fastrand 2.3.0`, `futures-lite 2.6.1`, `hermit-abi 0.5.2`, `itoa 1.0.17`, `kuchikiki 0.8.8-speedreader`, `linux-raw-sys 0.12.1`, `num_enum 0.7.5`, `num_enum_derive 0.7.5`, `once_cell 1.21.3`, `ordered-stream 0.2.0`, `parking 2.2.1`, `pathdiff 0.2.3`, `pin-project-lite 0.2.19`, `piper 0.2.4`, `polling 3.11.0`, `proc-macro-crate 1.3.1`, `proc-macro-crate 2.0.2`, `proc-macro-crate 3.4.0`, `proc-macro2 1.0.105`, `quote 1.0.43`, `rustc-hash 2.1.1`, `rustix 1.1.7`, `rustversion 1.0.22`, `semver 1.0.27`, `serde 1.0.228`, `serde-untagged 0.1.9`, `serde_bytes 0.11.19`, `serde_core 1.0.228`, `serde_derive 1.0.228`, `serde_derive_internals 0.29.1`, `serde_json 1.0.157`, `serde_repr 0.1.20`, `servo_arc 0.2.0`, `simd_cesu8 1.2.0`, `syn 1.0.109`, `syn 2.0.114`, `syn 3.0.9`, `system-deps 6.2.2`, `thiserror 1.0.69`, `thiserror 2.0.21`, `thiserror-impl 1.0.69`, `thiserror-impl 2.0.21`, `typeid 1.0.3`, `unicode-ident 1.0.22`, `utf-8 0.7.6`, `wasi 0.11.1+wasi-snapshot-preview1`, `wasi 0.9.0+wasi-snapshot-preview1`, `wasm-streams 0.4.2`, `wasm-streams 0.5.0`, `wit-bindgen 0.46.0`, `x11 2.21.0`, `x11-dl 2.21.0`, `zmij 1.0.14`, `zvariant_utils 4.2.1`
 
 ````text
 Permission is hereby granted, free of charge, to any
@@ -4436,7 +4436,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ### MIT License
 
-Applies to: `bytes 1.11.0`
+Applies to: `bytes 1.12.2`
 
 ````text
 Copyright (c) 2018 Carl Lerche
@@ -4468,7 +4468,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `cc 1.2.52`, `cfg-if 1.0.4`, `cmake 0.1.58`, `filetime 0.2.29`, `find-msvc-tools 0.1.7`, `jobserver 0.1.35`, `js-sys 0.3.107`, `openssl-probe 0.2.2`, `pkg-config 0.3.32`, `socket2 0.6.1`, `toml_datetime 0.6.3`, `wasm-bindgen 0.2.130`, `wasm-bindgen-futures 0.4.80`, `wasm-bindgen-macro 0.2.130`, `wasm-bindgen-macro-support 0.2.130`, `wasm-bindgen-shared 0.2.130`, `web-sys 0.3.107`
+Applies to: `cc 1.2.52`, `cfg-if 1.0.4`, `cmake 0.1.58`, `filetime 0.2.29`, `find-msvc-tools 0.1.7`, `jobserver 0.1.35`, `js-sys 0.3.107`, `openssl-probe 0.2.2`, `pkg-config 0.3.32`, `socket2 0.6.7`, `toml_datetime 0.6.3`, `wasm-bindgen 0.2.130`, `wasm-bindgen-futures 0.4.80`, `wasm-bindgen-macro 0.2.130`, `wasm-bindgen-macro-support 0.2.130`, `wasm-bindgen-shared 0.2.130`, `web-sys 0.3.107`
 
 ````text
 Copyright (c) 2014 Alex Crichton
@@ -4642,7 +4642,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `cookie 0.18.1`
+Applies to: `cookie 0.18.4`
 
 ````text
 Copyright (c) 2017 Sergio Benitez
@@ -4901,7 +4901,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `data-url 0.3.2`, `idna 1.1.0`, `percent-encoding 2.3.2`, `url 2.5.8`
+Applies to: `data-url 0.3.2`, `idna 1.1.0`, `percent-encoding 2.3.2`, `url 2.5.9`
 
 ````text
 Copyright (c) 2013-2025 The rust-url developers
@@ -4933,7 +4933,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `deranged 0.5.5`
+Applies to: `deranged 0.5.9`
 
 ````text
 Copyright (c) 2024 Jacob Pratt et al.
@@ -5339,7 +5339,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `field-offset 0.3.6`
+Applies to: `field-offset 0.3.8`
 
 ````text
 MIT License
@@ -5571,7 +5571,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `form_urlencoded 1.2.2`
+Applies to: `form_urlencoded 1.2.3`
 
 ````text
 Copyright (c) 2013-2016 The rust-url developers
@@ -5724,7 +5724,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `getrandom 0.1.16`, `rand 0.7.3`, `rand 0.8.5`, `rand_chacha 0.2.2`, `rand_chacha 0.3.1`, `rand_core 0.5.1`, `rand_core 0.6.4`
+Applies to: `getrandom 0.1.16`, `rand 0.7.3`, `rand 0.8.8`, `rand_chacha 0.2.2`, `rand_chacha 0.3.1`, `rand_core 0.5.1`, `rand_core 0.6.4`
 
 ````text
 Copyright 2018 Developers of the Rand project
@@ -5916,7 +5916,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `hashbrown 0.12.3`, `hashbrown 0.16.1`, `hashbrown 0.17.1`
+Applies to: `hashbrown 0.12.3`, `hashbrown 0.17.1`
 
 ````text
 Copyright (c) 2016 Amanieu d'Antras
@@ -6220,7 +6220,7 @@ THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `hyper-rustls 0.27.9`, `rustls 0.23.36`, `rustls-native-certs 0.8.5`
+Applies to: `hyper-rustls 0.27.9`, `rustls 0.23.49`, `rustls-native-certs 0.8.5`
 
 ````text
 Copyright (c) 2016 Joseph Birr-Pixton <jpixton@gmail.com>
@@ -6452,7 +6452,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `indexmap 1.9.3`, `indexmap 2.13.0`
+Applies to: `indexmap 1.9.3`, `indexmap 2.15.0`
 
 ````text
 Copyright (c) 2016--2017
@@ -6857,10 +6857,10 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `libc 0.2.180`
+Applies to: `libc 0.2.192`
 
 ````text
-Copyright (c) 2014-2020 The Rust Project Developers
+Copyright (c) The Rust Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -7065,7 +7065,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `memmap2 0.9.9`
+Applies to: `memmap2 0.9.12`
 
 ````text
 Copyright (c) 2020 Yevhenii Reizner
@@ -7210,7 +7210,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `mio 1.1.1`
+Applies to: `mio 1.2.6`
 
 ````text
 Copyright (c) 2014 Carl Lerche and other MIO contributors
@@ -7412,10 +7412,10 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `num-conv 0.1.0`
+Applies to: `num-conv 0.2.2`
 
 ````text
-Copyright (c) 2023 Jacob Pratt
+Copyright (c) Jacob Pratt
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -7587,7 +7587,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `plist 1.8.0`
+Applies to: `plist 1.11.1`
 
 ````text
 Copyright (c) 2015 Edward Barnard
@@ -7817,7 +7817,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `quick-xml 0.37.5`, `quick-xml 0.38.4`
+Applies to: `quick-xml 0.43.0`
 
 ````text
 The MIT License (MIT)
@@ -9103,7 +9103,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### MIT License
 
-Applies to: `time 0.3.45`, `time-core 0.1.7`, `time-macros 0.2.25`
+Applies to: `time 0.3.55`, `time-core 0.1.9`, `time-macros 0.2.32`
 
 ````text
 Copyright (c) Jacob Pratt et al.
@@ -9157,7 +9157,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `tokio 1.49.0`, `tokio-util 0.7.18`
+Applies to: `tokio 1.51.6`, `tokio-util 0.7.18`
 
 ````text
 MIT License
@@ -9935,7 +9935,7 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `winnow 0.5.40`, `winnow 0.7.14`
+Applies to: `winnow 0.5.40`, `winnow 0.7.14`, `winnow 1.0.5`
 
 ````text
 Permission is hereby granted, free of charge, to any person obtaining
@@ -10042,10 +10042,42 @@ SOFTWARE.
 
 ### MIT License
 
-Applies to: `zbus 5.13.1`, `zbus_macros 5.13.1`, `zbus_names 4.3.1`, `zvariant 5.9.1`, `zvariant_derive 5.9.1`
+Applies to: `zbus 5.19.2`, `zbus_macros 5.19.2`, `zbus_names 4.3.5`, `zvariant 5.15.2`, `zvariant_derive 5.15.1`
 
 ````text
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+````
+
+### MIT License
+
+Applies to: `zcheapstr 1.4.0`
+
+````text
+Copyright (c) 2026 Zeeshan Ali Khan & zcheapstr contributors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
