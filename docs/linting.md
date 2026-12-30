@@ -13,7 +13,7 @@ Run `cargo fmt` and `cargo clippy` locally before pushing (they're in the
 [Pre-Push Checklist](../CLAUDE.md)).
 
 `ipc-typegen` is in the lint command because `--all-targets` skips an example whose
-required feature is off, and `gen_ipc_types` is one (#288).
+required feature is off, and `gen_ipc_types` is one.
 
 ## Formatting: rustfmt scope and adoption
 

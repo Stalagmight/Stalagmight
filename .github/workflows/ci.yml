@@ -242,7 +242,7 @@ jobs:
           key: ${{ matrix.task }}
           save-if: ${{ github.event_name != 'pull_request' }}
       # `ipc-typegen` is what makes `--all-targets` reach the gen_ipc_types example:
-      # cargo skips an example whose required feature is off (#288).
+      # cargo skips an example whose required feature is off.
       - name: Clippy (deny-level lint gate)
         if: matrix.task == 'clippy'
         run: cargo clippy --workspace --manifest-path src-tauri/Cargo.toml --features telemetry,ipc-typegen --all-targets
