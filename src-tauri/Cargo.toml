@@ -40,7 +40,7 @@ license = "AGPL-3.0-or-later"
 # path dep stay declared on the packages that use them.
 [workspace.dependencies]
 serde = "1"
-serde_json = "1"
+serde_json = "1.0.157"
 rusqlite = "0.41"
 tracing = "0.1"
 tracing-subscriber = "0.3"
