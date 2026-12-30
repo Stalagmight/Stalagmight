@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import type { AdjustmentReport } from '../../types/ipc/AdjustmentReport';
 import { AlertTriangleIcon, FitToViewIcon, LockIcon } from '../common/icons';
+import { OfflineIndicator } from '../common/OfflineIndicator';
 import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
 import { formatDatumMetres } from '../../utils/zeroDatumPreview';
@@ -235,6 +236,11 @@ export function MapTopLeftOverlay({
 
       {adjustmentReport && <AdjustmentNotice report={adjustmentReport} />}
       </div>
+
+      {/* Offline / blocked-imagery indicator shares this top flex row so on
+          narrow maps the read-only notices shrink and wrap to its left instead
+          of being covered by an independent absolute badge (#671). */}
+      <OfflineIndicator className="pointer-events-auto ml-auto shrink-0 z-10" />
     </div>
   );
 }

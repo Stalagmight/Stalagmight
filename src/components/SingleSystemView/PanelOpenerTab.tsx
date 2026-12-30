@@ -16,6 +16,10 @@ interface PanelOpenerTabProps {
   /** Panel id used for test ids (`panel-tab-${id}` etc.). */
   testId: string;
   labels: { open: string; pin: string; unpin: string; close: string };
+  /** Show a small warning dot on the closed opener tab (e.g. un-uploaded SpeleoDB changes, #671). */
+  indicatorDot?: boolean;
+  /** Accessible explanation for the indicator dot. */
+  indicatorLabel?: string;
   /** Show the open-state controls while the panel is visually present (open OR
    *  sliding out), and only fall back to the opener label/arrow once fully
    *  minified - avoids the tab flickering its contents mid-transition. Defaults
@@ -46,6 +50,8 @@ export function PanelOpenerTab({
   closeArrow,
   testId,
   labels,
+  indicatorDot = false,
+  indicatorLabel,
   resizing = false,
   visuallyOpen,
   hovered = false,
@@ -94,19 +100,27 @@ export function PanelOpenerTab({
   ].join(' ');
 
   if (!open) {
+    const openLabel = indicatorDot && indicatorLabel ? `${labels.open} (${indicatorLabel})` : labels.open;
     return (
       <div className={box}>
         <button
           type="button"
           className={`flex items-center justify-center gap-1.5 ${vertical ? 'flex-col' : 'flex-row'} transition-colors`}
           onClick={reveal.openClick}
-          title={labels.open}
-          aria-label={labels.open}
+          title={openLabel}
+          aria-label={openLabel}
           data-testid={`panel-tab-${testId}`}
         >
           <span aria-hidden className="flex items-center justify-center">
             {openArrow}
           </span>
+          {indicatorDot && (
+            <span
+              className="w-2 h-2 rounded-full bg-warning-text shrink-0"
+              aria-hidden="true"
+              data-testid={`panel-tab-${testId}-indicator`}
+            />
+          )}
           {vertical && (
             // Hidden horizontal twin, measured to drive the vertical label's
             // length (see labelLen). Absolute so it never affects layout.
