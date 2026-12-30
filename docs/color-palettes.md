@@ -107,8 +107,12 @@ fails CI.
 
 ## Survey Issues colors
 
-The cog beside the Survey Issues legend (`IssueLegend.tsx` ->
-`colorScale/IssueScaleEditor.tsx`) has:
+The settings cog sits inside the **Survey Issues** legend. When **Errors**
+labels are on, the **?** button next to the cog shows or hides the abbreviation
+key. The key starts collapsed and closes when you turn the labels off.
+
+The cog opens the following controls (`IssueLegend.tsx` ->
+`colorScale/IssueScaleEditor.tsx`).
 
 - **Palette** - the same picker (`PaletteRow`, kind `issues`). Its theme entry is
   called **Default** and is the original green -> yellow -> red; with it
