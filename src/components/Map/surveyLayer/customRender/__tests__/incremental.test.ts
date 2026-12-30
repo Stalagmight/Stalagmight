@@ -670,7 +670,7 @@ describe('SurveyCustomController incremental apply', () => {
     expect(Array.from(dataOf(c).line.highlight).every((v) => v === 0)).toBe(true);
   });
 
-  it('line hover (level 2) and selection (level 1) merge with hover winning', () => {
+  it('line hover (level 2) and selection (level 1) merge to level 3', () => {
     const prev = pinnedSurvey();
     const c = new SurveyCustomController(makeFakeMap());
     c.sync(params(prev));
@@ -678,9 +678,9 @@ describe('SurveyCustomController incremental apply', () => {
     c.setLineSelect([2]);
     expect(Array.from(dataOf(c).line.highlight).some((v) => v === 1)).toBe(true);
     expect(Array.from(dataOf(c).line.highlight).some((v) => v === 2)).toBe(false);
-    // Hovering the SAME line promotes it to hover level (2); hover wins.
+    // Hovering the SAME line gives it the level of both.
     c.setLineHover([2]);
-    expect(Array.from(dataOf(c).line.highlight).some((v) => v === 2)).toBe(true);
+    expect(Array.from(dataOf(c).line.highlight).some((v) => v === 3)).toBe(true);
     expect(Array.from(dataOf(c).line.highlight).some((v) => v === 1)).toBe(false);
     // Full build with both sources set reproduces the merged levels byte-for-byte.
     const ref = new SurveyCustomController(makeFakeMap());

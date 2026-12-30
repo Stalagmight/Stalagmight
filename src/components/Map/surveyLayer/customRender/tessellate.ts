@@ -99,7 +99,7 @@ export interface LineBuffers {
    *  and re-uploads it, and drag-end zeroes it. All 4 verts of a segment share
    *  the flag so both triangles degenerate together. */
   hide: Float32Array;
-  /** Per-vertex highlight LEVEL (0 none, 1 selection, 2 hover). Drives line
+  /** Per-vertex highlight LEVEL (0 none, 1 selection, 2 hover, 3 both). Drives line
    *  emphasis under the custom layer: segment-hover (Move Segment tool,
    *  SurveyLayer.setHoveredSegment), single-line + panel-row hover
    *  (setHoveredLine) resolve to level 2; line selection (setSelectedLine)
@@ -147,7 +147,7 @@ export interface CircleBuffers {
    *  Circle counterpart of {@link LineBuffers.hide}: the drag-begin path marks a
    *  moving station hidden without omitting it from the buffers. */
   hide: Float32Array;
-  /** Per-vertex highlight LEVEL (0 none, 1 selection, 2 hover). Circle
+  /** Per-vertex highlight LEVEL (0 none, 1 selection, 2 hover, 3 both). Circle
    *  counterpart of {@link LineBuffers.highlight}: the shader enlarges highlighted
    *  stations by the matching stock feature-state radius bump (hover 1.5x,
    *  selection 1.25x). Rewritten in place on a hover/selection-set change. */

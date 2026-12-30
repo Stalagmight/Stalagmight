@@ -3057,6 +3057,53 @@ fn test_zoom_speed_write_path_clamps_rather_than_migrating() {
 }
 
 // ========================================================================
+// map.shot.selection_width: former default -> current one
+// ========================================================================
+
+/// The selection width in use after loading a `[map.shot]` table with the given
+/// extra lines, and after saving and loading that once more.
+fn selection_width_after_loads(edit: impl Fn(&mut toml::Table)) -> (f64, f64) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    Config::default().save_to_path(&path).unwrap();
+    let mut file: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+    edit(file["map"]["shot"].as_table_mut().unwrap());
+    std::fs::write(&path, toml::to_string(&file).unwrap()).unwrap();
+
+    let first = Config::load_from_path(&path).unwrap();
+    first.save_to_path(&path).unwrap();
+    let second = Config::load_from_path(&path).unwrap();
+    (
+        first.map.shot.selection_width,
+        second.map.shot.selection_width,
+    )
+}
+
+#[test]
+fn test_selection_width_still_at_the_former_default_follows_the_new_one() {
+    let widths = selection_width_after_loads(|shot| {
+        shot.remove("defaults_revision");
+        shot.insert("selection_width".into(), 3.0.into());
+    });
+    assert_eq!(widths, (5.0, 5.0));
+}
+
+#[test]
+fn test_chosen_selection_widths_are_kept() {
+    // Set under the former default.
+    let widths = selection_width_after_loads(|shot| {
+        shot.remove("defaults_revision");
+        shot.insert("selection_width".into(), 2.5.into());
+    });
+    assert_eq!(widths, (2.5, 2.5));
+    // The former default, picked in this build.
+    let widths = selection_width_after_loads(|shot| {
+        shot.insert("selection_width".into(), 3.0.into());
+    });
+    assert_eq!(widths, (3.0, 3.0));
+}
+
+// ========================================================================
 // Config.next_line_color Tests
 // ========================================================================
 

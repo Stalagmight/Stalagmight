@@ -42,7 +42,7 @@
 
 /**
  * Historical BAKED highlight multipliers (the stock feature-state size bumps the
- * deleted layers used): shot line hover 4/2 = 2x, selection 3/2 = 1.5x; station
+ * deleted layers used): shot line hover 4/2 = 2x, selection 5/2 = 2.5x; station
  * radius hover 6/4 = 1.5x, selection 5/4 = 1.25x. Now the FALLBACK when the config
  * sizes are unavailable (base width/radius non-positive, or the emphasized size
  * unset) - see {@link highlightSizeMul}. The live uniforms (`u_hover_width_mul`
@@ -80,7 +80,7 @@ export const SHOT_ALPHA_BY_KIND: Record<'Normal' | 'Jump' | 'Reference', number>
 export const glslFloat = (n: number): string => (Number.isInteger(n) ? `${n}.0` : String(n));
 
 export const DEFAULT_SHOT_HOVER_WIDTH_MUL = 2;
-export const DEFAULT_SHOT_SELECT_WIDTH_MUL = 1.5;
+export const DEFAULT_SHOT_SELECT_WIDTH_MUL = 2.5;
 export const DEFAULT_STATION_HOVER_SIZE_MUL = 1.5;
 export const DEFAULT_STATION_SELECT_SIZE_MUL = 1.25;
 
@@ -179,14 +179,15 @@ void main() {
   vec4 base = (a_endpoint < 0.5) ? pa : pb;
   // Line emphasis level carried in a_highlight: 2 = hover, 1 = selection,
   // 0 = none. Widen highlighted shots by the CONFIGURED width ratios (default
-  // hover_width/width = 4/2 = 2x, selection_width/width = 3/2 = 1.5x), passed as
+  // hover_width/width = 4/2 = 2x, selection_width/width = 5/2 = 2.5x), passed as
   // uniforms so map.shot.hover_width / selection_width config drive them (C2).
   // Segment-hover (Move Segment), single-line hover, and panel-row hover all
-  // resolve to level 2; line selection to level 1. When a line is both
-  // hovered and selected the controller merges to level 2 (hover wins), matching
-  // the stock paint case order (hover before selected). The fragment recomputes
-  // its outset from the same multiplier so the AA feather scales with the line.
-  float widthMul = (a_highlight > 1.5) ? u_hover_width_mul : ((a_highlight > 0.5) ? u_select_width_mul : 1.0);
+  // resolve to level 2; line selection to level 1. A line that is both (level 3)
+  // takes the wider of the two, so a hover never thins a selected line. The
+  // fragment recomputes its outset from the same multiplier so the AA feather
+  // scales with the line.
+  float hoverMul = (a_highlight > 2.5) ? max(u_hover_width_mul, u_select_width_mul) : u_hover_width_mul;
+  float widthMul = (a_highlight > 1.5) ? hoverMul : ((a_highlight > 0.5) ? u_select_width_mul : 1.0);
   float outset = u_half_width * widthMul + u_aa;
   // Round caps: extrude by outset ALONG the segment past each endpoint (A verts
   // backward, B verts forward) in addition to the perpendicular width offset, so
