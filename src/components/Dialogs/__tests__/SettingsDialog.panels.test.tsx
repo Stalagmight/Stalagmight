@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { rebasePanelFields } from '../SettingsDialog';
-import type { PanelsConfig } from '../../../types/config';
+import { defaultConfig, type PanelsConfig } from '../../../types/config';
 
 const BASE: PanelsConfig = {
+  ...defaultConfig.panels,
   sections_panel_width: 240,
   detail_panel_width: 320,
   data_table_height: 220,
