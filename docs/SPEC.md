@@ -1559,7 +1559,7 @@ it is focused, show it whole.
 #### 6.3.5 Data Workspace Lines Filter (#923)
 
 The **Lines** button of the Data workspace's toolbar (`Alt+L` from anywhere in
-Data but a text field) filters the table by Section and by line. Its menu is a
+Data but a text field, also in place of an open menu) filters the table by Section and by line. Its menu is a
 search box over "All lines" and a checklist of the Sections - closed at first,
 their lines inside, a mixed checkbox when only some are on - then **Unassigned**,
 listed even when it is empty. A project without Sections gets the flat list of

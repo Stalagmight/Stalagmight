@@ -9,7 +9,7 @@
  * closure map).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 
 vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn().mockResolvedValue({}) }));
@@ -59,5 +59,23 @@ describe('DisplayMenu groups per mode', () => {
     await openIn('plan', 'closureAdjusted');
     expect(screen.queryByTestId('display-color-section')).toBeNull();
     expect(screen.queryByTestId('geometry-mode-measured')).toBeNull();
+  });
+});
+
+describe('Escape in the Display menu', () => {
+  it('closes the menu and is taken, so nothing behind it answers too', async () => {
+    await openIn('data');
+    expect(screen.getByTestId('display-menu')).toHaveAttribute('data-dropdown-open');
+    // fireEvent returns false for a prevented event.
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(false);
+    expect(screen.queryByTestId('display-menu')).toBeNull();
+  });
+
+  it('is left to a dialog that opened over it', async () => {
+    await openIn('data');
+    act(() => useUIStore.setState({ activeDialog: 'settings' }));
+    expect(screen.getByTestId('display-menu')).not.toHaveAttribute('data-dropdown-open');
+    expect(fireEvent.keyDown(document.body, { key: 'Escape' })).toBe(true);
+    act(() => useUIStore.setState({ activeDialog: null }));
   });
 });

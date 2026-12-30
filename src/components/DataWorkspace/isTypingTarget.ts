@@ -7,3 +7,10 @@ export function isTypingTarget(target: EventTarget | null): boolean {
     (target instanceof HTMLElement && target.isContentEditable)
   );
 }
+
+const NOT_TEXT = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);
+
+/** The key would go into the target as text. A checkbox or a radio is a field, but takes none. */
+export function takesText(target: EventTarget | null): boolean {
+  return isTypingTarget(target) && !(target instanceof HTMLInputElement && NOT_TEXT.has(target.type));
+}

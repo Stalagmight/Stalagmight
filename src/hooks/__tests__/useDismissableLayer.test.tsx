@@ -1,6 +1,7 @@
-import { renderHook } from '@testing-library/react';
+import { cleanup, renderHook } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
 import type { RefObject } from 'react';
+import { dismissExclusiveLayers, exclusiveLayerOpen } from '../exclusiveLayers';
 import { useDismissableLayer } from '../useDismissableLayer';
 
 /**
@@ -207,5 +208,144 @@ describe('useDismissableLayer', () => {
     window.dispatchEvent(new Event('resize'));
     document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
     expect(onDismiss).not.toHaveBeenCalled();
+  });
+});
+
+describe('exclusive layers', () => {
+  /** A trigger and its portaled surface; `host` holds the trigger. */
+  function layer(host: HTMLElement = document.body, { exclusive = true, cursor = false } = {}) {
+    const trigger = document.createElement('button');
+    const surface = document.createElement('div');
+    surface.tabIndex = -1;
+    host.appendChild(trigger);
+    document.body.appendChild(surface);
+    const onDismiss = vi.fn();
+    const contains = cursor ? [ref(surface)] : [ref(trigger), ref(surface)];
+    const view = renderHook(
+      ({ open }) => useDismissableLayer({ open, onDismiss, contains, exclusive, ...(cursor ? {} : { trigger: contains[0]! }) }),
+      { initialProps: { open: false } },
+    );
+    return { trigger, surface, onDismiss, open: () => view.rerender({ open: true }), close: () => view.rerender({ open: false }) };
+  }
+  const press = (el: HTMLElement) => el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+
+  afterEach(() => {
+    cleanup();
+    document.body.replaceChildren();
+  });
+
+  it('opening one dismisses the others, with no press on the page', () => {
+    const [a, b, row] = [layer(), layer(), layer(document.body, { cursor: true })];
+    a.open();
+    b.open();
+    expect(a.onDismiss).toHaveBeenCalledTimes(1);
+    expect(b.onDismiss).not.toHaveBeenCalled();
+    a.close();
+    row.open();
+    expect(b.onDismiss).toHaveBeenCalledTimes(1);
+    b.close();
+    a.open();
+    expect(row.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves closed layers and those that did not opt in alone', () => {
+    const pinned = layer(document.body, { exclusive: false });
+    const closed = layer();
+    const a = layer();
+    pinned.open();
+    closed.open();
+    closed.close();
+    a.open();
+    expect(pinned.onDismiss).not.toHaveBeenCalled();
+    expect(closed.onDismiss).not.toHaveBeenCalled();
+    // A panel that did not opt in closes nothing either.
+    pinned.close();
+    pinned.open();
+    expect(a.onDismiss).not.toHaveBeenCalled();
+  });
+
+  it('keeps every host of a nested layer, and closes its sibling', () => {
+    const menu = layer();
+    const column = layer(menu.surface);
+    const operator = layer(menu.surface);
+    const deep = layer(operator.surface);
+    menu.open();
+    column.open();
+    operator.open();
+    expect(column.onDismiss).toHaveBeenCalledTimes(1);
+    column.close();
+    deep.open();
+    expect(menu.onDismiss).not.toHaveBeenCalled();
+    expect(operator.onDismiss).not.toHaveBeenCalled();
+    // A menu elsewhere closes the whole chain.
+    layer().open();
+    for (const l of [menu, operator, deep]) l.close();
+    expect(menu.onDismiss).toHaveBeenCalledTimes(1);
+    expect(operator.onDismiss).toHaveBeenCalledTimes(1);
+    expect(deep.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('a press in a nested surface is inside its hosts, outside its sibling', () => {
+    const menu = layer();
+    const column = layer(menu.surface);
+    // Not in any listbox, as the search field of a Select.
+    const search = document.createElement('input');
+    column.surface.appendChild(search);
+    menu.open();
+    column.open();
+    press(search);
+    expect(menu.onDismiss).not.toHaveBeenCalled();
+    expect(column.onDismiss).not.toHaveBeenCalled();
+    press(menu.surface);
+    expect(menu.onDismiss).not.toHaveBeenCalled();
+    expect(column.onDismiss).toHaveBeenCalledTimes(1);
+    press(document.body);
+    expect(menu.onDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the keyboard of a closed surface to the new trigger, and takes it from nowhere else', () => {
+    const grid = document.createElement('div');
+    grid.tabIndex = 0;
+    document.body.appendChild(grid);
+    const row = layer(document.body, { cursor: true });
+    // As the grid does: its menu gives the keyboard back to it.
+    row.onDismiss.mockImplementation(() => grid.focus());
+    const [a, b] = [layer(), layer()];
+    row.open();
+    row.surface.focus();
+    a.open();
+    row.close();
+    expect(document.activeElement).toBe(a.trigger);
+    grid.focus();
+    b.open();
+    expect(document.activeElement).toBe(grid);
+  });
+
+  it('closing them all gives the place the keyboard has afterwards', () => {
+    const grid = document.createElement('div');
+    grid.tabIndex = 0;
+    document.body.appendChild(grid);
+    const menu = layer();
+    const nested = layer(menu.surface);
+    const row = layer(document.body, { cursor: true });
+    row.onDismiss.mockImplementation(() => grid.focus());
+    expect(exclusiveLayerOpen()).toBe(false);
+    menu.open();
+    nested.open();
+    expect(exclusiveLayerOpen()).toBe(true);
+    // From the nested surface or its trigger: out to the host's own trigger.
+    for (const from of [nested.surface, nested.trigger, menu.surface, menu.trigger]) {
+      from.focus();
+      expect(dismissExclusiveLayers()).toBe(menu.trigger);
+    }
+    // From elsewhere: there.
+    grid.focus();
+    expect(dismissExclusiveLayers()).toBe(grid);
+    nested.close();
+    menu.close();
+    // From a menu pinned to the cursor: where it hands the keyboard back.
+    row.open();
+    row.surface.focus();
+    expect(dismissExclusiveLayers()).toBe(grid);
   });
 });

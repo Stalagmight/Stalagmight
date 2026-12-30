@@ -8,7 +8,7 @@
  * match under the 'all' / 'custom' column scope) is already hidden, so "Hide"
  * would do nothing; it offers to narrow the search scope instead.
  */
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { useDataWorkspaceStore } from './store';
@@ -59,7 +59,14 @@ export function DataHeaderMenu({
     if (x + r.width > window.innerWidth) x = Math.max(4, x - r.width);
     setPos({ x, y });
   }, [menu]);
-  useDismissableLayer({ open: true, onDismiss: onClose, contains: [ref], anchorScope, survivesUnrelatedScroll: true });
+  const close = useCallback(() => {
+    // A pressed entry took the keyboard: it must not be lost with the menu.
+    if (ref.current?.contains(document.activeElement)) {
+      anchorScope.current?.querySelector<HTMLElement>('[role="grid"]')?.focus({ preventScroll: true });
+    }
+    onClose();
+  }, [onClose, anchorScope]);
+  useDismissableLayer({ open: true, onDismiss: close, contains: [ref], anchorScope, survivesUnrelatedScroll: true, exclusive: true });
   // The keyboard stays in the grid, where Escape gives a new shot up: the key is
   // taken before the grid sees it.
   useEffect(() => {
@@ -67,11 +74,11 @@ export function DataHeaderMenu({
       if (e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
-      onClose();
+      close();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [onClose]);
+  }, [close]);
 
   const key = menu.colKey;
   const name = t(`dataWorkspace.columns.${key}`);
@@ -156,7 +163,7 @@ export function DataHeaderMenu({
             className="block w-full rounded px-2 py-0.5 text-left hover:bg-accent-10 disabled:opacity-50 disabled:hover:bg-transparent"
             onClick={() => {
               item.onClick();
-              onClose();
+              close();
             }}
             data-testid={`data-header-menu-${item.id}`}
           >

@@ -204,10 +204,62 @@ describe('Lines menu: keyboard', () => {
     fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
     act(() => useUIStore.setState({ activeDialog: null, appMode: 'survey' }));
     fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
-    // Nor on top of another menu.
-    act(() => useUIStore.setState({ appMode: 'data' }));
-    fireEvent.click(screen.getByTestId('data-view-button'));
-    fireEvent.keyDown(from, { key: 'l', code: 'KeyL', altKey: true });
+    expect(screen.queryByTestId('data-lines-menu')).toBeNull();
+  });
+
+  it('Alt+L takes the place of an open menu; Escape goes back to its button', () => {
+    render(<Harness model={model()} />);
+    const view = screen.getByTestId('data-view-button');
+    view.focus();
+    fireEvent.click(view);
+    fireEvent.keyDown(view, { key: 'l', code: 'KeyL', altKey: true });
+    expect(screen.queryByTestId('data-view-menu')).toBeNull();
+    expect(search()).toHaveFocus();
+    // Pressed again it is a character of the search, and changes nothing.
+    fireEvent.keyDown(search(), { key: 'l', code: 'KeyL', altKey: true });
+    expect(search()).toHaveFocus();
+    press('Escape');
+    expect(screen.queryByTestId('data-lines-menu')).toBeNull();
+    expect(view).toHaveFocus();
+  });
+
+  it.each([
+    ['a checkbox', 'data-columns-button', 'data-columns-col-length'],
+    ['a radio', 'data-tint-button', 'data-tint-depth'],
+    ['a button', 'data-view-button', 'data-view-collapse-all'],
+    ['a list inside it', 'data-filter-button', 'data-filter-add-op'],
+  ])('Alt+L from %s of an open menu; Escape goes back to the button of that menu', (_, button, inside) => {
+    render(<Harness model={model()} />);
+    fireEvent.click(screen.getByTestId(button));
+    const at = screen.getByTestId(inside);
+    at.focus();
+    expect(at).toHaveFocus();
+    fireEvent.keyDown(at, { key: 'l', code: 'KeyL', altKey: true });
+    expect(at).not.toBeInTheDocument();
+    expect(search()).toHaveFocus();
+    press('Escape');
+    expect(screen.queryByTestId('data-lines-menu')).toBeNull();
+    expect(screen.getByTestId(button)).toHaveFocus();
+  });
+
+  it('Alt+L stays a character in a text field of an open menu', () => {
+    render(<Harness model={model()} />);
+    fireEvent.click(screen.getByTestId('data-filter-button'));
+    const value = screen.getByTestId('data-filter-add-value');
+    value.focus();
+    fireEvent.keyDown(value, { key: 'l', code: 'KeyL', altKey: true });
+    expect(screen.queryByTestId('data-lines-menu')).toBeNull();
+    expect(value).toHaveFocus();
+  });
+
+  it('Alt+L waits for a dropdown it would not close', () => {
+    render(
+      <>
+        <div data-dropdown-open />
+        <Harness model={model()} />
+      </>,
+    );
+    fireEvent.keyDown(document.body, { key: 'l', code: 'KeyL', altKey: true });
     expect(screen.queryByTestId('data-lines-menu')).toBeNull();
   });
 
