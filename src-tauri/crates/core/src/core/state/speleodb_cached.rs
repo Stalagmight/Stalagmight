@@ -294,6 +294,21 @@ pub(super) fn forget_removed_copy(copy: &Path) {
     }
 }
 
+/// Whether a plain file inside a cache directory whose `project.stalx` is
+/// absent is a recognized disposable cache leftover (owner metadata, SQLite
+/// sidecars, or staged `.tmp` files). Retained dive plans (`*.plnx`) and any
+/// other files return `false` and are preserved.
+fn is_disposable_cache_debris(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        OWNER_FILE
+            | "owner.json.tmp"
+            | "project.stalx-wal"
+            | "project.stalx-shm"
+            | "project.stalx-journal"
+    ) || file_name.ends_with(".tmp")
+}
+
 /// Whether `root/<project_id>` is something other than a directory of the cache:
 /// a symlink (to one of the user's own folders, say), a file, or an entry that
 /// cannot be examined. Removing the copy "inside" it would reach whatever it points
@@ -480,10 +495,11 @@ impl AppState {
             Removal::Unlinked => CommandResult::failure(UNLINKED_REFUSAL.to_owned()),
             Removal::NotACacheDir => CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned()),
             Removal::Debris => {
-                // No `.stalx` copy exists inside this cache folder: clean up the
-                // leftover folder without probing or releasing any server lock.
-                self.remove_cached_copy_files(root, project_id)
-                    .unwrap_or_else(|| CommandResult::failure(REMOVE_OPEN_REFUSAL.to_owned()))
+                // No `.stalx` copy exists inside this cache folder: remove only
+                // recognized disposable cache leftovers (preserving retained
+                // dive plans and unexpected files) without probing server locks.
+                let _ = self.clean_debris_cache_dir(root, project_id);
+                CommandResult::success()
             }
             Removal::Allowed => {
                 tracing::info!(
@@ -581,13 +597,12 @@ impl AppState {
                 // Not on the listing the confirmation was built from (see the doc).
                 Removal::Unlinked | Removal::NotACacheDir => not_listed += 1,
                 // A cache folder with no `.stalx` is debris, not a cached copy:
-                // clean it up silently without inflating `report.removed` or
-                // probing locks for a project that was never listed.
+                // remove only recognized disposable leftovers (preserving
+                // retained dive plans and unexpected files) without inflating
+                // `report.removed` or probing locks for an unlisted project.
                 Removal::Debris => {
-                    if let Some(result) = self.remove_cached_copy_files(root, &id) {
-                        if result.success {
-                            debris_cleaned += 1;
-                        }
+                    if self.clean_debris_cache_dir(root, &id) {
+                        debris_cleaned += 1;
                     }
                 }
                 Removal::Allowed => {
@@ -861,6 +876,54 @@ impl AppState {
                 LockHandBack::Released
             }
             Err(e) => LockHandBack::Unknown(e.user_reason()),
+        }
+    }
+
+    /// Clean recognized disposable leftovers from a cache directory whose
+    /// `project.stalx` is absent, removing the directory ONLY if it ends up
+    /// empty. Retained dive plans (`*.plnx`) and any unexpected files or
+    /// subdirectories are preserved untouched.
+    ///
+    /// Serialized under the `project` mutex and revalidated immediately before
+    /// deleting anything, so a survey that reappears or a symlink planted in
+    /// the folder's place is never touched.
+    pub(super) fn clean_debris_cache_dir(&self, root: &Path, project_id: &str) -> bool {
+        let Ok(_project_guard) = self.project.lock() else {
+            return false;
+        };
+        if cache_dir_is_foreign(root, project_id) {
+            return false;
+        }
+        let path = cache_path_in(root, project_id);
+        if !matches!(read_cached_link(&path), CachedLink::Absent) {
+            return false;
+        }
+        let dir = root.join(project_id);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return false;
+        };
+        let mut removed_any = false;
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            if is_disposable_cache_debris(&name) && std::fs::remove_file(&entry_path).is_ok() {
+                removed_any = true;
+            }
+        }
+        // Only remove the directory if it is now completely empty (never
+        // `remove_dir_all`, so retained `.plnx` dive plans or unexpected files
+        // always survive).
+        match std::fs::remove_dir(&dir) {
+            Ok(()) => true,
+            Err(_) => removed_any,
         }
     }
 

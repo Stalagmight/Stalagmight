@@ -1427,6 +1427,68 @@ fn purge_cleans_debris_folders_without_counting_or_probing_them() {
 }
 
 #[test]
+fn purge_debris_preserves_retained_dive_plans_and_unexpected_files() {
+    crate::test_helpers::with_isolated_config(|| {
+        let (url, seen) = loopback(held_by_me_until_released);
+        let temp = tempfile::tempdir().expect("temp");
+        // Cache folder with absent `project.stalx`, disposable debris, a
+        // retained `.plnx` dive plan, and an unexpected user file.
+        let dir = temp.path().join(ELSEWHERE);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let plan_path = dir.join("project.plnx");
+        let note_path = dir.join("user-notes.txt");
+        let tmp_path = dir.join("leftover.tmp");
+        let wal_path = dir.join("project.stalx-wal");
+        std::fs::write(&plan_path, b"dive-plan-data").expect("write plan");
+        std::fs::write(&note_path, b"keep me").expect("write note");
+        std::fs::write(&tmp_path, b"disposable").expect("write tmp");
+        std::fs::write(&wal_path, b"disposable-wal").expect("write wal");
+
+        let state = AppState::new().expect("state");
+        sign_in(&state, &url, ME);
+
+        let report = state.speleodb_purge_cached_copies_in(temp.path(), false);
+        assert_eq!(report.removed, 0, "{report:?}");
+        assert!(report.locks_unchecked.is_empty(), "{report:?}");
+        assert!(seen.lock().expect("log").is_empty());
+
+        // Disposable leftovers are gone, while retained dive plans and
+        // unexpected files survive intact.
+        assert!(!tmp_path.exists(), "tmp debris should be removed");
+        assert!(!wal_path.exists(), "wal debris should be removed");
+        assert_eq!(
+            std::fs::read(&plan_path).expect("plan must survive"),
+            b"dive-plan-data"
+        );
+        assert_eq!(
+            std::fs::read(&note_path).expect("unexpected file must survive"),
+            b"keep me"
+        );
+    });
+}
+
+#[test]
+fn clean_debris_aborts_if_survey_reappears_before_cleanup() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().join(ELSEWHERE);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let survey = dir.join("project.stalx");
+        let tmp_path = dir.join("leftover.tmp");
+        std::fs::write(&survey, b"reappeared-survey").expect("write survey");
+        std::fs::write(&tmp_path, b"tmp").expect("write tmp");
+
+        let state = AppState::new().expect("state");
+        assert!(
+            !state.clean_debris_cache_dir(temp.path(), ELSEWHERE),
+            "cleanup must abort when project.stalx is present"
+        );
+        assert!(survey.exists(), "reappeared survey must remain untouched");
+        assert!(tmp_path.exists(), "nothing should be removed once aborted");
+    });
+}
+
+#[test]
 fn other_owner_on_another_server_names_the_server_too() {
     crate::test_helpers::with_isolated_config(|| {
         let temp = tempfile::tempdir().expect("temp");
