@@ -1541,6 +1541,28 @@ describe('Back to Data, map pane header and Open in Data', () => {
     expect(useDataWorkspaceStore.getState().returnToData).toBeNull();
   });
 
+  it('hides while placement mode is active without dropping returnToData', () => {
+    useUIStore.setState({ appMode: 'survey', placementMode: null });
+    useDataWorkspaceStore.setState({ returnToData: { rowKey: 'st:1:1' } });
+    render(<BackToDataChip />);
+    expect(screen.getByTestId('back-to-data-chip')).toBeInTheDocument();
+    act(() => {
+      useUIStore.setState({
+        placementMode: {
+          lineData: { name: 'Line 1', shots: [] } as never,
+          alignStationIndex: 0,
+          cursorPosition: null,
+          snappedToStation: null,
+          purpose: 'pick-start',
+        },
+      });
+    });
+    expect(screen.queryByTestId('back-to-data-chip')).toBeNull();
+    expect(useDataWorkspaceStore.getState().returnToData).toEqual({ rowKey: 'st:1:1' });
+    act(() => useUIStore.setState({ placementMode: null }));
+    expect(screen.getByTestId('back-to-data-chip')).toBeInTheDocument();
+  });
+
   it('map pane header toggles follow, opens the active row in Survey and closes', () => {
     useDataWorkspaceStore.setState({ mapPaneOpen: true, activeRowKey: 'st:2:1' });
     render(<DataMapPaneHeader />);

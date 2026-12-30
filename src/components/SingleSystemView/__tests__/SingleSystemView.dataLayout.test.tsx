@@ -179,6 +179,25 @@ describe('SingleSystemView in Data', () => {
     expect(screen.getByTestId('back-to-data-chip-stub')).toBeInTheDocument();
   });
 
+  it('hides BackToDataChip while placement mode is active in Survey', () => {
+    render(<SingleSystemView />);
+    expect(screen.getByTestId('back-to-data-chip-stub')).toBeInTheDocument();
+    act(() => {
+      useUIStore.setState({
+        placementMode: {
+          lineData: { name: 'Line 1', shots: [] } as never,
+          alignStationIndex: 0,
+          cursorPosition: null,
+          snappedToStation: null,
+          purpose: 'pick-start',
+        },
+      });
+    });
+    expect(screen.queryByTestId('back-to-data-chip-stub')).toBeNull();
+    act(() => useUIStore.setState({ placementMode: null }));
+    expect(screen.getByTestId('back-to-data-chip-stub')).toBeInTheDocument();
+  });
+
   it('Data renders the workspace over the map and neither dock', () => {
     useUIStore.setState({ appMode: 'data' });
     render(<SingleSystemView />);

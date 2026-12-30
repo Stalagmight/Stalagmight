@@ -9,7 +9,7 @@ import '../../i18n';
 import { surveyDataFromLegacy } from '../../types/survey-data';
 import { LINES, STATIONS } from '../../components/DataWorkspace/__tests__/dataFixtures';
 import { makeData, type LineSeed } from '../../components/DataWorkspace/model/__tests__/fixtures';
-import { searchStations, stationIndexOf } from '../stationSearch';
+import { searchStations, stationById, stationByRef, stationIndexOf } from '../stationSearch';
 
 const traverses: LineSeed[] = [2, 12, 21, 23].map((n) => ({
   id: n,
@@ -132,5 +132,31 @@ describe('stationIndexOf', () => {
   it('gives the depth the table shows and is built once', () => {
     expect(stations.byId.get(14)).toMatchObject({ name: '4', depth: 2 });
     expect(stationIndexOf(survey, LINES)).toBe(stations);
+  });
+
+  it('resolves any StationRef to its physical node, keeping loop-closure ends distinct from their kept end', () => {
+    expect(stationByRef(stations, { line_id: 1, station_index: 2 })).toMatchObject({ id: 12, lineId: 1, name: '2' });
+    // Branch B station 0 is a foreign slot sharing the same physical node as Main / 2 (#12).
+    expect(stationByRef(stations, { line_id: 2, station_index: 0 })).toMatchObject({
+      id: 12,
+      ref: { line_id: 1, station_index: 2 },
+      lineId: 1,
+      name: '2',
+    });
+    // Loop-closure end 3:3 displays Main / 4 (#14) but is a separate physical node (#33 at depth 4.5).
+    const loopEnd = stationByRef(stations, { line_id: 3, station_index: 3 });
+    expect(loopEnd).toMatchObject({
+      id: 33,
+      shownId: 14,
+      loopEndLineName: 'Downstream sump 1A',
+      ref: { line_id: 3, station_index: 3 },
+      lineId: 1,
+      lineName: 'Main',
+      name: '4',
+      depth: 4.5,
+    });
+    expect(stationById(stations, 33)).toBe(loopEnd);
+    expect(stationById(stations, 14)).toMatchObject({ id: 14, ref: { line_id: 1, station_index: 4 }, depth: 2 });
+    expect(stationByRef(stations, { line_id: 999, station_index: 0 })).toBeUndefined();
   });
 });

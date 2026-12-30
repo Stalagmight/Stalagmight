@@ -183,7 +183,9 @@ test.describe('Adding a line from Data', () => {
     const list = page.getByTestId('line-start-list');
     await expect(list.getByRole('option')).toHaveText([
       /Traverse 23 \/ 0.*same depth/, /Traverse 23 \/ 1/, /Traverse 23 \/ 2/, /Traverse 23 \/ 3/,
-      'Not joined - near the map center', 'Choose on the map...',
+      'Pick start on map now...',
+      'Not joined - near the map center',
+      'Place line on map after entering shots...',
     ]);
     for (const key of ['ArrowDown', 'ArrowDown', 'ArrowDown', 'Enter']) await page.keyboard.press(key);
     await expect(page.getByTestId('line-start-input')).toHaveValue('Traverse 23 / 2');
@@ -237,7 +239,7 @@ test.describe('Adding a line from Data', () => {
     expect(await appMode(page)).toBe('data');
     await expect(page.getByTestId('line-name-input')).toHaveValue('Drift');
     await expect(page.getByTestId('new-line-cell-0-length')).toContainText('8');
-    await expect(page.getByTestId('line-start-input')).toHaveValue('Choose on the map...');
+    await expect(page.getByTestId('line-start-input')).toHaveValue('Place line on map after entering shots...');
     expect(await createCalls(page)).toEqual([]);
 
     await page.getByRole('button', { name: 'Place on map...' }).click();
@@ -271,27 +273,59 @@ test.describe('Adding a line from Data', () => {
     await expect(page.getByTestId('import-line-section-select')).toHaveText('No section');
   });
 
-  test('from Survey the map comes first, and the new line stays in Survey', async ({ page }) => {
+  test('from Survey: unanswered initially, supports immediate start picking and deferred placement', async ({ page }) => {
     await start(page, [lineSeed('Main')]);
     const main = (await lineId(page, 'Main'))!;
     await page.getByTestId('sections-add-button').click();
-    await typeLine(page, 'Snapped');
-    await expect(page.getByTestId('line-start-input')).toHaveValue('Choose on the map...');
-    await expect(page.getByTestId('line-start-note')).toHaveText('Next: click where it starts on the map.');
-    await page.getByRole('button', { name: 'Place on map...' }).click();
+    await expect(page.getByTestId('line-start-input')).toHaveValue('');
+
+    // Pick start on map immediately with zero shots entered.
+    await page.getByTestId('line-start-pick-map').click();
+    const banner = page.getByTestId('placement-mode-indicator');
+    await expect(banner).toContainText('Pick start for Line 1: click a station or point on the map.');
+    await expect(banner).toContainText('Back to the form');
     await page.evaluate((ref) => {
       const ui = (window as unknown as E2E).__E2E_TEST__.uiStore.getState();
       ui.updatePlacementCursor({ x: 30, y: 0, z: 0 });
       ui.updatePlacementSnap(ref);
     }, { line_id: main, station_index: 3 });
     await expect(page.getByTestId('placement-snap-target')).toContainText('click to join');
-    await expect(page.getByTestId('placement-snap-target')).toContainText('Main');
     await drop(page, { x: 30, y: 0 }, { line_id: main, station_index: 3 });
+
+    await expect(page.getByTestId('import-line-dialog')).toBeVisible();
+    await expect(page.getByTestId('line-start-input')).toHaveValue('Main / 3');
+    await typeLine(page, 'Snapped');
+    await page.getByTestId('import-line-create').click();
+
     await expect.poll(() => lineId(page, 'Snapped')).toBeDefined();
     await expect(page.getByTestId('placement-mode-indicator')).toHaveCount(0);
     expect(await appMode(page)).toBe('survey');
     expect(await createCalls(page)).toMatchObject([
       { command: 'create_line_and_merge', args: { targetStation: { line_id: main, station_index: 3 } } },
+    ]);
+
+    // Deferred full-footprint placement from Survey still snaps and stays in Survey.
+    await page.getByTestId('sections-add-button').click();
+    await typeLine(page, 'Deferred Snapped');
+    await page.getByTestId('line-start-field').click();
+    await page.getByTestId('line-start-map').click();
+    await expect(page.getByTestId('line-start-input')).toHaveValue('Place line on map after entering shots...');
+    await expect(page.getByTestId('line-start-note')).toHaveText('Next: click where it starts on the map.');
+    await page.getByRole('button', { name: 'Place on map...' }).click();
+    await expect(banner).toContainText('Place Deferred Snapped: click a station to join it, or open space.');
+    await page.evaluate((ref) => {
+      const ui = (window as unknown as E2E).__E2E_TEST__.uiStore.getState();
+      ui.updatePlacementCursor({ x: 20, y: 0, z: 0 });
+      ui.updatePlacementSnap(ref);
+    }, { line_id: main, station_index: 2 });
+    await expect(page.getByTestId('placement-snap-target')).toContainText('click to join');
+    await drop(page, { x: 20, y: 0 }, { line_id: main, station_index: 2 });
+    await expect.poll(() => lineId(page, 'Deferred Snapped')).toBeDefined();
+    await expect(page.getByTestId('placement-mode-indicator')).toHaveCount(0);
+    expect(await appMode(page)).toBe('survey');
+    expect(await createCalls(page)).toMatchObject([
+      { command: 'create_line_and_merge', args: { name: 'Snapped', targetStation: { line_id: main, station_index: 3 } } },
+      { command: 'create_line_and_merge', args: { name: 'Deferred Snapped', targetStation: { line_id: main, station_index: 2 } } },
     ]);
   });
 });

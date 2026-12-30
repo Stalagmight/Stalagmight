@@ -874,8 +874,9 @@ export default function SingleSystemView() {
             <ErrorBoundary panelName="Map">
               <MapCanvas />
             </ErrorBoundary>
-            {/* After "Open in Survey" from Data: the way back to the same table row. */}
-            {appMode === 'survey' && <BackToDataChip />}
+            {/* After "Open in Survey" from Data: the way back to the same table row.
+                Hidden during placement so clicking it cannot abandon placement mode. */}
+            {appMode === 'survey' && !placementModeActive && <BackToDataChip />}
             {/* Esri requires the imagery's source names to stay visible for as
                 long as the imagery is drawn, so this tracks the satellite layer
                 rather than the map. Mounted here rather than inside MapCanvas,
