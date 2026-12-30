@@ -22,6 +22,7 @@ import { decimalsOf, fmt } from './model/ctx';
 import { stationRefKey } from './model/links';
 import { itemsHit, linkItemLabel, type LinkItem } from './model/linkItems';
 import { dataRowPart } from './dataTestIds';
+import { matchClass } from './matchClass';
 import { LinkChipRow, type LinkChip } from './LinkChipRow';
 import { LinkPartnerPill } from './LinkPartnerPill';
 import type { DataNav } from './useDataNavigation';
@@ -36,9 +37,6 @@ export function linkMatchState(items: readonly LinkItem[], marks: CellMarks | un
   if (!marks) return { hit: new Set(), current: new Set() };
   return { hit: itemsHit(items, marks.ranges), current: marks.current ? itemsHit(items, [marks.current]) : new Set() };
 }
-
-export const matchClass = (on: boolean, current: boolean): string =>
-  on ? (current ? ' dw-match-outline dw-match-outline-current' : ' dw-match-outline') : '';
 
 function itemTitle(item: LinkItem, ctx: DataModelCtx, t: TFunction): string {
   const name = item.partner?.text ?? '';
@@ -97,7 +95,8 @@ export function StationLinkChips({
   const part = dataRowPart(row);
   const { hit, current } = linkMatchState(items, marks);
   const chips: LinkChip[] = items.map((item, i) => {
-    const match = matchClass(hit.has(i), current.has(i));
+    const found = { hit: hit.has(i), current: current.has(i) };
+    const match = matchClass(found.hit, found.current);
     const testId = chipTestId(item, part);
     const title = itemTitle(item, ctx, t);
     const label = linkItemLabel(item);
@@ -105,6 +104,7 @@ export function StationLinkChips({
       return {
         key: item.key,
         label,
+        ...found,
         node: (
           <span
             className={`${CHIP_CLS}${match} cursor-default`}
@@ -123,6 +123,7 @@ export function StationLinkChips({
     return {
       key: item.key,
       label,
+      ...found,
       node: (
         <button
           type="button"

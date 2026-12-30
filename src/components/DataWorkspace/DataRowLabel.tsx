@@ -34,7 +34,8 @@ import { rowNameOffsets } from './model/search';
 import { graphemes, splitForEllipsis } from './model/elideMiddle';
 import { DataRail, GUTTER_STRIPE, RAIL_LANE, RAIL_WIDTH } from './DataRail';
 import { DataHoverCard } from './DataHoverCard';
-import { GutterLinks, matchClass } from './StationLinkChips';
+import { matchClass } from './matchClass';
+import { GutterLinks } from './StationLinkChips';
 import { RowIssueIcon } from './RowIssueIcon';
 import type { LinkItem } from './model/linkItems';
 import { dataRowPart } from './dataTestIds';
@@ -288,8 +289,11 @@ function DataRowLabelImpl({ row, ctx, rail, tint, revealed, edited, nav, nameMar
     </span>
   );
 
+  // A link match is in the gutter only while the chips have no cells to be in.
+  const found = [nameMarks, gutterLinks ? linkMarks : undefined, issueMarks].some((m) => m?.current);
+
   return (
-    <div ref={gutterRef} className="relative flex h-full w-full min-w-0 items-center text-left text-xs">
+    <div ref={gutterRef} className={`${found ? 'dw-gutter-match-current ' : ''}relative flex h-full w-full min-w-0 items-center text-left text-xs`}>
       {tint && <span className="absolute inset-y-0 left-0 w-[3px]" style={{ backgroundColor: tint }} aria-hidden="true" />}
       {rail && <DataRail cell={rail} />}
       {sorted && (

@@ -130,11 +130,13 @@ test.describe('Data workspace', () => {
     await expect.poll(() => id('data-workspace').evaluate((el) => el.clientWidth)).toBeGreaterThan(380);
     await expect(id(`data-line-header-${main}`).locator('[title="Main"]')).toBeVisible();
     await id('data-find-input').fill('Main');
+    await id('data-find-options').click();
     await id('data-find-replace-toggle').click();
     await expect(id('data-find-locked')).toBeVisible();
     await checkToolbar(2);
     await id('data-replace-all').click({ trial: true });
     await id('data-find-clear').click();
+    await id('data-find-options').click();
     await id('data-find-replace-toggle').click();
     await page.setViewportSize({ width: 1152, height: 720 });
     await expect(id('panel-close-sections')).toBeVisible();

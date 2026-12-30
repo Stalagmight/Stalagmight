@@ -384,6 +384,7 @@ test('nothing else writes while it is staged; other rows drop it, a look at Surv
   await cell(page, main, 1).click({ button: 'right' });
   await expect(page.getByTestId('data-grid-context-paste')).toHaveCount(0);
   await page.getByTestId('data-find-input').fill('8.0');
+  await page.getByTestId('data-find-options').click();
   await page.getByTestId('data-find-replace-toggle').click();
   await page.getByTestId('data-replace-input').fill('5');
   await page.getByTestId('data-replace-all').click();

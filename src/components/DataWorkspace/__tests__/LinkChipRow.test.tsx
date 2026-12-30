@@ -59,6 +59,23 @@ describe('<LinkChipRow>', () => {
     vi.useRealTimers();
   });
 
+  it('the +N pill shows a find match in a chip it hides, and only there', () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid?.startsWith('chip-') ? 100 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === 'row' ? 250 : 0;
+    });
+    const withMatch = (at: number, current: boolean) => chips.map((c, i) => (i === at ? { ...c, hit: true, current } : c));
+    const { rerender } = render(<LinkChipRow chips={withMatch(2, true)} testId="row" moreTestId="more" />);
+    expect(screen.getByTestId('more')).toHaveClass('dw-match-outline', 'dw-match-outline-current');
+    rerender(<LinkChipRow chips={withMatch(2, false)} testId="row" moreTestId="more" />);
+    expect(screen.getByTestId('more')).toHaveClass('dw-match-outline');
+    expect(screen.getByTestId('more')).not.toHaveClass('dw-match-outline-current');
+    rerender(<LinkChipRow chips={withMatch(0, true)} testId="row" moreTestId="more" />);
+    expect(screen.getByTestId('more')).not.toHaveClass('dw-match-outline');
+  });
+
   it('lets a lone first chip shrink beside the pill instead of overflowing', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
       return this.dataset.testid?.startsWith('chip-') ? 300 : 0;

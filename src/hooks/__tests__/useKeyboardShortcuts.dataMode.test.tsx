@@ -8,12 +8,14 @@
  * down - the same shape as the fullscreen data table's allow-list.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { renderHook } from '@testing-library/react';
+import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import '../../i18n';
 import { useKeyboardShortcuts } from '../useKeyboardShortcuts';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useDataWorkspaceStore } from '../../components/DataWorkspace/store';
+import { FindOptionsMenu } from '../../components/DataWorkspace/toolbar/FindOptionsMenu';
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn().mockResolvedValue({}),
@@ -56,6 +58,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
   document.body.innerHTML = '';
 });
 
@@ -100,6 +103,24 @@ describe('map-selection keys in Data', () => {
     renderHook(() => useKeyboardShortcuts());
     press({ key: 'Delete' }, mountWorkspace());
     expect(useUIStore.getState().activeDialog).toBeNull();
+  });
+
+  it('a menu of the Data toolbar, drawn in the document body, keeps its keys from the open map pane', async () => {
+    useDataWorkspaceStore.setState({ mapPaneOpen: true });
+    renderHook(() => useKeyboardShortcuts());
+    render(<FindOptionsMenu open onOpenChange={() => {}} onToggleReplace={() => {}} />);
+    const menu = screen.getByTestId('data-find-options-menu');
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement));
+    const { showSatellite } = useUIStore.getState();
+    press({ key: 'b' }, document.activeElement!);
+    press({ key: 'm' }, document.activeElement!);
+    press({ key: 'Delete' }, document.activeElement!);
+    expect(useUIStore.getState()).toMatchObject({ showSatellite, activeTool: 'select', activeDialog: null });
+    // Positive control: the same keys on the map.
+    press({ key: 'b' });
+    expect(useUIStore.getState().showSatellite).toBe(!showSatellite);
+    press({ key: 'Delete' });
+    expect(useUIStore.getState().activeDialog).toBe('confirm-delete');
   });
 
   it('a tool key does nothing with the pane closed or focus in the table, and works on the open pane', () => {

@@ -163,6 +163,7 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
     <div
       ref={menu}
       data-dropdown-open
+      data-data-workspace-portal
       data-testid="data-section-menu"
       style={style}
       className="dw-section-menu flex flex-col overflow-hidden rounded-md border border-border bg-panel text-xs text-text-primary shadow-xl"

@@ -38,9 +38,12 @@ export function spotOf(m: SearchMatch): MatchSpot {
   return { rowKey: m.rowKey, colKey: m.colKey, start: m.start };
 }
 
+export const sameSpot = (a: MatchSpot, b: MatchSpot): boolean =>
+  a.rowKey === b.rowKey && a.colKey === b.colKey && a.start === b.start;
+
 /** Index of the match exactly at `spot`, or -1. */
 export function exactMatchIndex(matches: readonly SearchMatch[], spot: MatchSpot): number {
-  return matches.findIndex((m) => m.rowKey === spot.rowKey && m.colKey === spot.colKey && m.start === spot.start);
+  return matches.findIndex((m) => sameSpot(m, spot));
 }
 
 /**

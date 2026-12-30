@@ -176,7 +176,7 @@ export function ToolbarMenu({
       </button>
       {/* Menus can extend left over the dock, outside the table's stacking context. */}
       {open && createPortal(
-        <div ref={menuRef} className={scrollRef ? `flex flex-col ${MENU_SURFACE_CLASS}` : MENU_SURFACE_CLASS} style={style} data-dropdown-open data-testid={menuTestId}>
+        <div ref={menuRef} className={scrollRef ? `flex flex-col ${MENU_SURFACE_CLASS}` : MENU_SURFACE_CLASS} style={style} data-dropdown-open data-data-workspace-portal data-testid={menuTestId}>
           {typeof children === 'function' ? children(close) : children}
         </div>,
         document.body,

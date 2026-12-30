@@ -9,7 +9,7 @@ import { SHOT_ARROW } from '../../utils/formatters';
  * the gutter when none is shown), context-menu actions, the header menu, the
  * held paste (`useHeldPaste`), and the selection summary.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type CSSProperties } from 'react';
+import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useShallow } from 'zustand/react/shallow';
 import { SpreadsheetGrid } from '../common/SpreadsheetGrid';
@@ -153,6 +153,16 @@ let scrollNonce = 0;
  *  request stays in the store, and a remount (leaving and re-entering Data)
  *  must not replay it. */
 let handledFocusNonce: number | null = null;
+
+/**
+ * The element around the grid, carrying the find pulse for the stylesheet: 0 or
+ * 1 in turn, so stepping again before it has run starts it over. A component of
+ * its own, so the pulse ending does not render the table again.
+ */
+const GridFrame = forwardRef<HTMLDivElement, ComponentPropsWithoutRef<'div'>>(function GridFrame(props, ref) {
+  const findPulse = useDataWorkspaceStore((s) => s.findPulse);
+  return <div {...props} ref={ref} data-find-pulse={findPulse === null ? undefined : findPulse % 2} />;
+});
 
 interface Props {
   model: DataWorkspaceModel;
@@ -822,7 +832,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   );
 
   return (
-    <div
+    <GridFrame
       ref={containerRef}
       id={DATA_GRID_PREFIX} className="dw-grid h-full w-full"
       onKeyDownCapture={(e) => {
@@ -900,6 +910,6 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
           anchorScope={containerRef}
         />
       )}
-    </div>
+    </GridFrame>
   );
 }
