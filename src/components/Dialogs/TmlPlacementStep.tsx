@@ -108,7 +108,7 @@ export function TmlPlacementStep({
       />
       <span>
         <span className="text-text-primary">{label}</span>
-        {hint && <span className="block text-xs text-text-tertiary">{hint}</span>}
+        {hint && <span className="block text-xs text-text-secondary">{hint}</span>}
       </span>
     </label>
   );
@@ -116,7 +116,7 @@ export function TmlPlacementStep({
   return (
     <div className="space-y-2" data-testid="tml-placement-step">
       <div className="text-sm font-medium">{t('dialogs.tmlImport.placement.heading')}</div>
-      <div className="text-xs text-text-tertiary">
+      <div className="text-xs text-text-secondary">
         {rootLineName
           ? t('dialogs.tmlImport.placement.appliesTo', { section: rootLineName })
           : t('dialogs.tmlImport.placement.appliesToNothing')}

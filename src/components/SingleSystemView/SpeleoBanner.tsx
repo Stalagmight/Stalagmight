@@ -38,7 +38,7 @@ function SpeleoReplacedBanner() {
   if (!revisions?.length) return null;
   return (
     <div
-      className="flex items-center justify-between gap-3 px-4 py-2 bg-warning-20 text-warning text-sm border-b border-border"
+      className="flex items-center justify-between gap-3 px-4 py-2 bg-warning-20 text-warning-text text-sm border-b border-border"
       role="status"
       data-testid="speleo-replaced-banner"
       data-kind="replaced_revision"
@@ -118,7 +118,7 @@ function SpeleoActionBanner() {
 
   return (
     <div
-      className="flex items-center justify-between gap-3 px-4 py-2 bg-warning-20 text-warning text-sm border-b border-border"
+      className="flex items-center justify-between gap-3 px-4 py-2 bg-warning-20 text-warning-text text-sm border-b border-border"
       role="status"
       data-testid="speleo-banner"
       data-kind={banner.kind}

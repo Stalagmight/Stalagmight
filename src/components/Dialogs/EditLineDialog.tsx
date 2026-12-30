@@ -422,28 +422,30 @@ export default function EditLineDialog() {
         }
       }
 
-      // Update existing shots
+      // Update existing shots with sparse patches so untouched measurements
+      // preserve exact backend f64 precision (and unchanged zero lengths are
+      // never resubmitted) (#671).
       for (const shot of shots.filter(s => !s.isNew && !s.isDeleted)) {
         const original = originalShots.find(o => o.id === shot.id);
         if (original && hasChanges(original, shot)) {
-          const result = await updateShot(lineId, shot.id, {
-            azimuth_in: shot.azimuth_in,
-            azimuth_out: shot.azimuth_out,
-            // Not a length nobody changed: a saved zero would be refused.
-            ...(shot.length === original.length ? {} : { length: shot.length }),
-            depth_in: shot.depth_in,
-            depth_out: shot.depth_out,
-            pitch_in: shot.pitch_in,
-            pitch_out: shot.pitch_out,
-            left: shot.left,
-            right: shot.right,
-            up: shot.up,
-            down: shot.down,
-            comment: shot.comment,
-            kind: shot.kind ?? 'Normal',
-            marker_index: original.marker_index ?? null,
-            temperature: original.temperature ?? null,
-          });
+          const patch: Partial<import('../../types/project').ShotUpdates> = {};
+          if (shot.azimuth_in !== original.azimuth_in) patch.azimuth_in = shot.azimuth_in;
+          if (shot.azimuth_out !== original.azimuth_out) patch.azimuth_out = shot.azimuth_out;
+          if (shot.length !== original.length) patch.length = shot.length;
+          if (shot.depth_in !== original.depth_in) patch.depth_in = shot.depth_in;
+          if (shot.depth_out !== original.depth_out) patch.depth_out = shot.depth_out;
+          if (shot.pitch_in !== original.pitch_in) patch.pitch_in = shot.pitch_in;
+          if (shot.pitch_out !== original.pitch_out) patch.pitch_out = shot.pitch_out;
+          if (shot.left !== original.left) patch.left = shot.left;
+          if (shot.right !== original.right) patch.right = shot.right;
+          if (shot.up !== original.up) patch.up = shot.up;
+          if (shot.down !== original.down) patch.down = shot.down;
+          if (shot.comment !== original.comment) patch.comment = shot.comment;
+          if ((shot.kind ?? 'Normal') !== (original.kind ?? 'Normal')) {
+            patch.kind = shot.kind ?? 'Normal';
+          }
+          if (Object.keys(patch).length === 0) continue;
+          const result = await updateShot(lineId, shot.id, patch);
           if (!result.success) {
             setError(result.error ?? 'Failed to update shot');
             return;

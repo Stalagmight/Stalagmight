@@ -33,10 +33,10 @@ export default function MissingSystemCard({ name, filePath, onRemove }: MissingS
           {name}
         </h3>
       </div>
-      <ElidedPath path={filePath} className="text-xs text-text-tertiary mb-3" />
+      <ElidedPath path={filePath} className="text-xs text-text-secondary mb-3" />
 
       <div className="mt-3 pt-3 border-t border-border flex items-center justify-between gap-2">
-        <span className="text-xs text-warning">{t('globalView.recent.missing.notFound')}</span>
+        <span className="text-xs text-warning-text">{t('globalView.recent.missing.notFound')}</span>
         <button
           type="button"
           onClick={handleRemove}

@@ -51,6 +51,10 @@ interface DockProps {
   closeArrow: ReactNode;
   testId: string;
   tabLabels: { open: string; pin: string; unpin: string; close: string };
+  /** Show a small warning dot on the closed opener tab (e.g. un-uploaded SpeleoDB changes, #671). */
+  indicatorDot?: boolean;
+  /** Accessible explanation for the indicator dot. */
+  indicatorLabel?: string | undefined;
   /** Top offset (px) for the side tab so it aligns with the panel's header /
    *  content divider. Ignored for the bottom edge (the tab is bottom-anchored). */
   tabTop?: number;
@@ -113,6 +117,8 @@ function DockComponent({
   closeArrow,
   testId,
   tabLabels,
+  indicatorDot = false,
+  indicatorLabel,
   tabTop = 72,
   tabInset = 8,
   onTabBoundsChange,
@@ -439,6 +445,8 @@ function DockComponent({
             closeArrow={closeArrow}
             testId={testId}
             labels={tabLabels}
+            indicatorDot={indicatorDot}
+            indicatorLabel={indicatorLabel}
             resizing={resizeActive}
             visuallyOpen={open || isClosing}
             hovered={openerHover}

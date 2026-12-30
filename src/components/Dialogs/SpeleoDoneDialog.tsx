@@ -267,7 +267,7 @@ export default function SpeleoDoneDialog() {
       data-mode={mode}
     >
       <div className="space-y-4">
-        {uploading && uploadProgressExpired && <p role="alert" className="text-sm text-warning" data-testid="speleodb-upload-timeout">
+        {uploading && uploadProgressExpired && <p role="alert" className="text-sm text-warning-text" data-testid="speleodb-upload-timeout">
           Upload has taken more than 120 seconds. It may still finish. Close this dialog to continue working.
         </p>}
         {!uploadAllowed && <div className="space-y-3" data-testid="speleodb-upload-blocked">

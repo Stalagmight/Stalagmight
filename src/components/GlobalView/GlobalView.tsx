@@ -501,6 +501,7 @@ export default function GlobalView() {
     recentProjects: recentProjects.filter((p) => !p.is_remote),
     loading,
     contextMenu,
+    overlayOpen: speleoMenu !== null || removeCopyTarget !== null,
     mapRef,
     setSelectedProjectId: (selection) => {
       setRemoteSelectionActive(false);
@@ -817,7 +818,7 @@ export default function GlobalView() {
     hasRecentItems,
     speleoLoggedIn,
     activeTab,
-    recentProjects.length,
+    listItems.length,
     gpsProjectCount,
     hasGpsProjects,
     t,
@@ -910,7 +911,7 @@ export default function GlobalView() {
   return (
     <div data-testid="global-view" className="flex-1 min-h-0 flex flex-col">
       {/* Header - left: menu + primary actions, center: title, right: Map|List toggle */}
-      <header ref={headerRef} className="grid grid-cols-[1fr_auto_1fr] items-center px-4 py-3 border-b border-border">
+      <header ref={headerRef} className="grid grid-cols-[1fr_auto_1fr] items-center gap-x-3 px-4 py-3 border-b border-border">
         <div className="flex items-center gap-3 justify-self-start">
           <AppMenu items={menuItems} aria-label={t('globalView.menu.aria')} />
           <Button
@@ -984,7 +985,7 @@ export default function GlobalView() {
                 }`}
               >
                 {(showToolbarIcons || tabsCondensed) && <ListIcon size={16} />}
-                {!tabsCondensed && <>{t('globalView.tabs.list')} ({formatNumber(recentProjects.length)})</>}
+                {!tabsCondensed && <>{t('globalView.tabs.list')} ({formatNumber(listItems.length)})</>}
               </button>
             </div>
           )}
@@ -1251,8 +1252,8 @@ export default function GlobalView() {
       <footer className="px-4 py-2 border-t border-border text-sm text-text-secondary flex justify-between">
         <span>
           {t('globalView.status.systems', {
-            count: recentProjects.length,
-            countFormatted: formatNumber(recentProjects.length),
+            count: listItems.length,
+            countFormatted: formatNumber(listItems.length),
           })}
           {selectedCount > 1 && ` | ${t('globalView.status.selected', {
             count: selectedCount,

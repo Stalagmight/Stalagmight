@@ -32,7 +32,7 @@ export function StationDatumDetail({
       : t('detailPanel.station.placementDatum');
   return (
     <div className="pt-2 border-t border-border" data-testid="station-datum-detail">
-      <span className="text-warning" data-testid="station-datum-detail-role">&#9733; {title}</span>
+      <span className="text-warning-text" data-testid="station-datum-detail-role">&#9733; {title}</span>
       {datum && (
         <p className="mt-1 text-xs text-text-secondary">
           {isFix ? t('detailPanel.station.gpsFixHint') : t('detailPanel.station.placementDatumHint')}

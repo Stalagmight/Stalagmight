@@ -10,6 +10,7 @@ import { Button } from '../common/Button';
 import { DialogWrapper } from './DialogWrapper';
 import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
+import type { ShotUpdates } from '../../types/project';
 
 export default function EditShotDialog() {
   const { closeDialog, dialogData } = useUIStore(
@@ -68,21 +69,38 @@ export default function EditShotDialog() {
   }, [shot]);
 
   const validateForm = (): boolean => {
-    const lengthVal = parseFloat(length);
-    if (isNaN(lengthVal) || lengthVal <= 0) {
-      setError('Length must be greater than 0');
+    if (!shot) return false;
+    if (length !== shot.length.toString()) {
+      const lengthVal = parseFloat(length);
+      if (isNaN(lengthVal) || lengthVal <= 0) {
+        setError('Length must be greater than 0');
+        return false;
+      }
+    }
+
+    if (azimuthIn !== shot.azimuth_in.toString()) {
+      const azInVal = parseFloat(azimuthIn);
+      if (isNaN(azInVal) || azInVal < -360 || azInVal > 360) {
+        setError('Azimuth In must be between -360 and 360');
+        return false;
+      }
+    }
+
+    if (azimuthOut !== shot.azimuth_out.toString()) {
+      const azOutVal = parseFloat(azimuthOut);
+      if (isNaN(azOutVal) || azOutVal < -360 || azOutVal > 360) {
+        setError('Azimuth Out must be between -360 and 360');
+        return false;
+      }
+    }
+
+    if (depthIn !== shot.depth_in.toString() && !Number.isFinite(parseFloat(depthIn))) {
+      setError('Depth In must be a valid number');
       return false;
     }
 
-    const azInVal = parseFloat(azimuthIn);
-    if (isNaN(azInVal) || azInVal < -360 || azInVal > 360) {
-      setError('Azimuth In must be between -360 and 360');
-      return false;
-    }
-
-    const azOutVal = parseFloat(azimuthOut);
-    if (isNaN(azOutVal) || azOutVal < -360 || azOutVal > 360) {
-      setError('Azimuth Out must be between -360 and 360');
+    if (depthOut !== shot.depth_out.toString() && !Number.isFinite(parseFloat(depthOut))) {
+      setError('Depth Out must be a valid number');
       return false;
     }
 
@@ -90,31 +108,60 @@ export default function EditShotDialog() {
   };
 
   const handleSave = async () => {
-    if (lineId === undefined || shotId === undefined) return;
+    if (lineId === undefined || shotId === undefined || !shot) return;
 
     if (!validateForm()) return;
+
+    // Submit only fields actually modified in this dialog so untouched backend
+    // f64 measurements are never rewritten by float32 display round-trips (#671).
+    const updates: Partial<ShotUpdates> = {};
+    if (azimuthIn !== shot.azimuth_in.toString()) {
+      updates.azimuth_in = normalizeAzimuth(parseFloat(azimuthIn));
+    }
+    if (azimuthOut !== shot.azimuth_out.toString()) {
+      updates.azimuth_out = normalizeAzimuth(parseFloat(azimuthOut));
+    }
+    if (length !== shot.length.toString()) {
+      updates.length = parseFloat(length);
+    }
+    if (depthIn !== shot.depth_in.toString()) {
+      updates.depth_in = parseFloat(depthIn);
+    }
+    if (depthOut !== shot.depth_out.toString()) {
+      updates.depth_out = parseFloat(depthOut);
+    }
+    if (pitchIn !== (shot.pitch_in?.toString() ?? '')) {
+      updates.pitch_in = pitchIn ? parseFloat(pitchIn) : null;
+    }
+    if (pitchOut !== (shot.pitch_out?.toString() ?? '')) {
+      updates.pitch_out = pitchOut ? parseFloat(pitchOut) : null;
+    }
+    if (left !== (shot.left?.toString() ?? '')) {
+      updates.left = left ? parseFloat(left) : null;
+    }
+    if (right !== (shot.right?.toString() ?? '')) {
+      updates.right = right ? parseFloat(right) : null;
+    }
+    if (up !== (shot.up?.toString() ?? '')) {
+      updates.up = up ? parseFloat(up) : null;
+    }
+    if (down !== (shot.down?.toString() ?? '')) {
+      updates.down = down ? parseFloat(down) : null;
+    }
+    if (comment !== (shot.comment ?? '')) {
+      updates.comment = comment.trim() || null;
+    }
+
+    if (Object.keys(updates).length === 0) {
+      closeDialog();
+      return;
+    }
 
     setIsLoading(true);
     setError(null);
 
     try {
-      const result = await updateShot(lineId, shotId, {
-        azimuth_in: normalizeAzimuth(parseFloat(azimuthIn)),
-        azimuth_out: normalizeAzimuth(parseFloat(azimuthOut)),
-        length: parseFloat(length),
-        depth_in: parseFloat(depthIn),
-        depth_out: parseFloat(depthOut),
-        pitch_in: pitchIn ? parseFloat(pitchIn) : null,
-        pitch_out: pitchOut ? parseFloat(pitchOut) : null,
-        left: left ? parseFloat(left) : null,
-        right: right ? parseFloat(right) : null,
-        up: up ? parseFloat(up) : null,
-        down: down ? parseFloat(down) : null,
-        comment: comment.trim() || null,
-        kind: shot?.kind ?? 'Normal',
-        marker_index: shot?.marker_index ?? null,
-        temperature: shot?.temperature ?? null,
-      });
+      const result = await updateShot(lineId, shotId, updates);
 
       if (result.success) {
         trackDialogComplete('edit-shot');
@@ -175,7 +222,7 @@ export default function EditShotDialog() {
         </div>
 
         {frozen && (
-          <div className="p-2 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
+          <div className="p-2 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm">
             Geometry fields are locked - this shot is part of an adjusted survey network.
           </div>
         )}

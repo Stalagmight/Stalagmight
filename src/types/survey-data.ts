@@ -38,6 +38,7 @@ import type { GpsCoordinates } from './ipc/GpsCoordinates';
 import type { AzimuthReference } from './ipc/AzimuthReference';
 import type { SurveyDirection } from './ipc/SurveyDirection';
 import { displayStationName } from '../utils/formatters';
+import { f32 } from '../utils/f32';
 import {
   findShotGlobalIndex,
   findStationGlobalIndex,
@@ -279,23 +280,23 @@ export function getShot(data: SurveyData, globalIndex: number): Shot {
   }
   return {
     id: data.shotIds[globalIndex]!,
-    azimuth_in: data.shotAzimuthIn[globalIndex]!,
-    azimuth_out: data.shotAzimuthOut[globalIndex]!,
-    length: data.shotLength[globalIndex]!,
-    depth_in: data.shotDepthIn[globalIndex]!,
-    depth_out: data.shotDepthOut[globalIndex]!,
-    pitch_in: nanToNull(data.shotPitchIn[globalIndex]!),
-    pitch_out: nanToNull(data.shotPitchOut[globalIndex]!),
-    left: nanToNull(data.shotLeft[globalIndex]!),
-    right: nanToNull(data.shotRight[globalIndex]!),
-    up: nanToNull(data.shotUp[globalIndex]!),
-    down: nanToNull(data.shotDown[globalIndex]!),
+    azimuth_in: f32(data.shotAzimuthIn[globalIndex]!),
+    azimuth_out: f32(data.shotAzimuthOut[globalIndex]!),
+    length: f32(data.shotLength[globalIndex]!),
+    depth_in: f32(data.shotDepthIn[globalIndex]!),
+    depth_out: f32(data.shotDepthOut[globalIndex]!),
+    pitch_in: nanToNull(f32(data.shotPitchIn[globalIndex]!)),
+    pitch_out: nanToNull(f32(data.shotPitchOut[globalIndex]!)),
+    left: nanToNull(f32(data.shotLeft[globalIndex]!)),
+    right: nanToNull(f32(data.shotRight[globalIndex]!)),
+    up: nanToNull(f32(data.shotUp[globalIndex]!)),
+    down: nanToNull(f32(data.shotDown[globalIndex]!)),
     comment: data.shotComments.get(globalIndex) ?? null,
     kind: shotKindFromFlags(data.shotFlags[globalIndex]!),
     marker_index: data.shotMarkerIndex[globalIndex] === SHOT_MARKER_NULL
       ? null
       : data.shotMarkerIndex[globalIndex]!,
-    temperature: nanToNull(data.shotTemperature[globalIndex]!),
+    temperature: nanToNull(f32(data.shotTemperature[globalIndex]!)),
   };
 }
 

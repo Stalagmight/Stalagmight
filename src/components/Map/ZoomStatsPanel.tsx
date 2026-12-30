@@ -58,7 +58,7 @@ export function ZoomStatsPanel({ map, data }: ZoomStatsPanelProps) {
             </span>
           )}
           {worstFrameTime !== null && worstFrameTime > 20 && (
-            <span className={`ml-1 ${worstFrameTime > 50 ? 'text-error' : 'text-warning'}`}>
+            <span className={`ml-1 ${worstFrameTime > 50 ? 'text-error' : 'text-warning-text'}`}>
               {t('map.devStats.worstFrame', { ms: formatNumber(worstFrameTime) })}
             </span>
           )}

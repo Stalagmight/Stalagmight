@@ -2,6 +2,7 @@ import { useCollaboratorsSync } from '../../store/speleoCollaboratorsStore';
 import { lineDisplayName } from '../../utils/stationIdentity';
 import { findLineById } from '../../utils/findStation';
 import { LeftWorkspace } from './LeftWorkspace';
+import { useSpeleoTabState } from './workspaceTabIcons';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts';
 import { useOnboardingStep } from '../../hooks/useOnboardingStep';
@@ -16,7 +17,6 @@ import { isEditableMode, PANEL_FIELDS, useUIStore, type PanelId, type PanelMode 
 import type { LineId } from '../../types/project';
 import { useShallow } from 'zustand/react/shallow';
 import { ErrorBoundary } from '../common/ErrorBoundary';
-import { OfflineIndicator } from '../common/OfflineIndicator';
 import { MapAttribution } from '../Map/MapAttribution';
 import Toolbar from './Toolbar';
 import { SpeleoBanner } from './SpeleoBanner';
@@ -265,6 +265,9 @@ export default function SingleSystemView() {
   // straight from the PERSISTED mode/open (a hover-floating panel overlays the map
   // and costs no layout width), so this is computable before the reveal hooks run
   // and there is no circular dependency between "am I collapsed" and "am I open".
+  const speleoTabState = useSpeleoTabState();
+  const sectionsUnuploaded = speleoTabState === 'unuploaded';
+
   const sectionsPinnedOpen = useUIStore((s) => s.sectionsPanelMode === 'pin' && s.sectionsPanelOpen);
   const detailPinnedOpen = useUIStore((s) => s.detailPanelMode === 'pin' && s.detailPanelOpen);
   const sectionsPresent = isEditableMode(appMode) || outsideSurvey;
@@ -332,11 +335,13 @@ export default function SingleSystemView() {
     useUIStore.setState({ leftWorkspaceVisible: sectionsPresent && sectionsReveal.isOpen });
   }, [sectionsPresent, sectionsReveal.isOpen]);
   const revealLeft = sectionsReveal.revealTemporarily;
+  const sectionsOpenRef = useRef(sectionsReveal.isOpen);
+  sectionsOpenRef.current = sectionsReveal.isOpen;
   const lastReveal = useRef(revealNonce);
   useLayoutEffect(() => {
     if (lastReveal.current === revealNonce) return;
     lastReveal.current = revealNonce;
-    revealLeft();
+    if (!sectionsOpenRef.current) revealLeft();
     const frame = requestAnimationFrame(() => document.getElementById('workspace-tab-speleodb')?.focus());
     return () => cancelAnimationFrame(frame);
   }, [revealNonce, revealLeft]);
@@ -345,8 +350,6 @@ export default function SingleSystemView() {
   // Only a closed panel is revealed: a temporary reveal of an open one would
   // outlive it, floating the panel open again when it is next closed.
   const pendingNewSectionId = useUIStore((s) => s.pendingNewSection?.id ?? null);
-  const sectionsOpenRef = useRef(sectionsReveal.isOpen);
-  sectionsOpenRef.current = sectionsReveal.isOpen;
   useLayoutEffect(() => {
     if (pendingNewSectionId !== null && !sectionsOpenRef.current) revealLeft();
   }, [pendingNewSectionId, revealLeft]);
@@ -840,6 +843,8 @@ export default function SingleSystemView() {
           keepMounted
           testId="sections"
           tabLabels={panelLabels.sections}
+          indicatorDot={sectionsUnuploaded}
+          indicatorLabel={sectionsUnuploaded ? t('speleodb.workspaceTab.unuploaded') : undefined}
           tabTop={SECTIONS_TAB_TOP}
           // When the Data panel is open (pinned OR hover-floating), compress this
           // bar (if minimized) so it stops at the Data panel's top instead of
@@ -869,8 +874,6 @@ export default function SingleSystemView() {
             <ErrorBoundary panelName="Map">
               <MapCanvas />
             </ErrorBoundary>
-            {/* Offline indicator - positioned in top-right of map area */}
-            <OfflineIndicator className="absolute top-2 right-14 z-10" />
             {/* After "Open in Survey" from Data: the way back to the same table row. */}
             {appMode === 'survey' && <BackToDataChip />}
             {/* Esri requires the imagery's source names to stay visible for as

@@ -639,7 +639,7 @@ export function formatBytes(t: TFunction, bytes: number | bigint): string {
 /** Color-code an FPS value: green >= 55, amber >= 30, red below. */
 export function getFpsColor(currentFps: number): string {
   if (currentFps >= 55) return 'text-success';
-  if (currentFps >= 30) return 'text-warning';
+  if (currentFps >= 30) return 'text-warning-text';
   return 'text-error';
 }
 

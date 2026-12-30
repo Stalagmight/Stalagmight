@@ -232,7 +232,7 @@ export default function LineAdjustDialog() {
 
         {connectedCount > 1 && (
           <div
-            className="p-2 bg-warning-10 border border-warning-20 rounded text-xs text-warning"
+            className="p-2 bg-warning-10 border border-warning-20 rounded text-xs text-warning-text"
             data-testid="line-adjust-connected-note"
           >
             Joined to {connectedCount - 1} other line{connectedCount - 1 === 1 ? '' : 's'} - all {connectedCount} lines

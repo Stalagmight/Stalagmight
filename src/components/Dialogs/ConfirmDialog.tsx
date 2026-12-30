@@ -179,14 +179,14 @@ export default function ConfirmDialog() {
         </p>
 
         {type === 'station' && (
-          <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
+          <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm">
             Note: To delete a station, delete the shots connected to it instead.
           </div>
         )}
 
         {removesLine && hasRelationships && (
           <div className="p-3 bg-warning-10 border border-warning-20 rounded text-sm space-y-1">
-            <p className="font-medium text-warning">The following relationships will also be removed:</p>
+            <p className="font-medium text-warning-text">The following relationships will also be removed:</p>
             {/* What deleting the line takes with it on the station graph
                 (`get_line_relationships`, plan 9.3 / W7): its connections to
                 other lines (the stations it shares stay for them), closures

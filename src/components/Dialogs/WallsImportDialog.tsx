@@ -253,7 +253,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
         {/* Summary stats */}
         <div className="grid grid-cols-4 gap-3 p-3 bg-surface-alt rounded">
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.wallsImport.stats.surveys')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.wallsImport.stats.surveys')}</div>
             <div className="text-sm font-medium">
               {wallsFile.resolved_survey_count}
               {wallsFile.survey_count !== wallsFile.resolved_survey_count
@@ -262,14 +262,14 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
             </div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.wallsImport.stats.shots')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.wallsImport.stats.shots')}</div>
             <div className="text-sm font-medium">
               {selectedShotCount}
               {!allSelected ? ` / ${wallsFile.shot_count}` : ''}
             </div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary" title={t('dialogs.wallsImport.stats.fixedStationsTooltip')}>
+            <div className="text-xs text-text-secondary" title={t('dialogs.wallsImport.stats.fixedStationsTooltip')}>
               {t('dialogs.wallsImport.stats.fixedStations')}
             </div>
             <div className="text-sm font-medium">
@@ -278,7 +278,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
             </div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary" title={t('dialogs.wallsImport.stats.projectionTooltip')}>
+            <div className="text-xs text-text-secondary" title={t('dialogs.wallsImport.stats.projectionTooltip')}>
               {t('dialogs.wallsImport.stats.projection')}
             </div>
             <div className="text-sm font-medium">{projectionLabel}</div>
@@ -324,7 +324,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
 
         {/* Survey list - choose which surveys to import */}
         <div className="space-y-1">
-          <div className="flex items-center justify-between text-xs text-text-tertiary">
+          <div className="flex items-center justify-between text-xs text-text-secondary">
             <span>{t('dialogs.wallsImport.surveysToImport')}</span>
             <span data-testid="walls-selected-count">
               {t('dialogs.wallsImport.selectedCount', {
@@ -336,7 +336,7 @@ export default function WallsImportDialog({ wallsFile, filePath }: WallsImportDi
           <div className="max-h-64 overflow-y-auto border border-border rounded">
             <table className="w-full text-sm">
               <thead className="bg-surface-alt sticky top-0">
-                <tr className="text-left text-text-tertiary text-xs">
+                <tr className="text-left text-text-secondary text-xs">
                   <th className="px-3 py-1.5 w-8">
                     <input
                       type="checkbox"

@@ -244,7 +244,7 @@ export default function GpxPlacementDialog() {
         <div className="max-h-80 overflow-y-auto border border-border rounded">
           <table className="w-full text-sm">
             <thead className="bg-surface-alt sticky top-0 z-10">
-              <tr className="text-left text-text-tertiary text-xs">
+              <tr className="text-left text-text-secondary text-xs">
                 <th className="px-3 py-1.5">{t('dialogs.gpxPlacement.table.lineName')}</th>
                 <th className="px-3 py-1.5">{t('dialogs.gpxPlacement.table.type')}</th>
                 <th className="px-3 py-1.5">{t('dialogs.gpxPlacement.table.points')}</th>
@@ -269,7 +269,7 @@ export default function GpxPlacementDialog() {
                         aria-invalid={nameError !== null}
                         data-testid={`gpx-placement-name-${i}`}
                         aria-label={t('dialogs.gpxPlacement.lineNameAria', { name: sec.ariaLabel })}
-                        className={`w-full min-w-[10rem] px-2 py-1 text-sm bg-background border rounded text-text-primary placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50 ${
+                        className={`w-full min-w-[10rem] px-2 py-1 text-sm bg-background border rounded text-text-primary placeholder:text-text-secondary focus:outline-none focus:ring-1 focus:ring-accent disabled:opacity-50 ${
                           nameError ? 'border-error' : 'border-border'
                         }`}
                       />

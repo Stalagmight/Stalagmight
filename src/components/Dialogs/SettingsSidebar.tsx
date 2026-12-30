@@ -208,6 +208,7 @@ export function SettingsSidebar({
                 aria-selected={isActive}
                 aria-controls={getPanelId(idBase, category.id)}
                 tabIndex={isFocused ? 0 : -1}
+                data-autofocus={isFocused ? '' : undefined}
                 data-testid={`settings-tab-${category.id}`}
                 className={`
                   relative px-4 py-2 text-sm cursor-pointer select-none

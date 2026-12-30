@@ -391,7 +391,7 @@ describe('DataWorkspace cells', () => {
   it('shows the issue icons and frozen lock at the end of the gutter name, and the J/R glyph', () => {
     render(<DataWorkspace />);
     expect(screen.getByTestId('data-issues-sh-3-3')).toHaveClass('text-error');
-    expect(screen.getByTestId('data-issues-sh-3-2')).toHaveClass('text-warning');
+    expect(screen.getByTestId('data-issues-sh-3-2')).toHaveClass('text-warning-text');
     expect(screen.getByTestId('data-issues-sh-3-1')).toHaveClass('text-text-secondary');
     expect(screen.queryByTestId('data-issues-sh-1-1')).toBeNull();
     // In the gutter, after the "Show on map" pin; no Issues column any more.

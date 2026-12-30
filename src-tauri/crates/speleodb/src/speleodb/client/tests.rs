@@ -1834,3 +1834,43 @@ fn an_empty_revision_description_reaches_the_history_as_none() {
         &history.commits
     ));
 }
+
+#[test]
+fn list_projection_rejects_non_canonical_uuid_spellings() {
+    for bad_id in [
+        "0F8FAD5B-D9CB-469F-A165-70867728950E",
+        "{0f8fad5b-d9cb-469f-a165-70867728950e}",
+        "urn:uuid:0f8fad5b-d9cb-469f-a165-70867728950e",
+        "0f8fad5bd9cb469fa16570867728950e",
+    ] {
+        let value = json!([{
+            "id": bad_id,
+            "name": "Synthetic",
+            "type": "STALAGMIGHT",
+            "permission": "ADMIN",
+        }]);
+        let err = list_projection(value).unwrap_err();
+        assert!(
+            matches!(err, SpeleoDbError::Parse(_)),
+            "expected Parse error for non-canonical id {bad_id}, got {err:?}"
+        );
+    }
+
+    let ok = list_projection(json!([
+        {
+            "id": "0F8FAD5B-D9CB-469F-A165-70867728950E",
+            "name": "Unrelated Ariane",
+            "type": "ARIANE",
+            "permission": "ADMIN",
+        },
+        {
+            "id": "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "name": "Synthetic",
+            "type": "STALAGMIGHT",
+            "permission": "ADMIN",
+        },
+    ]))
+    .expect("canonical STALAGMIGHT UUID should parse even beside non-STALAGMIGHT rows");
+    assert_eq!(ok.len(), 1);
+    assert_eq!(ok[0].id, "0f8fad5b-d9cb-469f-a165-70867728950e");
+}

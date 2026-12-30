@@ -91,7 +91,7 @@ export default function DeleteProjectDialog() {
           <span className="font-medium text-text-primary">{name}</span>?
         </p>
 
-        <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
+        <div className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm">
           This removes the local file{' '}
           <span className="font-medium break-all">{path ?? name}</span> from disk.{' '}
           {isRemote

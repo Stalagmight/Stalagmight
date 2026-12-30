@@ -151,24 +151,24 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
         {/* Summary stats */}
         <div className="grid grid-cols-3 gap-3 p-3 bg-surface-alt rounded">
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.gpxSelection.stats.waypoints')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.gpxSelection.stats.waypoints')}</div>
             <div className="text-sm font-medium">{gpxFile.waypoints.length}</div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.gpxSelection.stats.tracks')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.gpxSelection.stats.tracks')}</div>
             <div className="text-sm font-medium">
               {gpxFile.tracks.length}
               {totalTrackPoints > 0 && (
-                <span className="text-text-tertiary font-normal"> {t('dialogs.gpxSelection.points', { count: totalTrackPoints })}</span>
+                <span className="text-text-secondary font-normal"> {t('dialogs.gpxSelection.points', { count: totalTrackPoints })}</span>
               )}
             </div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.gpxSelection.stats.routes')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.gpxSelection.stats.routes')}</div>
             <div className="text-sm font-medium">
               {gpxFile.routes.length}
               {totalRoutePoints > 0 && (
-                <span className="text-text-tertiary font-normal"> {t('dialogs.gpxSelection.points', { count: totalRoutePoints })}</span>
+                <span className="text-text-secondary font-normal"> {t('dialogs.gpxSelection.points', { count: totalRoutePoints })}</span>
               )}
             </div>
           </div>
@@ -226,7 +226,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
             />
             <span>
               {t('dialogs.gpxSelection.depthLabel')}
-              <span className="text-text-tertiary ml-1">{t('dialogs.gpxSelection.depthHint')}</span>
+              <span className="text-text-secondary ml-1">{t('dialogs.gpxSelection.depthHint')}</span>
             </span>
           </label>
         )}
@@ -246,7 +246,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
               <div className="max-h-40 overflow-y-auto border-t border-border">
                 <table className="w-full text-xs">
                   <thead className="bg-surface-alt sticky top-0">
-                    <tr className="text-left text-text-tertiary">
+                    <tr className="text-left text-text-secondary">
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.name')}</th>
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.lat')}</th>
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.lon')}</th>
@@ -284,7 +284,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
               <div className="max-h-40 overflow-y-auto border-t border-border">
                 <table className="w-full text-xs">
                   <thead className="bg-surface-alt sticky top-0">
-                    <tr className="text-left text-text-tertiary">
+                    <tr className="text-left text-text-secondary">
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.name')}</th>
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.segments')}</th>
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.points')}</th>
@@ -322,7 +322,7 @@ export default function GpxSelectionDialog({ gpxFile, filePath }: GpxSelectionDi
               <div className="max-h-40 overflow-y-auto border-t border-border">
                 <table className="w-full text-xs">
                   <thead className="bg-surface-alt sticky top-0">
-                    <tr className="text-left text-text-tertiary">
+                    <tr className="text-left text-text-secondary">
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.name')}</th>
                       <th className="px-3 py-1">{t('dialogs.gpxSelection.table.points')}</th>
                     </tr>

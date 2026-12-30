@@ -243,7 +243,7 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
           {compassFile.cave_name && (
             <div className="text-lg font-medium">{compassFile.cave_name}</div>
           )}
-          <div className="text-xs text-text-tertiary">
+          <div className="text-xs text-text-secondary">
             {compassFile.length_unit === 'meters'
               ? t('dialogs.compassImport.lengthUnit.meters')
               : compassFile.length_unit === 'mixed'
@@ -255,17 +255,17 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
         {/* Summary stats */}
         <div className="grid grid-cols-4 gap-3 p-3 bg-surface-alt rounded">
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.compassImport.stats.surveys')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.compassImport.stats.surveys')}</div>
             <div className="text-sm font-medium">{compassFile.survey_count}</div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary" title={t('dialogs.compassImport.stats.shotsTooltip')}>
+            <div className="text-xs text-text-secondary" title={t('dialogs.compassImport.stats.shotsTooltip')}>
               {t('dialogs.compassImport.stats.shots')}
             </div>
             <div className="text-sm font-medium" data-testid="compass-shot-count">
               {landingShotCount}
               {shotCountFootnote && (
-                <span className="text-text-tertiary font-normal" data-testid="compass-shot-count-footnote">
+                <span className="text-text-secondary font-normal" data-testid="compass-shot-count-footnote">
                   {' '}
                   ({shotCountFootnote})
                 </span>
@@ -273,11 +273,11 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
             </div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.compassImport.stats.datum')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.compassImport.stats.datum')}</div>
             <div className="text-sm font-medium">{compassFile.datum ?? '-'}</div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.compassImport.stats.georeference')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.compassImport.stats.georeference')}</div>
             <div className="text-sm font-medium">
               {compassFile.has_georeference
                 ? `UTM ${compassFile.utm_zone ?? ''}`.trim()
@@ -290,7 +290,7 @@ export default function CompassImportDialog({ compassFile, filePath }: CompassIm
         <div className="max-h-64 overflow-y-auto border border-border rounded">
           <table className="w-full text-sm">
             <thead className="bg-surface-alt sticky top-0">
-              <tr className="text-left text-text-tertiary text-xs">
+              <tr className="text-left text-text-secondary text-xs">
                 <th className="px-3 py-1.5">{t('dialogs.compassImport.table.survey')}</th>
                 <th className="px-3 py-1.5">{t('dialogs.compassImport.table.shots')}</th>
                 <th className="px-3 py-1.5">{t('dialogs.compassImport.table.team')}</th>

@@ -324,7 +324,7 @@ export default function SpeleoRevertDialog() {
           />
         </div>
         {isDirty && (
-          <p className="text-warning" data-testid="speleodb-revert-unsaved-warning">
+          <p className="text-warning-text" data-testid="speleodb-revert-unsaved-warning">
             {t('speleodb.revert.unsavedWarning')}
           </p>
         )}
@@ -338,7 +338,7 @@ export default function SpeleoRevertDialog() {
           </p>
         )}
         {needsDiscard && lockHeld && (
-          <p className="text-warning" data-testid="speleodb-revert-lock-held">
+          <p className="text-warning-text" data-testid="speleodb-revert-lock-held">
             {t('speleodb.revert.errors.lockStillHeld')}
           </p>
         )}

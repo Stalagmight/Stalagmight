@@ -210,7 +210,7 @@ export function DivePlanBar() {
           {t('divePlanBar.label')}
         </span>
         {loadedPlanId !== null && isDirty && (
-          <span className="text-xs text-warning" data-testid="dive-plan-dirty">
+          <span className="text-xs text-warning-text" data-testid="dive-plan-dirty">
             {t('divePlanBar.unsavedBadge')}
           </span>
         )}
@@ -322,7 +322,7 @@ export function DivePlanBar() {
 
       {pending.kind === 'delete' && (
         <div
-          className="flex items-center justify-between gap-2 p-2 rounded bg-warning-10 border border-warning-30 text-warning text-xs"
+          className="flex items-center justify-between gap-2 p-2 rounded bg-warning-10 border border-warning-30 text-warning-text text-xs"
           data-testid="dive-plan-delete-confirm"
         >
           <span>{t('divePlanBar.deleteConfirm', { name: loadedName ?? '' })}</span>
@@ -349,7 +349,7 @@ export function DivePlanBar() {
 
       {pending.kind === 'switch' && (
         <div
-          className="flex items-center justify-between gap-2 p-2 rounded bg-warning-10 border border-warning-30 text-warning text-xs"
+          className="flex items-center justify-between gap-2 p-2 rounded bg-warning-10 border border-warning-30 text-warning-text text-xs"
           data-testid="dive-plan-switch-confirm"
         >
           <span>{t('divePlanBar.discardConfirm', { name: loadedName ?? '' })}</span>
@@ -380,7 +380,7 @@ export function DivePlanBar() {
 
       {staleCount > 0 && (
         <p
-          className="text-xs p-2 rounded bg-warning-10 border border-warning-30 text-warning"
+          className="text-xs p-2 rounded bg-warning-10 border border-warning-30 text-warning-text"
           data-testid="dive-plan-stale-warning"
         >
           {t('divePlanBar.staleRefs', { count: staleCount })}

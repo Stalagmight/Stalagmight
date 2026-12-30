@@ -506,7 +506,7 @@ export default function CombineLinesDialog() {
               </p>
             )}
             {candidate?.depth_difference_m != null && (
-              <p className="text-warning" data-testid="combine-depth-note">
+              <p className="text-warning-text" data-testid="combine-depth-note">
                 {t('dialogs.combineSections.depthNote', {
                   gap: formatLength(candidate.depth_difference_m, lengthUnit, 2),
                   half: formatLength(candidate.depth_difference_m / 2, lengthUnit, 2),

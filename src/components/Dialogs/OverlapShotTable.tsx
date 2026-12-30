@@ -108,7 +108,7 @@ export default function OverlapShotTable({
           role="group"
           aria-label={t('dialogs.orphanPlacement.repeat.setAll')}
         >
-          <span className="text-xs text-text-tertiary">{t('dialogs.orphanPlacement.repeat.setAll')}</span>
+          <span className="text-xs text-text-secondary">{t('dialogs.orphanPlacement.repeat.setAll')}</span>
           {OVERLAP_CHOICES.map((choice) => (
             <Button
               key={choice}
@@ -126,7 +126,7 @@ export default function OverlapShotTable({
         </div>
       </div>
 
-      <p className="text-xs text-text-tertiary">
+      <p className="text-xs text-text-secondary">
         {replaceDisabled
           ? t('dialogs.orphanPlacement.repeat.anchored')
           : t('dialogs.orphanPlacement.repeat.hint')}
@@ -134,7 +134,7 @@ export default function OverlapShotTable({
 
       <table className="w-full text-xs tabular-nums border-collapse" data-testid="overlap-shot-table">
         <thead>
-          <tr className="text-text-tertiary border-b border-border">
+          <tr className="text-text-secondary border-b border-border">
             <th className="px-1 py-1 text-left font-medium">{t('dialogs.orphanPlacement.repeat.columns.shot')}</th>
             <th className={`${cell} font-medium`}>{t('dialogs.orphanPlacement.repeat.columns.length', { unit: lengthUnit })}</th>
             <th className={`${cell} font-medium`}>{t('dialogs.orphanPlacement.repeat.columns.azimuth')}</th>
@@ -165,7 +165,7 @@ export default function OverlapShotTable({
                 </td>
                 {reading(row.incoming)}
               </tr>
-              <tr className="text-text-tertiary">
+              <tr className="text-text-secondary">
                 <td className="px-1">{t('dialogs.orphanPlacement.repeat.diff')}</td>
                 <td className={`${cell} ${flag(over.length)}`}>{length(diff.length)}</td>
                 <td className={`${cell} ${flag(over.azimuth)}`}>{azimuth(diff.azimuth)}</td>

@@ -149,7 +149,7 @@ function TabButton({ active, onClick, children, badge, badgeType, testId }: TabB
         <span
           className={`
             ml-2 px-1.5 py-0.5 text-xs rounded-full
-            ${badgeType === 'error' ? 'bg-error-10 text-error' : 'bg-warning-10 text-warning'}
+            ${badgeType === 'error' ? 'bg-error-10 text-error' : 'bg-warning-10 text-warning-text'}
           `}
         >
           {badge}
@@ -565,7 +565,7 @@ function WarningsContent({ warnings, project, onWarningClick }: WarningsContentP
               className={`text-left cursor-pointer rounded${showPills ? '' : ' focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset'}`}
               data-testid={warningMessageTestId(warning)}
             >
-              <span className={`mr-1.5 align-text-bottom inline-block ${warning.severity === 'error' ? 'text-error' : 'text-warning'}`}>
+              <span className={`mr-1.5 align-text-bottom inline-block ${warning.severity === 'error' ? 'text-error' : 'text-warning-text'}`}>
                 {warning.isResolved
                   ? <CheckCircleIcon size={14} />
                   : (warning.severity === 'error' ? <AlertCircleIcon size={14} /> : <AlertTriangleIcon size={14} />)}
@@ -1095,7 +1095,7 @@ function ShotDetail({ line, shot, shotIndex, stations }: DetailShot & { line: Li
             </div>
           </div>
 
-          {shot.kind !== 'Normal' && <div className="text-warning text-sm">{kindBadge}</div>}
+          {shot.kind !== 'Normal' && <div className="text-warning-text text-sm">{kindBadge}</div>}
 
           {shot.comment && (
             <div className="pt-2 border-t border-border">

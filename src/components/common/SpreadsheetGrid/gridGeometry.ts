@@ -7,6 +7,7 @@
  * computable for cells that aren't currently rendered. Unit-tested.
  */
 import type { CellCoord, GridSelection } from './types';
+import type { GridSelectionInfo } from './gridProps';
 
 // Imported from the shared util (also used internally below) and re-exported so
 // existing importers (SpreadsheetGrid, tests) keep importing `clamp` from here.
@@ -431,4 +432,34 @@ export function cellRuns(
     }
   }
   return runs;
+}
+
+/**
+ * Derive the host `onSelectionChange` payload for the current selection, or
+ * `null` while a hidden endpoint/active column awaits `reconcileSelection`.
+ */
+export function selectionInfoOf(
+  rect: Rect,
+  colKeys: readonly string[],
+  activeRow: number,
+  activeColKey: string,
+  activeColIdx: number,
+): GridSelectionInfo | null {
+  if (colKeys.length === 0) {
+    return {
+      rows: 0,
+      cols: 0,
+      activeRow,
+      activeColKey: '',
+      rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
+    };
+  }
+  if (rect.c0 < 0 || rect.c1 < 0 || activeColIdx < 0) return null;
+  return {
+    rect: { ...rect, colKeys: colKeys.slice(rect.c0, rect.c1 + 1) },
+    rows: rect.r1 - rect.r0 + 1,
+    cols: rect.c1 - rect.c0 + 1,
+    activeRow,
+    activeColKey,
+  };
 }

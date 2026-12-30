@@ -175,7 +175,7 @@ export default function PublishToSpeleoDbDialog() {
     >
       <div className="space-y-4">
         <p className="text-text-secondary text-sm">{t('speleodb.publish.description')}</p>
-        {progressExpired && publishing && <p role="alert" className="text-sm text-warning" data-testid="speleodb-publish-timeout">
+        {progressExpired && publishing && <p role="alert" className="text-sm text-warning-text" data-testid="speleodb-publish-timeout">
           Publishing has taken more than 120 seconds. Your request may still finish. Close this dialog to continue working.
         </p>}
         {!loggedIn && <Button onClick={signIn} data-testid="publish-to-speleodb-dialog-sign-in">Connect in Settings</Button>}

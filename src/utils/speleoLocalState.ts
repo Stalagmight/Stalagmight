@@ -16,13 +16,13 @@ export type SpeleoLocalStateMap = Record<string, SpeleoLocalProjectState>;
 /**
  * The accent colour for "there are changes here that SpeleoDB does not have".
  *
- * This is the SAME token the toolbar's Import icon uses (`--sh-comment`, the
- * syntactic-highlighting comment/amber role - see Toolbar.tsx and index.css), so the
- * app has one yellow for "attention, but nothing is broken" rather than a second
- * hand-picked shade. Referenced as a CSS var (not a Tailwind class) because the
- * SpeleoDB mark is a raster PNG tinted via a mask, which needs a real colour value.
+ * Shares `--cc-warning-text` with the in-project SpeleoDB tab and header so
+ * un-uploaded work uses one consistent, WCAG AA-compliant yellow everywhere
+ * (Home cards, HeldLockResumeDialog, SpeleoDB tab, and closed dock dot, #671).
+ * Referenced as a CSS var (not a Tailwind class) because the SpeleoDB mark is a
+ * raster PNG tinted via a mask, which needs a real colour value.
  */
-export const UNPUSHED_ACCENT = 'var(--sh-comment)';
+export const UNPUSHED_ACCENT = 'var(--cc-warning-text)';
 
 /**
  * Per-project local state for `projectIds`, keyed by project id. Purely local (no

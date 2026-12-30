@@ -35,7 +35,7 @@ import { useSpeleoNetworkStore } from '../store/speleoNetworkStore';
 import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
 import { invokeIpc } from './ipc';
-import { abandonUpdateRestart, performQuit, quitApp } from './quit';
+import { abandonUpdateRestart, clearQuitConfirmation, performQuit, quitApp } from './quit';
 import { saveOpenProjectLocally } from './saveOpenProjectLocally';
 import { useSpeleoExitPrompt } from './speleoExit';
 import { useReleaseFailurePrompt } from './speleoReleaseFailure';
@@ -80,6 +80,14 @@ export function quitBlockingWorkInFlight(): boolean {
  */
 export const QUIT_SETTLE_MS = 300;
 
+/**
+ * Maximum time we wait in `forcing` for the dispatched window close request to
+ * enter `deferQuitUntilWorkDone`. If WebKit/Tauri silently drops the close
+ * event (see `utils/quit.ts`), restore the actionable `force` step instead of
+ * trapping the user behind an undismissable `Quitting...` modal (#671).
+ */
+export const FORCED_QUIT_ACK_TIMEOUT_MS = 2000;
+
 export type QuitWaitStep = 'wait' | 'force' | 'forcing';
 
 interface QuitWaitState {
@@ -94,16 +102,23 @@ export const useQuitWait = create<QuitWaitState>(() => ({ waiting: false, step: 
 
 let stopWatching: (() => void) | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
+let forcedQuitAckTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearSettleTimer(): void {
   if (settleTimer !== null) clearTimeout(settleTimer);
   settleTimer = null;
 }
 
+function clearForcedQuitAckTimer(): void {
+  if (forcedQuitAckTimer !== null) clearTimeout(forcedQuitAckTimer);
+  forcedQuitAckTimer = null;
+}
+
 function endWait(): void {
   stopWatching?.();
   stopWatching = null;
   clearSettleTimer();
+  clearForcedQuitAckTimer();
   useQuitWait.setState({ waiting: false, step: 'wait', error: null });
 }
 
@@ -149,6 +164,7 @@ function watchUntilDrained(): void {
  * question declined, a guard taking the close over, the close request refused.
  */
 let forcedQuitArmed = false;
+let forcedQuitAttempt = 0;
 
 /**
  * The close listener's first gate. Returns true when it took the close over
@@ -158,6 +174,7 @@ let forcedQuitArmed = false;
  */
 export function deferQuitUntilWorkDone(): boolean {
   if (forcedQuitArmed || !quitBlockingWorkInFlight()) {
+    clearForcedQuitAckTimer();
     if (useQuitWait.getState().waiting) endWait();
     return false;
   }
@@ -199,6 +216,25 @@ export function consumeForcedQuit(): boolean {
 /** A forced quit that did not happen after all (a question declined, a guard took over). */
 export function abandonForcedQuit(): void {
   forcedQuitArmed = false;
+  clearForcedQuitAckTimer();
+}
+
+function recoverFailedForcedQuit(attempt: number): void {
+  // Ignore a stale timeout or late rejection belonging to an already-superseded
+  // quit attempt so it can never disarm a retry in flight (#671).
+  if (attempt !== forcedQuitAttempt) return;
+  abandonForcedQuit();
+  // Expire quitConfirmedUntil alongside forcedQuitArmed so a dropped close
+  // cannot leave a stale 10s confirmation that bypasses unsaved-changes or
+  // SpeleoDB upload prompts on the next close or watcher drain (#671).
+  clearQuitConfirmation();
+  if (useQuitWait.getState().waiting && useQuitWait.getState().step === 'forcing') {
+    useQuitWait.setState({
+      step: 'force',
+      error: i18n.t('quitWait.closeFailed'),
+    });
+    watchUntilDrained();
+  }
 }
 
 /**
@@ -233,10 +269,16 @@ export async function forceQuitNow(): Promise<void> {
       return;
     }
   }
+  const attempt = ++forcedQuitAttempt;
   forcedQuitArmed = true;
-  useQuitWait.setState({ waiting: false, step: 'wait', error: null });
-  // A refused close never reaches the listener, so nothing else would drop the arm.
-  performQuit(abandonForcedQuit);
+  // Keep QuitWaitDialog visible in `forcing` until the close listener accepts
+  // the quit (which calls `endWait()` via `deferQuitUntilWorkDone`). If the
+  // window close is refused OR silently dropped before entering the close
+  // listener, restore the force step with an error and resume watching so the
+  // app never leaves an undismissable dialog or a dead screen (#671).
+  clearForcedQuitAckTimer();
+  forcedQuitAckTimer = setTimeout(() => recoverFailedForcedQuit(attempt), FORCED_QUIT_ACK_TIMEOUT_MS);
+  performQuit(() => recoverFailedForcedQuit(attempt));
 }
 
 /** Tell the backend this exit may cut the operation in flight. Best-effort. */
@@ -280,6 +322,7 @@ export function resetQuitWaitForTests(): void {
   stopWatching?.();
   stopWatching = null;
   clearSettleTimer();
+  clearForcedQuitAckTimer();
   forcedQuitArmed = false;
   useQuitHolds.setState({ count: 0 });
   useQuitWait.setState({ waiting: false, step: 'wait', error: null });

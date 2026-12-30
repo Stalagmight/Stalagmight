@@ -170,7 +170,7 @@ export function buildShotColumns(ctx: ShotColumnContext): GridColumn<Shot>[] {
           ? 'text-error'
           : frozen && shotWarnings.length === 0
             ? 'text-text-secondary'
-            : 'text-warning';
+            : 'text-warning-text';
         const icon =
           frozen && shotWarnings.length === 0 ? (
             <LockIcon size={13} />

@@ -291,7 +291,7 @@ export function DetailLink({
   // underline link.
   const computedClass = showPill
     ? `sh-lpill${isMissing ? ' sh-lpill--missing' : ''} ${focusClasses} ${cursorClass} ${className}`
-    : `underline ${isMissing ? 'text-warning' : 'text-accent'} ${focusClasses} ${cursorClass} ${className}`;
+    : `underline ${isMissing ? 'text-warning-text' : 'text-accent'} ${focusClasses} ${cursorClass} ${className}`;
   const style = showPill ? (isMissing ? missingStyle : pillStyle(pill.colors)) : undefined;
 
   // A shot pill renders its two ends separately so both endpoints share space

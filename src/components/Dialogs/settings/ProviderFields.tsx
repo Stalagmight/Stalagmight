@@ -15,7 +15,7 @@ import type { CustomTileProviderConfig } from '../../../types/tile';
  */
 
 export const FIELD_CLASS =
-  'px-2 py-1 bg-panel border border-border rounded text-sm placeholder:text-text-tertiary focus:outline-none focus:ring-1 focus:ring-accent';
+  'px-2 py-1 bg-panel border border-border rounded text-sm placeholder:text-text-secondary focus:outline-none focus:ring-1 focus:ring-accent';
 const INPUT_CLASS = `w-full ${FIELD_CLASS}`;
 
 export function Field({

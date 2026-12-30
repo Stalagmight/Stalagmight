@@ -603,7 +603,7 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
             <div className="text-lg font-medium">{tmlFile.cave_name}</div>
           )}
           {tmlFile.unit === 'Imperial' && (
-            <div className="text-xs text-text-tertiary">
+            <div className="text-xs text-text-secondary">
               {t('dialogs.tmlImport.unitConversion')}
             </div>
           )}
@@ -612,21 +612,21 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
         {/* Summary stats - what actually imports under the current toggles */}
         <div className="grid grid-cols-4 gap-3 p-3 bg-surface-alt rounded">
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.tmlImport.stats.sections')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.tmlImport.stats.sections')}</div>
             <div className="text-sm font-medium" data-testid="tml-section-count">{stats.totalLines}</div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.tmlImport.stats.shots')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.tmlImport.stats.shots')}</div>
             <div className="text-sm font-medium" data-testid="tml-shot-count">{stats.totalShots}</div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.tmlImport.stats.totalLength')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.tmlImport.stats.totalLength')}</div>
             <div className="text-sm font-medium">
               {t('dialogs.tmlImport.stats.lengthValue', { length: stats.totalLength })}
             </div>
           </div>
           <div>
-            <div className="text-xs text-text-tertiary">{t('dialogs.tmlImport.stats.depthRange')}</div>
+            <div className="text-xs text-text-secondary">{t('dialogs.tmlImport.stats.depthRange')}</div>
             <div className="text-sm font-medium">{stats.depthRange ?? t('dialogs.tmlImport.stats.none')}</div>
           </div>
         </div>

@@ -3788,7 +3788,7 @@ export default function DmpNewImportDialog({
   // Confidence helpers
   const confidenceColors: Record<string, string> = {
     high: 'bg-success-10 text-success border-success-30',
-    medium: 'bg-warning-10 text-warning border-warning-30',
+    medium: 'bg-warning-10 text-warning-text border-warning-30',
     low: 'bg-background-50 text-text-secondary border-border',
   };
 

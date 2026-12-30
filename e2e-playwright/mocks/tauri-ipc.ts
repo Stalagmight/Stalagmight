@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import type { TmlFile } from '../../src/types/ipc/TmlFile';
 import type { TmlShot } from '../../src/types/ipc/TmlShot';
 import type { BackupInfo } from '../../src/types/ipc/BackupInfo';
+import type { Permission } from '../../src/types/ipc/Permission';
+import type { SpeleoFileAccess } from '../../src/types/ipc/SpeleoFileAccess';
 
 /** The wire shape of a ts-rs generated type: serde writes i64 as a JSON
  *  number, so fields the generated interfaces declare as `bigint` arrive as
@@ -8453,9 +8455,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               user_email: null,
               endpoint: null,
               };
-          case 'speleodb_link_status':
+          case 'speleodb_link_status': {
             // Full SpeleoLinkStatus shape (remote_state / access_denied / server_error
-            // included) so a spec that flips is_remote:true still matches the DTO.
+            // / project_id included) so a spec that flips is_remote:true still matches
+            // the generated SpeleoLinkStatus DTO.
+            const overrides = (window as unknown as Record<string, unknown>)
+              .__speleoLinkStatusOverrides as Record<string, unknown> | undefined;
             return {
               is_remote: false,
               edit_enabled: true,
@@ -8465,24 +8470,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               remote_state: 'unknown',
               access_denied: false,
               server_error: null,
-              // [#303] Dirty ONLY because a chain step walked this copy back to an older
-              // revision - the user has edited nothing. Every consumer composes it with
-              // has_unpushed_edits (`isUnwoundNotEdited`), and it is what makes the close
-              // and quit prompts stop calling an old copy "unpushed changes" and stop
-              // pre-focusing the push. It was missing here, so it read as `undefined`
-              // rather than false and no spec could reach the state at all - the state
-              // this whole feature is built around.
               unwound: false,
-              // [#303] The hybrid undo stack's policy fields. Full is the default, and
-              // not overridden, so the settings control renders "following the global
-              // default" - the shape a spec sees unless it overrides this.
               undo_mode: 'full',
-              undo_mode_overridden: false,
-              // A spec opts into a different link state by assigning this before the app
-              // asks; anything it carries wins over the defaults above.
-              ...((window as unknown as Record<string, unknown>)
-                .__speleoLinkStatusOverrides as Record<string, unknown> | undefined),
+              project_id:
+                overrides?.is_remote === true
+                  ? '00000000-0000-4000-8000-000000000001'
+                  : null,
+              ...overrides,
             };
+          }
           case 'speleodb_list_projects':
             return [];
           // #270: local (un-pushed) state per project id, keyed by id. Nothing is
@@ -8504,9 +8500,53 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           // [#258 review] The provenance-scoped unwind. No payload, and no argument:
           // it releases whatever THIS process recorded acquiring, or nothing.
           case 'speleodb_release_lock_acquired_here':
-          case 'speleodb_project_access_at':
           case 'speleodb_release_current_lock':
             return null;
+          case 'speleodb_project_access_at': {
+            const win = window as unknown as Record<string, unknown>;
+            const overrides = win.__speleoLinkStatusOverrides as Record<string, unknown> | undefined;
+            if (overrides?.is_remote !== true) return null;
+            const projectId =
+              typeof overrides.project_id === 'string' && overrides.project_id.length > 0
+                ? overrides.project_id
+                : '00000000-0000-4000-8000-000000000001';
+            const endpoint =
+              typeof overrides.endpoint === 'string' && overrides.endpoint.length > 0
+                ? overrides.endpoint
+                : 'https://speleodb.example';
+            const userEmail =
+              typeof overrides.user_email === 'string' && overrides.user_email.length > 0
+                ? overrides.user_email
+                : null;
+            const permission = (overrides.permission as Permission | null | undefined) ?? 'READ_AND_WRITE';
+            const lockHolder = (overrides.lock_holder as string | null | undefined) ?? null;
+            const localOnly = args?.localOnly === true;
+            const verified = !localOnly && userEmail !== null && overrides.verification !== 'unavailable';
+            const hasReleaseContext = userEmail !== null && overrides.release_context !== null;
+            const access: SpeleoFileAccess = {
+              project: {
+                id: projectId,
+                name: typeof overrides.project_name === 'string' ? overrides.project_name : 'Mock Remote Project',
+                permission,
+                lock_holder: lockHolder,
+                type_tag: 'project',
+                latest_commit_sha: null,
+              },
+              endpoint,
+              verification: verified ? 'verified' : 'unavailable',
+              release_context: hasReleaseContext
+                ? {
+                    project_modified_at: currentProject?.modified_at ?? new Date().toISOString(),
+                    project_edits: '0',
+                    session_generation: '1',
+                    project_id: projectId,
+                    endpoint,
+                    user_email: userEmail,
+                  }
+                : null,
+            };
+            return access;
+          }
           // [#303] Discard the local copy: SpeleoDB's version is open, and the lock
           // was kept or handed back as asked.
           case 'speleodb_discard_changes':

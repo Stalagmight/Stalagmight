@@ -399,6 +399,8 @@ impl AppState {
             let previous = self.get_config();
             if speleodb_identity(&previous).0 != speleodb_identity(&new_config).0 {
                 self.speleodb_check_instance_change(&new_config)?;
+            } else if previous.speleodb.insecure_http != new_config.speleodb.insecure_http {
+                Self::speleodb_check_endpoint(&new_config)?;
             }
             let auth_changed = speleodb_identity(&previous) != speleodb_identity(&new_config);
             if auth_changed && lock_ops.is_none() {

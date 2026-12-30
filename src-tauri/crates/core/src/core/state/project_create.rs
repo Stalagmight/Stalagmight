@@ -488,6 +488,9 @@ impl AppState {
         mut file_state: FileState,
         initial_save_deferred: bool,
     ) {
+        // Release any lock held by the previously open project before locking
+        // `self.project`, matching `commit_opened` in `project_load.rs`.
+        self.speleodb_release_held_lock_detached();
         let mut proj = self
             .project
             .lock()

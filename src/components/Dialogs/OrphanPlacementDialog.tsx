@@ -43,7 +43,7 @@ interface OrphanEnd {
 
 const confidenceColors: Record<string, string> = {
   high: 'bg-success-10 text-success border-success-30',
-  medium: 'bg-warning-10 text-warning border-warning-30',
+  medium: 'bg-warning-10 text-warning-text border-warning-30',
   low: 'bg-background-50 text-text-secondary border-border',
 };
 
@@ -578,7 +578,7 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
                     direction: directionLabel(currentSuggestion!.direction),
                   })}
               </span>
-              <span className="text-xs text-text-tertiary">
+              <span className="text-xs text-text-secondary">
                 {t('dialogs.orphanPlacement.score', {
                   percent: scorePercent(currentSuggestion!.score),
                 })}
@@ -684,7 +684,7 @@ export default function OrphanPlacementDialog({ suggestions, receipt }: OrphanPl
                         <span className="truncate">
                           {stationOn(alt.targetLineId, alt.targetStationIndex)}
                         </span>
-                        <span className="text-text-tertiary ml-auto shrink-0">
+                        <span className="text-text-secondary ml-auto shrink-0">
                           {t('dialogs.orphanPlacement.alternativeSummary', {
                             count: alt.matchedShots,
                             direction: directionLabel(alt.direction),

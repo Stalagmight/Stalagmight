@@ -246,17 +246,25 @@ pub(super) fn copy_ownership(
     ownership_of(session, read_owner_for(copy).as_ref(), link_endpoint)
 }
 
-/// The account (email) the owner record of the copy at `copy` names when that is
-/// NOT the session's `(endpoint, email)`: another account, or the same email
-/// recorded on another instance. `None` when there is no record (an owner-less copy
-/// keeps the unknown-owner rules) or it names the session's own account.
+/// The account (email, plus server URL when on another instance) that the owner
+/// record of the copy at `copy` names when that is NOT the session's
+/// `(endpoint, email)`: another account, or the same email recorded on another
+/// instance. `None` when there is no record (an owner-less copy keeps the
+/// unknown-owner rules) or it names the session's own account.
 pub(super) fn copy_recorded_for_other_account(
     session: (&str, &str),
     copy: &Path,
 ) -> Option<String> {
     let owner = read_owner_for(copy)?;
-    (ownership_of(Some(session), Some(&owner), None) == SpeleoCacheOwnership::OtherAccount)
-        .then_some(owner.email)
+    if ownership_of(Some(session), Some(&owner), None) != SpeleoCacheOwnership::OtherAccount {
+        return None;
+    }
+    let owner_instance = normalize_endpoint(&owner.endpoint);
+    if owner_instance == normalize_endpoint(session.0) {
+        Some(owner.email)
+    } else {
+        Some(format!("{} ({owner_instance})", owner.email))
+    }
 }
 
 /// Whether `path` IS the managed cache copy of `project_id` in the cache at `root`:
@@ -284,6 +292,30 @@ pub(super) fn forget_removed_copy(copy: &Path) {
     if let Some(dir) = copy.parent() {
         let _ = std::fs::remove_dir(dir);
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum DebrisCleanup {
+    Cleaned,
+    SurveyReappeared,
+    Skipped,
+    Failed(String),
+}
+
+/// Whether a plain file inside a cache directory whose `project.stalx` is
+/// absent is a known disposable cache metadata/sidecar file. Wildcard `.tmp`
+/// files are deliberately NOT matched because `atomic.rs` / `project_restore.rs`
+/// store recoverable `BackupKind::InterruptedSave` snapshots as `project.stalx.*.tmp`,
+/// and retained dive plans (`*.plnx`) or user files must always survive.
+fn is_disposable_cache_debris(file_name: &str) -> bool {
+    matches!(
+        file_name,
+        OWNER_FILE
+            | "owner.json.tmp"
+            | "project.stalx-wal"
+            | "project.stalx-shm"
+            | "project.stalx-journal"
+    )
 }
 
 /// Whether `root/<project_id>` is something other than a directory of the cache:
@@ -471,6 +503,21 @@ impl AppState {
             Removal::AtRisk => CommandResult::failure(UNPUSHED_REFUSAL.to_owned()),
             Removal::Unlinked => CommandResult::failure(UNLINKED_REFUSAL.to_owned()),
             Removal::NotACacheDir => CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned()),
+            Removal::Debris => {
+                // No `.stalx` copy exists inside this cache folder: remove only
+                // known disposable metadata/sidecars without probing server locks.
+                match self.clean_debris_cache_dir(root, project_id) {
+                    DebrisCleanup::Cleaned => CommandResult::success(),
+                    DebrisCleanup::SurveyReappeared => CommandResult::failure(
+                        "A copy of this project appeared before cleanup ran. Nothing was removed."
+                            .to_owned(),
+                    ),
+                    DebrisCleanup::Skipped => {
+                        CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned())
+                    }
+                    DebrisCleanup::Failed(reason) => CommandResult::failure(reason),
+                }
+            }
             Removal::Allowed => {
                 tracing::info!(
                     project_id = %project_id,
@@ -549,6 +596,7 @@ impl AppState {
             .collect();
         let mut other_accounts = 0_usize;
         let mut not_listed = 0_usize;
+        let mut debris_cleaned = 0_usize;
         // One server for the whole run: once it has not answered, the remaining
         // copies' locks are reported unchecked without another probe each.
         let mut server = ServerReach::default();
@@ -565,6 +613,15 @@ impl AppState {
                 Removal::AtRisk => report.kept_unpushed.push(name),
                 // Not on the listing the confirmation was built from (see the doc).
                 Removal::Unlinked | Removal::NotACacheDir => not_listed += 1,
+                // A cache folder with no `.stalx` is debris, not a cached copy:
+                // remove only recognized disposable leftovers (preserving
+                // retained dive plans and unexpected files) without inflating
+                // `report.removed` or probing locks for an unlisted project.
+                Removal::Debris => {
+                    if self.clean_debris_cache_dir(root, &id) == DebrisCleanup::Cleaned {
+                        debris_cleaned += 1;
+                    }
+                }
                 Removal::Allowed => {
                     let Some((result, lock)) =
                         self.remove_cached_copy_and_lock(root, &id, &mut server)
@@ -597,6 +654,7 @@ impl AppState {
             locks_unchecked = report.locks_unchecked.len(),
             other_accounts,
             not_listed,
+            debris_cleaned,
             discard_unpushed,
             purpose = "purge the SpeleoDB cache (user confirmed)",
             "speleodb: purged cached copies"
@@ -690,7 +748,7 @@ impl AppState {
             return Some(NOT_THIS_ACCOUNTS_REFUSAL.to_owned());
         }
         match self.cached_copy_removal(root, project_id, discard_unpushed) {
-            Removal::Allowed => None,
+            Removal::Allowed | Removal::Debris => None,
             Removal::Open => Some(DISCARD_OPEN_REFUSAL.to_owned()),
             Removal::AtRisk => Some(UNPUSHED_REFUSAL.to_owned()),
             Removal::Unlinked => Some(UNLINKED_REFUSAL.to_owned()),
@@ -724,8 +782,11 @@ impl AppState {
             return Removal::Open;
         }
         // Unlinked, the file is the user's own project now (see the module doc).
-        if matches!(read_cached_link(&path), CachedLink::Unlinked) {
-            return Removal::Unlinked;
+        // Absent, the folder holds no `.stalx` at all (leftover debris).
+        match read_cached_link(&path) {
+            CachedLink::Unlinked => return Removal::Unlinked,
+            CachedLink::Absent => return Removal::Debris,
+            CachedLink::Linked(_) | CachedLink::Unreadable => {}
         }
         if discard_unpushed {
             return Removal::Allowed;
@@ -833,6 +894,64 @@ impl AppState {
             }
             Err(e) => LockHandBack::Unknown(e.user_reason()),
         }
+    }
+
+    /// Clean known disposable metadata/sidecars from a cache directory whose
+    /// `project.stalx` is absent, removing the directory ONLY if it ends up
+    /// empty. Retained dive plans (`*.plnx`), recoverable interrupted saves
+    /// (`project.stalx.*.tmp`), and any unexpected files are preserved untouched.
+    ///
+    /// Serialized under the `project` mutex and revalidated immediately before
+    /// deleting anything, so a survey that reappears or a symlink planted in
+    /// the folder's place is never touched.
+    pub(super) fn clean_debris_cache_dir(&self, root: &Path, project_id: &str) -> DebrisCleanup {
+        let Ok(_project_guard) = self.project.lock() else {
+            return DebrisCleanup::Skipped;
+        };
+        if cache_dir_is_foreign(root, project_id) {
+            return DebrisCleanup::Skipped;
+        }
+        let path = cache_path_in(root, project_id);
+        if !matches!(read_cached_link(&path), CachedLink::Absent) {
+            return DebrisCleanup::SurveyReappeared;
+        }
+        let dir = root.join(project_id);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return DebrisCleanup::Cleaned,
+            Err(e) => return DebrisCleanup::Failed(format!("Could not inspect cache folder: {e}")),
+        };
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return DebrisCleanup::Failed("Could not read a cache folder entry.".to_owned());
+            };
+            let entry_path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
+                continue;
+            };
+            if !meta.file_type().is_file() {
+                continue;
+            }
+            let Some(name) = entry.file_name().into_string().ok() else {
+                continue;
+            };
+            if is_disposable_cache_debris(&name) {
+                match std::fs::remove_file(&entry_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return DebrisCleanup::Failed(format!(
+                            "Could not remove cache leftover {name}: {e}"
+                        ));
+                    }
+                }
+            }
+        }
+        // Only remove the directory if it is now completely empty (never
+        // `remove_dir_all`, so retained `.plnx` dive plans, interrupted saves,
+        // or unexpected files always survive).
+        let _ = std::fs::remove_dir(&dir);
+        DebrisCleanup::Cleaned
     }
 
     /// Trash the `.stalx` (dropping its recents row), then remove what is left of
@@ -1003,6 +1122,8 @@ enum Removal {
     Unlinked,
     /// The project's directory is a symlink (or not a directory): never followed.
     NotACacheDir,
+    /// A UUID-named cache folder with no `project.stalx` inside it (leftover debris).
+    Debris,
 }
 
 /// What happened to the server lock of a copy that was just removed.

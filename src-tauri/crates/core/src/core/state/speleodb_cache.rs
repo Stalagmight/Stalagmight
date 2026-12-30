@@ -279,8 +279,8 @@ impl AppState {
     /// in-memory link counts - the case a naive on-disk-only check gets wrong, and
     /// the one where the user is most likely to be actively working.
     ///
-    /// Shared with the pull's early check, so known local edits can refuse the
-    /// download before any network work starts.
+    /// Called before replacing a cached copy on disk after a download or revision
+    /// fetch, so local unpushed edits cannot be silently overwritten.
     ///
     /// A file with no SpeleoDB link is refused too, whoever has it open. It is the
     /// user's own project now (`CachedLink::Unlinked`): nothing in it says whether

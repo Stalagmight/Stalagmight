@@ -82,7 +82,7 @@ export function TmlSectionTable({
 
   return (
     <div className="space-y-1">
-      <div className="flex items-center justify-between text-xs text-text-tertiary">
+      <div className="flex items-center justify-between text-xs text-text-secondary">
         <span>{t('dialogs.tmlImport.sectionsToImport')}</span>
         <span data-testid="tml-selected-count">
           {t('dialogs.tmlImport.selectedCount', {
@@ -94,7 +94,7 @@ export function TmlSectionTable({
       <div className="max-h-64 overflow-y-auto border border-border rounded">
         <table className="w-full text-sm">
           <thead className="bg-surface-alt sticky top-0">
-            <tr className="text-left text-text-tertiary text-xs">
+            <tr className="text-left text-text-secondary text-xs">
               <th className="px-2 py-1.5 w-8">
                 <input
                   type="checkbox"
@@ -144,13 +144,13 @@ export function TmlSectionTable({
                   />
                   {line.name}
                   {line.is_branch_split && (
-                    <span className="ml-1 text-xs text-text-tertiary">
+                    <span className="ml-1 text-xs text-text-secondary">
                       {t('dialogs.tmlImport.table.branch')}
                     </span>
                   )}
                   {reanchored.has(i) && (
                     <span
-                      className="ml-1 text-xs text-warning"
+                      className="ml-1 text-xs text-warning-text"
                       data-testid={`tml-section-reanchored-${i}`}
                     >
                       {t('dialogs.tmlImport.table.reanchored')}

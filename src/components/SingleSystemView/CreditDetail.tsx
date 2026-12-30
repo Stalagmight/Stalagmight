@@ -84,7 +84,7 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
   return (
     <div className="space-y-3" data-testid="detail-credit" data-scope={scope}>
       {noShots && (
-        <p className="text-sm text-text-tertiary" data-testid="detail-credit-no-shots">
+        <p className="text-sm text-text-secondary" data-testid="detail-credit-no-shots">
           {t('credit.noShotsHint')}
         </p>
       )}

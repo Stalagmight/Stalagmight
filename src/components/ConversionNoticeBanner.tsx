@@ -90,7 +90,7 @@ export function ConversionNoticeBanner({
       data-testid="conversion-notice-banner"
     >
       <div className="flex-1 min-w-0">
-        <span className="text-warning font-medium" data-testid="conversion-notice-lead">
+        <span className="text-warning-text font-medium" data-testid="conversion-notice-lead">
           {t(LEAD[notice.source])}
         </span>{' '}
         <span className="text-text-secondary" data-testid="conversion-notice-text">

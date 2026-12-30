@@ -1392,3 +1392,142 @@ fn start_editing_writes_no_owner_record_outside_the_cache() {
         }
     });
 }
+
+#[test]
+fn purge_cleans_debris_folders_without_counting_or_probing_them() {
+    crate::test_helpers::with_isolated_config(|| {
+        let (url, seen) = loopback(held_by_me_until_released);
+        let temp = tempfile::tempdir().expect("temp");
+        // Create an empty UUID folder with known disposable cache leftovers
+        // (`owner.json.tmp`, SQLite WAL sidecar) and NO `project.stalx`.
+        let debris_dir = temp.path().join(ELSEWHERE);
+        std::fs::create_dir_all(&debris_dir).expect("mkdir debris");
+        std::fs::write(debris_dir.join("owner.json.tmp"), b"debris").expect("write debris");
+        std::fs::write(debris_dir.join("project.stalx-wal"), b"wal").expect("write wal");
+
+        let state = AppState::new().expect("state");
+        sign_in(&state, &url, ME);
+        assert!(state.speleodb_cached_projects_in(temp.path()).is_empty());
+
+        let report = state.speleodb_purge_cached_copies_in(temp.path(), false);
+        assert_eq!(
+            report.removed, 0,
+            "debris must not inflate removed count: {report:?}"
+        );
+        assert!(report.locks_unchecked.is_empty(), "{report:?}");
+        assert!(report.locks_released.is_empty(), "{report:?}");
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert!(
+            !debris_dir.exists(),
+            "debris folder should still be cleaned up"
+        );
+        assert!(
+            seen.lock().expect("log").is_empty(),
+            "debris must not trigger server probes"
+        );
+    });
+}
+
+#[test]
+fn purge_debris_preserves_retained_dive_plans_interrupted_saves_and_unexpected_files() {
+    crate::test_helpers::with_isolated_config(|| {
+        let (url, seen) = loopback(held_by_me_until_released);
+        let temp = tempfile::tempdir().expect("temp");
+        // Cache folder with absent `project.stalx`, known disposable leftovers,
+        // a retained `.plnx` dive plan, a recoverable interrupted-save `.tmp`
+        // (`atomic.rs` naming), and an arbitrary `.tmp` / user file.
+        let dir = temp.path().join(ELSEWHERE);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let plan_path = dir.join("project.plnx");
+        let interrupted_save = dir.join("project.stalx.1234.1.deadbeef.tmp");
+        let user_tmp = dir.join("notes.tmp");
+        let note_path = dir.join("user-notes.txt");
+        let owner_tmp = dir.join("owner.json.tmp");
+        let wal_path = dir.join("project.stalx-wal");
+        std::fs::write(&plan_path, b"dive-plan-data").expect("write plan");
+        std::fs::write(&interrupted_save, b"complete-interrupted-save").expect("write save");
+        std::fs::write(&user_tmp, b"arbitrary-tmp").expect("write user tmp");
+        std::fs::write(&note_path, b"keep me").expect("write note");
+        std::fs::write(&owner_tmp, b"disposable").expect("write owner tmp");
+        std::fs::write(&wal_path, b"disposable-wal").expect("write wal");
+
+        let state = AppState::new().expect("state");
+        sign_in(&state, &url, ME);
+
+        let report = state.speleodb_purge_cached_copies_in(temp.path(), false);
+        assert_eq!(report.removed, 0, "{report:?}");
+        assert!(report.locks_unchecked.is_empty(), "{report:?}");
+        assert!(seen.lock().expect("log").is_empty());
+
+        // Known disposable leftovers are gone, while retained dive plans,
+        // recoverable interrupted saves, and arbitrary user files survive.
+        assert!(!owner_tmp.exists(), "owner.json.tmp should be removed");
+        assert!(!wal_path.exists(), "wal debris should be removed");
+        assert_eq!(
+            std::fs::read(&plan_path).expect("plan must survive"),
+            b"dive-plan-data"
+        );
+        assert_eq!(
+            std::fs::read(&interrupted_save).expect("interrupted save must survive"),
+            b"complete-interrupted-save"
+        );
+        assert_eq!(
+            std::fs::read(&user_tmp).expect("arbitrary .tmp must survive"),
+            b"arbitrary-tmp"
+        );
+        assert_eq!(
+            std::fs::read(&note_path).expect("unexpected file must survive"),
+            b"keep me"
+        );
+    });
+}
+
+#[test]
+fn clean_debris_aborts_if_survey_reappears_before_cleanup() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let dir = temp.path().join(ELSEWHERE);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let survey = dir.join("project.stalx");
+        let wal_path = dir.join("project.stalx-wal");
+        std::fs::write(&survey, b"reappeared-survey").expect("write survey");
+        std::fs::write(&wal_path, b"wal").expect("write wal");
+
+        let state = AppState::new().expect("state");
+        assert_eq!(
+            state.clean_debris_cache_dir(temp.path(), ELSEWHERE),
+            super::speleodb_cached::DebrisCleanup::SurveyReappeared,
+            "cleanup must report SurveyReappeared when project.stalx is present"
+        );
+        assert!(survey.exists(), "reappeared survey must remain untouched");
+        assert!(wal_path.exists(), "nothing should be removed once aborted");
+    });
+}
+
+#[test]
+fn other_owner_on_another_server_names_the_server_too() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let copy = temp.path().join(MINE).join("project.stalx");
+        std::fs::create_dir_all(copy.parent().expect("dir")).expect("mkdir");
+        let state = AppState::new().expect("state");
+        state.speleodb_record_cache_owner(&copy, "https://other.example/", ME, "Remote");
+
+        assert_eq!(
+            super::speleodb_cached::copy_recorded_for_other_account(
+                ("https://main.example", ME),
+                &copy,
+            )
+            .as_deref(),
+            Some(format!("{ME} (https://other.example)").as_str())
+        );
+        assert_eq!(
+            super::speleodb_cached::copy_recorded_for_other_account(
+                ("https://other.example", "someone@example.com"),
+                &copy,
+            )
+            .as_deref(),
+            Some(ME)
+        );
+    });
+}

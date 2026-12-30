@@ -28,6 +28,7 @@ import { useGasPlanStore } from './gasPlanStore';
 import { clearSectionVisibilityCache } from './sectionVisibility';
 import { afterSurveyEdit, applyEditAftermath, beforeSurveyEdit, type SurveyEdit } from '../utils/reverseAftermath';
 import { useUIStore } from './uiStore';
+import { bindProjectStoreConfigPanels } from './configPanelsSync';
 import { splitSecondHalfColor } from '../utils/colors';
 import { surfaceCommandFailure, surfaceSaveFailure } from '../utils/saveFeedback';
 import { useGlobalViewStore } from './globalViewStore';
@@ -2296,3 +2297,5 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   },
 };
 });
+
+bindProjectStoreConfigPanels(useProjectStore);

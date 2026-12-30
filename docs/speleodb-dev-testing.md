@@ -29,9 +29,11 @@ missing variable names. Diagnostics distinguish disabled, incomplete configurati
 and execution; authentication/API/assertion/cleanup failures after validation fail
 the test. Credentials are never printed.
 The live suite uses a 120-second timeout for API requests and uploads, and a
-120-second read-idle timeout for downloads (no total download deadline).
-`SPELEODB_API_TIMEOUT_MS` overrides these budgets. Connections retain the
-application's 30-second timeout. Uploads are not automatically retried.
+120-second read-idle timeout for downloads, overridden by
+`SPELEODB_API_TIMEOUT_MS`. Downloads also enforce a separate fixed total
+download ceiling (`DOWNLOAD_CEILING` in `client.rs`) that is not changed by
+`SPELEODB_API_TIMEOUT_MS`. Connections retain the application's 30-second
+timeout. Uploads are not automatically retried.
 
 ## Commands
 
@@ -71,9 +73,12 @@ SPELEODB_API_TEST_ENABLED=false TELEMETRY_ENDPOINT=http://localhost/dummy \
   -- --skip speleodb::client::tests::live_used_api_calls_with_email_and_token
 ```
 
-The separate "SpeleoDB live API tests" step runs after all deterministic checks in its job, including
-release-profile compilation and CI's generated-bindings/clippy checks. Its condition is
-`github.event_name != 'pull_request'`:
+In `ci.yml`, the live test runs in a dedicated `live` job on `push`
+(`github.event_name == 'push'`), compiling the test binary without secrets first
+and executing only the prebuilt binary with the SpeleoDB credentials. In
+`release.yml`, the live test runs after the deterministic checks and
+release-profile compile check when `github.event_name != 'pull_request'`, using
+the same secret-free compile step:
 
 | Event | Offline tests | Live tests |
 |-------|---------------|------------|

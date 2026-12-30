@@ -1683,4 +1683,17 @@ mod tests {
         settle_until(|| release_requests(&seen) >= 1);
         assert_eq!(release_requests(&seen), 1);
     }
+
+    #[test]
+    fn create_project_releases_previous_projects_held_lock() {
+        let (server, seen) = recording_server();
+        let (_temp, _root, _path, state) = managed_editing_session(&server);
+        let state: &'static AppState = Box::leak(Box::new(state));
+        state.set_event_sink(Arc::new(ManagedSink(state)));
+
+        let result = state.create_project("New Local Survey".to_owned(), None);
+        assert!(result.success, "{:?}", result.error);
+        settle_until(|| release_requests(&seen) >= 1);
+        assert_eq!(release_requests(&seen), 1);
+    }
 }

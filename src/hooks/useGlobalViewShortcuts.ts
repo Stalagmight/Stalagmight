@@ -21,7 +21,7 @@ import { useEffect, useRef, useCallback, type Dispatch, type SetStateAction } fr
 import { useShallow } from 'zustand/react/shallow';
 import { useGlobalViewStore } from '../store/globalViewStore';
 import { useProjectStore } from '../store/projectStore';
-import { useUIStore } from '../store/uiStore';
+import { isScreenBusy, useUIStore } from '../store/uiStore';
 import { parseKeyEvent, normalizeShortcut } from '../utils/shortcuts';
 import { runFileShortcutAction, type FileShortcutAction } from '../utils/fileShortcutActions';
 import { setSource } from '../utils/telemetry';
@@ -74,6 +74,8 @@ interface UseGlobalViewShortcutsOptions {
   loading: { isLoading: boolean };
   /** Context menu state */
   contextMenu: ContextMenuState;
+  /** Whether a Home-owned overlay (SpeleoDB context menu, Remove Copy prompt) is open */
+  overlayOpen?: boolean;
   /** Ref to map component for spatial navigation */
   mapRef: React.RefObject<GlobalViewMapHandle | null>;
   /** Callbacks */
@@ -91,6 +93,7 @@ export function useGlobalViewShortcuts({
   recentProjects,
   loading,
   contextMenu,
+  overlayOpen = false,
   mapRef,
   setSelectedProjectId,
   setMultiSelectedIds,
@@ -121,6 +124,7 @@ export function useGlobalViewShortcuts({
   const recentProjectsRef = useRef(recentProjects);
   const loadingRef = useRef(loading);
   const contextMenuVisibleRef = useRef(contextMenu.visible);
+  const overlayOpenRef = useRef(overlayOpen);
 
   useEffect(() => {
     multiSelectedIdsRef.current = multiSelectedIds;
@@ -129,7 +133,8 @@ export function useGlobalViewShortcuts({
     recentProjectsRef.current = recentProjects;
     loadingRef.current = loading;
     contextMenuVisibleRef.current = contextMenu.visible;
-  }, [multiSelectedIds, selectedProjectId, activeTab, recentProjects, loading, contextMenu.visible]);
+    overlayOpenRef.current = overlayOpen;
+  }, [multiSelectedIds, selectedProjectId, activeTab, recentProjects, loading, contextMenu.visible, overlayOpen]);
 
   // Store callbacks in refs to avoid stale closures
   const handleProjectOpenRef = useRef(handleProjectOpen);
@@ -147,6 +152,7 @@ export function useGlobalViewShortcuts({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       setSource('keyboard');
 
       // Don't handle if loading is active
@@ -162,8 +168,25 @@ export function useGlobalViewShortcuts({
       // Block all other shortcuts if context menu is visible
       if (contextMenuVisibleRef.current) return;
 
-      const { activeDialog } = useUIStore.getState();
-      if (activeDialog && e.key !== 'Escape') {
+      const uiState = useUIStore.getState();
+      if (uiState.activeDialog && e.key !== 'Escape') {
+        return;
+      }
+
+      // Open Settings with Cmd/Ctrl+, on the Home screen too, matching
+      // SingleSystemView (#671). Runs after loading/context-menu/dialog guards
+      // and respects independent overlays (`isScreenBusy`), but BEFORE the
+      // input guard so it works while focus is in the Home search box.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',') {
+        if (
+          overlayOpenRef.current ||
+          isScreenBusy(uiState) ||
+          document.querySelector('[data-dropdown-open="true"]') !== null
+        ) {
+          return;
+        }
+        e.preventDefault();
+        uiState.openDialog('settings');
         return;
       }
 

@@ -123,8 +123,18 @@ export function usePanelReveal(panel: PanelId, opts: PanelRevealOpts = {}): Pane
   // A force-closed panel never reflows the map (that is the whole point), but it
   // can still be floated over it - so it reads as hover mode for both booleans.
   const isPinnedOpen = mode === 'pin' && open && !forcedClosed;
+  const isPinnedOpenRef = useRef(isPinnedOpen);
+  isPinnedOpenRef.current = isPinnedOpen;
   const isFloatingOpen = ((mode === 'hover' || forcedClosed) || (programmatic && !isPinnedOpen)) && (hovering || focused);
-  const revealTemporarily = useCallback(() => { clearGrace(); setProgrammatic(true); setHovering(true); }, [clearGrace]);
+  // Revealing a panel that is ALREADY pinned open is a no-op: setting
+  // `programmatic` + `hovering` there would outlive the pin and keep the panel
+  // floating open later when unpinned or squeezed out (#671).
+  const revealTemporarily = useCallback(() => {
+    if (isPinnedOpenRef.current) return;
+    clearGrace();
+    setProgrammatic(true);
+    setHovering(true);
+  }, [clearGrace]);
   const isOpen = isPinnedOpen || isFloatingOpen;
 
   const openClick = useCallback(() => {

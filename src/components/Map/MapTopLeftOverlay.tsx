@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import type { AdjustmentReport } from '../../types/ipc/AdjustmentReport';
 import { AlertTriangleIcon, FitToViewIcon, LockIcon } from '../common/icons';
+import { OfflineIndicator } from '../common/OfflineIndicator';
 import { useProse } from '../../hooks/useProse';
 import { Prose } from '../common/Prose';
 import { formatDatumMetres } from '../../utils/zeroDatumPreview';
@@ -80,7 +81,7 @@ function AdjustmentNotice({ report }: { report: AdjustmentReport }) {
   const largest = far[0];
   if (skipped === 0 && failed === 0 && !largest) return null;
   return (
-    <ReadOnlyNotice testId="adjustment-notice" glyph={<AlertTriangleIcon size={13} className="text-warning" />}>
+    <ReadOnlyNotice testId="adjustment-notice" glyph={<AlertTriangleIcon size={13} className="text-warning-text" />}>
       <span className={`${PILL_LABEL_CLS} flex flex-col`}>
         {failed > 0 && (
           <span data-testid="adjustment-notice-failed">{t('map.geometry.failedParts', { count: failed })}</span>
@@ -147,7 +148,7 @@ export function MapTopLeftOverlay({
   // nothing is drawn.
   return (
     <div
-      className="pointer-events-none absolute top-2 left-2 right-14 flex items-start gap-2"
+      className="pointer-events-none absolute top-2 left-2 right-14 flex flex-wrap items-start gap-2"
       data-testid="map-top-left-overlay"
     >
       {/* The solve's announcement channel, and the ONLY thing that speaks it.
@@ -183,7 +184,7 @@ export function MapTopLeftOverlay({
           so each gets the row's full width: side by side, a second notice
           squeezed the read-only pill to three lines at 1280 px (#737). The
           column, like the row, lets clicks through; only the notices take them. */}
-      <div className="flex min-w-0 flex-col items-start gap-2" data-testid="map-top-left-notices">
+      <div className="flex min-w-0 flex-1 basis-[180px] flex-col items-start gap-2" data-testid="map-top-left-notices">
       {showSpeleoReadOnly && (
         <ReadOnlyNotice testId="speleodb-readonly-banner" glyph={<LockIcon size={13} />}>
           <SpeleoReadOnlyLabel />
@@ -235,6 +236,11 @@ export function MapTopLeftOverlay({
 
       {adjustmentReport && <AdjustmentNotice report={adjustmentReport} />}
       </div>
+
+      {/* Offline / blocked-imagery indicator shares this top flex row so on
+          narrow maps the read-only notices shrink and wrap to its left instead
+          of being covered by an independent absolute badge (#671). */}
+      <OfflineIndicator className="pointer-events-auto ml-auto shrink-0 z-10" />
     </div>
   );
 }

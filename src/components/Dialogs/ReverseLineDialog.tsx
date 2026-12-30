@@ -149,7 +149,7 @@ export default function ReverseLineDialog() {
               <li key={s.id}>
                 <Prose text={prose.line(s.id)} />
                 {s.count > 0 && (
-                  <span className="text-text-tertiary">
+                  <span className="text-text-secondary">
                     {' '}
                     <Prose
                       text={`(will run from ${prose.station({ line_id: s.id, station_index: s.count })} to ${prose.station({ line_id: s.id, station_index: 0 })})`}
@@ -161,7 +161,7 @@ export default function ReverseLineDialog() {
           </ul>
         )}
 
-        <p className="text-sm text-text-tertiary">
+        <p className="text-sm text-text-secondary">
           The cave does not move: every station keeps its position on the map, and merges, loop
           closures, zero datums, comments and station names stay on the station they were set
           on. Only the direction of the line changes.
@@ -177,7 +177,7 @@ export default function ReverseLineDialog() {
           />
           <span>
             <span className="text-text-primary">Swap left/right passage measurements</span>
-            <span className="block text-text-tertiary">
+            <span className="block text-text-secondary">
               Tick this if LRUD was recorded facing along the survey direction, so what was on the
               left is now on the right. Leave it unticked to keep the values as recorded.
             </span>

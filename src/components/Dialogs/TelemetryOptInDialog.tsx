@@ -80,7 +80,7 @@ export default function TelemetryOptInDialog({
           )}
         </p>
 
-        <details className="text-sm text-text-tertiary">
+        <details className="text-sm text-text-secondary">
           <summary className="cursor-pointer hover:text-text-secondary" data-testid="telemetry-opt-in-details-toggle">
             {t('telemetry.optIn.whatWeCollect', 'What we collect')}
           </summary>

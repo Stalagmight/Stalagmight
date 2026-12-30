@@ -32,7 +32,7 @@ function Notice({ item }: { item: ToastItem }) {
       data-toast-key={item.key}
       data-toast-kind={item.kind}
     >
-      <Icon size={14} className={`mt-[3px] shrink-0 ${error ? 'text-error' : 'text-warning'}`} />
+      <Icon size={14} className={`mt-[3px] shrink-0 ${error ? 'text-error' : 'text-warning-text'}`} />
       {/* aria-hidden: ToastStack's live region has already said it. */}
       <span className="min-w-0 flex-1 break-words" aria-hidden="true">
         <Prose text={item.message} />

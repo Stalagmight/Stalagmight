@@ -42,7 +42,7 @@ export function AddProviderDialog({
                   <span className="block text-xs text-text-secondary">
                     {t('settings.map.providers.addDialog.presetHelp', { service: preset.name })}
                   </span>
-                  <span className="block font-mono text-xs text-text-tertiary">{preset.endpoint.replace(/^https:\/\//, '')}</span>
+                  <span className="block font-mono text-xs text-text-secondary">{preset.endpoint.replace(/^https:\/\//, '')}</span>
                 </span>
               </button>
             </li>

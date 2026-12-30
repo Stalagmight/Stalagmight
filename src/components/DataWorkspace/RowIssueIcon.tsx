@@ -35,7 +35,7 @@ export function RowIssueIcon({
   if (open.length === 0 && !frozen) return null;
   const hasError = open.some((w) => w.severity === 'error');
   const tooltip = [...(frozen ? [t('dataTable.frozen')] : []), ...open.map((w) => w.message)].join('\n');
-  const colorClass = hasError ? 'text-error' : frozen && open.length === 0 ? 'text-text-secondary' : 'text-warning';
+  const colorClass = hasError ? 'text-error' : frozen && open.length === 0 ? 'text-text-secondary' : 'text-warning-text';
   const icon =
     frozen && open.length === 0 ? <LockIcon size={13} /> : hasError ? <AlertCircleIcon size={14} /> : <AlertTriangleIcon size={14} />;
   const part = dataRowPart(row);

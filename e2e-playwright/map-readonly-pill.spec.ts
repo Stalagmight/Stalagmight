@@ -130,6 +130,72 @@ test.describe('Closures Computed View pill', () => {
     await expect.poll(() => geometryMode(page)).toBe('measured');
   });
 
+  test('at the minimum map width with blocked imagery and focus mode, read-only actions never sit under OfflineIndicator (#671)', async ({ page }) => {
+    // Focus mode collapses side panels, so shrink the viewport itself to ~380px
+    // (producing the ~360px minimum map width) while keeping Exit focus visible.
+    await page.setViewportSize({ width: 380, height: 700 });
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __E2E_TEST__: {
+          uiStore: { getState: () => { enterLineFocus: (id: number, h: number) => void } };
+          projectStore: { getState: () => { project: { lines: Array<{ id: number }> } | null } };
+          networkStore: { getState: () => { setOnline: (online: boolean, reason?: string) => void } };
+        };
+      };
+      const firstLineId = w.__E2E_TEST__.projectStore.getState().project?.lines[0]?.id;
+      if (firstLineId !== undefined) {
+        w.__E2E_TEST__.uiStore.getState().enterLineFocus(firstLineId, 160);
+      }
+    });
+    await enterClosureView(page);
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __E2E_TEST__: {
+          networkStore: {
+            getState: () => { setOnline: (online: boolean, reason?: string) => void };
+            subscribe: (fn: (s: { isOnline: boolean }) => void) => () => void;
+          };
+        };
+      };
+      w.__E2E_TEST__.networkStore.getState().setOnline(false, 'tls');
+      w.__E2E_TEST__.networkStore.subscribe((s) => {
+        if (s.isOnline) w.__E2E_TEST__.networkStore.getState().setOnline(false, 'tls');
+      });
+    });
+
+    const closure = page.getByTestId('geometry-readonly-banner');
+    const resume = closure.getByTestId('geometry-readonly-resume');
+    const offline = page.getByTestId('offline-indicator');
+    await expect(closure).toBeVisible();
+    await expect(resume).toBeVisible();
+    await expect(offline).toBeVisible();
+
+    const [pillBox, resumeBox, offlineBox] = await Promise.all([
+      closure.boundingBox(),
+      resume.boundingBox(),
+      offline.boundingBox(),
+    ]);
+    expect(pillBox).not.toBeNull();
+    expect(resumeBox).not.toBeNull();
+    expect(offlineBox).not.toBeNull();
+
+    // Zero intersection between the read-only pill (and its action) and OfflineIndicator.
+    const intersects = (
+      a: { x: number; y: number; width: number; height: number },
+      b: { x: number; y: number; width: number; height: number },
+    ) =>
+      a.x < b.x + b.width &&
+      a.x + a.width > b.x &&
+      a.y < b.y + b.height &&
+      a.y + a.height > b.y;
+    expect(intersects(pillBox!, offlineBox!)).toBe(false);
+    expect(intersects(resumeBox!, offlineBox!)).toBe(false);
+
+    // And the Resume editing button is genuinely clickable (not obscured).
+    await resume.click();
+    await expect.poll(() => geometryMode(page)).toBe('measured');
+  });
+
   test('no Resume where the computed view is forced (Plan)', async ({ page }) => {
     await enterClosureView(page);
     await expect(page.getByTestId('geometry-readonly-resume')).toBeVisible();

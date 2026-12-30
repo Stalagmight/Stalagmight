@@ -373,6 +373,29 @@ function mergeConfig(base: Config, updates: Partial<Config>): Config {
   return result;
 }
 
+/**
+ * Preserve live dock layout/dimensions while honouring any panel dimensions
+ * explicitly edited or reset in Settings -> Advanced (#671).
+ */
+export function rebasePanelFields(
+  draft: Config['panels'],
+  saved: Config['panels'],
+  previous: Config['panels'],
+): Config['panels'] {
+  return {
+    ...saved,
+    ...(draft.sections_panel_width !== previous.sections_panel_width
+      ? { sections_panel_width: draft.sections_panel_width }
+      : {}),
+    ...(draft.detail_panel_width !== previous.detail_panel_width
+      ? { detail_panel_width: draft.detail_panel_width }
+      : {}),
+    ...(draft.data_table_height !== previous.data_table_height
+      ? { data_table_height: draft.data_table_height }
+      : {}),
+  };
+}
+
 /** Account actions own these fields even while unrelated preferences are staged. */
 function rebaseSpeleoOwnedFields(current: Config, saved: Config, previous: Config): Config {
   const session = useSpeleoStore.getState().session;
@@ -503,10 +526,16 @@ export default function SettingsDialog() {
     backendConfigRef.current = config;
     if (!config || !previous || config === previous) return;
     if (originalConfigRef.current) {
-      originalConfigRef.current = rebaseSpeleoOwnedFields(originalConfigRef.current, config, previous);
+      originalConfigRef.current = {
+        ...rebaseSpeleoOwnedFields(originalConfigRef.current, config, previous),
+        panels: rebasePanelFields(originalConfigRef.current.panels, config.panels, previous.panels),
+      };
     }
     if (localConfigRef.current) {
-      const rebased = rebaseSpeleoOwnedFields(localConfigRef.current, config, previous);
+      const rebased = {
+        ...rebaseSpeleoOwnedFields(localConfigRef.current, config, previous),
+        panels: rebasePanelFields(localConfigRef.current.panels, config.panels, previous.panels),
+      };
       localConfigRef.current = rebased;
       setLocalConfig(rebased);
     }
@@ -615,10 +644,18 @@ export default function SettingsDialog() {
         const saved = useProjectStore.getState().config;
         const previous = backendConfigRef.current;
         const rebased = saved && previous ? rebaseSpeleoOwnedFields(draft, saved, previous) : draft;
-        // Settings never edits the palette (the legend cog and the export panel
-        // own it), so send the live one: a pick made while this dialog was open
-        // must not be reverted by the snapshot it opened with.
-        const next = saved?.map_palette ? { ...rebased, map_palette: saved.map_palette } : rebased;
+        // Settings never edits the map palette, and only Advanced Settings edits
+        // the three panel dimensions; overlay only explicitly edited dimensions
+        // onto live `saved.panels` so dock resizes or open/mode changes are
+        // preserved without discarding explicit Settings edits or resets (#671).
+        const baselinePanels = originalConfigRef.current?.panels ?? previous?.panels;
+        const next = {
+          ...rebased,
+          ...(saved?.map_palette ? { map_palette: saved.map_palette } : {}),
+          ...(saved?.panels && baselinePanels
+            ? { panels: rebasePanelFields(rebased.panels, saved.panels, baselinePanels) }
+            : {}),
+        };
         const result = await updateConfig(next);
         if (!result.success) {
           if (ownsDialog()) setSaveError(result.error ?? t('settings.saveErrorTitle'));
@@ -954,7 +991,7 @@ export default function SettingsDialog() {
               track: t(`settings.general.updateTrack.options.${config?.general.update_track ?? 'stable'}`),
             })}
             {localConfig && config && localConfig.general.update_track !== config.general.update_track && (
-              <span className="ml-1 text-warning" data-testid="about-update-track-pending">
+              <span className="ml-1 text-warning-text" data-testid="about-update-track-pending">
                 {t('dialogs.about.trackPending')}
               </span>
             )}
