@@ -246,17 +246,25 @@ pub(super) fn copy_ownership(
     ownership_of(session, read_owner_for(copy).as_ref(), link_endpoint)
 }
 
-/// The account (email) the owner record of the copy at `copy` names when that is
-/// NOT the session's `(endpoint, email)`: another account, or the same email
-/// recorded on another instance. `None` when there is no record (an owner-less copy
-/// keeps the unknown-owner rules) or it names the session's own account.
+/// The account (email, plus server URL when on another instance) that the owner
+/// record of the copy at `copy` names when that is NOT the session's
+/// `(endpoint, email)`: another account, or the same email recorded on another
+/// instance. `None` when there is no record (an owner-less copy keeps the
+/// unknown-owner rules) or it names the session's own account.
 pub(super) fn copy_recorded_for_other_account(
     session: (&str, &str),
     copy: &Path,
 ) -> Option<String> {
     let owner = read_owner_for(copy)?;
-    (ownership_of(Some(session), Some(&owner), None) == SpeleoCacheOwnership::OtherAccount)
-        .then_some(owner.email)
+    if ownership_of(Some(session), Some(&owner), None) != SpeleoCacheOwnership::OtherAccount {
+        return None;
+    }
+    let owner_instance = normalize_endpoint(&owner.endpoint);
+    if owner_instance == normalize_endpoint(session.0) {
+        Some(owner.email)
+    } else {
+        Some(format!("{} ({owner_instance})", owner.email))
+    }
 }
 
 /// Whether `path` IS the managed cache copy of `project_id` in the cache at `root`:
@@ -471,6 +479,12 @@ impl AppState {
             Removal::AtRisk => CommandResult::failure(UNPUSHED_REFUSAL.to_owned()),
             Removal::Unlinked => CommandResult::failure(UNLINKED_REFUSAL.to_owned()),
             Removal::NotACacheDir => CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned()),
+            Removal::Debris => {
+                // No `.stalx` copy exists inside this cache folder: clean up the
+                // leftover folder without probing or releasing any server lock.
+                self.remove_cached_copy_files(root, project_id)
+                    .unwrap_or_else(|| CommandResult::failure(REMOVE_OPEN_REFUSAL.to_owned()))
+            }
             Removal::Allowed => {
                 tracing::info!(
                     project_id = %project_id,
@@ -549,6 +563,7 @@ impl AppState {
             .collect();
         let mut other_accounts = 0_usize;
         let mut not_listed = 0_usize;
+        let mut debris_cleaned = 0_usize;
         // One server for the whole run: once it has not answered, the remaining
         // copies' locks are reported unchecked without another probe each.
         let mut server = ServerReach::default();
@@ -565,6 +580,16 @@ impl AppState {
                 Removal::AtRisk => report.kept_unpushed.push(name),
                 // Not on the listing the confirmation was built from (see the doc).
                 Removal::Unlinked | Removal::NotACacheDir => not_listed += 1,
+                // A cache folder with no `.stalx` is debris, not a cached copy:
+                // clean it up silently without inflating `report.removed` or
+                // probing locks for a project that was never listed.
+                Removal::Debris => {
+                    if let Some(result) = self.remove_cached_copy_files(root, &id) {
+                        if result.success {
+                            debris_cleaned += 1;
+                        }
+                    }
+                }
                 Removal::Allowed => {
                     let Some((result, lock)) =
                         self.remove_cached_copy_and_lock(root, &id, &mut server)
@@ -597,6 +622,7 @@ impl AppState {
             locks_unchecked = report.locks_unchecked.len(),
             other_accounts,
             not_listed,
+            debris_cleaned,
             discard_unpushed,
             purpose = "purge the SpeleoDB cache (user confirmed)",
             "speleodb: purged cached copies"
@@ -690,7 +716,7 @@ impl AppState {
             return Some(NOT_THIS_ACCOUNTS_REFUSAL.to_owned());
         }
         match self.cached_copy_removal(root, project_id, discard_unpushed) {
-            Removal::Allowed => None,
+            Removal::Allowed | Removal::Debris => None,
             Removal::Open => Some(DISCARD_OPEN_REFUSAL.to_owned()),
             Removal::AtRisk => Some(UNPUSHED_REFUSAL.to_owned()),
             Removal::Unlinked => Some(UNLINKED_REFUSAL.to_owned()),
@@ -724,8 +750,11 @@ impl AppState {
             return Removal::Open;
         }
         // Unlinked, the file is the user's own project now (see the module doc).
-        if matches!(read_cached_link(&path), CachedLink::Unlinked) {
-            return Removal::Unlinked;
+        // Absent, the folder holds no `.stalx` at all (leftover debris).
+        match read_cached_link(&path) {
+            CachedLink::Unlinked => return Removal::Unlinked,
+            CachedLink::Absent => return Removal::Debris,
+            CachedLink::Linked(_) | CachedLink::Unreadable => {}
         }
         if discard_unpushed {
             return Removal::Allowed;
@@ -1003,6 +1032,8 @@ enum Removal {
     Unlinked,
     /// The project's directory is a symlink (or not a directory): never followed.
     NotACacheDir,
+    /// A UUID-named cache folder with no `project.stalx` inside it (leftover debris).
+    Debris,
 }
 
 /// What happened to the server lock of a copy that was just removed.

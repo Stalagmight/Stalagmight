@@ -817,7 +817,12 @@ fn list_projection(value: serde_json::Value) -> Result<Vec<Project>, SpeleoDbErr
             .get("id")
             .and_then(serde_json::Value::as_str)
             .ok_or_else(invalid)?;
-        uuid::Uuid::parse_str(id).map_err(|_| invalid())?;
+        let parsed = uuid::Uuid::parse_str(id).map_err(|_| invalid())?;
+        // Match `validate_project_id` in core: accept canonical lowercase
+        // hyphenated UUIDs only, so a row that lists can never be refused on open.
+        if parsed.hyphenated().to_string() != id {
+            return Err(invalid());
+        }
         let name = row
             .get("name")
             .and_then(serde_json::Value::as_str)

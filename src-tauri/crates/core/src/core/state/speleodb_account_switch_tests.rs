@@ -496,3 +496,26 @@ fn a_sign_out_during_a_sign_in_still_refuses_it() {
         assert_eq!(session_email(&state), None);
     });
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn reload_config_validates_endpoint_when_only_insecure_http_changes() {
+    with_isolated_config(|| {
+        let state = AppState::new().expect("state");
+        let mut cfg = state.get_config();
+        cfg.speleodb.endpoint = Some("http://speleodb.lan".to_owned());
+        cfg.speleodb.insecure_http = true;
+        state
+            .update_config(cfg.clone())
+            .expect("plain HTTP allowed in debug build when insecure_http=true");
+
+        // Now flip insecure_http to false on disk without changing the endpoint.
+        cfg.speleodb.insecure_http = false;
+        cfg.save().expect("write updated config to disk");
+
+        let err = state
+            .reload_config()
+            .expect_err("reload_config must reject plain HTTP once insecure_http=false");
+        assert!(err.to_string().contains("HTTPS"), "unexpected error: {err}");
+    });
+}

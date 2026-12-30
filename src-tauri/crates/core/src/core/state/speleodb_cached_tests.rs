@@ -1392,3 +1392,64 @@ fn start_editing_writes_no_owner_record_outside_the_cache() {
         }
     });
 }
+
+#[test]
+fn purge_cleans_debris_folders_without_counting_or_probing_them() {
+    crate::test_helpers::with_isolated_config(|| {
+        let (url, seen) = loopback(held_by_me_until_released);
+        let temp = tempfile::tempdir().expect("temp");
+        // Create an empty UUID folder with leftover debris and NO `project.stalx`.
+        let debris_dir = temp.path().join(ELSEWHERE);
+        std::fs::create_dir_all(&debris_dir).expect("mkdir debris");
+        std::fs::write(debris_dir.join("leftover.tmp"), b"debris").expect("write debris");
+
+        let state = AppState::new().expect("state");
+        sign_in(&state, &url, ME);
+        assert!(state.speleodb_cached_projects_in(temp.path()).is_empty());
+
+        let report = state.speleodb_purge_cached_copies_in(temp.path(), false);
+        assert_eq!(
+            report.removed, 0,
+            "debris must not inflate removed count: {report:?}"
+        );
+        assert!(report.locks_unchecked.is_empty(), "{report:?}");
+        assert!(report.locks_released.is_empty(), "{report:?}");
+        assert!(report.failed.is_empty(), "{report:?}");
+        assert!(
+            !debris_dir.exists(),
+            "debris folder should still be cleaned up"
+        );
+        assert!(
+            seen.lock().expect("log").is_empty(),
+            "debris must not trigger server probes"
+        );
+    });
+}
+
+#[test]
+fn other_owner_on_another_server_names_the_server_too() {
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let copy = temp.path().join(MINE).join("project.stalx");
+        std::fs::create_dir_all(copy.parent().expect("dir")).expect("mkdir");
+        let state = AppState::new().expect("state");
+        state.speleodb_record_cache_owner(&copy, "https://other.example/", ME, "Remote");
+
+        assert_eq!(
+            super::speleodb_cached::copy_recorded_for_other_account(
+                ("https://main.example", ME),
+                &copy,
+            )
+            .as_deref(),
+            Some(format!("{ME} (https://other.example)").as_str())
+        );
+        assert_eq!(
+            super::speleodb_cached::copy_recorded_for_other_account(
+                ("https://other.example", "someone@example.com"),
+                &copy,
+            )
+            .as_deref(),
+            Some(ME)
+        );
+    });
+}
