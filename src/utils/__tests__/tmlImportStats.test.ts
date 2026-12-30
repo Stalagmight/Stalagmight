@@ -6,7 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { TmlFile, TmlSection, TmlShot } from '../../types/commands';
-import { computeTmlImportStats, jumpShots } from '../tmlImportStats';
+import { computeTmlImportStats, isClosureMarker, jumpShots } from '../tmlImportStats';
 
 const shot = (id: number, from: number, length: number, shotType: TmlShot['shot_type'] = 'Real', closureTo = -1): TmlShot =>
   ({
@@ -82,6 +82,19 @@ describe('TML import preview length', () => {
     ]);
     expect(computeTmlImportStats(closed, false).totalLength).toBe(10 + 5 + 10 + 7 + 4 + 4);
     expect(computeTmlImportStats(closed, false, null, 'AllReferences').totalLength).toBe(28);
+  });
+
+  it('a loop closure in a marker of its own counts whatever is selected (#765)', () => {
+    const marked = file([
+      line('A', [shot(1, 0, 10), bounded, shot(3, 2, 10), dangling]),
+      line('B', [shot(5, 1, 4), shot(6, 5, 4)]),
+      line('A (branch 2)', [shot(7, 4, 0, 'Closure', 6)]),
+    ]);
+    expect(marked.lines.map(isClosureMarker)).toEqual([false, false, true]);
+    // The dialog selects 0 and 1: the marker is not listed. The import still
+    // reads the closure, so the dangling run is a Jump.
+    expect(computeTmlImportStats(marked, false, new Set([0, 1])).totalLength).toBe(10 + 5 + 10 + 7 + 4 + 4);
+    expect(computeTmlImportStats(marked, false, new Set([0, 1])).totalLines).toBe(2);
   });
 
   it('a virtual run touching real survey at one point only is a Reference', () => {

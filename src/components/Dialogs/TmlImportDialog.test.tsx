@@ -701,6 +701,35 @@ describe('TmlImportDialog line selection and placement (#425)', () => {
     expect(lastImportArgs()[5]).toEqual([1]);
   });
 
+  it('neither lists nor sends the marker of a mid-line loop closure (#765)', async () => {
+    executeTmlImport.mockResolvedValue(ok([], [1]));
+    const two = twoLines();
+    const file: TmlFile = {
+      ...two,
+      lines: [
+        two.lines[0]!,
+        {
+          ...two.lines[0]!,
+          name: 'A (branch 2)',
+          shots: [shot({ id: 9n, from_id: 1n, shot_type: 'Closure', closure_to_id: 2n })],
+        },
+        two.lines[1]!,
+      ],
+    };
+    render(<TmlImportDialog tmlFile={file} filePath="/tmp/cave.tml" />);
+
+    // Two lines, listed under their index in the file.
+    expect(await screen.findByTestId('tml-section-row-0')).toBeInTheDocument();
+    expect(screen.queryByTestId('tml-section-row-1')).toBeNull();
+    expect(screen.getByTestId('tml-section-row-2')).toBeInTheDocument();
+    expect(screen.getByTestId('tml-selected-count')).toHaveTextContent('2 of 2');
+    expect(screen.getByTestId('tml-select-all')).toBeChecked();
+
+    await userEvent.click(screen.getByTestId('tml-section-2'));
+    await clickImport();
+    expect(lastImportArgs()[5]).toEqual([0]);
+  });
+
   it('does not call the NEW root re-anchored when the old root is unticked', async () => {
     executeTmlImport.mockResolvedValue(ok([], [1]));
     render(<TmlImportDialog tmlFile={twoLines()} filePath="/tmp/cave.tml" />);

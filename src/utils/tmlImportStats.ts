@@ -13,6 +13,17 @@ export function importableShots(line: TmlSection, includeExcluded: boolean): Tml
   );
 }
 
+/**
+ * Whether `line` is no line at all but the marker of a loop closure from a
+ * station part-way along another line (#765): its CLOSURE row, which the parser
+ * can only make a line of its own. The import reads the closure from it
+ * whatever is selected, going by the line its station is on - mirrors
+ * `TmlSection::is_closure_marker` (src-tauri/crates/parsers/src/parsers/tml/mod.rs).
+ */
+export function isClosureMarker(line: TmlSection): boolean {
+  return line.shots.length > 0 && line.shots.every((shot) => shot.shot_type === 'Closure');
+}
+
 export interface TmlImportStats {
   totalLines: number;
   totalShots: number;
@@ -59,7 +70,9 @@ export function computeTmlImportStats(
   let commentCount = 0;
   let virtualCount = 0;
 
-  const kept = tmlFile.lines.filter((_, index) => selected === null || selected.has(index));
+  const kept = tmlFile.lines.filter(
+    (line, index) => selected === null || selected.has(index) || isClosureMarker(line)
+  );
   const imported = kept.flatMap((line) => importableShots(line, includeExcluded));
   const jumps =
     virtualShotMode === 'Auto'

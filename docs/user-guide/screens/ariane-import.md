@@ -59,6 +59,9 @@ them on the shots.
   file is placed there, with a zero datum of its own. A cave with several
   GPS-tagged entrances so gets one zero datum per entrance, each placing its
   own piece of the survey.
+- GPS fixes along the survey, as in a file Stalagmight exported, are set on
+  their stations again. Not with 10: a GPS fix would move the survey away from
+  the origin, so they are left out and the import report says how many.
 - A line marked **(moved to origin)** connects to nothing else being
   imported and has no GPS position, so it is placed at the origin. The import
   report lists it.

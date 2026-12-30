@@ -258,26 +258,12 @@ CLOSURE row, and a fix's tie is one; nothing shows a CLOSURE onto a START is
 exempt. Writing the fixes would turn a file that drew into a blank one, or
 have the orphan guard refuse it over closures the user never made.
 
-On re-import, the in-repo importer drops START rows and skips a closure whose
-target is a START with no line hanging off it, so the fix rows come back as
-the same stations and legs. The fix's GPS is not read back as a datum. The
-import receipt carries up to two counted warnings, each one line for all the
-fixes together:
-
-- "N loop closures referenced excluded stations and were skipped", with `N`
-  the number of fixes. The tie's target is a START nothing hangs off, which
-  the importer keeps no trace of, so it cannot tell it from a station the
-  exclusion filter removed.
-- "N lines had no shots after filtering and were dropped", with `N` the
-  number of fixes part-way along a line. Such a tie hangs off a row the
-  next row also hangs off, which the parser reads as a branch: a one-row
-  line holding only the CLOSURE, dropped empty. Any loop closure from a
-  station part-way along a line does the same, fix or not. A fix at the
-  end of a line continues that line and raises no such receipt entry.
-
-Both blame filtering the user never did. The importer would need to keep the
-file's START ids (`TmlFile` is an IPC type, so that is not a local change) to
-count the ties in its entrance bucket instead; tracked as a follow-up.
+On re-import, the in-repo importer reads each START and its tie back as a GPS
+fix on the station the tie hangs off, and the file gives the same stations and
+legs with the fixes as without them (#765, see
+[GPS fixes](ariane-import.md#gps-fixes)). What the file has no field for is
+lost: a fix comes back with accuracy 0 and the default Entrance setting, and its
+GPS rounded to the 6 decimals written.
 
 ### No two STARTs on one point
 

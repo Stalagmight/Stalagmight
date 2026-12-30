@@ -37,8 +37,8 @@ did not come in as it was.
   step is undone, and the wizard says why.
 - The first three warnings are shown. More fold behind **View details**.
 - Everything listed has already happened. Closing the report changes nothing.
-- An Ariane file exported by Stalagmight writes each GPS fix as an extra
-  entrance. Importing it back does not restore the fixes: the report lists them
-  as lines with no shots and loop closures that were skipped.
+- An Ariane file exported by Stalagmight holds its GPS fixes too. **Notes** says
+  how many were restored; a warning says how many were not, and why. The usual
+  reason is **Place at the origin**: a fix would move the survey away from it.
 - Problems in the survey data itself are in the
   [Warnings panel](warnings-panel.md).

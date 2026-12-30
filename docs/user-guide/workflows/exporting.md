@@ -112,10 +112,11 @@ The file is written; a note says what it could not carry.
 ### Importing the file back
 
 [Importing the file into Stalagmight](importing-from-ariane.md) brings back
-the stations and shots, but not the GPS fixes as zero datums: their stations
-come back as ordinary stations. The [import report](../screens/import-report.md)
-may also say that some loop closures were skipped and some lines dropped:
-these are usually the ties to the GPS fixes, not your survey.
+the stations, the shots and every zero datum, GPS fixes included. Not in the
+file, and so not brought back: a fix's **Accuracy**, which is 0 afterwards, and
+its **Entrance** setting. If you choose **Place at the origin** when importing,
+the fixes are left out, and the
+[import report](../screens/import-report.md) says how many.
 
 ## Details
 

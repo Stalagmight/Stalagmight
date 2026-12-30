@@ -118,6 +118,39 @@ name on the line keeps it, and nothing is lettered. The import summary
 notes each archive and warns for each station the project already held
 that a closure now shows as another.
 
+A closure from a station part-way along a line has no place in that line's run
+of shots, so `build_lines` makes it a one-row line of its own
+(`TmlSection::is_closure_marker`). That marker is not a line of the survey: the
+dialog does not list it, the receipt does not count it as dropped, and its
+closure goes by the line its station is on, whatever is selected (#765).
+
+### GPS fixes
+
+A CLOSURE from a survey station onto a START that nothing hangs off is not a
+loop: it says where that station is. It is how our own export writes a GPS fix
+([Ariane export](ariane-export.md)). `gps_ties.rs` takes such rows
+out before the lines are built, so a fix neither splits a line, nor keeps two
+lines from joining, nor adds a line, and `resolve_gps_fixes` hands each to the
+import as a zero datum on its station (#765).
+
+- What the closure points at decides, never its length: a zero-length CLOSURE
+  between two surveyed stations is a loop, and one onto a START with survey
+  hanging off it is a loop to that entrance.
+- The import sets the fixes last, in the same undo step
+  (`import_gps_fixes.rs`). A piece of survey is placed by its FIRST zero datum,
+  so a fix in a piece that has none would move that piece to the fix's GPS. It is
+  left out and reported instead: **Place at the origin** means the origin.
+- A fix is also left out, and reported, when the file gives no usable GPS for
+  it, when its tie reaches more than 1 cm sideways (the GPS is then not at the
+  station), when its station is on an excluded shot that is not imported, or when
+  its station already has a zero datum. One START tied to several stations sets
+  the first. A fix on a deselected line goes with the line, unmentioned.
+- The file has no accuracy and no Entrance setting: a fix comes back with
+  accuracy 0 and the default Entrance rule (on at the end of a line). Lines that
+  join on import can so turn a line end into a mid-line station.
+- The fixes do not reach the dialog: `TmlFile::gps_ties` is skipped on the wire,
+  and the import re-reads the file.
+
 ## Import Workflow
 
 The Ariane import is a single dialog (not the DMP wizard's multi-step flow), but since #425 it reuses the wizard's pieces: the same resizable map column (`WizardMapPanel`, whose width is shared with the DMP wizard and persisted - see [#404 / `panels.wizard_map_panel_width`](configuration.md)), per-line toggles, and a placement step. It always creates a NEW project - importing a `.tml` into an open project is not supported (the unified router offers to close the current project first).
@@ -140,7 +173,7 @@ The topology rules, in `build_selection_index` / `determine_placement`
 - The Ariane-id index is built over the SELECTED lines only. A parent in a deselected line therefore resolves to nothing, so no surviving line can emit a `FromImporting` onto a line that is never created. (Should one reach `execute_import_lines` anyway, the line imports unconnected with a receipt entry since #814; it used to roll back the whole import.)
 - The ROOT is the lowest SELECTED index (not "the first line that survived shot filtering" - promoting a successor would silently drop the disconnected-line warning that case has always produced).
 - A line that had a parent and lost it to the selection falls back to the origin with its own warning ("attached to a line you did not select"), kept distinct from the file-orphan warning ("was disconnected") so the receipt names the right cause.
-- A loop closure whose far endpoint is in a deselected line is skipped and counted separately from one whose endpoint was EXCLUDED - two different toggles, two different messages.
+- A loop closure whose far endpoint is in a deselected line is skipped and counted separately from one whose endpoint was EXCLUDED - two different toggles, two different messages. One that leads to an id the file does not have gets a third (#765).
 - A deselected line produces no "no shots after filtering" warning: the user said no, which is not an anomaly to report back at them.
 
 ### Placement (#425)
@@ -472,4 +505,4 @@ Structural:
 - **A junction close to the 80% limit can split differently in a feet copy.** At a junction the passages with at least 80% of the longest one's length are candidates, and the straightest continues the line (`choose_continuation`, #412). Lengths are compared exactly, to the micrometre (#636), but Ariane writes two decimals, so the feet copy of a metric cave holds lengths up to 1.5 mm off per shot and can land on the other side of the limit. The same goes for which of two almost equally long entrances of one Ariane section comes first, and so is the line the placement applies to. The shots, the file's GPS reference and the declination do not depend on the split.
 - Ariane's shape/cross-section geometry (`Shape`/`SH` elements) is not imported.
 - The `Inclination` field is parsed and normalised to Stalagmight's positive-down pitch on import (`parsers::tml::inclination_to_pitch`), but station coordinates stay depth-based, so pitch never feeds the geometry - see [docs/inclination.md](inclination.md), which is canonical for the sign convention.
-- A GPS reading places a line only from its first shot (or the START before it): the first imported line, and any line not connected to one already imported. The dialog can also apply the file's GPS reference to the first line (see [Placement](#placement-425)). Every other reading is dropped.
+- A GPS reading places a line only from its first shot (or the START before it): the first imported line, and any line not connected to one already imported. The dialog can also apply the file's GPS reference to the first line (see [Placement](#placement-425)). A START tied to a station by a CLOSURE sets a [GPS fix](#gps-fixes) there. Every other reading is dropped.
