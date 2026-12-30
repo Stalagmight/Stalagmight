@@ -104,7 +104,7 @@ export default function SavePermissionDialog() {
         )}
 
         {settingsOpenFailed && (
-          <p className="text-sm text-warning" data-testid="save-permission-open-settings-failed">
+          <p className="text-sm text-warning-text" data-testid="save-permission-open-settings-failed">
             Couldn&apos;t open System Settings - open it from the Apple menu, then follow the steps above.
           </p>
         )}

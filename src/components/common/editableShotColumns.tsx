@@ -190,7 +190,7 @@ export function buildEditableShotColumns(
         return (
           <span
             data-testid={quiet ? `shot-frozen-${index}` : `shot-warning-${index}`}
-            className={hasErrors ? 'text-error' : quiet ? 'text-text-secondary' : 'text-warning'}
+            className={hasErrors ? 'text-error' : quiet ? 'text-text-secondary' : 'text-warning-text'}
             title={[...(frozen ? [t('dataTable.frozen')] : []), ...errors, ...warnings].join('\n')}
             aria-label={
               quiet

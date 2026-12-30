@@ -175,7 +175,7 @@ export default function EditShotDialog() {
         </div>
 
         {frozen && (
-          <div className="p-2 bg-warning-10 border border-warning-20 rounded text-warning text-sm">
+          <div className="p-2 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm">
             Geometry fields are locked - this shot is part of an adjusted survey network.
           </div>
         )}

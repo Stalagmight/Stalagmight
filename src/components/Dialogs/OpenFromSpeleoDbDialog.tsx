@@ -292,7 +292,7 @@ export default function OpenFromSpeleoDbDialog() {
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         <span
                           className={`px-1.5 py-0.5 rounded text-xs ${
-                            p.permission === 'READ_ONLY' ? 'bg-warning-20 text-warning' : p.permission ? 'bg-accent-10 text-accent' : 'bg-error-10 text-error'
+                            p.permission === 'READ_ONLY' ? 'bg-warning-20 text-warning-text' : p.permission ? 'bg-accent-10 text-accent' : 'bg-error-10 text-error'
                           }`}
                         >
                           {p.permission === 'READ_ONLY' ? t('speleodb.browser.readOnly') : p.permission ?? t('speleodb.browser.noAccess')}
@@ -303,7 +303,7 @@ export default function OpenFromSpeleoDbDialog() {
                         {p.lock_holder && (
                           <span
                             className={`px-1.5 py-0.5 rounded text-xs ${
-                              lockOf(p).lockedByMe ? 'bg-accent-10 text-accent' : 'bg-warning-20 text-warning'
+                              lockOf(p).lockedByMe ? 'bg-accent-10 text-accent' : 'bg-warning-20 text-warning-text'
                             }`}
                             data-testid={`open-from-speleodb-lock-${p.id}`}
                           >

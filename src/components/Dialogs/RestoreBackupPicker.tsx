@@ -136,7 +136,7 @@ export function RestoreBackupPicker({ projectPath, backups, selectedPath, onSele
               />
               <span className="min-w-0">
                 <span className="block text-sm font-medium">{BACKUP_KIND_LABELS[backup.kind] ?? 'Backup'}</span>
-                <span className="block text-xs text-text-tertiary mt-0.5">
+                <span className="block text-xs text-text-secondary mt-0.5">
                   {formatBackupDate(backup.modifiedAt)} &middot; {formatBackupSize(backup.sizeBytes)}
                 </span>
               </span>

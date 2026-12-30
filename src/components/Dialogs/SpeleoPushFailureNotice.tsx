@@ -28,7 +28,7 @@ export function SpeleoPushFailureNotice() {
 
   return (
     <div
-      className="rounded border border-border bg-warning-20 text-warning text-sm px-3 py-2 space-y-1"
+      className="rounded border border-border bg-warning-20 text-warning-text text-sm px-3 py-2 space-y-1"
       role="alert"
       data-testid="speleodb-push-failure-inline"
     >

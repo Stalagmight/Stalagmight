@@ -44,7 +44,7 @@ export function DevStatsPanel({ data }: DevStatsPanelProps) {
         <span className="text-text-secondary opacity-80 ml-2">
           {t('map.devStats.frameTime', { ms: formatNumber(frameTime) })}
         </span>
-        {isZooming && <span className="text-warning ml-2">{t('map.devStats.zooming')}</span>}
+        {isZooming && <span className="text-warning-text ml-2">{t('map.devStats.zooming')}</span>}
       </div>
 
       {/* Render pipeline profile */}
@@ -53,11 +53,11 @@ export function DevStatsPanel({ data }: DevStatsPanelProps) {
           <div className="text-text-secondary mb-0.5">Render:</div>
           <div className="pl-2 text-[10px]">
             <span className="text-text-secondary opacity-80">Draw calls:</span>{' '}
-            <span className={renderProfile.drawCalls > 100 ? 'text-warning' : 'text-text-primary'}>
+            <span className={renderProfile.drawCalls > 100 ? 'text-warning-text' : 'text-text-primary'}>
               {formatNumber(renderProfile.drawCalls)}
             </span>
             <span className="text-text-secondary opacity-80 ml-2">Render:</span>{' '}
-            <span className={renderProfile.renderMs > 16 ? 'text-error' : renderProfile.renderMs > 8 ? 'text-warning' : 'text-text-primary'}>
+            <span className={renderProfile.renderMs > 16 ? 'text-error' : renderProfile.renderMs > 8 ? 'text-warning-text' : 'text-text-primary'}>
               {formatFixed(renderProfile.renderMs, undefined, 1)}ms
             </span>
           </div>

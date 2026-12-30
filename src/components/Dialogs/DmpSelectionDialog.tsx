@@ -382,7 +382,7 @@ export default function DmpSelectionDialog({
         {/* Duplicate hash warning banner */}
         {isDuplicate && hashSettled && (
           <div
-            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm"
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm"
             data-testid="duplicate-hash-warning"
           >
             {'\u26A0'} {t('dialogs.dmpSelection.duplicateHashWarning')}
@@ -392,7 +392,7 @@ export default function DmpSelectionDialog({
         {/* Line-level duplicate banner */}
         {lineHashesSettled && duplicateLineIndices.size > 0 && (
           <div
-            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm"
+            className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm"
             data-testid="duplicate-lines-warning"
           >
             {'\u26A0'} {t('dialogs.dmpSelection.duplicateSectionsWarning', {
@@ -501,7 +501,7 @@ export default function DmpSelectionDialog({
                       <td className="px-3 py-2">
                         {line.name}
                         {isDupeLine && (
-                          <span className="ml-2 text-xs text-warning" data-testid={`line-duplicate-${index}`}>
+                          <span className="ml-2 text-xs text-warning-text" data-testid={`line-duplicate-${index}`}>
                             {t('dialogs.dmpSelection.alreadyImported')}
                           </span>
                         )}

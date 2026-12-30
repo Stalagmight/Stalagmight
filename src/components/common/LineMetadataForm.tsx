@@ -173,7 +173,7 @@ export function LineMetadataForm({
       )}
 
       {creditUnavailable && (
-        <p className="text-sm text-text-tertiary" data-testid="line-credit-no-shots">
+        <p className="text-sm text-text-secondary" data-testid="line-credit-no-shots">
           {t('credit.noShotsHint')}
         </p>
       )}
@@ -224,7 +224,7 @@ export function LineMetadataForm({
               <span className="text-text-primary">
                 {t('sectionMetadata.labels.reverse')}
               </span>
-              <span className="block text-text-tertiary">
+              <span className="block text-text-secondary">
                 {t('sectionMetadata.help.reverse')}
               </span>
             </span>

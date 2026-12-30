@@ -286,7 +286,7 @@ export function ProjectSettingsDialog() {
         <>
           {(projectReadOnlyReason ?? refusalNotice) !== null && (projectReadOnlyReason ?? refusalNotice) !== undefined && (
             <div
-              className="bg-warning-10 border-b border-warning-20 px-4 py-2 text-xs text-warning shrink-0"
+              className="bg-warning-10 border-b border-warning-20 px-4 py-2 text-xs text-warning-text shrink-0"
               role="status"
               data-testid="project-settings-readonly-notice"
             >

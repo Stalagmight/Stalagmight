@@ -282,7 +282,7 @@ export default function CorruptionRecoveryDialog() {
       return (
         <div className="space-y-4">
           <p className="text-text-secondary">{errorMessage}</p>
-          <p className="text-sm text-text-tertiary">
+          <p className="text-sm text-text-secondary">
             Choose a recovery option below. A backup of the corrupt file will be created before any repair attempt.
           </p>
 
@@ -294,7 +294,7 @@ export default function CorruptionRecoveryDialog() {
               data-testid="recovery-attempt-repair"
             >
               <div className="font-medium">Attempt Repair</div>
-              <div className="text-sm text-text-tertiary mt-0.5">
+              <div className="text-sm text-text-secondary mt-0.5">
                 {/* Both file formats: a version 2 file is rebuilt from what decodes
                     (the damaged original kept as `.backup`); an old SQLite file
                     gets 0.6.0's backup, REINDEX and VACUUM. */}
@@ -309,7 +309,7 @@ export default function CorruptionRecoveryDialog() {
               data-testid="recovery-restore-backup"
             >
               <div className="font-medium">Restore from Backup</div>
-              <div className="text-sm text-text-tertiary mt-0.5">
+              <div className="text-sm text-text-secondary mt-0.5">
                 Replace the corrupt file with a previous backup.
               </div>
             </button>
@@ -321,7 +321,7 @@ export default function CorruptionRecoveryDialog() {
               data-testid="recovery-export-salvage"
             >
               <div className="font-medium">Export Salvageable Data</div>
-              <div className="text-sm text-text-tertiary mt-0.5">
+              <div className="text-sm text-text-secondary mt-0.5">
                 Export whatever data can be read from the corrupt file as JSON.
               </div>
             </button>

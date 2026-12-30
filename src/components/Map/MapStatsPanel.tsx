@@ -41,11 +41,11 @@ export function MapStatsPanel({ data }: MapStatsPanelProps) {
       {/* Map state */}
       <div className="mb-1">
         <span className="text-text-secondary">{t('map.devStats.map')}:</span>{' '}
-        <span className={mapLoaded ? 'text-success' : 'text-warning'}>
+        <span className={mapLoaded ? 'text-success' : 'text-warning-text'}>
           {mapLoaded ? t('map.devStats.loaded') : t('map.devStats.loading')}
         </span>
         <span className="text-text-secondary opacity-80 mx-1">|</span>
-        <span className={tilesLoaded ? 'text-success' : 'text-warning'}>
+        <span className={tilesLoaded ? 'text-success' : 'text-warning-text'}>
           {tilesLoaded ? t('map.devStats.tilesReady') : t('map.devStats.tilesLoading')}
         </span>
       </div>
@@ -105,11 +105,11 @@ export function MapStatsPanel({ data }: MapStatsPanelProps) {
           <div className="text-text-secondary mb-0.5">{t('map.devStats.satelliteTiles')}:</div>
           <div className="pl-2">
             <span className="text-text-secondary opacity-80">{t('map.devStats.inFlight')}:</span>{' '}
-            <span className={tileFetchStats.inFlight > 0 ? 'text-warning' : 'text-success'}>
+            <span className={tileFetchStats.inFlight > 0 ? 'text-warning-text' : 'text-success'}>
               {formatNumber(tileFetchStats.inFlight)}
             </span>
             <span className="text-text-secondary opacity-80 ml-2">{t('map.devStats.latency')}:</span>{' '}
-            <span className={tileFetchStats.avgLatencyMs > 500 ? 'text-warning' : 'text-text-primary'}>
+            <span className={tileFetchStats.avgLatencyMs > 500 ? 'text-warning-text' : 'text-text-primary'}>
               {t('map.devStats.durationMs', { ms: formatNumber(tileFetchStats.avgLatencyMs) })}
             </span>
           </div>

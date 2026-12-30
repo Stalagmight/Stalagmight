@@ -394,7 +394,7 @@ export function GasPlanPanel() {
             {t('gasPanel.entry.startFromEntrance')}
           </button>
           {entranceHasNoZeroDatum && (
-            <p className="text-xs text-warning" data-testid="gas-entrance-no-zero-datum-hint">
+            <p className="text-xs text-warning-text" data-testid="gas-entrance-no-zero-datum-hint">
               {t('gasPanel.entry.noZeroDatumHint')}
             </p>
           )}
@@ -465,7 +465,7 @@ export function GasPlanPanel() {
             // cause as the entry card's hint above, and `origin` reads null either way, so this
             // can't be told apart from a healthy entrance plan without checking the project
             // directly.
-            <p className="text-xs text-warning" data-testid="gas-origin-no-zero-datum-warning">
+            <p className="text-xs text-warning-text" data-testid="gas-origin-no-zero-datum-warning">
               {t('gasPanel.origin.noZeroDatumWarning')}
             </p>
           )}
@@ -795,7 +795,7 @@ export function GasPlanPanel() {
                   {hasDpvRig && turnOnScooterRange && (
                     <div
                       data-testid="gas-readout-scooter-turn-warning"
-                      className="col-span-2 text-warning"
+                      className="col-span-2 text-warning-text"
                     >
                       {t('gasPanel.readout.turnOnScooterRange')}
                     </div>

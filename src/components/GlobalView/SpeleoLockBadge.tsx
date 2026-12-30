@@ -136,9 +136,8 @@ export const LOCK_MINE_ACCENT = 'var(--cc-text-primary)';
  * leading stripe, where selection is a row-wide wash (`bg-accent-10`) or a full card
  * outline (`border-accent ring-accent`).
  *
- * Not the `text-text-tertiary` class used elsewhere in this list: no
- * `--cc-text-tertiary` token or Tailwind entry exists, so that class emits nothing -
- * as a colour it would yield an invalid `box-shadow` the browser drops whole.
+ * Uses its own token (`--cc-lock-other`) rather than a text-colour utility so
+ * the leading stripe has a real CSS colour value for `box-shadow`.
  */
 export const LOCK_OTHER_ACCENT = 'var(--cc-lock-other)';
 
@@ -284,7 +283,7 @@ export function SpeleoLockBadge({
         <span data-testid={`${testIdPrefix}-badge-locked-other`}>
           <SpeleoBadgedIcon
             badge={<HourglassGlyph />}
-            badgeColor="text-warning"
+            badgeColor="text-warning-text"
             size={size}
             tint={tint}
             testIdPrefix={testIdPrefix}
@@ -332,11 +331,11 @@ export function SpeleoRecentInfo({
       : null;
   return (
     <span
-      className="inline-flex items-center gap-1.5 min-w-0 text-xs text-text-tertiary"
+      className="inline-flex items-center gap-1.5 min-w-0 text-xs text-text-secondary"
       data-testid={`${testIdPrefix}-info`}
     >
       <SpeleoLockBadge {...info} size={size} testIdPrefix={testIdPrefix} />
-      {info.readOnly && <span className="px-1.5 py-0.5 rounded bg-warning-20 text-warning" data-testid={`${testIdPrefix}-read-only`}>{t('speleodb.browser.readOnly')}</span>}
+      {info.readOnly && <span className="px-1.5 py-0.5 rounded bg-warning-20 text-warning-text" data-testid={`${testIdPrefix}-read-only`}>{t('speleodb.browser.readOnly')}</span>}
       <span className="truncate">
         {t('speleodb.recentInfo.prefix', { name: info.speleoName ?? name })}
         {/* The middot + lock detail sit a shade back from the project name. */}

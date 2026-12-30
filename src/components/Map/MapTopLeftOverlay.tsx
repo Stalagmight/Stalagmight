@@ -81,7 +81,7 @@ function AdjustmentNotice({ report }: { report: AdjustmentReport }) {
   const largest = far[0];
   if (skipped === 0 && failed === 0 && !largest) return null;
   return (
-    <ReadOnlyNotice testId="adjustment-notice" glyph={<AlertTriangleIcon size={13} className="text-warning" />}>
+    <ReadOnlyNotice testId="adjustment-notice" glyph={<AlertTriangleIcon size={13} className="text-warning-text" />}>
       <span className={`${PILL_LABEL_CLS} flex flex-col`}>
         {failed > 0 && (
           <span data-testid="adjustment-notice-failed">{t('map.geometry.failedParts', { count: failed })}</span>

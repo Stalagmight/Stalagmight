@@ -175,7 +175,7 @@ export default function SpeleoRestoreDialog() {
         <p>{t('speleodb.restore.body', { sha: shortSha, name: projectName })}</p>
         <p>{t('speleodb.restore.consequence')}</p>
         {isDirty && (
-          <p className="text-warning" data-testid="speleodb-restore-unsaved-warning">
+          <p className="text-warning-text" data-testid="speleodb-restore-unsaved-warning">
             {t('speleodb.restore.unsavedWarning')}
           </p>
         )}

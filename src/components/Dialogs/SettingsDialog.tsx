@@ -959,7 +959,7 @@ export default function SettingsDialog() {
               track: t(`settings.general.updateTrack.options.${config?.general.update_track ?? 'stable'}`),
             })}
             {localConfig && config && localConfig.general.update_track !== config.general.update_track && (
-              <span className="ml-1 text-warning" data-testid="about-update-track-pending">
+              <span className="ml-1 text-warning-text" data-testid="about-update-track-pending">
                 {t('dialogs.about.trackPending')}
               </span>
             )}

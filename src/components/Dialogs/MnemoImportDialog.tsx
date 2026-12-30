@@ -206,7 +206,7 @@ export default function MnemoImportDialog() {
             </div>
 
             {phase === 'ready' && ports.length === 0 && !error && (
-              <p className="text-sm text-text-tertiary" data-testid="mnemo-no-ports">
+              <p className="text-sm text-text-secondary" data-testid="mnemo-no-ports">
                 No MNemo found. Check the cable and that the device is on, then press Refresh.
               </p>
             )}
@@ -237,10 +237,10 @@ export default function MnemoImportDialog() {
                 : `Saved ${result.file_name}: ${result.lines === 1 ? '1 line' : `${result.lines} lines`}, ` +
                   `${result.shots === 1 ? '1 shot' : `${result.shots} shots`}.`}
             </p>
-            {result.firmware && <p className="text-sm text-text-tertiary">Firmware: {result.firmware}</p>}
+            {result.firmware && <p className="text-sm text-text-secondary">Firmware: {result.firmware}</p>}
             {losses.length > 0 && (
               <div
-                className="p-3 bg-warning-10 border border-warning-20 rounded text-warning text-sm space-y-1"
+                className="p-3 bg-warning-10 border border-warning-20 rounded text-warning-text text-sm space-y-1"
                 data-testid="mnemo-result-losses"
               >
                 {losses.map((line) => (

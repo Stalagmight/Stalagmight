@@ -185,9 +185,9 @@ export function SystemTable({
               >
                 <td className={`${cellClass} text-text-secondary line-through decoration-1`}>{item.name}</td>
                 <td className={cellClass}>
-                  <ElidedPath path={item.filePath} className="text-xs text-text-tertiary" />
+                  <ElidedPath path={item.filePath} className="text-xs text-text-secondary" />
                 </td>
-                <td className={`${cellClass} text-warning text-right`} colSpan={2}>
+                <td className={`${cellClass} text-warning-text text-right`} colSpan={2}>
                   {t('globalView.recent.missing.notFound')}
                 </td>
                 <td className={cellClass}>
@@ -262,7 +262,7 @@ export function SystemTable({
                     testIdPrefix={`system-row-remote-${item.projectId}-speleo`}
                   />
                 </td>
-                <td className={`${cellClass} text-text-tertiary text-right`} colSpan={2}>
+                <td className={`${cellClass} text-text-secondary text-right`} colSpan={2}>
                   {t('globalView.recent.remote.onSpeleoDb')}
                 </td>
                 {/* The row itself is the Open action (click, Enter/Space), like the
@@ -319,7 +319,7 @@ export function SystemTable({
                 ) : (
                   <ElidedPath
                     path={item.filePath}
-                    className="text-xs text-text-tertiary"
+                    className="text-xs text-text-secondary"
                     data-testid={`system-row-${testIdPart(item.filePath)}-path`}
                   />
                 )}

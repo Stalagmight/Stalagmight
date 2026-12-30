@@ -1003,7 +1003,7 @@ export function WarningResolution({
                   its depth change, which revalidation will flag. Applying is
                   still allowed (the Apply button stays enabled) - we just warn. */}
               {selected === opt.id && (opt.manual === 'depth' || opt.manual === 'length') && proposedCreatesError && (
-                <div className="pl-6 pr-1 pb-1 text-xs text-warning" data-testid={`warning-resolution-impossible-${opt.id}`}>
+                <div className="pl-6 pr-1 pb-1 text-xs text-warning-text" data-testid={`warning-resolution-impossible-${opt.id}`}>
                   {t('detailPanel.warnings.proposedImpossibleGeometry')}
                 </div>
               )}

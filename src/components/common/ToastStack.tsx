@@ -131,7 +131,7 @@ interface KindStyle {
 const KIND_STYLES: Record<ToastKind, KindStyle> = {
   info: { body: 'border-border', icon: 'text-text-secondary', Icon: InfoIcon },
   success: { body: 'bg-success-10 border-success', icon: 'text-success', Icon: CheckCircleIcon },
-  warning: { body: 'bg-warning-10 border-warning', icon: 'text-warning', Icon: AlertTriangleIcon },
+  warning: { body: 'bg-warning-10 border-warning', icon: 'text-warning-text', Icon: AlertTriangleIcon },
   error: { body: 'bg-error-10 border-error', icon: 'text-error', Icon: AlertCircleIcon },
 };
 

@@ -189,7 +189,7 @@ export default function SplitLineHereDialog() {
         <p className="text-sm text-text-secondary" data-testid="split-here-credit-note">
           Each shot keeps its own surveyors, explorers and survey date.
         </p>
-        <p className="text-sm text-text-tertiary" data-testid="split-here-shared-station-hint">
+        <p className="text-sm text-text-secondary" data-testid="split-here-shared-station-hint">
           {t('dialogs.splitSectionHere.halvesShareStation')}
         </p>
 

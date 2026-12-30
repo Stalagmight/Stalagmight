@@ -838,7 +838,7 @@ export default function ZeroDatumConfigDialog({
                 </div>
               )}
               {gpsTransposedWarning && (
-                <div className="text-xs text-warning pl-1" data-testid="zero-datum-gps-transposed-warning">
+                <div className="text-xs text-warning-text pl-1" data-testid="zero-datum-gps-transposed-warning">
                   {t('dialogs.zeroDatumConfig.transposedWarning')}
                 </div>
               )}

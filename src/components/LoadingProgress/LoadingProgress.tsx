@@ -110,7 +110,7 @@ export function LoadingProgress({
             <button
               type="button"
               onClick={() => setDetailsExpanded(v => !v)}
-              className="text-sm text-text-tertiary hover:text-text-secondary"
+              className="text-sm text-text-secondary hover:text-text-secondary"
               aria-expanded={detailsExpanded}
               aria-controls={detailsId}
               data-testid="loading-error-details-toggle"
@@ -120,7 +120,7 @@ export function LoadingProgress({
             {detailsExpanded && (
               <pre
                 id={detailsId}
-                className="mt-2 p-2 bg-surface-alt rounded text-xs text-text-tertiary overflow-auto max-h-32"
+                className="mt-2 p-2 bg-surface-alt rounded text-xs text-text-secondary overflow-auto max-h-32"
               >
                 {error.details}
               </pre>

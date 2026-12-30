@@ -142,7 +142,7 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
         {incoming && <Row label={t('dataWorkspace.hover.incoming')}>{incoming}</Row>}
         {outgoing && <Row label={t('dataWorkspace.hover.outgoing')}>{outgoing}</Row>}
         <Row label={t('dataWorkspace.hover.issues')}>
-          <span className={issue === 'error' ? 'text-error' : issue === 'warning' ? 'text-warning' : ''}>
+          <span className={issue === 'error' ? 'text-error' : issue === 'warning' ? 'text-warning-text' : ''}>
             {t(issue === 'error' ? 'dataWorkspace.hover.issueLevelError' : issue === 'warning' ? 'dataWorkspace.hover.issueLevelWarning' : 'dataWorkspace.hover.issueLevelNone')}
           </span>
         </Row>
@@ -171,7 +171,7 @@ export function DataHoverCard({ row }: { row: DataEntityRow }) {
               {warnings.map((w, i) => (
                 <li
                   key={`${w.code}-${i}`}
-                  className={w.isResolved ? 'text-text-secondary line-through' : w.severity === 'error' ? 'text-error' : 'text-warning'}
+                  className={w.isResolved ? 'text-text-secondary line-through' : w.severity === 'error' ? 'text-error' : 'text-warning-text'}
                 >
                   {w.isResolved ? `${w.message} (${t('dataWorkspace.hover.ignored')})` : w.message}
                 </li>

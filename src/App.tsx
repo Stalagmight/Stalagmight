@@ -565,7 +565,7 @@ function App() {
           role="status"
           data-testid="history-discarded-banner"
         >
-          <span className="text-warning font-medium flex-1 min-w-0">
+          <span className="text-warning-text font-medium flex-1 min-w-0">
             {t(historyDiscardedEarlierVersion ? 'banners.historyDiscarded.earlierVersionLead' : 'banners.historyDiscarded.lead')}{' '}
             <span className="text-text-secondary font-normal">
               {t(historyDiscardedEarlierVersion ? 'banners.historyDiscarded.earlierVersionDetail' : 'banners.historyDiscarded.detail')}
@@ -593,7 +593,7 @@ function App() {
           role="status"
           data-testid="read-only-file-banner"
         >
-          <span className="text-warning font-medium flex-1 min-w-0">
+          <span className="text-warning-text font-medium flex-1 min-w-0">
             {t('banners.readOnlyFile.lead')}{' '}
             <span className="text-text-secondary font-normal">{t('banners.readOnlyFile.detail')}</span>
           </span>
@@ -624,7 +624,7 @@ function App() {
           role="status"
           data-testid="autosave-banner"
         >
-          <span className="text-warning font-medium flex-1 min-w-0">
+          <span className="text-warning-text font-medium flex-1 min-w-0">
             {t('banners.autosave.lead')} {autosaveFailure}
           </span>
           <button

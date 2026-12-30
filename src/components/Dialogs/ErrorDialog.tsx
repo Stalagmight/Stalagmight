@@ -69,7 +69,7 @@ export default function ErrorDialog() {
 
         {stackTrace && (
           <pre
-            className="p-2 bg-surface-alt rounded text-xs text-text-tertiary overflow-auto max-h-48"
+            className="p-2 bg-surface-alt rounded text-xs text-text-secondary overflow-auto max-h-48"
             data-testid="error-dialog-stack-trace"
           >
             {stackTrace}
@@ -77,7 +77,7 @@ export default function ErrorDialog() {
         )}
 
         {!hideReportHint && (
-          <p className="text-xs text-text-tertiary">
+          <p className="text-xs text-text-secondary">
             {stackTrace
               ? 'If this error persists, please report it as a bug and include the error message and stack trace above.'
               : 'If this error persists, please report it as a bug and include this error message.'}

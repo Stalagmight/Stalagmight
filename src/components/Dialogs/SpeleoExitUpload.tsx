@@ -100,7 +100,7 @@ export function SpeleoExitUploadFields({
     <>
       <p className="text-sm text-text-secondary">{t('speleoExitPrompt.uploadBody')}</p>
       {unwound && (
-        <p role="note" className="text-sm text-warning" data-testid={`${testIdPrefix}-older-version`}>
+        <p role="note" className="text-sm text-warning-text" data-testid={`${testIdPrefix}-older-version`}>
           {t('speleoExitPrompt.olderVersion')}
         </p>
       )}
@@ -122,7 +122,7 @@ export function SpeleoExitUploadFields({
         <CommitMessageLimit message={message} id={`${id}-limit`} testIdPrefix={id} />
       </div>
       {uploading && slow && (
-        <p role="alert" className="text-sm text-warning" data-testid={`${testIdPrefix}-upload-slow`}>
+        <p role="alert" className="text-sm text-warning-text" data-testid={`${testIdPrefix}-upload-slow`}>
           {t('speleoExitPrompt.uploadSlow')}
         </p>
       )}

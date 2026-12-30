@@ -61,7 +61,7 @@ export function SettingRow({
             </span>
             {requiresRestart && (
               <span
-                className="text-xs px-1.5 py-0.5 bg-warning-20 text-warning rounded"
+                className="text-xs px-1.5 py-0.5 bg-warning-20 text-warning-text rounded"
                 title={t('settings.common.restartTitle')}
               >
                 {t('settings.common.restartBadge')}

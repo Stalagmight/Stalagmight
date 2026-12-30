@@ -153,7 +153,7 @@ export default function SystemCard({
       ) : (
         <ElidedPath
           path={filePath}
-          className="text-xs text-text-tertiary mb-3"
+          className="text-xs text-text-secondary mb-3"
           data-testid={`${testId}-path`}
         />
       )}
