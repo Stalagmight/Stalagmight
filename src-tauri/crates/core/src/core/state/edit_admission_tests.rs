@@ -169,6 +169,7 @@ fn calls(state: &AppState) -> Vec<Call> {
                 Vec::new(),
                 VirtualShotMode::Auto,
                 Some(10.0),
+                Vec::new(),
             )
         }),
         command("track_imported_file", |s| {

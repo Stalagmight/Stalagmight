@@ -24,6 +24,7 @@ pub mod export_views;
 mod import_classify;
 mod import_closure_archive;
 mod import_funnel;
+mod import_gps_fixes;
 mod import_overlap;
 mod import_suggest;
 mod import_tracking;
@@ -238,6 +239,13 @@ mod history_preview_cache_tests;
               equality is what it checks, and the profiler prints"
 )]
 mod import_commands_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod import_gps_fixes_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,

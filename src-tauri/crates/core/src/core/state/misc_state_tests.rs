@@ -1179,6 +1179,7 @@ fn gate_rejects_every_mutation_entrypoint_with_edit_disabled_code() {
                 Vec::new(),
                 crate::core::VirtualShotMode::Auto,
                 Some(10.0),
+                Vec::new(),
             ),
         );
         assert_disabled(

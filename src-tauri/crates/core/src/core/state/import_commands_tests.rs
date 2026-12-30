@@ -1587,6 +1587,7 @@ fn every_import_door_is_gated_on_a_read_only_remote_project() {
             Vec::new(),
             VirtualShotMode::Auto,
             Some(10.0),
+            Vec::new(),
         ),
     );
     disabled(

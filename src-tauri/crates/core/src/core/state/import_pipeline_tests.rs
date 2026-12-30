@@ -50,6 +50,7 @@ fn import_tml_into(
         Vec::new(),
         VirtualShotMode::Auto,
         elevation,
+        Vec::new(),
     )
 }
 
@@ -698,6 +699,7 @@ fn depth_only_shots_closed_into_a_loop_do_not_fabricate_a_mismatch() {
         Vec::new(),
         VirtualShotMode::Auto,
         Some(tml.first_start_absolute_elevation),
+        Vec::new(),
     );
     assert!(result.success, "import failed: {:?}", result.error);
     let receipt = result.import_receipt.unwrap();
@@ -1048,6 +1050,7 @@ fn import_tml_rows_receipt(rows: &[String]) -> (Project, crate::core::command::I
         Vec::new(),
         VirtualShotMode::Auto,
         None,
+        Vec::new(),
     );
     assert!(result.success, "import failed: {:?}", result.error);
     crate::core::command::decorate_receipt(

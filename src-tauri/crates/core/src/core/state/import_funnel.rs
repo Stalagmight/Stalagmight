@@ -80,12 +80,13 @@ use crate::models::survey::{
 use crate::models::{
     clamp_section_name, reminted_shot_uuid_avoiding, reverse_shots, sanitize_display_text,
     AzimuthReference, Coordinates, CreditEdit, CreditEditKind, ExistingShotUpdate, GpsCoordinates,
-    ImportClosure, ImportLineConfig, ImportPlacement, LineId, Section, SectionId, ShotData,
-    StationId, StationRef, SurveyCredit, FEATURE_ID_STRIDE, MAX_LINES_IN_ID_SPACE, MAX_LINE_ID,
-    SECTION_PALETTE,
+    ImportClosure, ImportGpsFix, ImportLineConfig, ImportPlacement, LineId, Section, SectionId,
+    ShotData, StationId, StationRef, SurveyCredit, FEATURE_ID_STRIDE, MAX_LINES_IN_ID_SPACE,
+    MAX_LINE_ID, SECTION_PALETTE,
 };
 
 use super::command_import::{record_landed_warnings, with_coincident_ties, VirtualShotMode};
+use super::import_gps_fixes::{restore_gps_fixes, GpsFixTally};
 
 /// The longest text an import names in its receipt (a line name).
 const MAX_RECEIPT_NAME_LEN: usize = crate::core::command::MAX_FILE_NAME_LEN;
@@ -94,6 +95,7 @@ const MAX_RECEIPT_NAME_LEN: usize = crate::core::command::MAX_FILE_NAME_LEN;
 pub(super) struct ImportRequest<'a> {
     pub(super) lines: &'a [ImportLineConfig],
     pub(super) closures: &'a [ImportClosure],
+    pub(super) gps_fixes: &'a [ImportGpsFix],
     pub(super) file_hash: Option<&'a str>,
     pub(super) line_hashes: &'a [String],
     pub(super) updates: &'a [ExistingShotUpdate],
@@ -193,6 +195,8 @@ pub(super) struct ImportOutcome {
     /// `landed_warnings_overflow`.
     pub(super) landed_warnings: Vec<String>,
     pub(super) landed_warnings_overflow: usize,
+    /// What became of the file's GPS fixes (#765).
+    pub(super) gps_fixes: GpsFixTally,
 }
 
 /// Why one line could not be built. The funnel and the create-and-merge
@@ -313,7 +317,7 @@ impl LineBuilder {
     }
 
     /// The station at slot `index` of a line this builder made.
-    fn built_station(&self, line: LineId, index: u32) -> Option<StationId> {
+    pub(super) fn built_station(&self, line: LineId, index: u32) -> Option<StationId> {
         self.chains
             .get(&line)
             .and_then(|chain| chain.get(index as usize).copied())
@@ -1288,6 +1292,9 @@ pub(super) fn import_lines(
     if outcome.line_ids.is_empty() && !request.lines.is_empty() {
         return Err(nothing_imported_message(&skipped));
     }
+    // After every line, so that each piece's own placement datum comes first
+    // in the list, and before the anchors settle.
+    restore_gps_fixes(project, request.gps_fixes, &builder, &created, &mut outcome);
     project.settle_anchors(&before, &ctx);
     if !pending_file_stations.is_empty() {
         let mut texts = SlotTexts::new(project);

@@ -346,6 +346,15 @@ pub struct ImportClosure {
     pub to_station_index: u32,
 }
 
+/// A GPS fix to set on a station during import, referencing its line by import
+/// index (#765).
+#[derive(Debug, Clone, Copy)]
+pub struct ImportGpsFix {
+    pub line_index: u32,
+    pub station_index: u32,
+    pub gps: GpsCoordinates,
+}
+
 impl Default for LineData {
     fn default() -> Self {
         Self {

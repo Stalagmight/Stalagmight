@@ -388,6 +388,7 @@ mod tests {
             geo_coding: None,
             lines,
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         }
     }
 
