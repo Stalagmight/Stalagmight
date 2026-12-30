@@ -234,6 +234,7 @@ const parseOptionalText = (raw: string): string | null => (raw.trim() === '' ? n
 // ─── Column logic table ───────────────────────────────────────────────────
 
 interface Logic {
+  shotValues?(ctx: DataModelCtx): Float32Array;
   value(row: DataEntityRow, ctx: DataModelCtx): number | string | null;
   text(row: DataEntityRow, ctx: DataModelCtx): string;
   /** A number of this column as `text` writes it. */
@@ -261,6 +262,7 @@ function shotNumber(
   };
   const format = (v: number, ctx: DataModelCtx) => (field === 'shotLength' ? formatLength : fmt)(ctx, v, places(ctx));
   return {
+    shotValues: (ctx) => ctx.data[field],
     value: read,
     format,
     text: (row, ctx) => {
@@ -444,6 +446,7 @@ export function buildColumnDefs(): DataColumnDef[] {
       text: (row, ctx) => (appliesTo(meta, row) ? logic.text(row, ctx) : ''),
       lockReason: (row, ctx) => lockReasonFor(meta, logic, row, ctx),
     };
+    if (logic.shotValues) def.shotValues = logic.shotValues;
     if (meta.editable && logic.coerce) {
       const coerce = logic.coerce;
       def.parse = (raw, row, ctx) => {

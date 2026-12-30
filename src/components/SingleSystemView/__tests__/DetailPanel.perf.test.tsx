@@ -20,11 +20,16 @@ vi.mock('@tauri-apps/api/core', () => ({ invoke: vi.fn(async () => []) }));
 
 import '../../../i18n';
 import DetailPanel from '../DetailPanel';
+import ReverseLineDialog from '../../Dialogs/ReverseLineDialog';
+import { noteLazyLineCredits } from '../../../utils/projectPeople';
 import { useProjectStore } from '../../../store/projectStore';
 import { useUIStore } from '../../../store/uiStore';
 import { useSpeleoStore } from '../../../store/speleoStore';
 import {
   emptySurveyData,
+  noteLazyLineShotCount,
+  noteShotMaterialization,
+  shotMaterialization,
   lazyStationArray,
   surveyDataWithAdjustedStations,
   type SurveyData,
@@ -180,6 +185,47 @@ beforeEach(() => {
 });
 
 describe('DetailPanel P6 performance and correctness invariants', () => {
+  it('shows credited shots, lines, stations and ReverseLineDialog without expanding lazy lines', () => {
+    const { project, stations, surveyData, stats } = buildFixture(2, 4);
+    const before = shotMaterialization.count;
+    const credit = { surveyors: [{ name: 'Ada' }], explorers: [], date: null };
+    for (const line of project.lines) {
+      const shots = line.shots;
+      Object.defineProperty(line, 'shots', {
+        configurable: true,
+        get() {
+          noteShotMaterialization();
+          return shots;
+        },
+      });
+      noteLazyLineShotCount(line, shots.length);
+      noteLazyLineCredits(line, () => [credit], (i) => i === 1 ? credit : undefined);
+    }
+    useProjectStore.setState({ project, stations, surveyData, stats, warnings: [] });
+    useUIStore.setState({ selection: { type: 'line', lineId: 2 } });
+    render(<DetailPanel />);
+    const assertCredit = (scope: string) => {
+      const el = screen.getByTestId('detail-credit');
+      expect(el.dataset.scope).toBe(scope);
+      expect(el.textContent).toContain('Ada');
+    };
+    assertCredit('line');
+    const shot = { type: 'shot' as const, lineId: 2, shotId: 200002 };
+    act(() => useUIStore.setState({ selection: shot }));
+    assertCredit('shot');
+    act(() => useUIStore.setState({ multiSelection: [shot, { ...shot, lineId: 1, shotId: 100002 }] }));
+    assertCredit('shots');
+    act(() => useUIStore.setState({
+      selection: { type: 'station', stationRef: { line_id: 2, station_index: 4 } },
+      multiSelection: [],
+      dialogData: { lineIds: [1, 2] },
+    }));
+    expect(screen.getByTestId('station-detail')).toBeTruthy();
+    render(<ReverseLineDialog />);
+    expect(screen.getByTestId('reverse-line-list').children).toHaveLength(2);
+    expect(shotMaterialization.count).toBe(before);
+  });
+
   it('does not re-render on unrelated projectStore updates (narrow selectors)', () => {
     const fx = buildFixture(10, 100); // 1,010 stations
     useProjectStore.setState({

@@ -847,7 +847,7 @@ auto_save_interval_seconds = 30     # Debounce delay in seconds
 
 The `useAutoSave` hook exposes an `AutoSaveState` with:
 - `status`: `'idle'` | `'pending'` | `'saving'` | `'saved'` | `'error'`
-- `countdown`: seconds remaining until auto-save fires
+- `countdownStore`: subscribable store holding the seconds remaining until auto-save fires
 - `cancelPending()`: cancel the current pending auto-save
 
 A manual Ctrl+S while a timer is pending cancels the auto-save timer when it clears `isDirty`.

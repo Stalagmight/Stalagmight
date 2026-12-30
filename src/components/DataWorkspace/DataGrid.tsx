@@ -39,14 +39,14 @@ import { DraftRowLabel } from './DraftRowLabel';
 import type { DataNav } from './useDataNavigation';
 import type { DataTint } from './useDataTint';
 import { buildGridColumns } from './dataGridColumns';
-import { buildRail } from './model/links';
+import { railCellAt } from './model/links';
 import { stationLinkItems } from './model/linkItems';
 import { constrainDataColumnOrder, shotBlockSpan } from './model/columnGroups';
 import { StationLinkChips } from './StationLinkChips';
 import { orderColumns } from './model/search';
 import { sameFilters } from './model/filter';
 import { columnFits, columnOn, nextListedRow } from './activeCell';
-import { heldRowId, isEntityRow, parseRowKey } from './model/rows';
+import { heldRowId, indexViewRows, isEntityRow, parseRowKey } from './model/rows';
 import { dataRowDelete } from './model/rowDelete';
 import { DataRowLabel, DATA_GUTTER_WIDTH, GUTTER_RAIL_LANE, type RevealReason } from './DataRowLabel';
 import { DataLineCorner, DataLineHeader } from './DataLineHeader';
@@ -60,7 +60,8 @@ import { DATA_GRID_PREFIX, dataCellTestId, dataRowTestId } from './dataTestIds';
 import { columnsInView, gridScroller, rowsPerPage, useActiveCellInView, type ActiveCell } from './gridView';
 import { useMeasurementWidths } from './useMeasurementWidths';
 import { DATA_SCROLL_BAR_HEIGHT, DataScrollBar } from './DataScrollBar';
-import { selectionRectFromDom, summarizeSelection, type GridSelectionInfo, type SelectionSummary } from './selectionSummary';
+import type { GridSelectionInfo } from '../common/SpreadsheetGrid/gridProps';
+import { sameSelectionRect, summarizeSelection, type SelectionRect, type SelectionSummary } from './selectionSummary';
 
 /**
  * Where the active cell starts when nothing is remembered: the first of
@@ -138,6 +139,14 @@ function rowProse(row: DataGridRow): string {
   if (row.kind === 'draft') return `${row.from} ${SHOT_ARROW} ${row.to}`;
   return prose.station({ line_id: row.lineId, station_index: row.stationIndex }, true);
 }
+
+const rowKey = (row: DataGridRow) => row.key;
+const rowTestId = (row: DataGridRow) => row.kind === 'append' ? undefined : dataRowTestId(row);
+const cellTestId = (row: DataGridRow, _i: number, colKey: string) => {
+  if (row.kind === 'append') return `data-draft-cell-${row.slot}-${row.step}-${colKey}`;
+  return row.kind === 'line' ? undefined : dataCellTestId(row, colKey);
+};
+const isDraftRow = (row: DataGridRow) => row.kind === 'draft' || row.kind === 'append';
 
 let scrollNonce = 0;
 /** The last store focus request acted on. Module-level, not per mount: the
@@ -223,7 +232,8 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   const { stage, revealed: stageRevealed, canType } = staged;
   // While a new shot is open every column it cannot be saved without is shown,
   // or a row could wait for a reading with no cell to type it in.
-  const hasDrafts = useMemo(() => view.rows.some((r) => r.kind === 'draft'), [view.rows]);
+  const drafting = useDataWorkspaceStore((s) => s.drafts.length > 0);
+  const hasDrafts = useMemo(() => drafting && view.rows.some((r) => r.kind === 'draft'), [drafting, view.rows]);
   const requiredKeys = useMemo(() => {
     const hidden = new Set(hiddenColumns);
     return requiredColumns((key) => !hidden.has(key));
@@ -261,16 +271,13 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   const gridHeight = height - (overflowing ? DATA_SCROLL_BAR_HEIGHT : 0);
 
   const viewRows: readonly DataGridRow[] = stage?.rows ?? view.rows;
-  const rowsVersion = staged.viewVersion;
   const inserted = stage?.inserted ?? null;
-  const viewRail = useMemo(() => buildRail(view.rows, ctx, view.surveyOrder), [view.rows, view.surveyOrder, ctx]);
-  // The rail runs through the survey's rows only.
-  const rail = useMemo(() => {
-    if (!viewRail || !inserted) return viewRail;
-    const { at, count } = inserted;
-    return [...viewRail.slice(0, at), ...new Array<null>(count).fill(null), ...viewRail.slice(at)];
-  }, [viewRail, inserted]);
-  const rowIndexByKey = useMemo(() => new Map(viewRows.map((r, i) => [r.key, i])), [viewRows]);
+  // Staged append rows have their own labels and leave the survey rail intact.
+  const railAt = useCallback(
+    (i: number) => railCellAt(view.rows, inserted && i >= inserted.at ? i - inserted.count : i, ctx, view.surveyOrder),
+    [view.rows, view.surveyOrder, ctx, inserted],
+  );
+  const { rowIndexByKey, rowsVersion } = useMemo(() => indexViewRows(viewRows), [viewRows]);
   const collapsed = useMemo(() => new Set(collapsedLines), [collapsedLines]);
   const navRevealed = useMemo(() => new Set(revealRowKeys), [revealRowKeys]);
   const pasteRows = useMemo(() => new Set(pasteRowKeys), [pasteRowKeys]);
@@ -558,12 +565,12 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   );
   const rowLabel = useCallback(
     (row: DataGridRow, i: number) => row.kind === 'append' ? <DraftRowLabel row={row} /> : row.kind === 'draft' ? (
-      <DataDraftLabel row={row} rail={rail?.[i] ?? null} lineName={namesItsLine(row, i) ? (ctx.lineNames.get(row.lineId) ?? null) : null} />
+      <DataDraftLabel row={row} rail={railAt(i)} lineName={namesItsLine(row, i) ? (ctx.lineNames.get(row.lineId) ?? null) : null} />
     ) : (
       <DataRowLabel
         row={row}
         ctx={ctx}
-        rail={rail?.[i] ?? null}
+        rail={railAt(i)}
         tint={tint.colorOf(row)}
         revealed={revealReason(row)}
         edited={view.editedRows.get(row.key)}
@@ -577,7 +584,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         withLine={namesItsLine(row, i)}
       />
     ),
-    [ctx, rail, tint, revealReason, view.editedRows, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
+    [ctx, railAt, tint, revealReason, view.editedRows, nav, cellMarks, shotSpan, onResolveWarning, namesItsLine],
   );
   // The line the top rows belong to, in the header corner, once its header
   // row has scrolled away (or with headers off). Nothing while sorted: the
@@ -676,6 +683,42 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
   // ── Selection summary ─────────────────────────────────────────────────
   const { active: stageActive } = staged;
   const staging = stage !== null;
+  const summaryFrame = useRef<number | null>(null);
+  const summarized = useRef<SelectionRect | null>(null);
+  const cancelSummaryFrame = useCallback(() => {
+    if (summaryFrame.current !== null) cancelAnimationFrame(summaryFrame.current);
+    summaryFrame.current = null;
+  }, []);
+  const updateSummary = useCallback(() => {
+    const sel = selRef.current;
+    // Staged values are not data yet.
+    if (!sel || staging || sel.rows * sel.cols <= 1) {
+      cancelSummaryFrame();
+      summarized.current = null;
+      onSelectionSummary(null);
+      return;
+    }
+    if (sameSelectionRect(summarized.current, sel.rect)) return cancelSummaryFrame();
+    if (summaryFrame.current !== null) return;
+    // A drag can cross several ranges before paint. Read the latest one.
+    summaryFrame.current = requestAnimationFrame(() => {
+      summaryFrame.current = null;
+      const { rect, rows, cols } = selRef.current!;
+      summarized.current = rect;
+      onSelectionSummary(summarizeSelection(view.rows, rect, model.columnByKey, ctx, rows * cols));
+    });
+  }, [staging, view.rows, model.columnByKey, ctx, onSelectionSummary, cancelSummaryFrame]);
+
+  // Edits can change the values under a stationary selection.
+  useEffect(() => {
+    updateSummary();
+    return () => {
+      cancelSummaryFrame();
+      summarized.current = null;
+    };
+  }, [updateSummary, cancelSummaryFrame]);
+  useEffect(() => () => onSelectionSummary(null), [onSelectionSummary]);
+
   // A right-click moves the active cell without the grid reporting it as such;
   // the row it opens the menu for is the active row all the same (Alt+M, the
   // map and the Sections panel go by it).
@@ -685,24 +728,13 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
       selRef.current = sel;
       if (rightClicked.current) {
         rightClicked.current = false;
-        onActiveCellChange(sel.activeRow, sel.activeColKey);
+        if (sel.activeColKey) onActiveCellChange(sel.activeRow, sel.activeColKey);
       }
       const activeRow = viewRows[sel.activeRow];
       stageActive.current = activeRow ? { rowKey: activeRow.key, colKey: sel.activeColKey } : null;
-      const cells = sel.rows * sel.cols;
-      // Staged values are not data yet: nothing to sum.
-      if (cells <= 1 || staging) {
-        onSelectionSummary(null);
-        return;
-      }
-      // Read the marks after the grid has painted them.
-      requestAnimationFrame(() => {
-        if (selRef.current !== sel) return;
-        const rect = selectionRectFromDom(containerRef.current, DATA_GRID_PREFIX, sel, view.rows.length);
-        onSelectionSummary(summarizeSelection(view.rows, rect, model.columnByKey, ctx, cells));
-      });
+      updateSummary();
     },
-    [onSelectionSummary, view.rows, viewRows, stageActive, staging, model.columnByKey, ctx, onActiveCellChange],
+    [viewRows, stageActive, onActiveCellChange, updateSummary],
   );
 
   const { hold } = staged;
@@ -807,11 +839,9 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         columns={columns}
         rows={viewRows as DataGridRow[]}
         staging={gridStaging}
-        rowKey={(r) => r.key}
-        rowTestId={(r) => (r.kind === 'append' ? undefined : dataRowTestId(r))}
-        cellTestId={(r, _i, colKey) =>
-          r.kind === 'append' ? `data-draft-cell-${r.slot}-${r.step}-${colKey}` : r.kind !== 'line' ? dataCellTestId(r, colKey) : undefined
-        }
+        rowKey={rowKey}
+        rowTestId={rowTestId}
+        cellTestId={cellTestId}
         testIdPrefix={DATA_GRID_PREFIX}
         locale={ctx.locale}
         height={gridHeight}
@@ -825,7 +855,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         onClearMissing={staging ? (row, colKey) => typeStaged([{ row, colKey, value: undefined }]) : entry.onClearMissing}
         {...(staging ? {} : { entry: entry.flow })}
         recordPolicy={recordPolicy}
-        isDraftRow={(row) => row.kind === 'draft' || row.kind === 'append'}
+        isDraftRow={isDraftRow}
         onCellsKept={onCellsKept}
         onLockedEdit={onLockedEdit}
         pastePreview={{ ...heldPaste, describe: describePaste, rowId: heldRowIdAt }}
@@ -850,7 +880,7 @@ export function DataGrid({ model, view, height, narrow, nav, editing, staged, ti
         rowStyle={rowStyle}
         rowClassName={rowClassName}
         cellClassName={cellClassName}
-        rowsVersion={staged.viewVersion}
+        rowsVersion={rowsVersion}
         groupRowContent={groupRowContent}
         spanCells={spanCells}
         groupContentStart="gutter"

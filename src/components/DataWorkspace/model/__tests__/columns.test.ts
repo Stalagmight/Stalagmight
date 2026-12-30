@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { noteLazyLineCredits } from '../../../../utils/projectPeople';
 import { DATA_COLUMNS } from '../../columnsMeta';
 import { buildDataRows } from '../rows';
 import { coerceCell, f32, issuesText, parseShotKind, rowWarnings, validationError } from '../columns';
@@ -172,6 +173,17 @@ describe('buildColumnDefs', () => {
     expect(col('date').text(row('sh:1:101'), credited)).toBe('2026-03-01');
     expect(col('explorers').text(row('sh:1:102'), credited)).toBe('');
     delete credited.project.lines[0]!.shots[0]!.credit;
+  });
+
+  it('falls back to the shot when a lazy line registers only distinct credits', () => {
+    const first = ctx.project.lines[0]!;
+    const credit = { surveyors: [{ name: 'Ann' }], explorers: [], date: null };
+    const shots = [{ ...first.shots[0]!, credit }, ...first.shots.slice(1)];
+    const line = { ...first, get shots() { return shots; } };
+    noteLazyLineCredits(line, () => [credit]);
+    const credited = makeCtx({ project: { ...ctx.project, lines: [line] } });
+    expect(col('surveyors').text(row('sh:1:101'), credited)).toBe('Ann');
+    expect(col('surveyors').text(row('sh:1:102'), credited)).toBe('');
   });
 
   it('reads float32 slots back as the decimals that were stored', () => {

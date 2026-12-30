@@ -11,7 +11,7 @@ import type { DecimalPrecision } from '../../../types/config';
 import type { Line, SurveyCredit } from '../../../types/ipc.generated';
 import type { Project } from '../../../types/project';
 import type { SurveyData } from '../../../types/survey-data';
-import { lazyLineHasNoCredits } from '../../../utils/projectPeople';
+import { lazyShotCredits } from '../../../utils/projectPeople';
 import { formatFixed, formatShortLength } from '../../../i18n/format';
 import type { DataModelCtx, ShotRow } from '../types';
 
@@ -60,22 +60,12 @@ function lineObject(project: Project, lineId: number): Line | undefined {
   return m.get(lineId);
 }
 
-const creditFreeCache = new WeakMap<object, boolean>();
-/**
- * A shot's survey credit. Credit lives only on materialized `Shot` objects, so
- * this reads `line.shots` for THAT line (once, then cached by the
- * loader) - and skips even that for a lazy line that credits nobody. Only
- * visible credit cells, or a search / filter over a credit column, call it.
- */
+/** The survey credit at a shot's position, including on an unexpanded binary line. */
 export function shotCredit(ctx: DataModelCtx, row: Pick<ShotRow, 'lineId' | 'shotIndex' | 'shotId'>): SurveyCredit | undefined {
   const line = lineObject(ctx.project, row.lineId);
   if (!line) return undefined;
-  let free = creditFreeCache.get(line);
-  if (free === undefined) {
-    free = lazyLineHasNoCredits(line);
-    creditFreeCache.set(line, free);
-  }
-  if (free) return undefined;
+  const at = lazyShotCredits(line);
+  if (at) return at(row.shotIndex);
   const shot = line.shots[row.shotIndex];
   return shot && shot.id === row.shotId ? shot.credit : line.shots.find((s) => s.id === row.shotId)?.credit;
 }

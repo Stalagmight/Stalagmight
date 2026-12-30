@@ -5,7 +5,7 @@
  * `stationLinks` is O(group size) per station off the SoA sparse maps
  * (`stationMergedWith` is the transitive merge group, `stationClosuresWith`
  * the closures touching the station) plus a per-project closure index for the
- * misclosure figures. `buildRail` is one O(rows) pass over the DISPLAYED rows.
+ * misclosure figures. The rail reads just the visible rows and their neighbours.
  */
 import type { LoopClosure, StationRef } from '../../../types/project';
 import type { Project } from '../../../types/project';
@@ -184,112 +184,106 @@ export function shotLineStyle(flags: number): RailLine {
   return kind === 'Jump' ? 'dashed' : kind === 'Reference' ? 'dotted' : 'solid';
 }
 
-/**
- * Rail cells for the displayed rows, aligned with them; null when the view is
- * not in survey order (sorted - the rail would lie). Rows of one line are
- * contiguous in survey order, so "the previous / next displayed row of the
- * same line" is just the neighbour in the list.
- */
-export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrder: boolean): (RailCell | null)[] | null {
-  if (!surveyOrder) return null;
-  const stored = rows.filter((r): r is StoredRow => r.kind !== 'draft');
-  const rail = buildStoredRail(stored, ctx);
-  if (stored.length === rows.length) return rail;
+/** Jump over the unsaved shots between two displayed survey rows. */
+function storedNeighbour(rows: readonly DataRow[], i: number, step: 1 | -1): StoredRow | undefined {
+  let j = i + step;
+  while (rows[j]?.kind === 'draft') {
+    const draft = rows[j];
+    j += step * (draft?.kind === 'draft' ? (draft.runLength ?? 1) : 1);
+  }
+  const other = rows[j];
+  return other?.kind === 'draft' ? undefined : other;
+}
 
-  // Unsaved shots join the chain with a dashed line, also past its two ends,
-  // where the stored rail stops.
-  let at = 0;
-  const out = rows.map((r) => (r.kind === 'draft' ? null : rail[at++]!));
+/** One gutter cell. The stored rail crosses drafts unchanged, except at
+ *  endpoints where a draft extends the line with a dashed segment. */
+export function railCellAt(rows: readonly DataRow[], i: number, ctx: DataModelCtx, surveyOrder: boolean): RailCell | null {
+  const row = rows[i];
+  if (!surveyOrder || !row) return null;
+  const colorOf = (id: number) => ctx.linesById.get(id)?.color ?? 'var(--cc-text-secondary)';
+  const color = colorOf(row.lineId);
+  const upper = rows[i - 1];
+  const lower = rows[i + 1];
   const dashed: RailSegment = { style: 'dashed', edge: 'edge' };
-  rows.forEach((row, i) => {
-    if (row.kind !== 'draft') return;
-    const joins = (r: DataRow | undefined) => r !== undefined && r.kind !== 'line' && r.lineId === row.lineId;
-    const above = out[i - 1];
-    const below = out[i + 1];
-    out[i] = {
-      color: ctx.linesById.get(row.lineId)?.color ?? 'var(--cc-text-secondary)',
+  if (row.kind === 'draft') {
+    const joins = (r: DataRow | undefined) => r && r.kind !== 'line' && r.lineId === row.lineId;
+    const elbow = upper?.kind === 'line' && railCellAt(rows, i - 1, ctx, true)?.elbow?.down;
+    return {
+      color,
       kind: 'shot',
       node: null,
       zeroDatum: false,
       closure: false,
-      above: joins(rows[i - 1]) || above?.elbow?.down ? dashed : null,
-      below: joins(rows[i + 1]) ? dashed : null,
+      above: joins(upper) || elbow ? dashed : null,
+      below: joins(lower) ? dashed : null,
       elbow: null,
     };
-    if (joins(rows[i - 1]) && rows[i - 1]!.kind === 'station' && above?.below === null) out[i - 1] = { ...above, below: dashed };
-    if (joins(rows[i + 1]) && rows[i + 1]!.kind === 'station' && below?.above === null) out[i + 1] = { ...below, above: dashed };
-  });
-  return out;
+  }
+
+  const sec = ctx.linesById.get(row.lineId);
+  if (!sec) return null;
+  const { data } = ctx;
+  const prev = storedNeighbour(rows, i, -1);
+  const next = storedNeighbour(rows, i, 1);
+  if (row.kind === 'line') {
+    const parent = branchFromOfLine(ctx, row.lineId);
+    const startsBelow = next?.kind === 'station' && next.lineId === row.lineId && next.stationIndex === 0;
+    return {
+      color,
+      kind: 'header',
+      node: null,
+      zeroDatum: false,
+      closure: false,
+      above: null,
+      below: null,
+      elbow: parent ? { parentColor: colorOf(parent.line_id), down: startsBelow } : null,
+    };
+  }
+
+  const pos = lineRunPosition(row);
+  const maxPos = sec.shotCount * 2;
+  const prevSame = prev && prev.kind !== 'line' && prev.lineId === row.lineId ? prev : null;
+  const nextSame = next && next.kind !== 'line' && next.lineId === row.lineId ? next : null;
+
+  // Shot i spans the row; station i sits between shot i-1 (above) and shot i (below).
+  let styleAbove: RailLine | null = null;
+  let styleBelow: RailLine | null = null;
+  if (row.kind === 'shot') {
+    styleAbove = styleBelow = shotLineStyle(data.shotFlags[row.g] ?? 0);
+  } else {
+    if (row.stationIndex > 0) styleAbove = shotLineStyle(data.shotFlags[sec.shotOffset + row.stationIndex - 1] ?? 0);
+    if (row.stationIndex < sec.shotCount) styleBelow = shotLineStyle(data.shotFlags[sec.shotOffset + row.stationIndex] ?? 0);
+  }
+
+  let above: RailSegment | null = null;
+  if (pos > 0 && styleAbove) {
+    const adjacent = prevSame !== null && lineRunPosition(prevSame) === pos - 1;
+    above = { style: styleAbove, edge: adjacent ? 'edge' : prevSame ? 'gap' : 'cut' };
+  }
+  let below: RailSegment | null = null;
+  if (pos < maxPos && styleBelow) below = { style: styleBelow, edge: nextSame ? 'edge' : 'cut' };
+
+  let elbow: RailCell['elbow'] = null;
+  let node: RailCell['node'] = null;
+  let zeroDatum = false;
+  let closure = false;
+  if (row.kind === 'station') {
+    const links = stationLinks(ctx, row.lineId, row.stationIndex, row.g);
+    node = links.junction ? 'ring' : 'dot';
+    zeroDatum = links.zeroDatum;
+    closure = links.closures.length > 0;
+    if (links.branchFrom) {
+      const headerAbove = prev?.kind === 'line' && prev.lineId === row.lineId;
+      if (headerAbove) above = { style: 'solid', edge: 'edge' };
+      else elbow = { parentColor: colorOf(links.branchFrom.line_id), down: false };
+    }
+    if (!above && upper?.kind === 'draft' && upper.lineId === row.lineId) above = dashed;
+    if (!below && lower?.kind === 'draft' && lower.lineId === row.lineId) below = dashed;
+  }
+  return { color, kind: row.kind, node, zeroDatum, closure, above, below, elbow };
 }
 
-function buildStoredRail(rows: readonly StoredRow[], ctx: DataModelCtx): (RailCell | null)[] {
-  const data = ctx.data;
-  const out: (RailCell | null)[] = new Array(rows.length).fill(null);
-  const colorOf = (id: number) => ctx.linesById.get(id)?.color ?? 'var(--cc-text-secondary)';
-
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    const prev = rows[i - 1];
-    const next = rows[i + 1];
-    const sec = ctx.linesById.get(row.lineId);
-    if (!sec) continue;
-    const color = colorOf(row.lineId);
-
-    if (row.kind === 'line') {
-      const parent = branchFromOfLine(ctx, row.lineId);
-      const startsBelow = next?.kind === 'station' && next.lineId === row.lineId && next.stationIndex === 0;
-      out[i] = {
-        color,
-        kind: 'header',
-        node: null,
-        zeroDatum: false,
-        closure: false,
-        above: null,
-        below: null,
-        elbow: parent ? { parentColor: colorOf(parent.line_id), down: startsBelow } : null,
-      };
-      continue;
-    }
-
-    const pos = lineRunPosition(row);
-    const maxPos = sec.shotCount * 2;
-    const prevSame = prev && prev.kind !== 'line' && prev.lineId === row.lineId ? prev : null;
-    const nextSame = next && next.kind !== 'line' && next.lineId === row.lineId ? next : null;
-
-    // Shot i spans the row; station i sits between shot i-1 (above) and shot i (below).
-    let styleAbove: RailLine | null = null;
-    let styleBelow: RailLine | null = null;
-    if (row.kind === 'shot') {
-      styleAbove = styleBelow = shotLineStyle(data.shotFlags[row.g] ?? 0);
-    } else {
-      if (row.stationIndex > 0) styleAbove = shotLineStyle(data.shotFlags[sec.shotOffset + row.stationIndex - 1] ?? 0);
-      if (row.stationIndex < sec.shotCount) styleBelow = shotLineStyle(data.shotFlags[sec.shotOffset + row.stationIndex] ?? 0);
-    }
-
-    let above: RailSegment | null = null;
-    if (pos > 0 && styleAbove) {
-      const adjacent = prevSame !== null && lineRunPosition(prevSame) === pos - 1;
-      above = { style: styleAbove, edge: adjacent ? 'edge' : prevSame ? 'gap' : 'cut' };
-    }
-    let below: RailSegment | null = null;
-    if (pos < maxPos && styleBelow) below = { style: styleBelow, edge: nextSame ? 'edge' : 'cut' };
-
-    let elbow: RailCell['elbow'] = null;
-    let node: RailCell['node'] = null;
-    let zeroDatum = false;
-    let closure = false;
-    if (row.kind === 'station') {
-      const links = stationLinks(ctx, row.lineId, row.stationIndex, row.g);
-      node = links.junction ? 'ring' : 'dot';
-      zeroDatum = links.zeroDatum;
-      closure = links.closures.length > 0;
-      if (links.branchFrom) {
-        const headerAbove = prev?.kind === 'line' && prev.lineId === row.lineId;
-        if (headerAbove) above = { style: 'solid', edge: 'edge' };
-        else elbow = { parentColor: colorOf(links.branchFrom.line_id), down: false };
-      }
-    }
-    out[i] = { color, kind: row.kind, node, zeroDatum, closure, above, below, elbow };
-  }
-  return out;
+/** Materialize a whole rail for model tests. */
+export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrder: boolean): (RailCell | null)[] | null {
+  return surveyOrder ? rows.map((_, i) => railCellAt(rows, i, ctx, true)) : null;
 }

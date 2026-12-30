@@ -251,7 +251,7 @@ describe('useAutoSave across reload / open / new-project transitions', () => {
     expect(useProjectStore.getState().autosaveFailure).toBe(bannerBefore);
     expect(useProjectStore.getState().autosaveFailureKind).toBe('externally-modified');
     expect(hook.result.current.status).toBe('error');
-    expect(hook.result.current.countdown).toBe(0);
+    expect(hook.result.current.countdownStore.getState()).toBe(0);
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(5000);
@@ -494,7 +494,7 @@ describe('useAutoSave across reload / open / new-project transitions', () => {
       useProjectStore.setState({ isDirty: true });
     });
     expect(hook.result.current.status).toBe('pending');
-    expect(hook.result.current.countdown).toBe(1);
+    expect(hook.result.current.countdownStore.getState()).toBe(1);
 
     // Another caller (e.g. post-push flush) triggers saveProject(undefined, true)
     // before the 1s debounce fires and hits EXTERNALLY_MODIFIED.
@@ -505,7 +505,7 @@ describe('useAutoSave across reload / open / new-project transitions', () => {
 
     expect(saveCalls).toBe(1);
     expect(hook.result.current.status).toBe('error');
-    expect(hook.result.current.countdown).toBe(0);
+    expect(hook.result.current.countdownStore.getState()).toBe(0);
 
     // Advancing past the original timer and making another edit must not retry.
     await act(async () => {

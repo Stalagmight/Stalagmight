@@ -271,20 +271,30 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
 
   // --- Derived rectangle ----------------------------------------------------
   const rect = useMemo(() => selectionRect(selection, colIndexOf), [selection, colIndexOf]);
+  const focusColIdx = colIndexOf(selection.focus.colKey);
+  const activeColIdx = colIndexOf(selection.active.colKey);
 
   // Host name-box feed: selection dims + active cell, on mount and every change.
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
   useEffect(() => {
+    if (colKeys.length === 0) {
+      onSelectionChangeRef.current?.({
+        rows: 0, cols: 0, activeRow: selection.active.row, activeColKey: '',
+        rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
+      });
+      return;
+    }
+    // A hidden endpoint or active column has index -1 until reconcileSelection moves it.
+    if (rect.c0 < 0 || rect.c1 < 0 || activeColIdx < 0) return;
     onSelectionChangeRef.current?.({
+      rect: { ...rect, colKeys: colKeys.slice(rect.c0, rect.c1 + 1) },
       rows: rect.r1 - rect.r0 + 1,
       cols: rect.c1 - rect.c0 + 1,
       activeRow: selection.active.row,
       activeColKey: selection.active.colKey,
     });
-  }, [rect, selection.active.row, selection.active.colKey]);
-  const focusColIdx = colIndexOf(selection.focus.colKey);
-  const activeColIdx = colIndexOf(selection.active.colKey);
+  }, [rect, colKeys, activeColIdx, selection.active.row, selection.active.colKey]);
   const multiCell = !rectIsSingleCell(rect);
 
   // --- Helpers --------------------------------------------------------------
@@ -479,10 +489,11 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   // user scrolls away, and the next key would write into it unseen.
   const revealCell = useCallback(
     (rowIdx: number, colIdx: number) => {
-      virtualizer.scrollToIndex(rowIdx, { align: 'auto' });
+      // A deferred scroll retry can pull a newer draft back out of view.
+      showRow(rowIdx);
       scrollColIntoView(colIdx);
     },
-    [virtualizer, scrollColIntoView],
+    [showRow, scrollColIntoView],
   );
   const activateCell = useCallback(
     (rowIdx: number, colIdx: number, dir: 1 | -1): boolean => {

@@ -279,7 +279,13 @@ export function withDrafts(
       const header = rowByKey.get(lineRowKey(group.lineId));
       if (header) rows.push(header);
     }
+    const start = group.next;
     while (group.next < group.rows.length && group.rows[group.next]!.position < upTo) rows.push(group.rows[group.next++]!);
+    const count = group.next - start;
+    if (count > 1) {
+      group.rows[start]!.runLength = count;
+      group.rows[group.next - 1]!.runLength = count;
+    }
   };
   for (const row of view.rows) {
     while (g < groups.length && groups[g]!.rows[0]!.lineOrder < row.lineOrder) put(groups[g++]!, Infinity);

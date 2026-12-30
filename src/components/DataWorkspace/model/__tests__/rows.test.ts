@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildDataRows, countRows, heldRowId, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
+import { buildDataRows, heldRowId, indexViewRows, lineRunPosition, shotRowKey, stationRowKey } from '../rows';
 import { makeData } from '../../__tests__/dataFixtures';
 import { shotMaterialization } from '../../../../types/survey-data';
 
@@ -59,13 +59,46 @@ describe('buildDataRows', () => {
     expect(main(looped).filter((id) => id.startsWith('st:1:id10'))).toEqual(['st:1:id10', 'st:1:id10#2']);
   });
 
-  it('counts and positions rows', () => {
+  it('positions rows inside their line run', () => {
     const rows = buildDataRows(makeData(), { showLineHeaders: true });
-    expect(countRows(rows)).toEqual({ stations: 12, shots: 9, lines: 3 });
     const st = rows.find((r) => r.key === 'st:1:2');
     const sh = rows.find((r) => r.key === 'sh:1:103');
     if (st?.kind !== 'station' || sh?.kind !== 'shot') throw new Error('rows');
     expect(lineRunPosition(st)).toBe(4);
     expect(lineRunPosition(sh)).toBe(5);
   });
+});
+
+it('tracks displayed keys and order while ignoring staged append rows and value edits', () => {
+  const rows = buildDataRows(makeData(), { showLineHeaders: true });
+  const { rowsVersion } = indexViewRows(rows);
+  const staged = indexViewRows([rows[0]!, { kind: 'append', slot: 'shot', lineId: 1, step: 1, key: 'draft:shot:1', from: 'A', to: 'B' }, ...rows.slice(1)]);
+  expect(staged.rowsVersion).toBe(rowsVersion);
+  expect(staged.rowIndexByKey.get(rows[1]!.key)).toBe(2);
+  expect(indexViewRows([...rows].reverse()).rowsVersion).not.toBe(rowsVersion);
+  const data = makeData();
+  data.shotLength[0] = 90;
+  expect(indexViewRows(buildDataRows(data, { showLineHeaders: true })).rowsVersion).toBe(rowsVersion);
+  data.shotIds[0] = 999;
+  expect(indexViewRows(buildDataRows(data, { showLineHeaders: true })).rowsVersion).not.toBe(rowsVersion);
+  const mkDraft = (key: string) => ({
+    kind: 'draft' as const,
+    key,
+    lineId: 1,
+    lineOrder: 0,
+    order: 0,
+    draft: { key, lineId: 1, place: { kind: 'end' as const }, data: {}, carry: 'offered' as const, saving: false, origin: null },
+    from: 'A',
+    to: 'B',
+    carriedDepth: null,
+    nextDepth: null,
+    creditFrom: null,
+    first: true,
+    follows: null,
+  });
+  const d1 = indexViewRows([rows[0]!, mkDraft('new:1'), mkDraft('custom-a')]).rowsVersion;
+  const d2 = indexViewRows([rows[0]!, mkDraft('custom-a'), mkDraft('new:1')]).rowsVersion;
+  const d3 = indexViewRows([rows[0]!, mkDraft('new:1'), mkDraft('custom-b')]).rowsVersion;
+  expect(d1).not.toBe(d2);
+  expect(d1).not.toBe(d3);
 });

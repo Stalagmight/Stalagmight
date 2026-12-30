@@ -13,15 +13,16 @@
 import type { Person, Project, Line, SurveyCredit } from '../types/ipc.generated';
 import { dedupePeople } from './people';
 
-const lazyCredits = new WeakMap<object, () => readonly SurveyCredit[]>();
+type CreditAt = (index: number) => SurveyCredit | undefined;
+const lazyCredits = new WeakMap<object, { distinct: () => readonly SurveyCredit[]; at?: CreditAt }>();
 const cache = new WeakMap<object, { shots: unknown; people: Person[] }>();
 
 /**
  * Register the distinct credits of a line whose `shots` are still a lazy
- * getter. `credits` is only called when the line is read while still lazy.
+ * getter. The optional per-shot reader takes a zero-based index within that line.
  */
-export function noteLazyLineCredits(line: object, credits: () => readonly SurveyCredit[]): void {
-  lazyCredits.set(line, credits);
+export function noteLazyLineCredits(line: object, distinct: () => readonly SurveyCredit[], at?: CreditAt): void {
+  lazyCredits.set(line, at ? { distinct, at } : { distinct });
 }
 
 /** True while `line.shots` is the binary loader's unmaterialized getter. */
@@ -49,7 +50,7 @@ export function linePeople(line: Pick<Line, 'shots'>): Person[] {
   if (hint) {
     const cached = cache.get(line);
     if (cached && cached.shots === hint) return cached.people;
-    const people = peopleOf(hint());
+    const people = peopleOf(hint.distinct());
     cache.set(line, { shots: hint, people });
     return people;
   }
@@ -67,7 +68,8 @@ export function projectPeople(project: Pick<Project, 'lines'> | null | undefined
   return dedupePeople(project.lines.flatMap(linePeople));
 }
 
-export function lazyLineHasNoCredits(line: object): boolean {
-  const hint = isLazy(line) ? lazyCredits.get(line) : undefined;
-  return hint !== undefined && hint().length === 0;
+/** Without a per-shot index, callers must read the credit from the shot itself. */
+export function lazyShotCredits(line: object): CreditAt | undefined {
+  const at = lazyCredits.get(line)?.at;
+  return at && isLazy(line) ? at : undefined;
 }

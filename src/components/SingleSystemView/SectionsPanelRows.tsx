@@ -4,81 +4,24 @@
  * Split out of `SectionsPanel.tsx`, which keeps the list, the keyboard model
  * and the actions.
  */
-import { memo, useCallback, useEffect, useMemo, useRef, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useRef, type KeyboardEvent, type MouseEvent, type MutableRefObject, type PointerEvent, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type Line, type LineId } from '../../types/project';
-import {
-  isVirtualKind,
-  shotKindFromFlags,
-  type SurveyData,
-  type LineMetadata,
-} from '../../types/survey-data';
+import type { SurveyData, LineMetadata } from '../../types/survey-data';
 import { formatFixed, formatNumber } from '../../i18n/format';
 import { panelDotOf } from '../../theme/pillColors';
 import { useUIStore } from '../../store/uiStore';
 import { IconButton } from '../common/Button';
 import { ChevronDownIcon, ChevronRightIcon, ExternalLinkIcon, EyeIcon, EyeOffIcon } from '../common/icons';
 import { useLongPress } from '../../hooks';
-import { countsTowardLength } from '../../utils/shotKind';
+import { lineMeasurements } from './lineMeasurements';
 import type { TreeRow } from './sectionsTree';
 import { dropGroupAttr } from './sectionsTree';
 import { MiddleEllipsis } from '../DataWorkspace/MiddleEllipsis';
 
-/**
- * Compute total length + reference-shot count for the line row. The length
- * leaves out Reference shots, like the backend's `total_length` (#689).
- * Called once per *visible* (virtualized) line row by `LineRow`, and per line
- * of a group for its header's total.
- *
- * `meta` is resolved by the panel from a `Map<lineId, LineMetadata>`
- * built once per surveyData change, replacing the former per-row
- * `surveyData.lines.find(...)` that made a panel open O(n^2). Given the
- * metadata, the shot range is read straight from the `shotLength` / `shotFlags`
- * typed arrays - it never touches `line.shots`, so the lazy Shot
- * materialization stays cold (the Phase-A.5 memory optimization).
- *
- * Falls back to the legacy `line.shots` walk only on the unusual path where
- * `surveyData` isn't populated yet (e.g. legacy JSON refresh in-flight). That
- * branch stays cold in the common path because `meta` is present.
- */
-export function calculateLineStats(
-  line: Line,
-  meta: LineMetadata | undefined,
-  surveyData: SurveyData | null,
-): {
-  shotCount: number;
-  length: number;
-  referenceCount: number;
-} {
-  if (surveyData && meta) {
-    let length = 0;
-    let referenceCount = 0;
-    const end = meta.shotOffset + meta.shotCount;
-    for (let g = meta.shotOffset; g < end; g++) {
-      const kind = shotKindFromFlags(surveyData.shotFlags[g]!);
-      if (countsTowardLength(kind)) length += surveyData.shotLength[g]!;
-      // Counts both virtual kinds: the panel shows a single "virtual shots"
-      // tally, and #27's Jump/Reference split is surfaced in the table, not here.
-      if (isVirtualKind(kind)) {
-        referenceCount++;
-      }
-    }
-    return { shotCount: meta.shotCount, length, referenceCount };
-  }
-  // Legacy fallback - only hit during the JSON refresh window where
-  // `surveyData` may briefly be a stale legacy-converted copy. Same
-  // behavior as before, just kept for safety.
-  let length = 0;
-  let referenceCount = 0;
-  for (const shot of line.shots) {
-    if (countsTowardLength(shot.kind)) length += shot.length;
-    if (isVirtualKind(shot.kind)) referenceCount++;
-  }
-  return {
-    shotCount: line.shots.length,
-    length,
-    referenceCount,
-  };
+export function calculateLineStats(line: Line, meta: LineMetadata | undefined, surveyData: SurveyData | null) {
+  const { shotCount, length, referenceCount } = lineMeasurements(line, meta, surveyData);
+  return { shotCount, length, referenceCount };
 }
 
 /**
@@ -285,11 +228,7 @@ interface LineRowProps extends RowBaseProps {
   dimmed: boolean;
   /** Part of the group a drag would drop into: a light tint. */
   inDropTarget: boolean;
-  /** Flat-array metadata for this line (id -> LineMetadata), resolved by
-   *  the panel from its memoized map. `undefined` only during the legacy JSON
-   *  refresh window; the stats then fall back to the `line.shots` walk. */
-  meta: LineMetadata | undefined;
-  surveyData: SurveyData | null;
+  stats: ReturnType<typeof calculateLineStats>;
   isSelected: boolean;
   /** One of several selected lines: framed like the others, clicked or not. */
   inMultiSelection: boolean;
@@ -330,8 +269,7 @@ export const LineRow = memo(function LineRow({
   index,
   posinset,
   setsize,
-  meta,
-  surveyData,
+  stats,
   isSelected,
   inMultiSelection,
   isHovered,
@@ -362,10 +300,6 @@ export const LineRow = memo(function LineRow({
   optionRefs,
 }: LineRowProps) {
   const { t } = useTranslation();
-  const stats = useMemo(
-    () => calculateLineStats(line, meta, surveyData),
-    [line, meta, surveyData],
-  );
 
   const handleLongPress = useCallback(
     (pos: { x: number; y: number }) => {

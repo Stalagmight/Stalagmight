@@ -145,12 +145,11 @@ describe('StationDetail and DataTable laziness', () => {
 
     fireEvent.click(prevLink);
     expect(useUIStore.getState().selection).toEqual({ type: 'shot', lineId: 1, shotId: 100001 });
-    // Selecting shot 100001 transitions DetailPanel into ShotDetail for line 1;
-    // line 2 (Side) must remain completely unmaterialized.
-    expect(shotMaterialization.count).toBe(1);
-    expect(
-      typeof Object.getOwnPropertyDescriptor(useProjectStore.getState().project!.lines[1]!, 'shots')!.get,
-    ).toBe('function');
+    expect(getByTestId('shot-detail-label')).toBeTruthy();
+    expect(shotMaterialization.count).toBe(0);
+    for (const line of useProjectStore.getState().project!.lines) {
+      expect(typeof Object.getOwnPropertyDescriptor(line, 'shots')!.get).toBe('function');
+    }
   });
 
   it('DataTable stays at zero shot materializations on the Stations tab across station refreshes and materializes only on switching to Shots', () => {

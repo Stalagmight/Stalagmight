@@ -12,6 +12,7 @@
  */
 import { beforeEach, describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
+import { createStore } from 'zustand';
 import { SaveStatus } from '../SaveStatus';
 import { useProjectStore } from '../../../store/projectStore';
 import { useSpeleoStore } from '../../../store/speleoStore';
@@ -19,7 +20,7 @@ import { FILE_STATUS_CLEARED } from '../../../store/projectFileStatusActions';
 import type { AutoSaveStatus } from '../../../hooks/useAutoSave';
 
 function statusText(status: AutoSaveStatus, isDirty = false): string {
-  render(<SaveStatus status={status} countdown={12} isDirty={isDirty} onSave={() => {}} />);
+  render(<SaveStatus status={status} countdownStore={createStore(() => 12)} isDirty={isDirty} onSave={() => {}} />);
   return screen.getByTestId('save-status').textContent ?? '';
 }
 
@@ -42,7 +43,7 @@ describe('SaveStatus and the file on disk', () => {
   it('keeps "Read-only" over every autosave state', () => {
     useProjectStore.setState({ fileReadOnlyReason: 'requires zz-future' });
     for (const status of ['saved', 'pending', 'saving', 'error'] as const) {
-      const { unmount } = render(<SaveStatus status={status} countdown={3} isDirty onSave={() => {}} />);
+      const { unmount } = render(<SaveStatus status={status} countdownStore={createStore(() => 3)} isDirty onSave={() => {}} />);
       expect(screen.getByTestId('save-status').textContent).toBe('Read-only');
       unmount();
     }

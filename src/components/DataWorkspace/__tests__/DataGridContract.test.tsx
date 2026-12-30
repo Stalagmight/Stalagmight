@@ -9,7 +9,7 @@
  * it yet.
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { SpreadsheetGridProps } from '../../common/SpreadsheetGrid';
 import type { DataColumnKey, DataRow } from '../types';
@@ -43,6 +43,8 @@ vi.mock('../../common/SpreadsheetGrid', async (importOriginal) => {
 });
 
 import '../../../i18n';
+import * as viewModel from '../model/view';
+import * as summary from '../selectionSummary';
 import { DataWorkspace } from '../DataWorkspace';
 import { useDataWorkspaceStore } from '../store';
 import { resetDataWorkspaceViewPersistenceForTests } from '../useDataWorkspaceViewPersistence';
@@ -86,6 +88,110 @@ const renderPart = (node: ReactNode) => {
   const { container } = render(<div>{node}</div>);
   return { getByTestId: (id: string) => within(container).getByTestId(id) as HTMLElement };
 };
+
+it('reuses the search results while typing a replacement and rebuilds on a new query', () => {
+  const { setSearch } = useDataWorkspaceStore.getState();
+  setSearch({ open: true, replaceOpen: true, query: 'Main' });
+  const build = vi.spyOn(viewModel, 'buildDataView');
+  try {
+    render(<DataWorkspace />);
+    expect(build).toHaveBeenCalled();
+    build.mockClear();
+    const rows = grid().rows;
+    for (const value of ['s', 'su', 'sum']) fireEvent.change(screen.getByTestId('data-replace-input'), { target: { value } });
+    expect(useDataWorkspaceStore.getState().search.replacement).toBe('sum');
+    act(() => setSearch({ replaceOpen: false }));
+    expect(grid().rows).toBe(rows);
+    expect(build).not.toHaveBeenCalled();
+    act(() => setSearch({ query: 'Branch' }));
+    expect(build).toHaveBeenCalled();
+  } finally {
+    build.mockRestore();
+  }
+});
+
+describe('selection summary', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] });
+    vi.spyOn(summary, 'summarizeSelection');
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+  const frame = () => act(() => { vi.advanceTimersToNextFrame(); });
+  const select = (r0: number, r1: number, colKey = 'length') => {
+    act(() => grid().onSelectionChange!({
+      rows: r1 - r0 + 1, cols: 1, activeRow: r1, activeColKey: colKey,
+      rect: { r0, r1, c0: 0, c1: 0, colKeys: [colKey] },
+    }));
+  };
+
+  it('summarizes only the final range in a frame without rerendering the grid host', () => {
+    render(<DataWorkspace />);
+    const props = grid();
+    const r0 = rowIndex('sh:1:101');
+    const r1 = rowIndex('sh:1:102');
+    select(r0, rowIndex('sh:1:104'));
+    select(r0, r1);
+    expect(summary.summarizeSelection).not.toHaveBeenCalled();
+    frame();
+    expect(summary.summarizeSelection).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('data-status-selection')).toHaveTextContent('3 cells · Σ Length 14.8 m');
+    expect(grid()).toBe(props);
+    select(r0, r1, 'azimuth');
+    frame();
+    expect(screen.getByTestId('data-status-selection')).toHaveTextContent('Σ Azimuth');
+  });
+
+  it('moves the active cell through a selected column without scanning it again', () => {
+    render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-header-length'));
+    fireEvent.mouseUp(window);
+    frame();
+    expect(summary.summarizeSelection).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId('data-status-selection')).toHaveTextContent('24 cells · Σ Length');
+    const scroller = screen.getByRole('grid');
+    const active = new Set<string | null>();
+    for (let i = 0; i < 8; i++) {
+      fireEvent.keyDown(scroller, { key: 'Enter' });
+      active.add(useDataWorkspaceStore.getState().activeRowKey);
+    }
+    expect(active.size).toBe(8);
+    frame();
+    expect(summary.summarizeSelection).toHaveBeenCalledTimes(1);
+  });
+
+  it('refreshes an unchanged range when the survey values change', () => {
+    render(<DataWorkspace />);
+    fireEvent.mouseDown(screen.getByTestId('data-grid-header-length'));
+    fireEvent.mouseUp(window);
+    frame();
+    expect(screen.getByTestId('data-status-selection')).toHaveTextContent('Σ Length 60.5 m');
+    const surveyData = makeData();
+    surveyData.shotLength[0] = 10.25;
+    act(() => useProjectStore.setState({ surveyData }));
+    frame();
+    expect(summary.summarizeSelection).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('data-status-selection')).toHaveTextContent('Σ Length 62.5 m');
+  });
+
+  it('cancels a pending scan when the range collapses or the grid unmounts', () => {
+    const { unmount } = render(<DataWorkspace />);
+    const request = vi.spyOn(globalThis, 'requestAnimationFrame');
+    const cancel = vi.spyOn(globalThis, 'cancelAnimationFrame');
+    select(0, 5);
+    expect(request).toHaveBeenCalledTimes(1);
+    select(0, 0);
+    expect(cancel).toHaveBeenCalledWith(request.mock.results[0]!.value);
+    select(0, 5);
+    expect(request).toHaveBeenCalledTimes(2);
+    unmount();
+    expect(cancel).toHaveBeenCalledWith(request.mock.results[1]!.value);
+    frame();
+    expect(summary.summarizeSelection).not.toHaveBeenCalled();
+  });
+});
 
 describe('line header rows start in the gutter', () => {
   it('asks the grid to start the header content right after the rail', () => {

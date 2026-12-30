@@ -18,7 +18,7 @@ vi.mock('@tanstack/react-virtual', () => ({
 }));
 
 import { SpreadsheetGrid, type SpreadsheetGridProps } from '../SpreadsheetGrid';
-import type { CellMarks, GridColumn, GridScrollRequest } from '../types';
+import { HEADER_HEIGHT, ROW_HEIGHT, type CellMarks, type GridColumn, type GridScrollRequest } from '../types';
 
 interface Row {
   id: number;
@@ -60,6 +60,84 @@ const rectOf = () => screen.getByTestId('grid-selection-overlay').getAttribute('
 const key = (k: string, init: Partial<KeyboardEventInit> = {}) => fireEvent.keyDown(scroller(), { key: k, ...init });
 
 beforeEach(() => scrollToIndex.mockClear());
+
+it('reveals an editor immediately without scheduling a scroll back to its row', () => {
+  render(<SpreadsheetGrid<Row> {...base()} />);
+  const el = scroller();
+  Object.defineProperty(el, 'clientHeight', { value: HEADER_HEIGHT + 5 * ROW_HEIGHT });
+  fireEvent.mouseDown(cell(10, 'name'), { button: 0 });
+  fireEvent.mouseUp(window);
+  el.scrollTop = 0;
+  scrollToIndex.mockClear();
+  key('F2');
+  expect(el.scrollTop).toBe(6 * ROW_HEIGHT);
+  expect(scrollToIndex).not.toHaveBeenCalled();
+});
+
+it('reports normalized selection bounds and visible keys across a reversed range', () => {
+  const onSelectionChange = vi.fn();
+  render(<SpreadsheetGrid<Row> {...base({ onSelectionChange, columnOrder: ['comment', 'tag', 'name'] })} />);
+  fireEvent.mouseDown(cell(4, 'name'), { button: 0 });
+  fireEvent.mouseUp(window);
+  key('ArrowUp', { shiftKey: true });
+  key('ArrowLeft', { shiftKey: true });
+  expect(onSelectionChange).toHaveBeenLastCalledWith({
+    rows: 2, cols: 2, activeRow: 4, activeColKey: 'name',
+    rect: { r0: 3, r1: 4, c0: 1, c1: 2, colKeys: ['tag', 'name'] },
+  });
+});
+
+it('waits for a hidden selection endpoint to move to a visible column', () => {
+  const onSelectionChange = vi.fn();
+  const props = base({ onSelectionChange });
+  const { rerender } = render(<SpreadsheetGrid {...props} />);
+  key('ArrowRight', { shiftKey: true });
+  key('ArrowRight', { shiftKey: true });
+  onSelectionChange.mockClear();
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={['name']} />);
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+    rows: 1, cols: 2, activeRow: 0, activeColKey: 'comment',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 1, colKeys: ['comment', 'tag'] },
+  });
+});
+
+it('waits for a hidden middle active column to move before reporting selection', () => {
+  const onSelectionChange = vi.fn();
+  const props = base({ onSelectionChange });
+  const { rerender } = render(<SpreadsheetGrid {...props} />);
+  key('ArrowRight', { shiftKey: true });
+  key('ArrowRight', { shiftKey: true });
+  key('Tab');
+  expect(onSelectionChange).toHaveBeenLastCalledWith({
+    rows: 1, cols: 3, activeRow: 0, activeColKey: 'comment',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 2, colKeys: ['name', 'comment', 'tag'] },
+  });
+  onSelectionChange.mockClear();
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={['comment']} />);
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+    rows: 1, cols: 2, activeRow: 0, activeColKey: 'name',
+    rect: { r0: 0, r1: 0, c0: 0, c1: 1, colKeys: ['name', 'tag'] },
+  });
+});
+
+it('reports an empty range with no visible columns, preserves activeRow, and recovers when one returns', () => {
+  const onSelectionChange = vi.fn();
+  const props = base({ onSelectionChange });
+  const { rerender } = render(<SpreadsheetGrid {...props} />);
+  fireEvent.mouseDown(cell(5, 'name'), { button: 0 });
+  fireEvent.mouseUp(window);
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={COLUMNS.map((c) => c.key)} />);
+  expect(onSelectionChange).toHaveBeenLastCalledWith({
+    rows: 0, cols: 0, activeRow: 5, activeColKey: '',
+    rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
+  });
+  onSelectionChange.mockClear();
+  rerender(<SpreadsheetGrid {...props} hiddenColumns={['name', 'comment']} />);
+  expect(onSelectionChange).toHaveBeenCalledExactlyOnceWith({
+    rows: 1, cols: 1, activeRow: 5, activeColKey: 'tag',
+    rect: { r0: 5, r1: 5, c0: 0, c1: 0, colKeys: ['tag'] },
+  });
+});
 
 describe('header sort affordance', () => {
   it('shows a button on sortable columns only, cycling asc -> desc -> none', () => {

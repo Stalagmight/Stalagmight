@@ -12,13 +12,14 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
+import { createStore } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { useEditingBlocked } from '../../hooks/useEditingBlocked';
 import { useToastClearance } from '../../hooks/useToastClearance';
 import { DataModelContext, DataViewContext } from './DataModelContext';
 import { useDataWorkspaceStore } from './store';
-import { buildDataView, type DataViewInput } from './model/view';
+import { buildDataView, matchingSearch, type DataViewInput } from './model/view';
 import { withDrafts } from './model/drafts';
 import { dropLostDrafts } from './draftActions';
 import { useSteadyRows } from './useSteadyRows';
@@ -112,12 +113,13 @@ export function DataWorkspace() {
   const project = useProjectStore((s) => s.project);
   const editingBlocked = useEditingBlocked();
   const model = useDataWorkspaceModel();
+  const search = useDataWorkspaceStore(useShallow((s) => matchingSearch(s.search)));
   const viewInput = useDataWorkspaceStore(
     useShallow((s) => ({
       filters: s.filters,
       sort: s.sort,
       collapsedLines: s.collapsedLines,
-      search: s.search,
+      search,
       hiddenColumns: s.hiddenColumns,
       columnOrder: s.columnOrder,
       revealRowKeys: s.revealRowKeys,
@@ -173,7 +175,9 @@ export function DataWorkspace() {
   const editing = useDataEditing(model, view);
   const staged = useStagedPaste(model, view, editing.reportSkipped);
   const tint = useDataTint(model);
-  const [selection, setSelection] = useState<SelectionSummary | null>(null);
+  // Only the status bar subscribes to range changes during a drag.
+  const [selection] = useState(() => createStore<SelectionSummary | null>(() => null));
+  const setSelection = useCallback((value: SelectionSummary | null) => selection.setState(value, true), [selection]);
 
   const footRef = useRef<HTMLDivElement | null>(null);
   useToastClearance(footRef, 'data-workspace');
@@ -325,7 +329,7 @@ export function DataWorkspace() {
               </div>
               <div ref={footRef} className="flex shrink-0 flex-col" data-testid="data-foot">
                 <DataNotices />
-                {model && view && <DataStatusBar rows={model.rows} view={view} ctx={model.ctx} selection={selection} />}
+                {model && view && <DataStatusBar view={view} ctx={model.ctx} selectionStore={selection} />}
               </div>
             </div>
           </DataNavContext.Provider>

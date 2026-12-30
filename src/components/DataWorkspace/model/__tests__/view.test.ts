@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildDataView } from '../view';
 import { sortRows } from '../sort';
 import { EMPTY_FILTERS, EMPTY_QUICK_FILTERS, EMPTY_SEARCH } from '../../store';
@@ -454,4 +454,44 @@ describe('buildDataView - performance', () => {
     expect(plain).toBeLessThan(2000);
     expect(regex).toBeLessThan(3000);
   });
+});
+
+it('formats numeric cells only for possible hits and checks locks only on matching cells', () => {
+  const { rows, ctx, columns } = setup();
+  const length = columns.find((col) => col.key === 'length')!;
+  const text = vi.spyOn(length, 'text');
+  const lock = vi.spyOn(length, 'lockReason');
+  const find = (query: string, regex = false) =>
+    buildDataView(rows, [length], ctx, viewState({ search: search(query, { regex, columnScope: 'custom', columns: ['length'] }) }));
+  expect(find('sump').matches).toHaveLength(0);
+  expect(text).not.toHaveBeenCalled();
+  expect(find('999').matches).toHaveLength(0);
+  expect(text).toHaveBeenCalled();
+  expect(lock).not.toHaveBeenCalled();
+  expect(find('^3\\d', true).matches).toHaveLength(1);
+  expect(lock).toHaveBeenCalledTimes(1);
+  ctx.locale = 'de-DE';
+  text.mockReturnValue('-1.234,5');
+  for (const query of ['-', '.', ',', '234,5']) expect(find(query).matches).toHaveLength(5);
+});
+
+it('reuses the numeric search characters for each locale across queries', () => {
+  const { rows, ctx, columns } = setup();
+  const format = vi.spyOn(Intl, 'NumberFormat');
+  try {
+    for (const [locale, query] of [['en-CA', 's'], ['fr-CA', 'su'], ['en-CA', 'sum']] as const) {
+      ctx.locale = locale;
+      buildDataView(rows, columns, ctx, viewState({ search: search(query) }));
+    }
+    expect(format.mock.calls).toEqual([['en-CA'], ['fr-CA']]);
+  } finally {
+    format.mockRestore();
+  }
+});
+
+it('still searches numeric columns when Intl rejects the locale', () => {
+  const { rows, ctx, columns } = setup();
+  ctx.locale = 'invalid_locale';
+  const state = viewState({ search: search('35', { columnScope: 'custom', columns: ['length'] }) });
+  expect(buildDataView(rows, columns, ctx, state).matches).toMatchObject([{ colKey: 'length' }]);
 });

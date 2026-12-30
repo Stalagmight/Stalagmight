@@ -212,7 +212,10 @@ export function rowNameSearchText(ctx: DataModelCtx, row: DataEntityRow): string
 /** Where the parts of `rowNameSearchText` start: the Station ID, the name with
  *  its line, and, inside that one, the name itself. */
 export function rowNameOffsets(ctx: DataModelCtx, row: DataEntityRow): { id: number; full: number; nameInFull: number } {
-  const [name, stationId, full] = rowNameParts(ctx, row);
+  return offsets(...rowNameParts(ctx, row));
+}
+
+function offsets(name: string, stationId: string, full: string) {
   const id = name.length + 1;
   const fullAt = id + stationId.length + 1;
   return { id, full: fullAt, nameInFull: fullAt + full.length - name.length };
@@ -230,7 +233,7 @@ export function rowNameOffsets(ctx: DataModelCtx, row: DataEntityRow): { id: num
  */
 export function rowNameMatch(ctx: DataModelCtx, row: DataEntityRow, compiled: CompiledSearch): [number, number] | null {
   const [name, stationId, full] = rowNameParts(ctx, row);
-  const at = rowNameOffsets(ctx, row);
+  const at = offsets(name, stationId, full);
   const spans: number[] = [];
   if (findInText(name, compiled, spans, 1) > 0) return [spans[0]!, spans[1]!];
   if (findInText(stationId, compiled, spans, 1) > 0) return [at.id + spans[0]!, at.id + spans[1]!];

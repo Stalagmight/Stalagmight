@@ -1000,7 +1000,7 @@ export default function SingleSystemView() {
         </span>
         <SaveStatus
           status={autoSave.status}
-          countdown={autoSave.countdown}
+          countdownStore={autoSave.countdownStore}
           isDirty={isModified}
           retryDisabled={placementModeActive}
           onSave={() => void useProjectStore.getState().saveProject()}

@@ -98,17 +98,31 @@ export function lineRunPosition(row: DataEntityRow): number {
   return row.kind === 'station' ? row.stationIndex * 2 : row.shotIndex * 2 + 1;
 }
 
-/** Count stations / shots / lines in a row list (headers count lines). */
-export function countRows(rows: readonly DataRow[]): { stations: number; shots: number; lines: number } {
-  let stations = 0;
-  let shots = 0;
-  const lines = new Set<number>();
-  for (const r of rows) {
-    if (r.kind === 'station') stations++;
-    else if (r.kind === 'shot') shots++;
-    lines.add(r.lineId);
+/** Index the displayed rows and track their order for scroll restoration and
+ *  editor tracking in the same pass. Mix the numeric parts of each survey key
+ *  directly. Temporary paste rows have their own selection handling. */
+export function indexViewRows(rows: readonly DataGridRow[]) {
+  const rowIndexByKey = new Map<string, number>();
+  let version = 0;
+  let count = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    rowIndexByKey.set(row.key, i);
+    if (row.kind === 'append') continue;
+    count++;
+    version = Math.imul(version ^ row.lineId, 16777619);
+    const kind = row.kind === 'line' ? 1 : row.kind === 'station' ? 2 : row.kind === 'shot' ? 3 : 4;
+    version = Math.imul(version ^ kind, 16777619);
+    if (row.kind === 'draft') {
+      for (let j = 0; j < row.key.length; j++) {
+        version = Math.imul(version ^ row.key.charCodeAt(j), 16777619);
+      }
+    } else {
+      const id = row.kind === 'station' ? row.stationIndex : row.kind === 'shot' ? row.shotId : 0;
+      version = Math.imul(version ^ id, 16777619);
+    }
   }
-  return { stations, shots, lines: lines.size };
+  return { rowIndexByKey, rowsVersion: `${count}:${version >>> 0}` };
 }
 
 export type ParsedRowKey =

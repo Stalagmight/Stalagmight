@@ -3,7 +3,7 @@
  * binary-loaded line's lazy shots.
  */
 import { describe, expect, it } from 'vitest';
-import { noteLazyLineCredits, projectPeople, linePeople } from '../projectPeople';
+import { lazyShotCredits, noteLazyLineCredits, projectPeople, linePeople } from '../projectPeople';
 import type { Line, SurveyCredit } from '../../types/ipc.generated';
 
 const credit = (surveyors: string[], explorers: string[] = []): SurveyCredit => ({
@@ -41,6 +41,16 @@ describe('projectPeople', () => {
   it('reads a lazy line from its registered credits without materializing it', () => {
     const { line, materialized } = lazy([credit(['Eve'], ['Fay'])]);
     expect(linePeople(line).map((p) => p.name)).toEqual(['Eve', 'Fay']);
+    expect(materialized()).toBe(false);
+  });
+
+  it('distinguishes an omitted per-shot reader from a reader returning no credit', () => {
+    const credits = [credit(['Ann'])];
+    const { line, materialized } = lazy(credits);
+    expect(lazyShotCredits(line)).toBeUndefined();
+    const read = () => undefined;
+    noteLazyLineCredits(line, () => credits, read);
+    expect(lazyShotCredits(line)).toBe(read);
     expect(materialized()).toBe(false);
   });
 
