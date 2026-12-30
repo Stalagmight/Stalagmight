@@ -76,12 +76,12 @@ describe('configPanelsSync (#671)', () => {
       .mockResolvedValueOnce(undefined);
 
     const first = useUIStore.getState().savePanelSizes('sections', 350);
-    const second = useUIStore.getState().savePanelSizes('sections', 410);
+    const second = useUIStore.getState().savePanelSizes('sections', 390);
     await second;
     rejectFirst(new Error('stale failure'));
     await first;
 
-    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(410);
+    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(390);
     errSpy.mockRestore();
   });
 });

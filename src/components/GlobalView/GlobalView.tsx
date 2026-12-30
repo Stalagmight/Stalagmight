@@ -840,21 +840,6 @@ export default function GlobalView() {
   const actionsCondensed = headerCondense >= 2;
   const tabsCondensed = headerCondense >= 3;
 
-  // Open Settings with Cmd/Ctrl+, on the Home screen too, matching SingleSystemView (#671).
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
-        event.preventDefault();
-        const ui = useUIStore.getState();
-        if (ui.activeDialog !== 'settings') {
-          ui.openDialog('settings');
-        }
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, []);
-
   // Hamburger menu contents. The New/Open/Settings/Debug/Quit rows are all
   // shared with the in-project menu (appMenuItems) - one door (#407), so the
   // two hamburgers cannot drift. There is deliberately NO Import row here

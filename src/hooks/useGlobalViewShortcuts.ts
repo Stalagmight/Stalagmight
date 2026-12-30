@@ -21,7 +21,7 @@ import { useEffect, useRef, useCallback, type Dispatch, type SetStateAction } fr
 import { useShallow } from 'zustand/react/shallow';
 import { useGlobalViewStore } from '../store/globalViewStore';
 import { useProjectStore } from '../store/projectStore';
-import { useUIStore } from '../store/uiStore';
+import { isScreenBusy, useUIStore } from '../store/uiStore';
 import { parseKeyEvent, normalizeShortcut } from '../utils/shortcuts';
 import { runFileShortcutAction, type FileShortcutAction } from '../utils/fileShortcutActions';
 import { setSource } from '../utils/telemetry';
@@ -147,6 +147,7 @@ export function useGlobalViewShortcuts({
 
   const handleKeyDown = useCallback(
     (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       setSource('keyboard');
 
       // Don't handle if loading is active
@@ -162,8 +163,19 @@ export function useGlobalViewShortcuts({
       // Block all other shortcuts if context menu is visible
       if (contextMenuVisibleRef.current) return;
 
-      const { activeDialog } = useUIStore.getState();
-      if (activeDialog && e.key !== 'Escape') {
+      const uiState = useUIStore.getState();
+      if (uiState.activeDialog && e.key !== 'Escape') {
+        return;
+      }
+
+      // Open Settings with Cmd/Ctrl+, on the Home screen too, matching
+      // SingleSystemView (#671). Runs after loading/context-menu/dialog guards
+      // and respects independent overlays (`isScreenBusy`), but BEFORE the
+      // input guard so it works while focus is in the Home search box.
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',') {
+        if (isScreenBusy(uiState)) return;
+        e.preventDefault();
+        uiState.openDialog('settings');
         return;
       }
 

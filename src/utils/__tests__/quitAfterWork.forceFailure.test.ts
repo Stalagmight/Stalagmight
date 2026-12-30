@@ -16,6 +16,7 @@ vi.mock('../quit', () => ({
 }));
 
 import {
+  FORCED_QUIT_ACK_TIMEOUT_MS,
   deferQuitUntilWorkDone,
   forceQuitNow,
   holdQuitDuring,
@@ -31,6 +32,7 @@ describe('forceQuitNow close-refusal recovery (#671)', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     resetQuitWaitForTests();
   });
 
@@ -56,6 +58,32 @@ describe('forceQuitNow close-refusal recovery (#671)', () => {
 
     // Simulate OS / WebView refusing the quit request.
     onRefused?.();
+    expect(useQuitWait.getState().waiting).toBe(true);
+    expect(useQuitWait.getState().step).toBe('force');
+    expect(useQuitWait.getState().error).toBeTruthy();
+
+    releaseWork();
+    await held;
+  });
+
+  it('recovers automatically if the close request is silently dropped and never enters the close listener', async () => {
+    vi.useFakeTimers();
+    let releaseWork!: () => void;
+    const held = holdQuitDuring(
+      () => new Promise<void>((resolve) => {
+        releaseWork = resolve;
+      }),
+    );
+
+    expect(deferQuitUntilWorkDone()).toBe(true);
+    performQuitMock.mockImplementation(() => {
+      // Simulate silent close-event drop: neither rejects nor invokes listener.
+    });
+
+    await forceQuitNow();
+    expect(useQuitWait.getState()).toMatchObject({ waiting: true, step: 'forcing', error: null });
+
+    await vi.advanceTimersByTimeAsync(FORCED_QUIT_ACK_TIMEOUT_MS);
     expect(useQuitWait.getState().waiting).toBe(true);
     expect(useQuitWait.getState().step).toBe('force');
     expect(useQuitWait.getState().error).toBeTruthy();

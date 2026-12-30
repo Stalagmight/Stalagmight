@@ -80,6 +80,14 @@ export function quitBlockingWorkInFlight(): boolean {
  */
 export const QUIT_SETTLE_MS = 300;
 
+/**
+ * Maximum time we wait in `forcing` for the dispatched window close request to
+ * enter `deferQuitUntilWorkDone`. If WebKit/Tauri silently drops the close
+ * event (see `utils/quit.ts`), restore the actionable `force` step instead of
+ * trapping the user behind an undismissable `Quitting...` modal (#671).
+ */
+export const FORCED_QUIT_ACK_TIMEOUT_MS = 2000;
+
 export type QuitWaitStep = 'wait' | 'force' | 'forcing';
 
 interface QuitWaitState {
@@ -94,16 +102,23 @@ export const useQuitWait = create<QuitWaitState>(() => ({ waiting: false, step: 
 
 let stopWatching: (() => void) | null = null;
 let settleTimer: ReturnType<typeof setTimeout> | null = null;
+let forcedQuitAckTimer: ReturnType<typeof setTimeout> | null = null;
 
 function clearSettleTimer(): void {
   if (settleTimer !== null) clearTimeout(settleTimer);
   settleTimer = null;
 }
 
+function clearForcedQuitAckTimer(): void {
+  if (forcedQuitAckTimer !== null) clearTimeout(forcedQuitAckTimer);
+  forcedQuitAckTimer = null;
+}
+
 function endWait(): void {
   stopWatching?.();
   stopWatching = null;
   clearSettleTimer();
+  clearForcedQuitAckTimer();
   useQuitWait.setState({ waiting: false, step: 'wait', error: null });
 }
 
@@ -158,6 +173,7 @@ let forcedQuitArmed = false;
  */
 export function deferQuitUntilWorkDone(): boolean {
   if (forcedQuitArmed || !quitBlockingWorkInFlight()) {
+    clearForcedQuitAckTimer();
     if (useQuitWait.getState().waiting) endWait();
     return false;
   }
@@ -199,6 +215,18 @@ export function consumeForcedQuit(): boolean {
 /** A forced quit that did not happen after all (a question declined, a guard took over). */
 export function abandonForcedQuit(): void {
   forcedQuitArmed = false;
+  clearForcedQuitAckTimer();
+}
+
+function recoverFailedForcedQuit(): void {
+  abandonForcedQuit();
+  if (useQuitWait.getState().waiting && useQuitWait.getState().step === 'forcing') {
+    useQuitWait.setState({
+      step: 'force',
+      error: i18n.t('quitWait.closeFailed'),
+    });
+    watchUntilDrained();
+  }
 }
 
 /**
@@ -236,18 +264,12 @@ export async function forceQuitNow(): Promise<void> {
   forcedQuitArmed = true;
   // Keep QuitWaitDialog visible in `forcing` until the close listener accepts
   // the quit (which calls `endWait()` via `deferQuitUntilWorkDone`). If the
-  // window close is refused, restore the force step with an error and resume
-  // watching so the app never leaves nothing on screen (#671).
-  performQuit(() => {
-    abandonForcedQuit();
-    if (useQuitWait.getState().waiting) {
-      useQuitWait.setState({
-        step: 'force',
-        error: i18n.t('quitWait.closeFailed'),
-      });
-      watchUntilDrained();
-    }
-  });
+  // window close is refused OR silently dropped before entering the close
+  // listener, restore the force step with an error and resume watching so the
+  // app never leaves an undismissable dialog or a dead screen (#671).
+  clearForcedQuitAckTimer();
+  forcedQuitAckTimer = setTimeout(recoverFailedForcedQuit, FORCED_QUIT_ACK_TIMEOUT_MS);
+  performQuit(recoverFailedForcedQuit);
 }
 
 /** Tell the backend this exit may cut the operation in flight. Best-effort. */
@@ -291,6 +313,7 @@ export function resetQuitWaitForTests(): void {
   stopWatching?.();
   stopWatching = null;
   clearSettleTimer();
+  clearForcedQuitAckTimer();
   forcedQuitArmed = false;
   useQuitHolds.setState({ count: 0 });
   useQuitWait.setState({ waiting: false, step: 'wait', error: null });
