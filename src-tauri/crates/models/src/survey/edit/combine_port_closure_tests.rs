@@ -1377,6 +1377,7 @@ fn network(seed: u64, shape: Shape) -> Project {
         let hand_o = hand(&mut rng, on);
         let shots = random_shots(&mut rng, "O");
         let mut near_start = rng.below(2) == 0;
+        let mut residual_r = 0.0;
         let o = if hands && rng.below(3) == 0 {
             near_start = true;
             line_from(&mut p, "O", p_s, shots)
@@ -1387,6 +1388,7 @@ fn network(seed: u64, shape: Shape) -> Project {
             } else {
                 0.0
             };
+            residual_r = r;
             let b = rng.bearing();
             let shown = xy(&p.raw_positions(), p_s);
             let target = [
@@ -1411,16 +1413,19 @@ fn network(seed: u64, shape: Shape) -> Project {
         if hands && near_s != p_s {
             p.line_mut(o).unwrap().hand_moves.insert(near_s, hand_o);
         }
-        if shape == Shape::HandMoved {
+        let tb_end = (shape == Shape::HandMoved).then(|| {
             let shots = random_shots(&mut rng, "TB");
-            line_from(&mut p, "TB", near_s, shots);
-        }
+            let tb = line_from(&mut p, "TB", near_s, shots);
+            last(&p, tb)
+        });
         let mut held = far_s;
+        let mut branch_b: Option<LineId> = None;
         match rng.below(3) {
             0 => {
                 let shots = random_shots(&mut rng, "B");
                 let b = line_from(&mut p, "B", far_s, shots);
                 held = st(&p, b, 1);
+                branch_b = Some(b);
             }
             1 => {
                 // A connector from O's far end back into P's piece.
@@ -1441,6 +1446,32 @@ fn network(seed: u64, shape: Shape) -> Project {
         }
         if rng.below(4) == 0 {
             hold_with_datum(&mut p, held);
+        }
+        if let (Some(tb_end), Some(b)) = (tb_end, branch_b) {
+            // Ensure HandMoved seeds exercise a hand-moved join across two
+            // datum-held pieces where O detaches from B while Z (hanging off
+            // TB at the join) moves with the joined station and its snap to B
+            // tears for ZeroDatum.
+            if near_s != p_s && residual_r > 0.0 {
+                hold_with_datum(&mut p, p_s);
+                hold_with_datum(&mut p, held);
+                p.push_closure(
+                    p_s,
+                    Some(end.line_id),
+                    near_s,
+                    Some(o),
+                    ClosureStrategy::Batch,
+                );
+            }
+            let b_target = [far_s, st(&p, b, 1)][rng.below(2)];
+            let positions = p.raw_positions();
+            let (from, to) = (xy(&positions, tb_end), xy(&positions, b_target));
+            if dist(from, to) >= 0.5 {
+                let shot = flat_u(bearing(from, to), dist(from, to), "Z-0");
+                let z = line_from(&mut p, "Z", tb_end, vec![shot]);
+                let z_end = last(&p, z);
+                p.push_closure(z_end, Some(z), b_target, Some(b), ClosureStrategy::Move);
+            }
         }
         if shape == Shape::HeldJoin && rng.below(3) != 0 {
             let on = [near_s, p_s][rng.below(2)];
@@ -1658,7 +1689,172 @@ fn check_combine(
             );
         }
     }
+    check_torn_reasons(before, after, kept, other, report, what);
     false
+}
+
+/// Checks every torn tie's pre-edit slots, reason, and authoritative `held`
+/// end against the combined survey: every tie must resolve to real pre-edit
+/// stations (snaps matching the pre-edit closure's station ends), a `ZeroDatum`
+/// tie must carry `held` on a non-combined line whose rigid component carries a
+/// placement datum and stays free of every moved line, and non-`ZeroDatum` ties
+/// must leave `held` unset.
+fn check_torn_reasons(
+    before: &Project,
+    after: &Project,
+    kept: LineId,
+    other: LineId,
+    report: &CombineReport,
+    what: &str,
+) {
+    let topology = after.topology();
+    let pa = after.raw_positions();
+    let mut rigid: Vec<(LineId, LineId)> = Vec::new();
+    for (&station, _) in &after.stations {
+        let lines = topology.lines_of(station);
+        for (i, &x) in lines.iter().enumerate() {
+            for &y in &lines[i + 1..] {
+                rigid.push((x, y));
+            }
+        }
+    }
+    for c in &after.closures {
+        if matches!(c.strategy, ClosureStrategy::Move | ClosureStrategy::Tie)
+            && after.closure_is_aligned(&pa, c)
+        {
+            for &x in &topology.lines_of(c.a) {
+                for &y in &topology.lines_of(c.b) {
+                    if x != y {
+                        rigid.push((x, y));
+                    }
+                }
+            }
+        }
+    }
+    let rigid_component = |start: LineId| -> BTreeSet<LineId> {
+        let mut part = BTreeSet::from([start]);
+        let mut queue = vec![start];
+        while let Some(at) = queue.pop() {
+            for &(x, y) in &rigid {
+                let next = if x == at {
+                    y
+                } else if y == at {
+                    x
+                } else {
+                    continue;
+                };
+                if part.insert(next) {
+                    queue.push(next);
+                }
+            }
+        }
+        part
+    };
+    let datum_lines: BTreeSet<LineId> = after
+        .placement_datums()
+        .into_iter()
+        .flatten()
+        .flat_map(|d| topology.lines_of(after.datums[d].station))
+        .collect();
+    let home = |l: LineId| if l == other { kept } else { l };
+    let joined_lines: &[LineId] = report
+        .moved_with_joined_station
+        .as_ref()
+        .map_or(&[], |j| j.lines.as_slice());
+
+    for tie in &report.torn_ties {
+        let before_a = before.station_at(tie.slot);
+        let before_b = before.station_at(tie.other_slot);
+        assert!(
+            before_a.is_some() && before_b.is_some(),
+            "{what}: {tie:?} has invalid pre-edit slot(s): {before_a:?}, {before_b:?}"
+        );
+        if tie.kind == TornTieKind::SnappedClosure {
+            if let Some(c0) = tie
+                .closure
+                .and_then(|id| before.closures.iter().find(|c| c.id == id))
+            {
+                assert_eq!(
+                    (before_a, before_b),
+                    (Some(c0.a), Some(c0.b)),
+                    "{what}: snapped tie {tie:?} slots do not match pre-edit closure {c0:?}"
+                );
+            }
+        } else {
+            assert_eq!(
+                (before_a, before_b),
+                (Some(tie.station), Some(tie.station)),
+                "{what}: junction tie {tie:?} slots do not match pre-edit station"
+            );
+        }
+        match tie.reason {
+            TornTieReason::ZeroDatum => {
+                assert!(report.moving_line.is_some(), "{what}: {tie:?} with no move");
+                assert!(
+                    tie.held.is_some(),
+                    "{what}: {tie:?} missing authoritative held end"
+                );
+                let held = tie.held.unwrap();
+                assert!(
+                    held == tie.slot || held == tie.other_slot,
+                    "{what}: {tie:?} held end is neither endpoint"
+                );
+                assert!(
+                    held.line_id != kept && held.line_id != other,
+                    "{what}: {tie:?} is held on a combined line"
+                );
+                let part = rigid_component(held.line_id);
+                assert!(
+                    !part.contains(&kept),
+                    "{what}: {tie:?} is torn for a zero datum and closes a loop"
+                );
+                assert!(
+                    !part.iter().any(|l| report.moved_lines.contains(l)),
+                    "{what}: {tie:?} leaves the held part rigidly tied to a moved line"
+                );
+                assert!(
+                    !part.iter().any(|l| joined_lines.contains(l)),
+                    "{what}: {tie:?} leaves the held part rigidly tied to a line moving with the joined station"
+                );
+                assert!(
+                    part.iter().any(|l| datum_lines.contains(l)),
+                    "{what}: {tie:?} names a part no zero datum holds"
+                );
+            }
+            TornTieReason::Loop | TornTieReason::PassesTwice => {
+                assert_eq!(
+                    tie.held, None,
+                    "{what}: loop tie must not set held: {tie:?}"
+                );
+                let (a, b) = (home(tie.slot.line_id), home(tie.other_slot.line_id));
+                assert!(
+                    rigid_component(a).contains(&b),
+                    "{what}: {tie:?} is torn for a loop and closes none"
+                );
+            }
+            TornTieReason::Moved => {
+                assert_eq!(
+                    tie.held, None,
+                    "{what}: moved tie must not set held: {tie:?}"
+                );
+                assert_eq!(
+                    tie.kind,
+                    TornTieKind::SnappedClosure,
+                    "{what}: {tie:?} is Moved without being a snap"
+                );
+                if let Some(c) = tie
+                    .closure
+                    .and_then(|id| after.closures.iter().find(|c| c.id == id))
+                {
+                    let apart = dist(xy(&pa, c.a), xy(&pa, c.b));
+                    assert!(
+                        apart >= super::super::ALIGNMENT_TOLERANCE_M || report.moving_line.is_some(),
+                        "{what}: {tie:?} tore as Moved with stations {apart:.4} m apart and no shift"
+                    );
+                }
+            }
+        }
+    }
 }
 
 /// What a sweep reached.
@@ -1674,6 +1870,7 @@ struct Reached {
     removed: usize,
     joined_moved: usize,
     offset_held: usize,
+    datum_snap_outside_moved_lines: usize,
 }
 
 /// Combine `candidate` keeping `kept` on a copy of `p`, check it, count it.
@@ -1713,6 +1910,16 @@ fn combine_and_check(
     reached.removed += report.closures_removed_across_one_shot.len();
     reached.joined_moved += usize::from(report.moved_with_joined_station.is_some());
     reached.offset_held += usize::from(report.join_offset_held.is_some());
+    reached.datum_snap_outside_moved_lines += report
+        .torn_ties
+        .iter()
+        .filter(|tie| {
+            tie.kind == TornTieKind::SnappedClosure
+                && tie.reason == TornTieReason::ZeroDatum
+                && !report.moved_lines.contains(&tie.slot.line_id)
+                && !report.moved_lines.contains(&tie.other_slot.line_id)
+        })
+        .count();
     after
 }
 
@@ -1767,7 +1974,9 @@ fn every_offered_combine_in_random_networks_keeps_the_invariants() {
             }
             Shape::Passage => reached.removed > 0,
             Shape::SideBySide => reached.residual > 0,
-            Shape::HandMoved => reached.joined_moved > 0,
+            Shape::HandMoved => {
+                reached.joined_moved > 0 && reached.datum_snap_outside_moved_lines > 0
+            }
             Shape::HeldJoin => reached.offset_held > 0,
         };
         assert!(reach, "{what}");
@@ -1846,4 +2055,474 @@ fn chains_of_combines_splits_and_reverses_keep_the_invariants() {
         combines > SEEDS as usize && splits > 0 && reverses > 0,
         "{counts:?}"
     );
+}
+
+/// Builds the 4-line hand-moved-join + datum-held-snap topology:
+/// Main-A (datum on s1) -> join closure -> Main-B (start s3 has `hand_s3`) ->
+/// Datum-D (merged at s4, datum on s6, returns to s7). Branch-T starts at s3
+/// and snaps to Datum-D at s7. When `branch_first` is true, Branch-T is stored
+/// as `a` (`station_a`); otherwise Datum-D is stored as `a`.
+fn hand_moved_join_datum_snap_project(
+    o_start: [f64; 2],
+    hand_s3: [f64; 3],
+    o_len: f64,
+    d_return_len: f64,
+    branch_first: bool,
+) -> (Project, LineId, LineId, LineId, LineId) {
+    let mut p = empty();
+    let k = line_at(&mut p, "Main-A", [0.0, 0.0], vec![flat_u(90.0, 10.0, "A0")]);
+    let o = line_at(&mut p, "Main-B", o_start, vec![flat_u(90.0, o_len, "B0")]);
+    let s3 = st(&p, o, 0);
+    p.line_mut(o).unwrap().hand_moves.insert(s3, hand_s3);
+    let t = line_from(&mut p, "Branch-T", s3, vec![flat_u(0.0, 5.0, "T0")]);
+    let s4 = st(&p, o, 1);
+    let d = line_from(
+        &mut p,
+        "Datum-D",
+        s4,
+        vec![flat_u(0.0, 5.0, "D0"), flat_u(270.0, d_return_len, "D1")],
+    );
+    let (s1, s2, s5, s6, s7) = (
+        st(&p, k, 0),
+        st(&p, k, 1),
+        st(&p, t, 1),
+        st(&p, d, 1),
+        st(&p, d, 2),
+    );
+    add_datum(&mut p, s1, gps0());
+    hold_with_datum(&mut p, s6);
+    p.push_closure(s2, Some(k), s3, Some(o), ClosureStrategy::Batch);
+    if branch_first {
+        p.push_closure(s5, Some(t), s7, Some(d), ClosureStrategy::Move);
+    } else {
+        p.push_closure(s7, Some(d), s5, Some(t), ClosureStrategy::Move);
+    }
+    assert_valid(&p);
+    assert_eq!(p.closure_alignment(&p.raw_positions()), [false, true]);
+    (p, k, o, t, d)
+}
+
+#[test]
+fn hand_moved_join_snap_into_datum_sets_authoritative_held_end() {
+    for branch_first in [true, false] {
+        let (p, k, o, t, d) = hand_moved_join_datum_snap_project(
+            [12.5, 0.0],
+            [0.5, 0.0, 0.0],
+            12.5,
+            12.0,
+            branch_first,
+        );
+        let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+        let report = &candidate.plan_keeping_a;
+        assert_eq!(report.moving_line, Some(o));
+        assert_eq!(report.moved_lines, vec![o]);
+        assert!(
+            report.moved_with_joined_station.is_some(),
+            "Branch-T moves with the joined station"
+        );
+        let joined = report.moved_with_joined_station.as_ref().unwrap();
+        assert_eq!(joined.lines, vec![t]);
+        assert!((joined.shift_m - 2.5).abs() < 1e-6);
+
+        let snap = report
+            .torn_ties
+            .iter()
+            .find(|tie| tie.kind == TornTieKind::SnappedClosure)
+            .unwrap();
+        assert_eq!(snap.reason, TornTieReason::ZeroDatum);
+        assert_eq!(snap.held, Some(StationRef::new(d, 2)));
+
+        let wire = p.combine_candidate_wire(&candidate);
+        let wire_snap = wire
+            .plan_keeping_a
+            .torn_ties
+            .iter()
+            .find(|tie| tie.kind == crate::TornTieKind::SnappedClosure)
+            .unwrap();
+        assert_eq!(wire_snap.reason, crate::TornTieReason::ZeroDatum);
+        assert_eq!(wire_snap.held, Some(StationRef::new(d, 2)));
+
+        let mut reached = Reached::default();
+        combine_and_check(&p, &candidate, k, "hand_moved_join_snap", &mut reached);
+    }
+}
+
+#[test]
+fn hand_moved_join_zero_net_shift_snap_into_datum_sets_authoritative_held_end() {
+    // Main-B's chain starts at (12, 0), but s3 has hand move (-2, 0) so s3 is
+    // already shown at (10, 0) = Main-A's s2. Main-B shifts by (-2, 0), while
+    // Branch-T's net displacement is 0 so Branch-T appears in neither
+    // `moved_lines` nor `moved_with_joined_station`. `TornTie::held` must
+    // still identify Datum-D rather than Branch-T.
+    let (p, k, o, _t, d) =
+        hand_moved_join_datum_snap_project([10.0, 0.0], [-2.0, 0.0, 0.0], 10.0, 12.0, true);
+    let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+    let report = &candidate.plan_keeping_a;
+    assert_eq!(report.moving_line, Some(o));
+    assert_eq!(report.moved_lines, vec![o]);
+    assert!(
+        report.moved_with_joined_station.is_none(),
+        "Branch-T had zero net displacement: {:?}",
+        report.moved_with_joined_station
+    );
+
+    let snap = report
+        .torn_ties
+        .iter()
+        .find(|tie| tie.kind == TornTieKind::SnappedClosure)
+        .unwrap();
+    assert_eq!(snap.reason, TornTieReason::ZeroDatum);
+    assert_eq!(snap.held, Some(StationRef::new(d, 2)));
+
+    let mut reached = Reached::default();
+    combine_and_check(&p, &candidate, k, "zero_net_shift_snap", &mut reached);
+}
+
+#[test]
+fn non_datum_snap_beside_zero_datum_tear_leaves_held_none() {
+    // Same hand-moved-join + datum-held-part setup with a 2-shot Main-B, plus
+    // a second snapped closure from Branch-T:1 (moving by -2.5m with the
+    // joined station) to Spur-F:1 (branching off Main-B's midpoint, moving by
+    // -2.0m with Main-B): the snap into Datum-D tears for ZeroDatum with
+    // `held: Some(Datum-D:2)`, while the snap into Spur-F tears for Moved
+    // with `held: None`.
+    let mut p = empty();
+    let k = line_at(&mut p, "Main-A", [0.0, 0.0], vec![flat_u(90.0, 10.0, "A0")]);
+    let o = line_at(
+        &mut p,
+        "Main-B",
+        [12.5, 0.0],
+        vec![flat_u(90.0, 6.0, "B0"), flat_u(90.0, 6.5, "B1")],
+    );
+    let s3 = st(&p, o, 0);
+    p.line_mut(o)
+        .unwrap()
+        .hand_moves
+        .insert(s3, [0.5, 0.0, 0.0]);
+    let t = line_from(&mut p, "Branch-T", s3, vec![flat_u(0.0, 5.0, "T0")]);
+    let o_mid = st(&p, o, 1);
+    let s4 = st(&p, o, 2);
+    let d = line_from(
+        &mut p,
+        "Datum-D",
+        s4,
+        vec![flat_u(0.0, 5.0, "D0"), flat_u(270.0, 12.0, "D1")],
+    );
+    let (mid_pos, s5_pos) = (
+        xy(&p.raw_positions(), o_mid),
+        xy(&p.raw_positions(), st(&p, t, 1)),
+    );
+    let f = line_from(
+        &mut p,
+        "Spur-F",
+        o_mid,
+        vec![flat_u(
+            bearing(mid_pos, s5_pos),
+            dist(mid_pos, s5_pos),
+            "F0",
+        )],
+    );
+    let (k0, k1, t1, d1, d2, f1) = (
+        st(&p, k, 0),
+        st(&p, k, 1),
+        st(&p, t, 1),
+        st(&p, d, 1),
+        st(&p, d, 2),
+        st(&p, f, 1),
+    );
+    add_datum(&mut p, k0, gps0());
+    hold_with_datum(&mut p, d1);
+    p.push_closure(k1, Some(k), s3, Some(o), ClosureStrategy::Batch);
+    p.push_closure(t1, Some(t), d2, Some(d), ClosureStrategy::Move);
+    p.push_closure(t1, Some(t), f1, Some(f), ClosureStrategy::Move);
+    assert_valid(&p);
+    assert_eq!(p.closure_alignment(&p.raw_positions()), [false, true, true]);
+
+    let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+    let report = &candidate.plan_keeping_a;
+    let snaps: Vec<_> = report
+        .torn_ties
+        .iter()
+        .filter(|tie| tie.kind == TornTieKind::SnappedClosure)
+        .collect();
+    assert_eq!(snaps.len(), 2, "report={report:?}");
+    let datum_snap = snaps
+        .iter()
+        .find(|tie| tie.other_slot.line_id == d)
+        .unwrap();
+    assert_eq!(datum_snap.reason, TornTieReason::ZeroDatum);
+    assert_eq!(datum_snap.held, Some(StationRef::new(d, 2)));
+    let moved_snap = snaps
+        .iter()
+        .find(|tie| tie.other_slot.line_id == f)
+        .unwrap();
+    assert_eq!(moved_snap.reason, TornTieReason::Moved);
+    assert_eq!(moved_snap.held, None);
+
+    let mut reached = Reached::default();
+    combine_and_check(
+        &p,
+        &candidate,
+        k,
+        "non_datum_snap_beside_datum",
+        &mut reached,
+    );
+}
+
+#[test]
+fn detached_archived_station_restored_snap_preserves_slots_and_held() {
+    // Datum-D is merged onto Main-B's native far station s4, so Main-B is s4's
+    // only native line and detaching Main-B restores Datum-D's archived ID via
+    // `detach_others`, re-pointing the snap end to that restored ID. Post-detach
+    // slot lookup must resolve it to Datum-D:0 (never fallback `StationRef(0, 0)`).
+    let mut p = empty();
+    let k = line_at(&mut p, "Main-A", [0.0, 0.0], vec![flat_u(90.0, 10.0, "A0")]);
+    let o = line_at(
+        &mut p,
+        "Main-B",
+        [12.5, 0.0],
+        vec![flat_u(90.0, 12.5, "B0")],
+    );
+    let s3 = st(&p, o, 0);
+    p.line_mut(o)
+        .unwrap()
+        .hand_moves
+        .insert(s3, [0.5, 0.0, 0.0]);
+    let s4 = st(&p, o, 1);
+    let s4_pos = xy(&p.raw_positions(), s4);
+    let d = line_at(&mut p, "Datum-D", s4_pos, vec![flat_u(0.0, 5.0, "D0")]);
+    let d0 = st(&p, d, 0);
+    // Merge Datum-D's start into Main-B's native s4 so d0 becomes archived in s4.
+    merge(&mut p, d0, s4);
+    let (s3_pos, s4_now) = (xy(&p.raw_positions(), s3), xy(&p.raw_positions(), s4));
+    let t = line_from(
+        &mut p,
+        "Branch-T",
+        s3,
+        vec![flat_u(bearing(s3_pos, s4_now), dist(s3_pos, s4_now), "T0")],
+    );
+    let (k0, k1, t1, d1) = (st(&p, k, 0), st(&p, k, 1), st(&p, t, 1), st(&p, d, 1));
+    add_datum(&mut p, k0, gps0());
+    hold_with_datum(&mut p, d1);
+    p.push_closure(k1, Some(k), s3, Some(o), ClosureStrategy::Batch);
+    p.push_closure(t1, Some(t), s4, Some(d), ClosureStrategy::Move);
+    assert_valid(&p);
+    assert_eq!(p.closure_alignment(&p.raw_positions()), [false, true]);
+
+    let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+    let report = &candidate.plan_keeping_a;
+    let snap = report
+        .torn_ties
+        .iter()
+        .find(|tie| tie.kind == TornTieKind::SnappedClosure)
+        .unwrap();
+    assert_eq!(snap.reason, TornTieReason::ZeroDatum);
+    assert_eq!(snap.slot, StationRef::new(t, 1));
+    assert_eq!(snap.other_slot, StationRef::new(d, 0));
+    assert_eq!(snap.held, Some(StationRef::new(d, 0)));
+
+    let wire = p.combine_candidate_wire(&candidate);
+    let wire_snap = wire
+        .plan_keeping_a
+        .torn_ties
+        .iter()
+        .find(|tie| tie.kind == crate::TornTieKind::SnappedClosure)
+        .unwrap();
+    assert_eq!(wire_snap.station_a, StationRef::new(t, 1));
+    assert_eq!(wire_snap.station_b, StationRef::new(d, 0));
+    assert_eq!(wire_snap.held, Some(StationRef::new(d, 0)));
+
+    let mut reached = Reached::default();
+    combine_and_check(&p, &candidate, k, "archived_restore_snap", &mut reached);
+}
+
+#[test]
+fn zero_datum_snap_with_via_none_at_far_junction_names_staying_line() {
+    // Shared native junction s4 on [Main-B, Datum-D] (Main-B precedes Datum-D)
+    // with `via: None` on the far-junction snap end: post-detach lookup must
+    // resolve solely to staying Datum-D:0, never to detached Main-B.
+    for branch_first in [true, false] {
+        let mut p = empty();
+        let k = line_at(&mut p, "Main-A", [0.0, 0.0], vec![flat_u(90.0, 10.0, "A0")]);
+        let o = line_at(
+            &mut p,
+            "Main-B",
+            [12.5, 0.0],
+            vec![flat_u(90.0, 12.5, "B0")],
+        );
+        let s3 = st(&p, o, 0);
+        p.line_mut(o)
+            .unwrap()
+            .hand_moves
+            .insert(s3, [0.5, 0.0, 0.0]);
+        let s4 = st(&p, o, 1);
+        let d = line_from(&mut p, "Datum-D", s4, vec![flat_u(0.0, 5.0, "D0")]);
+        let (s3_pos, s4_pos) = (xy(&p.raw_positions(), s3), xy(&p.raw_positions(), s4));
+        let t = line_from(
+            &mut p,
+            "Branch-T",
+            s3,
+            vec![flat_u(bearing(s3_pos, s4_pos), dist(s3_pos, s4_pos), "T0")],
+        );
+        let (k0, k1, t1, d1) = (st(&p, k, 0), st(&p, k, 1), st(&p, t, 1), st(&p, d, 1));
+        add_datum(&mut p, k0, gps0());
+        hold_with_datum(&mut p, d1);
+        p.push_closure(k1, Some(k), s3, Some(o), ClosureStrategy::Batch);
+        if branch_first {
+            p.push_closure(t1, Some(t), s4, None, ClosureStrategy::Move);
+        } else {
+            p.push_closure(s4, None, t1, Some(t), ClosureStrategy::Move);
+        }
+        assert_valid(&p);
+        assert_eq!(p.closure_alignment(&p.raw_positions()), [false, true]);
+
+        let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+        let report = &candidate.plan_keeping_a;
+        let snap = report
+            .torn_ties
+            .iter()
+            .find(|tie| tie.kind == TornTieKind::SnappedClosure)
+            .unwrap();
+        assert_eq!(snap.reason, TornTieReason::ZeroDatum);
+        assert_eq!(snap.held, Some(StationRef::new(d, 0)));
+        if branch_first {
+            assert_eq!(snap.slot, StationRef::new(t, 1));
+            assert_eq!(snap.other_slot, StationRef::new(d, 0));
+        } else {
+            assert_eq!(snap.slot, StationRef::new(d, 0));
+            assert_eq!(snap.other_slot, StationRef::new(t, 1));
+        }
+
+        let mut reached = Reached::default();
+        combine_and_check(
+            &p,
+            &candidate,
+            k,
+            "via_none_far_junction_snap",
+            &mut reached,
+        );
+    }
+}
+
+#[test]
+fn post_anchor_torn_snap_at_absorbed_join_station_keeps_original_slots() {
+    // Co-located chain ends (`decision.shifting == false`) with a 0.5m hand
+    // move on Main-B's join station s3, and a snap attached directly to s3:
+    // the snap tears in the post-anchor pass after s3 is folded into Main-A's
+    // s2, yet must still report Main-B's original join slot (not Main-A's).
+    let mut p = empty();
+    let k = line_at(&mut p, "Main-A", [0.0, 0.0], vec![flat_u(90.0, 10.0, "A0")]);
+    // Shown at (10.5, 0) with hand move (+0.5, 0) -> chain position is (10, 0) = s2.
+    let o = line_at(
+        &mut p,
+        "Main-B",
+        [10.5, 0.0],
+        vec![flat_u(90.0, 10.0, "B0")],
+    );
+    let s3 = st(&p, o, 0);
+    p.line_mut(o)
+        .unwrap()
+        .hand_moves
+        .insert(s3, [0.5, 0.0, 0.0]);
+    let s4 = st(&p, o, 1);
+    let (s4_pos, s3_pos) = (xy(&p.raw_positions(), s4), xy(&p.raw_positions(), s3));
+    let s = line_from(
+        &mut p,
+        "Side-S",
+        s4,
+        vec![flat_u(bearing(s4_pos, s3_pos), dist(s4_pos, s3_pos), "S0")],
+    );
+    let s_end = st(&p, s, 1);
+    p.push_closure(s3, Some(o), s_end, Some(s), ClosureStrategy::Move);
+    assert_valid(&p);
+    assert_eq!(p.closure_alignment(&p.raw_positions()), [true]);
+
+    let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+    let report = &candidate.plan_keeping_a;
+    assert_eq!(report.moving_line, None);
+    let snap = report
+        .torn_ties
+        .iter()
+        .find(|tie| tie.kind == TornTieKind::SnappedClosure)
+        .unwrap();
+    assert_eq!(snap.reason, TornTieReason::Moved);
+    assert_eq!(snap.held, None);
+    assert_eq!(snap.slot, StationRef::new(o, 0));
+    assert_eq!(snap.other_slot, StationRef::new(s, 1));
+
+    let wire = p.combine_candidate_wire(&candidate);
+    let wire_snap = wire
+        .plan_keeping_a
+        .torn_ties
+        .iter()
+        .find(|tie| tie.kind == crate::TornTieKind::SnappedClosure)
+        .unwrap();
+    assert_eq!(wire_snap.station_a, StationRef::new(o, 0));
+    assert_eq!(wire_snap.station_b, StationRef::new(s, 1));
+    assert_eq!(wire_snap.held, None);
+
+    let mut reached = Reached::default();
+    combine_and_check(&p, &candidate, k, "post_anchor_absorbed_join", &mut reached);
+}
+
+#[test]
+fn loop_tie_beside_zero_datum_snap_checks_staying_end_and_leaves_held_none() {
+    // Beside the hand-moved-join ZeroDatum snap (Branch-T:1 <-> Datum-D:2),
+    // add a crossing `Tie` closure from Branch-T:1 (Side::Moving) to Fixed-F:1
+    // (on Main-A's fixed side, NOT in `held_parts`) in both endpoint orders.
+    // The staying-end check in `apply.rs` must classify the Datum-D snap as
+    // ZeroDatum (`held: Some(Datum-D:2)`) and the crossing Tie as Loop
+    // (`held: None`), regardless of closure endpoint order.
+    for tie_branch_first in [true, false] {
+        let (mut p, k, o, t, d) =
+            hand_moved_join_datum_snap_project([12.5, 0.0], [0.5, 0.0, 0.0], 12.5, 12.0, true);
+        let s1 = st(&p, k, 0);
+        let (s1_pos, s5_pos) = (
+            xy(&p.raw_positions(), s1),
+            xy(&p.raw_positions(), st(&p, t, 1)),
+        );
+        let f = line_from(
+            &mut p,
+            "Fixed-F",
+            s1,
+            vec![flat_u(bearing(s1_pos, s5_pos), dist(s1_pos, s5_pos), "F0")],
+        );
+        let (t1, f1) = (st(&p, t, 1), st(&p, f, 1));
+        if tie_branch_first {
+            p.push_closure(t1, Some(t), f1, Some(f), ClosureStrategy::Tie);
+        } else {
+            p.push_closure(f1, Some(f), t1, Some(t), ClosureStrategy::Tie);
+        }
+        assert_valid(&p);
+
+        let candidate = p.combine_candidate_for_lines(k, o).unwrap();
+        let report = &candidate.plan_keeping_a;
+        let snaps: Vec<_> = report
+            .torn_ties
+            .iter()
+            .filter(|tie| tie.kind == TornTieKind::SnappedClosure)
+            .collect();
+        assert_eq!(snaps.len(), 2, "report={report:?}");
+        let datum_snap = snaps
+            .iter()
+            .find(|tie| tie.slot.line_id == d || tie.other_slot.line_id == d)
+            .unwrap();
+        assert_eq!(datum_snap.reason, TornTieReason::ZeroDatum);
+        assert_eq!(datum_snap.held, Some(StationRef::new(d, 2)));
+        let loop_tie = snaps
+            .iter()
+            .find(|tie| tie.slot.line_id == f || tie.other_slot.line_id == f)
+            .unwrap();
+        assert_eq!(loop_tie.reason, TornTieReason::Loop);
+        assert_eq!(loop_tie.held, None);
+
+        let mut reached = Reached::default();
+        combine_and_check(
+            &p,
+            &candidate,
+            k,
+            "loop_tie_beside_zero_datum",
+            &mut reached,
+        );
+    }
 }
