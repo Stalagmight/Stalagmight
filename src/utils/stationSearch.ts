@@ -15,10 +15,15 @@ import { displayStationName } from './formatters';
 import { lineDisplayName, type IdentityLine } from './stationIdentity';
 
 export interface StationEntry {
-  /** The slot on the station's own line. */
+  /** The slot on the station's physical node (submitted to the backend). */
   ref: StationRef;
-  /** The Station ID (`#512`), stable while the project is open. */
+  /** The physical node's Station ID, stable while the project is open. */
   id: number;
+  /** Displayed Station ID when a loop-closure end shows its kept end's identity
+   *  while remaining a distinct physical node. Absent for normal/junction nodes. */
+  shownId?: number;
+  /** Line name of a loop-closure end's own line when it shows another station. */
+  loopEndLineName?: string;
   name: string;
   lineId: number;
   lineName: string;
@@ -43,7 +48,26 @@ interface IndexedStation {
 export interface StationIndex {
   lines: IndexedLine[];
   stations: IndexedStation[];
+  /** Canonical searchable stations, keyed by displayed Station ID. */
   byId: Map<number, StationEntry>;
+  /** Every physical station node (canonical nodes plus distinct loop-closure
+   *  ends), keyed by physical node ID (`data.stationIds[g]`). */
+  byNodeId: Map<number, StationEntry>;
+  /** Every slot (`line_id:station_index`), including shared junctions and loop
+   *  ends, mapped to its physical StationEntry. */
+  byRef: Map<string, StationEntry>;
+}
+
+const refKey = (ref: StationRef): string => `${ref.line_id}:${ref.station_index}`;
+
+/** Look up the physical station entry for any positional StationRef. */
+export function stationByRef(index: StationIndex, ref: StationRef): StationEntry | undefined {
+  return index.byRef.get(refKey(ref));
+}
+
+/** Look up a station entry by physical node ID (or canonical Station ID). */
+export function stationById(index: StationIndex, id: number): StationEntry | undefined {
+  return index.byNodeId.get(id) ?? index.byId.get(id);
 }
 
 /** What separates a line from a station in typed text: `23:12`, `Main / 12`, `Main 12`. */
@@ -81,6 +105,8 @@ export function stationIndexOf(data: SurveyData, projectLines?: readonly Identit
   };
 
   const byId = new Map<number, StationEntry>();
+  const byNodeId = new Map<number, StationEntry>();
+  const byRef = new Map<string, StationEntry>();
   const stations: IndexedStation[] = [];
   const foundById = new Map<number, IndexedStation>();
   // Slots that show a station of another line, or a loop's other end: they
@@ -92,19 +118,21 @@ export function stationIndexOf(data: SurveyData, projectLines?: readonly Identit
       continue;
     }
     const id = data.stationIds[g]!;
-    const line = lineIndex(data.stationLineIds[g]!);
+    const lineId = data.stationLineIds[g]!;
+    const index = data.stationIndices[g]!;
+    const line = lineIndex(lineId);
     const known = foundById.get(id);
     if (known) {
       if (!known.lines.includes(line)) known.lines.push(line);
+      byRef.set(`${lineId}:${index}`, known.entry);
       continue;
     }
-    const index = data.stationIndices[g]!;
     const name = displayStationName(data.stationNames.get(g)) || String(index);
     const entry: StationEntry = {
-      ref: { line_id: data.stationLineIds[g]!, station_index: index },
+      ref: { line_id: lineId, station_index: index },
       id,
       name,
-      lineId: data.stationLineIds[g]!,
+      lineId,
       lineName: lines[line]!.name,
       depth: data.stationCoords[g * 3 + 2]!,
     };
@@ -112,15 +140,43 @@ export function stationIndexOf(data: SurveyData, projectLines?: readonly Identit
     stations.push(station);
     foundById.set(id, station);
     byId.set(id, entry);
+    byNodeId.set(id, entry);
+    byRef.set(`${lineId}:${index}`, entry);
   }
   for (const g of elsewhere) {
-    const known = foundById.get(data.stationShown.get(g)?.id ?? data.stationIds[g]!);
+    const shown = data.stationShown.get(g);
+    const physicalId = data.stationIds[g]!;
+    const known = foundById.get(shown?.id ?? physicalId);
     if (!known) continue;
-    const line = lineIndex(data.stationLineIds[g]!);
+    const lineId = data.stationLineIds[g]!;
+    const index = data.stationIndices[g]!;
+    const line = lineIndex(lineId);
     if (!known.lines.includes(line)) known.lines.push(line);
+    // A loop-closure end is a separate physical node from the kept end whose
+    // identity it displays: keep its own physical node ID, ref and depth so a
+    // map pick joins the exact physical station clicked.
+    if (shown?.loop_end && physicalId !== known.entry.id) {
+      let physicalEntry = byNodeId.get(physicalId);
+      if (!physicalEntry) {
+        physicalEntry = {
+          ref: { line_id: lineId, station_index: index },
+          id: physicalId,
+          shownId: known.entry.id,
+          loopEndLineName: lines[line]!.name,
+          name: known.entry.name,
+          lineId: known.entry.lineId,
+          lineName: known.entry.lineName,
+          depth: data.stationCoords[g * 3 + 2]!,
+        };
+        byNodeId.set(physicalId, physicalEntry);
+      }
+      byRef.set(`${lineId}:${index}`, physicalEntry);
+    } else {
+      byRef.set(`${lineId}:${index}`, known.entry);
+    }
   }
 
-  const index = { lines, stations, byId };
+  const index = { lines, stations, byId, byNodeId, byRef };
   cache.set(data, { lines: projectLines, index });
   return index;
 }

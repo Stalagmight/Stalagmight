@@ -15,11 +15,11 @@
 import { useEffect, useRef, type RefObject } from 'react';
 import { useUIStore, isScreenBusy } from '../../../store/uiStore';
 import { useDataWorkspaceStore } from '../store';
-import { isMac } from '../../../utils/shortcuts';
+import { formatShortcut, isMac } from '../../../utils/shortcuts';
 
 interface FindShortcutTargets {
   findInput: RefObject<HTMLInputElement>;
-  replaceInput: RefObject<HTMLInputElement>;
+  openReplace: () => void;
   next: () => void;
   prev: () => void;
 }
@@ -43,9 +43,9 @@ export function findShortcutOf(
   return null;
 }
 
-/** i18n key of the "show replace" tooltip, naming this platform's shortcut. */
-export function replaceShortcutKey(): string {
-  return isMac() ? 'dataToolbar.find.openReplaceMac' : 'dataToolbar.find.openReplace';
+/** This platform's shortcut for replace, as shown beside it. */
+export function replaceShortcut(): string {
+  return formatShortcut(isMac() ? 'Ctrl+Alt+F' : 'Ctrl+H');
 }
 
 /** Focus an input once React has rendered it (the replace row may still be
@@ -60,6 +60,20 @@ function focusSoon(ref: RefObject<HTMLInputElement>, select: boolean, framesLeft
   if (framesLeft > 0) requestAnimationFrame(() => focusSoon(ref, select, framesLeft - 1));
 }
 
+/** Show the replace box and put the keyboard where typing goes on: the
+ *  replacement, or the find box while there is nothing to find. `flushQuery`
+ *  first, so an Enter there never replaces a match of the query before. */
+export function showReplace(
+  findInput: RefObject<HTMLInputElement>,
+  replaceInput: RefObject<HTMLInputElement>,
+  flushQuery: () => void,
+): void {
+  flushQuery();
+  const { search, setSearch } = useDataWorkspaceStore.getState();
+  if (!search.open || !search.replaceOpen) setSearch({ open: true, replaceOpen: true });
+  focusSoon(search.query === '' ? findInput : replaceInput, true);
+}
+
 export function useFindShortcuts(targets: FindShortcutTargets): void {
   const ref = useRef(targets);
   ref.current = targets;
@@ -72,18 +86,16 @@ export function useFindShortcuts(targets: FindShortcutTargets): void {
       if (ui.appMode !== 'data' || isScreenBusy(ui)) return;
       e.preventDefault();
       e.stopPropagation();
-      const { findInput, replaceInput, next, prev } = ref.current;
+      const { findInput, openReplace, next, prev } = ref.current;
       const store = useDataWorkspaceStore.getState();
       switch (which) {
         case 'find':
           if (!store.search.open) store.setSearch({ open: true });
           focusSoon(findInput, true);
           break;
-        case 'replace': {
-          if (!store.search.open || !store.search.replaceOpen) store.setSearch({ open: true, replaceOpen: true });
-          focusSoon(store.search.query === '' ? findInput : replaceInput, true);
+        case 'replace':
+          openReplace();
           break;
-        }
         case 'next':
         case 'prev':
           // A closed find with a query reopens on it (the first match from the

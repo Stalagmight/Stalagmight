@@ -457,8 +457,15 @@ describe('Choose on the map...', () => {
 });
 
 describe('from Survey', () => {
-  it('offers the map first, stays in Survey and leaves the view on the drop', async () => {
+  it('leaves Starts at unanswered initially, then supports deferred map placement and stays in Survey', async () => {
     open({ mode: 'survey' });
+    expect(input()).toHaveValue('');
+    expect(create()).toBeDisabled();
+    expect(screen.getByTestId('import-line-blocker')).toHaveTextContent('Choose where the line starts.');
+
+    fireEvent.mouseDown(screen.getByTestId('line-start-field'));
+    fireEvent.click(screen.getByTestId('line-start-map'));
+    expect(input()).toHaveValue('Place line on map after entering shots...');
     expect(create()).toHaveTextContent('Place on map...');
     expect(note()).toBe('Next: click where it starts on the map.');
     fireEvent.click(create());
@@ -481,6 +488,249 @@ describe('from Survey', () => {
     expect(ui().selection).toEqual({ type: 'line', lineId: NEW_ID });
     expect(ui().requestZoomToLine).toBe(NEW_ID);
     expect(useDataWorkspaceStore.getState().addedLineId).toBeNull();
+  });
+});
+
+describe('Pick start on map now', () => {
+  const pickResult = async (result: Partial<PlacementResult>) => {
+    const placement = ui().placementMode!;
+    await act(async () => {
+      await placement.onComplete?.({ position: { x: 0, y: 0, z: 0 }, snappedToStation: null, ...result });
+    });
+  };
+
+  it('picks a station immediately with zero shots or half-typed rows and preserves drafts on reopen', async () => {
+    // Open with one incomplete shot (missing azimuth/depths) and unanswered start.
+    const view = open({
+      mode: 'survey',
+      form: {
+        drafts: [draft(1, { length: 12 }), draft(2, {})],
+        nextKey: 3,
+      },
+    });
+    expect(create()).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    expect(ui().activeDialog).toBeNull();
+    expect(ui().placementMode).toMatchObject({
+      purpose: 'pick-start',
+      lineData: { name: 'Traverse 51', shots: [] },
+    });
+
+    // Snap to Branch B station 0, which shares canonical station Main / 2 (#12).
+    await pickResult({ snappedToStation: { line_id: 2, station_index: 0 }, position: { x: 10, y: 0, z: 0 } });
+    expect(ui().activeDialog).toBe('import');
+    expect(ui().appMode).toBe('survey');
+
+    // Re-render the reopened dialog with the stored dialogData.
+    view.unmount();
+    render(<ImportDialog />);
+    expect(input()).toHaveValue('Main / 2');
+    expect(screen.getByTestId('new-line-cell-0-length')).toHaveTextContent('12');
+    expect(createLine).not.toHaveBeenCalled();
+    expect(createLineAndMerge).not.toHaveBeenCalled();
+  });
+
+  it('picks a free point on the map via the dropdown option and creates the line at those coordinates', async () => {
+    const view = open({ mode: 'survey' });
+    fireEvent.mouseDown(screen.getByTestId('line-start-field'));
+    fireEvent.click(screen.getByTestId('line-start-pick-map-option'));
+    expect(ui().placementMode).toMatchObject({ purpose: 'pick-start' });
+
+    await pickResult({ position: { x: 42.5, y: -13.25, z: 0 }, snappedToStation: null });
+    view.unmount();
+    render(<ImportDialog />);
+    expect(input()).toHaveValue('Map point (42.50, -13.25 m)');
+    expect(note()).toBe('Starts at (42.50, -13.25 m), joined to nothing. You can move or merge it later.');
+
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBeNull());
+    expect(createLine).toHaveBeenCalledWith(expect.objectContaining({ name: 'Traverse 51' }), null, { x: 42.5, y: -13.25 });
+    expect(createLineAndMerge).not.toHaveBeenCalled();
+  });
+
+  it('clears a picked map point if another copy of the project is loaded', () => {
+    useProjectStore.setState({ projectOpenGeneration: 7 });
+    open({
+      mode: 'survey',
+      form: { start: { kind: 'point', position: { x: 10, y: 20 } }, startGeneration: 7 },
+    });
+    expect(input()).toHaveValue('Map point (10.00, 20.00 m)');
+    expect(create()).toBeEnabled();
+    act(() => useProjectStore.setState({ projectOpenGeneration: 8 }));
+    expect(input()).toHaveValue('');
+    expect(create()).toBeDisabled();
+  });
+
+  it('Escape during pick restores the previous start and drafts intact', () => {
+    const view = open({
+      mode: 'survey',
+      form: {
+        start: { kind: 'station', stationId: 13 },
+        drafts: [draft(1, { length: 7 }), draft(2, {})],
+        nextKey: 3,
+      },
+    });
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    expect(ui().placementMode).toMatchObject({ purpose: 'pick-start' });
+
+    act(() => ui().placementMode!.onCancel!());
+    expect(ui().activeDialog).toBe('import');
+
+    view.unmount();
+    render(<ImportDialog />);
+    expect(input()).toHaveValue('Main / 3');
+    expect(screen.getByTestId('new-line-cell-0-length')).toHaveTextContent('7');
+  });
+
+  it('preserves initialName and initialPeople dirty-state baselines across map-pick round-trips', async () => {
+    useUIStore.setState({
+      appMode: 'survey',
+      activeDialog: 'import',
+      dialogData: {},
+      lastUsedCredit: { surveyors: [{ name: 'Ann Diver' }], explorers: [] },
+    });
+    const view = render(<ImportDialog />);
+    // Edit only the name (shots stay completely blank).
+    fireEvent.change(screen.getByTestId('line-name-input'), { target: { value: 'Custom Passage' } });
+
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    await pickResult({ snappedToStation: { line_id: 1, station_index: 3 }, position: { x: 20, y: 8, z: 0 } });
+
+    view.unmount();
+    const reopened = render(<ImportDialog />);
+    expect(screen.getByTestId('line-name-input')).toHaveValue('Custom Passage');
+    expect(input()).toHaveValue('Main / 3');
+    // Closing must still prompt Unsaved Changes because name differs from original default.
+    fireEvent.click(screen.getByTestId('import-line-dialog-close'));
+    expect(screen.getByTestId('dirty-dialog-discard')).toBeInTheDocument();
+    reopened.unmount();
+
+    // Same for editing only people.
+    useUIStore.setState({
+      appMode: 'survey',
+      activeDialog: 'import',
+      dialogData: {},
+      lastUsedCredit: { surveyors: [], explorers: [] },
+    });
+    const view2 = render(<ImportDialog />);
+    const surveyorsInput = screen.getByTestId('import-line-surveyors-input');
+    fireEvent.change(surveyorsInput, { target: { value: 'Bo Lead' } });
+    fireEvent.keyDown(surveyorsInput, { key: 'Enter' });
+
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    act(() => ui().placementMode!.onCancel!());
+
+    view2.unmount();
+    render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('import-line-dialog-close'));
+    expect(screen.getByTestId('dirty-dialog-discard')).toBeInTheDocument();
+  });
+
+  it('switches from Data to Survey for picking and returns cleanly to Data with the chosen start', async () => {
+    const view = open({ mode: 'data', form: { drafts: [draft(1, {})], nextKey: 2 } });
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    expect(ui().appMode).toBe('survey');
+    expect(ui().placementMode).toMatchObject({ purpose: 'pick-start' });
+
+    await pickResult({ snappedToStation: { line_id: 1, station_index: 3 }, position: { x: 20, y: 8, z: 0 } });
+    expect(ui().appMode).toBe('data');
+    expect(ui().activeDialog).toBe('import');
+
+    view.unmount();
+    const reopened = render(<ImportDialog />);
+    expect(input()).toHaveValue('Main / 3');
+
+    // Escape from Data also returns cleanly to Data with Main / 3 restored.
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    expect(ui().appMode).toBe('survey');
+    act(() => ui().placementMode!.onCancel!());
+    expect(ui().appMode).toBe('data');
+    expect(ui().activeDialog).toBe('import');
+    reopened.unmount();
+    render(<ImportDialog />);
+    expect(input()).toHaveValue('Main / 3');
+  });
+
+  it('joins the exact physical node clicked on a loop-closure end rather than its kept end', async () => {
+    // 3:3 is a loop-closure end displaying Main / 4 (#14) at physical node #33 (depth 4.5 m),
+    // distinct from 1:4 (#14 at depth 2.0 m).
+    const view = open({ mode: 'survey', depthIn: 4.5 });
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    await pickResult({ snappedToStation: { line_id: 3, station_index: 3 }, position: { x: 47, y: 0, z: 0 } });
+
+    view.unmount();
+    render(<ImportDialog />);
+    expect(input()).toHaveValue('Main / 4 (loop end on Downstream sump 1A)');
+    expect(screen.getByTestId('line-start-field')).toHaveTextContent('#14');
+    expect(screen.getByTestId('line-start-depths')).toHaveTextContent('Depths agree: 4.5 m and 4.5 m.');
+
+    fireEvent.click(create());
+    await waitFor(() => expect(ui().activeDialog).toBeNull());
+    expect(createLineAndMerge).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'Traverse 51' }),
+      0,
+      { line_id: 3, station_index: 3 },
+      'Move',
+      null,
+    );
+  });
+
+  it('does not silently downgrade an unresolvable snapped station to a free point', async () => {
+    useUIStore.setState({ toasts: [] });
+    const view = open({
+      mode: 'survey',
+      form: { start: { kind: 'station', stationId: 13 } },
+    });
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    await pickResult({ snappedToStation: { line_id: 999, station_index: 0 }, position: { x: 15, y: 25, z: 0 } });
+
+    expect(ui().activeDialog).toBe('import');
+    expect(ui().toasts.map((toast) => toast.message)).toContain(
+      'That station is no longer available. Pick another start.',
+    );
+    view.unmount();
+    render(<ImportDialog />);
+    // Restores the prior station rather than silently turning the snap into a detached point.
+    expect(input()).toHaveValue('Main / 3');
+    expect(screen.getByTestId('import-line-blocker')).toHaveTextContent(
+      'That station is no longer available. Pick another start.',
+    );
+  });
+
+  it('counts a newly picked station or point as dirty, while a clean cancelled pick stays clean', async () => {
+    // Clean form -> pick on map -> Escape -> still clean (closes with no prompt).
+    useUIStore.setState({ appMode: 'survey', activeDialog: 'import', dialogData: {} });
+    const cleanView = render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    act(() => ui().placementMode!.onCancel!());
+    cleanView.unmount();
+    const afterCancel = render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('import-line-dialog-close'));
+    expect(screen.queryByTestId('dirty-dialog-discard')).toBeNull();
+    expect(ui().activeDialog).toBeNull();
+    afterCancel.unmount();
+
+    // Clean form -> pick a map point -> closing asks Unsaved Changes.
+    useUIStore.setState({ appMode: 'survey', activeDialog: 'import', dialogData: {} });
+    const pointView = render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    await pickResult({ position: { x: 12, y: -4, z: 0 }, snappedToStation: null });
+    pointView.unmount();
+    const afterPoint = render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('import-line-dialog-close'));
+    expect(screen.getByTestId('dirty-dialog-discard')).toBeInTheDocument();
+    afterPoint.unmount();
+
+    // Clean form -> pick a station -> closing asks Unsaved Changes.
+    useUIStore.setState({ appMode: 'survey', activeDialog: 'import', dialogData: {} });
+    const stationView = render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('line-start-pick-map'));
+    await pickResult({ snappedToStation: { line_id: 1, station_index: 3 }, position: { x: 20, y: 8, z: 0 } });
+    stationView.unmount();
+    render(<ImportDialog />);
+    fireEvent.click(screen.getByTestId('import-line-dialog-close'));
+    expect(screen.getByTestId('dirty-dialog-discard')).toBeInTheDocument();
   });
 });
 

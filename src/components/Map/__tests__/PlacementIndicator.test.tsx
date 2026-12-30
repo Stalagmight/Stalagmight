@@ -50,4 +50,22 @@ describe('PlacementIndicator', () => {
     render(<PlacementIndicator placement={placement({ purpose: 'new-line', committing: true, snappedToStation: { line_id: 1, station_index: 3 } })} />);
     expect(text()).toBe('Place Traverse 51: Adding to the project...');
   });
+
+  it('guides immediate start picking and names the snapped station', () => {
+    const { rerender } = render(<PlacementIndicator placement={placement({ purpose: 'pick-start' })} />);
+    expect(text()).toContain('Pick start for Traverse 51: click a station or point on the map.');
+    expect(text()).toContain('Back to the form');
+    expect(text()).not.toContain('placement options');
+
+    rerender(
+      <PlacementIndicator
+        placement={placement({ purpose: 'pick-start', snappedToStation: { line_id: 1, station_index: 3 } })}
+      />,
+    );
+    expect(text()).toContain('click to join Main / 3.');
+    expect(text()).toContain('Back to the form');
+
+    rerender(<PlacementIndicator placement={placement({ purpose: 'pick-start', committing: true })} />);
+    expect(text()).toBe('Pick start for Traverse 51: Returning to the form...');
+  });
 });

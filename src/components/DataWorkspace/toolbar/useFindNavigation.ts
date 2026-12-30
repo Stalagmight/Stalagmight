@@ -1,6 +1,6 @@
 /**
  * Current-match bookkeeping for the find bar: next / previous, scrolling the
- * grid to a match (`requestFocus`), and keeping the current match on the same
+ * grid to a match (`requestFocus`) and pulsing it, and keeping the current match on the same
  * text when the matches are recomputed (typing, edits, filters, replace).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
@@ -24,6 +24,7 @@ import {
   firstFromRow,
   reconcileCurrent,
   rowPositions,
+  sameSpot,
   spotOf,
   type MatchOrder,
   type MatchSpot,
@@ -45,7 +46,7 @@ export function patternKey(s: Pick<SearchState, 'query' | 'matchCase' | 'wholeWo
 export interface FindNavigation {
   next: () => void;
   prev: () => void;
-  /** Scroll the grid to a match without changing the current index. */
+  /** Scroll the grid to a match, and pulse it, without changing the current index. */
   reveal: (m: SearchMatch) => void;
   /** After a replace: on the next matches update (same pattern), select the
    *  match at or after this spot. null cancels it. */
@@ -107,6 +108,7 @@ export function useFindNavigation(
       align: 'center',
       ...(focused ? { takeFocus: false } : {}),
     });
+    useDataWorkspaceStore.getState().pulseFind();
     if (!focused) return;
     // Safety net for a grid that takes focus anyway: hand it back - unless the
     // user has meanwhile moved within the toolbar (Ctrl+H to the replace box).
@@ -166,6 +168,7 @@ export function useFindNavigation(
     if (idx !== st.currentMatch) st.setCurrentMatch(idx);
     const target = view.matches[idx];
     if (target && (patternChanged || anchor)) reveal(target);
+    else if (!target || !previous || !sameSpot(spotOf(target), previous)) st.endFindPulse();
   }, [view.matches, order, reveal, leftAt]);
 
   const go = useCallback(

@@ -85,7 +85,7 @@ interface ToolbarMenuProps {
    *  parts (a search box) stay put. Without it the whole menu scrolls. */
   scrollRef?: RefObject<HTMLElement | null>;
   /** Takes the keyboard the moment the menu shows, so keys typed right after a
-   *  shortcut opened it never reach the table behind. */
+   *  shortcut opened it never reach the table behind. Without it the button does. */
   initialFocus?: RefObject<HTMLElement | null>;
   children: ReactNode | ((close: () => void) => ReactNode);
 }
@@ -129,7 +129,9 @@ export function ToolbarMenu({
   // Before that it is measured hidden, and a hidden element can't take focus.
   const placed = open && style.visibility === 'visible';
   useLayoutEffect(() => {
-    if (placed) initialFocus?.current?.focus({ preventScroll: true });
+    if (!placed) return;
+    // WebKit on a Mac gives a pressed button no focus, so it is set here.
+    (initialFocus ?? btnRef).current?.focus({ preventScroll: true });
   }, [placed, initialFocus]);
   useDismissableLayer({
     open,
@@ -137,6 +139,8 @@ export function ToolbarMenu({
     contains: [btnRef, menuRef],
     // Anchored to a toolbar button that never scrolls: a grid scroll leaves it right.
     survivesUnrelatedScroll: true,
+    exclusive: true,
+    trigger: btnRef,
   });
   useEffect(() => {
     if (!open) return undefined;
@@ -152,7 +156,7 @@ export function ToolbarMenu({
   }, [open, setOpen]);
 
   return (
-    <div className="relative" onMouseDown={(e) => e.stopPropagation()}>
+    <div className="relative">
       <button
         ref={btnRef}
         type="button"
@@ -172,7 +176,7 @@ export function ToolbarMenu({
       </button>
       {/* Menus can extend left over the dock, outside the table's stacking context. */}
       {open && createPortal(
-        <div ref={menuRef} className={scrollRef ? `flex flex-col ${MENU_SURFACE_CLASS}` : MENU_SURFACE_CLASS} style={style} data-dropdown-open data-testid={menuTestId}>
+        <div ref={menuRef} className={scrollRef ? `flex flex-col ${MENU_SURFACE_CLASS}` : MENU_SURFACE_CLASS} style={style} data-dropdown-open data-data-workspace-portal data-testid={menuTestId}>
           {typeof children === 'function' ? children(close) : children}
         </div>,
         document.body,

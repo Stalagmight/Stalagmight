@@ -89,6 +89,10 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   search: SearchState;
   /** Index into the current view's `matches` (-1 = none). */
   currentMatch: number;
+  /** Set for a moment each time the find moves to a match, so that match pulses;
+   *  a new number starts the pulse again. Dropped once the pulse has run: a
+   *  match scrolled back into view is drawn anew and must not replay it. */
+  findPulse: number | null;
   /** The find as it stood when Data was left: its pattern and the match it was
    *  on (an edit made elsewhere gives that match another index). */
   findLeftAt: { pattern: string; spot: MatchSpot | null } | null;
@@ -156,6 +160,10 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   setSearch: (patch: Partial<SearchState>) => void;
   setCurrentMatch: (index: number) => void;
   closeSearch: () => void;
+  /** Pulse the match the find is on. */
+  pulseFind: () => void;
+  /** The find is on another match, which it did not move to. */
+  endFindPulse: () => void;
   // navigation
   setActiveRowKey: (key: string | null) => void;
   setGridReturn: (at: GridReturn | null) => void;
@@ -178,6 +186,19 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
 
 let focusNonce = 0;
 
+/** How long a find pulse stays set, from the first frame that shows it: the
+ *  animation (`dw-find-pulse-*` in DataWorkspace.css) and a little more. */
+export const FIND_PULSE_MS = 700;
+let findPulseNonce = 0;
+let findPulseFrame = 0;
+let findPulseTimer: ReturnType<typeof setTimeout> | undefined;
+function cancelFindPulse(): void {
+  // None asked for yet: the store also runs where there are no frames.
+  if (findPulseFrame !== 0) cancelAnimationFrame(findPulseFrame);
+  findPulseFrame = 0;
+  clearTimeout(findPulseTimer);
+}
+
 export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   ...DEFAULT_VIEW,
   viewLoaded: false,
@@ -186,6 +207,7 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   collapsedLines: [],
   search: EMPTY_SEARCH,
   currentMatch: -1,
+  findPulse: null,
   findLeftAt: null,
   filterRun: 0,
   sortRun: 0,
@@ -240,7 +262,23 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
 
   setSearch: (patch) => set((s) => ({ search: { ...s.search, ...patch } })),
   setCurrentMatch: (currentMatch) => set({ currentMatch }),
-  closeSearch: () => set((s) => ({ search: { ...s.search, open: false, replaceOpen: false }, currentMatch: -1 })),
+  closeSearch: () => {
+    cancelFindPulse();
+    set((s) => ({ search: { ...s.search, open: false, replaceOpen: false }, currentMatch: -1, findPulse: null }));
+  },
+  pulseFind: () => {
+    cancelFindPulse();
+    set({ findPulse: ++findPulseNonce });
+    // Not from now: drawing a row far down the table can take a good part of
+    // the pulse, which would then be cut short.
+    findPulseFrame = requestAnimationFrame(() => {
+      findPulseTimer = setTimeout(() => set({ findPulse: null }), FIND_PULSE_MS);
+    });
+  },
+  endFindPulse: () => {
+    cancelFindPulse();
+    set({ findPulse: null });
+  },
 
   setActiveRowKey: (activeRowKey) => set({ activeRowKey }),
   setGridReturn: (gridReturn) => set({ gridReturn }),
@@ -263,13 +301,15 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   setMapFollow: (mapFollow) => set({ mapFollow }),
   setReturnToData: (returnToData) => set({ returnToData }),
   setStagedPaste: (stagedPaste) => set({ stagedPaste }),
-  resetForProject: () =>
+  resetForProject: () => {
+    cancelFindPulse();
     set({
       filters: EMPTY_FILTERS,
       sort: null,
       collapsedLines: [],
       search: EMPTY_SEARCH,
       currentMatch: -1,
+      findPulse: null,
       findLeftAt: null,
       applied: null,
       activeRowKey: null,
@@ -283,5 +323,6 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
       addedLineId: null,
       returnToData: null,
       stagedPaste: null,
-    }),
+    });
+  },
 }));

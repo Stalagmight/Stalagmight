@@ -50,13 +50,19 @@ The surveyors, explorers and survey date go on every shot you enter here.
 14. **Comment**
 15. **Cancel**: same as 1.
 16. **Create Line** (or **Ctrl+Enter**): creates the line. It reads **Place on
-    map...** when **Starts at** is **Choose on the map...**.
+    map...** when **Starts at** is **Place line on map after entering shots...**.
 
 ## Where the line starts
 
 The first line of a project has nothing to join, so **Starts at** is already
-**Map center**. For any later line, choose one of:
+**Map center**. For any later line, **Starts at** begins empty in both Survey
+and Data. Choose one of:
 
+- **Pick start on map now...** (or click the crosshair button beside **Starts
+  at**): jumps straight to the map, even before you enter any shots. Click an
+  existing station to join it, or click open space to record that map point, and
+  the dialog reopens with your start filled in and your drafts kept. Press
+  **Esc** or right-click to return without changing the start.
 - **A station**, which the new line joins. Type its name (`12`), its line
   (`Traverse 23`), both (`23:12` or `Traverse 23 / 12`) or its Station ID
   (`#512`), then pick it with the arrow keys and **Enter**, or click it. Each
@@ -64,8 +70,8 @@ The first line of a project has nothing to join, so **Starts at** is already
   first **Depth In**.
 - **Not joined - near the map center**: the line stands on its own, close to the
   middle of the map. Move or merge it later.
-- **Choose on the map...**: click the spot in
-  [placement mode](placement-mode.md).
+- **Place line on map after entering shots...**: enter your shots first, then
+  position the finished line preview in [placement mode](placement-mode.md).
 
 When you pick a station, the dialog compares its depth with your first **Depth
 In**. A difference does not stop you, since two dives can read different depths,

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, type RefObject } from 'react';
+import { isInside, openExclusiveLayer } from './exclusiveLayers';
 
 interface UseDismissableLayerOptions {
   /** Whether the layer is currently open (listeners attach only while open). */
@@ -33,6 +34,18 @@ interface UseDismissableLayerOptions {
    * that should therefore survive a scroll of an unrelated scroller.
    */
   survivesUnrelatedScroll?: boolean;
+  /**
+   * Never share the screen with another exclusive layer: opening this one, by
+   * mouse, key or shortcut, dismisses the others, and theirs dismisses this one.
+   * A layer that holds this one's `trigger` is its host and stays.
+   *
+   * Leave it off for a panel that is meant to stay (pinned to the map) and for an
+   * editor whose dismissal commits.
+   */
+  exclusive?: boolean;
+  /** The control that opens the layer: what makes the layer around it a host.
+   *  Omit it for a menu pinned to the cursor. Read only with `exclusive`. */
+  trigger?: RefObject<HTMLElement | null>;
 }
 
 /**
@@ -55,6 +68,8 @@ export function useDismissableLayer({
   scrollSafe,
   anchorScope,
   survivesUnrelatedScroll = false,
+  exclusive = false,
+  trigger,
 }: UseDismissableLayerOptions): void {
   const onDismissRef = useRef(onDismiss);
   onDismissRef.current = onDismiss;
@@ -66,33 +81,17 @@ export function useDismissableLayer({
   anchorScopeRef.current = anchorScope;
   const survivesRef = useRef(survivesUnrelatedScroll);
   survivesRef.current = survivesUnrelatedScroll;
+  const triggerRef = useRef(trigger);
+  triggerRef.current = trigger;
+
+  // Before paint, so the layer it replaces is never seen beside it.
+  useLayoutEffect(() => {
+    if (!open || !exclusive) return undefined;
+    return openExclusiveLayer({ contains: containsRef, trigger: triggerRef, dismiss: () => onDismissRef.current() });
+  }, [open, exclusive]);
 
   useEffect(() => {
     if (!open) return undefined;
-    // A `Select` nested inside this layer (e.g. one of its menu rows) portals its
-    // own dropdown to `document.body`, so it is never a DOM descendant of `contains`
-    // even though it is visually and logically part of this layer's content.
-    // Without this, picking an option in a nested Select fires this layer's outside-
-    // mousedown check first (mousedown precedes click) and dismisses the HOST layer
-    // before the Select's own onChange can even land - the host (and the Select
-    // inside it) unmounts out from under the click (#462).
-    //
-    // Resolve the listbox back to the combobox that owns it (via `aria-controls`,
-    // which `Select` sets to the listbox's id whenever it's open) and test THAT
-    // element against `contains`, rather than treating any `role="listbox"` as
-    // inside unconditionally - other, unrelated listboxes exist in the app (e.g.
-    // SectionsPanel's own `role="listbox"` line list), and accepting all of them
-    // would suppress a legitimate outside-click dismiss for every open layer.
-    const isInside = (refs: Array<RefObject<HTMLElement | null>>, node: Node | null) => {
-      if (node === null) return false;
-      if (refs.some((r) => r.current?.contains(node))) return true;
-      if (!(node instanceof Element)) return false;
-      const listbox = node.closest('[role="listbox"]');
-      if (listbox === null || !listbox.id) return false;
-      const owner = document.querySelector(`[aria-controls="${listbox.id}"]`);
-      return owner !== null && refs.some((r) => r.current?.contains(owner));
-    };
-
     const onMouseDown = (e: MouseEvent) => {
       if (!isInside(containsRef.current, e.target as Node)) onDismissRef.current();
     };

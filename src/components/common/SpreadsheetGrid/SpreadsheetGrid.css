@@ -108,13 +108,15 @@
   --sg-l-sel: var(--sg-blue-fill);
 }
 /* A cell holding a find match (the only cue on custom-render cells, which
-   cannot draw <mark>s), and the stronger look of the focused one. */
+   cannot draw <mark>s), and the stronger look of the focused one. Each focused
+   look names its ring, for a host that animates it. */
 .sg-grid .sg-cell.sg-cell-match {
   --sg-l-match: var(--cc-warning-10);
 }
 .sg-grid .sg-cell.sg-cell-match-current {
   --sg-l-match: var(--cc-warning-20);
-  box-shadow: inset 0 0 0 1px var(--cc-warning);
+  --sg-match-ring: inset 0 0 0 1px var(--cc-warning);
+  box-shadow: var(--sg-match-ring);
 }
 /* A custom-render cell holds its match where no <mark> can show it (inside a
    chip, an icon): outline the whole cell in the mark colour, 2px so it reads
@@ -123,7 +125,8 @@
   box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--cc-warning) 60%, transparent);
 }
 .sg-grid .sg-cell.sg-cell-match-outline.sg-cell-match-current {
-  box-shadow: inset 0 0 0 2px var(--cc-warning-text);
+  --sg-match-ring: inset 0 0 0 2px var(--cc-warning-text);
+  box-shadow: var(--sg-match-ring);
 }
 /* -20, not -30: on the darker themes (one_dark, nord) -30 drops the text
    contrast under 4:1. The focused match is solid, in the AA text tone. */
@@ -136,7 +139,8 @@
 .sg-grid mark.sg-mark-current {
   background: var(--cc-warning-text);
   color: var(--cc-panel);
-  box-shadow: 0 0 0 1px var(--cc-warning-text);
+  --sg-match-ring: 0 0 0 1px var(--cc-warning-text);
+  box-shadow: var(--sg-match-ring);
 }
 
 /* Frozen rows (host-locked) carry a warning tint. */

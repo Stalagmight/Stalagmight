@@ -1,0 +1,47 @@
+/* The slot measures the map space above the scale bar. The card alone
+   accepts pointer events so the rest of the map stays interactive. */
+.issue-legend-card {
+  padding: 4px 8px;
+}
+
+.issue-legend-card[data-ramp="false"] .issue-legend-meanings {
+  width: min(180px, 100cqw - 18px);
+}
+
+.issue-legend-card[data-ramp="true"] {
+  width: 180px;
+  padding: 8px;
+}
+
+.issue-legend-ramp {
+  height: 90px;
+}
+
+/* Keep the last row clear of the buttons at the 200px minimum map height. */
+@container (height < 190px) {
+  .issue-legend-meanings {
+    line-height: 1.25;
+  }
+}
+
+/* On short maps with room across, put the key beside the ramp. */
+@container (height < 285px) and (width >= 364px) {
+  .issue-legend-card[data-ramp="true"] {
+    display: grid;
+    grid-template-columns: 162px;
+    grid-template-rows: 28px 90px;
+    width: auto;
+  }
+
+  .issue-legend-card[data-ramp="true"] .issue-legend-meanings {
+    grid-area: 1 / 2 / 3 / 3;
+    width: 180px;
+  }
+}
+
+/* On a short, narrow map reserve at least two rows for the scrolling key. */
+@container (height < 190px) and (width < 364px) {
+  .issue-legend-ramp {
+    height: clamp(46px, 100cqh - 96px, 90px);
+  }
+}

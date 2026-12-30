@@ -214,12 +214,13 @@ const DATA_TABLE_ALLOWED_SHORTCUTS: Set<ShortcutAction> = new Set([
 
 /**
  * Whether a key pressed now is aimed at Data's table rather than the map: in
- * Data with the map pane closed, or with focus inside the Data workspace.
+ * Data with the map pane closed, or with focus inside the Data workspace or one
+ * of its menus, which are drawn in the document body.
  */
 export function dataTableOwnsKeys(target: EventTarget | null): boolean {
   if (useUIStore.getState().appMode !== 'data') return false;
   if (!useDataWorkspaceStore.getState().mapPaneOpen) return true;
-  return target instanceof Element && target.closest('[data-testid="data-workspace"]') !== null;
+  return target instanceof Element && target.closest('[data-testid="data-workspace"], [data-data-workspace-portal]') !== null;
 }
 
 /**

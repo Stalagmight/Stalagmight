@@ -58,11 +58,9 @@ export function DistanceLegend({ max, visible, colorScale = null, embedded = fal
   return (
     <div
       data-testid="distance-legend"
-      className="distance-legend"
+      className="distance-legend map-legend-card"
       style={{
         ...(embedded ? {} : { position: 'absolute' as const, bottom: 50, left: 10, zIndex: 1 }),
-        background: textHaloAlt,
-        borderRadius: 4,
         padding: 8,
         display: 'flex',
         flexDirection: 'column',

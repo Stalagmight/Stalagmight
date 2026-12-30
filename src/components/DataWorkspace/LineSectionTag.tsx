@@ -111,8 +111,22 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
   const style = useAnchoredFixedMenu(true, trigger, menu, {
     align: 'right', gap: 4, width: 244, maxHeightCap: 350, scrollRef: list, remeasureKey: query,
   });
-  useDismissableLayer({ open: true, onDismiss: close, contains: [trigger, menu] });
+  useDismissableLayer({ open: true, onDismiss: close, contains: [trigger, menu], exclusive: true, trigger });
 
+  // The row went from under the open menu (a find hid it, the table emptied): it
+  // must not open again with the row. Asked a moment later, as StrictMode takes
+  // the menu down and puts it back at once.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      queueMicrotask(() => {
+        const { sectionMenu, setSectionMenu } = useDataWorkspaceStore.getState();
+        if (!mounted.current && sectionMenu?.lineId === lineId) setSectionMenu(null);
+      });
+    };
+  }, [lineId]);
   useEffect(() => {
     if (style.visibility === 'visible') input.current?.focus({ preventScroll: true });
   }, [style.visibility]);
@@ -149,6 +163,7 @@ function SectionMenu({ ctx, lineId, current, label, trigger, close }: MenuProps)
     <div
       ref={menu}
       data-dropdown-open
+      data-data-workspace-portal
       data-testid="data-section-menu"
       style={style}
       className="dw-section-menu flex flex-col overflow-hidden rounded-md border border-border bg-panel text-xs text-text-primary shadow-xl"

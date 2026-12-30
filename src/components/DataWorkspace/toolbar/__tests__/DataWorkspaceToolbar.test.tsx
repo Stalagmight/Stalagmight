@@ -16,7 +16,7 @@ vi.mock('../../../../hooks/useEditingBlocked', () => ({
   useEditingBlocked: () => false,
 }));
 
-import { useDataWorkspaceStore } from '../../store';
+import { FIND_PULSE_MS, useDataWorkspaceStore } from '../../store';
 import { DATA_COLUMNS, DATA_DEFAULT_HIDDEN } from '../../columnsMeta';
 import type { DataColumnKey } from '../../types';
 import { useUIStore } from '../../../../store/uiStore';
@@ -26,6 +26,7 @@ import { DATA_PASTE_ID, setHeldPaste } from '../../../../store/pastePreviewStore
 import { openPastePreview } from '../../../common/SpreadsheetGrid/pastePreview';
 import { Harness, makeModel, resetStore, LINES } from './harness';
 import { linesOnly } from '../../model/lineScope';
+import { QUERY_DEBOUNCE_MS } from '../useQueryDraft';
 
 const store = () => useDataWorkspaceStore.getState();
 const executeBatch = vi.fn(async () => ({ success: true, warnings: [], error: null, line_ids: [] }));
@@ -55,6 +56,12 @@ async function typeQuery(text: string) {
   return input as HTMLInputElement;
 }
 
+/** A match mode's checkbox, in the options menu (opened if it is not). */
+function modeBox(mode: string) {
+  if (!screen.queryByTestId('data-find-options-menu')) fireEvent.click(screen.getByTestId('data-find-options'));
+  return screen.getByTestId(`data-find-${mode}`);
+}
+
 describe('find box', () => {
   it('debounces the query, then counts the matches and selects the first', async () => {
     renderToolbar();
@@ -73,26 +80,162 @@ describe('find box', () => {
     renderToolbar();
     await typeQuery('zzz');
     expect(screen.getByTestId('data-find-count')).toHaveTextContent('No results');
-    fireEvent.click(screen.getByTestId('data-find-regex'));
+    fireEvent.click(modeBox('regex'));
     await typeQuery('su(mp');
     expect(screen.getByTestId('data-find-error')).toHaveTextContent('Invalid pattern');
   });
 
-  it('toggles match case / whole word / regex by click and Alt+C/W/R', async () => {
+  it('has no controls for the options themselves until one is on', () => {
+    renderToolbar();
+    const box = within(screen.getByTestId('data-find'));
+    expect(box.getAllByRole('button').map((b) => b.dataset.testid)).toEqual(['data-find-prev', 'data-find-next', 'data-find-options']);
+    expect(screen.getByTestId('data-find-options')).not.toHaveAttribute('data-active');
+  });
+
+  it('toggles match case / whole word / regex in the options menu and by Alt+C/W/R', async () => {
     renderToolbar();
     const input = await typeQuery('Sump');
     await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('of 3'));
-    const caseBtn = screen.getByTestId('data-find-match-case');
-    fireEvent.click(caseBtn);
-    expect(caseBtn).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(modeBox('match-case'));
+    expect(modeBox('match-case')).toBeChecked();
+    expect(screen.getByTestId('data-find-options')).toHaveAttribute('data-active', 'true');
     await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1'));
     fireEvent.keyDown(input, { key: 'c', code: 'KeyC', altKey: true });
     expect(store().search.matchCase).toBe(false);
     fireEvent.keyDown(input, { key: 'w', code: 'KeyW', altKey: true });
     expect(store().search.wholeWord).toBe(true);
-    expect(screen.getByTestId('data-find-whole-word')).toHaveAttribute('aria-pressed', 'true');
-    fireEvent.keyDown(input, { key: 'r', code: 'KeyR', altKey: true });
+    expect(modeBox('whole-word')).toBeChecked();
+    // macOS types another character with Option held.
+    fireEvent.keyDown(input, { key: '\u00ae', code: 'KeyR', altKey: true });
     expect(store().search.regex).toBe(true);
+    // AltGr is Ctrl+Alt on Windows: it types, it does not toggle.
+    fireEvent.keyDown(input, { key: 'r', code: 'KeyR', altKey: true, ctrlKey: true });
+    expect(store().search.regex).toBe(true);
+  });
+
+  it('the Alt shortcuts also work from inside the options menu', async () => {
+    renderToolbar();
+    await typeQuery('sump');
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    const menu = screen.getByTestId('data-find-options-menu');
+    await waitFor(() => expect(menu).toContainElement(document.activeElement as HTMLElement));
+    fireEvent.keyDown(document.activeElement!, { key: 'w', code: 'KeyW', altKey: true });
+    expect(store().search.wholeWord).toBe(true);
+    fireEvent.keyDown(within(menu).getByTestId('data-find-rows-all'), { key: 'c', code: 'KeyC', altKey: true });
+    expect(store().search.matchCase).toBe(true);
+    expect(menu).toBeInTheDocument();
+  });
+
+  it('a mode that is on has a badge that says so and turns it off', async () => {
+    renderToolbar();
+    const input = await typeQuery('SUMP');
+    fireEvent.keyDown(input, { key: 'c', code: 'KeyC', altKey: true });
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('No results'));
+    const badge = screen.getByTestId('data-find-badge-match-case');
+    expect(badge).toHaveTextContent('Aa');
+    expect(badge).toHaveAccessibleName('Match case is on. Click to turn it off (Alt+C)');
+    expect(screen.queryByTestId('data-find-badge-regex')).toBeNull();
+    act(() => badge.focus());
+    fireEvent.click(badge);
+    expect(store().search.matchCase).toBe(false);
+    expect(screen.queryByTestId('data-find-badge-match-case')).toBeNull();
+    expect(input).toHaveFocus();
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('of 3'));
+  });
+
+  it('the Alt shortcuts work from the replace box', async () => {
+    renderToolbar();
+    await typeQuery('sump');
+    act(() => store().setSearch({ replaceOpen: true }));
+    const replace = screen.getByTestId('data-replace-input');
+    act(() => replace.focus());
+    fireEvent.keyDown(replace, { key: 'r', code: 'KeyR', altKey: true });
+    expect(store().search.regex).toBe(true);
+    expect(replace).toHaveFocus();
+  });
+
+  it('turning a mode off by its shortcut on its own badge keeps the keyboard in the box', async () => {
+    renderToolbar();
+    const input = await typeQuery('sump');
+    act(() => store().setSearch({ matchCase: true, regex: true }));
+    const badge = screen.getByTestId('data-find-badge-match-case');
+    act(() => badge.focus());
+    // Another mode's shortcut leaves this badge, and the focus on it, alone.
+    fireEvent.keyDown(badge, { key: 'r', code: 'KeyR', altKey: true });
+    expect(badge).toHaveFocus();
+    fireEvent.keyDown(badge, { key: 'c', code: 'KeyC', altKey: true });
+    expect(screen.queryByTestId('data-find-badge-match-case')).toBeNull();
+    expect(input).toHaveFocus();
+  });
+
+  it('keys of an IME composition are not commands', async () => {
+    renderToolbar();
+    const input = await typeQuery('sump');
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    fireEvent.keyDown(input, { key: 'c', code: 'KeyC', altKey: true, isComposing: true });
+    fireEvent.keyDown(input, { key: 'Process', code: 'KeyC', altKey: true, keyCode: 229 });
+    expect(store().search.matchCase).toBe(false);
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    expect(input.value).toBe('sump');
+    expect(store().search.open).toBe(true);
+  });
+
+  it('Escape closes an open options menu before it clears or closes find', async () => {
+    renderToolbar();
+    const input = await typeQuery('sump');
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.queryByTestId('data-find-options-menu')).toBeNull();
+    expect(input.value).toBe('sump');
+    // From inside the menu too; the button that opened it has the keyboard again.
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    fireEvent.keyDown(screen.getByTestId('data-find-only-matching'), { key: 'Escape' });
+    expect(screen.queryByTestId('data-find-options-menu')).toBeNull();
+    expect(screen.getByTestId('data-find-options')).toHaveFocus();
+    expect(store().search).toMatchObject({ open: true, query: 'sump' });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input.value).toBe('');
+    expect(store().search.open).toBe(true);
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(store().search.open).toBe(false);
+  });
+
+  it('Replace... in the menu opens the replace box, Hide replace closes it', async () => {
+    renderToolbar();
+    const input = await typeQuery('sump');
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    expect(screen.getByTestId('data-find-replace-toggle')).toHaveTextContent('Replace...Ctrl+H');
+    fireEvent.click(screen.getByTestId('data-find-replace-toggle'));
+    // The menu would cover the box.
+    expect(screen.queryByTestId('data-find-options-menu')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('data-replace-input')).toHaveFocus());
+    expect(screen.getByTestId('data-find-options')).toHaveAttribute('data-active', 'true');
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    expect(screen.getByTestId('data-find-replace-toggle')).toHaveTextContent('Hide replace');
+    fireEvent.click(screen.getByTestId('data-find-replace-toggle'));
+    expect(screen.queryByTestId('data-replace-row')).toBeNull();
+    expect(input).toHaveFocus();
+    expect(store().search).toMatchObject({ open: true, query: 'sump' });
+  });
+
+  it('Ctrl+H right after typing goes to the replace box, not back over the query', async () => {
+    renderToolbar();
+    const input = screen.getByTestId('data-find-input');
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'sump' } });
+    expect(store().search.query).toBe('');
+    fireEvent.keyDown(input, { key: 'h', code: 'KeyH', ctrlKey: true });
+    expect(store().search.query).toBe('sump');
+    await waitFor(() => expect(screen.getByTestId('data-replace-input')).toHaveFocus());
+  });
+
+  it('Ctrl+H closes the options menu over the replace box it opens', async () => {
+    renderToolbar();
+    await typeQuery('sump');
+    fireEvent.click(screen.getByTestId('data-find-options'));
+    fireEvent.keyDown(document.body, { key: 'h', code: 'KeyH', ctrlKey: true });
+    expect(screen.queryByTestId('data-find-options-menu')).toBeNull();
+    await waitFor(() => expect(screen.getByTestId('data-replace-input')).toHaveFocus());
   });
 
   it('Enter / Shift+Enter and the buttons move through the matches, wrapping', async () => {
@@ -136,6 +279,35 @@ describe('find box', () => {
     expect(store().search.open).toBe(false);
   });
 
+  it('a query emptied by hand and closed on is empty when find opens again', async () => {
+    renderToolbar();
+    const input = await typeQuery('s');
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(store().search).toMatchObject({ open: false, query: '' });
+  });
+
+  it('leaving the box applies what was typed', () => {
+    renderToolbar();
+    const input = screen.getByTestId('data-find-input') as HTMLInputElement;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'sump' } });
+    act(() => input.blur());
+    expect(store().search.query).toBe('sump');
+  });
+
+  it('another project drops what was still being typed', () => {
+    vi.useFakeTimers();
+    renderToolbar();
+    const input = screen.getByTestId('data-find-input') as HTMLInputElement;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: 'sump' } });
+    act(() => store().resetForProject());
+    act(() => void vi.advanceTimersByTime(500));
+    expect(store().search).toMatchObject({ open: false, query: '' });
+    expect(input.value).toBe('');
+  });
+
   it('Escape clears the query, then closes find', async () => {
     renderToolbar();
     const input = await typeQuery('sump');
@@ -171,6 +343,86 @@ describe('find box', () => {
   });
 });
 
+describe('find pulse', () => {
+  it('fires on a new pattern and on every step, also onto the same match', async () => {
+    renderToolbar();
+    expect(store().findPulse).toBeNull();
+    const input = await typeQuery('one');
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1'));
+    const typed = store().findPulse!;
+    expect(typed).not.toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(store().currentMatch).toBe(0);
+    expect(store().findPulse).toBe(typed + 1);
+    fireEvent.click(screen.getByTestId('data-find-prev'));
+    expect(store().findPulse).toBe(typed + 2);
+  });
+
+  /** Type and let the debounce run out, on fake timers. */
+  const typeNow = (text: string) => {
+    const input = screen.getByTestId('data-find-input') as HTMLInputElement;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: text } });
+    act(() => void vi.advanceTimersByTime(QUERY_DEBOUNCE_MS));
+    return input;
+  };
+
+  it('ends by itself, a full pulse after the last step', () => {
+    vi.useFakeTimers();
+    renderToolbar();
+    const input = typeNow('sump');
+    expect(store().findPulse).not.toBeNull();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    act(() => void vi.advanceTimersByTime(FIND_PULSE_MS - 100));
+    fireEvent.keyDown(input, { key: 'Enter' });
+    act(() => void vi.advanceTimersByTime(FIND_PULSE_MS - 100));
+    expect(store().findPulse).not.toBeNull();
+    act(() => void vi.advanceTimersByTime(150));
+    expect(store().findPulse).toBeNull();
+    expect(store().currentMatch).toBe(2);
+  });
+
+  it.each([
+    ['closing find', () => store().closeSearch()],
+    ['another project', () => store().resetForProject()],
+  ])('ends with %s, whose own next pulse then runs in full', (_what, end) => {
+    vi.useFakeTimers();
+    renderToolbar();
+    typeNow('sump');
+    act(() => void vi.advanceTimersByTime(FIND_PULSE_MS - 100));
+    act(end);
+    expect(store().findPulse).toBeNull();
+    act(() => store().pulseFind());
+    act(() => void vi.advanceTimersByTime(200));
+    expect(store().findPulse).not.toBeNull();
+  });
+
+  it('ends when a filter takes the match away, and goes on when the match stays', () => {
+    vi.useFakeTimers();
+    renderToolbar();
+    typeNow('sump');
+    const running = store().findPulse;
+    // Main's first shot, the current match, is still there.
+    act(() => store().setFilters({ rowTypes: 'shots' }));
+    expect(store().findPulse).toBe(running);
+    act(() => store().setFilters({ scope: linesOnly([2]) }));
+    expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1');
+    expect(store().findPulse).toBeNull();
+  });
+
+  it('does not fire when an edit or a filter only recomputes the matches', async () => {
+    const { rerender } = renderToolbar();
+    await typeQuery('sump');
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 3'));
+    act(() => useDataWorkspaceStore.setState({ findPulse: null }));
+    rerender(<Harness model={makeModel({}, [LINES[0]!, { ...LINES[1]!, shots: [{ length: 12, comment: 'dry' }, { length: 50 }] }])} />);
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 2'));
+    act(() => store().setFilters({ rowTypes: 'shots' }));
+    await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 1'));
+    expect(store().findPulse).toBeNull();
+  });
+});
+
 describe('replace', () => {
   it('Replace all asks first with exact counts, then runs ONE batch and toasts a summary', async () => {
     renderToolbar({ frozen: ['1:0'] });
@@ -186,6 +438,42 @@ describe('replace', () => {
     await waitFor(() =>
       expect(useUIStore.getState().toasts.map((x) => x.message)).toContain('Replaced 3'),
     );
+  });
+
+  it('Enter in the replace box right after a new query replaces its match, never the one before', async () => {
+    vi.useFakeTimers();
+    renderToolbar();
+    act(() => store().setSearch({ replacement: 'X' }));
+    const input = screen.getByTestId('data-find-input') as HTMLInputElement;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'sump' } });
+    act(() => void vi.advanceTimersByTime(QUERY_DEBOUNCE_MS));
+    expect(screen.getByTestId('data-find-count')).toHaveTextContent('1 of 3');
+
+    const openReplaceAndEnter = async () => {
+      fireEvent.keyDown(input, { key: 'h', code: 'KeyH', ctrlKey: true });
+      await act(async () => void fireEvent.keyDown(screen.getByTestId('data-replace-input'), { key: 'Enter' }));
+    };
+    // Nothing to replace: not the "sump" that was current until now.
+    fireEvent.change(input, { target: { value: 'zzz' } });
+    await openReplaceAndEnter();
+    expect(executeBatch).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'dry' } });
+    await openReplaceAndEnter();
+    expect(executeBatch).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(buildEditCommands).mock.calls.map(([edits]) => edits.map((e) => e.value))).toEqual([['X']]);
+  });
+
+  it('Escape in the replace box opened right after typing closes find for good', () => {
+    vi.useFakeTimers();
+    renderToolbar();
+    const input = screen.getByTestId('data-find-input') as HTMLInputElement;
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: 'sump' } });
+    fireEvent.keyDown(input, { key: 'h', code: 'KeyH', ctrlKey: true });
+    fireEvent.keyDown(screen.getByTestId('data-replace-input'), { key: 'Escape' });
+    act(() => void vi.advanceTimersByTime(QUERY_DEBOUNCE_MS * 4));
+    expect(store().search).toMatchObject({ open: false, replaceOpen: false });
   });
 
   it('waits while Data holds a paste, and says what to finish first', async () => {
@@ -212,7 +500,7 @@ describe('replace', () => {
     await waitFor(() => expect(screen.getByTestId('data-find-count')).toHaveTextContent('of 3'));
     fireEvent.click(screen.getByTestId('data-replace-all'));
     expect(screen.getByTestId('data-replace-confirm')).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId('data-find-match-case'));
+    fireEvent.click(modeBox('match-case'));
     await waitFor(() => expect(screen.queryByTestId('data-replace-confirm')).toBeNull());
     expect(executeBatch).not.toHaveBeenCalled();
   });
@@ -611,6 +899,79 @@ describe('filters, chips and menus', () => {
     fireEvent.click(btn);
     expect(store().mapPaneOpen).toBe(true);
     expect(btn).toHaveAttribute('aria-pressed', 'true');
+  });
+});
+
+describe('one menu at a time', () => {
+  const MENUS = ['data-lines', 'data-columns', 'data-tint', 'data-filter', 'data-view', 'data-find-options'];
+  const triggerOf = (menu: string) => screen.getByTestId(menu === 'data-find-options' ? menu : `${menu}-button`);
+  const openMenus = () => MENUS.filter((m) => screen.queryByTestId(`${m}-menu`) !== null);
+  /** A whole press, as a mouse makes it: the outside-press listener sees it too. */
+  const press = (el: HTMLElement) => {
+    fireEvent.mouseDown(el);
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  };
+
+  // jsdom has no scrollIntoView.
+  beforeEach(() => void (Element.prototype.scrollIntoView = vi.fn()));
+
+  it.each([
+    ['mouse', press],
+    // Enter and Space on a button arrive as a click with no press before it.
+    ['keyboard', (el: HTMLElement) => fireEvent.click(el)],
+  ])('each menu replaces the one before, and its own button closes it (%s)', (_, activate) => {
+    renderToolbar();
+    for (const menu of [...MENUS, ...[...MENUS].reverse()]) {
+      if (openMenus()[0] !== menu) activate(triggerOf(menu));
+      expect(openMenus()).toEqual([menu]);
+    }
+    activate(triggerOf(MENUS[0]!));
+    expect(openMenus()).toEqual([]);
+    activate(triggerOf(MENUS[0]!));
+    expect(openMenus()).toEqual([MENUS[0]]);
+  });
+
+  it.each([
+    ['mouse', press],
+    ['keyboard', (el: HTMLElement) => fireEvent.click(el)],
+  ])('Filter keeps its place under its own lists, one of them at a time (%s)', (_, activate) => {
+    renderToolbar();
+    activate(triggerOf('data-filter'));
+    activate(screen.getByTestId('data-filter-add-column'));
+    const search = screen.getByTestId('data-filter-add-column-search');
+    activate(search);
+    fireEvent.change(search, { target: { value: 'dep' } });
+    expect(search).toBeInTheDocument();
+    expect(openMenus()).toEqual(['data-filter']);
+
+    activate(screen.getByTestId('data-filter-add-op'));
+    expect(screen.queryByTestId('data-filter-add-column-search')).toBeNull();
+    expect(screen.getByTestId('data-filter-add-op-listbox')).toBeInTheDocument();
+    expect(openMenus()).toEqual(['data-filter']);
+
+    activate(triggerOf('data-columns'));
+    expect(screen.queryByTestId('data-filter-add-op-listbox')).toBeNull();
+    expect(openMenus()).toEqual(['data-columns']);
+  });
+
+  it('a press beside the list, in the Filter menu, closes only the list', () => {
+    renderToolbar();
+    press(triggerOf('data-filter'));
+    press(screen.getByTestId('data-filter-add-column'));
+    press(screen.getByTestId('data-filter-builder'));
+    expect(screen.queryByTestId('data-filter-add-column-search')).toBeNull();
+    expect(openMenus()).toEqual(['data-filter']);
+  });
+
+  it('a pick in the searched Column list lands, and leaves Filter open', () => {
+    renderToolbar();
+    press(triggerOf('data-filter'));
+    press(screen.getByTestId('data-filter-add-column'));
+    press(screen.getByTestId('data-filter-add-column-option-comment'));
+    expect(screen.getByTestId('data-filter-add-column')).toHaveTextContent('Comment');
+    expect(screen.queryByTestId('data-filter-add-column-listbox')).toBeNull();
+    expect(openMenus()).toEqual(['data-filter']);
   });
 });
 

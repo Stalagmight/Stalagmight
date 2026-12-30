@@ -21,9 +21,9 @@ import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { useProse } from '../../hooks/useProse';
 import { formatFixed } from '../../i18n/format';
 import { compareStartDepth, type LineStart } from '../../utils/newLineStart';
-import { searchStations, type StationEntry, type StationIndex } from '../../utils/stationSearch';
+import { searchStations, stationById, type StationEntry, type StationIndex } from '../../utils/stationSearch';
 import { useLineColorOf } from '../common/LinePill';
-import { ChevronDownIcon } from '../common/icons';
+import { ChevronDownIcon, CenterMapIcon } from '../common/icons';
 import { Prose } from '../common/Prose';
 
 /** Rows built for one search; the rest are counted ("12 more. Keep typing."). */
@@ -36,11 +36,15 @@ const LIST_Z_INDEX = 9999;
 
 const labelOf = (s: StationEntry): string => `${s.lineName} / ${s.name}`;
 
-type Option = { start: LineStart; testId: string; station?: StationEntry; label?: string };
+type Option =
+  | { kind: 'start'; start: LineStart; testId: string; station?: StationEntry; label?: string }
+  | { kind: 'pick-now'; testId: string; label: string };
 
 interface LineStartFieldProps {
   value: LineStart | null;
   onChange: (start: LineStart | null) => void;
+  /** Immediately pick a station or point on the map and return to the form. */
+  onPickOnMap?: (restoreStart?: LineStart | null) => void;
   /** The project's stations; null while it has none (the first line). */
   stations: StationIndex | null;
   /** The first shot's Depth In, once typed: stations at that depth are marked. */
@@ -51,7 +55,15 @@ interface LineStartFieldProps {
   disabled?: boolean;
 }
 
-export function LineStartField({ value, onChange, stations, depthIn, wide, disabled = false }: LineStartFieldProps) {
+export function LineStartField({
+  value,
+  onChange,
+  onPickOnMap,
+  stations,
+  depthIn,
+  wide,
+  disabled = false,
+}: LineStartFieldProps) {
   const { t } = useTranslation();
   const precision = useDecimalPrecision();
   const colorOf = useLineColorOf();
@@ -69,13 +81,21 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
   const [width, setWidth] = useState(LIST_MIN_WIDTH);
   const [left, setLeft] = useState(false);
 
-  const picked = value?.kind === 'station' ? (stations?.byId.get(value.stationId) ?? null) : null;
+  const picked = value?.kind === 'station' && stations ? (stationById(stations, value.stationId) ?? null) : null;
+  const displayLabel = (s: StationEntry): string =>
+    s.loopEndLineName
+      ? t('identity.loopEndLabel', { station: labelOf(s), line: s.loopEndLineName })
+      : labelOf(s);
   const centerLabel = t(stations ? 'newSection.start.notJoined' : 'newSection.start.center');
+  const coord = (v: number) => formatFixed(v, undefined, precision.coordinates);
   const shown =
     value === null ? ''
       : value.kind === 'center' ? centerLabel
         : value.kind === 'map' ? t('newSection.start.onMap')
-          : picked ? labelOf(picked) : '';
+          : value.kind === 'point'
+            ? t('newSection.start.point', { x: coord(value.position.x), y: coord(value.position.y) })
+            : picked ? displayLabel(picked) : '';
+  const showFirstLineInline = wide && !stations && value?.kind === 'center';
 
   const query = text ?? '';
   const matches = useMemo(
@@ -84,12 +104,16 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
   );
   const options: Option[] = [
     ...(matches?.entries ?? []).map((station) => ({
+      kind: 'start' as const,
       start: { kind: 'station' as const, stationId: station.id },
       testId: `line-start-station-${station.id}`,
       station,
     })),
-    { start: { kind: 'center' }, testId: 'line-start-center', label: centerLabel },
-    { start: { kind: 'map' }, testId: 'line-start-map', label: t('newSection.start.onMap') },
+    ...(onPickOnMap
+      ? [{ kind: 'pick-now' as const, testId: 'line-start-pick-map-option', label: t('newSection.start.pickOnMapNow') }]
+      : []),
+    { kind: 'start', start: { kind: 'center' }, testId: 'line-start-center', label: centerLabel },
+    { kind: 'start', start: { kind: 'map' }, testId: 'line-start-map', label: t('newSection.start.onMap') },
   ];
   const stationRows = matches?.entries.length ?? 0;
   const active = open && cursor !== null && cursor < options.length ? cursor : null;
@@ -109,6 +133,17 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
     close();
     setText(null);
     onChange(start);
+  };
+  const triggerPickOnMap = () => {
+    if (disabled || !onPickOnMap) return;
+    const prior = text !== null ? before.current : value;
+    close();
+    setText(null);
+    onPickOnMap(prior);
+  };
+  const selectOption = (option: Option) => {
+    if (option.kind === 'pick-now') triggerPickOnMap();
+    else pick(option.start);
   };
   const type = (next: string) => {
     if (text === null) before.current = value;
@@ -145,7 +180,7 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
         if (e.ctrlKey || e.metaKey) return;
         e.preventDefault();
         e.stopPropagation();
-        if (active !== null) pick(options[active]!.start);
+        if (active !== null) selectOption(options[active]!);
         else if (!settle()) show();
         return;
       case 'Escape':
@@ -197,7 +232,7 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
       aria-selected={active === i}
       className={`flex cursor-pointer items-center gap-2 px-3 py-1.5 ${active === i ? 'bg-accent-20' : ''}`}
       onMouseMove={() => setCursor(i)}
-      onClick={() => pick(option.start)}
+      onClick={() => selectOption(option)}
       data-testid={option.testId}
     >
       {body}
@@ -209,68 +244,94 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
       <label className="block text-sm text-text-secondary mb-1" htmlFor={`${id}-input`}>
         {t('newSection.labels.start')}
       </label>
-      <div
-        ref={field}
-        className={`flex min-h-[38px] w-full items-center gap-2 rounded border border-border bg-background px-3 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent ${disabled ? 'opacity-50' : 'cursor-text'}`}
-        onMouseDown={(e) => {
-          if (disabled) return;
-          // The first click takes the focus, with the answer selected; the next
-          // ones put the caret where they land.
-          if (e.target !== input.current || document.activeElement !== input.current) e.preventDefault();
-          input.current?.focus();
-          if (open && e.target !== input.current) close();
-          else show();
-        }}
-        data-testid="line-start-field"
-      >
-        {picked && text === null && <LineDot color={colorOf(picked.lineId)} />}
-        <input
-          ref={input}
-          id={`${id}-input`}
-          type="text"
-          role="combobox"
-          aria-autocomplete="list"
-          aria-expanded={open}
-          aria-controls={open ? `${id}-list` : undefined}
-          aria-activedescendant={active !== null ? optionId(active) : undefined}
-          aria-invalid={problem !== null}
-          aria-describedby={problem !== null ? `${id}-problem` : undefined}
-          autoComplete="off"
-          autoCorrect="off"
-          spellCheck={false}
-          disabled={disabled}
-          // The first line has no station to type.
-          readOnly={!stations}
-          value={text ?? shown}
-          placeholder={stations ? t('newSection.start.placeholder') : undefined}
-          onChange={(e) => type(e.target.value)}
-          onFocus={(e) => {
-            setLeft(false);
-            e.currentTarget.select();
+      <div className="flex items-stretch gap-1.5">
+        <div
+          ref={field}
+          className={`flex min-h-[38px] min-w-0 flex-1 items-center gap-2 rounded border border-border bg-background px-3 focus-within:border-accent focus-within:ring-1 focus-within:ring-accent ${disabled ? 'opacity-50' : 'cursor-text'}`}
+          onMouseDown={(e) => {
+            if (disabled) return;
+            // The first click takes the focus, with the answer selected; the next
+            // ones put the caret where they land.
+            if (e.target !== input.current || document.activeElement !== input.current) e.preventDefault();
+            input.current?.focus();
+            if (open && e.target !== input.current) close();
+            else show();
           }}
-          onBlur={() => {
-            // Another window took the focus: the field still has it here.
-            if (document.activeElement === input.current) return;
-            close();
-            setLeft(true);
-            if (text !== null && !settle() && !query.trim()) setText(null);
-          }}
-          onKeyDown={onKeyDown}
-          className={`rounded-none border-0 bg-transparent p-0 placeholder:text-text-secondary focus:outline-none focus-visible:outline-none ${
-            stations ? 'min-w-0 flex-1 truncate' : 'shrink-0'
-          }`}
-          style={stations ? undefined : { width: `${shown.length}ch` }}
-          data-testid="line-start-input"
-        />
-        {wide && !stations && value?.kind === 'center' && (
-          <span className="min-w-0 flex-1 truncate text-sm text-text-secondary" data-testid="line-start-first-line">
-            {t('newSection.start.firstLine')}
+          data-testid="line-start-field"
+        >
+          {picked && text === null && <LineDot color={colorOf(picked.lineId)} />}
+          {value?.kind === 'point' && text === null && (
+            <CenterMapIcon size={14} className="shrink-0 text-accent" />
+          )}
+          <input
+            ref={input}
+            id={`${id}-input`}
+            type="text"
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={open}
+            aria-controls={open ? `${id}-list` : undefined}
+            aria-activedescendant={active !== null ? optionId(active) : undefined}
+            aria-invalid={problem !== null}
+            aria-describedby={problem !== null ? `${id}-problem` : undefined}
+            autoComplete="off"
+            autoCorrect="off"
+            spellCheck={false}
+            disabled={disabled}
+            // The first line has no station to type.
+            readOnly={!stations}
+            value={text ?? shown}
+            placeholder={stations ? t('newSection.start.placeholder') : undefined}
+            onChange={(e) => type(e.target.value)}
+            onFocus={(e) => {
+              setLeft(false);
+              e.currentTarget.select();
+            }}
+            onBlur={() => {
+              // Another window took the focus: the field still has it here.
+              if (document.activeElement === input.current) return;
+              close();
+              setLeft(true);
+              if (text !== null && !settle() && !query.trim()) setText(null);
+            }}
+            onKeyDown={onKeyDown}
+            className={`rounded-none border-0 bg-transparent p-0 placeholder:text-text-secondary focus:outline-none focus-visible:outline-none ${
+              showFirstLineInline ? 'shrink-0' : 'min-w-0 flex-1 truncate'
+            }`}
+            style={showFirstLineInline ? { width: `${shown.length}ch` } : undefined}
+            data-testid="line-start-input"
+          />
+          {showFirstLineInline && (
+            <span className="min-w-0 flex-1 truncate text-sm text-text-secondary" data-testid="line-start-first-line">
+              {t('newSection.start.firstLine')}
+            </span>
+          )}
+          {picked && text === null && (
+            <span className="shrink-0 text-xs text-text-secondary">{`#${picked.shownId ?? picked.id}`}</span>
+          )}
+          <span className="ml-auto shrink-0 text-text-secondary" aria-hidden>
+            <ChevronDownIcon size={14} />
           </span>
+        </div>
+        {onPickOnMap && (
+          <button
+            type="button"
+            disabled={disabled}
+            className="inline-flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded border border-border bg-button-secondary text-text-primary transition-colors hover:border-accent hover:bg-button-secondary-hover focus:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-50"
+            title={t('newSection.start.pickOnMapTooltip')}
+            aria-label={t('newSection.start.pickOnMap')}
+            onMouseDown={(e) => {
+              // Keep our combobox from blurring and flashing an error on the way
+              // out, while letting an open shot cell or surveyor input blur and
+              // commit its edit before map picking captures the form state.
+              if (document.activeElement === input.current) e.preventDefault();
+            }}
+            onClick={triggerPickOnMap}
+            data-testid="line-start-pick-map"
+          >
+            <CenterMapIcon size={16} />
+          </button>
         )}
-        {picked && text === null && <span className="shrink-0 text-xs text-text-secondary">{`#${picked.id}`}</span>}
-        <span className="ml-auto shrink-0 text-text-secondary" aria-hidden>
-          <ChevronDownIcon size={14} />
-        </span>
       </div>
       {problem !== null && (
         <p id={`${id}-problem`} className="mt-1 text-sm text-error" data-testid="line-start-problem">
@@ -293,7 +354,8 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
           >
             <div ref={list} role="presentation" className="min-h-0 overflow-auto">
               {options.slice(0, stationRows).map((option, i) => {
-                const station = option.station!;
+                if (option.kind !== 'start' || !option.station) return null;
+                const station = option.station;
                 const same =
                   depthIn !== undefined && compareStartDepth(station.depth, depthIn, precision.depth) === 'same';
                 return row(option, i, (
@@ -324,7 +386,20 @@ export function LineStartField({ value, onChange, stations, depthIn, wide, disab
               </p>
             )}
             <div role="presentation" className={`shrink-0 ${hint || stationRows > 0 ? 'border-t border-border' : ''}`}>
-              {options.slice(stationRows).map((option, i) => row(option, stationRows + i, option.label))}
+              {options.slice(stationRows).map((option, i) =>
+                row(
+                  option,
+                  stationRows + i,
+                  option.kind === 'pick-now' ? (
+                    <>
+                      <CenterMapIcon size={14} className="shrink-0 text-accent" />
+                      <span>{option.label}</span>
+                    </>
+                  ) : (
+                    option.label
+                  ),
+                ),
+              )}
             </div>
           </div>,
           document.body,
@@ -366,6 +441,16 @@ export function LineStartNote({
   const precision = useDecimalPrecision();
   const prose = useProse();
   if (start === null || (start.kind === 'center' && !stations && wide)) return null;
+  if (start.kind === 'point') {
+    return (
+      <p className="text-sm text-text-secondary" data-testid="line-start-note">
+        {t('newSection.start.pointNote', {
+          x: formatFixed(start.position.x, undefined, precision.coordinates),
+          y: formatFixed(start.position.y, undefined, precision.coordinates),
+        })}
+      </p>
+    );
+  }
   if (start.kind !== 'station') {
     const key =
       start.kind === 'map'
@@ -377,7 +462,7 @@ export function LineStartNote({
       </p>
     );
   }
-  const station = stations?.byId.get(start.stationId);
+  const station = stations ? stationById(stations, start.stationId) : undefined;
   if (!station) return null;
   const agreement = depthIn === undefined ? null : compareStartDepth(station.depth, depthIn, precision.depth);
   const depth = (v: number) => formatFixed(v, undefined, precision.depth);

@@ -9,7 +9,8 @@ import { useTranslation } from 'react-i18next';
 import { useDataWorkspaceStore } from '../store';
 import type { DataModelCtx } from '../types';
 import { isScreenBusy, useUIStore } from '../../../store/uiStore';
-import { isTypingTarget } from '../isTypingTarget';
+import { takesText } from '../isTypingTarget';
+import { dismissExclusiveLayers, otherDropdownOpen } from '../../../hooks/exclusiveLayers';
 import { LinesIcon } from '../../common/icons';
 import { elideMiddle } from '../model/elideMiddle';
 import { lineGroups, resolveScope } from '../model/lineScope';
@@ -21,16 +22,16 @@ export const LINES_MENU_WIDTH = 340;
 /** Graphemes of a Section's name on the button before its middle gives way. */
 const BUTTON_NAME_MAX = 20;
 
-/** Open on Alt+L while Data has the screen and no other menu is open. A field
- *  keeps the key: Option+L types a character on a Mac. */
+/** Open on Alt+L while Data has the screen, in place of any menu of the
+ *  workspace. A text field keeps the key: Option+L types a character on a Mac. */
 function useLinesShortcut(open: () => void): void {
   const openRef = useRef(open);
   openRef.current = open;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.code !== 'KeyL' || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || isTypingTarget(e.target)) return;
+      if (e.code !== 'KeyL' || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || takesText(e.target)) return;
       const ui = useUIStore.getState();
-      if (ui.appMode !== 'data' || isScreenBusy(ui) || document.querySelector('[data-dropdown-open]')) return;
+      if (ui.appMode !== 'data' || isScreenBusy(ui) || otherDropdownOpen()) return;
       e.preventDefault();
       e.stopPropagation();
       openRef.current();
@@ -63,7 +64,8 @@ export function LinesPicker({ ctx }: { ctx: DataModelCtx }) {
     setOpen(on);
   };
   useLinesShortcut(() => {
-    openedFrom.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (open) return;
+    openedFrom.current = dismissExclusiveLayers();
     setOpen(true);
   });
 

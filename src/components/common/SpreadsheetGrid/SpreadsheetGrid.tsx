@@ -1770,6 +1770,7 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
     contains: [ctxMenuRef],
     anchorScope: scrollRef,
     survivesUnrelatedScroll: true,
+    exclusive: true,
   });
 
   useEffect(() => {

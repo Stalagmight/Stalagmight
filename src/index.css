@@ -59,6 +59,7 @@
   --cc-stroke-light: rgba(255, 255, 255, 0.25);
   --cc-text-halo: #1a1a2e;
   --cc-text-halo-alt: rgba(0, 0, 0, 0.7);
+  --cc-legend-bg: rgba(0, 0, 0, 0.7);
   --cc-station-default: #a0a0a0;
   --cc-gray-line: #666666;
   --cc-gray-text: #999999;
@@ -176,6 +177,7 @@
   --cc-stroke-light: rgba(26, 18, 11, 0.25);
   --cc-text-halo: #faf7f2;
   --cc-text-halo-alt: rgba(250, 247, 242, 0.85);
+  --cc-legend-bg: rgba(255, 255, 255, 0.9);
   --cc-station-default: #6b5b4a;
   --cc-gray-line: #9c8b78;
   --cc-gray-text: #6b5b4a;
@@ -280,6 +282,7 @@
   --cc-stroke-light: rgba(213, 208, 202, 0.25);
   --cc-text-halo: #0e0d0c;
   --cc-text-halo-alt: rgba(0, 0, 0, 0.7);
+  --cc-legend-bg: rgba(0, 0, 0, 0.7);
   --cc-station-default: #858280;
   --cc-gray-line: #585654;
   --cc-gray-text: #787674;
@@ -384,6 +387,7 @@
   --cc-stroke-light: rgba(248, 248, 242, 0.25);
   --cc-text-halo: #282a36;
   --cc-text-halo-alt: rgba(0, 0, 0, 0.7);
+  --cc-legend-bg: rgba(0, 0, 0, 0.7);
   --cc-station-default: #6272a4;
   --cc-gray-line: #44475a;
   --cc-gray-text: #6272a4;
@@ -487,6 +491,7 @@
   --cc-stroke-light: rgba(171, 178, 191, 0.25);
   --cc-text-halo: #282c34;
   --cc-text-halo-alt: rgba(0, 0, 0, 0.7);
+  --cc-legend-bg: rgba(0, 0, 0, 0.75);
   --cc-station-default: #5c6370;
   --cc-gray-line: #3e4451;
   --cc-gray-text: #5c6370;
@@ -749,6 +754,7 @@
   --cc-stroke-light: rgba(216, 222, 233, 0.25);
   --cc-text-halo: #2e3440;
   --cc-text-halo-alt: rgba(0, 0, 0, 0.7);
+  --cc-legend-bg: rgba(0, 0, 0, 0.7);
   --cc-station-default: #616e88;
   --cc-gray-line: #4c566a;
   --cc-gray-text: #616e88;
@@ -853,6 +859,7 @@
   --cc-stroke-light: rgba(205, 214, 244, 0.25);
   --cc-text-halo: #1e1e2e;
   --cc-text-halo-alt: rgba(0, 0, 0, 0.7);
+  --cc-legend-bg: rgba(0, 0, 0, 0.7);
   --cc-station-default: #6c7086;
   --cc-gray-line: #313244;
   --cc-gray-text: #6c7086;
@@ -957,6 +964,7 @@
   --cc-stroke-light: #888888;
   --cc-text-halo: #ffffff;
   --cc-text-halo-alt: #ffffff;
+  --cc-legend-bg: #ffffff;
   --cc-station-default: #000000;
   --cc-gray-line: #888888;
   --cc-gray-text: #555555;
@@ -1389,6 +1397,53 @@ tr[data-selected="true"]:hover {
 
 .maplibregl-ctrl-icon {
   filter: var(--cc-map-ctrl-icon-filter) !important;
+}
+
+@layer components {
+  .map-legend-layer {
+    @apply pointer-events-none absolute inset-0 z-[1];
+    container-type: size;
+  }
+
+  .map-legend-card {
+    @apply pointer-events-auto rounded border border-border;
+    background-color: var(--cc-legend-bg);
+  }
+
+  :where([data-theme="light"]) .map-legend-card {
+    box-shadow: 0 1px 2px var(--cc-map-ctrl-shadow);
+  }
+
+  /* Light chrome can sit over a dark map. Ghost buttons use map ink
+     until hover gives them a panel background. */
+  .map-legend-action:not(:hover) {
+    color: var(--cc-depth-text);
+  }
+
+  .gas-legend {
+    @apply flex flex-col;
+    max-height: calc(100% - 58px);
+    overflow-y: auto;
+  }
+
+  /* Leave room for the fit button, panel tabs and zoom controls when
+     less than 370px remains above the scale bar (8px top, 50px below). */
+  @container (height < 428px) {
+    .map-legend-layer > * {
+      margin-inline: 36px 38px;
+    }
+  }
+
+  @container (height < 285px) {
+    .gas-legend {
+      display: grid;
+      grid-template-columns: auto auto;
+    }
+
+    .gas-legend-key {
+      grid-area: 1 / 2 / 4 / 3;
+    }
+  }
 }
 
 .maplibregl-ctrl-scale {

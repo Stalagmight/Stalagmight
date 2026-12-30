@@ -58,6 +58,23 @@ describe('onboarding flow gating', () => {
     expect(
       flow('placement-mode-map').shouldStart({ ...consumed, placementModeActive: true })
     ).toBe(true);
+    expect(
+      flow('placement-mode-map').shouldStart({ ...consumed, placementModeActive: true, placementPurpose: 'new-line' })
+    ).toBe(true);
+    expect(
+      flow('placement-mode-map').shouldStart({ ...consumed, placementModeActive: true, placementPurpose: 'dmp-import' })
+    ).toBe(true);
+  });
+
+  it('skips placement-mode onboarding during immediate start picking without triggering other flows', () => {
+    const picking: OnboardingContext = {
+      ...baseContext,
+      placementModeActive: true,
+      placementPurpose: 'pick-start',
+    };
+    expect(flow('placement-mode-map').shouldStart(picking)).toBe(false);
+    expect(flow(ORIENTATION_FLOW_ID).shouldStart(picking)).toBe(false);
+    expect(flow('dmp-selection').shouldStart({ ...picking, activeDialog: 'dmp-selection' })).toBe(false);
   });
 
   it('keeps the Display-menu steps adjacent so the menu is not closed between them', () => {

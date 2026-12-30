@@ -53,11 +53,10 @@ export function MapColorLegends({ showDepth, depthRange, surveyData, showDistanc
       return (
         <div
           data-testid="distance-legend-loading"
+          className="map-legend-card"
           style={{
             ...SLOT_STYLE,
-            background: 'var(--cc-text-halo-alt)',
             color: 'var(--cc-depth-text)',
-            borderRadius: 4,
             padding: 8,
             fontSize: 11,
           }}

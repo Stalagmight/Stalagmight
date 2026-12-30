@@ -1559,7 +1559,7 @@ it is focused, show it whole.
 #### 6.3.5 Data Workspace Lines Filter (#923)
 
 The **Lines** button of the Data workspace's toolbar (`Alt+L` from anywhere in
-Data but a text field) filters the table by Section and by line. Its menu is a
+Data but a text field, also in place of an open menu) filters the table by Section and by line. Its menu is a
 search box over "All lines" and a checklist of the Sections - closed at first,
 their lines inside, a mixed checkbox when only some are on - then **Unassigned**,
 listed even when it is empty. A project without Sections gets the flat list of
@@ -1927,18 +1927,27 @@ people, a shot table that starts empty, and **Starts at**, which answers where
 station 0 goes before the line exists (#920). The same form opens from Survey
 and Data.
 
-**Starts at** (`LineStartField`) takes one of three answers:
+**Starts at** (`LineStartField`) takes one of four answers, plus an immediate
+map-pick trigger (the inline crosshair button beside the field, or **Pick start
+on map now...** in the list):
 
 | Answer | What Create Line does |
 |--------|-----------------------|
-| A station | `create_line_and_merge`: station 0 joins it. No map step. |
+| A station | `create_line_and_merge`: station 0 joins it (by physical node, so a clicked loop-closure end joins that exact end). No map step. |
+| Map point | `create_line` with `placement` at the spot clicked during **Pick start on map now...**. No second map step. |
 | Map center / Not joined | `create_line` with a `placement` at the middle of the map, or the nearest spot around it at least 5 m from every shot, so the line does not look joined. No map step. |
-| Choose on the map... | The button reads **Place on map...** and placement mode follows on Survey's map: a click on a station joins it, a click on open space is the `placement`. |
+| Place line on map after entering shots... | The button reads **Place on map...** and deferred placement mode follows on Survey's map with the full shot preview: a click on a station joins it, a click on open space is the `placement`. |
 
 - The **first line** of a project has nothing to join and is answered already
-  (Map center). A **later line** started in Data is unanswered and Create Line
-  waits for an answer: neither a join nor "Not joined" is ever a silent default.
-  Started in Survey, it is answered with the map, where the user already is.
+  (Map center). A **later line** starts unanswered in both Survey and Data and
+  Create Line waits for an answer: neither a join, "Not joined", nor deferred
+  map placement is ever a silent default.
+- **Pick start on map now...** (or the inline crosshair button) enters placement
+  mode (`purpose: 'pick-start'`) immediately, even with zero shots or
+  incomplete rows. Clicking a station or open space fills **Starts at** and
+  reopens the form (returning to Data when opened from Data) with all drafts
+  and dirty-state baselines intact; Escape or right-click restores the previous
+  start.
 - Stations are found by name, line name, both (`23:12`, `Traverse 23 / 12`) or
   Station ID (`#512`) (`utils/stationSearch.ts`). A shared station is listed once,
   on its own line, and found under every line through it. Text that names one
@@ -1954,8 +1963,9 @@ and Data.
 - `Ctrl+Enter` creates from anywhere in the form. What is still being typed (an open
   shot cell, a person, a station) is taken in first; a value the column refuses keeps
   its cell open and creates nothing. `Alt+Enter` is the line break in a comment here.
-- A station answer holds only for the copy of the project it was given in: after the
-  survey was reloaded (Take the SpeleoDB version) the form asks again.
+- A station or picked-point answer holds only for the copy of the project it was
+  given in: after the survey was reloaded (Take the SpeleoDB version) the form
+  asks again.
 
 **Where the user ends up** (`showNewLine`). Started in Data: back in Data, with
 station 0 of the new line as the active row and the keyboard in the table, its row

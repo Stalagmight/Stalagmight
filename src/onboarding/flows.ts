@@ -1,4 +1,4 @@
-import type { DmpImportWizardPhase, ViewType } from '../store/uiStore';
+import type { DmpImportWizardPhase, PlacementPurpose, ViewType } from '../store/uiStore';
 
 export type OnboardingPlacement = 'top' | 'bottom' | 'left' | 'right' | 'center';
 export type OnboardingInteraction = 'locked' | 'target' | 'free';
@@ -27,6 +27,7 @@ export interface OnboardingContext {
   activeDialog: string | null;
   dmpImportWizardPhase: DmpImportWizardPhase | null;
   placementModeActive: boolean;
+  placementPurpose?: PlacementPurpose | null;
   loadingProject: boolean;
   splashVisible: boolean;
   configLoaded: boolean;
@@ -74,6 +75,7 @@ const canShowPlacementOnboarding = (context: OnboardingContext): boolean =>
   context.view === 'single' &&
   context.hasProject &&
   context.placementModeActive &&
+  context.placementPurpose !== 'pick-start' &&
   context.activeDialog === null;
 
 /**

@@ -3864,47 +3864,46 @@ function MapCanvas() {
       {/* Grid overlay using MapLibre layer */}
       {mapLoaded && map.current && <GridOverlay map={map.current} gpsOrigin={gpsOrigin} />}
 
-      {/* Depth / distance colour key + its colour-scale cog (from the painted
-          colour mode, so a Warnings-tab visit is honoured). */}
-      <MapColorLegends
-        showDepth={effectiveDepthGradient}
-        depthRange={depthRange}
-        surveyData={activeSurveyData}
-        showDistance={effectiveDistance}
-        distanceField={distanceField}
-      />
+      <div className="map-legend-layer">
+        {/* Use the painted color mode so a Warnings-tab visit is honored. */}
+        <MapColorLegends
+          showDepth={effectiveDepthGradient}
+          depthRange={depthRange}
+          surveyData={activeSurveyData}
+          showDistance={effectiveDistance}
+          distanceField={distanceField}
+        />
 
-      {/* Survey Issues ramp + Errors labels key; beside a depth / distance legend. */}
-      <IssueLegend
-        showRamp={effectiveIssueSeverity}
-        showKey={effectiveShowShotErrors && (showShots || showStations)}
-        besideSelector={otherLegendSelector({ depth: effectiveDepthGradient, distance: effectiveDistance, distanceReady: !!distanceField, gas: showGasPlan && gasOriginChosen, gasReady: !!gasReachField })}
-        surveyData={activeSurveyData}
-        closures={project?.loop_closures}
-      />
+        <IssueLegend
+          showRamp={effectiveIssueSeverity}
+          showKey={effectiveShowShotErrors && (showShots || showStations)}
+          besideSelector={otherLegendSelector({ depth: effectiveDepthGradient, distance: effectiveDistance, distanceReady: !!distanceField, gas: showGasPlan && gasOriginChosen, gasReady: !!gasReachField })}
+          surveyData={activeSurveyData}
+          closures={project?.loop_closures}
+        />
 
-      {/* Gas reachable-frontier legend (#38) - gold→purple, 0 → turn budget. */}
-      {showGasPlan && gasReachField && (
-        <GasLegend field={gasReachField} units={gasPlanConfig.units} visible={showGasPlan} />
-      )}
-      {showGasPlan && gasOriginChosen && !gasReachField && (
-        <div
-          data-testid="gas-legend-loading"
-          style={{
-            position: 'absolute',
-            bottom: 50,
-            left: 10,
-            background: 'var(--cc-text-halo-alt)',
-            color: 'var(--cc-depth-text)',
-            borderRadius: 4,
-            padding: 8,
-            zIndex: 1,
-            fontSize: 11,
-          }}
-        >
-          {t('map.gasLegend.computing')}
-        </div>
-      )}
+        {/* Gas reachable-frontier legend (#38) - gold→purple, 0 → turn budget. */}
+        {showGasPlan && gasReachField && (
+          <GasLegend field={gasReachField} units={gasPlanConfig.units} visible={showGasPlan} />
+        )}
+        {showGasPlan && gasOriginChosen && !gasReachField && (
+          <div
+            data-testid="gas-legend-loading"
+            className="map-legend-card"
+            style={{
+              position: 'absolute',
+              bottom: 50,
+              left: 10,
+              color: 'var(--cc-depth-text)',
+              padding: 8,
+              zIndex: 1,
+              fontSize: 11,
+            }}
+          >
+            {t('map.gasLegend.computing')}
+          </div>
+        )}
+      </div>
 
       {/* Developer stats overlays (hamburger menu ▸ Debug) */}
       {(showDevStats || showMapStats || showZoomStats) && mapLoaded && map.current && (

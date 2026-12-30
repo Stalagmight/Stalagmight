@@ -41,6 +41,26 @@ function setup() {
 }
 
 describe('useAnchoredFixedMenu', () => {
+  it('uses the full height beside a card and falls back below the trigger without room', () => {
+    const { triggerRef, menuRef, menu } = setup();
+    const card = document.createElement('div');
+    const besideRef = { current: card };
+    menu.getBoundingClientRect = () => rect({ height: window.innerHeight });
+    triggerRef.current.style.setProperty('--toolbar-h', '40px');
+    triggerRef.current.style.setProperty('--statusbar-h', '20px');
+
+    const { result, rerender } = renderHook((right: number) => {
+      card.getBoundingClientRect = () => rect({ right });
+      return useAnchoredFixedMenu(true, triggerRef, menuRef, {
+        align: 'center', gap: 6, width: 240, besideRef, remeasureKey: right,
+      });
+    }, { initialProps: 220 });
+    expect(result.current).toMatchObject({ left: 226, top: 48, maxHeight: window.innerHeight - 76 });
+
+    rerender(window.innerWidth - 200);
+    expect(result.current).toMatchObject({ left: 30, top: 126, maxHeight: window.innerHeight - 154 });
+  });
+
   it('recomputes placement when remeasureKey changes while open (async content resize)', () => {
     const { triggerRef, menuRef, menu } = setup();
 
