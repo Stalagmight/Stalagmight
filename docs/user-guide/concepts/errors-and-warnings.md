@@ -61,6 +61,9 @@ warning threshold for angle checks, 1 m / 3 m for length vs depth, and 1% / 5%
 for loop closures). An error always sits at the maximum level (red on the
 default palette), so the maximum color on the map can mean either an error or a
 large disagreement between readings. Ignoring a warning takes that
-difference out of the shot's color and label. The cog beside the Survey Issues
-legend can move those levels, change the palette or leave an error out of the
-colors; that only changes the map, never which shots get a warning.
+difference out of the shot's color and label.
+
+Use the cog inside the **Survey Issues** legend to adjust the levels, change
+the palette or leave an error out of the colors. These settings only change
+the map. When **Errors** labels are on, select **?** next to the cog to show
+or hide the abbreviation key.

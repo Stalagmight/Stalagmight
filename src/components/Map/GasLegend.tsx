@@ -49,17 +49,13 @@ export function GasLegend({ field, units, visible }: GasLegendProps) {
   return (
     <div
       data-testid="gas-legend"
-      className="gas-legend"
+      className="gas-legend map-legend-card"
       style={{
         position: 'absolute',
         bottom: 50,
         left: 10,
-        background: textHaloAlt,
-        borderRadius: 4,
         padding: 8,
         zIndex: 1,
-        display: 'flex',
-        flexDirection: 'column',
         gap: 4,
       }}
     >
@@ -106,6 +102,7 @@ export function GasLegend({ field, units, visible }: GasLegendProps) {
           strategy (when the backend returns them). The beyond-range dim swatch is always present. */}
       <div
         data-testid="gas-legend-key"
+        className="gas-legend-key"
         style={{ display: 'flex', flexDirection: 'column', gap: 3, marginTop: 2, color: textColor }}
       >
         {/* The route line itself (#298). Both rows mirror the `survey-gas-route` layer's paint:

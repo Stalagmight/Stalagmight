@@ -20,7 +20,7 @@ What the map shows. Opened by **Display** in the top right of the
      station to measure from there instead.
    - **Survey Issues**: each shot by how far its readings disagree: by default
      green where they agree, yellow at the warning level, and red at the maximum
-     level or for an error. A legend shows the scale, and the cog beside it
+     level or for an error. A legend shows the scale, and the cog inside it
      changes the palette, the levels of each error and which errors count. See
      [Errors and warnings](../concepts/errors-and-warnings.md).
 2. **Overlays**: **Grid** and **Satellite** imagery.
@@ -30,8 +30,10 @@ What the map shows. Opened by **Display** in the top right of the
    names**, **Station comments**, **Shot comments**, **Shot data** and **Errors**
    labels. **Errors** labels each shot with how far its readings disagree, for
    example `Δaz 23.4° Δinc 4.0° Δi/d -10.0° ΔL +0.4m`, and each loop closure with
-   its error, for example `Loop 2.1% 0.84m`. The legend explains the
-   abbreviations.
+   its error, for example `Loop 2.1% 0.84m`. The abbreviation key starts
+   collapsed. Select **?** next to the cog to show or hide it. In color modes
+   other than **Survey Issues**, look for these controls on the **Error labels**
+   card. Turning off **Errors** labels closes the key.
 5. **Geometry**:
    - **Raw Data View**: the survey as measured.
    - **Closures Computed View**: corrected by the

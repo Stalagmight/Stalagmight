@@ -1,5 +1,6 @@
 import { enterExportWorkspace } from './helpers/app';
 import { test, expect, Page } from './fixtures/coverage';
+import { themeTokens } from '../src/theme/tokens';
 import {
   setupMockedPage,
   createProject,
@@ -310,6 +311,126 @@ test.describe('Issue Severity coloring (#22)', () => {
     await toggleDisplayOption(page, 'showIssueSeverity');
     expect(await issueSeverityFlag(page)).toBe(true);
     expect(await isToggleOn(page, 'showDepthGradient')).toBe(false);
+  });
+
+  test('the Errors key expands above stationary controls and stays clear of Depth', async ({ page }) => {
+    await page.evaluate(() => {
+      const stores = (window as unknown as {
+        __E2E_TEST__: { uiStore: { getState: () => { setThemePreview: (theme: object) => void } } };
+      }).__E2E_TEST__;
+      stores.uiStore.getState().setThemePreview({ theme: 'light', day_color_theme: 'light' });
+    });
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showIssueSeverity');
+    await toggleDisplayOption(page, 'showShotErrors');
+    await page.keyboard.press('Escape');
+
+    const card = page.getByTestId('issue-legend');
+    const cog = card.getByTestId('issues-legend-settings-button');
+    const toggle = card.getByTestId('issue-legend-key-toggle');
+    const key = card.getByTestId('issue-legend-key');
+    const title = card.getByText('Error labels', { exact: true });
+    const lightFill = themeTokens.light['--cc-map-scale-bg'];
+    await expect(card).toHaveCSS('background-color', lightFill);
+    await expect(title).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(key).toBeHidden();
+    const before = await toggle.boundingBox();
+    await toggle.click();
+    await expect(key).toBeVisible();
+    await expect(title).toBeVisible();
+    expect(await toggle.boundingBox()).toEqual(before);
+    await page.mouse.click(before!.x + before!.width / 2, before!.y + before!.height / 2);
+    await expect(key).toBeHidden();
+
+    await toggle.press('Enter');
+    await expect(key).toBeVisible();
+    await cog.click();
+    const popover = page.getByTestId('color-scale-popover-issues');
+    await expect(popover).toBeVisible();
+    const editor = await popover.boundingBox();
+    const legend = await card.boundingBox();
+    expect(editor!.x).toBeGreaterThan(legend!.x + legend!.width);
+    await expect(popover).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
+    await expect(key).toBeVisible();
+    await toggle.press('Escape');
+    await expect(key).toBeHidden();
+
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showDepthGradient');
+    await page.keyboard.press('Escape');
+    await expect(card.getByTestId('issue-legend-ramp')).toHaveCount(0);
+    await expect(cog).toBeVisible();
+    await expect(title).toBeVisible();
+    await expect(page.getByTestId('depth-legend')).toHaveCSS('background-color', lightFill);
+    await expect(page.getByTestId('depth-legend-settings-button')).toHaveCSS('background-color', lightFill);
+    const depthCog = await page.getByTestId('depth-legend-settings-button').boundingBox();
+    const compact = await card.boundingBox();
+    expect(compact!.x).toBeGreaterThan(depthCog!.x + depthCog!.width);
+    expect(compact!.height).toBeLessThan(50);
+    const beside = await toggle.boundingBox();
+    const titleBefore = await title.boundingBox();
+    await toggle.click();
+    await expect(key).toBeVisible();
+    await expect(title).toHaveCount(1);
+    expect(await title.boundingBox()).toEqual(titleBefore);
+    expect(await toggle.boundingBox()).toEqual(beside);
+    await page.mouse.click(beside!.x + beside!.width / 2, beside!.y + beside!.height / 2);
+    await expect(key).toBeHidden();
+    expect(await toggle.boundingBox()).toEqual(beside);
+    await cog.click();
+    await expect(popover).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(toggle).toBeFocused();
+    await page.keyboard.press('Space');
+    await expect(key).toBeVisible();
+    expect(await toggle.boundingBox()).toEqual(beside);
+    const expanded = await card.boundingBox();
+    expect(expanded!.x).toBe(compact!.x);
+    await expect.poll(async () => (await popover.boundingBox())?.x).toBeGreaterThan(expanded!.x + expanded!.width);
+    await page.keyboard.press('Escape');
+    await expect(popover).toBeHidden();
+    await expect(key).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(key).toBeHidden();
+  });
+
+  test('the expanded key and ramp remain usable above a tall data table', async ({ page }) => {
+    await page.getByTestId('detail-tab-warnings').click();
+    await page.evaluate(() => {
+      const stores = (window as unknown as {
+        __E2E_TEST__: { uiStore: { getState: () => { setDataTableHeight: (height: number) => void } } };
+      }).__E2E_TEST__;
+      stores.uiStore.getState().setDataTableHeight(650);
+    });
+    await page.keyboard.press('Control+3');
+    await expect(page.getByTestId('data-table')).toBeVisible();
+    const map = page.getByTestId('map-canvas');
+    await expect.poll(async () => (await map.boundingBox())!.height).toBe(200);
+    const toggle = page.getByTestId('issue-legend-key-toggle');
+    const before = await toggle.boundingBox();
+    await toggle.click();
+    await expect(page.getByTestId('issue-legend-key-azimuth')).toBeInViewport();
+    expect(await toggle.boundingBox()).toEqual(before);
+    const ramp = await page.getByTestId('issue-legend-ramp').boundingBox();
+    const card = await page.getByTestId('issue-legend').boundingBox();
+    expect(ramp!.y + ramp!.height).toBeLessThan(card!.y + card!.height);
+    await toggle.press('Escape');
+    await expect(page.getByTestId('issue-legend-key')).toBeHidden();
+
+    await openDisplayMenu(page);
+    await toggleDisplayOption(page, 'showDepthGradient');
+    await page.keyboard.press('Escape');
+    const fit = await page.getByTestId('fit-to-view-button').boundingBox();
+    const depth = await page.getByTestId('depth-legend').boundingBox();
+    expect(depth!.x).toBeGreaterThan(fit!.x + fit!.width);
+    const compact = await toggle.boundingBox();
+    await toggle.click();
+    await expect(page.getByTestId('issue-legend-key-closure')).toBeInViewport({ ratio: 1 });
+    expect(await toggle.boundingBox()).toEqual(compact);
   });
 
   test('the Warnings tab turns on Survey Issues and Errors for the visit; leaving brings the saved settings back', async ({ page }) => {
