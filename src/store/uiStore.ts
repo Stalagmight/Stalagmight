@@ -1,8 +1,6 @@
 import { create } from 'zustand';
 import { invokeIpc } from '../utils/ipc';
-import { clampRound } from '../utils/clamp';
 import {
-  PANEL_SIZE_BOUNDS,
   WIZARD_MAP_PANEL_DEFAULT_WIDTH,
 } from '../components/SingleSystemView/layoutConstants';
 import { trackAction, checkDialogCancel, trackDialogComplete, trackDisplayState, setDwellState, advanceProjectSeq, trackNav, trackPanelToggle, trackPanelMode, trackSelect, trackSelectAdd, clearProjectActionSource, isPersistSuppressed } from '../utils/telemetry';
@@ -36,7 +34,7 @@ import { NON_INTERACTIVE_TOOLS, isNonInteractiveTool } from '../utils/toolUtils'
 import { MAX_VISIBLE_TOASTS, clampToastCapacity } from '../utils/toastCapacity';
 import { isInlineToast } from '../utils/inlineToasts';
 import { getGroupForTool } from '../utils/toolGroups';
-import { syncConfigPanelLayout, syncConfigPanelSize } from './configPanelsSync';
+import { persistPanelLayout, persistPanelSize } from './configPanelsSync';
 export { NON_INTERACTIVE_TOOLS, isNonInteractiveTool };
 
 export type ResolvedTheme = 'dark' | 'light' | 'cave' | 'dracula' | 'one_dark' | 'solarized_light' | 'catppuccin_latte' | 'nord' | 'catppuccin_mocha';
@@ -1488,49 +1486,20 @@ export const useUIStore = create<UIStore>((set) => ({
       dataTableMode: asMode(panels.data_table_mode),
     });
   },
-  savePanelSizes: async (panel, size) => {
-    // This persists as a Rust `u32`. clampRound guarantees the contract regardless
-    // of caller: it rounds to a whole pixel (sub-pixel sizes under the webview UI
-    // zoom / HiDPI fail serde and throw), folds a non-finite size to the minimum,
-    // AND clamps to the panel's resize bounds so a degenerate 0 can never be
-    // persisted (which would reload the panel collapsed - there is no "unset"
-    // sentinel, the stored u32 is taken at face value).
-    const { min, max } = PANEL_SIZE_BOUNDS[panel];
-    const clamped = clampRound(size, min, max);
-    const fields = { [PANEL_WIDTH_FIELDS[panel]]: clamped };
-    syncConfigPanelSize(panel, clamped);
-    try {
-      await invokeIpc('update_panel_sizes', fields, { purpose: 'persist panel layout', fields });
-    } catch (e) {
-      console.error('Failed to save panel sizes:', e);
-    }
-  },
+  savePanelSizes: (panel, size) => persistPanelSize(panel, size),
   savePanelLayout: async () => {
     // Skip persistence for programmatic panel changes (e.g. onboarding toggles
-    // panels transiently via withPersistSuppressed): the user's saved layout
-    // must not be overwritten by a temporary onboarding-driven open/close. The
-    // toggles call this synchronously, so the suppression flag is still set here.
-    // Keyed on persist-suppression specifically (NOT telemetry-suppression) so a
-    // caller wrapping a real user action in withTrackingSuppressed still persists.
+    // panels transiently via withPersistSuppressed).
     if (isPersistSuppressed()) return;
     const s = useUIStore.getState();
-    const fields = {
+    await persistPanelLayout({
       sectionsPanelOpen: s.sectionsPanelOpen,
       sectionsPanelMode: s.sectionsPanelMode,
       detailPanelOpen: s.detailPanelOpen,
       detailPanelMode: s.detailPanelMode,
       dataTableOpen: s.dataTableOpen,
       dataTableMode: s.dataTableMode,
-    };
-    syncConfigPanelLayout(fields);
-    try {
-      await invokeIpc('update_panel_layout', fields, {
-        purpose: 'persist panel reveal layout',
-        fields,
-      });
-    } catch (e) {
-      console.error('Failed to save panel layout:', e);
-    }
+    });
   },
 
   // Data-table fullscreen mode (session-only, never persisted)
