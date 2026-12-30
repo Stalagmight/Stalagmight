@@ -786,15 +786,16 @@ export function MenuIcon(props: IconProps) {
 export function SettingsIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
-      <path fillRule="evenodd" fill="currentColor" stroke="none" d="M10 6.1 A3.9 3.9 0 1 1 10 13.9 A3.9 3.9 0 1 1 10 6.1 M10 8 A2 2 0 1 0 10 12 A2 2 0 1 0 10 8" />
-      <rect x="9.05" y="2" width="1.9" height="2.5" rx="0.95" fill="currentColor" stroke="none" />
-      <rect x="9.05" y="15.5" width="1.9" height="2.5" rx="0.95" fill="currentColor" stroke="none" />
-      <rect x="2" y="9.05" width="2.5" height="1.9" rx="0.95" fill="currentColor" stroke="none" />
-      <rect x="15.5" y="9.05" width="2.5" height="1.9" rx="0.95" fill="currentColor" stroke="none" />
-      <path fill="currentColor" stroke="none" d="M3.63 4.97 L5.03 3.57 L6.43 4.97 L5.03 6.37 Z" />
-      <path fill="currentColor" stroke="none" d="M13.57 14.97 L14.97 13.57 L16.37 14.97 L14.97 16.37 Z" />
-      <path fill="currentColor" stroke="none" d="M3.63 15.03 L5.03 16.43 L6.43 15.03 L5.03 13.63 Z" />
-      <path fill="currentColor" stroke="none" d="M13.57 5.03 L14.97 6.43 L16.37 5.03 L14.97 3.63 Z" />
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        stroke="none"
+        d="M8.5 1h3l.5 2.6 1.1.5 2.2-1.5 2.1 2.1-1.5 2.2.5 1.1 2.6.5v3
+           l-2.6.5-.5 1.1 1.5 2.2-2.1 2.1-2.2-1.5-1.1.5-.5 2.6h-3
+           L8 16.4l-1.1-.5-2.2 1.5-2.1-2.1 1.5-2.2-.5-1.1-2.6-.5v-3
+           L3.6 8l.5-1.1-1.5-2.2 2.1-2.1 2.2 1.5L8 3.6Z
+           M10 6.8a3.2 3.2 0 1 0 0 6.4 3.2 3.2 0 1 0 0-6.4Z"
+      />
     </BaseIcon>
   );
 }
