@@ -21,9 +21,11 @@ use super::import_options::{build_selection_index, SelectionIndex, TmlImportOpti
 use super::{plural_s, was_were, RawShot, TmlFile, TmlShotType};
 use crate::models::{GpsCoordinates, ImportGpsFix};
 
-/// How far a tie may reach sideways and still say "this station is at this
-/// GPS". Ariane writes lengths to two decimals, so this is its rounding.
-const MAX_TIE_REACH_M: f64 = 0.01;
+/// How much longer than its depth change a tie may be and still say "this
+/// station is at this GPS". Ariane rounds the length and the depths to two
+/// decimals each, so this is its rounding (and the noise of the feet
+/// conversion).
+const TIE_ROUNDING_M: f64 = 0.0101;
 
 /// One CLOSURE from a survey station onto a START nothing hangs off.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -35,8 +37,8 @@ pub struct TmlGpsTie {
     pub(super) start_id: i64,
     pub(super) latitude: f64,
     pub(super) longitude: f64,
-    /// Whether the START sits on the station (see [`MAX_TIE_REACH_M`]), rather
-    /// than at the end of a measured distance from it.
+    /// Whether the START sits on the station, or straight above or below it,
+    /// rather than at the end of a measured distance from it.
     pub(super) on_station: bool,
 }
 
@@ -100,11 +102,8 @@ pub(super) fn extract(raw_shots: &mut Vec<RawShot>) -> Vec<TmlGpsTie> {
 /// Whether a tie `length` long that climbs or drops `depth_change` stays on
 /// its station: straight up or down moves no GPS, sideways does.
 fn is_on_station(length: f64, depth_change: f64) -> bool {
-    if !length.is_finite() || !depth_change.is_finite() {
-        return false;
-    }
-    let sideways_squared = length.mul_add(length, -(depth_change * depth_change));
-    sideways_squared <= MAX_TIE_REACH_M * MAX_TIE_REACH_M
+    // False for a NaN or an infinite length.
+    length.abs() - depth_change.abs() <= TIE_ROUNDING_M && depth_change.is_finite()
 }
 
 /// The file's GPS fixes on the stations `opts` imports, in file order, and
@@ -374,8 +373,8 @@ mod tests {
                 .replace("<Length>0.0<", &format!("<Length>{length}<"))
                 .replace("<Depth>5.0<", &format!("<Depth>{depth}<"))
         };
-        // Straight up from the 5 m station to the surface, and a rounding.
-        for (length, depth) in [("5.0", "0.0"), ("0.01", "5.0")] {
+        // Straight up from the 5 m station to the surface, and roundings.
+        for (length, depth) in [("5.0", "0.0"), ("5.01", "0.0"), ("0.01", "5.0")] {
             let got = import_all(&chain_and(&[start(5, FIX), tie(length, depth)]));
             assert_eq!(got.fixes.len(), 1, "{length} m to depth {depth}");
             assert!(got.warnings.is_empty(), "{:?}", got.warnings);
@@ -393,7 +392,14 @@ mod tests {
                 ]
             );
         }
-        assert!(!is_on_station(f64::NAN, 0.0) && !is_on_station(0.0, f64::INFINITY));
+        for (length, change) in [
+            (f64::NAN, 0.0),
+            (f64::INFINITY, 0.0),
+            (0.0, f64::NAN),
+            (0.0, f64::INFINITY),
+        ] {
+            assert!(!is_on_station(length, change), "{length} {change}");
+        }
     }
 
     #[test]
@@ -481,6 +487,10 @@ mod tests {
             .filter(|&i| tml.lines[i].is_closure_marker())
             .collect();
         assert_eq!(markers.len(), 1, "{:?}", line_shapes(&tml));
+        assert!(
+            tml.lines.iter().all(|l| !l.is_branch_split),
+            "a loop closure is no branch of the line it leaves"
+        );
         let index_of = |name: &str| {
             let i = tml
                 .lines

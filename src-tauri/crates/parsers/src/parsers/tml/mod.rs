@@ -916,7 +916,14 @@ fn build_lines(mut raw_shots: Vec<RawShot>) -> (Vec<TmlSection>, Vec<TmlClosure>
     let mut lines: Vec<TmlSection> = Vec::new();
 
     for (line_name, group_shots) in &line_groups {
-        let linearized = linearize_line(line_name, group_shots, &successors, &shot_by_id);
+        let mut linearized = linearize_line(line_name, group_shots, &successors, &shot_by_id);
+        // A loop closure's marker is no branch, so a line whose only "branches"
+        // are markers has not branched (#765).
+        if linearized.iter().filter(|l| !l.is_closure_marker()).count() == 1 {
+            for line in &mut linearized {
+                line.is_branch_split = false;
+            }
+        }
         lines.extend(linearized);
     }
 

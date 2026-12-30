@@ -141,8 +141,8 @@ import as a zero datum on its station (#765).
   so a fix in a piece that has none would move that piece to the fix's GPS. It is
   left out and reported instead: **Place at the origin** means the origin.
 - A fix is also left out, and reported, when the file gives no usable GPS for
-  it, when its tie reaches more than 1 cm sideways (the GPS is then not at the
-  station), when its station is on an excluded shot that is not imported, or when
+  it, when its tie is over 1 cm longer than the depth it covers (the GPS is then
+  not at the station), when its station is on an excluded shot that is not imported, or when
   its station already has a zero datum. One START tied to several stations sets
   the first. A fix on a deselected line goes with the line, unmentioned.
 - The file has no accuracy and no Entrance setting: a fix comes back with
