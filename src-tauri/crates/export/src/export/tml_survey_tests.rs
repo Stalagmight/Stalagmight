@@ -660,8 +660,8 @@ fn ariane_exports_strip_xml_illegal_chars_and_emit_note() {
 /// Legal whitespace (tab, LF, CR), XML metacharacters (`&`, `<`, `>`, quotes,
 /// `]]>`), and valid Unicode (accented letters, emoji, `U+FDD0`, and the ZWSP
 /// shot/station comment marker) survive intact without triggering
-/// `invalid-xml-chars-removed`. Note that XML 1.0 end-of-line normalization
-/// decodes raw `\r` as `\n` on parse.
+/// `invalid-xml-chars-removed`. CR is written as `&#13;`: XML 1.0 end-of-line
+/// normalization would decode a raw one as LF.
 #[test]
 fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() {
     let mut cave = cave();
@@ -686,8 +686,8 @@ fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() 
         assert!(xml.contains("Cenote &amp; &lt;Cave&gt;"));
         assert!(xml.contains("]]&gt;"));
         assert!(
-            xml.contains('\r'),
-            "{ext}: raw CR preserved in XML 1.0 text"
+            xml.contains("&#13;") && !xml.contains('\r'),
+            "{ext}: CR written as a reference, which a parser reads back as CR"
         );
 
         let parsed = crate::parsers::tml::parse_tml(&path).unwrap();

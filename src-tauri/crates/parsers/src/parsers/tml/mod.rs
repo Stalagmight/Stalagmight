@@ -10,8 +10,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
 use quick_xml::events::Event;
-use quick_xml::name::QName;
-use quick_xml::Reader;
+use quick_xml::{escape, Reader};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -304,14 +303,16 @@ fn normalize_key_bytes(name: &[u8]) -> Option<&'static str> {
 /// Parse all raw shots from XML content.
 fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
     let mut reader = Reader::from_str(xml);
+    // A bare `&` costs the one field that holds it, not the whole import.
+    reader.config_mut().allow_dangling_amp = true;
 
     let mut metadata = FileMetadata::default();
     let mut shots = Vec::new();
 
     // Parsing state. `current_element_key` holds the normalised field
     // name for the *currently-open* element. We resolve it once at
-    // Start and reuse it at Text - that avoids re-doing the lookup
-    // (and any String allocation) on the text event.  For non-shot
+    // Start and reuse it when the element closes - that avoids re-doing the
+    // lookup (and any String allocation) on the text events.  For non-shot
     // file-level elements we keep the raw bytes around so the small
     // `match` in the metadata branch can dispatch by slice.
     let mut in_cave_file = false;
@@ -320,6 +321,9 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
     let mut current_fields: HashMap<&'static str, String> = HashMap::new();
     let mut current_element_key: Option<&'static str> = None;
     let mut current_element_raw: Vec<u8> = Vec::new();
+    // The open field's text so far, still escaped. quick-xml reports
+    // `a &amp; b` as Text, GeneralRef, Text, so one event is not one value.
+    let mut current_text = String::new();
     // Shape/SH subtrees are skipped - TML's <Shape> per-shot LRUD
     // polygons are not consumed by the importer.  We use quick-xml's
     // `read_to_end` to fast-forward past them instead of looping
@@ -343,8 +347,14 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => {
                 open_elements += 1;
-                let name_bytes = e.name();
-                let name_bytes = name_bytes.as_ref();
+                let name_bytes = e.name().into_inner().as_bytes();
+                store_field_text(
+                    &mut current_text,
+                    current_element_key,
+                    &current_element_raw,
+                    &mut current_fields,
+                    &mut metadata,
+                );
 
                 match name_bytes {
                     b"CaveFile" => in_cave_file = true,
@@ -357,8 +367,7 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
                         // Fast-forward past the Shape/SH subtree -
                         // quick-xml will scan its bytes without
                         // emitting events back to us.
-                        let qname = QName(name_bytes);
-                        if let Err(err) = reader.read_to_end(qname) {
+                        if let Err(err) = reader.read_to_end(e.name()) {
                             bail!(
                                 "XML parse error skipping <{}> at position {}: {err}",
                                 std::str::from_utf8(name_bytes).unwrap_or("<non-utf8>"),
@@ -391,8 +400,14 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
                 // it (`check_end_names` is on by default); saturate anyway
                 // rather than wrap a good file into a false truncation report.
                 open_elements = open_elements.saturating_sub(1);
-                let name_bytes = e.name();
-                let name_bytes = name_bytes.as_ref();
+                let name_bytes = e.name().into_inner().as_bytes();
+                store_field_text(
+                    &mut current_text,
+                    current_element_key,
+                    &current_element_raw,
+                    &mut current_fields,
+                    &mut metadata,
+                );
 
                 match name_bytes {
                     b"SurveyData" | b"SRVD" => {
@@ -425,44 +440,20 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
                 }
             }
             Ok(Event::Text(e)) => {
-                if in_shot {
-                    // Skip the unescape + trim + alloc unless this is a
-                    // known shot field.
-                    if let Some(key) = current_element_key {
-                        let text = e.unescape().unwrap_or_default().trim().to_string();
-                        if !text.is_empty() {
-                            current_fields.insert(key, text);
-                        }
-                    }
-                } else if in_cave_file && !in_data && !current_element_raw.is_empty() {
-                    let text = e.unescape().unwrap_or_default().trim().to_string();
-                    if !text.is_empty() {
-                        match current_element_raw.as_slice() {
-                            b"caveName" => metadata.cave_name = text,
-                            b"unit" => metadata.unit = text,
-                            b"useMagneticAzimuth" => {
-                                metadata.use_magnetic_azimuth = text.eq_ignore_ascii_case("true");
-                            }
-                            b"firstStartAbsoluteElevation" => {
-                                // `"NaN"`, `"inf"` and `1e309` all parse
-                                // happily. This value is scaled by the unit
-                                // conversion and handed out on `TmlFile` and
-                                // the geo-coding altitude, so a non-finite one
-                                // would poison every consumer downstream of it.
-                                metadata.first_start_absolute_elevation = text
-                                    .parse()
-                                    .ok()
-                                    .filter(|v: &f64| v.is_finite())
-                                    .unwrap_or(0.0);
-                            }
-                            _ => {}
-                        }
-                    }
+                // Skip the copy unless this is text we will read.
+                if current_element_key.is_some() || !current_element_raw.is_empty() {
+                    current_text.push_str(&e);
+                }
+            }
+            Ok(Event::GeneralRef(e)) => {
+                if current_element_key.is_some() || !current_element_raw.is_empty() {
+                    current_text.push('&');
+                    current_text.push_str(&e);
+                    current_text.push(';');
                 }
             }
             Ok(Event::Empty(e)) => {
-                let name_bytes = e.name();
-                let name_bytes = name_bytes.as_ref();
+                let name_bytes = e.name().into_inner().as_bytes();
                 // Handle self-closing shot elements like <CM/> (empty comment)
                 if in_shot {
                     if let Some(key) = normalize_key_bytes(name_bytes) {
@@ -490,6 +481,52 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
     }
 
     Ok((shots, metadata))
+}
+
+/// Store the finished text of the element being read, and empty `text` for the
+/// next one: a shot field when `key` is set, else the file-level field named
+/// `element`. Text that cannot be unescaped counts as no text.
+fn store_field_text(
+    text: &mut String,
+    key: Option<&'static str>,
+    element: &[u8],
+    fields: &mut HashMap<&'static str, String>,
+    metadata: &mut FileMetadata,
+) {
+    if text.is_empty() {
+        return;
+    }
+    let value = escape::unescape(text)
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    text.clear();
+    if value.is_empty() {
+        return;
+    }
+    if let Some(key) = key {
+        fields.insert(key, value);
+        return;
+    }
+    match element {
+        b"caveName" => metadata.cave_name = value,
+        b"unit" => metadata.unit = value,
+        b"useMagneticAzimuth" => {
+            metadata.use_magnetic_azimuth = value.eq_ignore_ascii_case("true");
+        }
+        b"firstStartAbsoluteElevation" => {
+            // `"NaN"`, `"inf"` and `1e309` all parse happily. This value is
+            // scaled by the unit conversion and handed out on `TmlFile` and the
+            // geo-coding altitude, so a non-finite one would poison every
+            // consumer downstream of it.
+            metadata.first_start_absolute_elevation = value
+                .parse()
+                .ok()
+                .filter(|v: &f64| v.is_finite())
+                .unwrap_or(0.0);
+        }
+        _ => {}
+    }
 }
 
 #[derive(Debug, Default)]
@@ -3821,6 +3858,76 @@ mod tests {
         assert_eq!(tml.lines.len(), 1);
         assert_eq!(tml.lines[0].shots.len(), 1);
         assert!((tml.lines[0].shots[0].length - 10.0).abs() < f64::EPSILON);
+    }
+
+    /// Every text a file can carry, as written and as it must be read, through
+    /// both containers and both element vocabularies.
+    ///
+    /// quick-xml reports a reference as its own event, so a reader that takes
+    /// one text event for the whole value keeps only the last piece of it.
+    #[test]
+    fn references_are_read_whole_in_every_text_field() {
+        let dir = tempfile::tempdir().unwrap();
+        for (written, read) in [
+            ("Tom &amp; Jerry", "Tom & Jerry"),
+            ("&lt;a&gt; &quot;b&quot; &apos;c&apos;", "<a> \"b\" 'c'"),
+            ("Rivi&#232;re du caf&#xE9;", "Rivi\u{e8}re du caf\u{e9}"),
+            ("Cenote San Jos\u{e9}", "Cenote San Jos\u{e9}"),
+            (
+                "Jos\u{e9} &amp; Mar&#237;a \u{6d1e}",
+                "Jos\u{e9} & Mar\u{ed}a \u{6d1e}",
+            ),
+            ("&amp;", "&"),
+            ("&amp;&amp;&lt;", "&&<"),
+            ("&amp;lt;", "&lt;"),
+            ("one<!-- note --> two", "one two"),
+        ] {
+            let long = format!(
+                "<SurveyData><ID>1</ID><Section>{written}</Section><Comment>{written}</Comment>\
+                 <Explorer>{written}</Explorer></SurveyData>"
+            );
+            let short = format!(
+                "<SRVD><ID>1</ID><SC>{written}</SC><CM>{written}</CM><EX>{written}</EX></SRVD>"
+            );
+            for shot in [long, short] {
+                let xml = format!(
+                    "<CaveFile><caveName>{written}</caveName><Data>{shot}</Data></CaveFile>"
+                );
+                let zipped = dir.path().join("synthetic.tml");
+                write_tml_archive(&zipped, "Data.xml", xml.as_bytes());
+                let plain = dir.path().join("synthetic.tmlu");
+                std::fs::write(&plain, &xml).unwrap();
+                for path in [zipped, plain] {
+                    let tml = parse_tml(&path).unwrap();
+                    let shot = &tml.lines[0].shots[0];
+                    assert_eq!(tml.cave_name, read, "{shot:?}");
+                    assert_eq!(tml.lines[0].name, read, "{shot:?}");
+                    assert_eq!(shot.comment.as_deref(), Some(read), "{shot:?}");
+                    // `;` separates people, so it is not part of a name.
+                    if !read.contains(';') {
+                        assert_eq!(shot.explorer.as_deref(), Some(read), "{shot:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Text that is not well-formed XML costs the field that holds it, never
+    /// the shot or the import.
+    #[test]
+    fn a_bare_ampersand_costs_its_field_not_the_import() {
+        for bad in ["a & b", "&", "a &nosuch; b", "50 & 60 &amp; 70"] {
+            let tml = parse_synthetic_tmlu(&format!(
+                "<CaveFile><caveName>Cave</caveName><Data><SurveyData><ID>1</ID>\
+                 <Section>A</Section><Comment>{bad}</Comment><Length>4.5</Length></SurveyData>\
+                 </Data></CaveFile>"
+            ));
+            assert_eq!(tml.cave_name, "Cave", "{bad}");
+            assert_eq!(tml.lines[0].name, "A", "{bad}");
+            let shot = &tml.lines[0].shots[0];
+            assert_eq!(shot.comment, None, "{bad}");
+            assert!((shot.length - 4.5).abs() < f64::EPSILON, "{bad}");
+        }
     }
 
     // -------------------------------------------------------------------

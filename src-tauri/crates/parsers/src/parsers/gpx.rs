@@ -8,7 +8,7 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use quick_xml::events::Event;
-use quick_xml::Reader;
+use quick_xml::{escape, Reader};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -126,8 +126,7 @@ fn strip_ns(name: &[u8]) -> &[u8] {
 
 /// Get the local tag name from a quick-xml event, stripping any namespace prefix.
 fn local_name(e: &quick_xml::events::BytesStart<'_>) -> Vec<u8> {
-    let qname = e.name();
-    strip_ns(qname.as_ref()).to_vec()
+    strip_ns(e.name().into_inner().as_bytes()).to_vec()
 }
 
 /// Parse a GPX file from the given path.
@@ -138,6 +137,9 @@ pub fn parse_gpx(path: &Path) -> Result<GpxFile> {
 /// Parse GPX from a string (for testing).
 pub fn parse_gpx_str(xml: &str) -> Result<GpxFile> {
     let mut reader = Reader::from_str(xml);
+    // A bare `&` then stays in the text and fails in `read_text`, as an error
+    // about that text; elements we do not read are not judged on it.
+    reader.config_mut().allow_dangling_amp = true;
 
     let mut gpx = GpxFile {
         name: None,
@@ -239,22 +241,12 @@ fn parse_lat_lon(e: &quick_xml::events::BytesStart<'_>) -> Result<(f64, f64)> {
     let mut lon = None;
 
     for attr in e.attributes().flatten() {
-        match attr.key.as_ref() {
-            b"lat" => {
-                lat = Some(
-                    std::str::from_utf8(&attr.value)
-                        .context("Invalid UTF-8 in lat attribute")?
-                        .parse::<f64>()
-                        .context("Invalid lat value")?,
-                );
+        match attr.key.into_inner() {
+            "lat" => {
+                lat = Some(attr.value.parse::<f64>().context("Invalid lat value")?);
             }
-            b"lon" => {
-                lon = Some(
-                    std::str::from_utf8(&attr.value)
-                        .context("Invalid UTF-8 in lon attribute")?
-                        .parse::<f64>()
-                        .context("Invalid lon value")?,
-                );
+            "lon" => {
+                lon = Some(attr.value.parse::<f64>().context("Invalid lon value")?);
             }
             _ => {}
         }
@@ -276,11 +268,18 @@ fn parse_lat_lon(e: &quick_xml::events::BytesStart<'_>) -> Result<(f64, f64)> {
 /// Read the text content of the current element (between start and end tags).
 fn read_text(reader: &mut Reader<&[u8]>) -> Result<String> {
     let mut buf = Vec::new();
-    let mut text = String::new();
+    // Still escaped: quick-xml reports `a &amp; b` as Text, GeneralRef, Text, so
+    // the pieces are put back together and unescaped once, at the end.
+    let mut raw = String::new();
     loop {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Text(ref e)) => {
-                text.push_str(&e.unescape().context("Invalid text content")?);
+                raw.push_str(e);
+            }
+            Ok(Event::GeneralRef(ref e)) => {
+                raw.push('&');
+                raw.push_str(e);
+                raw.push(';');
             }
             Ok(Event::End(_)) | Ok(Event::Eof) => break,
             Ok(Event::Start(_)) => {
@@ -292,7 +291,9 @@ fn read_text(reader: &mut Reader<&[u8]>) -> Result<String> {
         }
         buf.clear();
     }
-    Ok(text)
+    Ok(escape::unescape(&raw)
+        .context("Invalid text content")?
+        .into_owned())
 }
 
 /// Skip past the current element and all its children (after Start has been consumed).
@@ -1172,6 +1173,71 @@ mod tests {
     </rtept>
   </rte>
 </gpx>"#;
+
+    /// Every text a file can carry, as written and as it must be read.
+    ///
+    /// quick-xml reports a reference as its own event, so a reader that keeps
+    /// only the text events drops `&`, `<` and every written-out accent.
+    #[test]
+    fn references_are_read_whole_in_every_text_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.gpx");
+        for (written, read) in [
+            ("Tom &amp; Jerry", "Tom & Jerry"),
+            ("&lt;a&gt; &quot;b&quot; &apos;c&apos;", "<a> \"b\" 'c'"),
+            ("Rivi&#232;re du caf&#xE9;", "Rivi\u{e8}re du caf\u{e9}"),
+            ("Cenote San Jos\u{e9}", "Cenote San Jos\u{e9}"),
+            (
+                "Jos\u{e9} &amp; Mar&#237;a \u{6d1e}",
+                "Jos\u{e9} & Mar\u{ed}a \u{6d1e}",
+            ),
+            ("&amp;", "&"),
+            ("&amp;&amp;&lt;", "&&<"),
+            ("&amp;lt;", "&lt;"),
+            ("one<!-- note --> two", "one two"),
+        ] {
+            let xml = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1">
+  <metadata><name>{written}</name></metadata>
+  <wpt lat="1" lon="2"><name>{written}</name><cmt>{written}</cmt></wpt>
+  <wpt lat="1" lon="2"><desc>{written}</desc></wpt>
+  <rte><name>{written}</name><cmt>{written}</cmt>
+    <rtept lat="1" lon="2"><name>{written}</name></rtept></rte>
+  <trk><name>{written}</name><desc>{written}</desc>
+    <trkseg><trkpt lat="1" lon="2"/></trkseg></trk>
+</gpx>"#
+            );
+            std::fs::write(&path, xml).unwrap();
+            let gpx = parse_gpx(&path).unwrap();
+            for (field, value) in [
+                ("file name", &gpx.name),
+                ("waypoint name", &gpx.waypoints[0].name),
+                ("waypoint cmt", &gpx.waypoints[0].comment),
+                ("waypoint desc", &gpx.waypoints[1].comment),
+                ("route name", &gpx.routes[0].name),
+                ("route cmt", &gpx.routes[0].comment),
+                ("route point name", &gpx.routes[0].points[0].name),
+                ("track name", &gpx.tracks[0].name),
+                ("track desc", &gpx.tracks[0].comment),
+            ] {
+                assert_eq!(value.as_deref(), Some(read), "{field}: {written}");
+            }
+        }
+    }
+
+    /// Text that is not well-formed XML is refused where it is read, and is no
+    /// business of ours in an element we skip.
+    #[test]
+    fn a_bare_ampersand_is_refused_only_in_text_we_read() {
+        let named =
+            |name: &str| format!(r#"<gpx><wpt lat="1" lon="2"><name>{name}</name></wpt></gpx>"#);
+        assert!(parse_gpx_str(&named("a & b")).is_err());
+        assert!(parse_gpx_str(&named("a &nosuch; b")).is_err());
+        let skipped = r#"<gpx><wpt lat="1" lon="2"><name>A</name><sym>a & b</sym></wpt></gpx>"#;
+        let gpx = parse_gpx_str(skipped).unwrap();
+        assert_eq!(gpx.waypoints[0].name.as_deref(), Some("A"));
+    }
 
     #[test]
     fn parse_basic_gpx() {
