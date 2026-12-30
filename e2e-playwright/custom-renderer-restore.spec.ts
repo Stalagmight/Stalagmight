@@ -8,10 +8,12 @@ import {
   waitForDrawnStations,
   getDrawnGeometry,
   getMeasuredPathCounts,
+  getFocusHalo,
   getStationScreenPositions,
   readCanvasPixel,
   countCanvasInk,
   type LineSeed,
+  type PixelRgba,
 } from './helpers/app';
 
 /**
@@ -153,6 +155,28 @@ test.describe('Custom renderer restore', () => {
     await expect
       .poll(async () => (await getDrawnGeometry(page)).stations.length, { timeout: 10000 })
       .toBeGreaterThan(stationsBefore);
+  });
+
+  test('the focus halo comes back below the survey, still outlining the selection', async ({ page }) => {
+    await bootSurvey(page);
+    await clickStation(page, 1);
+    await page.getByTestId('toolbar-import-button').hover(); // off the station, which a hover enlarges
+    await expect.poll(async () => (await getFocusHalo(page))?.stations, { timeout: 10000 }).toBeGreaterThan(0);
+    await expect.poll(async () => (await getFocusHalo(page))?.pulsing, { timeout: 10000 }).toBe(false);
+    const before = await layerOrder(page);
+    expect(before.indexOf('survey-loop-closures')).toBe(before.indexOf('survey-focus-halo') + 1);
+    // 10 px below the station is the middle of its casing, 40 px is bare map.
+    const station = (await getStationScreenPositions(page))[1]!;
+    const casing = (): Promise<PixelRgba> => readCanvasPixel(page, station.x, station.y + 10);
+    const contrast = (a: PixelRgba, b: PixelRgba): number => Math.max(...[0, 1, 2].map((i) => Math.abs(a[i]! - b[i]!)));
+    const painted = await casing();
+    expect(contrast(painted, await readCanvasPixel(page, station.x, station.y + 40))).toBeGreaterThan(80);
+    expect(await loseContext(page), 'WEBGL_lose_context unavailable').toBe(true);
+    await restoreContext(page);
+    await expectRestored(page, before);
+    // The selection did not change, so the restore must not replay the pulse.
+    expect(await getFocusHalo(page)).toMatchObject({ groups: [{ selected: true }], pulsing: false });
+    await expect.poll(async () => contrast(await casing(), painted), { timeout: 10000 }).toBeLessThan(12);
   });
 
   test('a ruler path that starts drawing while the context is lost draws after the restore', async ({ page }) => {
