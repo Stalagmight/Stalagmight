@@ -1573,9 +1573,10 @@ code of the `state` module does, not what a method is called: `mark_dirty` or a
 mutable hold on `self.project` is a write, and calls to other functions of the
 module are followed. A public method that can write before it is admitted must be
 on `NOT_AN_EDIT` with its reason. That list is for opening, saving and closing
-whole projects, never for an edit. The scan works on source text, so it has
-limits: it takes code in the order it is written, and it does not follow a
-closure or a trait object. The module docs say what it reads.
+whole projects, never for an edit, and it does not excuse a method that asks for
+an admission from `MUTATION_ENTRYPOINTS`. The scan works on source text, so it
+has limits, such as taking code in the order it is written. The module docs say
+what it reads.
 
 `speleodb_edit_gate_tests.rs` and `speleodb_session.rs` carry the sibling
 tripwires (every gate site, the slot commits, the BASE advances), and

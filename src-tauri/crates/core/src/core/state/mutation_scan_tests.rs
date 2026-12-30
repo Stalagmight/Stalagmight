@@ -1,5 +1,5 @@
 //! Which public methods of the `state` module can change the open survey, read
-//! from what their code does (#275).
+//! from what their code does.
 //!
 //! The list this backs, `misc_state_tests::MUTATION_ENTRYPOINTS`, is what the
 //! read-only tests run. A method that is missing from it is a method nobody
@@ -18,9 +18,17 @@
 //!
 //! Calls inside the module are followed, so a public method that writes through
 //! private helpers is found too. The scan reads tokens, not types. It follows
-//! `self.x(..)`, `state.x(..)`, `Self::x`, `AppState::x` and plain function
-//! calls. It takes the code in the order it is written, so an admission inside
-//! one branch also covers the code below that branch.
+//! `self.x(..)`, `state.x(..)`, `Self::x`, `AppState::x` and function calls, plain
+//! or through a module (`super::undo::x(..)`). When it cannot tell which function
+//! a name means it takes every one, so it may report too much. It takes the code
+//! in the order it is written, so an admission inside one branch also covers the
+//! code below that branch. It does not follow a method called on another value
+//! (`file.x(..)`): one that writes shows up in
+//! [`the_scan_sees_every_direct_writer`] instead.
+//!
+//! Production code is what a shipped build can compile: the modules that
+//! `mod.rs` declares, without what is behind `cfg(test)` or the `test-support`
+//! feature. Code behind `any(test, windows)` ships on Windows, so it is read.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -54,13 +62,13 @@ const NOT_AN_EDIT: &[(&str, &str)] = &[
     ("speleodb_discard_changes", "goes back to the server's copy"),
     ("speleodb_close_releasing_lock", "close"),
     ("speleodb_close_discarding_local", "close"),
-    ("speleodb_discard_cached_copy", "closes the copy it deletes"),
-    ("speleodb_remove_cached_copy", "closes the copy it deletes"),
-    ("speleodb_purge_cached_copies", "closes the copy it deletes"),
-    (
-        "speleodb_remove_detached_copy",
-        "closes the copy it deletes",
-    ),
+    // These never touch the open project: they refuse to delete its copy. The scan
+    // reports them because the delete they share with `delete_project` can close
+    // a project, which they tell it not to do.
+    ("speleodb_discard_cached_copy", "shares the delete helper"),
+    ("speleodb_remove_cached_copy", "shares the delete helper"),
+    ("speleodb_purge_cached_copies", "shares the delete helper"),
+    ("speleodb_remove_detached_copy", "shares the delete helper"),
     // SpeleoDB: an upload saves first.
     ("speleodb_publish", "save, then upload"),
     ("speleodb_push_only_acknowledged", "save, then upload"),
@@ -73,6 +81,11 @@ const NOT_AN_EDIT: &[(&str, &str)] = &[
 /// Entry points in the list that only test builds have. The read-only tests
 /// still run them, but there is no production code for this scan to read.
 const TEST_ONLY: &[&str] = &["speleodb_set_undo_mode"];
+
+/// Methods that reach an admission only because they close the project through
+/// `execute(Command::CloseProject)`, which returns before it asks for one. They
+/// are not edits, so they are not in the list.
+const CLOSES_THROUGH_EXECUTE: &[&str] = &["speleodb_close_releasing_lock"];
 
 /// The calls that admit an edit (`edit_admission`).
 const ADMISSIONS: &[&str] = &["begin_edit", "admit_edit", "begin_ignore"];
@@ -94,8 +107,8 @@ struct Function {
     body: Vec<String>,
 }
 
-/// `src` as identifiers and single characters. Comments go; a string or a
-/// character becomes `""`, so nothing written inside one is read as code.
+/// `src` as identifiers and single characters. Comments go. A string is one
+/// token that starts with `"`, so nothing written inside it is read as code.
 fn tokens(src: &str) -> Vec<String> {
     let c: Vec<char> = src.chars().collect();
     let at = |i: usize| c.get(i).copied().unwrap_or('\0');
@@ -128,8 +141,9 @@ fn tokens(src: &str) -> Vec<String> {
                 }
             }
         } else if ch == '"' {
-            i = after_string(&c, i);
-            out.push("\"\"".to_owned());
+            let end = after_string(&c, i);
+            out.push(string_token(&c, i + 1, end - 1));
+            i = end;
         } else if ch == '\'' {
             // A character ends in a quote; a lifetime does not.
             let close = if at(i + 1) == '\\' {
@@ -138,7 +152,7 @@ fn tokens(src: &str) -> Vec<String> {
                 Some(i + 2).filter(|&j| at(j) == '\'')
             };
             if let Some(close) = close {
-                out.push("\"\"".to_owned());
+                out.push("\"".to_owned());
                 i = close + 1;
             } else {
                 i += 1;
@@ -157,8 +171,8 @@ fn tokens(src: &str) -> Vec<String> {
                 while j < c.len() && !(at(j) == '"' && (1..=hashes).all(|h| at(j + h) == '#')) {
                     j += 1;
                 }
+                out.push(string_token(&c, i + hashes + 1, j));
                 i = j + hashes + 1;
-                out.push("\"\"".to_owned());
             } else if !(quoted && hashes == 0 && matches!(ident.as_str(), "b" | "c")) {
                 out.push(ident);
             }
@@ -168,6 +182,12 @@ fn tokens(src: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The token of a string whose content is `c[from..to]`.
+fn string_token(c: &[char], from: usize, to: usize) -> String {
+    let content = c.get(from..to).unwrap_or_default().iter();
+    std::iter::once(&'"').chain(content).collect()
 }
 
 /// The index after the plain string that opens at `i`.
@@ -206,17 +226,50 @@ fn closing(t: &[String], open: usize) -> usize {
     panic!("unbalanced brackets from token {open}");
 }
 
+/// Whether the `cfg` predicate at `t[*i]` can hold, and whether it can fail, in a
+/// build that ships: `test` and the `test-support` feature are off there, and
+/// anything else may be on or off. Moves `i` past the predicate.
+fn in_a_shipped_build(t: &[String], i: &mut usize) -> (bool, bool) {
+    let name = tok(t, *i).to_owned();
+    *i += 1;
+    if tok(t, *i) == "(" {
+        let end = closing(t, *i);
+        *i += 1;
+        let mut parts = Vec::new();
+        while *i < end {
+            parts.push(in_a_shipped_build(t, i));
+            if tok(t, *i) == "," {
+                *i += 1;
+            }
+        }
+        *i = end + 1;
+        let every = |hold: fn(&(bool, bool)) -> bool| parts.iter().all(hold);
+        let some = |hold: fn(&(bool, bool)) -> bool| parts.iter().any(hold);
+        return match name.as_str() {
+            "all" => (every(|p| p.0), some(|p| p.1)),
+            "any" => (some(|p| p.0), every(|p| p.1)),
+            "not" => (some(|p| p.1), some(|p| p.0)),
+            other => panic!("cfg({other}(..)): teach the scan this predicate"),
+        };
+    }
+    let mut value = "";
+    if tok(t, *i) == "=" {
+        value = tok(t, *i + 1);
+        *i += 2;
+    }
+    let off = name == "test" || (name == "feature" && value == "\"test-support");
+    (!off, true)
+}
+
 /// `t` without its test code: every item, statement, field or arm under a
-/// `#[cfg(..)]` that names `test`.
+/// `#[cfg(..)]` that no shipped build satisfies.
 fn without_tests(t: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < t.len() {
         if tok(t, i) == "#" && tok(t, i + 1) == "[" {
             let end = closing(t, i + 1);
-            let attribute = t.get(i + 2..end).unwrap_or_default();
-            let named = |word: &str| attribute.iter().any(|a| a == word);
-            if tok(t, i + 2) == "cfg" && named("test") && !named("not") {
+            if tok(t, i + 2) == "cfg" && !in_a_shipped_build(t, &mut (i + 4)).0 {
                 i = after_item(t, end + 1);
                 continue;
             }
@@ -332,31 +385,88 @@ fn writes(body: &[String]) -> bool {
 /// Whether the statement around the lock call (its `.project` at `at`, its
 /// argument list at `arguments`) gets the slot to write to it.
 fn holds_mutably(body: &[String], at: usize, arguments: usize) -> bool {
-    let ends = |i: &usize| matches!(tok(body, *i), ";" | "{" | "}");
-    let start = (0..at).rev().find(ends).map_or(0, |i| i + 1);
-    let end = (arguments..body.len()).find(ends).unwrap_or(body.len());
-    let bound_mut = body
-        .get(start..at)
-        .unwrap_or_default()
-        .iter()
-        .any(|a| a == "mut");
-    // `match self.project.lock() { Ok(mut guard) => ..`
-    let matched_mut =
-        tok(body, end) == "{" && tok(body, end + 2) == "(" && tok(body, end + 3) == "mut";
-    let in_place = body
-        .get(arguments..end)
-        .unwrap_or_default()
-        .iter()
-        .any(|a| {
-            matches!(
-                a.as_str(),
-                "as_mut" | "as_deref_mut" | "take" | "replace" | "insert" | "get_or_insert_with"
-            )
-        });
-    let assigned = tok(body, start) == "*"
-        && (arguments..end)
-            .any(|i| tok(body, i) == "=" && tok(body, i + 1) != "=" && tok(body, i - 1) != "=");
-    bound_mut || matched_mut || in_place || assigned
+    let start = (0..at)
+        .rev()
+        .find(|&i| matches!(tok(body, i), ";" | "{" | "}"))
+        .map_or(0, |i| i + 1);
+    let end = expression_end(body, arguments);
+    let before = body.get(start..at).unwrap_or_default();
+    let after = body.get(arguments..end).unwrap_or_default();
+    let in_place = after.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "mut"
+                | "as_mut"
+                | "as_deref_mut"
+                | "take"
+                | "replace"
+                | "insert"
+                | "get_or_insert_with"
+        )
+    });
+    let assigned = tok(body, start) == "*" && tok(body, end) == "=" && tok(body, end + 1) != "=";
+    // The patterns that bind the lock: of a `let`, or of every arm of a `match`.
+    let patterns = match before.iter().position(|a| a == "match") {
+        Some(i) => match_patterns(body, start + i + 1),
+        None => before.to_vec(),
+    };
+    // `Ok(guard) => { let mut guard = guard; .. }`
+    let rebound = (0..body.len()).any(|i| {
+        tok(body, i) == "mut"
+            && tok(body, i + 2) == "="
+            && tok(body, i + 4) == ";"
+            && patterns.iter().any(|name| name == tok(body, i + 3))
+    });
+    in_place || assigned || rebound || patterns.iter().any(|a| a == "mut")
+}
+
+/// The index of the first token from `i` on that is not part of the expression:
+/// a separator, a block, an assignment, or the bracket that closes around it.
+fn expression_end(t: &[String], mut i: usize) -> usize {
+    while !matches!(tok(t, i), ";" | "," | "=" | "{" | "}" | ")" | "]" | "") {
+        i = match tok(t, i) {
+            "(" | "[" => closing(t, i) + 1,
+            _ => i + 1,
+        };
+    }
+    i
+}
+
+/// The patterns (and guards) of every arm of the `match` whose scrutinee starts
+/// at `i`, one after the other.
+fn match_patterns(t: &[String], mut i: usize) -> Vec<String> {
+    while tok(t, i) != "{" {
+        i = match tok(t, i) {
+            "(" | "[" => closing(t, i) + 1,
+            _ => i + 1,
+        };
+    }
+    let end = closing(t, i);
+    i += 1;
+    let mut out = Vec::new();
+    while i < end {
+        while i < end && !(tok(t, i) == "=" && tok(t, i + 1) == ">") {
+            out.push(tok(t, i).to_owned());
+            i += 1;
+        }
+        i += 2;
+        // The arm's expression ends at a comma, or after a block that nothing
+        // continues: `Err(_) => { .. } Ok(guard) => ..`.
+        while i < end && tok(t, i) != "," {
+            let block = tok(t, i) == "{";
+            i = match tok(t, i) {
+                "(" | "[" | "{" => closing(t, i) + 1,
+                _ => i + 1,
+            };
+            if block && !matches!(tok(t, i), "else" | "." | "?") {
+                break;
+            }
+        }
+        if tok(t, i) == "," {
+            i += 1;
+        }
+    }
+    out
 }
 
 /// The module's functions and who calls whom.
@@ -378,8 +488,8 @@ impl Scan {
         Self { functions, by_name }
     }
 
-    /// The module's functions that `body` calls.
-    fn calls(&self, body: &[String]) -> BTreeSet<usize> {
+    /// The module's functions that `body`, code of the file `file`, calls.
+    fn calls(&self, file: &str, body: &[String]) -> BTreeSet<usize> {
         let mut out = BTreeSet::new();
         for i in 0..body.len() {
             let Some(named) = self.by_name.get(tok(body, i)) else {
@@ -389,17 +499,33 @@ impl Scan {
             // `name(` or `name::<T>(`.
             let called =
                 tok(body, i + 1) == "(" || (tok(body, i + 1) == ":" && tok(body, i + 3) == "<");
-            let path = before(1) == ":" && matches!(before(3), "Self" | "AppState");
-            let on_state = before(1) == "." && matches!(before(2), "self" | "state");
-            for &f in named {
-                let method = self.functions.get(f).is_some_and(|f| f.method);
-                // A path names the function itself, called or passed on.
-                let reached = path
-                    || (called && on_state && method)
-                    || (called && before(1) != "." && !method);
-                if reached {
-                    out.insert(f);
+            let functions = || {
+                let of = |&&f: &&usize| self.functions.get(f).map(|function| (f, function));
+                named.iter().filter_map(move |f| of(&f))
+            };
+            // A plain or module path means one file's function when that file has
+            // it, else any function of that name.
+            let in_file = |wanted: &str| -> Vec<usize> {
+                let plain = || functions().filter(|(_, f)| !f.method);
+                let there = plain().filter(|(_, f)| f.file == wanted);
+                let there: Vec<usize> = there.map(|(i, _)| i).collect();
+                if there.is_empty() {
+                    plain().map(|(i, _)| i).collect()
+                } else {
+                    there
                 }
+            };
+            match (before(1), before(3)) {
+                // A path names the function itself, called or passed on.
+                (":", "Self" | "AppState") => out.extend(named),
+                (":", "self") if called => out.extend(in_file(file)),
+                (":", module) if called => out.extend(in_file(&format!("{module}.rs"))),
+                (".", _) if called && matches!(before(2), "self" | "state") => {
+                    out.extend(functions().filter(|(_, f)| f.method).map(|(i, _)| i));
+                }
+                (".", _) => {}
+                _ if called => out.extend(in_file(file)),
+                _ => {}
             }
         }
         out
@@ -432,26 +558,52 @@ impl Scan {
     /// Public methods that can change the open project with no admission
     /// before the change.
     fn ungated_writers(&self) -> BTreeSet<String> {
-        let open: Vec<&[String]> = self.functions.iter().map(before_admission).collect();
-        let calls: Vec<_> = open.iter().map(|body| self.calls(body)).collect();
-        let seeds = (0..open.len())
-            .filter(|&i| open.get(i).is_some_and(|body| writes(body)))
+        let open = |f: &Function| before_admission(f).to_vec();
+        let calls: Vec<_> = self
+            .functions
+            .iter()
+            .map(|f| self.calls(&f.file, &open(f)))
             .collect();
+        let seeds = self.which(|f| writes(&open(f)));
         self.public_names(&self.reaching(seeds, &calls))
     }
 
-    /// Public methods that ask for an edit admission, themselves or through a
-    /// helper: the entry points of an edit.
-    fn admitted(&self) -> BTreeSet<String> {
-        let calls: Vec<_> = self.functions.iter().map(|f| self.calls(&f.body)).collect();
-        let seeds = (0..self.functions.len())
-            .filter(|&i| {
-                self.functions
-                    .get(i)
-                    .is_some_and(|f| admission(&f.body).is_some())
+    /// The functions that ask for an edit admission, themselves or through a
+    /// helper.
+    fn admitted(&self) -> BTreeSet<usize> {
+        let calls: Vec<_> = self
+            .functions
+            .iter()
+            .map(|f| self.calls(&f.file, &f.body))
+            .collect();
+        self.reaching(self.which(|f| admission(&f.body).is_some()), &calls)
+    }
+
+    fn which(&self, holds: impl Fn(&Function) -> bool) -> BTreeSet<usize> {
+        let functions = self.functions.iter().enumerate();
+        functions
+            .filter(|(_, f)| holds(f))
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Whether `f` reaches an admission only through
+    /// `execute(Command::CloseProject)`.
+    fn only_closes_through_execute(&self, f: &Function) -> bool {
+        let sent: Vec<bool> = (0..f.body.len())
+            .filter(|&i| tok(&f.body, i) == "execute" && tok(&f.body, i + 1) == "(")
+            .map(|i| {
+                let command: Vec<&str> = (i + 2..i + 7).map(|j| tok(&f.body, j)).collect();
+                command == ["Command", ":", ":", "CloseProject", ")"]
             })
             .collect();
-        self.public_names(&self.reaching(seeds, &calls))
+        let execute = self.which(|f| f.name == "execute");
+        let mut others = self.calls(&f.file, &f.body);
+        others.retain(|i| !execute.contains(i));
+        !sent.is_empty()
+            && sent.iter().all(|&closes| closes)
+            && admission(&f.body).is_none()
+            && others.is_disjoint(&self.admitted())
     }
 }
 
@@ -469,32 +621,34 @@ fn before_admission(f: &Function) -> &[String] {
     f.body.get(..end).unwrap_or_default()
 }
 
-/// The production files of the `state` module.
+/// The modules that `src` declares in files of their own, those a shipped build
+/// cannot compile left out.
+fn production_modules(src: &str) -> Vec<String> {
+    let t = without_tests(&tokens(src));
+    (0..t.len())
+        .filter(|&i| tok(&t, i) == "mod" && tok(&t, i + 2) == ";")
+        .map(|i| tok(&t, i + 1).to_owned())
+        .collect()
+}
+
+/// The production files of the `state` module: `mod.rs` and what it declares.
 fn state_sources() -> Vec<(String, String)> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/core/state");
-    let mut out = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("state dir") {
-        let path = entry.expect("entry").path();
-        assert!(
-            !path.is_dir(),
-            "{}: the scan reads one flat folder; teach it this one",
-            path.display()
-        );
-        let name = path
-            .file_name()
-            .expect("file name")
-            .to_string_lossy()
-            .into_owned();
-        let test_file = name == "tests.rs"
-            || name == "tests_support.rs"
-            || name.ends_with("_tests.rs")
-            || name.ends_with("_kit.rs")
-            || name.ends_with("_fixtures.rs");
-        if name.ends_with(".rs") && !test_file {
-            let src = std::fs::read_to_string(&path).expect("source");
-            out.push((name, src));
-        }
+    let read = |file: &str| {
+        std::fs::read_to_string(dir.join(file))
+            .unwrap_or_else(|e| panic!("{file}: {e}; the scan reads one flat folder"))
+    };
+    let root = read("mod.rs");
+    let mut out: Vec<(String, String)> = production_modules(&root)
+        .into_iter()
+        .map(|module| format!("{module}.rs"))
+        .map(|file| (file.clone(), read(&file)))
+        .collect();
+    for (file, src) in &out {
+        let nested = production_modules(src);
+        assert!(nested.is_empty(), "{file}: teach the scan {nested:?}");
     }
+    out.push(("mod.rs".to_owned(), root));
     out
 }
 
@@ -527,8 +681,7 @@ fn every_public_method_that_writes_the_project_is_admitted_first() {
 #[test]
 fn every_public_mutation_method_is_enumerated() {
     let scan = Scan::new(&state_sources());
-    let admitted = scan.admitted();
-    let not_an_edit = |name: &str| NOT_AN_EDIT.iter().any(|(n, _)| *n == name);
+    let admitted = scan.public_names(&scan.admitted());
     // The names say what the code cannot when a recipe only forwards to one
     // this scan does not follow.
     let named_like_one = scan
@@ -546,12 +699,22 @@ fn every_public_mutation_method_is_enumerated() {
         .iter()
         .cloned()
         .chain(named_like_one)
-        .filter(|m| !MUTATION_ENTRYPOINTS.contains(&m.as_str()) && !not_an_edit(m))
+        .filter(|m| !MUTATION_ENTRYPOINTS.contains(&m.as_str()))
+        .filter(|m| !CLOSES_THROUGH_EXECUTE.contains(&m.as_str()))
         .collect();
     assert!(
         missing.is_empty(),
         "route these through begin_edit and add them to MUTATION_ENTRYPOINTS: {missing:?}"
     );
+    for name in CLOSES_THROUGH_EXECUTE {
+        let mut found = scan.functions.iter().filter(|f| f.name == *name);
+        assert!(
+            found
+                .next()
+                .is_some_and(|f| scan.only_closes_through_execute(f)),
+            "{name} does more than close the project: it belongs in MUTATION_ENTRYPOINTS"
+        );
+    }
     let stale: Vec<_> = MUTATION_ENTRYPOINTS
         .iter()
         .filter(|m| !admitted.contains(**m) && !TEST_ONLY.contains(m))
@@ -625,6 +788,13 @@ fn a_write_is_found_whatever_the_method_is_called() {
         "let Ok(mut g) = self.project.lock() else { return; };",
         "if let Ok(mut g) = self.project.lock() { *g = None; }",
         "match self.project.lock() { Ok(mut g) => { *g = None; } Err(_) => {} }",
+        "match self.project.lock() { Err(_) => (), Ok(mut g) => *g = None }",
+        "match self.project.lock() { Err(_) => {} Ok(mut g) => *g = None }",
+        "match self.project.lock() { Err(e) => if e.x() { a() } else { b() } Ok(mut g) => c(g) }",
+        "match (self.project.lock(), n) { (Err(_), _) => (), (Ok(mut g), _) => *g = None }",
+        "match self.project.lock() { Ok(g) => { let mut g = g; *g = None; } Err(_) => {} }",
+        "let g = self.project.lock().unwrap(); let mut h = g; *h = None;",
+        "self.project.lock().map(|mut g| *g = None).ok();",
         "self.project.lock().unwrap().as_mut().map(|p| p.touch());",
         "let old = self\n    .project\n    .lock()\n    .unwrap()\n    .take();",
         "*self.project.lock().unwrap() = None;",
@@ -644,6 +814,7 @@ fn a_read_is_not_a_write() {
         "let Ok(g) = self.project.lock() else { return; };",
         "let mut n = 0; let g = self.project.lock(); n += 1;",
         "match self.project.lock() { Ok(g) => { let mut n = 1; n += 1; } Err(_) => {} }",
+        "match self.project.lock() { Err(_) => f(|mut n| n), Ok(g) => { let mut n = g.len(); } }",
         "if let Some(g) = self.project.lock().ok() { let mut n = 1; n += 1; }",
         "let same = *self.project.lock().unwrap() == other;",
         "let mut c = self.cache.lock().unwrap(); c.take();",
@@ -709,11 +880,105 @@ fn test_code_is_left_out_and_the_code_after_it_is_not() {
          impl AppState {{ pub fn after(&self) {write}"
     );
     assert_eq!(ungated(&field), ["after"]);
-    let production = format!("#[cfg(not(test))] pub fn real(&self) {write}");
-    assert_eq!(ungated(&production), ["real"]);
 }
 
-/// The case the name scan missed (#275), against the real module.
+#[test]
+fn code_a_shipped_build_can_compile_is_read() {
+    let write = "{ self.with_file(|f| f.mark_dirty()); }";
+    for (cfg, ships) in [
+        ("not(test)", true),
+        ("windows", true),
+        ("any(test, windows)", true),
+        (
+            "any(test, all(not(feature = \"test-support\"), unix))",
+            true,
+        ),
+        ("all(not(test), not(feature = \"test-support\"))", true),
+        ("feature = \"telemetry\"", true),
+        ("not(any(test, windows))", true),
+        ("test", false),
+        ("feature = \"test-support\"", false),
+        ("any(test, feature = \"test-support\")", false),
+        (
+            "any(test, all(feature = \"test-support\", debug_assertions))",
+            false,
+        ),
+        ("all(test, windows)", false),
+        ("all(unix, any(test, feature = \"test-support\"))", false),
+        ("not(any(not(test), windows))", false),
+    ] {
+        let found = ungated(&format!("#[cfg({cfg})] pub fn probe(&self) {write}"));
+        assert_eq!(!found.is_empty(), ships, "{cfg}");
+        let modules = production_modules(&format!("mod a; #[cfg({cfg})] mod b; mod c;"));
+        let expected: &[&str] = if ships { &["a", "b", "c"] } else { &["a", "c"] };
+        assert_eq!(modules, expected, "{cfg}");
+    }
+}
+
+#[test]
+fn the_files_read_are_the_production_modules() {
+    let sources = state_sources();
+    let read = |file: &str| sources.iter().any(|(name, _)| name == file);
+    for file in ["mod.rs", "commands.rs", "undo.rs", "warnings.rs"] {
+        assert!(read(file), "{file}");
+    }
+    // Test code whose file name does not say so.
+    for file in ["multi_datum_steps_fuzz.rs", "tests_support.rs"] {
+        assert!(!read(file), "{file}");
+    }
+}
+
+/// Every command family has an `apply`: a path means the one it names.
+#[test]
+fn a_module_path_names_one_function() {
+    let source = |file: &str, src: &str| (file.to_owned(), src.to_owned());
+    let scan = |caller: &str| {
+        let public = format!("impl AppState {{ pub fn outer(&self) {{ {caller} }} }}");
+        let writer = "fn apply(state: &AppState) { state.with_file(|f| f.mark_dirty()); }";
+        Scan::new(&[
+            source("writes.rs", writer),
+            source("reads.rs", "fn apply(state: &AppState) {}"),
+            source("outer.rs", &public),
+        ])
+        .ungated_writers()
+    };
+    assert!(scan("super::reads::apply(self);").is_empty());
+    assert!(scan("super::writes::apply(self);").contains("outer"));
+    // Imported, so the scan cannot tell: it takes both.
+    assert!(scan("apply(self);").contains("outer"));
+}
+
+/// The exemption for a close must not cover a method that also edits.
+#[test]
+fn only_a_close_through_execute_is_exempt() {
+    let closes = "self.execute(Command::CloseProject)";
+    for (body, exempt) in [
+        (closes.to_owned(), true),
+        (format!("{closes}; self.other();"), true),
+        ("self.execute(cmd)".to_owned(), false),
+        (format!("{closes}; self.execute(Command::Undo)"), false),
+        (format!("{closes}; self.edit();"), false),
+        (format!("{closes}; self.begin_edit(\"x\");"), false),
+        ("self.other();".to_owned(), false),
+    ] {
+        let src = format!(
+            "impl AppState {{
+                pub fn execute(&self, c: Command) {{ self.admit_edit(l, w); }}
+                fn edit(&self) {{ self.begin_edit(\"x\"); }}
+                fn other(&self) {{}}
+                pub fn probe(&self) {{ {body} }}
+            }}"
+        );
+        let scan = Scan::new(&[("probe.rs".to_owned(), src)]);
+        let mut probe = scan.functions.iter().filter(|f| f.name == "probe");
+        let found = probe
+            .next()
+            .is_some_and(|f| scan.only_closes_through_execute(f));
+        assert_eq!(found, exempt, "{body}");
+    }
+}
+
+/// The case a scan of names misses, against the real module.
 #[test]
 fn a_new_ungated_method_in_the_real_module_is_reported() {
     let mut sources = state_sources();
@@ -730,5 +995,6 @@ fn a_new_ungated_method_in_the_real_module_is_reported() {
     let now = scan.ungated_writers();
     let new: Vec<&String> = now.difference(&known).collect();
     assert_eq!(new, ["update_probe"]);
-    assert!(scan.admitted().contains("probe_admitted"));
+    let admitted = scan.public_names(&scan.admitted());
+    assert!(admitted.contains("probe_admitted"));
 }
