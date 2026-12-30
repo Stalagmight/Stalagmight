@@ -75,6 +75,7 @@ import {
   reconcileSelection,
   revealOffset,
   rectIsSingleCell,
+  selectionInfoOf,
   selectionRect,
   tabTargetWhere,
   type Rect,
@@ -278,22 +279,8 @@ export function SpreadsheetGrid<Row>(props: SpreadsheetGridProps<Row>) {
   const onSelectionChangeRef = useRef(onSelectionChange);
   onSelectionChangeRef.current = onSelectionChange;
   useEffect(() => {
-    if (colKeys.length === 0) {
-      onSelectionChangeRef.current?.({
-        rows: 0, cols: 0, activeRow: selection.active.row, activeColKey: '',
-        rect: { r0: 0, r1: -1, c0: 0, c1: -1, colKeys: [] },
-      });
-      return;
-    }
-    // A hidden endpoint or active column has index -1 until reconcileSelection moves it.
-    if (rect.c0 < 0 || rect.c1 < 0 || activeColIdx < 0) return;
-    onSelectionChangeRef.current?.({
-      rect: { ...rect, colKeys: colKeys.slice(rect.c0, rect.c1 + 1) },
-      rows: rect.r1 - rect.r0 + 1,
-      cols: rect.c1 - rect.c0 + 1,
-      activeRow: selection.active.row,
-      activeColKey: selection.active.colKey,
-    });
+    const info = selectionInfoOf(rect, colKeys, selection.active.row, selection.active.colKey, activeColIdx);
+    if (info) onSelectionChangeRef.current?.(info);
   }, [rect, colKeys, activeColIdx, selection.active.row, selection.active.colKey]);
   const multiCell = !rectIsSingleCell(rect);
 
