@@ -38,6 +38,9 @@ export function aggregateImportReceipts(receipts: ImportReceipt[]): ImportReceip
       ...(acc.line_problems || r.line_problems
         ? { line_problems: [...(acc.line_problems ?? []), ...(r.line_problems ?? [])] }
         : {}),
+      ...(acc.gps_fixes_restored || r.gps_fixes_restored
+        ? { gps_fixes_restored: (acc.gps_fixes_restored ?? 0) + (r.gps_fixes_restored ?? 0) }
+        : {}),
     }),
     first,
   );

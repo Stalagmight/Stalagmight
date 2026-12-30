@@ -1438,6 +1438,8 @@
       "unanchoredInfoShort_one": "{{count}} line unanchored",
       "unanchoredInfoShort_other": "{{count}} lines unanchored",
       "zeroDatumCreated": "Zero datum created on \"{{section}}\"",
+      "gpsFixesRestored_one": "{{count}} GPS fix restored on its station",
+      "gpsFixesRestored_other": "{{count}} GPS fixes restored on their stations",
       "toast": "{{source}} import: {{summary}}",
       "notesToggle_one": "Notes ({{count}})",
       "notesToggle_other": "Notes ({{count}})",

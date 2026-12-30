@@ -198,7 +198,8 @@ fn every_fix_comes_back_on_its_station_and_stays_there() {
     assert!(project.validate().is_empty(), "{:?}", project.validate());
 
     let receipt = result.import_receipt.unwrap();
-    assert_eq!(receipt.info, ["3 GPS fixes restored from the file"]);
+    assert_eq!(receipt.gps_fixes_restored, Some(3));
+    assert!(receipt.info.is_empty(), "{:?}", receipt.info);
     assert_eq!(receipt.zero_datum_created.as_deref(), Some("Main + Next"));
 
     let (again, _, warnings) = cycle(&project, &opts);
@@ -255,7 +256,7 @@ fn place_at_the_origin_keeps_the_origin_and_says_what_was_left_out() {
              survey a GPS position"
         ]
     );
-    assert!(result.import_receipt.unwrap().info.is_empty());
+    assert_eq!(result.import_receipt.unwrap().gps_fixes_restored, None);
     assert!(project.validate().is_empty(), "{:?}", project.validate());
 }
 

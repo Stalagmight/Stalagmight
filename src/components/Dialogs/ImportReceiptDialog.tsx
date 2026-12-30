@@ -89,6 +89,11 @@ export default function ImportReceiptDialog() {
               {t('dialogs.importReceipt.zeroDatumCreated', { section: receipt.zero_datum_created })}
             </li>
           )}
+          {!!receipt.gps_fixes_restored && (
+            <li data-testid="import-receipt-gps-fixes">
+              {t('dialogs.importReceipt.gpsFixesRestored', { count: receipt.gps_fixes_restored })}
+            </li>
+          )}
         </ul>
 
         {/* #814: lines the import lost or could not connect. Every entry,

@@ -379,6 +379,16 @@ describe('presentImportReceipt (#411/#420)', () => {
     expect(ui.openDialog).toHaveBeenCalledWith('import-receipt', { receipt: withZeroDatum });
   });
 
+  it('keeps the modal for a receipt with restored GPS fixes (#765)', () => {
+    const ui = mockUi();
+    const withFixes: ImportReceipt = { ...receiptFixture(), unit_conversion: null, gps_fixes_restored: 2 };
+
+    presentImportReceipt(withFixes, ui);
+
+    expect(ui.showToast).not.toHaveBeenCalled();
+    expect(ui.openDialog).toHaveBeenCalledWith('import-receipt', { receipt: withFixes });
+  });
+
   it('toasts a warning-free, non-converted receipt (control case)', () => {
     const ui = mockUi();
     const plain: ImportReceipt = { ...receiptFixture(), unit_conversion: null };

@@ -84,15 +84,9 @@ pub(super) fn restore_gps_fixes(
 }
 
 impl GpsFixTally {
-    /// The receipt note on the fixes that landed.
-    pub(super) fn note(self) -> Option<String> {
-        (self.restored > 0).then(|| {
-            format!(
-                "{} GPS fix{} restored from the file",
-                self.restored,
-                plural_es(self.restored)
-            )
-        })
+    /// How many fixes landed, for the receipt; `None` when none did.
+    pub(super) fn restored(self) -> Option<u32> {
+        (self.restored > 0).then_some(self.restored)
     }
 
     /// The receipt warnings on the fixes that did not.

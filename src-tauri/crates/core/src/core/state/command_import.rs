@@ -199,16 +199,12 @@ fn receipt_of(outcome: &ImportOutcome, closures_requested: u32) -> ImportReceipt
         // The file's stations archived at joins and the closures' archives
         // (RS 4.1, 9): what the import did by design, so notes that never
         // turn a clean receipt into a dialog.
-        info: outcome
-            .gps_fixes
-            .note()
-            .into_iter()
-            .chain(outcome.identity_notes.iter().cloned())
-            .collect(),
+        info: outcome.identity_notes.clone(),
         zero_datum_created,
         // What the file lost has its own field, which the dialog shows in
         // full above the warnings: it is what the user most needs to read.
         line_problems: (!outcome.line_problems.is_empty()).then(|| outcome.line_problems.clone()),
+        gps_fixes_restored: outcome.gps_fixes.restored(),
     };
     receipt.cap_warnings();
     receipt

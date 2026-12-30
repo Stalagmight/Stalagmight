@@ -2194,6 +2194,7 @@ mod tests {
             info: Vec::new(),
             zero_datum_created: None,
             line_problems: None,
+            gps_fixes_restored: None,
         }
     }
 

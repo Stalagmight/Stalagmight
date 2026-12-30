@@ -112,6 +112,18 @@ describe('ImportReceiptDialog', () => {
     expect(screen.getByTestId('import-receipt-zero-datum-created').textContent).toContain('GPS Anchor');
   });
 
+  it('says how many GPS fixes were restored, in the open and only when some were (#765)', () => {
+    dialogData.receipt = baseReceipt();
+    const { rerender } = render(<ImportReceiptDialog />);
+    expect(screen.queryByTestId('import-receipt-gps-fixes')).not.toBeInTheDocument();
+
+    dialogData.receipt = baseReceipt({ gps_fixes_restored: 3 });
+    rerender(<ImportReceiptDialog />);
+    const text = screen.getByTestId('import-receipt-gps-fixes').textContent;
+    expect(text).toContain('dialogs.importReceipt.gpsFixesRestored');
+    expect(text).toContain('3');
+  });
+
   it('keeps informational notes out of the summary and renders zero-note receipts without a notes section', () => {
     dialogData.receipt = baseReceipt({ info: [] });
     const { rerender } = render(<ImportReceiptDialog />);
