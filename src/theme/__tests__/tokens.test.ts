@@ -720,6 +720,14 @@ describe('warning text contrast', () => {
             .toBeGreaterThanOrEqual(4.5);
         }
       }
+      // Also over translucent map pills (`--cc-panel-90`, e.g. OfflineIndicator / MapStatsPanel)
+      // composited on either black or white map imagery (#671).
+      for (const backing of ['#000000', '#ffffff']) {
+        const bg = solid(tokens['--cc-panel-90']!, backing);
+        const ratio = contrast(text, bg);
+        expect(ratio, `${theme}: --cc-warning-text ${text} on --cc-panel-90 over ${backing} (${bg}) is ${ratio.toFixed(2)}:1`)
+          .toBeGreaterThanOrEqual(4.5);
+      }
     });
   }
 

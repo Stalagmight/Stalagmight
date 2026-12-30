@@ -148,7 +148,7 @@ export function MapTopLeftOverlay({
   // nothing is drawn.
   return (
     <div
-      className="pointer-events-none absolute top-2 left-2 right-14 flex items-start gap-2"
+      className="pointer-events-none absolute top-2 left-2 right-14 flex flex-wrap items-start gap-2"
       data-testid="map-top-left-overlay"
     >
       {/* The solve's announcement channel, and the ONLY thing that speaks it.
@@ -184,7 +184,7 @@ export function MapTopLeftOverlay({
           so each gets the row's full width: side by side, a second notice
           squeezed the read-only pill to three lines at 1280 px (#737). The
           column, like the row, lets clicks through; only the notices take them. */}
-      <div className="flex min-w-0 flex-col items-start gap-2" data-testid="map-top-left-notices">
+      <div className="flex min-w-0 flex-1 basis-[180px] flex-col items-start gap-2" data-testid="map-top-left-notices">
       {showSpeleoReadOnly && (
         <ReadOnlyNotice testId="speleodb-readonly-banner" glyph={<LockIcon size={13} />}>
           <SpeleoReadOnlyLabel />
