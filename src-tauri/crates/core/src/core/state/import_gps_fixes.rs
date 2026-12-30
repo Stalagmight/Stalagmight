@@ -93,14 +93,16 @@ impl GpsFixTally {
     pub(super) fn warnings(self) -> Vec<String> {
         let mut warnings = Vec::new();
         if self.unplaced > 0 {
+            let one = self.unplaced == 1;
             warnings.push(format!(
-                "{} GPS fix{} in the file {} not restored, because the survey around {} was \
-                 placed at the origin. To keep GPS fixes, import the file again and give the \
-                 survey a GPS position",
+                "{} GPS fix{} in the file {} not restored, because {} part of the survey was \
+                 placed at the origin. To keep {}, import the file again with a GPS position \
+                 instead",
                 self.unplaced,
                 plural_es(self.unplaced),
                 was_were(self.unplaced),
-                if self.unplaced == 1 { "it" } else { "them" }
+                if one { "its" } else { "their" },
+                if one { "it" } else { "them" }
             ));
         }
         if self.taken > 0 {

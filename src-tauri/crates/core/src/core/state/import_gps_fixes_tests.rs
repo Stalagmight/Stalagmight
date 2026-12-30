@@ -251,9 +251,9 @@ fn place_at_the_origin_keeps_the_origin_and_says_what_was_left_out() {
     assert_eq!(
         warnings,
         [
-            "3 GPS fixes in the file were not restored, because the survey around them was \
-             placed at the origin. To keep GPS fixes, import the file again and give the \
-             survey a GPS position"
+            "3 GPS fixes in the file were not restored, because their part of the survey was \
+             placed at the origin. To keep them, import the file again with a GPS position \
+             instead"
         ]
     );
     assert_eq!(result.import_receipt.unwrap().gps_fixes_restored, None);
