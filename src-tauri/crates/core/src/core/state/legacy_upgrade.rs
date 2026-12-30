@@ -54,17 +54,18 @@
 //! made read-only).
 
 use std::fmt;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use crate::persistence::legacy_copy::PrivateCopy;
 use crate::persistence::legacy_settle;
 use crate::persistence::stalx_v2::{
-    self, check_unchanged, write_atomic, Fingerprint, Format, Guard, Stage, WriteError,
-    MAX_PROJECT_FILE_BYTES,
+    self, check_unchanged, write_atomic, write_atomic_keeping_temps, Fingerprint, Format, Guard,
+    Stage, WriteError, MAX_PROJECT_FILE_BYTES,
 };
 
 use super::project_restore::sync_dir;
-use super::speleodb_sidecars::{has_hot_journal, sidecar_path};
+use super::speleodb_sidecars::{has_hot_journal, sidecar_path, SetAsideSidecars};
 
 /// Every sidecar SQLite reads or writes beside a database.
 const SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
@@ -235,7 +236,7 @@ pub(super) fn upgrade(
                 .map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Unfinished(e)))?;
             drop(main);
             kill_point(Step::Settled);
-            let now = replace_original(original, &whole, &found)
+            let now = replace_original(original, &whole, &found, || true)
                 .map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Write(e)))?;
             settled = Some(now.clone());
             Some((whole, now))
@@ -309,62 +310,74 @@ pub(super) fn settled_bytes(main: &[u8], beside: &Path) -> Result<Vec<u8>, Strin
         .map_err(|e| format!("could not create a private folder: {e}"))?;
     let copy = dir.path().join("project.stalx");
     std::fs::write(&copy, main).map_err(|e| format!("could not copy the file: {e}"))?;
-    let mut remaining = MAX_PROJECT_FILE_BYTES.saturating_sub(main.len() as u64);
-    let over_cap = |path: &Path| {
-        format!(
-            "{} is larger than {} MiB, the most Stalagmight reads",
-            path.display(),
-            MAX_PROJECT_FILE_BYTES / (1024 * 1024)
-        )
-    };
-    for suffix in legacy_settle::SIDECARS {
-        let from = sidecar_path(beside, suffix);
-        match std::fs::symlink_metadata(&from) {
-            Ok(meta) if !meta.is_file() => {
-                return Err(format!("{} is not a regular file", from.display()));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(format!("could not read {}: {e}", from.display())),
-        }
-        // Stream into a freshly created file instead of `std::fs::copy`:
-        // on Windows `std::fs::copy` preserves `FILE_ATTRIBUTE_READONLY`,
-        // which would stop `legacy_settle::settle` from removing the copy
-        // and leak the temp directory. Check length upfront against the
-        // shared byte budget so a sparse or oversized sidecar is refused
-        // before writing into the temp folder.
-        let src = std::fs::File::open(&from)
-            .map_err(|e| format!("could not read {}: {e}", from.display()))?;
-        let src_meta = src
-            .metadata()
-            .map_err(|e| format!("could not read {}: {e}", from.display()))?;
-        if !src_meta.is_file() {
-            return Err(format!("{} is not a regular file", from.display()));
-        }
-        if src_meta.len() > remaining {
-            return Err(over_cap(&from));
-        }
-        let dest = sidecar_path(&copy, suffix);
-        let mut dst = std::fs::File::create(&dest)
-            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
-        let copied = std::io::copy(&mut src.take(remaining.saturating_add(1)), &mut dst)
-            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
-        if copied > remaining {
-            return Err(over_cap(&from));
-        }
-        remaining = remaining.saturating_sub(copied);
-    }
+    legacy_settle::copy_sidecars(beside, &copy, main.len() as u64, MAX_PROJECT_FILE_BYTES)?;
     legacy_settle::settle(&copy).map_err(|e| format!("{e:#}"))?;
     stalx_v2::read_capped(&copy, MAX_PROJECT_FILE_BYTES)
         .map_err(|e| format!("could not read the settled copy: {e}"))
 }
 
+/// Put `repaired`, a SQLite file, in the place of the legacy file `copy` was
+/// taken of. `whole` is that file with its sidecars folded in.
+///
+/// In the order of [`upgrade`], so that a kill between any two steps leaves
+/// either the survey that was there or the repaired one, never one beside the
+/// other's journal. The sidecars are moved aside rather than removed, and looked
+/// at again once SQLite can no longer find them: a program that commits to the
+/// WAL meanwhile gets its file back, not a repair without its commit. The
+/// failure's `settled` says whether the original was written.
+pub(super) fn replace_legacy(
+    original: &Path,
+    whole: &[u8],
+    copy: &PrivateCopy,
+    repaired: &[u8],
+) -> Result<(), UpgradeFailure> {
+    let changed = || {
+        UpgradeError::Write(WriteError::ExternallyModified {
+            path: original.to_path_buf(),
+            found_len: std::fs::metadata(original).ok().map(|m| m.len()),
+        })
+    };
+    if !copy.source_unchanged() {
+        return Err(UpgradeFailure::before_any_write(changed()));
+    }
+    let mut held = copy.main().clone();
+    let mut settled = None;
+    if unfinished(original).is_some() {
+        held = replace_original(original, whole, &held, || copy.source_unchanged())
+            .map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Write(e)))?;
+        settled = Some(held.clone());
+    }
+    let failed = |error| UpgradeFailure {
+        error,
+        settled: settled.clone(),
+    };
+    kill_point(Step::BeforeSetAside);
+    let sidecars = SetAsideSidecars::take(original)
+        .map_err(|e| failed(UpgradeError::Unfinished(e.to_string())))?;
+    if !copy.sidecars_match(|suffix| sidecars.parked(original, suffix)) {
+        sidecars.restore();
+        return Err(failed(changed()));
+    }
+    match write_atomic_keeping_temps(original, repaired, Guard::Expect(&held)) {
+        Ok(_) => {
+            sidecars.discard();
+            Ok(())
+        }
+        Err(e) => {
+            sidecars.restore();
+            Err(failed(UpgradeError::Write(e)))
+        }
+    }
+}
+
 /// Step 2: put `whole` (the settled original) in place of `original`, which
-/// must still hold `expected`. Returns what `original` holds now.
+/// must still hold `expected`, with `unchanged` having the last word right
+/// before the rename. Returns what `original` holds now.
 fn replace_original(
     original: &Path,
     whole: &[u8],
     expected: &Fingerprint,
+    unchanged: impl FnOnce() -> bool,
 ) -> Result<Fingerprint, WriteError> {
     let staged = hidden_sibling(original, "settled");
     let io = |stage: Stage, path: &Path| {
@@ -386,7 +399,15 @@ fn replace_original(
         .and_then(|()| {
             drop(file);
             kill_point(Step::Staged);
-            check_unchanged(original, expected)
+            check_unchanged(original, expected)?;
+            if unchanged() {
+                Ok(())
+            } else {
+                Err(WriteError::ExternallyModified {
+                    path: original.to_path_buf(),
+                    found_len: Some(expected.len),
+                })
+            }
         })
         .and_then(|()| std::fs::rename(&staged, original).map_err(io(Stage::Rename, original)));
     if let Err(e) = installed {
@@ -648,6 +669,8 @@ pub(super) enum Step {
     BackupStaged,
     /// The backup is under its listed name.
     BackupKept,
+    /// A repair only: the original is whole, its sidecars still beside it.
+    BeforeSetAside,
 }
 
 #[cfg(test)]
@@ -666,6 +689,9 @@ impl Step {
 thread_local! {
     /// The step after which the next upgrade on this thread is killed (tests).
     pub(super) static KILL_AT: std::cell::Cell<Option<Step>> = const { std::cell::Cell::new(None) };
+    /// What another program does at a step on this thread, once (tests).
+    pub(super) static ACT_AT: std::cell::RefCell<Option<(Step, Box<dyn FnOnce()>)>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A kill injected by a test: the unwind skips every cleanup this module would
@@ -677,6 +703,9 @@ thread_local! {
     reason = "the injected kill: unwinding past every cleanup is what a kill does"
 )]
 fn kill_point(step: Step) {
+    if let Some(act) = ACT_AT.with(|at| at.borrow_mut().take_if(|(when, _)| *when == step)) {
+        act.1();
+    }
     if KILL_AT.with(std::cell::Cell::get) == Some(step) {
         panic!("injected kill after {step:?}");
     }

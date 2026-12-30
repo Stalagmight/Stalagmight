@@ -240,7 +240,18 @@ pub(super) fn migrate_error(path: &Path, error: &MigrateError) -> LoadError {
                 class = other.class(),
                 "a legacy project could not be migrated"
             );
-            LoadError::corrupt(other.to_string(), &path_text(path))
+            let why = match other {
+                MigrateError::Legacy(LegacyError::Corrupt(why)) => why.clone(),
+                other => other.to_string(),
+            };
+            LoadError::corrupt(
+                format!(
+                    "\"{}\" is damaged and cannot be opened normally. Details: {}",
+                    file_name(path),
+                    crate::core::loading::clamp_quoted_error(&why)
+                ),
+                &path_text(path),
+            )
         }
     }
 }

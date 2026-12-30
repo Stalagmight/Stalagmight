@@ -4653,6 +4653,7 @@
     "label": "Previous dive plans",
     "choose": "Load a saved plan...",
     "empty": "No saved plans yet",
+    "unavailable": "Saved plans could not be read",
     "save": "Save",
     "saveAs": "Save as...",
     "delete": "Delete",

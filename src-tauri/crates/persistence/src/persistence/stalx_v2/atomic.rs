@@ -700,6 +700,24 @@ pub fn write_atomic(
     write_atomic_slices(dest, &[bytes], guard)
 }
 
+/// [`write_atomic`] that leaves every `.tmp` beside `dest` where it is. A save
+/// supersedes what an interrupted one left; a repair does not: that file may
+/// hold newer survey data than the damaged project, and Recovery offers it.
+pub fn write_atomic_keeping_temps(
+    dest: &Path,
+    bytes: &[u8],
+    guard: Guard<'_>,
+) -> Result<Fingerprint, WriteError> {
+    write_slices(dest, &[bytes], guard, Temps::Keep)
+}
+
+/// What a write does with the `.tmp` files earlier writes left beside `dest`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Temps {
+    Sweep,
+    Keep,
+}
+
 /// Leaf per-path lock serializing concurrent in-process `write_atomic` calls
 /// targeting the same destination without restricting concurrent writes to
 /// different destinations.
@@ -763,6 +781,15 @@ pub fn write_atomic_slices(
     dest: &Path,
     parts: &[&[u8]],
     guard: Guard<'_>,
+) -> Result<Fingerprint, WriteError> {
+    write_slices(dest, parts, guard, Temps::Sweep)
+}
+
+fn write_slices(
+    dest: &Path,
+    parts: &[&[u8]],
+    guard: Guard<'_>,
+    temps: Temps,
 ) -> Result<Fingerprint, WriteError> {
     static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path_lock = acquire_path_write_lock(dest);
@@ -838,7 +865,9 @@ pub fn write_atomic_slices(
     }
     // Now that `dest` holds the new save, sweep any leftover legacy `<dest>.tmp`
     // and any stale same-PID, dead-PID, or same-inode temp siblings.
-    sweep_stale_temps(dest, &legacy_temp, &prefix);
+    if temps == Temps::Sweep {
+        sweep_stale_temps(dest, &legacy_temp, &prefix);
+    }
     sync_parent(dest);
     let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
     Ok(Fingerprint {

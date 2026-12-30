@@ -331,6 +331,13 @@ mod legacy_fixture_kit;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
+    clippy::unreachable,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod legacy_recovery_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
     clippy::print_stderr,
     reason = "test module: panics on a failed assumption are the point; a skipped case says why"
 )]

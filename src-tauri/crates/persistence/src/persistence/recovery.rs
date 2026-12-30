@@ -5,10 +5,10 @@
 //! (`stalagmight-legacy`) and the migration ([`super::migrate`]); version 2
 //! files through [`super::stalx_v2`]. What stays here:
 //!
-//! - 0.6.0's "Attempt Repair" on a legacy file ([`attempt_repair`]: REINDEX
-//!   and VACUUM behind a numbered backup, then a quick check) and "Export
-//!   Salvageable Data" ([`export_salvageable`]: each table read on its own,
-//!   then the whole project through the frozen reader, best effort);
+//! - "Attempt Repair" on a legacy file ([`repair_copy`]: REINDEX, VACUUM and a
+//!   quick check, on a private copy and only once its schema is known to be
+//!   harmless) and "Export Salvageable Data" ([`export_salvageable`]: the
+//!   project through the frozen reader, from a copy rebuilt when it has to be);
 //! - the dialog payloads ([`BackupInfo`], [`RepairResult`], [`SalvagedData`])
 //!   and the raw-data view's page ([`RawTableData`]);
 //! - [`ResolvedWarning`], an ignored warning as the app keeps it;
@@ -16,12 +16,17 @@
 //!   project itself".
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::types::ValueRef;
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags};
 
+use super::legacy_copy::PrivateCopy;
+use super::legacy_rebuild::{rebuild, tampering_behind_damage, RebuildError};
+use super::legacy_settle;
+use super::schema_verdict::{bound, describe_refused, SchemaVerdict};
 use crate::models::NewerSchema;
 
 /// The newest legacy SQLite schema: what the frozen 0.6.0 reader opens. A
@@ -127,95 +132,245 @@ pub struct ResolvedWarning {
     pub shot_uuid: Option<String>,
 }
 
-/// Attempt to repair a corrupt legacy SQLite file in place with REINDEX and
-/// VACUUM (0.6.0's repair).
-///
-/// Refuses a file a newer schema wrote (#649), then always creates a backup
-/// first (`<path>.backup`, with numeric suffixes so no backup is overwritten).
-/// Returns `(backup_path, integrity_ok)`.
-pub fn attempt_repair(path: &Path) -> Result<(PathBuf, bool)> {
-    tracing::info!("Attempting repair of: {:?}", path);
+/// How long the SQLite statements of a repair may run.
+const REPAIR_DEADLINE: Duration = Duration::from_mins(30);
 
-    check_not_newer_at(path)?;
-
-    let backup_path = create_numbered_backup(path)?;
-    tracing::info!("Created backup at: {:?}", backup_path);
-
-    let conn = Connection::open(path).context("Failed to open database for repair")?;
-    if let Err(e) = conn.execute_batch("REINDEX;") {
-        tracing::warn!(error = %e, "REINDEX failed, continuing with VACUUM");
-    }
-    // VACUUM rebuilds the entire database from the readable pages.
-    conn.execute_batch("VACUUM;")
-        .context("VACUUM failed - database may be too damaged to repair")?;
-
-    let check: String = conn
-        .query_row("PRAGMA quick_check", [], |row| row.get(0))
-        .unwrap_or_else(|_| "error".to_string());
-    let ok = check == "ok";
-    if ok {
-        tracing::info!("Repair succeeded - integrity check passed");
-    } else {
-        tracing::error!(result = %check, "Repair completed but integrity check still fails");
-    }
-    Ok((backup_path, ok))
+/// What [`repair_copy`] made of a copy.
+#[derive(Debug)]
+pub enum CopyRepair {
+    /// The copy passes SQLite's own check now. `original` is the damaged file
+    /// as it was, whole: what its sidecars held is folded in.
+    Repaired { original: PathBuf },
+    /// Nothing was run: the schema is not known to be harmless.
+    Refused(SchemaVerdict),
+    /// A newer schema wrote it.
+    Newer(NewerSchema),
+    /// SQLite could not repair it.
+    Failed(String),
 }
 
-/// Export whatever can be read from a (possibly corrupt) legacy SQLite file.
+/// 0.6.0's repair, on a private copy: fold in what an unfinished save left
+/// beside the file, then REINDEX, VACUUM and a quick check.
 ///
-/// Each table is read on its own, read-only and without the integrity check,
-/// so a failure in one table does not prevent salvaging the others. The full
-/// project comes from the frozen 0.6.0 reader, which runs its own checks: on
-/// a file it refuses, the error is listed instead.
-pub fn export_salvageable(path: &Path) -> Result<SalvagedData> {
-    tracing::info!("Opening database for recovery at: {:?}", path);
-    if !path.exists() {
-        anyhow::bail!("File does not exist");
-    }
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .context("Failed to open database for recovery")?;
-    let mut salvaged = SalvagedData::default();
-
-    match try_read_project_metadata(&conn) {
-        Ok(Some((name, location))) => {
-            salvaged.project_name = Some(name);
-            salvaged.project_location = location;
+/// REINDEX evaluates index expressions, the quick check evaluates CHECKs, and
+/// VACUUM replays every definition in the schema, including ones an ordinary
+/// open refuses to load. So they run only on [`SchemaVerdict::Clean`], and on
+/// the connection that gave that verdict.
+pub fn repair_copy(copy: &PrivateCopy) -> CopyRepair {
+    match run_repair(copy) {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "SQLite could not repair the copy");
+            CopyRepair::Failed(format!("{e:#}"))
         }
-        Ok(None) => salvaged.errors.push("Project table is empty".into()),
-        Err(e) => salvaged
-            .errors
-            .push(format!("Failed to read project metadata: {e}")),
     }
-    match try_read_lines(&conn) {
-        Ok(lines) => {
-            salvaged.line_count = lines.len();
-            salvaged.lines_json = serde_json::to_string(&lines).ok();
-        }
-        Err(e) => salvaged.errors.push(format!("Failed to read lines: {e}")),
-    }
-    match try_count(&conn, "shots") {
-        Ok(count) => salvaged.shot_count = count,
-        Err(e) => salvaged.errors.push(format!("Failed to read shots: {e}")),
-    }
-    match try_count(&conn, "station_merges") {
-        Ok(count) => salvaged.merge_count = count,
-        Err(e) => salvaged
-            .errors
-            .push(format!("Failed to read station merges: {e}")),
-    }
-    drop(conn);
+}
 
-    let opts = stalagmight_legacy::OpenOptions {
-        with_adjusted: false,
-        ..Default::default()
+fn run_repair(copy: &PrivateCopy) -> Result<CopyRepair> {
+    let path = copy.path();
+    if let Err(e) = legacy_settle::settle(&path) {
+        return Ok(CopyRepair::Refused(explain(verdict_of_failure(&e), &path)));
+    }
+    let original = copy.file("original.stalx");
+    std::fs::copy(&path, &original).context("could not keep the original")?;
+
+    let mut conn = Connection::open_with_flags(
+        &path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    bound(&mut conn, i32::MAX, REPAIR_DEADLINE)?;
+    match SchemaVerdict::of(&conn) {
+        SchemaVerdict::Clean => {}
+        refused => return Ok(CopyRepair::Refused(explain(refused, &path))),
+    }
+    if let Err(newer) = check_not_newer(&conn, copy.source()) {
+        return Ok(CopyRepair::Newer(newer));
+    }
+    // The repaired file must be whole without a sidecar.
+    conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
+    conn.execute_batch("REINDEX;")
+        .context("its indexes could not be rebuilt")?;
+    conn.execute_batch("VACUUM;")
+        .context("its pages could not be read")?;
+    let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+    if check != "ok" {
+        anyhow::bail!("SQLite still finds damage in it: {check}");
+    }
+    conn.close().map_err(|(_, e)| e)?;
+    Ok(CopyRepair::Repaired { original })
+}
+
+/// `verdict` on the copy at `path`, with the reason a person can act on: a
+/// file made to look damaged is reported for what was put in it.
+fn explain(verdict: SchemaVerdict, path: &Path) -> SchemaVerdict {
+    match verdict {
+        SchemaVerdict::Unreadable(why) => tampering_behind_damage(path)
+            .map_or(SchemaVerdict::Unreadable(why), SchemaVerdict::Hostile),
+        other => other,
+    }
+}
+
+/// The verdict a failed SQLite step stands for.
+fn verdict_of_failure(error: &anyhow::Error) -> SchemaVerdict {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
+        .map_or_else(
+            || SchemaVerdict::TryAgain(format!("{error:#}")),
+            SchemaVerdict::of_error,
+        )
+}
+
+/// What [`export_salvageable`] got out of a legacy file.
+#[derive(Debug)]
+pub struct LegacySalvage {
+    /// The counts, the lines and what is missing. `full_project_json` is the
+    /// caller's, from [`Self::project_file`].
+    pub data: SalvagedData,
+    /// A SQLite file the frozen reader opens, holding all that was recovered,
+    /// when it could be put together. Removed with this value.
+    pub project_file: Option<PathBuf>,
+    _copy: PrivateCopy,
+}
+
+/// Read whatever can be read of a (possibly damaged) legacy SQLite file. Works
+/// on a private copy: nothing is written beside the file, and no REINDEX or
+/// VACUUM runs.
+///
+/// The frozen reader takes the copy as it is when it can. Otherwise the survey
+/// tables are copied into a new database and it takes that; a schema SQLite
+/// cannot read in full is no obstacle to it. Refuses a file whose schema could
+/// run SQL the file chose, or that a newer build wrote.
+pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
+    let copy = PrivateCopy::of(path).map_err(|why| anyhow::anyhow!(not_read(&why)))?;
+    // Rolls an unfinished save back at least; folding a WAL in needs a schema.
+    if let Err(e) = legacy_settle::settle(&copy.path()) {
+        tracing::warn!(error = %format!("{e:#}"), "Salvage: the copy could not be settled");
+    }
+    let whole_schema = {
+        let mut conn = Connection::open_with_flags(copy.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        bound(&mut conn, i32::MAX, REPAIR_DEADLINE)?;
+        let whole = match SchemaVerdict::of(&conn) {
+            SchemaVerdict::Clean => true,
+            SchemaVerdict::Unreadable(why) => {
+                tracing::warn!(error = %why, "Salvage: the schema cannot be read in full");
+                false
+            }
+            SchemaVerdict::Hostile(refused) => anyhow::bail!(unsafe_to_read(&refused)),
+            SchemaVerdict::TryAgain(why) => anyhow::bail!(not_read(&why)),
+        };
+        check_not_newer(&conn, path)?;
+        whole
     };
-    match stalagmight_legacy::open_path(path, &opts) {
-        Ok(survey) => salvaged.full_project_json = serde_json::to_string(&survey.project).ok(),
-        Err(e) => salvaged
-            .errors
-            .push(format!("Failed to load full project: {e}")),
+
+    let opens = |file: &Path| {
+        let options = stalagmight_legacy::OpenOptions {
+            with_adjusted: false,
+            ..Default::default()
+        };
+        stalagmight_legacy::open_path(file, &options).map(drop)
+    };
+    if whole_schema && opens(&copy.path()).is_ok() {
+        let file = copy.path();
+        return Ok(LegacySalvage {
+            data: summary(&file)?,
+            project_file: Some(file),
+            _copy: copy,
+        });
     }
-    Ok(salvaged)
+
+    let rebuilt = copy.file("rebuilt.stalx");
+    let mut notes = rebuild(&copy.path(), &rebuilt, whole_schema).map_err(|e| match e {
+        RebuildError::Hostile(refused) => anyhow::anyhow!(unsafe_to_read(&refused)),
+        RebuildError::Failed(why) => anyhow::anyhow!(not_read(&why)),
+    })?;
+    if !whole_schema {
+        notes.insert(
+            0,
+            "The file's list of tables is damaged, so parts of the survey may be missing without \
+             being named here. Compare it with your notes."
+                .to_owned(),
+        );
+    }
+    let mut data = summary(&rebuilt)?;
+    let found_survey = data.line_count > 0;
+    if !found_survey {
+        data.lines_json = None;
+        notes.push("No survey lines could be read from this file.".to_owned());
+    }
+    let project_file = match opens(&rebuilt) {
+        Ok(()) if found_survey => Some(rebuilt),
+        Ok(()) => None,
+        Err(e) => {
+            notes.push(format!("The project could not be put together: {e}"));
+            None
+        }
+    };
+    data.errors = notes;
+    Ok(LegacySalvage {
+        data,
+        project_file,
+        _copy: copy,
+    })
+}
+
+/// Why nothing is read from a file whose schema was refused.
+fn unsafe_to_read(refused: &RefusedSchemaObject) -> String {
+    format!(
+        "This file contains {}. Stalagmight never creates these, so another program changed the \
+         file. Nothing was read from it, and it was not changed. Try Restore from Backup.",
+        describe_refused(refused)
+    )
+}
+
+/// The file could not be read; nothing is known about it.
+pub fn not_read(why: &str) -> String {
+    format!(
+        "The file could not be read ({why}). It was not changed. If another program is using it, \
+         close that program, then try again."
+    )
+}
+
+/// The name, lines and counts in the SQLite project at `file`: one the frozen
+/// reader accepted, or one [`rebuild`] made. Read loosely: a value that is not
+/// what it should be is left out, never a reason to give up the rest.
+fn summary(file: &Path) -> Result<SalvagedData> {
+    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    SchemaVerdict::of(&conn).into_result()?;
+    let count = |table: &str| -> usize {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .ok()
+        .and_then(|count| usize::try_from(count).ok())
+        .unwrap_or(0)
+    };
+    // `SELECT *`, so a column the file lacks is a missing value too.
+    let mut stmt = conn.prepare("SELECT * FROM project LIMIT 1")?;
+    let (name, location) = stmt
+        .query_row([], |row| {
+            Ok((text_in(row, "name"), text_in(row, "location")))
+        })
+        .unwrap_or_default();
+    let lines = read_lines(&conn)?;
+    Ok(SalvagedData {
+        project_name: name,
+        project_location: location,
+        line_count: lines.len(),
+        shot_count: count("shots"),
+        merge_count: count("station_merges"),
+        lines_json: serde_json::to_string(&lines).ok(),
+        full_project_json: None,
+        errors: Vec::new(),
+    })
+}
+
+/// The text `row` holds in `column`, if it has the column and it holds text.
+fn text_in(row: &rusqlite::Row<'_>, column: &str) -> Option<String> {
+    match row.get_ref(column).ok()? {
+        ValueRef::Text(text) => Some(String::from_utf8_lossy(text).into_owned()),
+        _ => None,
+    }
 }
 
 /// The same file on disk: the same canonical path, or (on Unix) the same inode,
@@ -237,20 +392,13 @@ pub fn same_file_on_disk(a: &Path, b: &Path) -> bool {
     false
 }
 
-/// Refuse a legacy file a newer schema than [`SCHEMA_VERSION`] wrote. A file
-/// that does not open, or whose schema the frozen guard refuses, is left to
-/// the repair itself to report.
-fn check_not_newer_at(path: &Path) -> std::result::Result<(), NewerSchema> {
-    let Ok(conn) = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return Ok(());
-    };
-    if stalagmight_legacy::persistence::check_schema(&conn).is_err() {
-        return Ok(());
-    }
-    let found = file_schema_version(&conn);
+/// Refuse a legacy file a newer schema than [`SCHEMA_VERSION`] wrote. Named
+/// after `source`, the file `conn` holds a copy of.
+fn check_not_newer(conn: &Connection, source: &Path) -> std::result::Result<(), NewerSchema> {
+    let found = file_schema_version(conn);
     if found > SCHEMA_VERSION {
         return Err(NewerSchema {
-            file: path
+            file: source
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default(),
@@ -297,11 +445,17 @@ fn file_schema_version(conn: &Connection) -> i32 {
 /// casing so backup discovery always matches, and preserves Unix permission
 /// bits atomically at creation time).
 pub fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
-    let mut source = std::fs::File::open(path)?;
+    create_numbered_backup_of(path, path)
+}
+
+/// [`create_numbered_backup`] of the file at `path` as `content` holds it: the
+/// one file that is `path` together with what was in its sidecars.
+pub fn create_numbered_backup_of(path: &Path, content: &Path) -> Result<PathBuf> {
+    let mut source = std::fs::File::open(content)?;
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        source.metadata()?.permissions().mode() & 0o777
+        std::fs::metadata(path)?.permissions().mode() & 0o777
     };
     for i in 0..100 {
         let mut candidate = path.as_os_str().to_os_string();
@@ -335,61 +489,20 @@ pub fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
     anyhow::bail!("Too many existing backups (max 100)")
 }
 
-fn table_exists(conn: &Connection, name: &str) -> Result<bool> {
-    let exists: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
-        params![name],
-        |row| row.get(0),
-    )?;
-    Ok(exists > 0)
-}
-
-fn try_read_project_metadata(conn: &Connection) -> Result<Option<(String, Option<String>)>> {
-    if !table_exists(conn, "project")? {
-        return Ok(None);
-    }
-    let count: i64 = conn.query_row("SELECT COUNT(*) FROM project", [], |row| row.get(0))?;
-    if count == 0 {
-        return Ok(None);
-    }
-    let (name, location): (String, Option<String>) =
-        conn.query_row("SELECT name, location FROM project LIMIT 1", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?;
-    Ok(Some((name, location)))
-}
-
-fn try_read_lines(conn: &Connection) -> Result<Vec<SalvagedLine>> {
-    if !table_exists(conn, "sections")? {
-        return Ok(Vec::new());
-    }
-    let mut stmt =
-        conn.prepare("SELECT id, name, surveyor, date, color FROM sections ORDER BY id")?;
-    let rows = stmt.query_map([], |row| {
-        Ok(SalvagedLine {
-            id: row.get(0)?,
-            name: row.get(1)?,
-            surveyor: row.get(2)?,
-            date: row.get(3)?,
-            color: row.get(4)?,
-        })
-    })?;
-    let mut lines = Vec::new();
-    for row in rows {
-        lines.push(row?);
-    }
-    Ok(lines)
-}
-
-/// Rows of `table` (a fixed name, never user input), 0 when it is missing.
-fn try_count(conn: &Connection, table: &str) -> Result<usize> {
-    if !table_exists(conn, table)? {
-        return Ok(0);
-    }
-    let count: i64 = conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-        row.get(0)
-    })?;
-    Ok(usize::try_from(count).unwrap_or(0))
+fn read_lines(conn: &Connection) -> Result<Vec<SalvagedLine>> {
+    let mut stmt = conn.prepare("SELECT * FROM sections ORDER BY rowid")?;
+    let lines = stmt
+        .query_map([], |row| {
+            Ok(row.get::<_, u32>("id").ok().map(|id| SalvagedLine {
+                id,
+                name: text_in(row, "name"),
+                surveyor: text_in(row, "surveyor"),
+                date: text_in(row, "date"),
+                color: text_in(row, "color").unwrap_or_default(),
+            }))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(lines.into_iter().flatten().collect())
 }
 
 #[cfg(test)]

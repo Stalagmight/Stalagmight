@@ -1,0 +1,165 @@
+//! A private copy of a SQLite file and its sidecars, for work that must not
+//! touch the user's file until it has succeeded.
+
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+use super::legacy_settle::{copy_sidecars, sidecar_of, SIDECARS};
+use super::stalx_v2::{Fingerprint, MAX_PROJECT_FILE_BYTES};
+
+/// The longest file name the supported filesystems store: bytes on Unix, UTF-16
+/// units on Windows.
+const MAX_NAME_LENGTH: usize = 255;
+
+/// A file and the `-journal` / `-wal` beside it, copied into a temp folder
+/// only this user can read, with what each of them held. Dropping it removes
+/// the copy.
+#[derive(Debug)]
+pub struct PrivateCopy {
+    dir: tempfile::TempDir,
+    source: PathBuf,
+    main: Fingerprint,
+    sidecars: [Option<Fingerprint>; SIDECARS.len()],
+}
+
+impl PrivateCopy {
+    /// Copy the file at `source`. The error says why in words.
+    pub fn of(source: &Path) -> Result<Self, String> {
+        let dir = tempfile::Builder::new()
+            .prefix("stalx-recovery-")
+            .tempdir()
+            .map_err(|e| format!("could not create a private folder: {e}"))?;
+        let copy = dir.path().join("project.stalx");
+        let copied = std::fs::File::open(source)
+            .and_then(|from| {
+                let mut to = std::fs::File::create(&copy)?;
+                std::io::copy(&mut from.take(MAX_PROJECT_FILE_BYTES + 1), &mut to)
+            })
+            .map_err(|e| format!("could not copy the file: {e}"))?;
+        if copied > MAX_PROJECT_FILE_BYTES {
+            return Err(format!(
+                "it is larger than {} MiB, the most Stalagmight reads",
+                MAX_PROJECT_FILE_BYTES / (1024 * 1024)
+            ));
+        }
+        copy_sidecars(source, &copy, copied, MAX_PROJECT_FILE_BYTES)?;
+        let print = |path: &Path| {
+            Fingerprint::hash_file(path, MAX_PROJECT_FILE_BYTES)
+                .map_err(|e| format!("could not read the copy: {e}"))
+        };
+        let main = print(&copy)?;
+        let mut sidecars = [None, None];
+        for (held, suffix) in sidecars.iter_mut().zip(SIDECARS) {
+            let sidecar = sidecar_of(&copy, suffix);
+            if sidecar.exists() {
+                *held = Some(print(&sidecar)?);
+            }
+        }
+        Ok(Self {
+            dir,
+            source: source.to_path_buf(),
+            main,
+            sidecars,
+        })
+    }
+
+    /// The copied database.
+    pub fn path(&self) -> PathBuf {
+        self.file("project.stalx")
+    }
+
+    /// Another file in the private folder.
+    pub(super) fn file(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name)
+    }
+
+    /// The file this is a copy of.
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    /// What the source's main file held when it was copied.
+    pub const fn main(&self) -> &Fingerprint {
+        &self.main
+    }
+
+    /// Whether the source and its sidecars still hold what was copied. A
+    /// sidecar that appeared, went or changed counts: it is part of the file.
+    pub fn source_unchanged(&self) -> bool {
+        holds(&self.source, Some(&self.main))
+            && self.sidecars_match(|suffix| sidecar_of(&self.source, suffix))
+    }
+
+    /// Whether the sidecars, looked for where `at` says each one is, hold what
+    /// was copied.
+    pub fn sidecars_match(&self, at: impl Fn(&str) -> PathBuf) -> bool {
+        self.sidecars
+            .iter()
+            .zip(SIDECARS)
+            .all(|(held, suffix)| holds(&at(suffix), held.as_ref()))
+    }
+}
+
+/// Whether `path` holds exactly `held`, or nothing when that is `None`.
+fn holds(path: &Path, held: Option<&Fingerprint>) -> bool {
+    held.map_or_else(
+        || is_absent(path),
+        |held| Fingerprint::matches_path(path, held).unwrap_or(false),
+    )
+}
+
+/// Whether nothing is at `path`. A name too long to exist counts; any other
+/// failure to look does not.
+pub(super) fn is_absent(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| means_absent(e.kind(), path))
+}
+
+fn means_absent(error: std::io::ErrorKind, path: &Path) -> bool {
+    error == std::io::ErrorKind::NotFound
+        || (error == std::io::ErrorKind::InvalidFilename && filename_exceeds_component_limit(path))
+}
+
+/// Whether `path`'s file name alone is longer than any file name can be. Only
+/// then does `InvalidFilename` mean there is no such file: it is also what a
+/// path that is too long as a whole gives.
+pub fn filename_exceeds_component_limit(path: &Path) -> bool {
+    let Some(name) = path.file_name() else {
+        return false;
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        name.encode_wide().count() > MAX_NAME_LENGTH
+    }
+    #[cfg(not(windows))]
+    {
+        name.as_encoded_bytes().len() > MAX_NAME_LENGTH
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::ErrorKind;
+
+    /// Only a file that is not there, or could not be under that name, is
+    /// absent. One this user may not look at is there, however long its name.
+    /// Injection: judge by the length alone and the denied ones read as absent.
+    #[test]
+    fn a_file_that_cannot_be_looked_at_is_not_absent() {
+        // 90 characters, 270 bytes, 90 UTF-16 units.
+        let wide = PathBuf::from("\u{6d1e}".repeat(90));
+        let long = PathBuf::from("a".repeat(256));
+        let short = PathBuf::from("cave.stalx-wal");
+        for path in [&wide, &long, &short] {
+            assert!(means_absent(ErrorKind::NotFound, path));
+            assert!(!means_absent(ErrorKind::PermissionDenied, path));
+        }
+        assert!(means_absent(ErrorKind::InvalidFilename, &long));
+        assert!(!means_absent(ErrorKind::InvalidFilename, &short));
+        assert_eq!(
+            means_absent(ErrorKind::InvalidFilename, &wide),
+            cfg!(not(windows))
+        );
+    }
+}

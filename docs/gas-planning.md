@@ -328,6 +328,17 @@ written or schema-initialized - the probe reads only the identity row. A project
 sidecar, so plan persistence is refused until its first real save. A SpeleoDB project
 converted to an unmanaged file takes a copy of its plans along (`copy_dive_plans`).
 
+Plan files are exchanged between people, so a `.plnx` is untrusted input. Both the
+ownership probe and the open refuse a schema that could run SQL the file chose (a
+trigger, a view, a CHECK or expression index the app never writes) before any other
+statement, and the open also requires the two tables to be defined exactly as the app
+defines them: `UNIQUE ON CONFLICT REPLACE` runs no SQL, but makes every save drop
+another plan. The file is judged without opening it for writing, which alone would let
+SQLite roll a journal back into it, so a refused file and its journal stay as they
+were; it is never renamed or replaced. The plan bar says
+what is wrong and that moving the file away lets plans be saved again; the survey is
+unaffected.
+
 On disk, station references are stable `StationKey` anchors (`AfterShot(uuid)`),
 not the positional `StationRef` the wire form carries - the invariant merges,
 closures and datums already hold. `Project::key_for_ref` canonicalizes on save and

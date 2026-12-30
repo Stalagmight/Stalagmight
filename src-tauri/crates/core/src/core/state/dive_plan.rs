@@ -65,6 +65,8 @@ use crate::models::{
 };
 use crate::persistence::migrate::LegacyParity;
 use crate::persistence::plnx::{PlnxMeta, PlnxStore};
+use crate::persistence::schema_verdict::describe_refused;
+use crate::persistence::RefusedSchemaObject;
 
 /// Upper bound on a dive-plan name, enforced on the trusted write path independent of
 /// the UI input widget (guards an unbounded untrusted string from a hand-edited `.plnx`; #244).
@@ -178,8 +180,35 @@ fn probe_ownership(ctx: &PlnxContext) -> Result<Ownership, String> {
         return Ok(Ownership::Fresh);
     }
     let stored = PlnxStore::probe_stored_project_created_at(&ctx.path)
-        .map_err(|e| format!("Could not read the dive-plan file: {e}"))?;
+        .map_err(|e| plans_not_opened(&ctx.path, "Could not read the dive-plan file", &e))?;
     Ok(classify_ownership(stored, ctx))
+}
+
+/// Open the store at `path` for use.
+fn open_store(path: &Path) -> Result<PlnxStore, String> {
+    PlnxStore::open(path).map_err(|e| plans_not_opened(path, "Could not open dive plans", &e))
+}
+
+/// Why the plan file at `path` was not opened, for the plan bar. A file whose
+/// schema was refused gets the whole story: what is in it, that the survey is
+/// fine, and how to save plans again. It is never replaced or renamed here, so
+/// moving it is the user's step.
+fn plans_not_opened(path: &Path, context: &str, error: &anyhow::Error) -> String {
+    let Some(refused) = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<RefusedSchemaObject>())
+    else {
+        return format!("{context}: {error}");
+    };
+    format!(
+        "The dive plans file \"{}\" was not opened: it contains {}. Stalagmight never creates \
+         these, so another program changed the file. Your survey is not affected. To save dive \
+         plans for this project, move that file to another folder.",
+        path.file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default(),
+        describe_refused(refused)
+    )
 }
 
 fn to_meta(m: PlnxMeta) -> DivePlanMeta {
@@ -805,8 +834,7 @@ pub(super) fn copy_dive_plans(from: &Path, to: &Path, project: &Project) -> Resu
     if !source.path.exists() || probe_ownership(&source)? != Ownership::Owned {
         return Ok(());
     }
-    let store =
-        PlnxStore::open(&source.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+    let store = open_store(&source.path)?;
     let plans = store
         .list()
         .map_err(|e| format!("Could not read dive plans: {e}"))?;
@@ -849,8 +877,7 @@ fn upgrade_plnx_rows(
     ctx: &PlnxContext,
     reanchor: impl Fn(PersistedDivePlanSnapshot) -> Result<PersistedDivePlanSnapshot, String>,
 ) -> Result<usize, String> {
-    let store =
-        PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+    let store = open_store(&ctx.path)?;
     let rows = store
         .list()
         .map_err(|e| format!("Could not read dive plans: {e}"))?;
@@ -968,8 +995,7 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Ok(Vec::new());
         }
-        let store =
-            PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+        let store = open_store(&ctx.path)?;
         let rows = store
             .list()
             .map_err(|e| format!("Could not read dive plans: {e}"))?;
@@ -986,8 +1012,7 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Err("These dive plans belong to a different project.".to_string());
         }
-        let store =
-            PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+        let store = open_store(&ctx.path)?;
         let row = store
             .get(id)
             .map_err(|e| format!("Could not read the dive plan: {e}"))?
@@ -1078,8 +1103,7 @@ impl AppState {
         let persisted = self.to_persisted(&snapshot)?;
         let json = crate::models::disk_names::to_disk_string(&persisted)
             .map_err(|e| format!("Could not serialize the dive plan: {e}"))?;
-        let store =
-            PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+        let store = open_store(&ctx.path)?;
         if ownership_before_open == Ownership::Fresh {
             store
                 .ensure_identity(&ctx.project_created_at, &ctx.project_name)
@@ -1108,8 +1132,7 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Err("These dive plans belong to a different project.".to_string());
         }
-        let store =
-            PlnxStore::open(&ctx.path).map_err(|e| format!("Could not open dive plans: {e}"))?;
+        let store = open_store(&ctx.path)?;
         if !store
             .delete(id)
             .map_err(|e| format!("Could not delete the dive plan: {e}"))?

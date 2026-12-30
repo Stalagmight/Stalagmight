@@ -19,26 +19,36 @@
 //!   as canonical version 2 JSON (a file that opens once renamed to `.stalx`),
 //!   with the repairs listed as warnings.
 //!
-//! A legacy SQLite file keeps 0.6.0's SQLite repair and table-by-table export
-//! (`persistence::recovery`); the export's full project comes from the frozen
-//! 0.6.0 reader. The repair runs only on a file the open refuses for damage
-//! (never on one that opens, nor on one this build cannot convert, which is
-//! not damaged), and says it succeeded only when the open then accepts the
-//! file.
+//! A legacy SQLite file keeps 0.6.0's SQLite repair (`recovery::repair_copy`),
+//! run on a private copy and only on a file the open refuses for damage: never
+//! on one that opens, on one this build cannot convert (it is not damaged), or
+//! on one whose schema is not known to be harmless. The repaired copy takes the
+//! original's place only when the open accepts it and the original has not
+//! changed meanwhile; otherwise nothing is written. Its export rebuilds what
+//! can be read into a new project and returns that as version 2 JSON too. It is
+//! only ever exported: what is missing cannot always be named, so it must not
+//! take the project's place.
 //!
 //! The open project needs neither: the load refuses an invalid file and every
 //! edit validates before it commits, so there is nothing to repair in it (0.6.0's
 //! integrity banner and its Repair are gone).
 
 use std::path::Path;
+use std::sync::MutexGuard;
 
+use super::conversion_notice::ConversionNotice;
 use super::project_io::{generator, same_file};
 use super::project_restore::name;
 use super::AppState;
+use crate::core::loading::clamp_quoted_error;
 use crate::models::survey::Project;
+use crate::persistence::legacy_copy::PrivateCopy;
+use crate::persistence::migrate::{LegacyError, MigrateError};
+use crate::persistence::recovery::CopyRepair;
+use crate::persistence::schema_verdict::{describe_refused, SchemaVerdict};
 use crate::persistence::stalx_v2::{
-    self, decode_salvage, encode, read_v2_or_sniff, write_atomic, Extras, Fingerprint, Guard,
-    History, Mode, SalvageReport, SniffedRead, MAX_PROJECT_FILE_BYTES,
+    self, decode_salvage, encode, read_v2_or_sniff, write_atomic_keeping_temps, Extras,
+    Fingerprint, Guard, History, Mode, SalvageReport, SniffedRead, MAX_PROJECT_FILE_BYTES,
 };
 use crate::persistence::{recovery, RepairResult, SalvagedData};
 
@@ -65,32 +75,78 @@ impl AppState {
         {
             SniffedRead::V2 { bytes, modified } => {
                 let fingerprint = Fingerprint::of(&bytes, modified);
-                let _proj = self
-                    .project
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let is_open = _proj
-                    .as_ref()
-                    .and_then(|p| p.file_path.as_deref())
-                    .is_some_and(|open| same_file(open, path));
-                let is_loading = self
-                    .active_loading
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
-                if is_open || is_loading {
-                    return Err(format!(
-                        "Not repaired: {} is open in Stalagmight. Close it, then repair.",
-                        name(path)
-                    ));
-                }
+                let _not_open = self.hold_closed(path)?;
                 repair_v2(path, &bytes, &fingerprint)
             }
-            SniffedRead::Legacy => repair_legacy(path, &self.get_config().closure_adjustment),
+            SniffedRead::Legacy => self.repair_legacy(path),
             SniffedRead::Unknown { .. } => {
                 Err("Repair failed: this is not a Stalagmight project file".to_string())
             }
         }
+    }
+
+    /// Keep the file at `path` from being opened while the guard is held, or
+    /// refuse when it is open or a load is running.
+    fn hold_closed(&self, path: &Path) -> Result<MutexGuard<'_, Option<Project>>, String> {
+        let project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let is_open = project
+            .as_ref()
+            .and_then(|p| p.file_path.as_deref())
+            .is_some_and(|open| same_file(open, path));
+        let is_loading = self
+            .active_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some();
+        if is_open || is_loading {
+            return Err(format!(
+                "Not repaired: {} is open in Stalagmight. Close it, then repair.",
+                name(path)
+            ));
+        }
+        Ok(project)
+    }
+
+    /// 0.6.0's SQLite repair on a private copy of the file at `path`, judged by
+    /// the open: see the module docs for when it runs and what it may write.
+    fn repair_legacy(&self, path: &Path) -> Result<RepairResult, String> {
+        let adjustment = self.get_config().closure_adjustment;
+        let open = |file: &Path| {
+            crate::persistence::migrate::migrate_path_for_app(file, &adjustment).map(|_| ())
+        };
+        let copy = match PrivateCopy::of(path) {
+            Ok(copy) => copy,
+            Err(why) => return Ok(not_read(&why)),
+        };
+        if let Some(unrepaired) = legacy_without_repair(open(&copy.path()).as_ref()) {
+            return Ok(unrepaired);
+        }
+        let original = match recovery::repair_copy(&copy) {
+            CopyRepair::Repaired { original } => original,
+            CopyRepair::Newer(newer) => return Err(format!("Repair failed: {newer}")),
+            CopyRepair::Refused(verdict) => return Ok(schema_refusal(&verdict)),
+            CopyRepair::Failed(why) => {
+                return Ok(unwritten(&format!(
+                    "The file is too damaged to repair in place ({}).",
+                    clamp_quoted_error(&why)
+                )))
+            }
+        };
+        if let Err(e) = open(&copy.path()) {
+            tracing::warn!(
+                class = e.class(),
+                "The repaired legacy copy still does not open"
+            );
+            return Ok(unwritten(&format!(
+                "A repair was tried on a copy, but the project still cannot be opened ({}).",
+                clamp_quoted_error(&e.to_string())
+            )));
+        }
+        let _not_open = self.hold_closed(path)?;
+        install_repaired(path, &copy, &original)
     }
 
     /// The recovery dialog's "Export Salvageable Data" for the file at `path`:
@@ -103,9 +159,7 @@ impl AppState {
             .map_err(|e| format!("Salvage failed: {e}"))?
         {
             SniffedRead::V2 { bytes, .. } => Ok(salvage_v2(&bytes)),
-            SniffedRead::Legacy => {
-                recovery::export_salvageable(path).map_err(|e| format!("Salvage failed: {e}"))
-            }
+            SniffedRead::Legacy => salvage_legacy(path),
             SniffedRead::Unknown { .. } => {
                 Err("Salvage failed: this is not a Stalagmight project file".to_string())
             }
@@ -233,7 +287,7 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
             name(path)
         )
     })?;
-    if let Err(e) = write_atomic(path, &repaired, Guard::Expect(fingerprint)) {
+    if let Err(e) = write_atomic_keeping_temps(path, &repaired, Guard::Expect(fingerprint)) {
         if let Err(cleanup) = std::fs::remove_file(&backup) {
             tracing::warn!(error = %cleanup, path = ?backup, "could not remove the unused repair backup");
         }
@@ -262,47 +316,118 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
     })
 }
 
-/// 0.6.0's SQLite repair (backup, REINDEX, VACUUM, quick check), run only on
-/// a file the open refuses for damage, and judged by the open itself: a
-/// success says the project opens again (review findings
-/// D-migration-upgrade-9, J-docs-tests-truth-6).
-///
-/// - A file the open accepts needs no repair: nothing is written.
-/// - A file this build cannot CONVERT (`MigrateError::is_conversion_refusal`:
-///   0.6.0's own open accepts it) is not damaged: nothing is written, and the
-///   message says what it needs. 0.6.0's REINDEX and VACUUM could not change
-///   that, and would only rewrite a healthy original.
-/// - Otherwise the repair runs, then the open is tried again: "succeeded" only
-///   when it opens; a repair that leaves the open refusing says so, with why.
-fn repair_legacy(
+/// Put the repaired copy in the place of the file at `path`, whose damaged
+/// content `original` holds whole and which is kept as a numbered backup.
+pub(super) fn install_repaired(
     path: &Path,
-    adjustment: &crate::models::config::ClosureAdjustmentConfig,
+    copy: &PrivateCopy,
+    original: &Path,
 ) -> Result<RepairResult, String> {
-    let open = |path: &Path| {
-        crate::persistence::migrate::migrate_path_for_app(path, adjustment).map(|_| ())
+    let failed = |why: String| format!("Repair failed: {why}. Nothing was changed.");
+    let read = |file: &Path| {
+        stalx_v2::read_capped(file, MAX_PROJECT_FILE_BYTES)
+            .map_err(|e| failed(format!("could not read the repaired copy ({e})")))
     };
-    if let Some(unrepaired) = legacy_without_repair(open(path).as_ref()) {
-        return Ok(unrepaired);
+    let (whole, repaired) = (read(original)?, read(&copy.path())?);
+    if !copy.source_unchanged() {
+        return Err(failed(format!(
+            "{} was changed by another program meanwhile",
+            name(path)
+        )));
     }
-    match recovery::attempt_repair(path) {
-        Ok((backup_path, integrity_ok)) => Ok(legacy_repaired(
-            &backup_path,
-            integrity_ok,
-            open(path).as_ref(),
-        )),
-        Err(e) => {
-            tracing::error!(error = %e, "Repair failed");
-            Err(format!("Repair failed: {e}"))
+    let backup = recovery::create_numbered_backup_of(path, original).map_err(|e| {
+        failed(format!(
+            "could not keep a copy of {} before repairing it ({e})",
+            name(path)
+        ))
+    })?;
+    if let Err(failure) = super::legacy_upgrade::replace_legacy(path, &whole, copy, &repaired) {
+        let e = failure.error;
+        // Redundant when nothing was written; its bytes are the file's, or were
+        // until another program replaced them.
+        if failure.settled.is_none() {
+            if let Err(cleanup) = std::fs::remove_file(&backup) {
+                tracing::warn!(error = %cleanup, path = ?backup, "could not remove the unused repair backup");
+            }
+            return Err(failed(e.to_string()));
         }
+        tracing::warn!(error = %e, backup = ?backup, "Could not install the repaired copy; the backup is kept");
+        return Err(format!(
+            "Repair failed: {e}. A copy of the damaged original is kept as {}.",
+            name(&backup)
+        ));
+    }
+    tracing::info!(
+        path = ?path,
+        purpose = "repair a legacy project the load refused",
+        "Repaired the project in place; the damaged original is kept"
+    );
+    Ok(RepairResult {
+        success: true,
+        backup_path: backup.display().to_string(),
+        message: format!(
+            "The project opens again. The damaged original is kept as {}.",
+            name(&backup)
+        ),
+    })
+}
+
+/// A repair that wrote nothing, because of `why` (a sentence).
+fn unwritten(why: &str) -> RepairResult {
+    RepairResult {
+        success: false,
+        backup_path: String::new(),
+        message: format!(
+            "{why} Your file was not changed. Try Restore from Backup, or Export Salvageable \
+             Data to save what can still be read."
+        ),
     }
 }
 
-/// [`repair_legacy`]'s answer without a repair, from what the open said: a
-/// file that opens or that this build cannot convert is never repaired.
-/// `None`: the file is damaged, repair it.
-pub(super) fn legacy_without_repair(
-    open: Result<&(), &crate::persistence::migrate::MigrateError>,
-) -> Option<RepairResult> {
+/// The file could not be read: nothing is known about it.
+fn not_read(why: &str) -> RepairResult {
+    RepairResult {
+        success: false,
+        backup_path: String::new(),
+        message: recovery::not_read(&clamp_quoted_error(why)),
+    }
+}
+
+/// Why the repair ran nothing on a file with this schema.
+fn schema_refusal(verdict: &SchemaVerdict) -> RepairResult {
+    match verdict {
+        SchemaVerdict::Hostile(refused) => {
+            tracing::warn!(
+                what = refused.what,
+                "Not repairing a file with a refused schema"
+            );
+            RepairResult {
+                success: false,
+                backup_path: String::new(),
+                message: format!(
+                    "This file contains {}. Stalagmight never creates these, so another program \
+                     changed the file, and repairing it could let it run its own database \
+                     commands. The file was not changed. Try Restore from Backup.",
+                    describe_refused(refused)
+                ),
+            }
+        }
+        SchemaVerdict::Unreadable(why) => {
+            tracing::warn!(error = %why, "Not repairing a file whose schema cannot be read");
+            unwritten(
+                "The part of the file that lists its tables is damaged, so a repair is not safe.",
+            )
+        }
+        SchemaVerdict::TryAgain(why) => not_read(why),
+        // Never passed: a clean schema is repaired.
+        SchemaVerdict::Clean => unwritten("The file could not be repaired."),
+    }
+}
+
+/// The repair's answer without a repair, from what the open said: a file that
+/// opens, that this build cannot convert, that it refuses as unsafe or that
+/// could not be read is never repaired. `None`: the file is damaged.
+pub(super) fn legacy_without_repair(open: Result<&(), &MigrateError>) -> Option<RepairResult> {
     match open {
         Ok(()) => Some(RepairResult {
             success: true,
@@ -310,6 +435,10 @@ pub(super) fn legacy_without_repair(
             message: "Nothing to repair: the project opens as it is. Nothing was changed."
                 .to_string(),
         }),
+        Err(MigrateError::Legacy(LegacyError::RefusedSchema(refused))) => {
+            Some(schema_refusal(&SchemaVerdict::Hostile(refused.clone())))
+        }
+        Err(MigrateError::Legacy(LegacyError::Io(e))) => Some(not_read(&e.to_string())),
         Err(e) if e.is_conversion_refusal() => {
             tracing::warn!(
                 class = e.class(),
@@ -323,9 +452,7 @@ pub(super) fn legacy_without_repair(
                     "Not repaired: the file is not damaged. It needs converting from the \
                      Stalagmight 0.6.0 file format, and this version cannot convert it: {}. \
                      Nothing was changed, and Stalagmight 0.6.0 still opens it.",
-                    crate::core::loading::clamp_quoted_error(
-                        &super::project_load::conversion_refusal_reason(e)
-                    )
+                    clamp_quoted_error(&super::project_load::conversion_refusal_reason(e))
                 ),
             })
         }
@@ -333,44 +460,76 @@ pub(super) fn legacy_without_repair(
     }
 }
 
-/// [`repair_legacy`]'s answer after 0.6.0's repair ran: a success only when
-/// the integrity check passes AND the open then accepts the file.
-fn legacy_repaired(
-    backup: &Path,
-    integrity_ok: bool,
-    reopened: Result<&(), &crate::persistence::migrate::MigrateError>,
-) -> RepairResult {
-    let (success, message) = match (integrity_ok, reopened) {
-        (true, Ok(())) => (
-            true,
-            "Repair succeeded - database integrity restored, and the project opens.".to_string(),
-        ),
-        (false, _) => (
-            false,
-            "Repair completed but integrity check still fails. \
-             Try exporting salvageable data instead."
-                .to_string(),
-        ),
-        (true, Err(e)) => {
-            tracing::warn!(
-                class = e.class(),
-                "The repaired legacy file still does not open"
-            );
-            (
-                false,
-                format!(
-                    "Repair completed, but the project still cannot be opened ({}). \
-                     Try exporting salvageable data instead.",
-                    crate::core::loading::clamp_quoted_error(&e.to_string())
-                ),
-            )
-        }
+/// The salvage of a legacy file: what was recovered, as a version 2 project
+/// that opens once the JSON is renamed to `.stalx`. It carries no SpeleoDB
+/// link: a partial copy must not be uploaded over the whole one.
+fn salvage_legacy(path: &Path) -> Result<SalvagedData, String> {
+    let salvage = recovery::export_salvageable(path).map_err(|e| e.to_string())?;
+    let mut data = salvage.data;
+    let Some(file) = &salvage.project_file else {
+        return Ok(data);
     };
-    RepairResult {
-        success,
-        backup_path: backup.display().to_string(),
-        message,
+    let json = crate::persistence::migrate::migrate_path(file)
+        .map_err(|e| e.to_string())
+        .and_then(|migrated| {
+            let notes = conversion_notes(&migrated);
+            let extras = Extras {
+                generator: generator(),
+                ignored_warnings: migrated.extras.ignored_warnings,
+                ..Extras::default()
+            };
+            let bytes =
+                encode(&migrated.project, &extras, Mode::Normal).map_err(|e| e.to_string())?;
+            let json = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+            Ok((json, notes))
+        });
+    match json {
+        Ok((json, notes)) => {
+            data.full_project_json = Some(json);
+            data.errors.extend(notes);
+        }
+        Err(e) => data.errors.push(format!(
+            "The project could not be put together ({}): only the list of lines is saved, \
+             without shots.",
+            clamp_quoted_error(&e)
+        )),
     }
+    Ok(data)
+}
+
+/// What an ordinary open of the converted file would tell the user, and the
+/// exported copy cannot: it is already converted when it opens.
+fn conversion_notes(migrated: &crate::persistence::migrate::Migrated) -> Vec<String> {
+    let kinds = &migrated.extras.unrecognised_shot_kinds;
+    let mut notes: Vec<String> = kinds
+        .iter()
+        .take(LISTED)
+        .map(|shot| {
+            let line = shot
+                .line_name
+                .clone()
+                .unwrap_or_else(|| format!("Line {}", shot.line_id));
+            format!(
+                "The kind of shot {} of \"{line}\" could not be read, so it is marked as a \
+                 reference, which is not counted as passage.",
+                shot.shot_number
+            )
+        })
+        .collect();
+    if let Some(more) = kinds.len().checked_sub(LISTED).filter(|n| *n > 0) {
+        notes.push(format!(
+            "The kind of {more} more shot(s) could not be read either."
+        ));
+    }
+    let changes = ConversionNotice::of_migration(&migrated.report, &migrated.extras)
+        .map(|notice| notice.counts())
+        .unwrap_or_default();
+    notes.extend(
+        changes
+            .into_iter()
+            .map(|change| format!("Changed by converting the old file: {change}.")),
+    );
+    notes
 }
 
 fn salvage_v2(bytes: &[u8]) -> SalvagedData {

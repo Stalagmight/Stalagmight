@@ -77,7 +77,7 @@ export default function CorruptionRecoveryDialog() {
       }
       setResult({
         success: res.success,
-        title: res.success ? 'Repair Succeeded' : 'Repair Incomplete',
+        title: res.success ? 'Repair Succeeded' : 'Not Repaired',
         message: res.message,
         canReopen: res.success,
       });
@@ -184,6 +184,7 @@ export default function CorruptionRecoveryDialog() {
         const t = candidate?.trim();
         return Boolean(t) && t !== '{}' && t !== '[]';
       };
+      const wholeProject = isNonEmptyPayload(data.fullProjectJson);
       const rawContent = isNonEmptyPayload(data.fullProjectJson)
         ? data.fullProjectJson
         : isNonEmptyPayload(data.linesJson)
@@ -226,13 +227,20 @@ export default function CorruptionRecoveryDialog() {
 
       const parts: string[] = [];
       if (data.lineCount > 0) parts.push(`${data.lineCount} line(s)`);
-      if (data.shotCount > 0) parts.push(`${data.shotCount} shot(s)`);
-      if (data.mergeCount > 0) parts.push(`${data.mergeCount} merge(s)`);
+      // The list of lines holds no shots or merges: never claim they were saved.
+      if (wholeProject && data.shotCount > 0) parts.push(`${data.shotCount} shot(s)`);
+      if (wholeProject && data.mergeCount > 0) parts.push(`${data.mergeCount} merge(s)`);
       const summary = parts.length > 0 ? parts.join(', ') : 'no recoverable data';
 
       let message = `Saved to ${destPath}\n\nRecovered: ${summary}`;
+      if (!wholeProject) {
+        message += '\n\nOnly the list of lines could be saved: names, surveyors, dates and colors, without any shots.';
+      }
+      if (rawContent.trimStart().startsWith('{"format":"stalx"')) {
+        message += '\n\nTo open it in Stalagmight, change the end of its name from .json to .stalx.';
+      }
       if (data.errors.length > 0) {
-        message += `\n\nWarnings:\n${data.errors.map(e => `  - ${e}`).join('\n')}`;
+        message += `\n\nPlease check:\n${data.errors.map(e => `  - ${e}`).join('\n')}`;
       }
 
       setResult({
@@ -283,7 +291,7 @@ export default function CorruptionRecoveryDialog() {
         <div className="space-y-4">
           <p className="text-text-secondary">{errorMessage}</p>
           <p className="text-sm text-text-secondary">
-            Choose a recovery option below. A backup of the corrupt file will be created before any repair attempt.
+            Choose a recovery option below. The damaged file is only replaced by a repair or a restore that worked, and a copy of it is kept.
           </p>
 
           <div className="space-y-2 pt-2">
@@ -295,9 +303,6 @@ export default function CorruptionRecoveryDialog() {
             >
               <div className="font-medium">Attempt Repair</div>
               <div className="text-sm text-text-secondary mt-0.5">
-                {/* Both file formats: a version 2 file is rebuilt from what decodes
-                    (the damaged original kept as `.backup`); an old SQLite file
-                    gets 0.6.0's backup, REINDEX and VACUUM. */}
                 Keeps a copy of the damaged file, then rebuilds the project from what can still be read.
               </div>
             </button>

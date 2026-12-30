@@ -283,6 +283,72 @@ fn probe_ownership_matches_classify_ownership_against_a_real_file() {
     assert!(probe_ownership(&ctx(path, "B")).unwrap() == Ownership::Foreign);
 }
 
+/// A plan file whose schema could run its own SQL stops every plan command with
+/// one message: what is wrong, that the survey is fine, and the way out. The
+/// file is left as it is, the survey stays open and saves, and once the user
+/// moves the file away plans can be saved again.
+/// Injection: open the store with a bare `Connection::open` and the endless view
+/// hangs the list, the trigger rewrites the saved plan.
+#[test]
+fn a_hostile_plan_file_is_refused_with_a_way_out() {
+    for (sql, holds) in [
+        (
+            "CREATE TRIGGER t AFTER INSERT ON dive_plans
+             BEGIN UPDATE dive_plans SET snapshot_json = '{}'; END;",
+            "a trigger named \"t\"",
+        ),
+        (
+            "DROP TABLE dive_plans;
+             CREATE VIEW dive_plans AS WITH RECURSIVE c(x) AS
+               (SELECT 1 UNION ALL SELECT x + 1 FROM c)
+               SELECT max(x) AS id, 'n' AS name, 'a' AS created_at, 'b' AS updated_at,
+                      1 AS schema_version, '{}' AS snapshot_json FROM c;",
+            "a view named \"dive_plans\"",
+        ),
+        (
+            "DROP TABLE dive_plans;
+             CREATE TABLE dive_plans (id INTEGER PRIMARY KEY, name TEXT, created_at TEXT,
+               updated_at TEXT, schema_version INTEGER UNIQUE ON CONFLICT REPLACE,
+               snapshot_json TEXT);",
+            "an altered table named \"dive_plans\"",
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let (project, _line) = one_line(3);
+        let state = saved_state(&dir, project);
+        state
+            .save_dive_plan(None, "Mine".to_string(), empty_snapshot())
+            .unwrap();
+        let path = dir.path().join("cave.plnx");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let expected = format!(
+            "The dive plans file \"cave.plnx\" was not opened: it contains {holds}. Stalagmight \
+             never creates these, so another program changed the file. Your survey is not \
+             affected. To save dive plans for this project, move that file to another folder."
+        );
+        assert_eq!(state.list_dive_plans().unwrap_err(), expected);
+        assert_eq!(state.load_dive_plan(1).map(|_| ()).unwrap_err(), expected);
+        let save =
+            |state: &AppState| state.save_dive_plan(None, "New".to_string(), empty_snapshot());
+        assert_eq!(save(&state).map(|_| ()).unwrap_err(), expected);
+        assert_eq!(state.delete_dive_plan(1).unwrap_err(), expected);
+        state.with_file(|f| f.legacy_parity = Some(LegacyParity::default()));
+        assert_eq!(state.upgrade_dive_plan_anchors().unwrap_err(), expected);
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{holds}: written");
+        assert!(state.get_project_state().is_some(), "the survey stays open");
+
+        std::fs::rename(&path, dir.path().join("moved.plnx")).unwrap();
+        assert!(state.list_dive_plans().unwrap().is_empty());
+        save(&state).unwrap();
+        assert_eq!(state.list_dive_plans().unwrap().len(), 1);
+    }
+}
+
 /// Regression guard for the Copilot #256 finding: every command called `PlnxStore::open()`
 /// (which unconditionally runs `init_schema` + `set_user_version`) BEFORE checking
 /// ownership, so a `Foreign` `.plnx` got its schema/pragma silently touched before being

@@ -254,7 +254,7 @@ test.describe('Corruption Recovery Dialog', () => {
     await page.getByTestId('recovery-attempt-repair').click();
 
     const dialog = page.getByTestId('corruption-recovery-dialog');
-    await expect(dialog).toContainText('Repair Incomplete', { timeout: 5000 });
+    await expect(dialog).toContainText('Not Repaired', { timeout: 5000 });
     await expect(dialog).toContainText('too severe');
 
     // Should have "Try Another Option" button
@@ -275,7 +275,7 @@ test.describe('Corruption Recovery Dialog', () => {
     await page.getByTestId('recovery-attempt-repair').click();
 
     const dialog = page.getByTestId('corruption-recovery-dialog');
-    await expect(dialog).toContainText('Repair Incomplete', { timeout: 5000 });
+    await expect(dialog).toContainText('Not Repaired', { timeout: 5000 });
 
     await dialog.getByRole('button', { name: /Try Another Option/i }).click();
 

@@ -96,13 +96,14 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
       { source: PATH, path: '/tmp/salvaged.json', content: '{"format":"stalx","version":2}' },
       expect.any(Object),
     );
+    expect(screen.getByText(/change the end of its name from \.json to \.stalx/)).toBeTruthy();
   });
 
   it('falls back to non-empty linesJson when fullProjectJson is empty object', async () => {
     invokeIpc.mockResolvedValueOnce({
       lineCount: 1,
-      shotCount: 1,
-      mergeCount: 0,
+      shotCount: 12,
+      mergeCount: 3,
       linesJson: '[{"name":"L1"}]',
       fullProjectJson: '{}',
       errors: [],
@@ -121,6 +122,12 @@ describe('CorruptionRecoveryDialog handleSalvage (U-01)', () => {
       { source: PATH, path: '/tmp/lines.json', content: '[{"name":"L1"}]' },
       expect.any(Object),
     );
+    // Only what is in the saved file is claimed.
+    const message = screen.getByText(/Recovered: 1 line\(s\)/);
+    expect(message).not.toHaveTextContent(/shot\(s\)|merge\(s\)/);
+    expect(message).toHaveTextContent('Only the list of lines could be saved');
+    // A bare list of lines is no project: no advice on how to open it.
+    expect(screen.queryByText(/\.stalx/)).toBeNull();
   });
 
   it('offers retry when the atomic write fails', async () => {

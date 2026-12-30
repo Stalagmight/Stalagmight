@@ -358,7 +358,7 @@ describe('recents metadata refresh and overview map cache invalidation after rec
     expect(useGlobalViewStore.getState().geometryData.get(PATH)).toEqual(cachedGeom);
     r2.unmount();
 
-    // 3. Incomplete repair (success: false)
+    // 3. Refused repair (success: false)
     useUIStore.setState({
       closeDialog,
       dialogData: { corruptPath: PATH, errorMessage: 'Corrupt database.' },
@@ -370,7 +370,7 @@ describe('recents metadata refresh and overview map cache invalidation after rec
     });
     const r3 = render(<CorruptionRecoveryDialog />);
     fireEvent.click(screen.getByTestId('recovery-attempt-repair'));
-    await waitFor(() => expect(screen.getByText('Repair Incomplete')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('Not Repaired')).toBeInTheDocument());
     expect(recentCalls()).toHaveLength(0);
     expect(cachedCopiesCalls()).toHaveLength(0);
     expect(useProjectStore.getState().recentProjects).toEqual([beforeMetadata]);
