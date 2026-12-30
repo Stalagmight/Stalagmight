@@ -434,7 +434,7 @@ impl AppState {
 
     /// Same as [`Self::execute_import_lines`], but also merges an Ariane
     /// file's project-level entrance elevation (#431) into the project's
-    /// `surface_elevation` and sets its GPS fixes (#765) atomically with the
+    /// `surface_elevation` and sets its GPS fixes atomically with the
     /// import, so undo/redo covers all of it. The only caller that has either
     /// is the Ariane TML/TMLU importer.
     pub fn execute_tml_import_sections(

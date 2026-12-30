@@ -1,4 +1,4 @@
-//! GPS fixes through an Ariane export and back (#765): the real exporter, the
+//! GPS fixes through an Ariane export and back: the real exporter, the
 //! real parser and the real import, on synthetic surveys.
 
 use crate::core::state::{AppState, VirtualShotMode};
@@ -385,4 +385,118 @@ fn a_fix_on_a_line_the_project_refuses_goes_with_it() {
     assert!(warnings.is_empty(), "{warnings:?}");
     let problems = result.import_receipt.unwrap().line_problems.unwrap();
     assert_eq!(problems.len(), 1, "{problems:?}");
+}
+
+/// START 5 tied to `first` and then to `second`, on a line A (rows 1 to 3)
+/// with a line Far off its station 1 (rows 11 and 12, `far` m long).
+fn shared_start(far: f64, first: i64, second: i64, extra: &[Row]) -> Vec<Row> {
+    let mut rows: Vec<Row> = vec![
+        (0, -1, -1, "START", "A", 0.0, PLACEMENT),
+        (1, 0, -1, "REAL", "A", 10.0, NO_GPS),
+        (2, 1, -1, "REAL", "A", 10.0, NO_GPS),
+        (3, 2, -1, "REAL", "A", 10.0, NO_GPS),
+        (11, 1, -1, "REAL", "Far", far, NO_GPS),
+        (12, 11, -1, "REAL", "Far", 10.0, NO_GPS),
+    ];
+    rows.extend_from_slice(extra);
+    rows.extend_from_slice(&[
+        (5, -1, -1, "START", "A", 0.0, FIX_MID),
+        (6, first, 5, "CLOSURE", "A", 0.0, NO_GPS),
+        (7, second, 5, "CLOSURE", "A", 0.0, NO_GPS),
+    ]);
+    rows
+}
+
+/// Import `rows`: each datum as `(role, line, station)`, what the receipt says
+/// was restored, and every warning.
+fn outcome_of(
+    rows: &[Row],
+    opts: &TmlImportOptions,
+) -> (Vec<(DatumRole, String, usize)>, Option<u32>, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("shared.tmlu");
+    write_rows(&path, rows);
+    let state = new_state();
+    let (result, warnings) = import_file(&state, &path, opts);
+    let project = project_of(&state);
+    assert!(project.validate().is_empty(), "{:?}", project.validate());
+    let at = datums(&project)
+        .into_iter()
+        .map(|(role, line, index, ..)| (role, line, index))
+        .collect();
+    (
+        at,
+        result.import_receipt.unwrap().gps_fixes_restored,
+        warnings,
+    )
+}
+
+fn placement_on_a() -> (DatumRole, String, usize) {
+    (DatumRole::Placement, "A".to_string(), 0)
+}
+
+const SHARED: &str =
+    "The file ties 1 GPS fix to more than one station; it was restored on one station only";
+
+#[test]
+fn a_shared_fix_goes_on_the_first_of_its_stations() {
+    let (at, restored, warnings) =
+        outcome_of(&shared_start(10.0, 2, 3, &[]), &TmlImportOptions::default());
+    assert_eq!(
+        at,
+        [placement_on_a(), (DatumRole::GpsFix, "A".to_string(), 2)]
+    );
+    assert_eq!(restored, Some(1));
+    assert_eq!(warnings, [SHARED]);
+}
+
+/// Nothing was restored, so nothing may say that it was.
+#[test]
+fn a_shared_fix_at_the_origin_is_one_fix_left_out() {
+    let (at, restored, warnings) = outcome_of(&shared_start(10.0, 2, 3, &[]), &placed_at_origin());
+    assert!(at.is_empty(), "{at:?}");
+    assert_eq!(restored, None);
+    assert_eq!(
+        warnings,
+        [
+            "1 GPS fix in the file was not restored, because its part of the survey was placed \
+             at the origin. To keep it, import the file again with a GPS position instead"
+        ]
+    );
+}
+
+#[test]
+fn a_shared_fix_passes_over_a_refused_line() {
+    let (at, restored, warnings) = outcome_of(
+        &shared_start(2_000_000.0, 11, 3, &[]),
+        &TmlImportOptions::default(),
+    );
+    assert_eq!(
+        at,
+        [placement_on_a(), (DatumRole::GpsFix, "A".to_string(), 3)]
+    );
+    assert_eq!(restored, Some(1));
+    assert_eq!(warnings, [SHARED]);
+}
+
+#[test]
+fn a_shared_fix_passes_over_an_occupied_station() {
+    let own_fix: [Row; 2] = [
+        (8, -1, -1, "START", "A", 0.0, FIX_END),
+        (9, 2, 8, "CLOSURE", "A", 0.0, NO_GPS),
+    ];
+    let (at, restored, warnings) = outcome_of(
+        &shared_start(10.0, 2, 3, &own_fix),
+        &TmlImportOptions::default(),
+    );
+    assert_eq!(
+        at,
+        [
+            placement_on_a(),
+            (DatumRole::GpsFix, "A".to_string(), 2),
+            (DatumRole::GpsFix, "A".to_string(), 3),
+        ]
+    );
+    assert_eq!(restored, Some(2));
+    assert_eq!(warnings, [SHARED]);
 }

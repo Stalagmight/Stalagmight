@@ -60,8 +60,10 @@ them on the shots.
   GPS-tagged entrances so gets one zero datum per entrance, each placing its
   own piece of the survey.
 - GPS fixes along the survey, as in a file Stalagmight exported, are set on
-  their stations again. Not with 10: a GPS fix would move the survey away from
-  the origin, so they are left out and the import report says how many.
+  their stations again where a GPS position places that piece of the survey. On
+  a piece placed at the origin, such as the first line's with 10, they are left
+  out, because a GPS fix would move the piece away from it. The import report
+  says how many. Pieces with a GPS position of their own keep their fixes.
 - A line marked **(moved to origin)** connects to nothing else being
   imported and has no GPS position, so it is placed at the origin. The import
   report lists it.

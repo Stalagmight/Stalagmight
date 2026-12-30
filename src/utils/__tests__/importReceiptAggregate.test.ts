@@ -38,7 +38,7 @@ describe('aggregateImportReceipts line_problems (#814)', () => {
   });
 });
 
-describe('aggregateImportReceipts gps_fixes_restored (#765)', () => {
+describe('aggregateImportReceipts gps_fixes_restored', () => {
   it('adds the batches up, and stays absent when none restored any', () => {
     const merged = aggregateImportReceipts([receipt({ gps_fixes_restored: 1 }), receipt(), receipt({ gps_fixes_restored: 2 })]);
     expect(merged?.gps_fixes_restored).toBe(3);

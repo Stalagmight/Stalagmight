@@ -48,8 +48,8 @@ order: 5
 - A line that starts at another GPS-tagged entrance gets its own zero datum
   there. See
   [where each line goes](../screens/ariane-import.md#where-each-line-goes).
-- GPS fixes in the file are set on their stations, unless you place the survey
-  at the origin.
+- GPS fixes in the file are set on their stations, except on a piece of the
+  survey that is placed at the origin.
 - Comments go on stations, as Ariane shows them, unless you tick 12.
 - Virtual shots (13) become jumps or references by Stalagmight's best guess.
 - See [Import Ariane Survey](../screens/ariane-import.md) for what each option

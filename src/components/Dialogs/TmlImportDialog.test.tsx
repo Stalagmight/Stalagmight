@@ -701,7 +701,7 @@ describe('TmlImportDialog line selection and placement (#425)', () => {
     expect(lastImportArgs()[5]).toEqual([1]);
   });
 
-  it('neither lists nor sends the marker of a mid-line loop closure (#765)', async () => {
+  it('neither lists nor sends the marker of a mid-line loop closure', async () => {
     executeTmlImport.mockResolvedValue(ok([], [1]));
     const two = twoLines();
     const file: TmlFile = {

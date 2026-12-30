@@ -403,7 +403,7 @@ pub fn execute_tml_import(
         "Converted TML to import configs, executing import"
     );
 
-    // A loop closure's marker is not a line the file has (#765).
+    // A loop closure's marker is not a line the file has.
     let lines_found = tml.lines.iter().filter(|l| !l.is_closure_marker()).count() as u32;
     let unit_conversion = tml_unit_conversion_note(tml.unit);
 

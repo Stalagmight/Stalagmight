@@ -59,7 +59,7 @@ export const exportTmlRoundtrip: Journey = {
     // shots would red this journey on a closure-bearing project despite a
     // lossless export - compare survey shots only.
     // One from a station part-way along a line comes back as a line of its own
-    // that holds nothing else, which is no survey line either (#765).
+    // that holds nothing else, which is no survey line either.
     const roundLines = parsedRes.result.lines.filter(
       (s) => s.shots.some((shot) => shot.shot_type !== 'Closure'),
     ).length;

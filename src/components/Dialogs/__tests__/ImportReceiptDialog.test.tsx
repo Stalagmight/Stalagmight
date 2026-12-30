@@ -112,7 +112,7 @@ describe('ImportReceiptDialog', () => {
     expect(screen.getByTestId('import-receipt-zero-datum-created').textContent).toContain('GPS Anchor');
   });
 
-  it('says how many GPS fixes were restored, in the open and only when some were (#765)', () => {
+  it('says how many GPS fixes were restored, in the open and only when some were', () => {
     dialogData.receipt = baseReceipt();
     const { rerender } = render(<ImportReceiptDialog />);
     expect(screen.queryByTestId('import-receipt-gps-fixes')).not.toBeInTheDocument();

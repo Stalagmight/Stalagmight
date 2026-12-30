@@ -47,7 +47,7 @@ pub struct ImportReceipt {
     #[ts(optional)]
     pub line_problems: Option<Vec<String>>,
     /// GPS fixes of the file set on their stations, next to the zero datums
-    /// that placed the survey (#765). Absent when there were none.
+    /// that placed the survey. Absent when there were none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub gps_fixes_restored: Option<u32>,

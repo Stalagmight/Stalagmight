@@ -129,7 +129,7 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
   // Line indices (into `tmlFile.lines`) to import - same shape as the
   // Walls dialog's `selectedSurveys`. Default: everything, so the import
   // matches prior behavior until the user unticks something. The markers of
-  // loop closures are no lines, so they are neither listed nor selected (#765).
+  // loop closures are no lines, so they are neither listed nor selected.
   const allIndices = useMemo(
     () => tmlFile.lines.flatMap((line, i) => (isClosureMarker(line) ? [] : [i])),
     [tmlFile.lines]

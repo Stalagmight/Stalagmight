@@ -84,7 +84,7 @@ describe('TML import preview length', () => {
     expect(computeTmlImportStats(closed, false, null, 'AllReferences').totalLength).toBe(28);
   });
 
-  it('a loop closure in a marker of its own counts whatever is selected (#765)', () => {
+  it('a loop closure in a marker of its own counts whatever is selected', () => {
     const marked = file([
       line('A', [shot(1, 0, 10), bounded, shot(3, 2, 10), dangling]),
       line('B', [shot(5, 1, 4), shot(6, 5, 4)]),
@@ -95,6 +95,39 @@ describe('TML import preview length', () => {
     // reads the closure, so the dangling run is a Jump.
     expect(computeTmlImportStats(marked, false, new Set([0, 1])).totalLength).toBe(10 + 5 + 10 + 7 + 4 + 4);
     expect(computeTmlImportStats(marked, false, new Set([0, 1])).totalLines).toBe(2);
+  });
+
+  // Two loops from station 9 of C, to the loose end of a virtual run and to
+  // real survey: through it, the run reaches a second real point.
+  const throughC = (station: Partial<TmlShot> = {}) =>
+    file([
+      line('A', [shot(1, 0, 10), shot(2, 1, 10), looseRun]),
+      line('C', [shot(8, 1, 4), { ...shot(9, 8, 4), ...station }]),
+      line('C (branch 2)', [shot(20, 9, 0, 'Closure', 3)]),
+      line('C (branch 3)', [shot(21, 9, 0, 'Closure', 1)]),
+    ]);
+  const looseRun = shot(3, 2, 7, 'Virtual');
+
+  it('loops from a deselected station join nothing', () => {
+    expect(computeTmlImportStats(throughC(), false).totalLength).toBe(10 + 10 + 7 + 4 + 4);
+    expect(computeTmlImportStats(throughC(), false, new Set([0])).totalLength).toBe(10 + 10);
+  });
+
+  it('loops from an excluded station join nothing until it is included', () => {
+    const excludedEnd = throughC({ excluded: true });
+    expect(computeTmlImportStats(excludedEnd, false).totalLength).toBe(10 + 10 + 4);
+    expect(computeTmlImportStats(excludedEnd, true).totalLength).toBe(10 + 10 + 7 + 4 + 4);
+  });
+
+  it('a station of a deselected line is not there for a selected line that starts at it', () => {
+    // B starts at 3, the end of the virtual run on A; only B and D are kept.
+    const child = file([
+      line('A', [shot(1, 0, 10), shot(2, 1, 10), shot(3, 2, 10)]),
+      line('B', [shot(4, 3, 5, 'Virtual')]),
+      line('D', [shot(5, 0, 6), shot(6, 5, 6), shot(7, 4, 0, 'Closure', 5)]),
+      line('A (branch 2)', [shot(8, 3, 0, 'Closure', 6)]),
+    ]);
+    expect(computeTmlImportStats(child, false, new Set([1, 2])).totalLength).toBe(6 + 6);
   });
 
   it('a virtual run touching real survey at one point only is a Reference', () => {

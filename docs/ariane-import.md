@@ -130,8 +130,8 @@ A CLOSURE from a survey station onto a START that nothing hangs off is not a
 loop: it says where that station is. It is how our own export writes a GPS fix
 ([Ariane export](ariane-export.md)). `gps_ties.rs` takes such rows
 out before the lines are built, so a fix neither splits a line, nor keeps two
-lines from joining, nor adds a line, and `resolve_gps_fixes` hands each to the
-import as a zero datum on its station (#765).
+lines from joining, nor adds a line, and `resolve_gps_fixes` gives the import
+each fix with the stations it may go on (#765).
 
 - What the closure points at decides, never its length: a zero-length CLOSURE
   between two surveyed stations is a loop, and one onto a START with survey
@@ -141,10 +141,15 @@ import as a zero datum on its station (#765).
   so a fix in a piece that has none would move that piece to the fix's GPS. It is
   left out and reported instead: **Place at the origin** means the origin.
 - A fix is also left out, and reported, when the file gives no usable GPS for
-  it, when its tie is over 1 cm longer than the depth it covers (the GPS is then
-  not at the station), when its station is on an excluded shot that is not imported, or when
-  its station already has a zero datum. One START tied to several stations sets
-  the first. A fix on a deselected line goes with the line, unmentioned.
+  it (a coordinate that is missing or no number is not read as 0.0), when its
+  tie does not put it at the station, when its station is on an excluded shot
+  that is not imported, or when its station already has a zero datum. A fix on a
+  deselected line goes with the line, unmentioned.
+- A tie puts the GPS at the station when it has no length, or when its length is
+  its depth change (straight up or down), each to within 1 cm.
+- One START tied to several stations is one fix. It goes on the first of them
+  that can take it, which only the import knows: the line of the first may be
+  refused, or its station taken. The receipt has one outcome for it.
 - The file has no accuracy and no Entrance setting: a fix comes back with
   accuracy 0 and the default Entrance rule (on at the end of a line). Lines that
   join on import can so turn a line end into a mid-line station.

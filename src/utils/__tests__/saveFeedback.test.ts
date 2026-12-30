@@ -379,7 +379,7 @@ describe('presentImportReceipt (#411/#420)', () => {
     expect(ui.openDialog).toHaveBeenCalledWith('import-receipt', { receipt: withZeroDatum });
   });
 
-  it('keeps the modal for a receipt with restored GPS fixes (#765)', () => {
+  it('keeps the modal for a receipt with restored GPS fixes', () => {
     const ui = mockUi();
     const withFixes: ImportReceipt = { ...receiptFixture(), unit_conversion: null, gps_fixes_restored: 2 };
 

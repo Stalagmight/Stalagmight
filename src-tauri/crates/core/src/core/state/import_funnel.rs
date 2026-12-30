@@ -195,7 +195,7 @@ pub(super) struct ImportOutcome {
     /// `landed_warnings_overflow`.
     pub(super) landed_warnings: Vec<String>,
     pub(super) landed_warnings_overflow: usize,
-    /// What became of the file's GPS fixes (#765).
+    /// What became of the file's GPS fixes.
     pub(super) gps_fixes: GpsFixTally,
 }
 

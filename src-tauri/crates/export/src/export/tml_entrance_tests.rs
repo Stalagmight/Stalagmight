@@ -335,8 +335,9 @@ fn the_fix_shape_round_trips_to_the_same_stations() {
         let fixes: Vec<(String, u32, (f64, f64))> = fixes
             .iter()
             .map(|f| {
-                let name = parsed.lines[f.line_index as usize].name.clone();
-                (name, f.station_index, (f.gps.latitude, f.gps.longitude))
+                let at = f.stations[0];
+                let name = parsed.lines[at.line_index as usize].name.clone();
+                (name, at.station_index, (f.gps.latitude, f.gps.longitude))
             })
             .collect();
         let lines: Vec<(Option<String>, Vec<(f64, f64)>)> = configs
@@ -363,7 +364,7 @@ fn the_fix_shape_round_trips_to_the_same_stations() {
             .sum::<usize>(),
         11
     );
-    // The ties are read as GPS fixes, not as loop closures or lines (#765).
+    // The ties are read as GPS fixes, not as loop closures or lines.
     assert!(plain_warnings.is_empty(), "{plain_warnings:?}");
     assert!(fix_warnings.is_empty(), "{fix_warnings:?}");
     assert!(no_fixes.is_empty(), "{no_fixes:?}");
