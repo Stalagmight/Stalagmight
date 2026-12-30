@@ -10,7 +10,7 @@ use std::path::Path;
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::NaiveDate;
 use quick_xml::events::Event;
-use quick_xml::{escape, Reader};
+use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -20,6 +20,7 @@ use crate::models::{
     ImportClosure, ImportLineConfig, ImportPlacement, Person, ShotData, ShotKind, SurveyCredit,
 };
 use crate::parsers::geo::{is_coincident_tie_length, COINCIDENT_TIE_EPSILON_M};
+use crate::parsers::xml_text::ElementText;
 
 use azimuth::tml_azimuth_reference;
 use import_options::{build_selection_index, determine_placement, PlacementInput};
@@ -321,9 +322,8 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
     let mut current_fields: HashMap<&'static str, String> = HashMap::new();
     let mut current_element_key: Option<&'static str> = None;
     let mut current_element_raw: Vec<u8> = Vec::new();
-    // The open field's text so far, still escaped. quick-xml reports
-    // `a &amp; b` as Text, GeneralRef, Text, so one event is not one value.
-    let mut current_text = String::new();
+    // The open field's text so far.
+    let mut current_text = ElementText::default();
     // Shape/SH subtrees are skipped - TML's <Shape> per-shot LRUD
     // polygons are not consumed by the importer.  We use quick-xml's
     // `read_to_end` to fast-forward past them instead of looping
@@ -358,10 +358,18 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
 
                 match name_bytes {
                     b"CaveFile" => in_cave_file = true,
-                    b"Data" => in_data = true,
+                    // Neither of these is a field, so no field is open now: a
+                    // malformed file that puts one inside a field must not have
+                    // the text that follows read into that field.
+                    b"Data" => {
+                        in_data = true;
+                        current_element_raw.clear();
+                    }
                     b"SurveyData" | b"SRVD" => {
                         in_shot = true;
                         current_fields.clear();
+                        current_element_key = None;
+                        current_element_raw.clear();
                     }
                     b"Shape" | b"SH" => {
                         // Fast-forward past the Shape/SH subtree -
@@ -442,18 +450,30 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
             Ok(Event::Text(e)) => {
                 // Skip the copy unless this is text we will read.
                 if current_element_key.is_some() || !current_element_raw.is_empty() {
-                    current_text.push_str(&e);
+                    current_text.push_text(&e);
                 }
             }
             Ok(Event::GeneralRef(e)) => {
                 if current_element_key.is_some() || !current_element_raw.is_empty() {
-                    current_text.push('&');
-                    current_text.push_str(&e);
-                    current_text.push(';');
+                    current_text.push_reference(&e);
+                }
+            }
+            Ok(Event::CData(e)) => {
+                if current_element_key.is_some() || !current_element_raw.is_empty() {
+                    current_text.push_cdata(&e);
                 }
             }
             Ok(Event::Empty(e)) => {
                 let name_bytes = e.name().into_inner().as_bytes();
+                // `<x/>` ends the open field's text, as `<x></x>` does.
+                store_field_text(
+                    &mut current_text,
+                    current_element_key.take(),
+                    &current_element_raw,
+                    &mut current_fields,
+                    &mut metadata,
+                );
+                current_element_raw.clear();
                 // Handle self-closing shot elements like <CM/> (empty comment)
                 if in_shot {
                     if let Some(key) = normalize_key_bytes(name_bytes) {
@@ -485,22 +505,15 @@ fn parse_raw_shots(xml: &str) -> Result<(Vec<RawShot>, FileMetadata)> {
 
 /// Store the finished text of the element being read, and empty `text` for the
 /// next one: a shot field when `key` is set, else the file-level field named
-/// `element`. Text that cannot be unescaped counts as no text.
+/// `element`. Text that is not well-formed counts as no text.
 fn store_field_text(
-    text: &mut String,
+    text: &mut ElementText,
     key: Option<&'static str>,
     element: &[u8],
     fields: &mut HashMap<&'static str, String>,
     metadata: &mut FileMetadata,
 ) {
-    if text.is_empty() {
-        return;
-    }
-    let value = escape::unescape(text)
-        .unwrap_or_default()
-        .trim()
-        .to_string();
-    text.clear();
+    let value = text.take().unwrap_or_default().trim().to_string();
     if value.is_empty() {
         return;
     }
@@ -3881,6 +3894,9 @@ mod tests {
             ("&amp;&amp;&lt;", "&&<"),
             ("&amp;lt;", "&lt;"),
             ("one<!-- note --> two", "one two"),
+            ("<![CDATA[Tom & <Jerry>]]>", "Tom & <Jerry>"),
+            ("<![CDATA[&amp; caf\u{e9}]]>", "&amp; caf\u{e9}"),
+            ("a &amp; <![CDATA[b & c]]> d", "a & b & c d"),
         ] {
             let long = format!(
                 "<SurveyData><ID>1</ID><Section>{written}</Section><Comment>{written}</Comment>\
@@ -3912,11 +3928,17 @@ mod tests {
         }
     }
 
-    /// Text that is not well-formed XML costs the field that holds it, never
-    /// the shot or the import.
+    /// Text that is not well-formed XML costs an OPTIONAL field only itself.
     #[test]
-    fn a_bare_ampersand_costs_its_field_not_the_import() {
-        for bad in ["a & b", "&", "a &nosuch; b", "50 & 60 &amp; 70"] {
+    fn a_malformed_optional_field_costs_only_itself() {
+        for bad in [
+            "a & b",
+            "&",
+            "a &nosuch; b",
+            "50 & 60 &amp; 70",
+            // Not a reference: a comment stands between its halves.
+            "Tom &am<!-- split -->p; Jerry",
+        ] {
             let tml = parse_synthetic_tmlu(&format!(
                 "<CaveFile><caveName>Cave</caveName><Data><SurveyData><ID>1</ID>\
                  <Section>A</Section><Comment>{bad}</Comment><Length>4.5</Length></SurveyData>\
@@ -3928,6 +3950,63 @@ mod tests {
             assert_eq!(shot.comment, None, "{bad}");
             assert!((shot.length - 4.5).abs() < f64::EPSILON, "{bad}");
         }
+    }
+
+    /// A shot needs its ID, so a malformed one costs the shot. It is counted,
+    /// and the other shots stay.
+    #[test]
+    fn a_malformed_id_costs_its_shot_and_is_counted() {
+        for bad in ["1 & 2", "1&nosuch;", "&#4<!-- split -->9;"] {
+            let tml = parse_synthetic_tmlu(&format!(
+                "<CaveFile><Data><SurveyData><ID>{bad}</ID><Section>A</Section></SurveyData>\
+                 <SurveyData><ID>7</ID><Section>A</Section></SurveyData></Data></CaveFile>"
+            ));
+            let ids: Vec<i64> = tml.lines[0].shots.iter().map(|s| s.id).collect();
+            assert_eq!(ids, [7], "{bad}");
+            assert_eq!(tml.parse_anomalies.unwrap().shots_missing_id, 1, "{bad}");
+        }
+    }
+
+    /// A number is never what is left around a CDATA section: read that way,
+    /// `1<![CDATA[.]]>2` is ten times too long and `1<![CDATA[0]]>2` is another
+    /// shot's ID.
+    #[test]
+    fn numbers_written_with_cdata_are_read_whole() {
+        let (shots, _) = parse_raw_shots(
+            "<CaveFile><Data>\
+             <SurveyData><ID>1<![CDATA[0]]>2</ID><Length>1<![CDATA[.]]>2</Length></SurveyData>\
+             <SurveyData><ID>12</ID><Length><![CDATA[ 3.5 ]]></Length></SurveyData>\
+             </Data></CaveFile>",
+        )
+        .unwrap();
+        let read: Vec<(i64, f64)> = shots.iter().map(|s| (s.id, s.length)).collect();
+        assert_eq!(read, [(102, 1.2), (12, 3.5)]);
+    }
+
+    /// An element inside a field ends the field's text, in either spelling.
+    #[test]
+    fn an_element_inside_a_field_ends_its_text() {
+        for inner in ["<x/>", "<x></x>", "<x>9</x>"] {
+            let (shots, _) = parse_raw_shots(&format!(
+                "<CaveFile><Data><SurveyData><ID>1</ID><Length>1{inner}2</Length></SurveyData>\
+                 </Data></CaveFile>"
+            ))
+            .unwrap();
+            assert!((shots[0].length - 1.0).abs() < f64::EPSILON, "{inner}");
+        }
+    }
+
+    /// The text around the shots is not the cave's name, even in a file whose
+    /// name element was never closed before the data.
+    #[test]
+    fn text_among_the_data_is_not_read_into_a_file_level_field() {
+        let (shots, metadata) = parse_raw_shots(
+            "<CaveFile><caveName>Cave<Data>one<SurveyData>two<ID>1</ID>three</SurveyData>four\
+             </Data></caveName></CaveFile>",
+        )
+        .unwrap();
+        assert_eq!(metadata.cave_name, "Cave");
+        assert_eq!(shots.len(), 1);
     }
 
     // -------------------------------------------------------------------

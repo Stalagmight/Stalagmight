@@ -708,10 +708,9 @@ fn ariane_exports_preserve_legal_whitespace_escaping_and_unicode_without_note() 
             .find(|(idx, _)| *idx == 1)
             .map(|(_, c)| c.as_str())
             .unwrap();
-        assert!(
-            st1_comment.starts_with("Alpha\tBeta\nGamma")
-                && st1_comment.ends_with("Delta & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}"),
-            "{ext}: unexpected round-tripped station comment: {st1_comment:?}"
+        assert_eq!(
+            st1_comment, "Alpha\tBeta\nGamma\rDelta & <tag> ]]> caf\u{00E9} \u{1F30A} \u{FDD0}",
+            "{ext}: the comment comes back whole, its CR included"
         );
     }
 }

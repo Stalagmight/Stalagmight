@@ -8,10 +8,11 @@ use std::path::Path;
 
 use anyhow::{bail, Context, Result};
 use quick_xml::events::Event;
-use quick_xml::{escape, Reader};
+use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+use super::xml_text::ElementText;
 use crate::models::geo::{haversine_distance, initial_bearing};
 use crate::models::station_naming::name_characters_refusal;
 use crate::models::{
@@ -268,19 +269,12 @@ fn parse_lat_lon(e: &quick_xml::events::BytesStart<'_>) -> Result<(f64, f64)> {
 /// Read the text content of the current element (between start and end tags).
 fn read_text(reader: &mut Reader<&[u8]>) -> Result<String> {
     let mut buf = Vec::new();
-    // Still escaped: quick-xml reports `a &amp; b` as Text, GeneralRef, Text, so
-    // the pieces are put back together and unescaped once, at the end.
-    let mut raw = String::new();
+    let mut text = ElementText::default();
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Text(ref e)) => {
-                raw.push_str(e);
-            }
-            Ok(Event::GeneralRef(ref e)) => {
-                raw.push('&');
-                raw.push_str(e);
-                raw.push(';');
-            }
+            Ok(Event::Text(ref e)) => text.push_text(e),
+            Ok(Event::GeneralRef(ref e)) => text.push_reference(e),
+            Ok(Event::CData(ref e)) => text.push_cdata(e),
             Ok(Event::End(_)) | Ok(Event::Eof) => break,
             Ok(Event::Start(_)) => {
                 // Nested element - skip it entirely
@@ -291,9 +285,7 @@ fn read_text(reader: &mut Reader<&[u8]>) -> Result<String> {
         }
         buf.clear();
     }
-    Ok(escape::unescape(&raw)
-        .context("Invalid text content")?
-        .into_owned())
+    text.take().context("Invalid text content")
 }
 
 /// Skip past the current element and all its children (after Start has been consumed).
@@ -1195,6 +1187,9 @@ mod tests {
             ("&amp;&amp;&lt;", "&&<"),
             ("&amp;lt;", "&lt;"),
             ("one<!-- note --> two", "one two"),
+            ("<![CDATA[Tom & <Jerry>]]>", "Tom & <Jerry>"),
+            ("<![CDATA[&amp; caf\u{e9}]]>", "&amp; caf\u{e9}"),
+            ("a &amp; <![CDATA[b & c]]> d", "a & b & c d"),
         ] {
             let xml = format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1234,9 +1229,25 @@ mod tests {
             |name: &str| format!(r#"<gpx><wpt lat="1" lon="2"><name>{name}</name></wpt></gpx>"#);
         assert!(parse_gpx_str(&named("a & b")).is_err());
         assert!(parse_gpx_str(&named("a &nosuch; b")).is_err());
+        // The two halves are not a reference: a comment stands between them.
+        assert!(parse_gpx_str(&named("Tom &am<!-- split -->p; Jerry")).is_err());
         let skipped = r#"<gpx><wpt lat="1" lon="2"><name>A</name><sym>a & b</sym></wpt></gpx>"#;
         let gpx = parse_gpx_str(skipped).unwrap();
         assert_eq!(gpx.waypoints[0].name.as_deref(), Some("A"));
+    }
+
+    /// A measurement is never what is left around a CDATA section.
+    #[test]
+    fn a_number_written_with_cdata_is_read_whole() {
+        for (written, read) in [
+            ("<![CDATA[12.5]]>", 12.5),
+            ("1<![CDATA[.]]>2", 1.2),
+            ("<![CDATA[-]]>7", -7.0),
+        ] {
+            let xml = format!(r#"<gpx><wpt lat="1" lon="2"><ele>{written}</ele></wpt></gpx>"#);
+            let gpx = parse_gpx_str(&xml).unwrap();
+            assert_eq!(gpx.waypoints[0].elevation, Some(read), "{written}");
+        }
     }
 
     #[test]
