@@ -1,0 +1,48 @@
+/* The slot measures the map space above the scale bar. The card alone
+   accepts pointer events so the rest of the map stays interactive. */
+.issue-legend-card {
+  padding: 4px;
+}
+
+.issue-legend-card[data-ramp="false"] .issue-legend-meanings {
+  width: 180px;
+}
+
+.issue-legend-card[data-ramp="true"] {
+  width: 180px;
+  padding: 8px;
+}
+
+.issue-legend-ramp {
+  height: 90px;
+}
+
+/* A tall data table can leave only 200px of map. Clear the fit button
+   and the panel tab, and keep the controls fixed as the key opens. */
+@container (height < 370px) {
+  .issue-legend-card[data-beside="false"] {
+    margin-left: 42px;
+  }
+}
+
+/* On short maps with room across, put the key beside the ramp. */
+@container (height < 285px) and (width >= 420px) {
+  .issue-legend-card[data-ramp="true"] {
+    display: grid;
+    grid-template-columns: 162px;
+    grid-template-rows: 28px 90px;
+    width: auto;
+  }
+
+  .issue-legend-card[data-ramp="true"] .issue-legend-meanings {
+    grid-area: 1 / 2 / 3 / 3;
+    width: 180px;
+  }
+}
+
+/* On a short, narrow map reserve at least two rows for the scrolling key. */
+@container (height < 190px) and (width < 420px) {
+  .issue-legend-ramp {
+    height: clamp(46px, 100cqh - 96px, 90px);
+  }
+}

@@ -362,6 +362,28 @@ test.describe('Issue Severity coloring (#22)', () => {
     expect((await card.boundingBox())!.x).toBe(compact!.x);
   });
 
+  test('the expanded key and ramp remain usable above a tall data table', async ({ page }) => {
+    await page.getByTestId('detail-tab-warnings').click();
+    await page.evaluate(() => {
+      const stores = (window as unknown as {
+        __E2E_TEST__: { uiStore: { getState: () => { setDataTableHeight: (height: number) => void } } };
+      }).__E2E_TEST__;
+      stores.uiStore.getState().setDataTableHeight(650);
+    });
+    const map = page.getByTestId('map-canvas');
+    await expect.poll(async () => (await map.boundingBox())!.height).toBeLessThanOrEqual(210);
+    const toggle = page.getByTestId('issue-legend-key-toggle');
+    const before = await toggle.boundingBox();
+    await toggle.click();
+    await expect(page.getByTestId('issue-legend-key-azimuth')).toBeInViewport();
+    expect(await toggle.boundingBox()).toEqual(before);
+    const ramp = await page.getByTestId('issue-legend-ramp').boundingBox();
+    const card = await page.getByTestId('issue-legend').boundingBox();
+    expect(ramp!.y + ramp!.height).toBeLessThan(card!.y + card!.height);
+    await toggle.press('Escape');
+    await expect(page.getByTestId('issue-legend-key')).toBeHidden();
+  });
+
   test('the Warnings tab turns on Survey Issues and Errors for the visit; leaving brings the saved settings back', async ({ page }) => {
     // The visit is DERIVED from the tab (issue #57, finding #6) - never written to
     // the saved flags - so assert the rendered colors and the Display menu, not a

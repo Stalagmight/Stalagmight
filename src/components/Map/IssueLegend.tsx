@@ -7,12 +7,13 @@ import { useEffectivePalette, useHiddenIssues } from '../../store/colorScalePale
 import type { SurveyData } from '../../types/survey-data';
 import type { LoopClosure } from '../../types/project';
 import { issueScoreColor } from './surveyLayer/issueColor';
-import { LENGTH_DELTA_MIN_INCLINATION_DEG, SCORE_MAX, SCORE_WARNING } from './surveyLayer/shotQuality';
-import { ISSUE_METRICS, positionToScore, scoreToPosition } from './surveyLayer/issueScale';
+import { LENGTH_DELTA_MIN_INCLINATION_DEG } from './surveyLayer/shotQuality';
+import { ISSUE_METRICS, positionToScore } from './surveyLayer/issueScale';
 import { issuePaletteFor } from './colorScale/useIssueScale';
 import { IconButton } from '../common/Button';
 import { LegendCogPopover } from './colorScale/LegendCogPopover';
 import { IssueScaleEditor } from './colorScale/IssueScaleEditor';
+import './IssueLegend.css';
 
 interface IssueLegendProps {
   /** Survey Issues paints the map: show the colour ramp. */
@@ -27,14 +28,9 @@ interface IssueLegendProps {
   closures?: readonly LoopClosure[] | undefined;
 }
 
-const BAR_HEIGHT = 90;
 const RAMP_STOPS = 16;
 const POPOVER_WIDTH = 340;
 const NO_CLOSURES: readonly LoopClosure[] = [];
-
-/** Vertical position (px from the top of the bar) of a score: the palette's
- *  end (3) at the top, its middle (the warn level) halfway. */
-const yOf = (score: number) => BAR_HEIGHT * (1 - scoreToPosition(score));
 
 /**
  * The Survey Issues legend, bottom-left like the depth / distance legends,
@@ -87,14 +83,16 @@ export function IssueLegend({
     <div
       data-testid="issue-legend-slot"
       data-legend-slot
-      className="flex flex-col"
-      style={{ position: 'absolute', bottom: 50, left: 10 + left, zIndex: 1, maxHeight: 'calc(100% - 100px)' }}
+      className="pointer-events-none absolute bottom-[50px] right-2 top-2 z-[1] flex flex-col items-start justify-end"
+      style={{ left: 10 + left, containerType: 'size' }}
     >
       <div
         ref={cardRef}
         data-testid="issue-legend"
-        className="flex min-h-0 flex-col gap-1 rounded border border-border"
-        style={{ background: textHaloAlt, color: textColor, padding: showRamp ? 8 : 4, width: showRamp ? 180 : undefined }}
+        className="issue-legend-card pointer-events-auto flex min-h-0 flex-col gap-1 rounded border border-border"
+        data-ramp={showRamp}
+        data-beside={!!besideSelector}
+        style={{ background: textHaloAlt, color: textColor }}
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
@@ -104,12 +102,11 @@ export function IssueLegend({
         {/* Grow up from the bottom anchor. Keep both controls at the same
             screen coordinates, even when the key is wider than its buttons. */}
         {showKey && (
-          <div id={keyId} hidden={!keyOpen} className="overflow-y-auto">
+          <div id={keyId} hidden={!keyOpen} className="issue-legend-meanings overflow-y-auto">
             {keyOpen && (
               <div
                 data-testid="issue-legend-key"
                 className="flex flex-col gap-0.5 border-b border-border pb-1 text-[10px]"
-                style={{ width: showRamp ? undefined : 180 }}
               >
                 <span className="text-[11px] font-semibold">{t('map.issueLegend.keyTitle')}</span>
                 {metrics.length === 0 && <span data-testid="issue-legend-key-none">{t('map.issueLegend.allOff')}</span>}
@@ -154,8 +151,8 @@ export function IssueLegend({
           )}
         </div>
         {showRamp && (
-          <div data-testid="issue-legend-ramp" className="flex gap-1.5">
-            <svg width="16" height={BAR_HEIGHT} role="img" aria-label={t('map.issueLegend.aria')}>
+          <div data-testid="issue-legend-ramp" className="issue-legend-ramp flex shrink-0 gap-1.5">
+            <svg width="16" height="100%" role="img" aria-label={t('map.issueLegend.aria')}>
               <defs>
                 <linearGradient id={gradientId} x1="0%" y1="0%" x2="0%" y2="100%">
                   {stops.map((p) => (
@@ -167,28 +164,13 @@ export function IssueLegend({
                   ))}
                 </linearGradient>
               </defs>
-              <rect width="16" height={BAR_HEIGHT} fill={`url(#${gradientId})`} rx="2" />
+              <rect width="16" height="100%" fill={`url(#${gradientId})`} rx="2" />
             </svg>
-            <div style={{ position: 'relative', height: BAR_HEIGHT, minWidth: 112, fontSize: 10 }}>
-              {[
-                [SCORE_MAX, t('map.issueLegend.error'), 'issue-legend-error'],
-                [SCORE_WARNING, t('map.issueLegend.warning'), 'issue-legend-warning'],
-                [0, t('map.issueLegend.clear'), 'issue-legend-clear'],
-              ].map(([score, label, testId]) => (
-                <span
-                  key={testId as string}
-                  data-testid={testId as string}
-                  style={{
-                    position: 'absolute',
-                    left: 0,
-                    top: Math.min(Math.max(yOf(score as number) - 7, 0), BAR_HEIGHT - 14),
-                    whiteSpace: 'nowrap',
-                    textShadow: `0 1px 2px ${textHaloAlt}`,
-                  }}
-                >
-                  {label}
-                </span>
-              ))}
+            {/* The warning stop is always the midpoint of the scale. */}
+            <div className="flex flex-col justify-between whitespace-nowrap text-[10px]" style={{ textShadow: `0 1px 2px ${textHaloAlt}` }}>
+              <span data-testid="issue-legend-error">{t('map.issueLegend.error')}</span>
+              <span data-testid="issue-legend-warning">{t('map.issueLegend.warning')}</span>
+              <span data-testid="issue-legend-clear">{t('map.issueLegend.clear')}</span>
             </div>
           </div>
         )}

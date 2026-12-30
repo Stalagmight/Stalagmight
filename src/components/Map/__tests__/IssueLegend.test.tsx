@@ -26,9 +26,10 @@ describe('IssueLegend', () => {
     expect(card.getByTestId('issues-legend-settings-button')).toBeInTheDocument();
     expect(card.queryByTestId('issue-legend-key-toggle')).toBeNull();
     expect(screen.queryByTestId('issue-legend-key')).toBeNull();
-    const top = (id: string) => parseFloat(screen.getByTestId(id).style.top);
-    expect(top('issue-legend-error')).toBeLessThan(top('issue-legend-warning'));
-    expect(top('issue-legend-warning')).toBeLessThan(top('issue-legend-clear'));
+    const ticks = card.getByTestId('issue-legend-ramp').querySelectorAll('span');
+    expect([...ticks].map((tick) => tick.dataset.testid)).toEqual([
+      'issue-legend-error', 'issue-legend-warning', 'issue-legend-clear',
+    ]);
     const stops = [...document.querySelectorAll('stop')].map((s) => s.getAttribute('stop-color'));
     expect(stops[0]).toBe('#ef4444');
     expect(stops[stops.length - 1]).toBe('#22c55e');
