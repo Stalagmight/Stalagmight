@@ -614,6 +614,79 @@ describe('filters, chips and menus', () => {
   });
 });
 
+describe('one menu at a time', () => {
+  const MENUS = ['data-lines', 'data-columns', 'data-tint', 'data-filter', 'data-view', 'data-find-options'];
+  const triggerOf = (menu: string) => screen.getByTestId(menu === 'data-find-options' ? menu : `${menu}-button`);
+  const openMenus = () => MENUS.filter((m) => screen.queryByTestId(`${m}-menu`) !== null);
+  /** A whole press, as a mouse makes it: the outside-press listener sees it too. */
+  const press = (el: HTMLElement) => {
+    fireEvent.mouseDown(el);
+    fireEvent.mouseUp(el);
+    fireEvent.click(el);
+  };
+
+  // jsdom has no scrollIntoView.
+  beforeEach(() => void (Element.prototype.scrollIntoView = vi.fn()));
+
+  it.each([
+    ['mouse', press],
+    // Enter and Space on a button arrive as a click with no press before it.
+    ['keyboard', (el: HTMLElement) => fireEvent.click(el)],
+  ])('each menu replaces the one before, and its own button closes it (%s)', (_, activate) => {
+    renderToolbar();
+    for (const menu of [...MENUS, ...[...MENUS].reverse()]) {
+      if (openMenus()[0] !== menu) activate(triggerOf(menu));
+      expect(openMenus()).toEqual([menu]);
+    }
+    activate(triggerOf(MENUS[0]!));
+    expect(openMenus()).toEqual([]);
+    activate(triggerOf(MENUS[0]!));
+    expect(openMenus()).toEqual([MENUS[0]]);
+  });
+
+  it.each([
+    ['mouse', press],
+    ['keyboard', (el: HTMLElement) => fireEvent.click(el)],
+  ])('Filter keeps its place under its own lists, one of them at a time (%s)', (_, activate) => {
+    renderToolbar();
+    activate(triggerOf('data-filter'));
+    activate(screen.getByTestId('data-filter-add-column'));
+    const search = screen.getByTestId('data-filter-add-column-search');
+    activate(search);
+    fireEvent.change(search, { target: { value: 'dep' } });
+    expect(search).toBeInTheDocument();
+    expect(openMenus()).toEqual(['data-filter']);
+
+    activate(screen.getByTestId('data-filter-add-op'));
+    expect(screen.queryByTestId('data-filter-add-column-search')).toBeNull();
+    expect(screen.getByTestId('data-filter-add-op-listbox')).toBeInTheDocument();
+    expect(openMenus()).toEqual(['data-filter']);
+
+    activate(triggerOf('data-columns'));
+    expect(screen.queryByTestId('data-filter-add-op-listbox')).toBeNull();
+    expect(openMenus()).toEqual(['data-columns']);
+  });
+
+  it('a press beside the list, in the Filter menu, closes only the list', () => {
+    renderToolbar();
+    press(triggerOf('data-filter'));
+    press(screen.getByTestId('data-filter-add-column'));
+    press(screen.getByTestId('data-filter-builder'));
+    expect(screen.queryByTestId('data-filter-add-column-search')).toBeNull();
+    expect(openMenus()).toEqual(['data-filter']);
+  });
+
+  it('a pick in the searched Column list lands, and leaves Filter open', () => {
+    renderToolbar();
+    press(triggerOf('data-filter'));
+    press(screen.getByTestId('data-filter-add-column'));
+    press(screen.getByTestId('data-filter-add-column-option-comment'));
+    expect(screen.getByTestId('data-filter-add-column')).toHaveTextContent('Comment');
+    expect(screen.queryByTestId('data-filter-add-column-listbox')).toBeNull();
+    expect(openMenus()).toEqual(['data-filter']);
+  });
+});
+
 describe('sort bar', () => {
   it('says what the rows are sorted by and returns to survey order', () => {
     renderToolbar();

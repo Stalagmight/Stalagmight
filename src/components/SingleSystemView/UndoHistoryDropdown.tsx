@@ -5,6 +5,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useProjectStore } from '../../store/projectStore';
 import { stepHeldPaste } from '../../store/pastePreviewStore';
 import { useUIStore } from '../../store/uiStore';
+import { exclusiveLayerOpen } from '../../hooks/exclusiveLayers';
 import { useDismissableLayer } from '../../hooks/useDismissableLayer';
 import { notifyIfFileReadOnly } from '../../hooks/useEditingBlocked';
 import { getErrorMessage } from '../../utils/ipc';
@@ -718,8 +719,9 @@ export default function UndoHistoryDropdown({
           return;
         }
 
-        // Open when there is something to show.
-        if (stack.length > 0) {
+        // Open when there is something to show. A pointer passing by never closes
+        // a menu the user opened; a click or a key does.
+        if (stack.length > 0 && !exclusiveLayerOpen()) {
           setIsOpen(true);
           return;
         }
@@ -1159,6 +1161,8 @@ export default function UndoHistoryDropdown({
     onDismiss: hardClose,
     contains: [containerRef],
     scrollSafe: [scrollContainerRef],
+    exclusive: true,
+    trigger: buttonRef,
   });
 
   // Cleanup timeouts on unmount

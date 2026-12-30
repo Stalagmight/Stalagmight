@@ -284,6 +284,8 @@ export function AppMenu({
     onDismiss: closeMenu,
     contains: [triggerRef, menuRef, submenuRef],
     scrollSafe: [menuRef, submenuRef],
+    exclusive: true,
+    trigger: triggerRef,
   });
 
   // Close if the trigger becomes disabled while the menu is open. The trigger's

@@ -263,6 +263,8 @@ export default function DisplayMenu({
   // A drop is stored as measured coordinates, so the map keeps showing those
   // until the placement ends (`startPlacementMode` switches to them).
   const placing = useUIStore((s) => s.placementMode !== null);
+  // Under a dialog the menu claims no Escape: the dialog closes first.
+  const underDialog = useUIStore((s) => s.activeDialog !== null || s.screenOccupants > 0);
 
   const selectColorMode = (mode: ColorMode) => {
     if (mode === colorMode) return;
@@ -333,12 +335,16 @@ export default function DisplayMenu({
     open: isOpen,
     onDismiss: () => setIsOpen(false),
     contains: [menuRef, buttonRef],
+    exclusive: true,
+    trigger: buttonRef,
   });
 
   // Close on escape
   useEffect(() => {
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
+        // Taken: it must not clear the map selection as well.
+        if (!underDialog) event.preventDefault();
         setIsOpen(false);
       }
     };
@@ -350,7 +356,7 @@ export default function DisplayMenu({
     return () => {
       document.removeEventListener('keydown', handleEscape);
     };
-  }, [isOpen]);
+  }, [isOpen, underDialog]);
 
   // Auto-open the display menu during onboarding "display options" steps. The
   // active step is observed once (shared hook); this effect just reacts to it
@@ -412,6 +418,7 @@ export default function DisplayMenu({
           ref={menuRef}
           className="absolute right-0 top-full mt-1 w-[30rem] overflow-y-auto overscroll-contain bg-panel border border-border rounded-lg shadow-lg z-50 p-3"
           style={{ maxHeight: 'calc(100vh - 6rem)' }}
+          data-dropdown-open={underDialog ? undefined : ''}
           data-testid="display-menu"
         >
           <div className="grid grid-cols-2 gap-x-5 gap-y-4">

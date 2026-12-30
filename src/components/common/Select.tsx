@@ -263,6 +263,8 @@ export function Select({
     },
     contains: [triggerRef, dropdownRef],
     scrollSafe: [dropdownRef, scrollAncestorRef],
+    exclusive: true,
+    trigger: triggerRef,
   });
 
   // Position calculation with flicker prevention via useLayoutEffect.
