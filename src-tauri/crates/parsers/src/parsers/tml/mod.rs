@@ -947,6 +947,9 @@ fn extract_closures(lines: &[TmlSection], shot_by_id: &HashMap<i64, &RawShot>) -
     }
 
     let mut closures = Vec::new();
+    // Lazily indexed map from each START shot id to the first line in `lines`
+    // order hanging off it, for O(1) START-target closure resolution.
+    let mut start_target_line: Option<HashMap<i64, usize>> = None;
 
     for (si, line) in lines.iter().enumerate() {
         for (shot_idx, shot) in line.shots.iter().enumerate() {
@@ -968,17 +971,18 @@ fn extract_closures(lines: &[TmlSection], shot_by_id: &HashMap<i64, &RawShot>) -
                     .is_some_and(|target| target.shot_type == TmlShotType::Start)
                 {
                     // The target is a START shot, which carries no measurement
-                    // and so is in no line. Aim at the first line that
-                    // hangs off it instead. Scanning `lines` in order (rather
-                    // than the previous scan of the `id_to_location` HashMap)
-                    // is what makes the answer the same on every run when
-                    // several lines start from the same START shot.
-                    let to_line_index = lines.iter().position(|s| {
-                        s.shots
-                            .first()
-                            .is_some_and(|first| first.from_id == shot.closure_to_id)
+                    // and so is in no line. Aim at the first line in `lines`
+                    // order that hangs off it instead.
+                    let by_from = start_target_line.get_or_insert_with(|| {
+                        let mut map = HashMap::with_capacity(lines.len());
+                        for (line_idx, s) in lines.iter().enumerate() {
+                            if let Some(first) = s.shots.first() {
+                                map.entry(first.from_id).or_insert(line_idx);
+                            }
+                        }
+                        map
                     });
-                    if let Some(to_si) = to_line_index {
+                    if let Some(&to_si) = by_from.get(&shot.closure_to_id) {
                         // Station 0 of the target line (first station after START)
                         closures.push(TmlClosure {
                             from_line_index,

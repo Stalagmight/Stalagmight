@@ -108,7 +108,7 @@ a line holds once, so it is the line's **trip** for cutting runs into lines - se
 CLOSURE-type shots in Ariane encode loop closure metadata. During import these are resolved into Stalagmight loop closures linking two stations across lines.
 
 Each closure the import makes archives one end (kept and archived stations,
-RS 9; `import_funnel.rs`), decided in file order once the lines are
+RS 9; `import_closure_archive.rs`), decided in file order once the lines are
 classified: the end whose station is shown on the longest line is kept
 (rule K) when the closure may keep it, else the other end when that one
 may be kept, else the closure archives nothing (both ends keep their

@@ -490,7 +490,7 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
     // 2. SetShotKind -> invalidates gas ONLY; raw and adjusted stay warm.
     let adj2 = f.adjusted_arc();
     let gas_before = f.gas().unwrap();
-    let (_, c_kind) = measure_perf_counts(|| {
+    let (wire_after_kind, c_kind) = measure_perf_counts(|| {
         let r = f.state.execute(Command::SetShotKind {
             line_id: f.line_b,
             shot_id: f
@@ -504,8 +504,9 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
             kind: ShotKind::Reference,
         });
         assert!(r.success, "{:?}", r.error);
-        let _ = f.state.project_state_wire().unwrap();
+        let wire = f.state.project_state_wire().unwrap();
         let _ = f.state.get_adjusted_stations().unwrap();
+        wire
     });
     assert_eq!(c_kind.raw_positions, 0, "SetShotKind must keep raw warm");
     assert_eq!(
@@ -515,6 +516,15 @@ fn quality_invalidates_only_adjusted_and_shot_kind_invalidates_only_gas() {
     assert_eq!(c_kind.topology_builds, 0);
     assert!(Arc::ptr_eq(&raw0, &f.raw_arc()));
     assert!(Arc::ptr_eq(&adj2, &f.adjusted_arc()));
+    let fresh_wire = {
+        let project = f.state.get_project_state().unwrap();
+        let inc = f.state.get_config().gas.include_reference_legs;
+        project.project_state_wire(inc)
+    };
+    assert_eq!(
+        wire_after_kind.stats.penetration_distance, fresh_wire.stats.penetration_distance,
+        "SetShotKind must invalidate cached penetration distance"
+    );
 
     // Next gas read MUST recompute and reflect the Reference leg!
     let (gas_after, c_gas) = measure_perf_counts(|| f.gas().unwrap());
@@ -907,4 +917,79 @@ fn failed_edits_and_failed_batches_roll_back_cleanly_without_invalidating_caches
     assert_eq!(f.state.current_gas_revision(), gas_rev_before);
     assert!(Arc::ptr_eq(&raw_before, &f.raw_arc()));
     assert!(Arc::ptr_eq(&adj_before, &f.adjusted_arc()));
+}
+
+#[test]
+fn full_loads_seed_derived_cache_including_penetration() {
+    struct NoopSink;
+    impl crate::core::events::EventSink for NoopSink {
+        fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+        fn with_app_state(&self, _f: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+            false
+        }
+    }
+
+    let mut project = Project::new("load-cache-seed", None);
+    let line = project
+        .add_line(
+            LineMeta {
+                name: Some("Main".into()),
+                ..LineMeta::default()
+            },
+            StartAt::New,
+            vec![shot(15.0, 0.0, 10.0), shot(25.0, 90.0, 10.0)],
+        )
+        .unwrap();
+    let chain = project.topology().chain(line).unwrap().to_vec();
+    project.push_datum(crate::models::survey::ZeroDatum {
+        via: Some(line),
+        ..crate::models::survey::ZeroDatum::new(
+            chain[0],
+            GpsCoordinates::new(20.0, -87.0, 0.0).unwrap(),
+        )
+    });
+    project.push_closure(
+        chain[0],
+        Some(line),
+        chain[2],
+        Some(line),
+        ClosureStrategy::Tie,
+    );
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("seed.stalx");
+    let bytes = crate::persistence::stalx_v2::encode(
+        &project,
+        &crate::persistence::stalx_v2::Extras::default(),
+        crate::persistence::stalx_v2::Mode::Normal,
+    )
+    .unwrap();
+    std::fs::write(&path, bytes).unwrap();
+
+    for binary in [false, true] {
+        let state = AppState::new().unwrap();
+        state.set_event_sink(Arc::new(NoopSink));
+        if binary {
+            let encoded = state.do_load_project_full_binary(path.clone()).unwrap();
+            assert!(!encoded.is_empty());
+        } else {
+            let loaded = state.do_load_project_full(path.clone()).unwrap();
+            assert_eq!(loaded.stations.len(), 3);
+            assert!((loaded.stats.penetration_distance - 15.0).abs() < 1e-9);
+        }
+
+        let raw_rev = state.current_raw_revision();
+        let gas_rev = state.current_gas_revision();
+        let include_ref = state.get_config().gas.include_reference_legs;
+        let cache = state.derived.lock().unwrap();
+        let entry = cache.as_ref().unwrap();
+        assert_eq!(entry.raw.as_ref().map(|(r, _)| *r), Some(raw_rev));
+        assert_eq!(entry.aligned.as_ref().map(|(r, _)| *r), Some(raw_rev));
+        assert_eq!(entry.frozen.as_ref().map(|(r, _)| *r), Some(raw_rev));
+        assert_eq!(entry.frozen.as_ref().unwrap().1.len(), 2);
+        let (pen_rev, pen_inc, pen_val) = entry.penetration.unwrap();
+        assert_eq!(pen_rev, gas_rev);
+        assert_eq!(pen_inc, include_ref);
+        assert!((pen_val - 15.0).abs() < 1e-9);
+    }
 }

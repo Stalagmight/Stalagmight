@@ -406,7 +406,7 @@ impl AppState {
         &self,
         opened: Opened,
         if_changed: IfChanged,
-    ) -> Result<u64, NotCommitted> {
+    ) -> Result<(u64, u64), NotCommitted> {
         if opened.replacing.is_none() {
             self.speleodb_release_held_lock_detached();
         }
@@ -443,9 +443,10 @@ impl AppState {
         let io = CommitOpenIo::flush_outgoing();
         self.commit_opened_locked(&mut proj_guard, opened, None, io);
         let raw_revision = self.current_raw_revision();
+        let gas_revision = self.current_gas_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
-        Ok(raw_revision)
+        Ok((raw_revision, gas_revision))
     }
 
     /// [`Self::commit_opened`] under the caller's `project` guard, in ONE
@@ -950,11 +951,20 @@ impl AppState {
         progress.start_phase(LoadingPhase::ComputingStations);
         let include_reference_legs = self.get_config().gas.include_reference_legs;
         let raw = Arc::new(opened.project.raw_positions());
+        let aligned = Arc::new(if opened.project.closures.is_empty() {
+            Vec::new()
+        } else {
+            opened.project.closure_alignment(&raw)
+        });
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ComputingStations);
         progress.start_phase(LoadingPhase::ValidatingData);
-        let warnings =
-            super::warnings::opened_project_warnings(&opened.project, &raw, &opened.file);
+        let warnings = super::warnings::opened_project_warnings_with_aligned(
+            &opened.project,
+            &raw,
+            &aligned,
+            &opened.file,
+        );
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ValidatingData);
         progress.start_phase(LoadingPhase::LoadingSettings);
@@ -970,11 +980,16 @@ impl AppState {
         progress.complete_phase(LoadingPhase::LoadingSettings);
         progress.start_phase(LoadingPhase::Finalizing);
         cancelled(progress)?;
+        let frozen = Arc::new(opened.project.frozen_shots(&aligned));
+        let penetration = opened.project.penetration(include_reference_legs);
         let output = match format {
             LoadFormat::Wire => {
-                let envelope = opened
-                    .project
-                    .load_envelope_input_with(&raw, include_reference_legs);
+                let envelope = opened.project.load_envelope_input_cached(
+                    &raw,
+                    &aligned,
+                    (*frozen).clone(),
+                    penetration,
+                );
                 LoadedOutput::Wire(Box::new(LoadProjectFullResult::from_envelope(
                     progress.loading_id(),
                     envelope,
@@ -984,10 +999,12 @@ impl AppState {
                 )))
             }
             LoadFormat::Binary => LoadedOutput::Binary(Box::new(
-                crate::core::load_binary::pack_from_project_with_meta(
+                crate::core::load_binary::pack_from_project_precomputed(
                     &opened.project,
                     &raw,
-                    include_reference_legs,
+                    &aligned,
+                    (*frozen).clone(),
+                    penetration,
                     warnings,
                     progress.loading_id(),
                     display_settings,
@@ -1008,9 +1025,9 @@ impl AppState {
             );
         }
         self.set_unrecognised_shot_kinds(progress.loading_id(), unrecognised);
-        let raw_revision =
+        let (raw_revision, gas_revision) =
             match self.commit_opened(opened, if_changed) {
-                Ok(raw_revision) => raw_revision,
+                Ok(revisions) => revisions,
                 Err(NotCommitted::ChangedWhileOpening) => return Ok(None),
                 Err(NotCommitted::SessionMoved) => return Err(LoadError::new(
                     RELOAD_REFUSED_CODE,
@@ -1022,8 +1039,17 @@ impl AppState {
                 .derived
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.current_raw_revision() == raw_revision {
-                *cache = Some(super::app_state::DerivedCache::with_raw(raw_revision, raw));
+            if self.current_raw_revision() == raw_revision
+                && self.current_gas_revision() == gas_revision
+            {
+                let entry = cache.get_or_insert_with(super::app_state::DerivedCache::default);
+                entry.seed_raw_refresh(
+                    raw_revision,
+                    raw,
+                    aligned,
+                    frozen,
+                    Some((gas_revision, include_reference_legs, penetration)),
+                );
             }
         }
         self.note_recent_project(path);

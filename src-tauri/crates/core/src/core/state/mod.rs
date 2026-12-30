@@ -22,6 +22,7 @@ pub mod dive_plan;
 mod edit_admission;
 pub mod export_views;
 mod import_classify;
+mod import_closure_archive;
 mod import_funnel;
 mod import_overlap;
 mod import_suggest;

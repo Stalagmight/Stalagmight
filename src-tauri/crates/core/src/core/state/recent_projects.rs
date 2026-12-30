@@ -44,7 +44,10 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let project = guard.as_ref()?;
         let raw = self.raw_positions_of(project);
-        Some(project.project_state_wire_with(&raw, include_reference_legs))
+        let aligned = self.closure_alignment_of(project, &raw);
+        let frozen = self.frozen_shots_of(project, &aligned);
+        let penetration = self.penetration_distance_of(project, include_reference_legs);
+        Some(project.project_state_wire_cached(&raw, &aligned, (*frozen).clone(), penetration))
     }
 
     /// `get_project_state_binary`'s IPC payload: the open project's state,
@@ -67,12 +70,21 @@ impl AppState {
                 return Ok(None);
             };
             let raw = self.raw_positions_of(project);
-            let warnings = self.slot_warnings_with_raw(project, &raw, config_key);
-            crate::core::load_binary::pack_from_project(
+            let aligned = self.closure_alignment_of(project, &raw);
+            let frozen = self.frozen_shots_of(project, &aligned);
+            let penetration = self.penetration_distance_of(project, include_reference_legs);
+            let warnings =
+                self.slot_warnings_with_raw_and_aligned(project, &raw, &aligned, config_key);
+            crate::core::load_binary::pack_from_project_precomputed(
                 project,
                 &raw,
-                include_reference_legs,
+                &aligned,
+                (*frozen).clone(),
+                penetration,
                 warnings,
+                0,
+                crate::core::loading::DisplaySettings::default(),
+                false,
             )
         };
         crate::core::load_binary::encode_envelope(&envelope).map(Some)

@@ -213,13 +213,27 @@ impl Project {
         include_reference_legs: bool,
     ) -> ProjectStateWire {
         let aligned = self.closure_alignment(raw);
+        let frozen_shots = self.frozen_shots(&aligned);
+        let penetration = self.penetration(include_reference_legs);
+        self.project_state_wire_cached(raw, &aligned, frozen_shots, penetration)
+    }
+
+    /// [`Self::project_state_wire`] from memoised raw layout, closure alignment,
+    /// frozen shots and penetration distance.
+    pub fn project_state_wire_cached(
+        &self,
+        raw: &RawPositions,
+        aligned: &[bool],
+        frozen_shots: Vec<FrozenShotRef>,
+        penetration_distance: f64,
+    ) -> ProjectStateWire {
         ProjectStateWire {
-            project: self.project_wire_aligned(raw, &aligned),
+            project: self.project_wire_aligned(raw, aligned),
             stations: self.stations_wire(raw),
             stats: self
-                .survey_stats(raw, include_reference_legs)
+                .survey_stats_with_penetration(raw, penetration_distance)
                 .to_project_stats(),
-            frozen_shots: self.frozen_shots(&aligned),
+            frozen_shots,
         }
     }
 }

@@ -71,7 +71,7 @@ const receipt: ImportReceipt = {
 };
 
 // Fully synthetic. Three shots each, so a two-shot overlap leaves one behind.
-const dmpSection = (name: string) => ({
+const dmpSection = (name: string, minuteOffset = 0) => ({
   version: 1,
   name,
   direction: 'in',
@@ -92,12 +92,12 @@ const dmpSection = (name: string) => ({
     down: 0,
     temperature: 20,
     hour: 12,
-    minute: i,
+    minute: minuteOffset + i,
     second: 0,
     marker_index: 0,
   })),
 });
-const dmpFile = { version: 1, lines: ['A', 'B', 'C'].map(dmpSection) } as unknown as DmpFile;
+const dmpFile = { version: 1, lines: ['A', 'B', 'C'].map((n) => dmpSection(n)) } as unknown as DmpFile;
 
 /** Lines A and B, unless a test asks for more. */
 const selectionConfig: DmpSelectionConfig = {
@@ -156,10 +156,10 @@ const imported = (count: number) => ({
   warnings: [],
 });
 
-const renderWizard = (onComplete: () => void = vi.fn(), selected = [0, 1]) =>
+const renderWizard = (onComplete: () => void = vi.fn(), selected = [0, 1], file: DmpFile = dmpFile) =>
   render(
     <DmpNewImportDialog
-      dmpFile={dmpFile}
+      dmpFile={file}
       selectionConfig={{ ...selectionConfig, selectedIndices: new Set(selected) }}
       project={null}
       stations={[]}
@@ -297,14 +297,19 @@ describe('DMP wizard: the suggestion screen while its import runs', () => {
 
 describe('DMP wizard: between two suggestions', () => {
   it('locks the answered suggestion until the next one is on screen', async () => {
-    // A merge station other than the suggested one is a new anchor, so picking
-    // the next suggestion has to ask the backend for its distances first.
+    // Sequential non-overlapping timestamps produce temporal pairs, so choosing
+    // a new merge anchor asks the backend for its distance field before showing
+    // the next suggestion.
+    const timedFile = {
+      version: 1,
+      lines: ['A', 'B', 'C'].map((n, idx) => dmpSection(n, idx * 10)),
+    } as unknown as DmpFile;
     pool = [
       suggestion(0, 1, { matchedShots: 2, existingMatchedShots: 2, preferredMergeOffset: 2 }),
       suggestion(0, 4, { score: 50 }),
       suggestion(1, 2),
     ];
-    renderWizard();
+    renderWizard(vi.fn(), [0, 1], timedFile);
     await screen.findByTestId('wizard-suggestion');
     const parked = deferred<unknown>();
     distancesReply = () => parked.promise;
@@ -316,6 +321,14 @@ describe('DMP wizard: between two suggestions', () => {
     await act(async () => { parked.resolve(noDistances); });
     await waitFor(() => expect(screen.getByTestId('wizard-body-scroll')).not.toHaveAttribute('inert'));
     expect(screen.getByTestId('wizard-connection-from')).toHaveTextContent('B');
+  });
+
+  it('skips distance field fetches when the import has no temporal pairs', async () => {
+    pool = [suggestion(0, 1), suggestion(1, 2)];
+    renderWizard();
+    await screen.findByTestId('wizard-suggestion');
+    const distanceCalls = invokeIpcMock.mock.calls.filter(([cmd]) => cmd === 'get_station_distances_from');
+    expect(distanceCalls).toHaveLength(0);
   });
 });
 

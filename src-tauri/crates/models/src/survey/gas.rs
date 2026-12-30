@@ -247,16 +247,9 @@ impl Project {
         let n = stations.len();
         // The MEASURED positions (#34): per dense station, z without any line's hand move.
         let coords = dense_coords(topology, positions);
-        // RS 6: which nodes show one station across a loop-closure tie. A step between two route
-        // nodes is a tie iff no shot joins them; nothing collapses when no closure archives an
-        // end, which keeps such a project's field exactly what it was.
-        let shot_between = self.shot_between_map();
+        // Display-identity map across archived loop-closure ends. Nothing collapses
+        // when no closure archives an end.
         let shown_index = self.shown_index();
-        let one_station = |u: usize, v: usize| -> bool {
-            !shown_index.is_empty()
-                && !shot_between.contains_key(&(u.min(v), u.max(v)))
-                && shown_index.shown(stations[u]) == shown_index.shown(stations[v])
-        };
 
         let entrance_roots = || -> Vec<usize> {
             self.entrance_stations()
@@ -315,16 +308,17 @@ impl Project {
         //
         // `lens` holds the same edges' plain lengths and rides along the chosen path to give the
         // scootered distance and the runtime. It comes from the SAME builder, so it is aligned
-        // edge-for-edge with `adj` by construction - which is what `dijkstra_scaled_with_riders`
-        // requires, and why it indexes by position rather than by node pair.
+        // edge-for-edge with `adj` by construction - which is what
+        // `dijkstra_scaled_with_riders_until` requires, and why it indexes by position rather than by node pair.
         //
         // ⚠ `adj` is NOT a gas field any more; its weights are a basis. Anything reading it as
         // litres (the turn frontier reads only its edge SET, which is unchanged) must scale first.
-        let adj = if degenerate {
-            vec![Vec::new(); n]
+        let (adj, lens, closure_edges) = if degenerate {
+            (vec![Vec::new(); n], vec![Vec::new(); n], Vec::new())
         } else {
-            self.survey_graph_weighted(|edge| {
+            self.survey_graph_weighted_pair(|edge| {
                 let shot = &edge.line.shots[edge.index];
+                let len = shot.length.max(0.0);
                 // A reference tie is not swimmable (#27 q7), so it must not carry a dive route at
                 // all. Give it an INFINITE edge cost rather than skipping the edge: the edge set
                 // must stay identical across weightings (the `lens` riders align by position). An
@@ -332,10 +326,10 @@ impl Project {
                 // ordering contract holds. Excluding it can only shrink reach, which is the safe
                 // direction (§6).
                 if !shot.kind.is_swum() && !gas_config.include_reference_legs {
-                    return f64::INFINITY;
+                    return (f64::INFINITY, len);
                 }
                 // Virtual legs burn gas at a higher RMV: tying in a jump is extra task-loading.
-                // `normalize` keeps the multiplier ≥1.0, so this can only ever *raise* the gas -
+                // `normalize` keeps the multiplier >=1.0, so this can only ever *raise* the gas -
                 // never under-state it (the safe direction, §6).
                 //
                 // Keyed on `is_virtual`, not `== Jump`. A Reference only reaches this line when
@@ -354,16 +348,8 @@ impl Project {
                 // exactly as the per-slot coordinates did.
                 let z_from = slot_coords(&coords, edge.from, edge.line, edge.from_station)[2];
                 let z_to = slot_coords(&coords, edge.to, edge.line, edge.to_station)[2];
-                edge_gas_basis(shot.length.max(0.0), z_from, z_to) * mult
+                (edge_gas_basis(len, z_from, z_to) * mult, len)
             })
-        };
-        // Plain leg lengths, aligned with `adj`. An unswimmable leg keeps its real length here -
-        // its `adj` weight is INFINITE so it is never relaxed, and the rider is only ever read on
-        // an edge Dijkstra actually took.
-        let lens = if degenerate {
-            vec![Vec::new(); n]
-        } else {
-            self.survey_graph_weighted(|edge| edge.line.shots[edge.index].length.max(0.0))
         };
 
         // Ordered way points (#298), resolved to node indices. An entry that no longer resolves
@@ -441,7 +427,11 @@ impl Project {
         // A drop pinned on another node of the same displayed station (a loop end showing one
         // identity across zero-cost closure ties) is the same place - both for the default drop
         // no-op check and for arrival-gas resolution along the route or its continuation.
-        let twins = DisplayedTwins::of(&stations, &shown_index, &self.closure_edges_by_id());
+        let twins = if degenerate {
+            DisplayedTwins::of(&stations, &shown_index, &self.closure_edges_by_id())
+        } else {
+            DisplayedTwins::of(&stations, &shown_index, &closure_edges)
+        };
 
         let (thresholds, stage_drop_bars, stage_drop_over_reserve, budget_delta) =
             apply_stage_drop_overrides(
@@ -467,10 +457,13 @@ impl Project {
 
         // Everything the final budget decides: the reachable mask, the reported gas-to-reach, and
         // the planned route origin -> way points -> target (populated for ANY strategy when
-        // something is reachable). Per-stage drop points are placed on that route only where a
-        // threshold exists (none for All-thirds / a fell-back staged rig / a Free rig with no stage
-        // usable).
-        let view = budget_view(&walk, endpoint_idx, budget_litres, scooter_limit);
+        // something is reachable). Reuse `base_view` directly when the effective budget is
+        // unchanged from the base budget.
+        let view = if budget_litres.to_bits() == base_budget.to_bits() {
+            base_view
+        } else {
+            budget_view(&walk, endpoint_idx, budget_litres, scooter_limit)
+        };
         let BudgetView {
             reachable,
             can_end_at,
@@ -546,13 +539,9 @@ impl Project {
         // The legs: a leg is a real **swum** leg iff a shot joins its two stations (a shot,
         // including a reference/jump shot the diver swims); otherwise it is a loop-closure tie,
         // a zero-distance graph edge whose endpoints are the *same* surveyed point.
-        let route_shots: Vec<Option<ShotLocation>> = route_nodes
+        let route_shots: Vec<Option<ShotLocation>> = route
             .windows(2)
-            .map(|w| {
-                shot_between
-                    .get(&(w[0].min(w[1]), w[0].max(w[1])))
-                    .map(|&(line, index)| ShotLocation { line, index })
-            })
+            .map(|w| self.shot_between_stations(topology, w[0], w[1]))
             .collect();
         let leg_kinds = self.route_leg_kinds(&route_shots);
         let route_lines = route_node_lines(topology, &route, &route_shots);
@@ -716,10 +705,12 @@ impl Project {
             conservative,
         );
 
-        // RS 6: the runs of the node route that show one station collapse to one entry, after
-        // every number above was measured on the node route.
-        let runs = Runs::of(route_nodes.len(), |i| {
-            one_station(route_nodes[i], route_nodes[i + 1])
+        // Collapse consecutive route nodes that display as one station across an
+        // archived closure tie, after every metric above was measured on the node route.
+        let runs = Runs::of(route.len(), |i| {
+            !shown_index.is_empty()
+                && route_shots[i].is_none()
+                && shown_index.shown(route[i]) == shown_index.shown(route[i + 1])
         });
         let route_ends = route.iter().map(|&s| [s, s]).collect();
         let mut reach = GasReach {

@@ -64,6 +64,16 @@ impl Project {
     /// `include_reference` is the `gas.include_reference_legs` opt-in of the
     /// penetration figure (#27).
     pub fn survey_stats(&self, positions: &RawPositions, include_reference: bool) -> SurveyStats {
+        self.survey_stats_with_penetration(positions, self.penetration(include_reference))
+    }
+
+    /// [`Self::survey_stats`] reusing a precomputed `penetration_distance`
+    /// (for callers that memoise penetration across refreshes).
+    pub fn survey_stats_with_penetration(
+        &self,
+        positions: &RawPositions,
+        penetration_distance: f64,
+    ) -> SurveyStats {
         let mut shot_count = 0;
         let mut total_length = 0.0;
         let mut first: Option<NaiveDate> = None;
@@ -89,13 +99,11 @@ impl Project {
             max_depth,
             station_count: topology.stations().len(),
             slot_count: shot_count + self.lines().len(),
-            junction_count: topology
-                .stations()
-                .iter()
-                .filter(|&&s| topology.is_junction(s))
+            junction_count: (0..topology.stations().len())
+                .filter(|&d| topology.is_junction_dense(d))
                 .count(),
             loop_count: self.closures.len(),
-            penetration_distance: self.penetration(include_reference),
+            penetration_distance,
             first_survey_date: first,
             last_survey_date: last,
         }

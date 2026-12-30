@@ -243,6 +243,17 @@ lto = "thin"
 opt-level = "s"
 strip = true
 
+# Optimize hot survey compute, persistence codecs, and importers for speed
+# rather than size (~0.5 MB binary delta for 15-50% faster compute/IO paths).
+[profile.release.package.stalagmight-models]
+opt-level = 3
+
+[profile.release.package.stalagmight-persistence]
+opt-level = 3
+
+[profile.release.package.stalagmight-parsers]
+opt-level = 3
+
 [profile.profiling]
 inherits = "release"
 strip = false

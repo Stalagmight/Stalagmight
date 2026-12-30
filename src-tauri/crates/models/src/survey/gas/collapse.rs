@@ -282,13 +282,14 @@ fn collapse_profile(
         });
     }
     // A return point of a run takes the depth its outbound point settled on.
-    let depth_of: Vec<Option<f64>> = (0..runs.runs.len())
-        .map(|r| {
-            out.iter()
-                .find(|q| q.outbound && q.route_index == r)
-                .map(|q| q.depth_m)
-        })
-        .collect();
+    let mut depth_of: Vec<Option<f64>> = vec![None; runs.runs.len()];
+    for q in &out {
+        if q.outbound {
+            if let Some(slot) = depth_of.get_mut(q.route_index) {
+                slot.get_or_insert(q.depth_m);
+            }
+        }
+    }
     for q in out.iter_mut().filter(|q| !q.outbound) {
         if let Some(Some(depth)) = depth_of.get(q.route_index) {
             q.depth_m = *depth;

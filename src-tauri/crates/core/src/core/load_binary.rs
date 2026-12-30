@@ -496,9 +496,9 @@ pub fn encode_envelope(result: &LoadProjectFullBinaryResult) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Pack a live [`crate::models::survey::Project`] and its memoised raw layout
-/// directly into the binary refresh envelope without building an intermediate
-/// `ProjectWire` (`Vec<crate::Shot>`) or `Vec<crate::Station>`.
+/// Convenience/test wrapper over [`pack_from_project_precomputed`] that computes
+/// alignment, frozen shots, and penetration on the fly and packs a live
+/// [`crate::models::survey::Project`] into the binary refresh envelope.
 pub fn pack_from_project(
     project: &crate::models::survey::Project,
     raw: &crate::models::survey::RawPositions,
@@ -516,14 +516,48 @@ pub fn pack_from_project(
     )
 }
 
-/// Pack a [`crate::models::survey::Project`] and its raw layout directly into
-/// a binary load/refresh envelope with explicit load metadata (`loading_id`,
-/// `display_settings`, `is_remote`), avoiding any intermediate `ProjectWire` or
-/// `Vec<crate::Station>` allocation on both initial open/reload and refresh.
+/// Convenience/test wrapper over [`pack_from_project_precomputed`] that computes
+/// alignment, frozen shots, and penetration on the fly with explicit load
+/// metadata (`loading_id`, `display_settings`, `is_remote`). Production load and
+/// refresh call [`pack_from_project_precomputed`] directly with cached views.
 pub fn pack_from_project_with_meta(
     project: &crate::models::survey::Project,
     raw: &crate::models::survey::RawPositions,
     include_reference_legs: bool,
+    warnings: Vec<ProjectWarning>,
+    loading_id: u64,
+    display_settings: DisplaySettings,
+    is_remote: bool,
+) -> LoadProjectFullBinaryResult {
+    let aligned = project.closure_alignment(raw);
+    let frozen_shots = project.frozen_shots(&aligned);
+    let penetration_distance = project.penetration(include_reference_legs);
+    pack_from_project_precomputed(
+        project,
+        raw,
+        &aligned,
+        frozen_shots,
+        penetration_distance,
+        warnings,
+        loading_id,
+        display_settings,
+        is_remote,
+    )
+}
+
+/// [`pack_from_project_with_meta`] reusing memoised closure alignment, frozen
+/// shots and penetration distance so refreshes avoid recomputing geometry-only
+/// graph walks.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "packs precomputed refresh artifacts alongside explicit load envelope metadata"
+)]
+pub fn pack_from_project_precomputed(
+    project: &crate::models::survey::Project,
+    raw: &crate::models::survey::RawPositions,
+    aligned: &[bool],
+    frozen_shots: Vec<FrozenShotRef>,
+    penetration_distance: f64,
     warnings: Vec<ProjectWarning>,
     loading_id: u64,
     display_settings: DisplaySettings,
@@ -581,11 +615,9 @@ pub fn pack_from_project_with_meta(
     let mut station_packer = StationPacker::with_capacity(project.slot_count());
     project.visit_stations_wire(raw, |idx, station| station_packer.push(idx, station));
 
-    let aligned = project.closure_alignment(raw);
     let stats = project
-        .survey_stats(raw, include_reference_legs)
+        .survey_stats_with_penetration(raw, penetration_distance)
         .to_project_stats();
-    let frozen_shots = project.frozen_shots(&aligned);
 
     let project_header = ProjectHeaderBinary {
         name: project.name.clone(),
@@ -601,7 +633,7 @@ pub fn pack_from_project_with_meta(
         lines: lines_meta,
         station_merges: project.station_merges_wire(),
         zero_datums: project.zero_datums_wire_with(raw),
-        loop_closures: project.loop_closures_wire(raw, &aligned),
+        loop_closures: project.loop_closures_wire(raw, aligned),
         // Neither field is read by the frontend decoder (per-slot comments
         // ride `station_comments`), so binary load and refresh skip scanning for them.
         station_offsets: Vec::new(),

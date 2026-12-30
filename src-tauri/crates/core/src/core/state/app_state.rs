@@ -8,8 +8,8 @@ use crate::cache::TileCache;
 use crate::config::{ClosureAdjustmentConfig, Config, GasConfig};
 use crate::models::survey::{AdjustedPositions, DerivedImpact, Project, RawPositions};
 use crate::models::{
-    AdjustmentReport, AlongLineResult, Cylinder, DistanceField, Diver, GasReachField, PlanSegment,
-    RulerEndpoint, Station, StationRef,
+    AdjustmentReport, AlongLineResult, Cylinder, DistanceField, Diver, FrozenShotRef,
+    GasReachField, PlanSegment, RulerEndpoint, Station, StationRef,
 };
 use crate::tile_stats::TileFetchStats;
 use crate::tilemap_cache::TilemapCache;
@@ -50,6 +50,13 @@ impl<T> FromProjectLockError for Result<T, String> {
 pub(super) struct DerivedCache {
     /// Raw (measured) layout, keyed on `raw_revision`.
     pub(super) raw: Option<(u64, Arc<RawPositions>)>,
+    /// Closure alignment flags parallel to `project.closures`, keyed on `raw_revision`.
+    pub(super) aligned: Option<(u64, Arc<Vec<bool>>)>,
+    /// Frozen shot references, keyed on `raw_revision`.
+    pub(super) frozen: Option<(u64, Arc<Vec<FrozenShotRef>>)>,
+    /// Max along-cave penetration distance from entrances, keyed on
+    /// `(gas_revision, include_reference_legs)` (depends on shot kinds and geometry).
+    pub(super) penetration: Option<(u64, bool, f64)>,
     /// Closures Computed View, keyed on `(adjusted_revision, config_hash)`.
     pub(super) adjusted: Option<(u64, u64, Arc<AdjustedPositions>)>,
     /// A copy of the project for lock-free derived solves (`adjusted_positions`
@@ -64,13 +71,22 @@ pub(super) struct DerivedCache {
 }
 
 impl DerivedCache {
-    /// A cache seeded only with a raw layout for `raw_revision`.
-    pub(super) fn with_raw(raw_revision: u64, raw: Arc<RawPositions>) -> Self {
-        Self {
-            raw: Some((raw_revision, raw)),
-            adjusted: None,
-            snapshot: None,
-            gas: None,
+    /// Merge precomputed raw layout, closure alignment, frozen shots, and an
+    /// optional penetration distance entry into this cache while preserving any
+    /// concurrently populated adjusted/snapshot/gas entries.
+    pub(super) fn seed_raw_refresh(
+        &mut self,
+        raw_revision: u64,
+        raw: Arc<RawPositions>,
+        aligned: Arc<Vec<bool>>,
+        frozen: Arc<Vec<FrozenShotRef>>,
+        penetration: Option<(u64, bool, f64)>,
+    ) {
+        self.raw = Some((raw_revision, raw));
+        self.aligned = Some((raw_revision, aligned));
+        self.frozen = Some((raw_revision, frozen));
+        if let Some(pen) = penetration {
+            self.penetration = Some(pen);
         }
     }
 }
@@ -757,6 +773,85 @@ impl AppState {
         let entry = cache.get_or_insert_with(DerivedCache::default);
         entry.raw = Some((raw_rev, Arc::clone(&raw)));
         raw
+    }
+
+    /// Closure alignment flags of `project` (under the project lock), memoised
+    /// per `raw_revision`.
+    pub(super) fn closure_alignment_of(
+        &self,
+        project: &Project,
+        raw: &RawPositions,
+    ) -> Arc<Vec<bool>> {
+        let raw_rev = self.current_raw_revision();
+        let mut cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, aligned)) = cache
+            .as_ref()
+            .and_then(|e| e.aligned.as_ref())
+            .filter(|(rev, _)| *rev == raw_rev)
+        {
+            return Arc::clone(aligned);
+        }
+        let aligned = Arc::new(if project.closures.is_empty() {
+            Vec::new()
+        } else {
+            project.closure_alignment(raw)
+        });
+        let entry = cache.get_or_insert_with(DerivedCache::default);
+        entry.aligned = Some((raw_rev, Arc::clone(&aligned)));
+        aligned
+    }
+
+    /// Frozen shot references of `project` (under the project lock), memoised
+    /// per `raw_revision`.
+    pub(super) fn frozen_shots_of(
+        &self,
+        project: &Project,
+        aligned: &[bool],
+    ) -> Arc<Vec<FrozenShotRef>> {
+        let raw_rev = self.current_raw_revision();
+        let mut cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, frozen)) = cache
+            .as_ref()
+            .and_then(|e| e.frozen.as_ref())
+            .filter(|(rev, _)| *rev == raw_rev)
+        {
+            return Arc::clone(frozen);
+        }
+        let frozen = Arc::new(project.frozen_shots(aligned));
+        let entry = cache.get_or_insert_with(DerivedCache::default);
+        entry.frozen = Some((raw_rev, Arc::clone(&frozen)));
+        frozen
+    }
+
+    /// Maximum along-cave penetration distance of `project` (under the project
+    /// lock), memoised per `(gas_revision, include_reference_legs)`.
+    pub(super) fn penetration_distance_of(
+        &self,
+        project: &Project,
+        include_reference_legs: bool,
+    ) -> f64 {
+        let gas_rev = self.current_gas_revision();
+        let mut cache = self
+            .derived
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(&(_, _, penetration)) = cache
+            .as_ref()
+            .and_then(|e| e.penetration.as_ref())
+            .filter(|(rev, inc, _)| *rev == gas_rev && *inc == include_reference_legs)
+        {
+            return penetration;
+        }
+        let penetration = project.penetration(include_reference_legs);
+        let entry = cache.get_or_insert_with(DerivedCache::default);
+        entry.penetration = Some((gas_rev, include_reference_legs, penetration));
+        penetration
     }
 
     /// Run `f` against the live project and its Closures Computed View

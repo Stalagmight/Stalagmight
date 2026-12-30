@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use super::super::graph::dijkstra_scaled_with_riders;
+use super::super::graph::dijkstra_scaled_with_riders_until;
 use super::scooter::ResolvedSegment;
 
 /// Reconstruct the shortest path from a predecessor tree's root to `target`, root first. `pred` is
@@ -134,8 +134,6 @@ pub(super) fn waypoint_walk(
         (in_rmv / speed, riders)
     };
 
-    let (mut cost_scale, mut rider_scales) = leg_scales(0);
-    let mut leg = dijkstra_scaled_with_riders(adj, lens, roots, cost_scale, rider_scales);
     let mut cum = 0.0_f64;
     let mut cum_scoot = 0.0_f64;
     let mut cum_time = 0.0_f64;
@@ -146,50 +144,77 @@ pub(super) fn waypoint_walk(
     let mut waypoint_gas: Vec<Option<f64>> = Vec::with_capacity(waypoints.len());
     let mut waypoint_chain_idx: Vec<Option<usize>> = Vec::with_capacity(waypoints.len());
     let mut stalled = false;
-    for (k, w) in waypoints.iter().enumerate() {
-        let reached = (!stalled)
-            .then_some(*w)
-            .flatten()
-            .filter(|&i| leg.0.get(i).is_some_and(|d| d.is_finite()));
-        let Some(w) = reached else {
+    let mut current_roots: Vec<usize> = roots.to_vec();
+    for (k, &w_opt) in waypoints.iter().enumerate() {
+        if stalled {
+            waypoint_gas.push(None);
+            waypoint_chain_idx.push(None);
+            continue;
+        }
+        let Some(target_w) = w_opt else {
             stalled = true;
             waypoint_gas.push(None);
             waypoint_chain_idx.push(None);
             continue;
         };
+        let (cost_scale, rider_scales) = leg_scales(k);
+        // Intermediate waypoint legs only need shortest-path costs and riders
+        // up to `target_w`, so stop Dijkstra once `target_w` is settled.
+        let leg = dijkstra_scaled_with_riders_until(
+            adj,
+            lens,
+            &current_roots,
+            cost_scale,
+            rider_scales,
+            Some(target_w),
+        );
+        if !leg.0.get(target_w).is_some_and(|d| d.is_finite()) {
+            stalled = true;
+            waypoint_gas.push(None);
+            waypoint_chain_idx.push(None);
+            continue;
+        }
         // Commit this leg's path. Its first node is the previous leg's way point, which already
         // closes the chain, so skip it rather than emitting a zero-length duplicate.
         let skip = usize::from(!chain.is_empty());
-        for &node in path_to(&leg.2, w).iter().skip(skip) {
+        for &node in path_to(&leg.2, target_w).iter().skip(skip) {
             chain.push(node);
             chain_gas.push(cum + leg.0.get(node).copied().unwrap_or(0.0));
             chain_scoot.push(cum_scoot + leg.1[0].get(node).copied().unwrap_or(0.0));
             chain_time.push(cum_time + leg.1[1].get(node).copied().unwrap_or(0.0));
         }
-        cum += leg.0.get(w).copied().unwrap_or(0.0);
-        cum_scoot += leg.1[0].get(w).copied().unwrap_or(0.0);
-        cum_time += leg.1[1].get(w).copied().unwrap_or(0.0);
+        cum += leg.0.get(target_w).copied().unwrap_or(0.0);
+        cum_scoot += leg.1[0].get(target_w).copied().unwrap_or(0.0);
+        cum_time += leg.1[1].get(target_w).copied().unwrap_or(0.0);
         waypoint_gas.push(Some(cum));
         // The loop above just pushed this way point's own node last, so the chain now ends on it.
         waypoint_chain_idx.push(chain.len().checked_sub(1));
-        (cost_scale, rider_scales) = leg_scales(k + 1);
-        leg = dijkstra_scaled_with_riders(adj, lens, &[w], cost_scale, rider_scales);
+        current_roots.clear();
+        current_roots.push(target_w);
     }
-    let (dist, riders, pred) = leg;
-    let [leg_scoot, leg_time] = riders;
-    let gas_in: Vec<f64> = if stalled {
-        vec![f64::INFINITY; n]
-    } else {
-        dist.iter().map(|d| cum + *d).collect()
-    };
-    // The riders offset by the committed chain exactly as `gas_in` does. A stalled chain leaves
-    // everything infinite so nothing reads as in range on a route that cannot be flown.
-    let (scoot_in, time_in): (Vec<f64>, Vec<f64>) = if stalled {
-        (vec![f64::INFINITY; n], vec![f64::INFINITY; n])
-    } else {
+    let (gas_in, scoot_in, time_in, pred) = if stalled {
         (
+            vec![f64::INFINITY; n],
+            vec![f64::INFINITY; n],
+            vec![f64::INFINITY; n],
+            vec![usize::MAX; n],
+        )
+    } else {
+        // Final leg needs full-cave reachability from the final waypoint (or origin roots).
+        let (cost_scale, rider_scales) = leg_scales(waypoints.len());
+        let (dist, [leg_scoot, leg_time], pred) = dijkstra_scaled_with_riders_until(
+            adj,
+            lens,
+            &current_roots,
+            cost_scale,
+            rider_scales,
+            None,
+        );
+        (
+            dist.iter().map(|d| cum + *d).collect(),
             leg_scoot.iter().map(|s| cum_scoot + *s).collect(),
             leg_time.iter().map(|t| cum_time + *t).collect(),
+            pred,
         )
     };
     // No way points means no chain, hence nothing to lower - the overlay reads the plain

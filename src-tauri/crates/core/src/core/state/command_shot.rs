@@ -12,13 +12,14 @@
 //! as the user read them BEFORE the edit ([`ClosureNames`]), because the edit
 //! can delete a station or retire it into an alias.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::command_line::push_ref;
 use crate::core::{Command, ValidationWarning, Validator, WarningSeverity};
 use crate::models::survey::changeset::MAX_LISTED_SHOTS;
 use crate::models::survey::{
-    ClosureId, CreatedShot, EditReport, LoopClosure, Project, ShotEditRun, ShotPlace, SweepReport,
+    ClosureId, CreatedShot, EditReport, LoopClosure, Project, ShotEditRun, ShotPlace, SlotTexts,
+    SweepReport,
 };
 use crate::models::{LineId, CLOSURE_REMOVED_ACROSS_ONE_SHOT, CLOSURE_REMOVED_MERGED_ENDS};
 
@@ -49,11 +50,18 @@ pub(super) fn any_shot_frozen(
     if frozen.is_empty() {
         return false;
     }
+    let mut frozen_on_line: HashSet<u32> = HashSet::new();
+    for f in &frozen {
+        if f.line_id == line {
+            frozen_on_line.insert(f.shot_index);
+        }
+    }
+    if frozen_on_line.is_empty() {
+        return false;
+    }
     indices.into_iter().any(|index| {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
-        frozen
-            .iter()
-            .any(|f| f.line_id == line && f.shot_index == index)
+        frozen_on_line.contains(&index)
     })
 }
 
@@ -79,8 +87,12 @@ pub(super) fn shot_index(project: &Project, line_id: LineId, shot_id: u32) -> Op
 pub(super) struct ClosureNames(BTreeMap<ClosureId, (String, String)>);
 
 impl ClosureNames {
-    /// The names of `project`'s closures now.
+    /// The names of `project`'s closures now, reusing one [`SlotTexts`] pass.
     pub(super) fn of(project: &Project) -> Self {
+        if project.closures.is_empty() {
+            return Self::default();
+        }
+        let mut texts = SlotTexts::new(project);
         Self(
             project
                 .closures
@@ -89,8 +101,8 @@ impl ClosureNames {
                     (
                         c.id,
                         (
-                            project.station_marked(c.a, c.a_via),
-                            project.station_marked(c.b, c.b_via),
+                            texts.station_marked(c.a, c.a_via),
+                            texts.station_marked(c.b, c.b_via),
                         ),
                     )
                 })
