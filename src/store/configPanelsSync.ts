@@ -9,6 +9,8 @@ let readConfigPanelsCallback: (() => PanelsConfig | null) | null = null;
 
 /** Per-field monotonic sequence numbers so an older failed IPC never rolls back a newer write. */
 const fieldWriteSeq: Partial<Record<keyof PanelsConfig, number>> = {};
+/** Highest sequence number acknowledged by the backend per field. */
+const fieldConfirmedSeq: Partial<Record<keyof PanelsConfig, number>> = {};
 /** Active in-flight IPC count per field. */
 const fieldInFlightCount: Partial<Record<keyof PanelsConfig, number>> = {};
 /** Last backend-confirmed value per field, so overlapping rejections restore the real persisted value. */
@@ -92,9 +94,11 @@ function beginOptimisticPanelWrite(patch: Partial<PanelsConfig>): {
     commit: () => {
       for (const [key, seq, value] of captured) {
         fieldInFlightCount[key] = Math.max(0, (fieldInFlightCount[key] ?? 1) - 1);
-        // Record the acknowledged value whenever no newer write has already
-        // confirmed; for the latest write, this is always authoritative.
-        if (fieldWriteSeq[key] === seq || (fieldInFlightCount[key] ?? 0) === 0) {
+        // Track the newest acknowledged write independently from issued writes,
+        // so if write 1 succeeds while write 2 is pending and write 2 later
+        // fails, rollback restores write 1's persisted value rather than pre-1.
+        if (seq > (fieldConfirmedSeq[key] ?? 0)) {
+          fieldConfirmedSeq[key] = seq;
           fieldLastConfirmed[key] = value;
         }
       }

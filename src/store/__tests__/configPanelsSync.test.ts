@@ -120,4 +120,23 @@ describe('configPanelsSync (#671)', () => {
 
     errSpy.mockRestore();
   });
+
+  it('restores the earlier confirmed write (350) when write 1 succeeds while write 2 is pending and write 2 rejects', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let resolveFirst!: () => void;
+    let rejectSecond!: (err: Error) => void;
+    invokeMock
+      .mockImplementationOnce(() => new Promise<void>((resolve) => { resolveFirst = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectSecond = reject; }));
+
+    const first = useUIStore.getState().savePanelSizes('sections', 350);
+    const second = useUIStore.getState().savePanelSizes('sections', 390);
+    resolveFirst();
+    await first;
+    rejectSecond(new Error('second failed'));
+    await second;
+
+    expect(useProjectStore.getState().config?.panels.sections_panel_width).toBe(350);
+    errSpy.mockRestore();
+  });
 });

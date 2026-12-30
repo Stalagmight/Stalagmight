@@ -178,7 +178,13 @@ export function useGlobalViewShortcuts({
       // and respects independent overlays (`isScreenBusy`), but BEFORE the
       // input guard so it works while focus is in the Home search box.
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',') {
-        if (overlayOpenRef.current || isScreenBusy(uiState)) return;
+        if (
+          overlayOpenRef.current ||
+          isScreenBusy(uiState) ||
+          document.querySelector('[data-dropdown-open="true"]') !== null
+        ) {
+          return;
+        }
         e.preventDefault();
         uiState.openDialog('settings');
         return;

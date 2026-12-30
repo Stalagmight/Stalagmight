@@ -294,11 +294,12 @@ pub(super) fn forget_removed_copy(copy: &Path) {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum DebrisCleanup {
     Cleaned,
     SurveyReappeared,
     Skipped,
+    Failed(String),
 }
 
 /// Whether a plain file inside a cache directory whose `project.stalx` is
@@ -514,6 +515,7 @@ impl AppState {
                     DebrisCleanup::Skipped => {
                         CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned())
                     }
+                    DebrisCleanup::Failed(reason) => CommandResult::failure(reason),
                 }
             }
             Removal::Allowed => {
@@ -914,10 +916,15 @@ impl AppState {
             return DebrisCleanup::SurveyReappeared;
         }
         let dir = root.join(project_id);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            return DebrisCleanup::Cleaned;
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return DebrisCleanup::Cleaned,
+            Err(e) => return DebrisCleanup::Failed(format!("Could not inspect cache folder: {e}")),
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let Ok(entry) = entry else {
+                return DebrisCleanup::Failed("Could not read a cache folder entry.".to_owned());
+            };
             let entry_path = entry.path();
             let Ok(meta) = std::fs::symlink_metadata(&entry_path) else {
                 continue;
@@ -929,7 +936,15 @@ impl AppState {
                 continue;
             };
             if is_disposable_cache_debris(&name) {
-                let _ = std::fs::remove_file(&entry_path);
+                match std::fs::remove_file(&entry_path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return DebrisCleanup::Failed(format!(
+                            "Could not remove cache leftover {name}: {e}"
+                        ));
+                    }
+                }
             }
         }
         // Only remove the directory if it is now completely empty (never

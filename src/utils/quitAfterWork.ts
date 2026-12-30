@@ -164,6 +164,7 @@ function watchUntilDrained(): void {
  * question declined, a guard taking the close over, the close request refused.
  */
 let forcedQuitArmed = false;
+let forcedQuitAttempt = 0;
 
 /**
  * The close listener's first gate. Returns true when it took the close over
@@ -218,7 +219,10 @@ export function abandonForcedQuit(): void {
   clearForcedQuitAckTimer();
 }
 
-function recoverFailedForcedQuit(): void {
+function recoverFailedForcedQuit(attempt: number): void {
+  // Ignore a stale timeout or late rejection belonging to an already-superseded
+  // quit attempt so it can never disarm a retry in flight (#671).
+  if (attempt !== forcedQuitAttempt) return;
   abandonForcedQuit();
   // Expire quitConfirmedUntil alongside forcedQuitArmed so a dropped close
   // cannot leave a stale 10s confirmation that bypasses unsaved-changes or
@@ -265,6 +269,7 @@ export async function forceQuitNow(): Promise<void> {
       return;
     }
   }
+  const attempt = ++forcedQuitAttempt;
   forcedQuitArmed = true;
   // Keep QuitWaitDialog visible in `forcing` until the close listener accepts
   // the quit (which calls `endWait()` via `deferQuitUntilWorkDone`). If the
@@ -272,8 +277,8 @@ export async function forceQuitNow(): Promise<void> {
   // listener, restore the force step with an error and resume watching so the
   // app never leaves an undismissable dialog or a dead screen (#671).
   clearForcedQuitAckTimer();
-  forcedQuitAckTimer = setTimeout(recoverFailedForcedQuit, FORCED_QUIT_ACK_TIMEOUT_MS);
-  performQuit(recoverFailedForcedQuit);
+  forcedQuitAckTimer = setTimeout(() => recoverFailedForcedQuit(attempt), FORCED_QUIT_ACK_TIMEOUT_MS);
+  performQuit(() => recoverFailedForcedQuit(attempt));
 }
 
 /** Tell the backend this exit may cut the operation in flight. Best-effort. */

@@ -94,6 +94,16 @@ export default function EditShotDialog() {
       }
     }
 
+    if (depthIn !== shot.depth_in.toString() && !Number.isFinite(parseFloat(depthIn))) {
+      setError('Depth In must be a valid number');
+      return false;
+    }
+
+    if (depthOut !== shot.depth_out.toString() && !Number.isFinite(parseFloat(depthOut))) {
+      setError('Depth Out must be a valid number');
+      return false;
+    }
+
     return true;
   };
 

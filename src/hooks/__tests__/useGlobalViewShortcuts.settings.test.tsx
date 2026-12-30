@@ -65,11 +65,20 @@ describe('useGlobalViewShortcuts Cmd/Ctrl+, (#671)', () => {
     view.unmount();
   });
 
-  it('does not open Settings when a Home-owned overlay (SpeleoDB menu / Remove Copy) is open', () => {
+  it('does not open Settings when a Home-owned overlay (SpeleoDB menu / Remove Copy) or AppMenu dropdown is open', () => {
     const view = mount({ overlayOpen: true });
     fireEvent.keyDown(document, { key: ',', ctrlKey: true });
     expect(useUIStore.getState().activeDialog).toBeNull();
     view.unmount();
+
+    const dropdown = document.createElement('div');
+    dropdown.setAttribute('data-dropdown-open', 'true');
+    document.body.appendChild(dropdown);
+    const view2 = mount();
+    fireEvent.keyDown(document, { key: ',', ctrlKey: true });
+    expect(useUIStore.getState().activeDialog).toBeNull();
+    view2.unmount();
+    dropdown.remove();
   });
 
   it('does not open Settings when a context menu is open or loading is active', () => {

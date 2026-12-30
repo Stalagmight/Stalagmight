@@ -37,6 +37,7 @@ import { askOpenProjectUnsaved } from './unsavedChanges';
  * the round trip it was armed for.
  */
 let quitConfirmedUntil = 0;
+let quitConfirmationAttempt = 0;
 
 /**
  * How long an armed confirmation stays valid. The round trip it covers is a
@@ -99,9 +100,13 @@ function requestWindowClose(onRejected?: () => void): void {
  * Call this only AFTER any exit confirmation - it does NOT prompt.
  */
 export function performQuit(onRejected?: () => void): void {
+  const attempt = ++quitConfirmationAttempt;
   quitConfirmedUntil = Date.now() + QUIT_CONFIRMATION_TTL_MS;
   requestWindowClose(() => {
-    quitConfirmedUntil = 0;
+    // Only clear the confirmation if no newer quit attempt superseded this one.
+    if (quitConfirmationAttempt === attempt) {
+      quitConfirmedUntil = 0;
+    }
     onRejected?.();
   });
 }
