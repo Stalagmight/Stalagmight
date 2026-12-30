@@ -27,6 +27,18 @@ type Pending =
   | { kind: 'switch'; id: number };
 
 /**
+ * Which project a request was made for. The gas store mutations survive an unmount, so a
+ * reply that resolves after the user opened ANOTHER project would corrupt the new project's
+ * store: capture this at request time and drop the reply if it moved. created_at alone does
+ * not change on a Save-As, but the .plnx sibling path is derived from file_path, so a Save-As
+ * mid-flight counts as another project too.
+ */
+function projectKey(): string {
+  const p = useProjectStore.getState().project;
+  return `${p?.created_at ?? ''}|${p?.file_path ?? ''}`;
+}
+
+/**
  * "Previous dive plans" bar (#244) at the top of the Plan-mode gas panel: a
  * dropdown to load a saved plan plus Save / Save as... / Delete. A plan is the
  * `compute_gas_reach_field` input tuple; loading applies it to `gasPlanStore` and
@@ -66,12 +78,28 @@ export function DivePlanBar() {
   const [saveAsName, setSaveAsName] = useState('');
   const [staleCount, setStaleCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  // Why the plans could not be listed. Kept apart from `error`, which every
+  // action clears: this stays until a list succeeds.
+  const [listError, setListError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Only the newest list, for the project still open, may speak: an answer that
+  // was slow to come would otherwise show one project's plans in another.
+  const listRequestRef = useRef(0);
   const refresh = useCallback(() => {
+    listRequestRef.current += 1;
+    const request = listRequestRef.current;
+    const key = projectKey();
+    const isCurrent = () => request === listRequestRef.current && projectKey() === key;
     listDivePlans()
-      .then(setPlans)
-      .catch((e: unknown) => setError(String(e)));
+      .then((listed) => {
+        if (!isCurrent()) return;
+        setPlans(listed);
+        setListError(null);
+      })
+      .catch((e: unknown) => {
+        if (isCurrent()) setListError(String(e));
+      });
   }, []);
 
   // Refetch on mount (panel mounts when Plan mode opens) and whenever the project's identity
@@ -84,23 +112,17 @@ export function DivePlanBar() {
     if (prevProjectKeyRef.current !== null && prevProjectKeyRef.current !== key) {
       clearLoadedPlan();
       setStaleCount(0);
+      setPlans([]);
+      setListError(null);
+      setError(null);
+      setPending({ kind: 'none' });
+      setSaveAsName('');
     }
     prevProjectKeyRef.current = key;
     refresh();
   }, [refresh, clearLoadedPlan, projectCreatedAt, projectFilePath]);
 
   const loadedName = plans.find((p) => p.id === loadedPlanId)?.name ?? null;
-
-  // The gas store mutations below (apply/markSaved/clear) survive an unmount, so a reply that
-  // resolves after the user opened ANOTHER project would corrupt the new project's store.
-  // Capture the project identity at request time and drop the mutation if it moved (#244).
-  // Composite key (mirrors prevProjectKeyRef above): created_at alone doesn't change on a
-  // Save-As, but the .plnx sibling path is derived from file_path, so a Save-As mid-flight
-  // must also be treated as a project-identity change here.
-  const projectKey = () => {
-    const p = useProjectStore.getState().project;
-    return `${p?.created_at ?? ''}|${p?.file_path ?? ''}`;
-  };
 
   const doLoad = useCallback(
     async (id: number) => {
@@ -113,7 +135,7 @@ export function DivePlanBar() {
         applyLoadedPlan(id, plan.snapshot, planAnchorsOf(plan));
         setStaleCount(plan.stale_ref_count);
       } catch (e) {
-        setError(String(e));
+        if (projectKey() === key) setError(String(e));
       } finally {
         setBusy(false);
       }
@@ -152,7 +174,7 @@ export function DivePlanBar() {
       markPlanSaved(meta.id, snap);
       refresh();
     } catch (e) {
-      setError(String(e));
+      if (projectKey() === key) setError(String(e));
     } finally {
       setBusy(false);
     }
@@ -173,7 +195,7 @@ export function DivePlanBar() {
       setPending({ kind: 'none' });
       refresh();
     } catch (e) {
-      setError(String(e));
+      if (projectKey() === key) setError(String(e));
     } finally {
       setBusy(false);
     }
@@ -192,12 +214,14 @@ export function DivePlanBar() {
       setStaleCount(0);
       refresh();
     } catch (e) {
-      setError(String(e));
+      if (projectKey() === key) setError(String(e));
     } finally {
       setBusy(false);
     }
   }, [loadedPlanId, clearLoadedPlan, refresh]);
 
+  const emptyLabel = listError !== null ? t('divePlanBar.unavailable') : t('divePlanBar.empty');
+  const shownError = error ?? listError;
   const canSave =
     loadedPlanId !== null && loadedName !== null && isDirty && hasPath && !busy && !pinsUnresolved;
   const canSaveAs = hasPath && !busy && !pinsUnresolved;
@@ -223,7 +247,7 @@ export function DivePlanBar() {
           value={loadedPlanId !== null ? String(loadedPlanId) : ''}
           onChange={(v) => onSelect(v)}
           options={[
-            { value: '', label: plans.length === 0 ? t('divePlanBar.empty') : t('divePlanBar.choose') },
+            { value: '', label: plans.length === 0 ? emptyLabel : t('divePlanBar.choose') },
             ...plans.map((p) => ({ value: String(p.id), label: p.name })),
           ]}
           disabled={busy}
@@ -387,9 +411,13 @@ export function DivePlanBar() {
         </p>
       )}
 
-      {error && (
-        <p className="text-xs text-error" data-testid="dive-plan-error">
-          {error}
+      {shownError && (
+        <p
+          className="text-xs p-2 rounded bg-error-10 border border-error-30 text-error break-words"
+          role="alert"
+          data-testid="dive-plan-error"
+        >
+          {shownError}
         </p>
       )}
     </section>

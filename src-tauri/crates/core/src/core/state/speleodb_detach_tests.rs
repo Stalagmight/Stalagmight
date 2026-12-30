@@ -443,6 +443,40 @@ fn dive_plans_follow_a_converted_project() {
     });
 }
 
+/// A plan file that could run its own SQL is not carried along: the conversion
+/// itself stands, the file stays where it was, unread, and nothing is made
+/// beside the converted project.
+#[test]
+fn a_hostile_plan_file_is_not_copied_with_a_converted_project() {
+    crate::test_helpers::with_isolated_config(|| {
+        let bench = Bench::new();
+        let state = open_for_editing(&bench.endpoint, &bench.dest);
+        state
+            .save_dive_plan(
+                None,
+                "Sump dive".to_owned(),
+                serde_json::from_str("{}").expect("an empty plan"),
+            )
+            .expect("save a plan");
+        let plans = bench.plans_beside(&bench.dest);
+        rusqlite::Connection::open(&plans)
+            .and_then(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER t AFTER INSERT ON dive_plans
+                     BEGIN DELETE FROM dive_plans; END;",
+                )
+            })
+            .expect("tamper");
+        let before = std::fs::read(&plans).expect("plans");
+
+        assert!(!bench.convert(&state), "the cached copy is kept");
+
+        assert!(bench.dest.exists());
+        assert_eq!(std::fs::read(&plans).expect("plans"), before);
+        assert!(!bench.plans_beside(&bench.kept()).exists());
+    });
+}
+
 // --- reopening a project over its own unsaved changes ----------------------------
 
 /// "Discard changes" on the way into the same project does discard them, whatever
