@@ -553,6 +553,22 @@ describe('contrast audit (#357)', () => {
     return `#${hex}`;
   };
 
+  it('uses the white scale background for light legends while retaining the warm label halo', () => {
+    const light = themeTokens.light;
+    expect(light['--cc-legend-bg']).toBe(light['--cc-map-scale-bg']);
+    expect(light['--cc-text-halo-alt']).toBe('rgba(250, 247, 242, 0.85)');
+    expect(light['--cc-legend-bg']).not.toBe(light['--cc-text-halo-alt']);
+  });
+
+  it.each(ALL_THEME_NAMES)('%s legend text clears 4.5:1 over black and white', (theme) => {
+    const tokens = themeTokens[theme];
+    const map = '--cc-legend-bg' in tokens ? tokens : themeTokens.dark;
+    for (const backing of ['#000000', '#ffffff']) {
+      const bg = scaleBgOver(map['--cc-legend-bg'], backing);
+      expect(contrast(map['--cc-depth-text'], bg)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   it.each(ALL_THEME_NAMES)(
     '%s: --cc-map-scale-border on its pill backdrop clears 3:1 over black and white',
     (theme) => {

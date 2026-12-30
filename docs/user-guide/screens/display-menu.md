@@ -31,8 +31,9 @@ What the map shows. Opened by **Display** in the top right of the
    labels. **Errors** labels each shot with how far its readings disagree, for
    example `Δaz 23.4° Δinc 4.0° Δi/d -10.0° ΔL +0.4m`, and each loop closure with
    its error, for example `Loop 2.1% 0.84m`. The abbreviation key starts
-   collapsed. Select **?** next to the cog to show or hide it in any color
-   mode. Turning off **Errors** labels closes the key.
+   collapsed. Select **?** next to the cog to show or hide it. In color modes
+   other than **Survey Issues**, look for these controls on the **Error labels**
+   card. Turning off **Errors** labels closes the key.
 5. **Geometry**:
    - **Raw Data View**: the survey as measured.
    - **Closures Computed View**: corrected by the

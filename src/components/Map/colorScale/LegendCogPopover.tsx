@@ -130,7 +130,7 @@ export function LegendCogPopover({ id, title, width, cardRef, onClose, children 
           aria-label={buttonLabel}
           aria-expanded={open}
           onClick={() => (open ? close() : openPopover())}
-          className={cardRef ? '' : 'bg-[var(--cc-text-halo-alt)]'}
+          className={cardRef ? 'map-legend-action' : 'map-legend-card map-legend-action'}
           data-testid={`${id}-legend-settings-button`}
         />
       </div>

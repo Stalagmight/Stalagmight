@@ -44,12 +44,17 @@ describe('IssueLegend', () => {
     expect(toggle).toHaveAttribute('title', 'map.issueLegend.showKey');
     expect(toggle).toHaveAttribute('aria-expanded', 'false');
     expect(card.queryByTestId('issue-legend-key')).toBeNull();
+    const rowTitle = card.getByText(showRamp ? 'map.issueLegend.title' : 'map.issueLegend.keyTitle');
+    expect(rowTitle.parentElement).toContainElement(toggle);
 
     await user.click(toggle);
     expect(toggle).toHaveAccessibleName('map.issueLegend.hideKey');
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     const target = document.getElementById(toggle.getAttribute('aria-controls')!);
     expect(target).toContainElement(card.getByTestId('issue-legend-key'));
+    const heading = card.getByText('map.issueLegend.keyTitle');
+    if (showRamp) expect(target).toContainElement(heading);
+    else expect(heading).toBe(rowTitle);
     expect(card.queryByTestId('issue-legend-ramp') !== null).toBe(showRamp);
     await user.click(toggle);
     expect(card.queryByTestId('issue-legend-key')).toBeNull();

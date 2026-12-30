@@ -89,10 +89,9 @@ export function IssueLegend({
       <div
         ref={cardRef}
         data-testid="issue-legend"
-        className="issue-legend-card pointer-events-auto flex min-h-0 flex-col gap-1 rounded border border-border"
+        className="map-legend-card issue-legend-card pointer-events-auto flex min-h-0 flex-col gap-1"
         data-ramp={showRamp}
-        data-beside={!!besideSelector}
-        style={{ background: textHaloAlt, color: textColor }}
+        style={{ color: textColor }}
         onWheel={(e) => e.stopPropagation()}
       >
         {/* Grow up from the bottom anchor. Keep both controls at the same
@@ -104,7 +103,7 @@ export function IssueLegend({
                 data-testid="issue-legend-key"
                 className="flex flex-col gap-0.5 border-b border-border pb-1 text-[10px]"
               >
-                <span className="text-[11px] font-semibold">{t('map.issueLegend.keyTitle')}</span>
+                {showRamp && <span className="text-[11px] font-semibold">{t('map.issueLegend.keyTitle')}</span>}
                 {metrics.length === 0 && <span data-testid="issue-legend-key-none">{t('map.issueLegend.allOff')}</span>}
                 {metrics.map((id) => (
                   <span key={id} data-testid={`issue-legend-key-${id}`} className="flex gap-1">
@@ -116,8 +115,10 @@ export function IssueLegend({
             )}
           </div>
         )}
-        <div className="flex items-center gap-1">
-          {showRamp && <span className="mr-auto text-[11px] font-semibold">{t('map.issueLegend.title')}</span>}
+        <div className="flex shrink-0 items-center gap-1">
+          <span className={`text-[11px] font-semibold ${showRamp ? 'mr-auto' : 'mr-1'}`}>
+            {t(showRamp ? 'map.issueLegend.title' : 'map.issueLegend.keyTitle')}
+          </span>
           <LegendCogPopover id="issues" title={t('map.issueScale.title')} width={POPOVER_WIDTH} cardRef={cardRef} onClose={endPreview}>
             {(popRef) => <IssueScaleEditor surveyData={surveyData} closures={closures} pickerPortalInto={popRef} />}
           </LegendCogPopover>
@@ -127,6 +128,7 @@ export function IssueLegend({
               size="sm"
               icon={<span aria-hidden className="text-sm font-bold">?</span>}
               variant={keyOpen ? 'primary' : 'ghost'}
+              className={keyOpen ? '' : 'map-legend-action'}
               tooltip={toggleLabel}
               aria-label={toggleLabel}
               aria-expanded={keyOpen}

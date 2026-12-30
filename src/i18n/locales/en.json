@@ -3820,7 +3820,7 @@
       "error": "Max level, or an error",
       "warning": "Warn level",
       "clear": "Min level: readings agree",
-      "keyTitle": "Errors labels",
+      "keyTitle": "Error labels",
       "showKey": "Show error label meanings",
       "hideKey": "Hide error label meanings",
       "key": {
