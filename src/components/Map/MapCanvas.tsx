@@ -2343,6 +2343,9 @@ function MapCanvas() {
   // re-raises the selection's line (`raisedLineOf`, line > station >
   // shot), and this order moves the draw order at most once per change instead
   // of rewriting it for an intermediate empty selection.
+  //
+  // `mapLoaded`: the layer exists only from then on, and a selection made before
+  // (Data workspace, a link) has to reach it.
   useLayoutEffect(() => {
     if (!surveyLayerRef.current) return;
 
@@ -2364,7 +2367,7 @@ function MapCanvas() {
       surveyLayerRef.current.setSelectedShot(null, null);
       surveyLayerRef.current.setSelectedLine(null);
     }
-  }, [selection]);
+  }, [selection, mapLoaded]);
 
   // Sync snapped station with SurveyLayer for snap indicator
   // (Also called directly from checkSnapToStation for immediate visual response;

@@ -56,6 +56,9 @@ export class FakeGl {
   readonly CULL_FACE = 0x0b44;
   readonly ONE = 1;
   readonly ONE_MINUS_SRC_ALPHA = 0x0303;
+  readonly FUNC_ADD = 0x8006;
+  readonly MIN = 0x8007;
+  readonly MAX = 0x8008;
   readonly NO_ERROR = 0;
 
   drawingBufferWidth = 800;
@@ -220,8 +223,16 @@ export class FakeGl {
     this.bump('deleteBuffer');
   }
 
-  enableVertexAttribArray(_loc: number): void {
+  /** Attribute slots enabled right now, and per draw call (`draws`). */
+  readonly enabledAttribs = new Set<number>();
+  enableVertexAttribArray(loc: number): void {
     this.bump('enableVertexAttribArray');
+    this.enabledAttribs.add(loc);
+  }
+
+  disableVertexAttribArray(loc: number): void {
+    this.bump('disableVertexAttribArray');
+    this.enabledAttribs.delete(loc);
   }
 
   vertexAttribPointer(
@@ -245,16 +256,52 @@ export class FakeGl {
     this.bump('uniformMatrix4fv');
   }
 
-  uniform2f(_loc: unknown, _x: number, _y: number): void {
+  uniform2f(loc: unknown, x: number, y: number): void {
     this.bump('uniform2f');
+    this.setUniform(loc, x, y);
   }
 
-  uniform1f(_loc: unknown, _x: number): void {
+  /** The last value written per uniform name, whichever program it is on. */
+  readonly uniformValues: Record<string, number[]> = {};
+  private setUniform(loc: unknown, ...value: number[]): void {
+    this.uniformValues[(loc as { name: string }).name] = value;
+  }
+
+  uniform1f(loc: unknown, x: number): void {
     this.bump('uniform1f');
+    this.setUniform(loc, x);
   }
 
-  drawElements(_mode: number, _count: number, _type: number, _offset: number): void {
+  uniform3f(loc: unknown, x: number, y: number, z: number): void {
+    this.bump('uniform3f');
+    this.setUniform(loc, x, y, z);
+  }
+
+  uniform4f(loc: unknown, x: number, y: number, z: number, w: number): void {
+    this.bump('uniform4f');
+    this.setUniform(loc, x, y, z, w);
+  }
+
+  /** Every draw call: its index range plus the blend equation and uniform
+   *  values it ran with. */
+  readonly draws: {
+    count: number;
+    offset: number;
+    equation: number;
+    attribs: number;
+    uniforms: Record<string, number[]>;
+  }[] = [];
+  drawElements(_mode: number, count: number, _type: number, offset: number): void {
     this.bump('drawElements');
+    this.draws.push({
+      count, offset, equation: this.equation, attribs: this.enabledAttribs.size, uniforms: { ...this.uniformValues },
+    });
+  }
+
+  equation = 0x8006;
+  blendEquation(mode: number): void {
+    this.bump('blendEquation');
+    this.equation = mode;
   }
 
   enable(_cap: number): void {
@@ -269,9 +316,11 @@ export class FakeGl {
     this.bump('blendFunc');
   }
 
+  /** Scripted `getError()` result. */
+  error = 0;
   getError(): number {
     this.bump('getError');
-    return this.NO_ERROR;
+    return this.error;
   }
 }
 

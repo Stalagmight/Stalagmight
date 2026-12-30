@@ -755,6 +755,8 @@ export class SurveyGeometryIndex {
       shotId: number;
       globalIdx: number;
       isReference: boolean;
+      /** Raw flags byte, so callers can resolve the exact kind. */
+      kindFlags: number;
       from: [number, number];
       to: [number, number];
     }>;
@@ -783,6 +785,8 @@ export class SurveyGeometryIndex {
       shotId: number;
       globalIdx: number;
       isReference: boolean;
+      /** Raw flags byte, so callers can resolve the exact kind. */
+      kindFlags: number;
       from: [number, number];
       to: [number, number];
     }> = [];
@@ -796,6 +800,7 @@ export class SurveyGeometryIndex {
         shotId: this.data.shotIds[gi]!,
         globalIdx: gi,
         isReference: isVirtualKind(shotKindFromFlags(this.data.shotFlags[gi]!)),
+        kindFlags: this.data.shotFlags[gi]!,
         from: this.stationLngLat(fromGlobal),
         to: this.stationLngLat(toGlobal),
       });

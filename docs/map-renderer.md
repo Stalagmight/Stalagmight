@@ -14,7 +14,7 @@ home in this tree.
 
 ## The layers
 
-Five custom layers exist, each pairing a *controller* (lifecycle, buffer
+Six custom layers exist, each pairing a *controller* (lifecycle, buffer
 building, cheap update paths) with a *GL layer* (`CustomLayerInterface`: compile,
 upload, draw).
 
@@ -22,6 +22,7 @@ upload, draw).
 |---|---|---|---|
 | `survey-custom-render` | `customRender/controller.ts` | `surveyCustomLayer.ts` | shots as screen-width lines, stations as fragment circles |
 | `survey-custom-labels` | `customRender/labelController.ts` | `surveyCustomLabelLayer.ts` | all seven label kinds (`labelShaders.LABEL_KIND`): the five stock ones plus the shot and loop-closure Errors labels |
+| `survey-focus-halo` | `customRender/focusHaloController.ts` | `customRender/focusHaloLayer.ts` | the outline around the selected and hovered station, shot or line ([below](#the-focus-halo)) |
 | `survey-measure-path-custom` | `customRender/measurePathController.ts` | `surveyMeasurePathLayer.ts` | the ruler's along-cave-line tint |
 | `survey-drag-ghost` | `surveyLayer/dragGhostController.ts` | `customRender/surveyGhostLayer.ts` | the moving-geometry preview during a move drag |
 | (global map) | `GlobalView/customRender/globalController.ts` | `globalCustomLayer.ts` | the multi-system Global View |
@@ -41,7 +42,7 @@ currently hovered / selected / snapped items, redrawn above the custom geometry
 so per-item highlight survives without feature-state. Z-order is explicit: the
 geometry layer inserts before `survey-interact-shots` (`controller.ts:371`), so
 it sits above closures and ghosts and below every overlay, and the label layer
-is added with no `beforeId`, so labels are on top.
+is added with no `beforeId`, so labels are on top. The focus halo inserts before the loop closures.
 
 ## Anchor-relative coordinates, and the matrix trap
 
@@ -166,6 +167,29 @@ and why changing a color mode does not disturb them. Per-kind line alphas
 interpolated into the GLSL source at module evaluation *and* imported by
 `SurveyLayer` for the interact overlay, so a hovered reference leg cannot pop
 brighter than its own base rendering.
+
+## The focus halo
+
+The selected and hovered station, shot or line gets an outline from its own layer
+**below** the loop closures and the geometry, so the feature keeps its data color
+and crossing lines and closures stay on top. `surveyLayer/focusHaloTargets.ts` turns SurveyLayer's
+interaction state into groups (selection and dialog preview, hover, snap markers),
+skipping what the map does not draw; `SurveyLayer.syncFocusHalo` compares the
+inputs field by field and rebuilds the buffers only when one changed. A move drag
+is one offset uniform plus per-vertex move flags, like the drag ghost.
+
+Each group is three passes, from the outside in: accent glow, opaque casing, and a
+gap in the canvas color that the feature sits in. The glow blends with `gl.MAX` so
+overlapping joints do not add up to beads, and with `gl.MIN` on a light canvas,
+where `MAX` would show nothing. The gap is sized from what is really drawn
+(`DrawnExtent`), which the configured hover and selection sizes change. The selection's casing is `--cc-stroke-color`, the
+hover's is its accent, so they differ even in themes whose accents are alike.
+
+A new selection pulses `PULSE_COUNT` times (`focusHaloPulse.ts`) and then rests.
+Every pulse frame repaints the whole map and holds back MapLibre's `idle`, so the
+loop must end: nothing is requested once settled. Reduced motion, the e-ink theme
+and a hidden window go straight to the steady halo, checked in JS because CSS
+motion rules do not reach WebGL. A GL failure drops only the halo.
 
 ## Labels
 
@@ -403,8 +427,8 @@ restarts them if they stay silent for 500 ms). Custom layers cannot be
 serialized, so MapLibre leaves them out. Both paths fire `webglcontextrestored`,
 and the rebuilt style announces itself a frame later with `style.load`.
 `customRender/styleRestore.ts` waits for that pair, and each controller's
-`reattach()` re-adds its layer instance in the original z-order (geometry,
-measure tint, labels, drag ghost; one layer on the Global View). The instance
+`reattach()` re-adds its layer instance in the original z-order (geometry, focus
+halo below it, measure tint, labels, drag ghost; one layer on the Global View). The instance
 still holds its last data, so `onRemove` + `onAdd` re-upload it to fresh GL
 objects. A layer that cannot start again goes down the same fatal path as a
 failed first `onAdd`.
@@ -434,10 +458,11 @@ All converge on `SurveyLayer.handleRenderFatal`, which logs ungated and calls
 `surveyLayer/mapErrors.ts::renderFatalMessage` - specific per subsystem, so a font
 failure does not claim the GPU is gone. A fatal controller is dead for the
 session: every later `sync()` bails, so the area stays blank rather than
-flip-flopping through an enable that would fail again. The **drag ghost is the one
+flip-flopping through an enable that would fail again. The **drag ghost is an
 exception**: if its custom layer cannot start or dies mid-drag,
 `dragGhostController.ts` spins up the historical GeoJSON preview at the live
-offset, so a drag is never left without a preview.
+offset, so a drag is never left without a preview. The focus halo is not fatal
+either: without it a focused feature is still drawn wider.
 
 ## Debug and dev hooks
 
@@ -585,6 +610,7 @@ the Zustand write.
 | Edit does not repaint, or repaints stale | the three-tier gate in `controller.sync` plus `incremental.ts` |
 | Wrong color in one mode only | `colorResolvers.ts` precedence, then `displayColor.ts`; for a one-byte overlay drift, `overlayColor.ts` (floor vs round) |
 | Hover / selection emphasis stuck or missing | `controller.refreshHighlight` and the highlight flag in `tessellate.ts` |
+| Focus halo missing, stale, or the map never goes idle after a selection | `focusHaloTargets.ts` (what is outlined), `SurveyLayer.syncFocusHalo` (the inputs), `focusHaloPulse.ts` (the motion gate and the end of the pulse) |
 | Originals still visible under a drag preview | `controller.setDragHide` and `CustomRenderExclusion` |
 | A line missing from the map, or a hidden Section still drawn | `store/sectionVisibility.ts` (hidden Sections minus the selected lines), `customRender/visibilityMask.ts` (`a_hide` range sub-uploads), and `geometryIndex.ts` (`hiddenLines` mask) |
 | A target ends off the centre, or off the map | the move does not go through `CameraFraming.frame`, or it reads the container size outside the move |
