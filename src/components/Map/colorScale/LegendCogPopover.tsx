@@ -12,6 +12,8 @@ export interface LegendCogPopoverProps {
   /** The popover's heading and accessible name. */
   title: string;
   width: number;
+  /** An embedded cog shares the card background and opens beside the card. */
+  cardRef?: RefObject<HTMLDivElement | null>;
   /** Runs whenever the popover closes (outside click, Escape, the cog), to end
    *  any preview it started. */
   onClose: () => void;
@@ -26,8 +28,9 @@ export interface LegendCogPopoverProps {
  * panels and data table would paint over) and closes on an outside click or
  * Escape.
  */
-export function LegendCogPopover({ id, title, width, onClose, children }: LegendCogPopoverProps) {
+export function LegendCogPopover({ id, title, width, cardRef, onClose, children }: LegendCogPopoverProps) {
   const { t } = useTranslation();
+  const buttonLabel = cardRef ? title : t('map.colorScale.settingsButton');
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const cogRef = useRef<HTMLDivElement>(null);
@@ -77,6 +80,7 @@ export function LegendCogPopover({ id, title, width, onClose, children }: Legend
   }, [open]);
   const style = useAnchoredFixedMenu(open, cogRef, popRef, {
     align: 'center',
+    besideRef: cardRef,
     gap: 6,
     width,
     remeasureKey: contentKey,
@@ -120,11 +124,11 @@ export function LegendCogPopover({ id, title, width, onClose, children }: Legend
           size="sm"
           variant="ghost"
           active={open}
-          tooltip={t('map.colorScale.settingsButton')}
-          aria-label={t('map.colorScale.settingsButton')}
+          tooltip={buttonLabel}
+          aria-label={buttonLabel}
           aria-expanded={open}
           onClick={() => (open ? close() : openPopover())}
-          className="bg-[var(--cc-text-halo-alt)]"
+          className={cardRef ? '' : 'bg-[var(--cc-text-halo-alt)]'}
           data-testid={`${id}-legend-settings-button`}
         />
       </div>

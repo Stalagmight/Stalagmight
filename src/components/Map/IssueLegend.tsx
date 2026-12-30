@@ -53,6 +53,7 @@ export function IssueLegend({
 }: IssueLegendProps) {
   const gradientId = useId();
   const keyId = useId();
+  const cardRef = useRef<HTMLDivElement>(null);
   const [keyOpen, setKeyOpen] = useState(false);
   useLayoutEffect(() => {
     if (!showKey) setKeyOpen(false);
@@ -86,12 +87,14 @@ export function IssueLegend({
     <div
       data-testid="issue-legend-slot"
       data-legend-slot
-      style={{ position: 'absolute', bottom: 50, left: 10 + left, zIndex: 1 }}
+      className="flex flex-col"
+      style={{ position: 'absolute', bottom: 50, left: 10 + left, zIndex: 1, maxHeight: 'calc(100% - 100px)' }}
     >
       <div
+        ref={cardRef}
         data-testid="issue-legend"
-        className="flex flex-col gap-1 rounded"
-        style={{ background: textHaloAlt, color: textColor, padding: showRamp ? 8 : 4, width: showRamp ? 168 : undefined }}
+        className="flex min-h-0 flex-col gap-1 rounded border border-border"
+        style={{ background: textHaloAlt, color: textColor, padding: showRamp ? 8 : 4, width: showRamp ? 180 : undefined }}
         onPointerDown={(e) => e.stopPropagation()}
         onPointerUp={(e) => e.stopPropagation()}
         onMouseDown={(e) => e.stopPropagation()}
@@ -101,15 +104,19 @@ export function IssueLegend({
         {/* Grow up from the bottom anchor. Keep both controls at the same
             screen coordinates, even when the key is wider than its buttons. */}
         {showKey && (
-          <div id={keyId} hidden={!keyOpen}>
+          <div id={keyId} hidden={!keyOpen} className="overflow-y-auto">
             {keyOpen && (
-              <div data-testid="issue-legend-key" className="flex flex-col gap-0.5 pb-1 text-[10px]" style={{ width: showRamp ? undefined : 180 }}>
+              <div
+                data-testid="issue-legend-key"
+                className="flex flex-col gap-0.5 border-b border-border pb-1 text-[10px]"
+                style={{ width: showRamp ? undefined : 180 }}
+              >
                 <span className="text-[11px] font-semibold">{t('map.issueLegend.keyTitle')}</span>
                 {metrics.length === 0 && <span data-testid="issue-legend-key-none">{t('map.issueLegend.allOff')}</span>}
                 {metrics.map((id) => (
-                  <span key={id} data-testid={`issue-legend-key-${id}`}>
-                    <span className="font-semibold">{t(`map.errorLabels.abbrev.${id}`)}</span>{' '}
-                    {t(`map.issueLegend.key.${id}`, { degrees: LENGTH_DELTA_MIN_INCLINATION_DEG })}
+                  <span key={id} data-testid={`issue-legend-key-${id}`} className="flex gap-1">
+                    <span className="w-7 shrink-0 font-semibold">{t(`map.errorLabels.abbrev.${id}`)}</span>
+                    <span>{t(`map.issueLegend.key.${id}`, { degrees: LENGTH_DELTA_MIN_INCLINATION_DEG })}</span>
                   </span>
                 ))}
               </div>
@@ -118,7 +125,7 @@ export function IssueLegend({
         )}
         <div className="flex items-center gap-1">
           {showRamp && <span className="mr-auto text-[11px] font-semibold">{t('map.issueLegend.title')}</span>}
-          <LegendCogPopover id="issues" title={t('map.issueScale.title')} width={POPOVER_WIDTH} onClose={endPreview}>
+          <LegendCogPopover id="issues" title={t('map.issueScale.title')} width={POPOVER_WIDTH} cardRef={cardRef} onClose={endPreview}>
             {(popRef) => <IssueScaleEditor surveyData={surveyData} closures={closures} pickerPortalInto={popRef} />}
           </LegendCogPopover>
           {showKey && (
@@ -126,7 +133,7 @@ export function IssueLegend({
               type="button"
               size="sm"
               icon={<span aria-hidden className="text-sm font-bold">?</span>}
-              active={keyOpen}
+              variant={keyOpen ? 'primary' : 'ghost'}
               tooltip={toggleLabel}
               aria-label={toggleLabel}
               aria-expanded={keyOpen}

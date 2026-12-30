@@ -336,6 +336,10 @@ test.describe('Issue Severity coloring (#22)', () => {
     await cog.click();
     const popover = page.getByTestId('color-scale-popover-issues');
     await expect(popover).toBeVisible();
+    const editor = await popover.boundingBox();
+    const legend = await card.boundingBox();
+    expect(editor!.x).toBeGreaterThan(legend!.x + legend!.width);
+    await expect(popover).toBeInViewport({ ratio: 1 });
     await page.keyboard.press('Escape');
     await expect(popover).toBeHidden();
     await expect(key).toBeVisible();

@@ -12,6 +12,9 @@ const EDGE_MARGIN = 8;
 interface AnchoredMenuOptions {
   /** Horizontal anchoring relative to the trigger. */
   align: 'center' | 'right';
+  /** Prefer the space to the right of this container when wide enough.
+   *  Otherwise use the normal above/below placement at the trigger. */
+  besideRef?: RefObject<HTMLElement | null> | undefined;
   /** Gap (px) between the trigger and the menu, and the left/right viewport margin.
    *  The top/bottom viewport margin is the fixed {@link EDGE_MARGIN}, not `gap`. */
   gap: number;
@@ -69,7 +72,7 @@ export function useAnchoredFixedMenu(
   open: boolean,
   triggerRef: RefObject<HTMLElement | null>,
   menuRef: RefObject<HTMLElement | null>,
-  { align, gap, width, maxHeightCap, remeasureKey, scrollRef }: AnchoredMenuOptions
+  { align, besideRef, gap, width, maxHeightCap, remeasureKey, scrollRef }: AnchoredMenuOptions
 ): CSSProperties {
   const [placement, setPlacement] = useState<Placement | null>(null);
 
@@ -103,12 +106,21 @@ export function useAnchoredFixedMenu(
     const bottomBound =
       window.innerHeight - (parseFloat(cs.getPropertyValue('--statusbar-h')) || 0) - EDGE_MARGIN;
 
+    const cappedNatural = Math.min(naturalHeight, maxHeightCap ?? Infinity);
+    const beside = besideRef?.current?.getBoundingClientRect();
+    if (beside && beside.right + gap + width <= window.innerWidth - gap) {
+      const maxHeight = Math.max(MIN_MENU_HEIGHT, Math.min(cappedNatural, bottomBound - topBound));
+      const center = (rect.top + rect.bottom) / 2;
+      const top = Math.max(topBound, Math.min(center - maxHeight / 2, bottomBound - maxHeight));
+      setPlacement({ top, left: beside.right + gap, maxHeight });
+      return;
+    }
+
     // Flip toward the side with more room (matches the prior on-open heuristic).
     const spaceBelow = bottomBound - rect.bottom - gap;
     const spaceAbove = rect.top - topBound - gap;
     const up = spaceAbove > spaceBelow;
     const sideSpace = Math.max(up ? spaceAbove : spaceBelow, 0);
-    const cappedNatural = Math.min(naturalHeight, maxHeightCap ?? Infinity);
     const maxHeight = Math.max(Math.min(cappedNatural, sideSpace), MIN_MENU_HEIGHT);
     // Up: clamp the top to `topBound`. Down: clamp the BOTTOM to `bottomBound`
     // (so the MIN_MENU_HEIGHT floor in a tiny window can't push the menu down
@@ -124,7 +136,7 @@ export function useAnchoredFixedMenu(
     const left = Math.max(gap, Math.min(rawLeft, window.innerWidth - width - gap));
 
     setPlacement({ top, left, maxHeight });
-  }, [open, triggerRef, menuRef, align, gap, width, maxHeightCap, remeasureKey, scrollRef]);
+  }, [open, triggerRef, menuRef, align, besideRef, gap, width, maxHeightCap, remeasureKey, scrollRef]);
 
   if (!placement) {
     // Hidden first pass: render at natural size, out of the way, so the layout
