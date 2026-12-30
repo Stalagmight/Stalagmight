@@ -165,9 +165,9 @@ test.describe('Custom renderer restore', () => {
     await expect.poll(async () => (await getFocusHalo(page))?.pulsing, { timeout: 10000 }).toBe(false);
     const before = await layerOrder(page);
     expect(before.indexOf('survey-loop-closures')).toBe(before.indexOf('survey-focus-halo') + 1);
-    // 10 px below the station is the middle of its casing, 40 px is bare map.
+    // 9 px below the station is the middle of its casing, 40 px is bare map.
     const station = (await getStationScreenPositions(page))[1]!;
-    const casing = (): Promise<PixelRgba> => readCanvasPixel(page, station.x, station.y + 10);
+    const casing = (): Promise<PixelRgba> => readCanvasPixel(page, station.x, station.y + 9);
     const contrast = (a: PixelRgba, b: PixelRgba): number => Math.max(...[0, 1, 2].map((i) => Math.abs(a[i]! - b[i]!)));
     const painted = await casing();
     expect(contrast(painted, await readCanvasPixel(page, station.x, station.y + 40))).toBeGreaterThan(80);

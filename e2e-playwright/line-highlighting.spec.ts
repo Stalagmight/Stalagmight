@@ -91,18 +91,16 @@ const lineSeeds: LineSeed[] = [
 // exposes no read-back, so the honest oracle is the painted pixel.
 //
 // The shader turns the level into a SIZE bump only (colors are unchanged): shot
-// lines widen by hover_width/width = 4/2 = 2x or selection_width/width = 3/2 =
-// 1.5x, and station discs grow by hover_radius/radius = 6/4 = 1.5x or
+// lines widen by hover_width/width = 4/2 = 2x or selection_width/width = 5/2 =
+// 2.5x, and station discs grow by hover_radius/radius = 6/4 = 1.5x or
 // selection_radius/radius = 5/4 = 1.25x. So "is this line emphasized" is
 // "does a fixed block around its geometry hold more ink", and the two levels are
 // ordered: none < selection < hover.
 //
 // STATION discs are the probe of choice. The mock backend lays every station out
 // on one straight horizontal line (`coordinates: {x: index * 10, y: 0}`), so a
-// shot line is exactly axis-aligned at an integer y and the selection level's
-// extra 0.5 px of half-width falls entirely between pixel centers: measured, a
-// selected shot line paints byte-identical to an unselected one. A disc boundary
-// crosses the pixel grid at every angle, so its area grows measurably at both
+// shot line is exactly axis-aligned and its width only counts whole pixels. A disc
+// boundary crosses the pixel grid at every angle, so its area grows measurably at both
 // levels (measured 112 -> 156 -> 216 ink for none -> selection -> hover).
 //
 // The focus halo (focus-halo.spec.ts) paints around the emphasized line as well,

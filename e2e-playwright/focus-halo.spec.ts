@@ -180,26 +180,72 @@ test.describe('Focus halo', () => {
     await steadyFor(2);
   });
 
-  test('paints a gap and a casing around the shot and leaves its color alone', async ({ page }) => {
+  /** The pixels from the middle of the shot outward, 1 px apart, on one side. */
+  const profile = async (page: Page, shotId: number, side: 1 | -1): Promise<PixelRgba[]> => {
+    const { mid } = (await getDrawnGeometry(page)).shots.find((s) => s.shotId === shotId)!;
+    const out: PixelRgba[] = [];
+    for (let i = 0; i < 16; i++) out.push(await readCanvasPixel(page, mid.x, mid.y + side * i));
+    return out;
+  };
+
+  test('hugs the shot with a thin gap and a casing, and leaves its color alone', async ({ page }) => {
     const { lineId, shotId } = await boot(page);
     // Imagery off, so the canvas around the shot is the theme's background.
     await ui(page, 'toggleDisplay', 'showSatellite');
-    const shot = (await getDrawnGeometry(page)).shots.find((s) => s.shotId === shotId)!;
-    const { x, y } = shot.mid;
-    const at = (dy: number): Promise<PixelRgba> => readCanvasPixel(page, x, y + dy);
     const background = await page.evaluate(() =>
       getComputedStyle(document.documentElement).getPropertyValue('--cc-map-background').trim(),
     );
     const canvas = [1, 3, 5].map((i) => parseInt(background.slice(i, i + 2), 16)) as unknown as PixelRgba;
-    await expect.poll(async () => distance(await at(7.5), canvas)).toBeLessThan(12);
-    const core = await at(0);
+    await expect.poll(async () => distance((await profile(page, shotId, 1))[8]!, canvas)).toBeLessThan(12);
+    const plain = await profile(page, shotId, 1);
+    /** Pixels of the shot's own color on one side of its middle. */
+    const stroke = (pixels: PixelRgba[]): number => pixels.findIndex((p) => distance(p, plain[0]!) > 60);
+    const plainWidth = stroke(plain) + stroke(await profile(page, shotId, -1));
 
     await ui(page, 'setSelection', { type: 'shot', lineId, shotId });
     await expect.poll(async () => (await getFocusHalo(page))?.shots).toBe(1);
     await settled(page);
-    expect(distance(await at(0), core)).toBeLessThan(12);
-    expect(distance(await at(4), canvas)).toBeLessThan(12); // the gap
-    for (const dy of [7.5, -7.5]) expect(distance(await at(dy), canvas)).toBeGreaterThan(80); // the casing
+    const sides = [await profile(page, shotId, 1), await profile(page, shotId, -1)];
+    expect(stroke(sides[0]!) + stroke(sides[1]!)).toBeGreaterThan(plainWidth);
+    for (const pixels of sides) {
+      expect(distance(pixels[0]!, plain[0]!)).toBeLessThan(12);
+      // Nothing like the station marker's radius (5 px) of bare canvas between them.
+      const bright = pixels.findIndex((p) => Math.min(p[0], p[1], p[2]) > 150);
+      expect(bright).toBeGreaterThan(stroke(pixels));
+      expect(bright).toBeLessThanOrEqual(6);
+    }
+  });
+
+  test('frames the shot in a dark gap and a white casing over imagery, in a dark and a light theme', async ({ page }) => {
+    const { lineId, shotId } = await boot(page); // the mock serves plain green tiles
+    await ui(page, 'setSelection', { type: 'shot', lineId, shotId });
+    for (const theme of ['cave', 'light']) {
+      await page.evaluate((name) => {
+        const w = window as unknown as {
+          __E2E_TEST__: {
+            projectStore: { getState: () => { config: { appearance: object } } };
+            uiStore: { getState: () => { setThemePreview: (a: object) => void } };
+          };
+        };
+        const { appearance } = w.__E2E_TEST__.projectStore.getState().config;
+        w.__E2E_TEST__.uiStore.getState().setThemePreview(
+          name === 'light'
+            ? { ...appearance, theme: 'light', day_color_theme: name }
+            : { ...appearance, theme: 'dark', night_color_theme: name },
+        );
+      }, theme);
+      await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+      await settled(page);
+      await expect
+        .poll(async () => {
+          const pixels = await profile(page, shotId, 1);
+          const casing = pixels.findIndex((p) => Math.min(p[0], p[1], p[2]) > 200);
+          // About one pixel wide, so it may share its pixel with the bright bands beside it.
+          const gap = pixels.slice(0, Math.max(casing, 0)).some((p) => Math.max(p[0], p[1], p[2]) < 140);
+          return { casing: casing > 0, gap };
+        }, { message: theme })
+        .toEqual({ casing: true, gap: true });
+    }
   });
 
   test('follows the shots, stations and reference toggles', async ({ page }) => {

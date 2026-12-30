@@ -1,9 +1,9 @@
 /**
  * MapLibre `CustomLayerInterface` of the focus halo, a sibling of
  * `surveyMeasurePathLayer.ts` with the same GL discipline (WebGL2, first-frames
- * `getError()` self-disable). Per group it draws the accent glow, the opaque
- * casing and the background-colored gap; the survey layer above then paints the
- * feature, in its own data color, into the gap.
+ * `getError()` self-disable). Per group it draws, outside in, the accent glow,
+ * an accent rim, the opaque casing and the gap; the survey layer above then
+ * paints the feature, in its own data color, into the gap.
  */
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MaplibreMap } from 'maplibre-gl';
 import type { FocusHaloBuffers, HaloRange, HaloRgb } from './focusHaloTessellate';
@@ -21,6 +21,7 @@ import {
   linkProgramBundle,
   deleteProgramBundle,
   bindVec2,
+  bindVec3,
   bindFloat,
 } from './glProgram';
 
@@ -31,8 +32,16 @@ const MAX_CHECKED_FRAMES = 5;
  *  and the strength it rises to. */
 const PEAK_GLOW_REACH = 2;
 const PEAK_GLOW_ALPHA = 1;
-/** The ring of a beat (CSS px): how far it travels from the casing, half its
- *  width, and its strength as it leaves. */
+/** How much wider (CSS px) the rim is then. */
+const PEAK_RIM_PX = 1.25;
+/** Under the glow over imagery: a shade, so the light parts of the halo stand
+ *  out on sand or roofs, where a glow alone cannot be seen. It reaches past the
+ *  glow by the given px. */
+const SHADE_COLOR: HaloRgb = [0.03, 0.03, 0.04];
+const SHADE_ALPHA = 0.85;
+const SHADE_EXTRA_PX = 5;
+/** The ring of a beat (CSS px): how far it travels from the rim, half its width,
+ *  and its strength as it leaves. */
 const RING_TRAVEL_PX = 32;
 const RING_HALF_WIDTH_PX = 1.25;
 const RING_ALPHA = 0.95;
@@ -41,30 +50,34 @@ export interface FocusHaloRenderData {
   buffers: FocusHaloBuffers;
   /** devicePixelRatio the CSS-px style sizes are scaled by. */
   dpr: number;
-  /** The map canvas is light, so the glow darkens it (see `haloColor`). */
-  lightCanvas: boolean;
+  /** What the halo is drawn on. Imagery holds dark and bright spots side by
+   *  side, so there the glow gets a shade under it. */
+  canvas: HaloCanvas;
 }
 
+export type HaloCanvas = 'dark' | 'light' | 'imagery';
+
 export const HALO_LINE_UNIFORMS = [
-  'u_matrix', 'u_viewport', 'u_radius', 'u_spread', 'u_aa', 'u_offset_px', 'u_color', 'u_darken',
+  'u_matrix', 'u_viewport', 'u_grow', 'u_spread', 'u_px', 'u_offset_px', 'u_color', 'u_darken',
 ] as const;
 export const HALO_LINE_ATTRIBS = [
-  'a_pos_a', 'a_pos_b', 'a_endpoint', 'a_side', 'a_move_a', 'a_move_b',
+  'a_pos_a', 'a_pos_b', 'a_endpoint', 'a_side', 'a_inner', 'a_move_a', 'a_move_b',
 ] as const;
 export const HALO_CIRCLE_UNIFORMS = [...HALO_LINE_UNIFORMS, 'u_ring'] as const;
-export const HALO_CIRCLE_ATTRIBS = ['a_center', 'a_corner', 'a_move'] as const;
+export const HALO_CIRCLE_ATTRIBS = ['a_center', 'a_corner', 'a_inner', 'a_move'] as const;
 
 type BufferName =
-  | 'posA' | 'posB' | 'endpoint' | 'side' | 'moveA' | 'moveB' | 'lineIndex'
-  | 'center' | 'corner' | 'move' | 'circleIndex';
+  | 'posA' | 'posB' | 'endpoint' | 'side' | 'lineInner' | 'moveA' | 'moveB' | 'lineIndex'
+  | 'center' | 'corner' | 'circleInner' | 'move' | 'circleIndex';
 
-/** One draw of one group: a solid shape, or a glow when `spread` > 0. */
+/** One draw of one group, in CSS px: a solid shape `grow` px outside the gap, or
+ *  one that fades out over the next `spread` px. */
 interface HaloPass {
-  radius: number;
+  grow: number;
   spread: number;
   color: HaloRgb;
   alpha: number;
-  darken: boolean;
+  blend: 'solid' | 'lighten' | 'darken';
   ring: readonly [number, number, number];
 }
 
@@ -147,7 +160,7 @@ export class FocusHaloLayer implements CustomLayerInterface {
     this.freeGpu();
     this.stale = false;
     if (!this.data) return;
-    const { line, circle, moveA, moveB, move } = this.data.buffers;
+    const { line, circle, lineInner, circleInner, moveA, moveB, move } = this.data.buffers;
     const make = (target: number, data: ArrayBufferView): WebGLBuffer => {
       const buf = gl.createBuffer()!;
       gl.bindBuffer(target, buf);
@@ -161,11 +174,13 @@ export class FocusHaloLayer implements CustomLayerInterface {
       posB: vertex(line.posB),
       endpoint: vertex(line.endpoint),
       side: vertex(line.side),
+      lineInner: vertex(lineInner),
       moveA: vertex(moveA),
       moveB: vertex(moveB),
       lineIndex: index(line.indices),
       center: vertex(circle.center),
       corner: vertex(circle.corner),
+      circleInner: vertex(circleInner),
       move: vertex(move),
       circleIndex: index(circle.indices),
     };
@@ -190,50 +205,62 @@ export class FocusHaloLayer implements CustomLayerInterface {
     gl: WebGL2RenderingContext,
     matrix: Float32Array,
     range: HaloRange,
-    { dpr, lightCanvas }: FocusHaloRenderData,
+    { dpr, canvas }: FocusHaloRenderData,
   ): void {
-    const { innerPx, casingPx, glowPx, glowAlpha, gap, casing, glow, pulses } = range.style;
+    const { casingPx, rimPx, glowPx, glowAlpha, gap, casing, accent, pulses } = range.style;
     const { strength, ring } = pulses ? this.pulse : STEADY_FRAME;
-    const solid = { spread: 0, alpha: 1, darken: false, ring: NO_RING };
-    const outer = (innerPx + casingPx) * dpr;
+    const draw = (pass: HaloPass): void => this.draw(gl, matrix, range, dpr, pass);
+    const rim = casingPx + (rimPx > 0 ? rimPx + PEAK_RIM_PX * strength : 0);
+    const reach = glowPx * (1 + (PEAK_GLOW_REACH - 1) * strength);
     // Ease out: the ring leaves fast and slows down as it fades.
-    const travel = 1 - (1 - ring) * (1 - ring);
+    const travel = rim + (1 - (1 - ring) * (1 - ring)) * RING_TRAVEL_PX;
+    const ringOf = (halfWidth: number, alpha: number): HaloPass['ring'] =>
+      ring > 0 ? [travel, halfWidth, alpha * (1 - ring)] : NO_RING;
 
-    gl.blendEquation(lightCanvas ? gl.MIN : gl.MAX);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    this.draw(gl, matrix, range, dpr, {
-      radius: outer,
-      spread: glowPx * (1 + (PEAK_GLOW_REACH - 1) * strength) * dpr,
-      color: glow,
+    if (canvas === 'imagery') {
+      draw({
+        grow: rim,
+        spread: reach + SHADE_EXTRA_PX,
+        color: SHADE_COLOR,
+        alpha: SHADE_ALPHA,
+        blend: 'darken',
+        ring: ringOf(RING_HALF_WIDTH_PX + 1.25, SHADE_ALPHA),
+      });
+    }
+    draw({
+      grow: rim,
+      spread: reach,
+      color: accent,
       alpha: glowAlpha + (PEAK_GLOW_ALPHA - glowAlpha) * strength,
-      darken: lightCanvas,
-      ring: ring > 0
-        ? [outer + travel * RING_TRAVEL_PX * dpr, RING_HALF_WIDTH_PX * dpr, RING_ALPHA * (1 - ring)]
-        : NO_RING,
+      blend: canvas === 'light' ? 'darken' : 'lighten',
+      ring: ringOf(RING_HALF_WIDTH_PX, RING_ALPHA),
     });
-    gl.blendEquation(gl.FUNC_ADD);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    this.draw(gl, matrix, range, dpr, { ...solid, radius: outer, color: casing });
-    this.draw(gl, matrix, range, dpr, { ...solid, radius: innerPx * dpr, color: gap });
+    const solid = { spread: 0, alpha: 1, blend: 'solid', ring: NO_RING } as const;
+    if (rimPx > 0) draw({ ...solid, grow: rim, color: accent });
+    draw({ ...solid, grow: casingPx, color: casing });
+    draw({ ...solid, grow: 0, color: gap });
   }
 
   private draw(
     gl: WebGL2RenderingContext,
     matrix: Float32Array,
     range: HaloRange,
-    aa: number,
+    dpr: number,
     pass: HaloPass,
   ): void {
     const gpu = this.gpu!;
+    // Fading passes union overlapping shapes; `solid` leaves MapLibre's own blend.
+    gl.blendEquation(pass.blend === 'solid' ? gl.FUNC_ADD : pass.blend === 'darken' ? gl.MIN : gl.MAX);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     const setUniforms = (u: UniformMap<typeof HALO_LINE_UNIFORMS>): void => {
       gl.uniformMatrix4fv(u.u_matrix, false, matrix);
       gl.uniform2f(u.u_viewport, gl.drawingBufferWidth, gl.drawingBufferHeight);
-      gl.uniform1f(u.u_radius, pass.radius);
-      gl.uniform1f(u.u_spread, pass.spread);
-      gl.uniform1f(u.u_aa, aa);
+      gl.uniform1f(u.u_grow, pass.grow * dpr);
+      gl.uniform1f(u.u_spread, pass.spread * dpr);
+      gl.uniform1f(u.u_px, dpr);
       gl.uniform2f(u.u_offset_px, this.offsetX, this.offsetY);
       gl.uniform4f(u.u_color, ...pass.color, pass.alpha);
-      gl.uniform1f(u.u_darken, pass.darken ? 1 : 0);
+      gl.uniform1f(u.u_darken, pass.blend === 'darken' ? 1 : 0);
     };
     const bytes = Uint32Array.BYTES_PER_ELEMENT;
     if (range.lineCount > 0) {
@@ -244,6 +271,7 @@ export class FocusHaloLayer implements CustomLayerInterface {
       bindVec2(gl, a.a_pos_b, gpu.posB);
       bindFloat(gl, a.a_endpoint, gpu.endpoint);
       bindFloat(gl, a.a_side, gpu.side);
+      bindVec3(gl, a.a_inner, gpu.lineInner);
       bindFloat(gl, a.a_move_a, gpu.moveA);
       bindFloat(gl, a.a_move_b, gpu.moveB);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.lineIndex);
@@ -254,9 +282,10 @@ export class FocusHaloLayer implements CustomLayerInterface {
       const { program, uniforms, attribs: a } = this.circleBundle!;
       gl.useProgram(program);
       setUniforms(uniforms);
-      gl.uniform3f(uniforms.u_ring, ...pass.ring);
+      gl.uniform3f(uniforms.u_ring, pass.ring[0] * dpr, pass.ring[1] * dpr, pass.ring[2]);
       bindVec2(gl, a.a_center, gpu.center);
       bindVec2(gl, a.a_corner, gpu.corner);
+      bindFloat(gl, a.a_inner, gpu.circleInner);
       bindFloat(gl, a.a_move, gpu.move);
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.circleIndex);
       gl.drawElements(gl.TRIANGLES, range.circleCount, gl.UNSIGNED_INT, range.circleStart * bytes);

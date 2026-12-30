@@ -3157,6 +3157,7 @@ function MapCanvas() {
       opacity: 0.7,
       beforeId: bottomAnchor,
     });
+    surveyLayerRef.current?.setImageryVisible(showSatellite && satelliteTileConfig !== null);
     if (!showSatellite || !satelliteTileConfig) return;
 
     const errorHandler = (e: maplibregl.ErrorEvent & { sourceId?: string }) => {

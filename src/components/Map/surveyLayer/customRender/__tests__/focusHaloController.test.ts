@@ -11,13 +11,13 @@ function halo(pulses = true, dpr = 2): FocusHaloRenderData {
   return {
     buffers: buildFocusHaloBuffers([
       {
-        segments: [{ a: [0, 0], b: [1, 0] }],
+        segments: [{ a: [0, 0], b: [1, 0], inner: 1, innerA: 0, innerB: 0 }],
         points: [],
-        style: { innerPx: 1, casingPx: 1, glowPx: 1, glowAlpha: 1, gap: rgb, casing: rgb, glow: rgb, pulses },
+        style: { casingPx: 1, rimPx: 1, glowPx: 1, glowAlpha: 1, gap: rgb, casing: rgb, accent: rgb, pulses },
       },
     ]),
     dpr,
-    lightCanvas: false,
+    canvas: 'dark',
   };
 }
 

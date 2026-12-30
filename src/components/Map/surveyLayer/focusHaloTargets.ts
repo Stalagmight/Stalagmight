@@ -18,11 +18,10 @@ import {
   highlightSizeMul,
 } from './customRender/shaders';
 import { packCssColor } from './customRender/colorPack';
-import type { FocusHaloRenderData } from './customRender/focusHaloLayer';
+import type { FocusHaloRenderData, HaloCanvas } from './customRender/focusHaloLayer';
 import {
   buildFocusHaloBuffers,
   type HaloGroup,
-  type HaloPoint,
   type HaloRgb,
   type HaloSegment,
   type HaloStyle,
@@ -50,6 +49,8 @@ export interface FocusHaloInputs {
   hiddenLines: ReadonlySet<number>;
   themeColors: MapThemeColors;
   dpr: number;
+  /** Satellite imagery is on under the survey. */
+  imagery: boolean;
   selectedLineId: string | null;
   selectedShotId: string | null;
   selectedStationId: string | null;
@@ -76,8 +77,10 @@ export interface FocusHaloInputs {
   sizes: HaloFeatureSizes;
 }
 
-/** Space between the feature's edge and the casing. */
-const GAP_PX = 1.5;
+/** Space between the edge of a stroke / a station marker and the casing. The
+ *  marker has a ring of its own, so it needs less. */
+const STROKE_GAP_PX = 1.25;
+const MARKER_GAP_PX = 0.75;
 /** Steady glow of a selected station: a lone dot needs more of it than a path
  *  to be found from across the map. */
 const STATION_GLOW_PX = 12;
@@ -113,41 +116,56 @@ export function isLightCanvas(background: string): boolean {
   return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.5;
 }
 
+/** What the halo is drawn on: the theme's canvas, or imagery over it. */
+export function haloCanvas(colors: MapThemeColors, imagery: boolean): HaloCanvas {
+  if (imagery) return 'imagery';
+  return isLightCanvas(colors.background) ? 'light' : 'dark';
+}
+
 /**
  * A highlight token as a glow. The tokens are tuned for thin strokes, and a
  * muted one (cave's) turns to mud when spread over a dark canvas, so this keeps
  * the hue and pushes saturation and lightness away from the canvas.
  */
-export function haloAccent(token: string, lightCanvas: boolean): HaloRgb {
+export function haloAccent(token: string, canvas: HaloCanvas): HaloRgb {
   const channels = packCssColor(token).slice(0, 3);
   const hsl = hexToHSL(`#${channels.map((c) => c.toString(16).padStart(2, '0')).join('')}`);
   if (!hsl) return rgb(token);
   const s = hsl.s < 0.08 ? hsl.s : Math.max(hsl.s, 0.65);
-  const l = lightCanvas ? Math.min(hsl.l, 0.36) : Math.min(Math.max(hsl.l, 0.62), 0.8);
+  const l = canvas === 'light' ? Math.min(hsl.l, 0.36) : Math.min(Math.max(hsl.l, 0.62), 0.8);
   return rgb(hslToHex(hsl.h, s, l));
 }
 
-/** The gap is the canvas color, so a feature keeps the contrast it has without
- *  a halo. The selection's casing is the stroke color, which every theme defines
- *  against its canvas; the hover's is its accent, so the two never look alike
- *  even in a theme whose accents are nearly the same. */
-function haloStyles(colors: MapThemeColors): Record<'selected' | 'hover' | 'snap', Omit<HaloStyle, 'innerPx'>> {
-  const light = isLightCanvas(colors.background);
-  const gap = rgb(colors.background);
-  const hover = haloAccent(colors.hoverHighlight, light);
-  const quiet = { gap, casingPx: 1.5, glowPx: 5, glowAlpha: 0.45, pulses: false };
+/** Gap and casing over imagery, whatever the theme: a theme's canvas color says
+ *  nothing about a photo, and a dark and a light band next to each other show on
+ *  any terrain. */
+const IMAGERY_GAP: HaloRgb = [0.05, 0.05, 0.06];
+const IMAGERY_CASING: HaloRgb = [1, 1, 1];
+
+/** Off imagery the gap is the canvas color, so a feature keeps the contrast it
+ *  has without a halo, and the selection's casing is the stroke color, which
+ *  every theme defines against its canvas. The hover's casing is its accent, so
+ *  the two never look alike even in a theme whose accents are nearly the same. */
+function haloStyles(colors: MapThemeColors, canvas: HaloCanvas): Record<'selected' | 'hover' | 'snap', HaloStyle> {
+  const imagery = canvas === 'imagery';
+  const gap = imagery ? IMAGERY_GAP : rgb(colors.background);
+  const casing = imagery ? IMAGERY_CASING : rgb(colors.strokeColor);
+  const hover = haloAccent(colors.hoverHighlight, canvas);
+  const quiet = { gap, casingPx: 1.5, rimPx: 0, glowPx: 5, glowAlpha: 0.45, pulses: false };
   return {
     selected: {
       gap,
-      casing: rgb(colors.strokeColor),
-      glow: haloAccent(colors.selectHighlight, light),
-      casingPx: 2,
-      glowPx: 9,
-      glowAlpha: 0.6,
+      casing,
+      accent: haloAccent(colors.selectHighlight, canvas),
+      casingPx: 1.75,
+      // A photo is busier than a flat canvas, so the accent has to be stronger there.
+      rimPx: imagery ? 1.75 : 1.25,
+      glowPx: 8,
+      glowAlpha: imagery ? 0.95 : 0.55,
       pulses: true,
     },
-    hover: { ...quiet, casing: hover, glow: hover },
-    snap: { ...quiet, casing: rgb(colors.strokeColor), glow: rgb(colors.snapColor) },
+    hover: { ...quiet, casing: hover, accent: hover },
+    snap: { ...quiet, casing, accent: imagery ? haloAccent(colors.snapColor, canvas) : rgb(colors.snapColor) },
   };
 }
 
@@ -157,67 +175,14 @@ function splitId(id: string): { lineId: number; index: number; featureId: number
   return { lineId, index, featureId: lineId * FEATURE_ID_STRIDE + index };
 }
 
-/** Resolves ids to outlined geometry, skipping whatever the map does not draw. */
-class HaloGeometry {
-  private readonly kinds: VisibleKinds;
-
-  constructor(
-    private readonly inputs: FocusHaloInputs,
-    private readonly geo: SurveyGeometryIndex,
-  ) {
-    this.kinds = { jump: inputs.jumpsVisible, reference: inputs.referencesVisible };
-  }
-
-  private segment(id: string, from: [number, number], to: [number, number]): HaloSegment {
-    const end = this.inputs.dragId === null ? undefined : this.inputs.dragMovingShots.get(id);
-    const both = end === 'both' || end === 'uniform';
-    return { a: from, b: to, moveA: both || end === 'from', moveB: both || end === 'to' };
-  }
-
-  private point(id: string, center: [number, number]): HaloPoint {
-    return { center, move: this.inputs.dragId !== null && this.inputs.dragMovingStations.has(id) };
-  }
-
-  shot(id: string | null): HaloSegment[] {
-    const ref = id && this.inputs.shotsVisible ? splitId(id) : null;
-    const shot = ref && this.geo.shotGeometry(ref.lineId, ref.index);
-    if (!id || !shot || !isKindVisible(shot.kindFlags, this.kinds)) return [];
-    return [this.segment(id, shot.from, shot.to)];
-  }
-
-  station(id: string | null, evenIfHidden = false): HaloPoint[] {
-    const ref = id && (this.inputs.stationsVisible || evenIfHidden) ? splitId(id) : null;
-    if (!id || !ref) return [];
-    const station = { line_id: ref.lineId, station_index: ref.index };
-    if (!evenIfHidden && !this.geo.isStationDrawn(station, this.kinds)) return [];
-    const center = this.geo.stationCoords(station);
-    return center ? [this.point(id, center)] : [];
-  }
-
-  /** A whole line: its drawn shots, plus the drawn stations no shot reaches. */
-  line(lineId: number): Pick<HaloGroup, 'segments' | 'points'> {
-    const { stations, shots } = this.geo.lineGeometry(lineId);
-    const reached = new Set<number>();
-    const segments: HaloSegment[] = [];
-    for (const shot of this.inputs.shotsVisible ? shots : []) {
-      if (!isKindVisible(shot.kindFlags, this.kinds)) continue;
-      reached.add(shot.index).add(shot.index + 1);
-      segments.push(this.segment(`${lineId}:${shot.shotId}`, shot.from, shot.to));
-    }
-    const points = stations
-      .filter((s) => !reached.has(s.stationIndex))
-      .flatMap((s) => this.station(`${lineId}:${s.stationIndex}`));
-    return { segments, points };
-  }
-}
-
 /**
- * How far the features really reach on screen (CSS px from their center), so the
- * gap always clears them. The survey layer draws a highlighted line at its hover
- * or selection size INSTEAD of the base size, hover first; the interact overlay
- * then draws a focused shot or station ON TOP of that.
+ * How wide the features really are on screen (CSS px), so each gap hugs what it
+ * surrounds and never cuts into it. The survey layer draws a highlighted line at
+ * its hover or selection size INSTEAD of the base size, hover first but never
+ * thinner than the selection; the interact overlay then draws a focused shot or
+ * station ON TOP of that.
  */
-class DrawnExtent {
+class DrawnSizes {
   private readonly hovered: ReadonlySet<number>;
 
   constructor(
@@ -230,75 +195,118 @@ class DrawnExtent {
     this.hovered = hovered;
   }
 
-  private byLevel(lineId: number, hover: number, selected: number, plain: number): number {
-    if (this.hovered.has(lineId)) return hover;
-    return this.selected.has(lineId) ? selected : plain;
-  }
-
-  private marker(lineId: number, zeroDatum = false): number {
-    if (!this.inputs.stationsVisible) return 0;
-    const { stationRadius, stationStroke, stationHover, stationSelected } = this.inputs.sizes;
-    const mul = this.byLevel(
-      lineId,
-      highlightSizeMul(stationRadius, stationHover, DEFAULT_STATION_HOVER_SIZE_MUL),
-      highlightSizeMul(stationRadius, stationSelected, DEFAULT_STATION_SELECT_SIZE_MUL),
-      zeroDatum ? 2 : 1,
-    );
-    return (stationRadius + stationStroke) * mul;
-  }
-
-  /** A line's path, around its station markers and not just its stroke. */
-  line(lineId: number): number {
+  /** Gap radius around a line's stroke; `overlayWidth` = the overlay redraws it. */
+  stroke(lineId: number, overlayWidth = 0): number {
     const { shotWidth, shotHover, shotSelected } = this.inputs.sizes;
-    const mul = this.byLevel(
-      lineId,
-      highlightSizeMul(shotWidth, shotHover, DEFAULT_SHOT_HOVER_WIDTH_MUL),
-      highlightSizeMul(shotWidth, shotSelected, DEFAULT_SHOT_SELECT_WIDTH_MUL),
-      1,
-    );
-    return Math.max((shotWidth * mul) / 2, this.marker(lineId));
+    const hover = this.hovered.has(lineId) ? highlightSizeMul(shotWidth, shotHover, DEFAULT_SHOT_HOVER_WIDTH_MUL) : 0;
+    const selected = this.selected.has(lineId)
+      ? highlightSizeMul(shotWidth, shotSelected, DEFAULT_SHOT_SELECT_WIDTH_MUL)
+      : 0;
+    const drawn = shotWidth * (Math.max(hover, selected) || 1);
+    return Math.max(drawn, overlayWidth) / 2 + STROKE_GAP_PX;
+  }
+
+  /** Gap radius around a station's marker; `overlayRadius` as above. 0 = the
+   *  station is not drawn. */
+  marker(lineId: number, stationIndex: number, overlayRadius = 0): number {
+    const ref = { line_id: lineId, station_index: stationIndex };
+    if (!this.inputs.stationsVisible) return overlayRadius > 0 ? overlayRadius + MARKER_GAP_PX : 0;
+    const { stationRadius, stationStroke, stationHover, stationSelected } = this.inputs.sizes;
+    let mul = this.geo.isZeroDatum(ref) ? 2 : 1;
+    if (this.hovered.has(lineId)) {
+      mul = highlightSizeMul(stationRadius, stationHover, DEFAULT_STATION_HOVER_SIZE_MUL);
+    } else if (this.selected.has(lineId)) {
+      mul = highlightSizeMul(stationRadius, stationSelected, DEFAULT_STATION_SELECT_SIZE_MUL);
+    }
+    return Math.max((stationRadius + stationStroke) * mul, overlayRadius) + MARKER_GAP_PX;
+  }
+}
+
+type HaloShape = Pick<HaloGroup, 'segments' | 'points'>;
+
+/** Resolves ids to outlined geometry, skipping whatever the map does not draw. */
+class HaloGeometry {
+  private readonly kinds: VisibleKinds;
+
+  constructor(
+    private readonly inputs: FocusHaloInputs,
+    private readonly geo: SurveyGeometryIndex,
+    private readonly sizes: DrawnSizes,
+  ) {
+    this.kinds = { jump: inputs.jumpsVisible, reference: inputs.referencesVisible };
+  }
+
+  private segment(
+    lineId: number,
+    shot: { shotId: number; index: number; from: [number, number]; to: [number, number] },
+    overlayWidth?: number,
+  ): HaloSegment {
+    const { dragId, dragMovingShots } = this.inputs;
+    const end = dragId === null ? undefined : dragMovingShots.get(`${lineId}:${shot.shotId}`);
+    const both = end === 'both' || end === 'uniform';
+    return {
+      a: shot.from,
+      b: shot.to,
+      inner: this.sizes.stroke(lineId, overlayWidth),
+      innerA: this.sizes.marker(lineId, shot.index),
+      innerB: this.sizes.marker(lineId, shot.index + 1),
+      moveA: both || end === 'from',
+      moveB: both || end === 'to',
+    };
   }
 
   /** A shot the overlay redraws `overlayWidth` wide. */
-  shot(id: string | null, overlayWidth: number): number {
-    const ref = id ? splitId(id) : null;
-    return Math.max(overlayWidth / 2, ref ? this.line(ref.lineId) : 0);
+  shot(id: string | null, overlayWidth: number): HaloShape {
+    const ref = id && this.inputs.shotsVisible ? splitId(id) : null;
+    const shot = ref && this.geo.shotGeometry(ref.lineId, ref.index);
+    if (!shot || !isKindVisible(shot.kindFlags, this.kinds)) return { segments: [], points: [] };
+    return { segments: [this.segment(ref.lineId, { ...shot, shotId: ref.index }, overlayWidth)], points: [] };
   }
 
-  /** A station the overlay redraws with radius `overlayRadius`. */
-  station(id: string | null, overlayRadius: number): number {
-    const ref = id ? splitId(id) : null;
-    if (!ref) return overlayRadius;
-    const zeroDatum = this.geo.isZeroDatum({ line_id: ref.lineId, station_index: ref.index });
-    return Math.max(overlayRadius, this.marker(ref.lineId, zeroDatum));
+  /** A station, redrawn by the overlay with radius `overlayRadius` if given. */
+  station(id: string | null, overlayRadius?: number, evenIfHidden = false): HaloShape {
+    const none = { segments: [], points: [] };
+    const ref = id && (this.inputs.stationsVisible || evenIfHidden) ? splitId(id) : null;
+    if (!id || !ref) return none;
+    const station = { line_id: ref.lineId, station_index: ref.index };
+    if (!evenIfHidden && !this.geo.isStationDrawn(station, this.kinds)) return none;
+    const center = this.geo.stationCoords(station);
+    if (!center) return none;
+    const inner = this.sizes.marker(ref.lineId, ref.index, overlayRadius);
+    const move = this.inputs.dragId !== null && this.inputs.dragMovingStations.has(id);
+    return { segments: [], points: [{ center, inner, move }] };
+  }
+
+  /** A whole line: its drawn shots, plus the drawn stations no shot reaches. */
+  line(lineId: number): HaloShape {
+    const { stations, shots } = this.geo.lineGeometry(lineId);
+    const reached = new Set<number>();
+    const segments: HaloSegment[] = [];
+    for (const shot of this.inputs.shotsVisible ? shots : []) {
+      if (!isKindVisible(shot.kindFlags, this.kinds)) continue;
+      reached.add(shot.index).add(shot.index + 1);
+      segments.push(this.segment(lineId, shot));
+    }
+    const points = stations
+      .filter((s) => !reached.has(s.stationIndex))
+      .flatMap((s) => this.station(`${lineId}:${s.stationIndex}`).points);
+    return { segments, points };
   }
 }
 
 /** The halo groups for the current interaction state, bottom to top. */
 export function buildHaloGroups(inputs: FocusHaloInputs): HaloGroup[] {
   if (!inputs.geoIndex) return [];
-  const geo = new HaloGeometry(inputs, inputs.geoIndex);
   const { sizes, selectedShotId, hoveredShotId, selectedStationId, hoveredStationId } = inputs;
-  const styles = haloStyles(inputs.themeColors);
-  const groups: HaloGroup[] = [];
-  const add = (
-    style: Omit<HaloStyle, 'innerPx'>,
-    extent: number,
-    { segments = [], points = [] }: Partial<Pick<HaloGroup, 'segments' | 'points'>>,
-  ): void => {
-    if (segments.length + points.length === 0) return;
-    groups.push({ segments, points, style: { ...style, innerPx: extent + GAP_PX } });
-  };
-
   const selectedLines = new Set<number>(inputs.previewLineIds);
   if (inputs.selectedLineId !== null) selectedLines.add(Number(inputs.selectedLineId));
-  const extent = new DrawnExtent(inputs, inputs.geoIndex, selectedLines);
-  const addLines = (style: Omit<HaloStyle, 'innerPx'>, ids: readonly number[]): void => {
-    const parts = ids.map((id) => geo.line(id));
-    add(style, ids.reduce((max, id) => Math.max(max, extent.line(id)), 0), {
-      segments: parts.flatMap((p) => p.segments),
-      points: parts.flatMap((p) => p.points),
-    });
+  const geo = new HaloGeometry(inputs, inputs.geoIndex, new DrawnSizes(inputs, inputs.geoIndex, selectedLines));
+  const styles = haloStyles(inputs.themeColors, haloCanvas(inputs.themeColors, inputs.imagery));
+  const groups: HaloGroup[] = [];
+  const add = (style: HaloStyle, shapes: readonly HaloShape[]): void => {
+    const segments = shapes.flatMap((s) => s.segments);
+    const points = shapes.flatMap((s) => s.points);
+    if (segments.length + points.length > 0) groups.push({ segments, points, style });
   };
   /** Hover feedback of a shot / station, which a feature a move tool locked does not give. */
   const showsHover = (id: string | null, immovable: ReadonlySet<number>): boolean => {
@@ -310,37 +318,28 @@ export function buildHaloGroups(inputs: FocusHaloInputs): HaloGroup[] {
   const selectedRadius = sizes.stationSelected + SELECTED_RING_PX;
   const hoverRadius = sizes.stationHover + HOVER_RING_PX;
 
-  addLines(styles.selected, [...selectedLines]);
+  add(styles.selected, [...selectedLines].map((id) => geo.line(id)));
   // Hover: a feature that is already selected keeps the stronger halo. Lines go
   // below the single features, which would otherwise vanish in a line's gap.
   const hoveredLine = inputs.hoveredLineId === null ? null : Number(inputs.hoveredLineId);
   if (hoveredLine !== null && !selectedLines.has(hoveredLine) && !inputs.anchoredLineIds.has(hoveredLine)) {
-    addLines(styles.hover, [hoveredLine]);
+    add(styles.hover, [geo.line(hoveredLine)]);
   }
 
-  const shotWidth = shotHovers && selectedShotId === hoveredShotId ? sizes.shotHover : sizes.shotSelected;
-  add(styles.selected, extent.shot(selectedShotId, shotWidth), { segments: geo.shot(selectedShotId) });
-  const radius = stationHovers && selectedStationId === hoveredStationId ? hoverRadius : selectedRadius;
-  add(
-    { ...styles.selected, glowPx: STATION_GLOW_PX },
-    extent.station(selectedStationId, radius),
-    { points: geo.station(selectedStationId) },
-  );
-  if (shotHovers && hoveredShotId !== selectedShotId) {
-    add(styles.hover, extent.shot(hoveredShotId, sizes.shotHover), { segments: geo.shot(hoveredShotId) });
-  }
-  if (stationHovers && hoveredStationId !== selectedStationId) {
-    add(styles.hover, extent.station(hoveredStationId, hoverRadius), { points: geo.station(hoveredStationId) });
-  }
+  const bothShot = shotHovers && selectedShotId === hoveredShotId;
+  add(styles.selected, [geo.shot(selectedShotId, Math.max(sizes.shotSelected, bothShot ? sizes.shotHover : 0))]);
+  const bothStation = stationHovers && selectedStationId === hoveredStationId;
+  add({ ...styles.selected, glowPx: STATION_GLOW_PX }, [
+    geo.station(selectedStationId, bothStation ? hoverRadius : selectedRadius),
+  ]);
+  if (shotHovers && !bothShot) add(styles.hover, [geo.shot(hoveredShotId, sizes.shotHover)]);
+  if (stationHovers && !bothStation) add(styles.hover, [geo.station(hoveredStationId, hoverRadius)]);
 
   // Snap targets and dialog previews show even while stations are hidden, like
   // the marker drawn on them.
   const snapIds = new Set(inputs.highlightedStationIds);
   if (inputs.snappedStationId) snapIds.add(inputs.snappedStationId);
-  const snapRadius = sizes.stationRadius + SNAP_EXTRA_PX;
-  add(styles.snap, [...snapIds].reduce((max, id) => Math.max(max, extent.station(id, snapRadius)), 0), {
-    points: [...snapIds].flatMap((id) => geo.station(id, true)),
-  });
+  add(styles.snap, [...snapIds].map((id) => geo.station(id, sizes.stationRadius + SNAP_EXTRA_PX, true)));
   return groups;
 }
 
@@ -351,6 +350,6 @@ export function buildFocusHalo(inputs: FocusHaloInputs): FocusHaloRenderData | n
   return {
     buffers: buildFocusHaloBuffers(groups),
     dpr: inputs.dpr,
-    lightCanvas: isLightCanvas(inputs.themeColors.background),
+    canvas: haloCanvas(inputs.themeColors, inputs.imagery),
   };
 }

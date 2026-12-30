@@ -31,7 +31,7 @@ const stations: Station[] = [0, 1, 2].map((i) => ({
 type Layer = Pick<
   SurveyLayer,
   | 'setSelectedStation' | 'setSelectedShot' | 'setSelectedLine' | 'setPreviewLines' | 'setHoveredLine'
-  | 'setHoveredShot' | 'setHoveredStation' | 'setHighlightedStations' | 'applyThemeColors' | 'setShowJumps'
+  | 'setImageryVisible' | 'setHoveredShot' | 'setHoveredStation' | 'setHighlightedStations' | 'applyThemeColors' | 'setShowJumps'
 >;
 
 function makeLayer() {
@@ -52,7 +52,7 @@ function makeLayer() {
     hoveredStationId: null, hoveredShotId: null, hoveredLineId: null, hoveredSegmentLineIds: [], snappedStationId: null, highlightedStationIds: [],
     stationsVisible: true, shotsVisible: true, showJumpsCached: true, showReferenceShotsCached: true,
     anchoredLineIds: new Set(), immovableStationFeatureIds: new Set(), immovableShotFeatureIds: new Set(),
-    dragOverlayOffset: null, dragGeneration: 0, dragMovingShots: new Map(), dragMovingStationKeys: new Set(),
+    imageryVisible: false, dragOverlayOffset: null, dragGeneration: 0, dragMovingShots: new Map(), dragMovingStationKeys: new Set(),
     cachedLines: [], cachedStations: [], dragUpdateRaf: 1,
   });
   /** `[shots, stations, selection key]` of the last halo, null when empty. */
@@ -125,6 +125,17 @@ describe('SurveyLayer feeds the focus halo', () => {
     (layer as unknown as { clearDragOverlayFollow: () => void }).clearDragOverlayFollow();
     expect(setOffset).toHaveBeenLastCalledWith(0, 0);
     expect(setHalo).toHaveBeenCalledTimes(1);
+  });
+
+  it('restyles when satellite imagery goes on or off', () => {
+    const { layer, setHalo } = makeLayer();
+    const canvas = () => setHalo.mock.calls[setHalo.mock.calls.length - 1]![0]!.canvas;
+    layer.setSelectedLine(1);
+    expect(canvas()).toBe('dark');
+    layer.setImageryVisible(true);
+    expect(canvas()).toBe('imagery');
+    layer.setImageryVisible(false);
+    expect(canvas()).toBe('dark');
   });
 
   it('moves with a drag through the offset alone', () => {

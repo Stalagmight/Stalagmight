@@ -167,7 +167,7 @@ export default class SurveyLayer {
 
   private static readonly DEFAULTS = {
     station: { radius: 4, hit_area: 10, hover_radius: 6, selection_radius: 5 },
-    shot: { width: 2, hit_area: 8, hover_width: 4, selection_width: 3 },
+    shot: { width: 2, hit_area: 8, hover_width: 4, selection_width: 5 },
   };
 
   // Visual state
@@ -444,6 +444,7 @@ export default class SurveyLayer {
    *  and the state it was last built from. */
   private focusHalo: FocusHaloController | null = null;
   private focusHaloInputs: FocusHaloInputs | null = null;
+  private imageryVisible = false;
   /** Dispose for the device-pixel-ratio watcher (custom layers bake dpr). */
   private dprWatcherDispose: (() => void) | undefined;
   /** Dispose for the re-add after a style rebuild (context / worker restore). */
@@ -1634,7 +1635,9 @@ export default class SurveyLayer {
       const fid = this.parseFeatureId(hoveredShot);
       // Old behavior: no hover feedback for anchored/immovable shots.
       if (fid === null || (!this.isLineAnchored(lineIdFromKey(hoveredShot)) && !this.isShotImmovable(fid))) {
-        const f = this.shotOverlayFeature(hoveredShot, this.getShotHoverWidth());
+        // Never thinner than the selection it may also be.
+        const selectedWidth = hoveredShot === this.selectedShotId ? this.getShotSelectionWidth() : 0;
+        const f = this.shotOverlayFeature(hoveredShot, Math.max(this.getShotHoverWidth(), selectedWidth));
         if (f) features.push(f);
       }
     }
@@ -1687,7 +1690,7 @@ export default class SurveyLayer {
     if (!this.focusHalo || !hasLiveStyle(this.map)) return;
     const inputs: FocusHaloInputs = {
       geoIndex: this.geoIndex, hiddenLines: this.hiddenLines, themeColors: this.themeColors,
-      dpr: window.devicePixelRatio || 1,
+      dpr: window.devicePixelRatio || 1, imagery: this.imageryVisible,
       selectedLineId: this.selectedLineId, selectedShotId: this.selectedShotId, selectedStationId: this.selectedStationId,
       previewLineIds: this.previewLineIds, hoveredLineId: this.hoveredLineId, hoveredShotId: this.hoveredShotId, hoveredSegmentLineIds: this.hoveredSegmentLineIds,
       hoveredStationId: this.hoveredStationId, snappedStationId: this.snappedStationId, highlightedStationIds: this.highlightedStationIds,
@@ -1704,6 +1707,12 @@ export default class SurveyLayer {
     if (sameHaloInputs(this.focusHaloInputs, inputs)) return;
     this.focusHaloInputs = inputs;
     this.focusHalo.setHalo(buildFocusHalo(inputs), haloSelectionKey(inputs));
+  }
+
+  /** Satellite imagery went on or off under the survey. */
+  setImageryVisible(visible: boolean): void {
+    this.imageryVisible = visible;
+    this.syncFocusHalo();
   }
 
   /** The color context matching the last build (see features.ts helpers). */
@@ -2771,7 +2780,7 @@ export default class SurveyLayer {
       shotsVisible: this.shotsVisible,
       stationsVisible: this.stationsVisible,
       selShotWidth: this.getShotSelectionWidth(),
-      hoverShotWidth: this.getShotHoverWidth(),
+      hoverShotWidth: Math.max(this.getShotHoverWidth(), this.getShotSelectionWidth()),
       selRadius: this.getStationSelectionRadius(),
       hoverRadius: this.getStationHoverRadius(),
       hoveredShotId: this.hoveredShotId,
@@ -3858,24 +3867,11 @@ export default class SurveyLayer {
       }
 
       // Remove all sources after layers are removed
-      if (this.map.getSource(this.sourceId + '-loop-closures')) {
-        this.map.removeSource(this.sourceId + '-loop-closures');
-      }
-      if (this.map.getSource(this.sourceId + '-gas-route')) {
-        this.map.removeSource(this.sourceId + '-gas-route');
-      }
-      // Remove ghost line sources
-      if (this.map.getSource(this.sourceId + '-ghost-shots')) {
-        this.map.removeSource(this.sourceId + '-ghost-shots');
-      }
-      if (this.map.getSource(this.sourceId + '-ghost-stations')) {
-        this.map.removeSource(this.sourceId + '-ghost-stations');
-      }
-      if (this.map.getSource(this.sourceId + '-ghost-merge')) {
-        this.map.removeSource(this.sourceId + '-ghost-merge');
-      }
-      if (this.map.getSource(this.interactSourceId)) {
-        this.map.removeSource(this.interactSourceId);
+      for (const id of [
+        ...['-loop-closures', '-gas-route', '-ghost-shots', '-ghost-stations', '-ghost-merge'].map((s) => this.sourceId + s),
+        this.interactSourceId,
+      ]) {
+        if (this.map.getSource(id)) this.map.removeSource(id);
       }
     } catch {
       // Map already destroyed during unmount, cleanup not needed

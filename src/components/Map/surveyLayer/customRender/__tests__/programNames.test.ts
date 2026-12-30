@@ -252,9 +252,9 @@ describe('focusHaloLayer program name lists match the GLSL', () => {
 
   it('the scraper sees the counts the location cache is sized for', () => {
     expect(HALO_LINE_UNIFORMS.length).toBe(8);
-    expect(HALO_LINE_ATTRIBS.length).toBe(6);
+    expect(HALO_LINE_ATTRIBS.length).toBe(7);
     expect(HALO_CIRCLE_UNIFORMS.length).toBe(9);
-    expect(HALO_CIRCLE_ATTRIBS.length).toBe(3);
+    expect(HALO_CIRCLE_ATTRIBS.length).toBe(4);
   });
 });
 

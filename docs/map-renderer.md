@@ -178,12 +178,22 @@ skipping what the map does not draw; `SurveyLayer.syncFocusHalo` compares the
 inputs field by field and rebuilds the buffers only when one changed. A move drag
 is one offset uniform plus per-vertex move flags, like the drag ghost.
 
-Each group is three passes, from the outside in: accent glow, opaque casing, and a
-gap in the canvas color that the feature sits in. The glow blends with `gl.MAX` so
-overlapping joints do not add up to beads, and with `gl.MIN` on a light canvas,
-where `MAX` would show nothing. The gap is sized from what is really drawn
-(`DrawnExtent`), which the configured hover and selection sizes change. The selection's casing is `--cc-stroke-color`, the
-hover's is its accent, so they differ even in themes whose accents are alike.
+Every shot and station carries its own gap radius, taken from what is really drawn
+(`DrawnSizes`, which the configured hover and selection sizes change), so the outline
+hugs a thin stroke and swells only around a station marker. The line shader rounds the
+notch between the two (`smoothUnion`).
+
+Each group is drawn from the outside in: accent glow, accent rim (selection only),
+opaque casing, and a gap in the canvas color that the feature sits in. The glow blends
+with `gl.MAX` so overlapping joints do not add up to beads, and with `gl.MIN` on a
+light canvas, where `MAX` would show nothing. The selection's casing is
+`--cc-stroke-color`, the hover's is its accent, so they differ even in themes whose
+accents are alike.
+
+Over satellite imagery (`SurveyLayer.setImageryVisible`) the theme's canvas color says
+nothing about what is under the halo, and dark water and white sand share a view. There
+every theme uses a near-black gap and a white casing, with a dark shade (`gl.MIN`)
+under a light glow (`gl.MAX`).
 
 A new selection pulses `PULSE_COUNT` times (`focusHaloPulse.ts`) and then rests.
 Every pulse frame repaints the whole map and holds back MapLibre's `idle`, so the

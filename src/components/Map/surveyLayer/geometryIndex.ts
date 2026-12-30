@@ -612,6 +612,8 @@ export class SurveyGeometryIndex {
     isReference: boolean;
     /** Raw flags byte, so callers can resolve the exact kind (#27). */
     kindFlags: number;
+    /** Position in the line: joins station `index` to `index + 1`. */
+    index: number;
   } | null {
     if (this.hiddenLines.has(lineId)) return null;
     this.ensureBuilt();
@@ -630,6 +632,7 @@ export class SurveyGeometryIndex {
         globalIdx: shotGlobalIdx,
         isReference: isVirtualKind(shotKindFromFlags(this.data.shotFlags[shotGlobalIdx]!)),
         kindFlags: this.data.shotFlags[shotGlobalIdx]!,
+        index: i,
       };
     }
     return null;

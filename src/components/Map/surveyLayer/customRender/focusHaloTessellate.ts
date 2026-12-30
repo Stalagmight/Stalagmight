@@ -14,12 +14,20 @@ import {
 
 /** A shot of a halo; `moveA` / `moveB` = that end follows the drag offset. */
 export interface HaloSegment extends MeasureSegment {
+  /** Radius (CSS px) of the gap around the stroke. */
+  inner: number;
+  /** Radius of the gap around the station marker at either end; the outline
+   *  swells smoothly from `inner` to it. 0 = no marker is drawn there. */
+  innerA: number;
+  innerB: number;
   moveA?: boolean;
   moveB?: boolean;
 }
 
 /** A station of a halo; `move` = it follows the drag offset. */
 export interface HaloPoint extends MeasurePoint {
+  /** Radius (CSS px) of the gap around the marker. */
+  inner: number;
   move?: boolean;
 }
 
@@ -28,16 +36,17 @@ export type HaloRgb = readonly [number, number, number];
 
 /** How one group is drawn, from the inside out. Sizes are CSS px. */
 export interface HaloStyle {
-  /** Radius of the background-colored gap the feature sits in. */
-  innerPx: number;
   /** Width of the opaque casing around the gap. */
   casingPx: number;
-  /** Steady reach and strength of the glow beyond the casing. */
+  /** Width of the opaque accent rim around the casing. */
+  rimPx: number;
+  /** Steady reach and strength of the glow beyond the rim. */
   glowPx: number;
   glowAlpha: number;
   gap: HaloRgb;
   casing: HaloRgb;
-  glow: HaloRgb;
+  /** The rim and the glow. */
+  accent: HaloRgb;
   /** The arrival pulse animates this group (the selection, not the hover). */
   pulses: boolean;
 }
@@ -62,6 +71,9 @@ export interface FocusHaloBuffers {
   anchorY: number;
   line: MeasureLineBuffers;
   circle: MeasureCircleBuffers;
+  /** Per-vertex gap radii: (stroke, end A, end B) of a shot, one of a station. */
+  lineInner: Float32Array;
+  circleInner: Float32Array;
   /** Per-vertex drag flags (0 / 1), parallel to `line` / `circle`. */
   moveA: Float32Array;
   moveB: Float32Array;
@@ -72,10 +84,12 @@ export interface FocusHaloBuffers {
 const VERTS = 4;
 const INDICES = 6;
 
-function flags<T>(items: readonly T[], moves: (item: T) => boolean | undefined): Float32Array {
-  const out = new Float32Array(items.length * VERTS);
+/** `size` floats per item, repeated for each of its vertices. */
+function perVertex<T>(items: readonly T[], size: number, read: (item: T) => readonly number[]): Float32Array {
+  const out = new Float32Array(items.length * VERTS * size);
   items.forEach((item, i) => {
-    if (moves(item)) out.fill(1, i * VERTS, (i + 1) * VERTS);
+    const values = read(item);
+    for (let v = 0; v < VERTS; v++) out.set(values, (i * VERTS + v) * size);
   });
   return out;
 }
@@ -95,9 +109,11 @@ export function buildFocusHaloBuffers(groups: readonly HaloGroup[]): FocusHaloBu
   });
   return {
     ...buildMeasurePathBuffers(segments, points),
-    moveA: flags(segments, (s) => s.moveA),
-    moveB: flags(segments, (s) => s.moveB),
-    move: flags(points, (p) => p.move),
+    lineInner: perVertex(segments, 3, (s) => [s.inner, s.innerA, s.innerB]),
+    circleInner: perVertex(points, 1, (p) => [p.inner]),
+    moveA: perVertex(segments, 1, (s) => [s.moveA ? 1 : 0]),
+    moveB: perVertex(segments, 1, (s) => [s.moveB ? 1 : 0]),
+    move: perVertex(points, 1, (p) => [p.move ? 1 : 0]),
     ranges,
   };
 }

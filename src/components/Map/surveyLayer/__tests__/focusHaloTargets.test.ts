@@ -44,13 +44,13 @@ const geoIndex = new SurveyGeometryIndex(
 
 const themeColors = getMapThemeColors();
 const base: FocusHaloInputs = {
-  geoIndex, hiddenLines: new Set(), themeColors, dpr: 1,
+  geoIndex, hiddenLines: new Set(), themeColors, dpr: 1, imagery: false,
   selectedLineId: null, selectedShotId: null, selectedStationId: null, previewLineIds: [],
   hoveredLineId: null, hoveredSegmentLineIds: [], hoveredShotId: null, hoveredStationId: null, snappedStationId: null, highlightedStationIds: [],
   shotsVisible: true, stationsVisible: true, jumpsVisible: true, referencesVisible: true,
   anchoredLineIds: new Set(), immovableStationIds: new Set(), immovableShotIds: new Set(),
   dragId: null, dragMovingShots: new Map(), dragMovingStations: new Set(),
-  sizes: { shotWidth: 2, shotHover: 4, shotSelected: 3, stationRadius: 4, stationStroke: 1, stationHover: 6, stationSelected: 5 },
+  sizes: { shotWidth: 2, shotHover: 4, shotSelected: 5, stationRadius: 4, stationStroke: 1, stationHover: 6, stationSelected: 5 },
 };
 /** Per group: is it the selection, how many shots / stations it outlines. */
 const groups = (over: Partial<FocusHaloInputs>) =>
@@ -131,59 +131,73 @@ describe('halo targets', () => {
     const [after] = buildHaloGroups({ ...base, ...drag, dragId: null });
     expect(after!.segments.some((s) => s.moveA || s.moveB)).toBe(false);
   });
-
-  it('the gap clears the marker it surrounds', () => {
-    const inner = (over: Partial<FocusHaloInputs>) => buildHaloGroups({ ...base, ...over })[0]!.style.innerPx;
-    expect(inner({ selectedShotId: '1:101' })).toBeGreaterThan(5); // its end stations, radius 4 + stroke 1
-    expect(inner({ selectedShotId: '1:101', stationsVisible: false })).toBe(3);
-    expect(inner({ selectedStationId: '1:1' })).toBeGreaterThan(7.5); // 5 + the 2.5 px ring
-    expect(inner({ selectedStationId: '1:1', hoveredStationId: '1:1' })).toBeGreaterThan(10); // 6 + 4
-    expect(inner({ selectedStationId: '2:0' })).toBeGreaterThan(10); // zero datum: drawn at twice the size
-  });
 });
 
-describe('the gap with custom sizes', () => {
-  const inner = (over: Partial<FocusHaloInputs>, sizes: Partial<FocusHaloInputs['sizes']> = {}) =>
-    buildHaloGroups({ ...base, ...over, sizes: { ...base.sizes, ...sizes } }).map((g) => g.style.innerPx);
-  const GAP = 1.5;
+describe('the gap hugs what is drawn', () => {
+  const STROKE_GAP = 1.25;
+  const MARKER_GAP = 0.75;
+  const build = (over: Partial<FocusHaloInputs>, sizes: Partial<FocusHaloInputs['sizes']> = {}) =>
+    buildHaloGroups({ ...base, ...over, sizes: { ...base.sizes, ...sizes } });
+  /** The first group's first shot: drawn [half stroke, marker A, marker B]. */
+  const shotRadii = (...args: Parameters<typeof build>) => {
+    const { inner, innerA, innerB } = build(...args)[0]!.segments[0]!;
+    return [inner - STROKE_GAP, innerA && innerA - MARKER_GAP, innerB && innerB - MARKER_GAP];
+  };
+  /** Drawn marker radius of every outlined station. */
+  const markers = (...args: Parameters<typeof build>) =>
+    build(...args).flatMap((g) => g.points.map((p) => p.inner - MARKER_GAP));
 
-  it('clears a base marker larger than the focused one drawn over it', () => {
-    const big = { stationRadius: 25 }; // the survey layer still draws radius 25 + stroke 1
-    expect(inner({ selectedStationId: '1:1' }, big)).toEqual([26 + GAP]);
-    expect(inner({ hoveredStationId: '1:1' }, big)).toEqual([26 + GAP]);
-    expect(inner({ selectedShotId: '1:101' }, big)).toEqual([26 + GAP]);
-    expect(inner({ selectedStationId: '2:0' }, big)).toEqual([52 + GAP]); // zero datum
-    const thick = { shotWidth: 30, stationRadius: 1 };
-    expect(inner({ selectedShotId: '1:101' }, thick)).toEqual([15 + GAP]);
-    expect(inner({ hoveredShotId: '1:101' }, thick)).toEqual([15 + GAP]);
+  it('a shot is outlined at its stroke, and swells only at its stations', () => {
+    expect(shotRadii({ selectedLineId: '1' })).toEqual([2.5, 6.25, 6.25]); // 5 / 2; (4 + 1) * 5 / 4
+    expect(shotRadii({ hoveredLineId: '1' })).toEqual([2, 7.5, 7.5]);
+    expect(shotRadii({ selectedShotId: '1:101' })).toEqual([2.5, 5, 5]); // its line is not focused
+    expect(shotRadii({ hoveredShotId: '1:101' })).toEqual([2, 5, 5]);
+    expect(shotRadii({ selectedShotId: '1:101', stationsVisible: false })).toEqual([2.5, 0, 0]);
+    // The zero datum, at one end only, is drawn at twice the size.
+    expect(shotRadii({ selectedShotId: '2:201' })).toEqual([2.5, 10, 5]);
   });
 
-  it('takes the hover size of a selected line that is hovered too', () => {
-    const wide = { stationHover: 20 }; // markers (4 + 1) * 20 / 4
-    expect(inner({ selectedLineId: '1' }, wide)).toEqual([6.25 + GAP]);
-    expect(inner({ selectedLineId: '1', hoveredLineId: '1' }, wide)).toEqual([25 + GAP]);
-    expect(inner({ selectedLineId: '1', hoveredSegmentLineIds: ['1', '2'] }, wide)).toEqual([25 + GAP]);
-    // Hover replaces the selection size, also when it is the smaller one.
-    expect(inner({ selectedLineId: '1', hoveredLineId: '1' }, { stationHover: 4 })).toEqual([5 + GAP]);
-    // A dialog preview outlines both lines together, around the larger.
-    expect(inner({ previewLineIds: [1, 2], hoveredLineId: '2' }, wide)).toEqual([25 + GAP]);
+  it('a station is outlined around its ring', () => {
+    expect(markers({ selectedStationId: '1:1' })).toEqual([7.5]);
+    expect(markers({ selectedStationId: '1:1', hoveredStationId: '1:1' })).toEqual([10]);
+    expect(markers({ selectedStationId: '2:0' })).toEqual([10]);
+    expect(markers({ snappedStationId: '1:1', stationsVisible: false })).toEqual([11]);
+  });
+
+  it('a base size larger than the focused one drawn over it is not cut', () => {
+    const big = { stationRadius: 25 }; // the survey layer still draws radius 25 + stroke 1
+    expect(markers({ selectedStationId: '1:1' }, big)).toEqual([26]);
+    expect(markers({ hoveredStationId: '1:1' }, big)).toEqual([26]);
+    expect(shotRadii({ selectedShotId: '1:101' }, big)).toEqual([2.5, 26, 26]);
+    const thick = { shotWidth: 30 };
+    expect(shotRadii({ selectedShotId: '1:101' }, thick)).toEqual([15, 5, 5]);
+    expect(shotRadii({ hoveredShotId: '1:101' }, thick)).toEqual([15, 5, 5]);
+  });
+
+  it('a selected line that is hovered too takes the hover markers and the wider stroke', () => {
+    const both = { selectedLineId: '1', hoveredLineId: '1' };
+    expect(shotRadii(both, { stationHover: 20 })).toEqual([2.5, 25, 25]); // the hover stroke is thinner
+    expect(shotRadii(both, { shotHover: 9 })).toEqual([4.5, 7.5, 7.5]);
+    expect(shotRadii({ selectedLineId: '1', hoveredSegmentLineIds: ['1', '2'] })).toEqual([2.5, 7.5, 7.5]);
     // The selected station's own marker grows with its hovered line.
-    expect(inner({ selectedStationId: '1:1', hoveredLineId: '1' }, wide)).toEqual([25 + GAP, 25 + GAP]);
+    expect(markers({ selectedStationId: '1:1', hoveredLineId: '1' }, { stationHover: 20 })).toEqual([25]);
+  });
+
+  it('lines previewed together each keep their own size', () => {
+    const [group] = build({ previewLineIds: [1, 2], hoveredLineId: '2' });
+    expect(group!.segments.map((s) => s.innerB - MARKER_GAP)).toEqual([6.25, 6.25, 6.25, 6.25, 7.5]);
   });
 
   it('does not grow a selected feature a move tool locked when it is hovered', () => {
     const fid = (index: number) => FEATURE_ID_STRIDE + index;
     const station = { selectedStationId: '1:1', hoveredStationId: '1:1' };
-    const free = inner(station)[0]!;
-    const plain = inner({ selectedStationId: '1:1' })[0]!;
-    expect(free).toBeGreaterThan(plain);
-    expect(inner({ ...station, immovableStationIds: new Set([fid(1)]) })).toEqual([plain]);
-    expect(inner({ ...station, anchoredLineIds: new Set([1]) })).toEqual([plain]);
-
-    const shotFocus = { selectedShotId: '1:101', hoveredShotId: '1:101', stationsVisible: false };
-    expect(inner(shotFocus)).toEqual([2 + GAP]);
-    expect(inner({ ...shotFocus, immovableShotIds: new Set([fid(101)]) })).toEqual([1.5 + GAP]);
-    expect(inner({ ...shotFocus, anchoredLineIds: new Set([1]) })).toEqual([1.5 + GAP]);
+    expect(markers({ ...station, immovableStationIds: new Set([fid(1)]) })).toEqual([7.5]);
+    expect(markers({ ...station, anchoredLineIds: new Set([1]) })).toEqual([7.5]);
+    const shotFocus = { selectedShotId: '1:101', hoveredShotId: '1:101' };
+    const wide = { shotHover: 9 };
+    expect(shotRadii(shotFocus, wide)[0]).toBe(4.5);
+    expect(shotRadii({ ...shotFocus, immovableShotIds: new Set([fid(101)]) }, wide)[0]).toBe(2.5);
+    expect(shotRadii({ ...shotFocus, anchoredLineIds: new Set([1]) }, wide)[0]).toBe(2.5);
   });
 });
 
@@ -193,6 +207,7 @@ describe('halo change detection', () => {
     expect(sameHaloInputs(base, { ...base, sizes: { ...base.sizes } })).toBe(true);
     expect(sameHaloInputs(base, { ...base, hoveredShotId: '1:101' })).toBe(false);
     expect(sameHaloInputs(base, { ...base, hiddenLines: new Set() })).toBe(false);
+    expect(sameHaloInputs(base, { ...base, imagery: true })).toBe(false);
     expect(sameHaloInputs(base, { ...base, sizes: { ...base.sizes, stationRadius: 9 } })).toBe(false);
   });
 
@@ -229,8 +244,22 @@ describe('halo colors', () => {
     const colors = colorsOf(theme);
     const [hover, selected] = buildHaloGroups({ ...base, themeColors: colors, selectedShotId: '1:101', hoveredLineId: '2' });
     expect(contrast(selected!.style.casing, selected!.style.gap)).toBeGreaterThan(4.5);
-    expect(contrast(selected!.style.glow, selected!.style.gap)).toBeGreaterThan(3);
+    expect(contrast(selected!.style.accent, selected!.style.gap)).toBeGreaterThan(3);
     expect(contrast(hover!.style.casing, hover!.style.gap)).toBeGreaterThan(3);
+  });
+
+  it.each(Object.keys(themeTokens))('%s: over imagery the bands show on dark and on bright terrain', (theme) => {
+    const over = { themeColors: colorsOf(theme), imagery: true, selectedShotId: '1:101', hoveredLineId: '2' };
+    expect(buildFocusHalo({ ...base, ...over })!.canvas).toBe('imagery');
+    const [hover, selected] = buildHaloGroups({ ...base, ...over });
+    const forest = [0.1, 0.15, 0.1] as const;
+    const sand = [0.95, 0.93, 0.88] as const;
+    for (const { style } of [hover!, selected!]) {
+      expect(contrast(style.casing, forest)).toBeGreaterThan(4.5);
+      expect(contrast(style.accent, forest)).toBeGreaterThan(3);
+      expect(contrast(style.gap, sand)).toBeGreaterThan(10);
+      expect(contrast(style.casing, style.gap)).toBeGreaterThan(4.5);
+    }
   });
 
   it('knows a light canvas from a dark one', () => {
@@ -239,9 +268,9 @@ describe('halo colors', () => {
   });
 
   it('brightens a muted accent on a dark canvas and keeps a gray gray', () => {
-    const cave = haloAccent('#a89060', false);
+    const cave = haloAccent('#a89060', 'dark');
     expect(luminance(cave)).toBeGreaterThan(luminance([0xa8 / 255, 0x90 / 255, 0x60 / 255]));
-    const [r, g, b] = haloAccent('#808080', false);
+    const [r, g, b] = haloAccent('#808080', 'dark');
     expect(Math.max(r, g, b) - Math.min(r, g, b)).toBeLessThan(0.02);
   });
 });

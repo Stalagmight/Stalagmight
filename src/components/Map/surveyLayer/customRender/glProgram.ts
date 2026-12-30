@@ -122,6 +122,14 @@ export function bindVec2(gl: WebGL2RenderingContext, loc: number, buf: WebGLBuff
   gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 }
 
+/** Bind `buf` as a 3-float attribute at a cached location. */
+export function bindVec3(gl: WebGL2RenderingContext, loc: number, buf: WebGLBuffer): void {
+  if (loc < 0) return;
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0);
+}
+
 /** Bind `buf` as a single-float attribute at a cached location. */
 export function bindFloat(gl: WebGL2RenderingContext, loc: number, buf: WebGLBuffer): void {
   if (loc < 0) return;
