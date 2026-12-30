@@ -1,0 +1,104 @@
+# Ask before upgrading an older-format project
+
+Issue: #970. Status: design, decisions 1-4 made, open questions below. Code
+references are to `release/0.6.0` at `36d1409ce`.
+
+## Problem
+
+Opening a `.stalx` in the older SQLite format migrates it in memory
+(`project_load.rs:364`, the `OpenedFile::Legacy` branch). The first save,
+autosave included, rewrites the file as version 2 (`project_io.rs:452`), which
+Stalagmight 0.5 and earlier cannot open. The user is never asked. The
+conversion verifies itself, but an unexplained mismatch is only a count in the
+conversion notice (`conversion_notice.rs:160`). The pre-upgrade original is
+kept in the backups folder (`legacy_upgrade.rs:480`, `keep`), and the app never
+says so.
+
+## Decided
+
+1. **Ask at open.** An older-format project asks first: Upgrade, or Open
+   read-only. Nothing is written until the user chooses Upgrade.
+2. **An unexplained mismatch opens read-only.** The app says what differs and
+   offers "Upgrade anyway" as a separate, deliberate step.
+3. **Name the kept original**, with a way to show it.
+4. **SpeleoDB-linked projects wait.** An older-format project linked to
+   SpeleoDB opens read-only, with the reason, until SpeleoDB accepts version 2.
+
+## Behaviour by case
+
+```
+file opened                         opens as      prompt
+----------------------------------  ------------  ---------------------------------
+older format, clean conversion      read-only     Upgrade / Keep read-only
+older format, unexplained mismatch  read-only     what differs; "Upgrade anyway"
+older format, linked to SpeleoDB    read-only     why it waits; no Upgrade button
+version 2, earlier 0.6 build        (open Q2)
+version 2, newer Stalagmight        read-only     unchanged
+```
+
+## Mechanism
+
+The project opens as a normal session that is read-only until the user
+accepts. There is no decision step before the session exists.
+
+- **Why:** one install path (`commit_opened`, `project_load.rs:416`) serves
+  every caller of `read_project_file` (`project_load.rs:273`), and the
+  read-only state already blocks every edit path. The backend guards are
+  `commands.rs:335`, `undo.rs:56` and `warnings.rs:834`; the frontend gate is
+  `useEditingBlocked.ts:48-56`.
+- **Stopping the save:** `save_project` already refuses a read-only file with
+  `READ_ONLY_FILE_CODE` (`project_io.rs:393`), for manual saves and autosave
+  alike. Autosave shows `banners.autosave.readOnlyFile` (`saveFeedback.ts:236`).
+- **New read-only reason:** `ReadOnly` (`stalx_v2/decode.rs:845`) only
+  describes a newer file today. It gains a reason for "older format, awaiting
+  upgrade", carrying `{ mismatch: Option<summary>, held_by_speleodb: bool }`.
+  The refusal text at `project_io.rs:395` ("made with a newer Stalagmight")
+  becomes reason-specific.
+- **Accepting:** a new IPC command, `accept_format_upgrade { acknowledge_mismatch }`,
+  clears the reason. It refuses when the reason has a mismatch and the flag is
+  false, or when the project is held by SpeleoDB. The first save then upgrades
+  exactly as today.
+- **Prompt:** the frontend reads the reason with the existing
+  `project_read_only_reason` (`projectFileStatusActions.ts:113`) after
+  `loadProject` (`projectStore.ts:999`). It shows the dialog on open, and a
+  banner while the project stays read-only. The conversion notice
+  (`ConversionNoticeBanner.tsx:79`) supplies "what differs".
+- **Showing the original:** `revealItemInDir` (`@tauri-apps/plugin-opener`,
+  already used at `GlobalView.tsx:558`). The kept file is only written at the
+  first save (`keep`), so before that the prompt can name the backups folder,
+  not the file (open Q3).
+
+## Tests that pin the silent upgrade
+
+These change with this design. The list came from a name search, not from
+reading each test.
+
+- `c0_foundation_tests.rs:676`
+  `a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup`
+- `closed_upgrade_tests.rs:55-492` (9 tests, including the SpeleoDB copy at
+  `:347`)
+- Likely: `project_io_tests.rs:845,912`, `earlier_version2_tests.rs:263,353`,
+  `format_property_tests.rs:678-758`, `load_change_notice_tests.rs`,
+  `conversion_notice_tests.rs`, `commands/project.rs:844`
+
+## Open questions
+
+- **Q1: remember the choice?** Ask on every open of an older-format file, or
+  remember "keep read-only" per file.
+- **Q2: earlier 0.6 version 2 files.** A version 2 file from an earlier 0.6
+  build is upgraded to kept stations silently today (`upgrade_pending`,
+  `project_load.rs:350`). 0.5 can't open it either way, so the case for asking
+  is weaker. Same prompt, a notice only, or unchanged?
+- **Q3: when to keep the original.** Keep it at Upgrade, so the prompt and the
+  notice can show the exact file, or at first save, as today.
+- **Q4: the SpeleoDB signal.** The client has no server-version or format
+  handshake (`speleodb.rs:454`; the only capability is permission ordering,
+  `crates/speleodb/src/speleodb/models.rs:17`). Options: a build constant
+  flipped when the server ships, a server capability field, or a
+  minimum-client response. The SpeleoDB client owner decides this.
+
+## Out of scope
+
+- Merge and Add read sources through a private copy and never upgrade them
+  on disk (since #680; not re-checked on 0.6.0).
+- Writing version 2 files that 0.5 can read (no downgrade path).
