@@ -344,6 +344,7 @@ fn a_join_record_that_finds_no_station_id_is_dropped_and_reported() {
         &ImportRequest {
             lines: &configs,
             closures: &[],
+            gps_fixes: &[],
             file_hash: None,
             line_hashes: &[],
             updates: &[],

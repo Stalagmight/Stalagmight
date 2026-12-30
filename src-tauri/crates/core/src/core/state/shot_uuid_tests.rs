@@ -155,6 +155,7 @@ fn import_ariane_file(state: &AppState, path: &Path) {
         Vec::new(),
         VirtualShotMode::Auto,
         surface_elevation,
+        Vec::new(),
     );
     assert!(result.success, "import failed: {:?}", result.error);
 }
@@ -385,6 +386,7 @@ fn the_import_reverse_carries_each_id_with_its_own_shot() {
         Vec::new(),
         VirtualShotMode::Auto,
         None,
+        Vec::new(),
     );
     assert!(result.success, "import failed: {:?}", result.error);
     let uuids = line_uuids(&project(&state), 0);

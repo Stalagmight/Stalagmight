@@ -18,8 +18,8 @@ use crate::core::{CommandResult, ValidationWarning};
 use crate::models::survey::changeset::HistoryRefs;
 use crate::models::survey::EditContext;
 use crate::models::{
-    ClosureStrategy, ExistingShotUpdate, ImportClosure, ImportLineConfig, ImportPlacement,
-    SectionId, ShotData, StationRef,
+    ClosureStrategy, ExistingShotUpdate, ImportClosure, ImportGpsFix, ImportLineConfig,
+    ImportPlacement, SectionId, ShotData, StationRef,
 };
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -160,6 +160,7 @@ fn receipt_of(outcome: &ImportOutcome, closures_requested: u32) -> ImportReceipt
             if dropped == 1 { "was" } else { "were" }
         ));
     }
+    warnings.extend(outcome.gps_fixes.warnings());
     // What changed a station the user knows or names (RS 9): a file
     // station a join could not keep, a project station a loop closure now
     // shows as another, a letter a closure made. Then a station whose file
@@ -203,6 +204,7 @@ fn receipt_of(outcome: &ImportOutcome, closures_requested: u32) -> ImportReceipt
         // What the file lost has its own field, which the dialog shows in
         // full above the warnings: it is what the user most needs to read.
         line_problems: (!outcome.line_problems.is_empty()).then(|| outcome.line_problems.clone()),
+        gps_fixes_restored: outcome.gps_fixes.restored(),
     };
     receipt.cap_warnings();
     receipt
@@ -398,6 +400,7 @@ impl AppState {
             existing_shot_updates,
             mode,
             None,
+            Vec::new(),
             RefusedLine::SkipAndReport,
         )
     }
@@ -424,15 +427,16 @@ impl AppState {
             existing_shot_updates,
             mode,
             None,
+            Vec::new(),
             RefusedLine::FailImport,
         )
     }
 
     /// Same as [`Self::execute_import_lines`], but also merges an Ariane
     /// file's project-level entrance elevation (#431) into the project's
-    /// `surface_elevation` atomically with the import, so undo/redo covers
-    /// both. The only caller that has this value is the Ariane TML/TMLU
-    /// importer.
+    /// `surface_elevation` and sets its GPS fixes atomically with the
+    /// import, so undo/redo covers all of it. The only caller that has either
+    /// is the Ariane TML/TMLU importer.
     pub fn execute_tml_import_sections(
         &self,
         lines: Vec<ImportLineConfig>,
@@ -442,6 +446,7 @@ impl AppState {
         existing_shot_updates: Vec<ExistingShotUpdate>,
         mode: VirtualShotMode,
         surface_elevation: Option<f64>,
+        gps_fixes: Vec<ImportGpsFix>,
     ) -> CommandResult {
         self.execute_import_lines_inner(
             lines,
@@ -451,6 +456,7 @@ impl AppState {
             existing_shot_updates,
             mode,
             surface_elevation,
+            gps_fixes,
             RefusedLine::SkipAndReport,
         )
     }
@@ -464,6 +470,7 @@ impl AppState {
         existing_shot_updates: Vec<ExistingShotUpdate>,
         mode: VirtualShotMode,
         surface_elevation: Option<f64>,
+        gps_fixes: Vec<ImportGpsFix>,
         on_refused: RefusedLine,
     ) -> CommandResult {
         // Read-only edit gate (#191, D-B6), before the empty early return so
@@ -498,6 +505,7 @@ impl AppState {
         let request = ImportRequest {
             lines: &lines,
             closures: &closures,
+            gps_fixes: &gps_fixes,
             file_hash: file_hash.as_deref(),
             line_hashes: &line_hashes,
             updates: &existing_shot_updates,

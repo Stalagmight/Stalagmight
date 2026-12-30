@@ -303,6 +303,7 @@ export interface ImportReceiptWithUnanchoredCount extends ImportReceipt {
  *  - `zero_datum_created` is set (F12c): same reasoning as `unit_conversion`
  *    - naming the GPS-anchored line is a fact the toast's one-line budget
  *    has no room for, so it rides the modal too.
+ *  - `gps_fixes_restored` is set: the same, for the file's GPS fixes.
  */
 export function presentImportReceipt(
   receipt: ImportReceiptWithUnanchoredCount,
@@ -313,7 +314,8 @@ export function presentImportReceipt(
     (receipt.line_problems?.length ?? 0) > 0 ||
     isEmptyImportReceipt(receipt) ||
     receipt.unit_conversion != null ||
-    receipt.zero_datum_created != null
+    receipt.zero_datum_created != null ||
+    !!receipt.gps_fixes_restored
   ) {
     ui.openDialog('import-receipt', { receipt });
     return;

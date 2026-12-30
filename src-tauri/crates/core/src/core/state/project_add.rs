@@ -238,6 +238,7 @@ fn add_receipt(label: &str, source: &SourceProject, report: &AddReport) -> Impor
         info,
         zero_datum_created: None,
         line_problems: None,
+        gps_fixes_restored: None,
     };
     receipt.cap_warnings();
     receipt

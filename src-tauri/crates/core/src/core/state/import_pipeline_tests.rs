@@ -15,7 +15,9 @@ use crate::models::{GpsCoordinates, ShotData, ShotKind, StationId};
 use crate::parsers::tml::test_helpers::{
     parse_synthetic_tmlu, tml_shot_xml_depth, tml_shot_xml_gps, wrap_xml_with,
 };
-use crate::parsers::tml::{convert_tml_to_import_configs, parse_tml, TmlFile};
+use crate::parsers::tml::{
+    convert_tml_with_options, parse_tml, resolve_gps_fixes, TmlFile, TmlImportOptions,
+};
 use crate::parsers::walls::test_support::{convert_one, parse_srv};
 
 /// A fresh state with an empty project named `name`.
@@ -32,7 +34,7 @@ fn new_state(name: &str) -> AppState {
     state
 }
 
-/// Import `tml` (comments on shots unless `comments_on_stations`) into
+/// Import `tml` as the app's command does (comments on shots unless `comments_on_stations`) into
 /// `state` with `elevation`; returns the result.
 fn import_tml_into(
     state: &AppState,
@@ -40,8 +42,9 @@ fn import_tml_into(
     comments_on_stations: bool,
     elevation: Option<f64>,
 ) -> crate::core::CommandResult {
-    let (lines, closures, _) =
-        convert_tml_to_import_configs(tml, false, comments_on_stations).unwrap();
+    let opts = TmlImportOptions::basic(false, comments_on_stations);
+    let (lines, closures, _) = convert_tml_with_options(tml, &opts).unwrap();
+    let (gps_fixes, _) = resolve_gps_fixes(tml, &opts);
     state.execute_tml_import_sections(
         lines,
         closures,
@@ -50,6 +53,7 @@ fn import_tml_into(
         Vec::new(),
         VirtualShotMode::Auto,
         elevation,
+        gps_fixes,
     )
 }
 
@@ -654,7 +658,8 @@ fn depth_only_shots_closed_into_a_loop_do_not_fabricate_a_mismatch() {
     ]
     .join("\n");
     let tml = parse_synthetic_tmlu(&wrap_xml_with("m", 100.0, &shots));
-    let (mut lines, _, _) = convert_tml_to_import_configs(&tml, false, false).unwrap();
+    let (mut lines, _, _) =
+        convert_tml_with_options(&tml, &TmlImportOptions::basic(false, false)).unwrap();
     assert_eq!(lines.len(), 1);
     let main = &lines[0];
     assert!(
@@ -698,6 +703,7 @@ fn depth_only_shots_closed_into_a_loop_do_not_fabricate_a_mismatch() {
         Vec::new(),
         VirtualShotMode::Auto,
         Some(tml.first_start_absolute_elevation),
+        Vec::new(),
     );
     assert!(result.success, "import failed: {:?}", result.error);
     let receipt = result.import_receipt.unwrap();
@@ -1036,9 +1042,11 @@ fn tml_row_at(
 /// error, so a red test names the failure the user saw.
 fn import_tml_rows_receipt(rows: &[String]) -> (Project, crate::core::command::ImportReceipt) {
     let tml = parse_synthetic_tmlu(&wrap_xml_with("m", 0.0, &rows.join("\n")));
-    let lines_found = tml.lines.len() as u32;
-    let (lines, closures, converter_warnings) =
-        convert_tml_to_import_configs(&tml, false, false).unwrap();
+    let lines_found = tml.lines.iter().filter(|l| !l.is_closure_marker()).count() as u32;
+    let opts = TmlImportOptions::basic(false, false);
+    let (lines, closures, mut converter_warnings) = convert_tml_with_options(&tml, &opts).unwrap();
+    let (gps_fixes, fix_warnings) = resolve_gps_fixes(&tml, &opts);
+    converter_warnings.extend(fix_warnings);
     let state = new_state("Zero Length");
     let mut result = state.execute_tml_import_sections(
         lines,
@@ -1048,6 +1056,7 @@ fn import_tml_rows_receipt(rows: &[String]) -> (Project, crate::core::command::I
         Vec::new(),
         VirtualShotMode::Auto,
         None,
+        gps_fixes,
     );
     assert!(result.success, "import failed: {:?}", result.error);
     crate::core::command::decorate_receipt(
@@ -1067,6 +1076,42 @@ fn import_tml_rows_receipt(rows: &[String]) -> (Project, crate::core::command::I
 fn import_tml_rows(rows: &[String]) -> (Project, Vec<String>) {
     let (project, receipt) = import_tml_rows_receipt(rows);
     (project, receipt.warnings)
+}
+
+/// The decorated receipt of a file with a loop closure from the middle of a
+/// line and a GPS fix: neither is a line, and only the fix is a fix.
+#[test]
+fn a_receipt_counts_neither_a_loop_marker_nor_a_gps_fix_as_a_line() {
+    let at = |row: String, lat: f64, lon: f64| {
+        row.replace("<Latitude>0.0<", &format!("<Latitude>{lat}<"))
+            .replace("<Longitude>0.0<", &format!("<Longitude>{lon}<"))
+    };
+    let onto =
+        |row: String, id: i64| row.replace("<ClosureToID>-1<", &format!("<ClosureToID>{id}<"));
+    let (project, receipt) = import_tml_rows_receipt(&[
+        at(tml_row(0, -1, "START", "Main", "0.0", false), 10.0, 20.0),
+        tml_row(1, 0, "REAL", "Main", "10.0", false),
+        tml_row(2, 1, "REAL", "Main", "10.0", false),
+        tml_row(3, 2, "REAL", "Main", "10.0", false),
+        tml_row(11, 1, "REAL", "Side", "10.0", false),
+        tml_row(12, 11, "REAL", "Side", "10.0", false),
+        onto(tml_row(20, 2, "CLOSURE", "Main", "0.0", false), 12),
+        at(
+            tml_row(30, -1, "START", "Main", "0.0", false),
+            10.0,
+            20.0002,
+        ),
+        onto(tml_row(31, 2, "CLOSURE", "Main", "0.0", false), 30),
+    ]);
+    assert_eq!((receipt.lines_found, receipt.lines_imported), (2, 2));
+    assert_eq!(
+        (receipt.closures_requested, receipt.closures_created),
+        (1, 1)
+    );
+    assert_eq!(receipt.gps_fixes_restored, Some(1));
+    assert!(receipt.warnings.is_empty(), "{:?}", receipt.warnings);
+    assert_eq!(project.datums.len(), 2);
+    assert_eq!(project.closures.len(), 1);
 }
 
 fn tie_warning(warnings: &[String]) -> Option<&String> {

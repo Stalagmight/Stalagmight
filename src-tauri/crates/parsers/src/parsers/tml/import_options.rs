@@ -289,7 +289,7 @@ pub(super) struct SelectionIndex {
     /// station at the END of the shot: shot `i` of a line ends at station
     /// `i + 1`.
     pub id_to_import_loc: HashMap<i64, (u32, u32)>,
-    /// Shot ids dropped only because their line was deselected.
+    /// Shot ids of the deselected lines, excluded shots included.
     pub deselected_ids: HashSet<i64>,
 }
 
@@ -306,15 +306,17 @@ pub(super) fn build_selection_index(
             if shot.shot_type == TmlShotType::Closure {
                 continue; // CLOSURE shots are excluded from import
             }
+            if !selected {
+                // Excluded shots too: the line's deselection is why they are
+                // not imported, whatever the other toggle says.
+                deselected_ids.insert(shot.id);
+                continue;
+            }
             if !opts.include_excluded && shot.excluded {
                 continue; // Excluded shots are filtered out by default
             }
-            if selected {
-                id_to_import_loc.insert(shot.id, (si as u32, import_shot_idx + 1));
-                import_shot_idx += 1;
-            } else {
-                deselected_ids.insert(shot.id);
-            }
+            id_to_import_loc.insert(shot.id, (si as u32, import_shot_idx + 1));
+            import_shot_idx += 1;
         }
     }
     SelectionIndex {
@@ -388,6 +390,7 @@ mod tests {
             geo_coding: None,
             lines,
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         }
     }
 

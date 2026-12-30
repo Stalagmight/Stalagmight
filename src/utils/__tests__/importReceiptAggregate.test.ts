@@ -37,3 +37,11 @@ describe('aggregateImportReceipts line_problems (#814)', () => {
     expect(merged).not.toHaveProperty('line_problems');
   });
 });
+
+describe('aggregateImportReceipts gps_fixes_restored', () => {
+  it('adds the batches up, and stays absent when none restored any', () => {
+    const merged = aggregateImportReceipts([receipt({ gps_fixes_restored: 1 }), receipt(), receipt({ gps_fixes_restored: 2 })]);
+    expect(merged?.gps_fixes_restored).toBe(3);
+    expect(aggregateImportReceipts([receipt(), receipt()])).not.toHaveProperty('gps_fixes_restored');
+  });
+});

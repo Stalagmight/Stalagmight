@@ -8,7 +8,7 @@
  */
 import { useTranslation } from 'react-i18next';
 import type { TmlFile } from '../../types/commands';
-import { importableShots } from '../../utils/tmlImportStats';
+import { importableShots, isClosureMarker } from '../../utils/tmlImportStats';
 import { tmlSectionCredit } from '../../utils/tmlSectionCredit';
 import type { AggregatedPerson } from '../../utils/creditEdit';
 import { PeopleInput } from '../common/PeopleInput';
@@ -77,8 +77,11 @@ export function TmlSectionTable({
   disabled,
 }: TmlSectionTableProps) {
   const { t } = useTranslation();
-  const allSelected =
-    tmlFile.lines.length > 0 && tmlFile.lines.every((_, i) => selected.has(i));
+  // Listed under their index in the file, which is what the selection holds.
+  const listed = tmlFile.lines
+    .map((line, index) => ({ line, index }))
+    .filter(({ line }) => !isClosureMarker(line));
+  const allSelected = listed.length > 0 && listed.every(({ index }) => selected.has(index));
 
   return (
     <div className="space-y-1">
@@ -87,7 +90,7 @@ export function TmlSectionTable({
         <span data-testid="tml-selected-count">
           {t('dialogs.tmlImport.selectedCount', {
             selected: selected.size,
-            total: tmlFile.lines.length,
+            total: listed.length,
           })}
         </span>
       </div>
@@ -117,7 +120,7 @@ export function TmlSectionTable({
             </tr>
           </thead>
           <tbody>
-            {tmlFile.lines.map((line, i) => {
+            {listed.map(({ line, index: i }) => {
               const credit = tmlSectionCredit(line, includeExcluded);
               return (
               <tr

@@ -377,7 +377,7 @@ pub fn execute_tml_import(
         // `None` ⇒ the pre-#425 silent default (the file's GPS, else origin).
         root_placement,
     };
-    let (lines, closures, converter_warnings) =
+    let (lines, closures, mut converter_warnings) =
         match crate::parsers::tml::convert_tml_with_options(&tml, &opts) {
             Ok(result) => result,
             Err(e) => {
@@ -390,17 +390,21 @@ pub fn execute_tml_import(
                 return CommandResult::failure(format!("Failed to convert TML data: {e}"));
             }
         };
+    let (gps_fixes, fix_warnings) = crate::parsers::tml::resolve_gps_fixes(&tml, &opts);
+    converter_warnings.extend(fix_warnings);
     emitter.complete_phase(LoadingPhase::ImportConverting);
 
     tracing::info!(
         path = ?path,
         line_count = lines.len(),
         closure_count = closures.len(),
+        gps_fix_count = gps_fixes.len(),
         purpose = "import Ariane TML/TMLU",
         "Converted TML to import configs, executing import"
     );
 
-    let lines_found = tml.lines.len() as u32;
+    // A loop closure's marker is not a line the file has.
+    let lines_found = tml.lines.iter().filter(|l| !l.is_closure_marker()).count() as u32;
     let unit_conversion = tml_unit_conversion_note(tml.unit);
 
     // Entrance elevation (#431): `firstStartAbsoluteElevation`, already
@@ -424,6 +428,7 @@ pub fn execute_tml_import(
         Vec::new(),
         virtual_shot_mode.unwrap_or_default(),
         surface_elevation,
+        gps_fixes,
     );
     emitter.complete_phase(LoadingPhase::ImportApplyingChanges);
 
@@ -877,6 +882,7 @@ mod receipt_tests {
             info: Vec::new(),
             zero_datum_created: None,
             line_problems: None,
+            gps_fixes_restored: None,
         })
     }
 

@@ -58,7 +58,11 @@ export const exportTmlRoundtrip: Journey = {
     // importer filters them right back out. Counting them against live store
     // shots would red this journey on a closure-bearing project despite a
     // lossless export - compare survey shots only.
-    const roundLines = parsedRes.result.lines.length;
+    // One from a station part-way along a line comes back as a line of its own
+    // that holds nothing else, which is no survey line either.
+    const roundLines = parsedRes.result.lines.filter(
+      (s) => s.shots.some((shot) => shot.shot_type !== 'Closure'),
+    ).length;
     const roundShots = parsedRes.result.lines.reduce(
       (n, s) => n + s.shots.filter((shot) => shot.shot_type !== 'Closure').length,
       0,

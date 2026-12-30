@@ -327,8 +327,19 @@ fn the_fix_shape_round_trips_to_the_same_stations() {
             "every datum is written: {notes:?}"
         );
         let parsed = crate::parsers::tml::parse_tml(&path).unwrap();
-        let (configs, closures, warnings) =
-            crate::parsers::tml::convert_tml_to_import_configs(&parsed, false, true).unwrap();
+        let opts = crate::parsers::tml::TmlImportOptions::basic(false, true);
+        let (configs, closures, mut warnings) =
+            crate::parsers::tml::convert_tml_with_options(&parsed, &opts).unwrap();
+        let (fixes, fix_warnings) = crate::parsers::tml::resolve_gps_fixes(&parsed, &opts);
+        warnings.extend(fix_warnings);
+        let fixes: Vec<(String, u32, (f64, f64))> = fixes
+            .iter()
+            .map(|f| {
+                let at = f.stations[0];
+                let name = parsed.lines[at.line_index as usize].name.clone();
+                (name, at.station_index, (f.gps.latitude, f.gps.longitude))
+            })
+            .collect();
         let lines: Vec<(Option<String>, Vec<(f64, f64)>)> = configs
             .iter()
             .map(|c| {
@@ -336,11 +347,11 @@ fn the_fix_shape_round_trips_to_the_same_stations() {
                 (c.name.clone(), legs)
             })
             .collect();
-        ((lines, closures.len()), warnings)
+        ((lines, closures.len()), fixes, warnings)
     };
 
-    let (with_fixes, fix_warnings) = read_back(&three_entrance_cave(true).project);
-    let (without, plain_warnings) = read_back(&three_entrance_cave(false).project);
+    let (with_fixes, fixes, fix_warnings) = read_back(&three_entrance_cave(true).project);
+    let (without, no_fixes, plain_warnings) = read_back(&three_entrance_cave(false).project);
     assert_eq!(
         with_fixes, without,
         "the fix rows add no station and no leg"
@@ -353,18 +364,17 @@ fn the_fix_shape_round_trips_to_the_same_stations() {
             .sum::<usize>(),
         11
     );
-    // What the receipt says about the two fixes. Each tie hangs off a
-    // mid-chain row, so the parser splits it into a one-row branch that holds
-    // only the CLOSURE and is dropped empty (true of any mid-chain closure),
-    // and the tie's target, a START nothing hangs off, lands in the
-    // excluded-stations bucket. Both blame filtering that never happened;
-    // see docs/ariane-export.md.
+    // The ties are read as GPS fixes, not as loop closures or lines.
     assert!(plain_warnings.is_empty(), "{plain_warnings:?}");
+    assert!(fix_warnings.is_empty(), "{fix_warnings:?}");
+    assert!(no_fixes.is_empty(), "{no_fixes:?}");
+    // S0 is the station Main 2, which the file has once, on Main's row, and
+    // Loop goes on from Main's end, so L2 is station 4 + 2 of the joined line.
     assert_eq!(
-        fix_warnings,
+        fixes,
         [
-            "2 lines had no shots after filtering and were dropped",
-            "2 loop closures referenced excluded stations and were skipped",
+            ("Main + Loop".to_string(), 2, FIX_AT_LINE_START),
+            ("Main + Loop".to_string(), 6, FIX_MID_LINE),
         ]
     );
 }

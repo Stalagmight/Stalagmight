@@ -23,12 +23,14 @@ use crate::models::{
 use crate::parsers::geo::{is_coincident_tie_length, COINCIDENT_TIE_EPSILON_M};
 
 use azimuth::tml_azimuth_reference;
+pub use gps_ties::{resolve_gps_fixes, TmlGpsTie};
 use import_options::{build_selection_index, determine_placement, PlacementInput};
 pub use import_options::{TmlImportOptions, TmlRootPlacement};
 
 mod azimuth;
 mod decode;
 mod geo_coding;
+mod gps_ties;
 mod import_options;
 mod linearize;
 mod people;
@@ -84,6 +86,12 @@ pub struct TmlFile {
     pub geo_coding: Option<TmlGeoCoding>,
     pub lines: Vec<TmlSection>,
     pub closures: Vec<TmlClosure>,
+    /// GPS fixes tied to survey stations. For the import only, which
+    /// re-reads the file: the dialog never sees them, so they stay off the
+    /// wire. [`resolve_gps_fixes`] reads them.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub gps_ties: Vec<TmlGpsTie>,
 }
 
 /// Counts of the file-level anomalies the parser recovers from instead of
@@ -146,6 +154,19 @@ pub struct TmlSection {
     /// when a line branches mid-chain. 0.0 if the line starts from a
     /// START shot or has no parent.
     pub start_depth: f64,
+}
+
+impl TmlSection {
+    /// Whether this is no line at all but the marker of a loop closure from a
+    /// station part-way along another line: its CLOSURE row, which the
+    /// linearizer can only make a branch of its own.
+    pub fn is_closure_marker(&self) -> bool {
+        !self.shots.is_empty()
+            && self
+                .shots
+                .iter()
+                .all(|s| s.shot_type == TmlShotType::Closure)
+    }
 }
 
 /// A single survey shot.
@@ -251,6 +272,18 @@ struct RawShot {
     excluded: bool,
     latitude: f64,
     longitude: f64,
+    numbers_read: NumbersRead,
+}
+
+/// Which of a row's numbers the file really holds. A missing, malformed or
+/// non-finite one reads as 0.0 (see [`parse_f64`]), which every one of these
+/// can also be in earnest.
+#[derive(Debug, Clone, Copy)]
+struct NumbersRead {
+    length: bool,
+    depth: bool,
+    latitude: bool,
+    longitude: bool,
 }
 
 // ============================================================================
@@ -659,10 +692,17 @@ fn build_raw_shot(
             .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         latitude: parse_f64(fields, "latitude"),
         longitude: parse_f64(fields, "longitude"),
+        numbers_read: NumbersRead {
+            length: read_f64(fields, "length").is_some(),
+            depth: read_f64(fields, "depth").is_some(),
+            latitude: read_f64(fields, "latitude").is_some(),
+            longitude: read_f64(fields, "longitude").is_some(),
+        },
     })
 }
 
-fn parse_f64(fields: &HashMap<&str, String>, key: &str) -> f64 {
+/// The finite number the row holds under `key`, if it holds one.
+fn read_f64(fields: &HashMap<&str, String>, key: &str) -> Option<f64> {
     // Rust's f64 parser accepts "NaN"/"inf"/"-inf"; treat any non-finite value as
     // missing so a corrupt/hostile .tml can't seed non-finite geometry that would
     // silently poison every downstream coordinate/alignment computation.
@@ -670,15 +710,14 @@ fn parse_f64(fields: &HashMap<&str, String>, key: &str) -> f64 {
         .get(key)
         .and_then(|v| v.parse::<f64>().ok())
         .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
+}
+
+fn parse_f64(fields: &HashMap<&str, String>, key: &str) -> f64 {
+    parse_f64_default(fields, key, 0.0)
 }
 
 fn parse_f64_default(fields: &HashMap<&str, String>, key: &str, default: f64) -> f64 {
-    fields
-        .get(key)
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .unwrap_or(default)
+    read_f64(fields, key).unwrap_or(default)
 }
 
 fn parse_i64(fields: &HashMap<&str, String>, key: &str) -> Result<i64> {
@@ -895,7 +934,14 @@ fn build_lines(mut raw_shots: Vec<RawShot>) -> (Vec<TmlSection>, Vec<TmlClosure>
     let mut lines: Vec<TmlSection> = Vec::new();
 
     for (line_name, group_shots) in &line_groups {
-        let linearized = linearize_line(line_name, group_shots, &successors, &shot_by_id);
+        let mut linearized = linearize_line(line_name, group_shots, &successors, &shot_by_id);
+        // A loop closure's marker is no branch, so a line whose only "branches"
+        // are markers has not branched.
+        if linearized.iter().filter(|l| !l.is_closure_marker()).count() == 1 {
+            for line in &mut linearized {
+                line.is_branch_split = false;
+            }
+        }
         lines.extend(linearized);
     }
 
@@ -1073,11 +1119,16 @@ pub fn parse_tml(path: &Path) -> Result<TmlFile> {
         altitude: first_start_absolute_elevation,
     });
 
+    // Before the lines are built: a tie is no survey, and left in it would
+    // split a line, block a join or add a line with no shots.
+    let gps_ties = gps_ties::extract(&mut raw_shots);
+
     let (lines, closures) = build_lines(raw_shots);
 
     tracing::info!(
         lines = lines.len(),
         closures = closures.len(),
+        gps_ties = gps_ties.len(),
         unit = ?unit,
         anomalies = ?anomalies,
         "TML parsing complete"
@@ -1094,6 +1145,7 @@ pub fn parse_tml(path: &Path) -> Result<TmlFile> {
         geo_coding,
         lines,
         closures,
+        gps_ties,
     })
 }
 
@@ -1298,6 +1350,12 @@ pub fn convert_tml_with_options(
             continue;
         }
 
+        // Not a line the filter emptied: it never had a shot. Its
+        // closure is read below.
+        if line.is_closure_marker() {
+            continue;
+        }
+
         // Convert shots to ShotData, using start_depth for correct rebasing
         let shot_data = convert_shots_to_shot_data(&line.shots, line.start_depth, include_excluded);
 
@@ -1458,6 +1516,15 @@ pub fn convert_tml_with_options(
         .flat_map(|s| &s.shots)
         .map(|s| s.id)
         .collect();
+    // The rows the exclusion filter took out, so that a closure end that is
+    // simply not in the file is not blamed on it.
+    let excluded_ids: std::collections::HashSet<i64> = tml
+        .lines
+        .iter()
+        .flat_map(|s| &s.shots)
+        .filter(|s| !include_excluded && s.excluded && s.shot_type != TmlShotType::Closure)
+        .map(|s| s.id)
+        .collect();
     let entrance_ids: std::collections::HashSet<i64> = tml
         .lines
         .iter()
@@ -1473,14 +1540,39 @@ pub fn convert_tml_with_options(
     let mut closures_with_excluded_endpoints: u32 = 0;
     let mut closures_to_entrance: u32 = 0;
     let mut closures_to_deselected: u32 = 0;
+    let mut closures_to_unknown: u32 = 0;
+    // The entrances (START ids) that survey hangs off, and the ones a selected
+    // line hangs off: an entrance is on no line, so it is deselected with the
+    // last line that starts at it.
+    let starts_of = |all: bool| -> std::collections::HashSet<i64> {
+        tml.lines
+            .iter()
+            .enumerate()
+            .filter(|(si, line)| !line.is_closure_marker() && (all || opts.includes_line(*si)))
+            .map(|(_, line)| line.start_ariane_id)
+            .collect()
+    };
+    let (survey_starts, selected_starts) = (starts_of(true), starts_of(false));
+    let is_deselected = |id: &i64| {
+        deselected_ids.contains(id)
+            || entrance_ids.contains(id)
+                && survey_starts.contains(id)
+                && !selected_starts.contains(id)
+    };
     for (si, line) in tml.lines.iter().enumerate() {
         // A CLOSURE row inside a line the user deselected is not theirs to
-        // hear about: nothing at either end of it is being imported.
-        if !opts.includes_line(si) {
+        // hear about: nothing at either end of it is being imported. A closure
+        // marker is no line the user can choose, whatever the selection says of
+        // it: it goes by whether its station's line was deselected.
+        let marker = line.is_closure_marker();
+        if !marker && !opts.includes_line(si) {
             continue;
         }
         for shot in &line.shots {
             if shot.shot_type != TmlShotType::Closure || shot.closure_to_id < 0 {
+                continue;
+            }
+            if marker && is_deselected(&shot.from_id) {
                 continue;
             }
             let from = id_to_import_loc.get(&shot.from_id);
@@ -1516,12 +1608,20 @@ pub fn convert_tml_with_options(
                     "Loop closure referenced an entrance (START) station and was skipped"
                 );
                 closures_to_entrance = closures_to_entrance.saturating_add(1);
-            } else {
+            } else if excluded_ids.contains(&shot.from_id)
+                || excluded_ids.contains(&shot.closure_to_id)
+            {
                 tracing::warn!(
                     line = ?line.name,
                     "Loop closure referenced an excluded station and was skipped"
                 );
                 closures_with_excluded_endpoints += 1;
+            } else {
+                tracing::warn!(
+                    line = ?line.name,
+                    "Loop closure referenced a station that could not be found and was skipped"
+                );
+                closures_to_unknown = closures_to_unknown.saturating_add(1);
             }
         }
     }
@@ -1583,6 +1683,14 @@ pub fn convert_tml_with_options(
              {} skipped",
             plural_s(closures_to_deselected),
             was_were(closures_to_deselected)
+        ));
+    }
+    if closures_to_unknown > 0 {
+        warnings.push(format!(
+            "{closures_to_unknown} loop closure{} led to a station that could not be found in \
+             the file and {} skipped",
+            plural_s(closures_to_unknown),
+            was_were(closures_to_unknown)
         ));
     }
 
@@ -2878,6 +2986,7 @@ mod tests {
                 start_depth: 0.0,
             }],
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         };
 
         let (_, closures, warnings) = convert_tml_to_import_configs(&tml, false, false).unwrap();
@@ -3732,6 +3841,7 @@ mod tests {
             geo_coding: None,
             lines,
             closures,
+            gps_ties: Vec::new(),
         };
 
         let (configs, _, _) = convert_tml_to_import_configs(&tml, false, false)
@@ -4193,6 +4303,7 @@ mod tests {
                 },
             ],
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         };
 
         // With excluded filtered out, line "AllExcluded" has 0 shots → dropped
@@ -4279,6 +4390,7 @@ mod tests {
                 },
             ],
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         };
 
         let (configs, closures, warnings) =
@@ -4366,6 +4478,7 @@ mod tests {
                 },
             ],
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         };
 
         // Excluded filtered: branch 2 dropped, branch 1 renamed to "Gallery"
@@ -4470,6 +4583,7 @@ mod tests {
                 },
             ],
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         };
 
         let (configs, _closures, _) = convert_tml_to_import_configs(&tml, false, false).unwrap();
@@ -4599,6 +4713,7 @@ mod tests {
             geo_coding: None,
             lines,
             closures,
+            gps_ties: Vec::new(),
         };
 
         let (configs, _closures, _) = convert_tml_to_import_configs(&tml, false, false).unwrap();
@@ -4947,6 +5062,7 @@ mod tests {
                 start_depth: 0.0,
             }],
             closures: Vec::new(),
+            gps_ties: Vec::new(),
         }
     }
 

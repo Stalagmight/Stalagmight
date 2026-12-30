@@ -17,6 +17,7 @@ did not come in as it was.
    not.
 3. Where the zero datum was set. When the import set several, one per
    GPS-tagged entrance, the report names the first and adds how many more.
+   Below it, how many GPS fixes of an Ariane file were set on their stations.
 4. Warnings. Here two lines had no shots left and were not imported.
 5. **Continue to map**
 
@@ -37,8 +38,8 @@ did not come in as it was.
   step is undone, and the wizard says why.
 - The first three warnings are shown. More fold behind **View details**.
 - Everything listed has already happened. Closing the report changes nothing.
-- An Ariane file exported by Stalagmight writes each GPS fix as an extra
-  entrance. Importing it back does not restore the fixes: the report lists them
-  as lines with no shots and loop closures that were skipped.
+- An Ariane file exported by Stalagmight holds its GPS fixes too. A warning
+  says how many were not restored, and why. The usual reason is
+  **Place at the origin**: a fix would move the survey away from it.
 - Problems in the survey data itself are in the
   [Warnings panel](warnings-panel.md).

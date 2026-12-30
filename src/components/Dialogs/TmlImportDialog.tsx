@@ -35,7 +35,7 @@ import {
 import type { TmlFile, OrphanPlacementSuggestion } from '../../types/commands';
 import { setSource, trackDialogComplete } from '../../utils/telemetry';
 import type { VirtualShotMode } from '../../types/project';
-import { computeTmlImportStats } from '../../utils/tmlImportStats';
+import { computeTmlImportStats, isClosureMarker } from '../../utils/tmlImportStats';
 import { computeTmlPreviewLayout, isOfferableCoordinate } from '../../utils/tmlPreviewLayout';
 
 interface TmlImportDialogProps {
@@ -128,9 +128,10 @@ export default function TmlImportDialog({ tmlFile, filePath }: TmlImportDialogPr
 
   // Line indices (into `tmlFile.lines`) to import - same shape as the
   // Walls dialog's `selectedSurveys`. Default: everything, so the import
-  // matches prior behavior until the user unticks something.
+  // matches prior behavior until the user unticks something. The markers of
+  // loop closures are no lines, so they are neither listed nor selected.
   const allIndices = useMemo(
-    () => tmlFile.lines.map((_, i) => i),
+    () => tmlFile.lines.flatMap((line, i) => (isClosureMarker(line) ? [] : [i])),
     [tmlFile.lines]
   );
   const [selectedLines, setSelectedLines] = useState<Set<number>>(
