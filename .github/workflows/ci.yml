@@ -24,10 +24,11 @@ on:
     branches: [master, 'release/**']
     paths-ignore: ['**/*.md', 'docs/**', 'e2e-playwright/**']
 
-# Cancel superseded runs on the same ref (e.g. rapid pushes to a PR).
+# Cancel superseded runs on the same ref for PRs, but let `push` runs finish
+# so the `live` job's in-process cleanup is not killed mid-run (#671).
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -269,8 +270,19 @@ jobs:
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4 # v2.9.1
         with:
           workspaces: src-tauri
+      - name: Build SpeleoDB live API test binary (without secrets)
+        id: build-live
+        run: |
+          BIN=$(cargo test --no-run --message-format=json \
+            --manifest-path src-tauri/Cargo.toml -p stalagmight-speleodb --lib --features telemetry \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["lib"] and .profile.test == true) | .executable' \
+            | tail -n 1)
+          test -x "$BIN"
+          echo "bin=$BIN" >> "$GITHUB_OUTPUT"
+        env:
+          TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
       - name: SpeleoDB live API tests
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-speleodb --lib --features telemetry speleodb::client::tests::live_used_api_calls_with_email_and_token -- --exact --nocapture
+        run: "${{ steps.build-live.outputs.bin }}" speleodb::client::tests::live_used_api_calls_with_email_and_token --exact --nocapture
         env:
           SPELEODB_API_TEST_ENABLED: "true"
           SPELEODB_INSTANCE_URL: ${{ secrets.SPELEODB_INSTANCE_URL }}

@@ -8453,9 +8453,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               user_email: null,
               endpoint: null,
               };
-          case 'speleodb_link_status':
+          case 'speleodb_link_status': {
             // Full SpeleoLinkStatus shape (remote_state / access_denied / server_error
-            // included) so a spec that flips is_remote:true still matches the DTO.
+            // / project_id included) so a spec that flips is_remote:true still matches
+            // the generated SpeleoLinkStatus DTO.
+            const overrides = (window as unknown as Record<string, unknown>)
+              .__speleoLinkStatusOverrides as Record<string, unknown> | undefined;
             return {
               is_remote: false,
               edit_enabled: true,
@@ -8465,24 +8468,12 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               remote_state: 'unknown',
               access_denied: false,
               server_error: null,
-              // [#303] Dirty ONLY because a chain step walked this copy back to an older
-              // revision - the user has edited nothing. Every consumer composes it with
-              // has_unpushed_edits (`isUnwoundNotEdited`), and it is what makes the close
-              // and quit prompts stop calling an old copy "unpushed changes" and stop
-              // pre-focusing the push. It was missing here, so it read as `undefined`
-              // rather than false and no spec could reach the state at all - the state
-              // this whole feature is built around.
               unwound: false,
-              // [#303] The hybrid undo stack's policy fields. Full is the default, and
-              // not overridden, so the settings control renders "following the global
-              // default" - the shape a spec sees unless it overrides this.
               undo_mode: 'full',
-              undo_mode_overridden: false,
-              // A spec opts into a different link state by assigning this before the app
-              // asks; anything it carries wins over the defaults above.
-              ...((window as unknown as Record<string, unknown>)
-                .__speleoLinkStatusOverrides as Record<string, unknown> | undefined),
+              project_id: overrides?.is_remote === true ? 'remote' : null,
+              ...overrides,
             };
+          }
           case 'speleodb_list_projects':
             return [];
           // #270: local (un-pushed) state per project id, keyed by id. Nothing is
@@ -8504,9 +8495,33 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           // [#258 review] The provenance-scoped unwind. No payload, and no argument:
           // it releases whatever THIS process recorded acquiring, or nothing.
           case 'speleodb_release_lock_acquired_here':
-          case 'speleodb_project_access_at':
           case 'speleodb_release_current_lock':
             return null;
+          case 'speleodb_project_access_at': {
+            const overrides = (window as unknown as Record<string, unknown>)
+              .__speleoLinkStatusOverrides as Record<string, unknown> | undefined;
+            if (overrides?.is_remote !== true) return null;
+            const projectId =
+              typeof overrides.project_id === 'string' && overrides.project_id.length > 0
+                ? overrides.project_id
+                : 'remote';
+            return {
+              project: {
+                id: projectId,
+                name: 'Mock Remote Project',
+                permission: (overrides.permission as string | null | undefined) ?? 'READ_AND_WRITE',
+                active_mutex_user: (overrides.lock_holder as string | null | undefined) ?? null,
+                modified_date: null,
+                latest_commit_sha: null,
+              },
+              endpoint: 'https://speleodb.example',
+              verification: 'local_only',
+              release_context: {
+                project_id: projectId,
+                endpoint: 'https://speleodb.example',
+              },
+            };
+          }
           // [#303] Discard the local copy: SpeleoDB's version is open, and the lock
           // was kept or handed back as asked.
           case 'speleodb_discard_changes':

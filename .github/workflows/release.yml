@@ -105,9 +105,22 @@ jobs:
         env:
           TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
 
+      - name: Build SpeleoDB live API test binary (without secrets)
+        if: github.event_name != 'pull_request'
+        id: build-live
+        run: |
+          BIN=$(cargo test --no-run --message-format=json \
+            --manifest-path src-tauri/Cargo.toml -p stalagmight-speleodb --lib --features telemetry \
+            | jq -r 'select(.reason == "compiler-artifact" and .target.kind == ["lib"] and .profile.test == true) | .executable' \
+            | tail -n 1)
+          test -x "$BIN"
+          echo "bin=$BIN" >> "$GITHUB_OUTPUT"
+        env:
+          TELEMETRY_ENDPOINT: "https://test.invalid/v1/events"
+
       - name: SpeleoDB live API tests
         if: github.event_name != 'pull_request'
-        run: cargo test --manifest-path src-tauri/Cargo.toml -p stalagmight-speleodb --lib --features telemetry speleodb::client::tests::live_used_api_calls_with_email_and_token -- --exact --nocapture
+        run: "${{ steps.build-live.outputs.bin }}" speleodb::client::tests::live_used_api_calls_with_email_and_token --exact --nocapture
         env:
           SPELEODB_API_TEST_ENABLED: "true"
           SPELEODB_INSTANCE_URL: ${{ secrets.SPELEODB_INSTANCE_URL }}
