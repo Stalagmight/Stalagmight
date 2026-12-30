@@ -2038,6 +2038,7 @@ function MapCanvas() {
       return undefined;
     }
     let cancelled = false;
+    const reqSeq = useGasPlanStore.getState().beginReachRequest();
     invokeIpc<GasReachField | null>(
       'compute_gas_reach_field',
       {
@@ -2058,13 +2059,15 @@ function MapCanvas() {
       },
       { purpose: 'gas reachable-frontier field', fields: { origin: gasComputeGate.origin ?? 'entrance' } }
     )
-      .then((field) => { if (!cancelled) { setGasReachField(field); setGasFieldFailed(false); } })
+      .then((field) => {
+        if (!cancelled && setGasReachField(field, reqSeq)) setGasFieldFailed(false);
+      })
       .catch((e) => {
         console.warn('[gas-plan] field fetch failed', e);
         // Clear on failure (#38): mirror the distance overlay - drop the stale
         // field + flag the failure so the apply effect restores base colors
         // rather than holding the old ramp against the new gas inputs.
-        if (!cancelled) { setGasReachField(null); setGasFieldFailed(true); }
+        if (!cancelled && setGasReachField(null, reqSeq)) setGasFieldFailed(true);
       });
     return () => { cancelled = true; };
   }, [showGasPlan, gasOriginChosen, gasComputeGate, gasWaypoints, gasSegments, gasDiver, gasCylinders, gasPlanConfig, project?.modified_at, setGasReachField]);

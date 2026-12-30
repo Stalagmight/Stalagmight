@@ -515,7 +515,20 @@ interface GasPlanState {
    * explicit swim-pace speed the diver typed by hand has nothing to do with the rig.
    */
   setDpvRig: (rig: DpvRig | null) => void;
-  setReachField: (reachField: GasReachField | null) => void;
+  /** Issue a monotonic token for an in-flight `compute_gas_reach_field` request. */
+  beginReachRequest: () => number;
+  /**
+   * Store a reachability field. When `requestSeq` is passed, stale replies
+   * superseded by a newer request, `clearReachField()`, or `reset()` are
+   * discarded and this returns `false`.
+   */
+  setReachField: (reachField: GasReachField | null, requestSeq?: number) => boolean;
+  /**
+   * Drop the survey-linked reach field retainers and invalidate any in-flight
+   * `compute_gas_reach_field` request without wiping loaded dive-plan inputs
+   * or dirty baseline tracking (used on project close).
+   */
+  clearReachField: () => void;
   setPushyAck: (ack: boolean) => void;
   /** #244: mark the gas config seeded for this session (see `hydrated`). `persistedGas` is the
    *  config the seed came from; passing it makes the panel's mount order irrelevant by giving
@@ -636,6 +649,8 @@ function anchorsAreCurrent(s: GasPlanState): boolean {
  *  exactly one store). */
 let captureTimer: ReturnType<typeof setTimeout> | null = null;
 let captureInFlight: Promise<void> | null = null;
+/** Monotonic sequence for `compute_gas_reach_field` replies; bumped on start, clear, and reset. */
+let reachRequestSeq = 0;
 
 /**
  * Take an anchor for every live pin AND every baseline pin, in one call.
@@ -1102,10 +1117,23 @@ export const useGasPlanStore = create<GasPlanState>((set, get) => ({
         unresolved: routeInputFlags(s.unresolved),
       };
     }),
+  beginReachRequest: () => {
+    reachRequestSeq += 1;
+    return reachRequestSeq;
+  },
   // `lastReachField` only ever moves forward to a real field - it is never nulled here, so it
-  // survives the refetch window. `reset()` clears both, so it cannot leak across a project switch.
-  setReachField: (reachField) =>
-    set(reachField ? { reachField, lastReachField: reachField } : { reachField }),
+  // survives the refetch window. `clearReachField()` and `reset()` clear both so a closed
+  // survey's reach field is not retained and cannot leak across a project switch.
+  setReachField: (reachField, requestSeq) => {
+    if (requestSeq !== undefined && requestSeq !== reachRequestSeq) return false;
+    set(reachField ? { reachField, lastReachField: reachField } : { reachField });
+    return true;
+  },
+  clearReachField: () => {
+    reachRequestSeq += 1;
+    cancelAnchorCapture();
+    set({ reachField: null, lastReachField: null });
+  },
   setPushyAck: (pushyAck) => set({ pushyAck }),
   markHydrated: (persistedGas) =>
     set((s) => ({
@@ -1223,6 +1251,8 @@ export const useGasPlanStore = create<GasPlanState>((set, get) => ({
     set({ loadedPlanId: null, loadedPlanBaseline: null, baselineAnchors: null, baselineAnchoredPins: null }),
 
   reset: () => {
+    reachRequestSeq += 1;
+    maskedDropsCache = null;
     set(initialState());
     // After the set, not before: the subscription below re-arms the debounce on the pin change
     // this very reset just made, and a capture left armed would fire against the next project.

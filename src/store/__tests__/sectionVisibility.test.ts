@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Line } from '../../types/ipc/Line';
 import { emptySurveyData, type SurveyData } from '../../types/survey-data';
-import { computeMapHiddenLines, mapHiddenLines, revealedLineIds, selectMapSurveyView } from '../sectionVisibility';
+import { clearSectionVisibilityCache, computeMapHiddenLines, mapHiddenLines, revealedLineIds, selectMapSurveyView } from '../sectionVisibility';
 import type { Selection } from '../uiStore';
 
 const lines = [
@@ -45,6 +45,33 @@ describe('mapHiddenLines', () => {
     const hidden: Selection = { type: 'line', lineId: 1 };
     const next = mapHiddenLines(lines, { ...ui, selection: hidden, multiSelection: [hidden] });
     expect(next.key).toBe('2');
+  });
+
+  it('clearSectionVisibilityCache drops the memoized result', () => {
+    const ui = { hiddenSections: [7], selection: null, multiSelection: [] as Selection[] };
+    const first = mapHiddenLines(lines, ui);
+    clearSectionVisibilityCache();
+    const after = mapHiddenLines(lines, ui);
+    expect(after).not.toBe(first);
+    expect(after.key).toBe(first.key);
+  });
+
+  it('keeps result identity stable across interleaved line arrays on WeakMap cache hits', () => {
+    const linesA = [{ id: 1, cave_section_id: 7 }, { id: 3 }] as unknown as Line[];
+    const linesB = [{ id: 2, cave_section_id: 7 }] as unknown as Line[];
+    const ui = { hiddenSections: [7], selection: null, multiSelection: [] as Selection[] };
+
+    const resA = mapHiddenLines(linesA, ui);
+    const resB = mapHiddenLines(linesB, ui);
+    expect(resA.key).toBe('1');
+    expect(resB.key).toBe('2');
+
+    // WeakMap hit on linesA updates lastResult back to resA.
+    expect(mapHiddenLines(linesA, ui)).toBe(resA);
+    // Recomputing linesA with a new selection that does not change hidden lines
+    // must reuse resA's identity instead of allocating a fresh MapHiddenLines.
+    const other: Selection = { type: 'line', lineId: 3 };
+    expect(mapHiddenLines(linesA, { ...ui, selection: other, multiSelection: [other] })).toBe(resA);
   });
 });
 

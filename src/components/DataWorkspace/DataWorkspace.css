@@ -258,15 +258,17 @@
 }
 
 /* A row shown only because of a search match / a navigation: a dashed accent
-   edge on the gutter (the tooltip says why). */
+   edge on the gutter (the tooltip says why). Drawn as one untiled repeating
+   gradient so WebKitGTK fills it directly without creating a tiled pattern
+   promise image. */
 .dw-revealed-mark {
   position: absolute;
   top: 3px;
   bottom: 3px;
   right: 0;
   width: 2px;
-  background-image: linear-gradient(0deg, var(--cc-accent) 50%, transparent 0);
-  background-size: 2px 6px;
+  background-image: repeating-linear-gradient(180deg, transparent 0 3px, var(--cc-accent) 3px 6px);
+  background-repeat: no-repeat;
 }
 
 /* The value an edit replaced, on a row that stays only until Reapply. A long

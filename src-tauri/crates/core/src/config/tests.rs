@@ -2069,6 +2069,170 @@ fn test_default_webkit_memory_emits_no_section() {
 }
 
 #[test]
+fn test_partial_webkit_memory_strict_threshold_survives_normalize_and_roundtrip() {
+    use tempfile::tempdir;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    // Partial override setting only strict_threshold below the default
+    // conservative_threshold (0.33): conservative must default below strict so
+    // normalize() preserves the user's explicit strict_threshold.
+    Config::default().save_to_path(&path).unwrap();
+    let mut raw = std::fs::read_to_string(&path).unwrap();
+    raw.push_str("\n[webkit_memory]\nstrict_threshold = 0.30\n");
+    std::fs::write(&path, raw).unwrap();
+
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.webkit_memory.strict_threshold, 0.30);
+    assert_eq!(loaded.webkit_memory.conservative_threshold, 0.15);
+    assert_eq!(loaded.webkit_memory.kill_threshold, 0.0);
+
+    loaded.save_to_path(&path).unwrap();
+    let reloaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(reloaded.webkit_memory, loaded.webkit_memory);
+}
+
+#[test]
+fn test_partial_webkit_memory_kill_threshold_survives_normalize_and_roundtrip() {
+    use tempfile::tempdir;
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+
+    // Partial override setting only kill_threshold = 0.50 below the default
+    // strict_threshold (0.66): strict must default below kill so normalize()
+    // preserves the user's explicit kill_threshold.
+    Config::default().save_to_path(&path).unwrap();
+    let base = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(
+        &path,
+        format!("{base}\n[webkit_memory]\nkill_threshold = 0.50\n"),
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(loaded.webkit_memory.kill_threshold, 0.50);
+    assert!((loaded.webkit_memory.strict_threshold - 0.40).abs() < 1e-12);
+    assert_eq!(loaded.webkit_memory.conservative_threshold, 0.33);
+
+    loaded.save_to_path(&path).unwrap();
+    let reloaded = Config::load_from_path(&path).unwrap();
+    assert_eq!(reloaded.webkit_memory, loaded.webkit_memory);
+
+    // Lower kill_threshold (0.30) must also clamp omitted conservative below
+    // the adjusted strict threshold (0.24 -> 0.12).
+    let low_path = dir.path().join("low.toml");
+    std::fs::write(
+        &low_path,
+        format!("{base}\n[webkit_memory]\nkill_threshold = 0.30\n"),
+    )
+    .unwrap();
+    let low = Config::load_from_path(&low_path).unwrap();
+    assert_eq!(low.webkit_memory.kill_threshold, 0.30);
+    assert!((low.webkit_memory.strict_threshold - 0.24).abs() < 1e-12);
+    assert!((low.webkit_memory.conservative_threshold - 0.12).abs() < 1e-12);
+}
+
+#[test]
+fn test_explicit_inverted_webkit_memory_still_normalizes_and_empty_is_default() {
+    // Empty table yields exact default.
+    let mut empty: WebkitMemoryConfig = toml::from_str("").unwrap();
+    empty.normalize();
+    assert_eq!(empty, WebkitMemoryConfig::default());
+
+    // Fully explicit inverted ladder still resets both to defaults.
+    let mut inverted: WebkitMemoryConfig =
+        toml::from_str("conservative_threshold = 0.70\nstrict_threshold = 0.30\n").unwrap();
+    inverted.normalize();
+    assert_eq!(
+        inverted.conservative_threshold,
+        WebkitMemoryConfig::default().conservative_threshold
+    );
+    assert_eq!(
+        inverted.strict_threshold,
+        WebkitMemoryConfig::default().strict_threshold
+    );
+
+    // Fully explicit kill below strict still fails safe to 0.0.
+    let mut bad_kill: WebkitMemoryConfig =
+        toml::from_str("strict_threshold = 0.60\nkill_threshold = 0.50\n").unwrap();
+    bad_kill.normalize();
+    assert_eq!(bad_kill.strict_threshold, 0.60);
+    assert_eq!(bad_kill.kill_threshold, 0.0);
+
+    // Equal explicit pairs are rejected by WebKitGTK and must normalize away.
+    let mut eq_ladder: WebkitMemoryConfig =
+        toml::from_str("conservative_threshold = 0.50\nstrict_threshold = 0.50\n").unwrap();
+    eq_ladder.normalize();
+    assert!(eq_ladder.conservative_threshold < eq_ladder.strict_threshold);
+
+    let mut eq_kill: WebkitMemoryConfig =
+        toml::from_str("strict_threshold = 0.60\nkill_threshold = 0.60\n").unwrap();
+    eq_kill.normalize();
+    assert_eq!(eq_kill.kill_threshold, 0.0);
+}
+
+#[test]
+fn test_partial_webkit_memory_strict_inequality_for_boundary_overrides() {
+    // WebKitGTK requires strict ordering: conservative < strict < kill.
+    let mut strict_at_default_cons: WebkitMemoryConfig =
+        toml::from_str("strict_threshold = 0.33\n").unwrap();
+    strict_at_default_cons.normalize();
+    assert_eq!(strict_at_default_cons.strict_threshold, 0.33);
+    assert!(strict_at_default_cons.conservative_threshold < 0.33);
+
+    let mut kill_at_default_strict: WebkitMemoryConfig =
+        toml::from_str("kill_threshold = 0.66\n").unwrap();
+    kill_at_default_strict.normalize();
+    assert_eq!(kill_at_default_strict.kill_threshold, 0.66);
+    assert!(kill_at_default_strict.strict_threshold < 0.66);
+    assert!(
+        kill_at_default_strict.conservative_threshold < kill_at_default_strict.strict_threshold
+    );
+
+    let mut cons_and_kill: WebkitMemoryConfig =
+        toml::from_str("conservative_threshold = 0.45\nkill_threshold = 0.50\n").unwrap();
+    cons_and_kill.normalize();
+    assert_eq!(cons_and_kill.conservative_threshold, 0.45);
+    assert_eq!(cons_and_kill.kill_threshold, 0.50);
+    assert!(cons_and_kill.conservative_threshold < cons_and_kill.strict_threshold);
+    assert!(cons_and_kill.strict_threshold < cons_and_kill.kill_threshold);
+}
+
+#[test]
+fn test_legacy_pressure_defaults_upgrade_while_keeping_custom_jsc() {
+    let mut cfg: WebkitMemoryConfig = toml::from_str(
+        "enabled = true\nmemory_limit_mb = 550\nconservative_threshold = 0.25\n\
+         strict_threshold = 0.4\nkill_threshold = 0.0\npoll_interval_seconds = 1.0\n\
+         jsc_force_ram_size_mb = 1024\n",
+    )
+    .unwrap();
+    cfg.normalize();
+    assert_eq!(cfg.memory_limit_mb, 3072);
+    assert_eq!(cfg.conservative_threshold, 0.33);
+    assert_eq!(cfg.strict_threshold, 0.66);
+    assert_eq!(cfg.poll_interval_seconds, 10.0);
+    assert_eq!(cfg.jsc_force_ram_size_mb, 1024);
+
+    // Nonzero kill_threshold must never be auto-migrated: an inverted legacy
+    // kill (0.10 below 0.40) stays disabled instead of deriving strict 0.08.
+    let mut bad_kill: WebkitMemoryConfig = toml::from_str(
+        "enabled = true\nmemory_limit_mb = 550\nconservative_threshold = 0.25\n\
+         strict_threshold = 0.4\nkill_threshold = 0.1\npoll_interval_seconds = 1.0\n",
+    )
+    .unwrap();
+    bad_kill.normalize();
+    assert_eq!(bad_kill.memory_limit_mb, 550);
+    assert_eq!(bad_kill.kill_threshold, 0.0);
+
+    // Endpoints 0.0 and 1.0 are excluded for conservative/strict by WebKitGTK.
+    let mut endpoints: WebkitMemoryConfig =
+        toml::from_str("conservative_threshold = 0.0\nstrict_threshold = 1.0\n").unwrap();
+    endpoints.normalize();
+    assert_eq!(endpoints.conservative_threshold, 0.33);
+    assert_eq!(endpoints.strict_threshold, 0.66);
+}
+
+#[test]
 fn test_load_from_path_invalid_toml_errors() {
     use tempfile::tempdir;
     let dir = tempdir().unwrap();

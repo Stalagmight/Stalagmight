@@ -58,13 +58,22 @@ export function computeMapHiddenLines(
   return { ids: new Set(ids), key: ids.join(',') };
 }
 
-interface MemoInputs {
-  lines: readonly Line[] | undefined;
+interface MemoEntry {
   hiddenSections: readonly number[];
   selection: Selection | null;
   multiSelection: readonly Selection[];
+  result: MapHiddenLines;
 }
-let memo: { inputs: MemoInputs; result: MapHiddenLines } | null = null;
+// Keyed weakly on `lines` so a closed or replaced project's `Line[]` (whose
+// lazy `.shots` getters close over `SurveyData`) is never retained here.
+let memoByLines = new WeakMap<readonly Line[], MemoEntry>();
+let lastResult: MapHiddenLines = NONE;
+
+/** Drop any cached hidden-line mask (called on project close). */
+export function clearSectionVisibilityCache(): void {
+  memoByLines = new WeakMap<readonly Line[], MemoEntry>();
+  lastResult = NONE;
+}
 
 /** {@link computeMapHiddenLines} over store state, memoized on the inputs'
  *  identities and returning the previous result when the contents match, so
@@ -73,28 +82,33 @@ export function mapHiddenLines(
   lines: readonly Line[] | undefined,
   ui: { hiddenSections: readonly number[]; selection: Selection | null; multiSelection: readonly Selection[] },
 ): MapHiddenLines {
-  const inputs: MemoInputs = {
-    lines,
-    hiddenSections: ui.hiddenSections,
-    selection: ui.selection,
-    multiSelection: ui.multiSelection,
-  };
+  if (!lines || lines.length === 0) {
+    lastResult = NONE;
+    return NONE;
+  }
+  const prev = memoByLines.get(lines);
   if (
-    memo &&
-    memo.inputs.lines === inputs.lines &&
-    memo.inputs.hiddenSections === inputs.hiddenSections &&
-    memo.inputs.selection === inputs.selection &&
-    memo.inputs.multiSelection === inputs.multiSelection
+    prev &&
+    prev.hiddenSections === ui.hiddenSections &&
+    prev.selection === ui.selection &&
+    prev.multiSelection === ui.multiSelection
   ) {
-    return memo.result;
+    lastResult = prev.result;
+    return prev.result;
   }
   const next = computeMapHiddenLines(
-    lines ?? [],
+    lines,
     ui.hiddenSections,
     ui.hiddenSections.length === 0 ? new Set() : revealedLineIds(ui.selection, ui.multiSelection),
   );
-  const result = memo && memo.result.key === next.key ? memo.result : next;
-  memo = { inputs, result };
+  const result = lastResult.key === next.key ? lastResult : next;
+  lastResult = result;
+  memoByLines.set(lines, {
+    hiddenSections: ui.hiddenSections,
+    selection: ui.selection,
+    multiSelection: ui.multiSelection,
+    result,
+  });
   return result;
 }
 

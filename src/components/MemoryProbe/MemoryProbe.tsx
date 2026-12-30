@@ -22,6 +22,7 @@ import {
   estimateFeatureBytes,
   getPerfTimings,
   startLongTaskObserver,
+  stopLongTaskObserver,
   type FeatureSourceKind,
 } from '../../utils/memoryProbe';
 import { useProjectStore } from '../../store/projectStore';
@@ -104,11 +105,15 @@ export function MemoryProbe(): JSX.Element | null {
   /** Last dump result shown to the user; cleared after a few seconds. */
   const [dumpStatus, setDumpStatus] = useState<string | null>(null);
 
-  // Long-task PerformanceObserver - runs even when the probe is hidden
-  // so we capture freezes the user didn't expect.
+  // Only run the long-task / rAF frame-gap observer while the probe panel is
+  // visible; an unconditional rAF loop keeps the compositor ticking when idle.
   useEffect(() => {
+    if (!visible) return;
     startLongTaskObserver();
-  }, []);
+    return () => {
+      stopLongTaskObserver();
+    };
+  }, [visible]);
 
   // Poll backend + take frontend snapshot at a fixed interval. Stop when hidden
   // to avoid the IPC churn polluting the very thing we're measuring.

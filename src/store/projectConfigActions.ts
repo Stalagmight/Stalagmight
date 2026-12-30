@@ -1,4 +1,5 @@
 import type { StoreApi } from 'zustand';
+import { useAdjustmentReportStore } from './adjustmentReportStore';
 import { invokeIpc } from '../utils/ipc';
 import type { Config } from '../types/config';
 import type { GasConfig } from '../types/ipc.generated';
@@ -69,6 +70,7 @@ export function createProjectConfigActions(
         // lazily (the backend memo is keyed on the config, so a stale config would
         // otherwise keep rendering the old weighted solve until an unrelated edit).
         set({ stationsAdjusted: null, surveyDataAdjusted: null });
+        useAdjustmentReportStore.getState().invalidateForRefresh();
         // `gas.include_reference_legs` decides whether penetration routes through
         // reference ties, and `stats.penetration_distance` is computed inside
         // `get_project_state` - not lazily like the geometry above. Nothing else
@@ -124,6 +126,7 @@ export function createProjectConfigActions(
       // the closure-adjustment sigmas, so drop the cached adjusted geometry here too -
       // this is the shared config-replacement path that `updateConfig` doesn't use.
       takeConfig(config, { stationsAdjusted: null, surveyDataAdjusted: null });
+      useAdjustmentReportStore.getState().invalidateForRefresh();
     },
   };
 }

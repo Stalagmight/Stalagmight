@@ -161,11 +161,11 @@ mod tests {
         assert_eq!(
             env_pairs(&cfg),
             vec![
-                (LIMIT_MB, "550".to_string()),
-                (CONSERVATIVE, "0.25".to_string()),
-                (STRICT, "0.4".to_string()),
+                (LIMIT_MB, "3072".to_string()),
+                (CONSERVATIVE, "0.33".to_string()),
+                (STRICT, "0.66".to_string()),
                 (KILL, "0".to_string()),
-                (POLL, "1".to_string()),
+                (POLL, "10".to_string()),
                 // 700 MB in bytes.
                 (JSC_FORCE_RAM_SIZE, "734003200".to_string()),
             ]

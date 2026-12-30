@@ -104,6 +104,46 @@ describe('useCurrentAdjustmentReport', () => {
     expect(onFailures).toHaveBeenCalledTimes(2);
   });
 
+  it('preserves hadFailures across invalidateForRefresh so fixed CLOSURE_ADJUSTMENT_FAILED refreshes warnings', async () => {
+    const solvedA: Station[] = [];
+    const solvedB: Station[] = [];
+    const onFailures = vi.fn();
+    invokeIpc
+      .mockResolvedValueOnce(failedOne)
+      .mockResolvedValueOnce(skippedOne)
+      .mockResolvedValueOnce(skippedOne);
+
+    // Solve 1 fails -> Warnings tab gains CLOSURE_ADJUSTMENT_FAILED.
+    await useAdjustmentReportStore.getState().load(solvedA, onFailures);
+    expect(onFailures).toHaveBeenCalledTimes(1);
+    expect(useAdjustmentReportStore.getState().hadFailures).toBe(true);
+
+    // In-session refresh drops the heavy retainers but remembers hadFailures.
+    useAdjustmentReportStore.getState().invalidateForRefresh();
+    expect(useAdjustmentReportStore.getState().report).toBeNull();
+    expect(useAdjustmentReportStore.getState().forStations).toBeNull();
+    expect(useAdjustmentReportStore.getState().hadFailures).toBe(true);
+
+    // Solve 2 succeeds cleanly -> onFailures still runs to drop the stale warning.
+    await useAdjustmentReportStore.getState().load(solvedB, onFailures);
+    expect(onFailures).toHaveBeenCalledTimes(2);
+    expect(useAdjustmentReportStore.getState().hadFailures).toBe(false);
+
+    // Subsequent clean solve does not refresh warnings again.
+    await useAdjustmentReportStore.getState().load(solvedB, onFailures);
+    expect(onFailures).toHaveBeenCalledTimes(2);
+
+    // Full clear (project close/replace) resets hadFailures so the next
+    // project's clean solve does not spuriously trigger onFailures.
+    invokeIpc.mockResolvedValueOnce(failedOne).mockResolvedValueOnce(skippedOne);
+    await useAdjustmentReportStore.getState().load(solvedA, onFailures);
+    expect(onFailures).toHaveBeenCalledTimes(3);
+    useAdjustmentReportStore.getState().clear();
+    expect(useAdjustmentReportStore.getState().hadFailures).toBe(false);
+    await useAdjustmentReportStore.getState().load(solvedB, onFailures);
+    expect(onFailures).toHaveBeenCalledTimes(3);
+  });
+
   it('forgets the report when the query fails', async () => {
     const solved: Station[] = [];
     useProjectStore.setState({ stationsAdjusted: solved } as never);
