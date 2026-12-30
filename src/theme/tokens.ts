@@ -38,11 +38,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#0f3460',
     '--cc-map-ctrl-icon-filter': 'brightness(0) invert(1)',
     '--cc-map-ctrl-shadow': 'rgba(15, 52, 96, 0.3)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(22, 33, 62, 0.9)',
     // Was #0f3460 (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.36:1 on --cc-map-background, invisible. Lifted to 3.22:1 - #357 contrast
     // audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#1f6bc5',
+    '--cc-map-scale-border': '#4b8fe2',
     '--cc-map-scale-text': '#f5f5f5',
 
     // Map Visualization (see mapVizTokenNames - light and kaleido_eink override these)
@@ -167,11 +167,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#d4c5a9',
     '--cc-map-ctrl-icon-filter': 'none',
     '--cc-map-ctrl-shadow': 'rgba(0, 0, 0, 0.15)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(255, 255, 255, 0.9)',
     // Was #d4c5a9 (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.59:1 on --cc-map-background, invisible. Darkened to 3.23:1 - #357
     // contrast audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#a38651',
+    '--cc-map-scale-border': '#8f723f',
     '--cc-map-scale-text': '#1a120b',
 
     // Map Visualization - warm paper canvas, dark ink outlines
@@ -276,11 +276,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#2a2826',
     '--cc-map-ctrl-icon-filter': 'brightness(0) invert(1)',
     '--cc-map-ctrl-shadow': 'rgba(42, 40, 38, 0.3)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(23, 22, 21, 0.9)',
     // Was #2a2826 (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.32:1 on --cc-map-background, invisible. Lifted to 3.21:1 - #357 contrast
     // audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#66625d',
+    '--cc-map-scale-border': '#847f79',
     '--cc-map-scale-text': '#d5d0ca',
 
     // Map Visualization
@@ -385,11 +385,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#44475a',
     '--cc-map-ctrl-icon-filter': 'brightness(0) invert(1)',
     '--cc-map-ctrl-shadow': 'rgba(68, 71, 90, 0.3)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(33, 34, 44, 0.9)',
     // Was #44475a (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.56:1 on --cc-map-background, invisible. Lifted to 3.20:1 - #357 contrast
     // audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#717694',
+    '--cc-map-scale-border': '#868cab',
     '--cc-map-scale-text': '#f8f8f2',
 
     // Map Visualization
@@ -495,11 +495,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#3e4451',
     '--cc-map-ctrl-icon-filter': 'brightness(0) invert(1)',
     '--cc-map-ctrl-shadow': 'rgba(62, 68, 81, 0.3)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(33, 37, 43, 0.9)',
     // Was #3e4451 (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.43:1 on --cc-map-background, invisible. Lifted to 3.20:1 - #357 contrast
     // audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#6e7990',
+    '--cc-map-scale-border': '#828fa8',
     '--cc-map-scale-text': '#abb2bf',
 
     // Map Visualization
@@ -607,12 +607,12 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#d3cbb7',
     '--cc-map-ctrl-icon-filter': 'none',
     '--cc-map-ctrl-shadow': 'rgba(0, 0, 0, 0.15)',
-    '--cc-map-scale-bg': 'transparent',
-    '--cc-map-scale-border': '#d3cbb7',
+    '--cc-map-scale-bg': 'rgba(238, 232, 213, 0.9)',
+    '--cc-map-scale-border': '#5f7379',
     // Lifted from #586e75 (3.17:1 - tuned for the light panel, but this text sits
     // on the DARK map canvas this chrome-only theme inherits from :root) to
     // 4.64:1 on #1a1a2e - #357 contrast audit finding 3. Hue/saturation preserved.
-    '--cc-map-scale-text': '#6e8a92',
+    '--cc-map-scale-text': '#445960',
 
     // Opacity Variants: accent
     '--cc-accent-5': 'rgba(38, 139, 210, 0.05)',
@@ -687,12 +687,12 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#ccd0da',
     '--cc-map-ctrl-icon-filter': 'none',
     '--cc-map-ctrl-shadow': 'rgba(0, 0, 0, 0.15)',
-    '--cc-map-scale-bg': 'transparent',
-    '--cc-map-scale-border': '#ccd0da',
+    '--cc-map-scale-bg': 'rgba(230, 233, 239, 0.9)',
+    '--cc-map-scale-border': '#646880',
     // Lifted from #4c4f69 (2.14:1 - tuned for the light panel, but this text sits
     // on the DARK map canvas this chrome-only theme inherits from :root) to
     // 4.61:1 on #1a1a2e - #357 contrast audit finding 3. Hue/saturation preserved.
-    '--cc-map-scale-text': '#7f83a2',
+    '--cc-map-scale-text': '#4c4f69',
 
     // Opacity Variants: accent
     '--cc-accent-5': 'rgba(30, 102, 245, 0.05)',
@@ -768,11 +768,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#4c566a',
     '--cc-map-ctrl-icon-filter': 'brightness(0) invert(1)',
     '--cc-map-ctrl-shadow': 'rgba(76, 86, 106, 0.3)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(59, 66, 82, 0.9)',
     // Was #4c566a (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.69:1 on --cc-map-background, invisible. Lifted to 3.22:1 - #357 contrast
     // audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#74829c',
+    '--cc-map-scale-border': '#99a8c2',
     '--cc-map-scale-text': '#d8dee9',
 
     // Map Visualization
@@ -878,11 +878,11 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#313244',
     '--cc-map-ctrl-icon-filter': 'brightness(0) invert(1)',
     '--cc-map-ctrl-shadow': 'rgba(49, 50, 68, 0.3)',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': 'rgba(24, 24, 37, 0.9)',
     // Was #313244 (same as --cc-border, tuned for the panel, not the map canvas):
     // 1.30:1 on --cc-map-background, invisible. Lifted to 3.20:1 - #357 contrast
     // audit finding 2. Hue/saturation preserved.
-    '--cc-map-scale-border': '#686b91',
+    '--cc-map-scale-border': '#8185ad',
     '--cc-map-scale-text': '#cdd6f4',
 
     // Map Visualization
@@ -985,7 +985,7 @@ export const themeTokens = {
     '--cc-map-ctrl-active': '#cccccc',
     '--cc-map-ctrl-icon-filter': 'none',
     '--cc-map-ctrl-shadow': '#aaaaaa',
-    '--cc-map-scale-bg': 'transparent',
+    '--cc-map-scale-bg': '#ffffff',
     '--cc-map-scale-border': '#555555',
     '--cc-map-scale-text': '#000000',
 

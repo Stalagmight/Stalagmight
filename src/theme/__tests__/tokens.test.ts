@@ -534,38 +534,57 @@ describe('contrast audit (#357)', () => {
     }
   );
 
-  // Finding 2: --cc-map-scale-border on --cc-map-background. 3:1 is the WCAG
-  // floor for a non-text UI boundary (the "200 m" scale box border).
+  // Finding 2 & 3 (#357, #671): --cc-map-scale-bg is now a semi-opaque panel
+  // pill (--cc-panel-90) on every theme so the scale bar stays legible over
+  // both dark satellite imagery (#000000) and bright imagery/canvases (#ffffff).
   const MAP_SCALE_BORDER_FLOOR = 3;
+  const MAP_SCALE_TEXT_FLOOR = 4.5;
+
+  const scaleBgOver = (bgToken: string, backingHex: string): string => {
+    if (bgToken.startsWith('#')) return bgToken;
+    const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*(?:,\s*([0-9.]+)\s*)?\)$/.exec(bgToken);
+    if (!m) throw new Error(`Unsupported --cc-map-scale-bg value: ${bgToken}`);
+    const a = m[4] === undefined ? 1 : Number(m[4]);
+    const back = [1, 3, 5].map((i) => parseInt(backingHex.slice(i, i + 2), 16));
+    const fg = [Number(m[1]), Number(m[2]), Number(m[3])];
+    const hex = fg
+      .map((c, idx) => Math.round(a * c + (1 - a) * back[idx]!).toString(16).padStart(2, '0'))
+      .join('');
+    return `#${hex}`;
+  };
 
   it.each(ALL_THEME_NAMES)(
-    '%s: --cc-map-scale-border on its map canvas clears 3:1',
+    '%s: --cc-map-scale-border on its pill backdrop clears 3:1 over black and white',
     (theme) => {
-      const canvas = mapCanvasFor(theme);
-      const ratio = contrast(themeTokens[theme]['--cc-map-scale-border'], canvas);
-      expect(
-        ratio,
-        `${theme}: --cc-map-scale-border ${themeTokens[theme]['--cc-map-scale-border']} on ` +
-          `map canvas ${canvas} is ${ratio.toFixed(2)}:1, below 3:1`
-      ).toBeGreaterThanOrEqual(MAP_SCALE_BORDER_FLOOR);
+      const bg = themeTokens[theme]['--cc-map-scale-bg'];
+      expect(bg).toBe(themeTokens[theme]['--cc-panel-90']);
+      for (const backing of ['#000000', '#ffffff']) {
+        const effectiveBg = scaleBgOver(bg, backing);
+        const ratio = contrast(themeTokens[theme]['--cc-map-scale-border'], effectiveBg);
+        expect(
+          ratio,
+          `${theme}: --cc-map-scale-border ${themeTokens[theme]['--cc-map-scale-border']} on ` +
+            `${bg} over ${backing} (${effectiveBg}) is ${ratio.toFixed(2)}:1, below 3:1`
+        ).toBeGreaterThanOrEqual(MAP_SCALE_BORDER_FLOOR);
+      }
     }
   );
 
-  // Finding 3: --cc-map-scale-text on --cc-map-background. --cc-map-scale-bg is
-  // transparent on every theme, so this text sits directly on the map canvas -
-  // which for the chrome-only light themes is the DARK :root canvas, not their
-  // own light panel.
-  const MAP_SCALE_TEXT_FLOOR = 4.5;
-
-  it.each(ALL_THEME_NAMES)('%s: --cc-map-scale-text on its map canvas clears 4.5:1', (theme) => {
-    const canvas = mapCanvasFor(theme);
-    const ratio = contrast(themeTokens[theme]['--cc-map-scale-text'], canvas);
-    expect(
-      ratio,
-      `${theme}: --cc-map-scale-text ${themeTokens[theme]['--cc-map-scale-text']} on ` +
-        `map canvas ${canvas} is ${ratio.toFixed(2)}:1, below 4.5:1`
-    ).toBeGreaterThanOrEqual(MAP_SCALE_TEXT_FLOOR);
-  });
+  it.each(ALL_THEME_NAMES)(
+    '%s: --cc-map-scale-text on its pill backdrop clears 4.5:1 over black and white',
+    (theme) => {
+      const bg = themeTokens[theme]['--cc-map-scale-bg'];
+      for (const backing of ['#000000', '#ffffff']) {
+        const effectiveBg = scaleBgOver(bg, backing);
+        const ratio = contrast(themeTokens[theme]['--cc-map-scale-text'], effectiveBg);
+        expect(
+          ratio,
+          `${theme}: --cc-map-scale-text ${themeTokens[theme]['--cc-map-scale-text']} on ` +
+            `${bg} over ${backing} (${effectiveBg}) is ${ratio.toFixed(2)}:1, below 4.5:1`
+        ).toBeGreaterThanOrEqual(MAP_SCALE_TEXT_FLOOR);
+      }
+    }
+  );
 });
 
 /**
