@@ -3821,6 +3821,8 @@
       "warning": "Warn level",
       "clear": "Min level: readings agree",
       "keyTitle": "Errors labels",
+      "showKey": "Show error label meanings",
+      "hideKey": "Hide error label meanings",
       "key": {
         "azimuth": "azimuth in vs out",
         "inclination": "inclination in vs out",

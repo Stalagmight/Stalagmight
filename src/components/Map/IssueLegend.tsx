@@ -10,16 +10,17 @@ import { issueScoreColor } from './surveyLayer/issueColor';
 import { LENGTH_DELTA_MIN_INCLINATION_DEG, SCORE_MAX, SCORE_WARNING } from './surveyLayer/shotQuality';
 import { ISSUE_METRICS, positionToScore, scoreToPosition } from './surveyLayer/issueScale';
 import { issuePaletteFor } from './colorScale/useIssueScale';
+import { IconButton } from '../common/Button';
 import { LegendCogPopover } from './colorScale/LegendCogPopover';
 import { IssueScaleEditor } from './colorScale/IssueScaleEditor';
 
 interface IssueLegendProps {
   /** Survey Issues paints the map: show the colour ramp. */
   showRamp: boolean;
-  /** The Errors labels are on: show what their abbreviations mean. */
+  /** The Errors labels are on: offer the abbreviation key. */
   showKey: boolean;
   /** CSS selector of another bottom-left legend currently on screen (depth /
-   *  distance); the key then sits to its right instead of on top of it. */
+   *  distance / gas); the key then sits to its right instead of on top of it. */
   besideSelector?: string | null;
   /** The survey and its loop closures, for the cog's histograms. */
   surveyData?: SurveyData | null;
@@ -51,6 +52,11 @@ export function IssueLegend({
   closures = NO_CLOSURES,
 }: IssueLegendProps) {
   const gradientId = useId();
+  const keyId = useId();
+  const [keyOpen, setKeyOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (!showKey) setKeyOpen(false);
+  }, [showKey]);
   const { t } = useTranslation();
   // Re-render on theme change so text colours stay correct.
   useUIStore((s) => s.resolvedTheme);
@@ -65,10 +71,8 @@ export function IssueLegend({
   if (!showRamp && !showKey) return null;
   const theme = getMapThemeColors();
   const palette = issuePaletteFor(choice);
-  const abbrev = (key: string) => t(`map.errorLabels.abbrev.${key}`);
-  const keyRows = ISSUE_METRICS.filter((id) => !hidden.includes(id)).map(
-    (id): [string, string, string] => [id, abbrev(id), t(`map.issueLegend.key.${id}`, { degrees: LENGTH_DELTA_MIN_INCLINATION_DEG })],
-  );
+  const toggleLabel = t(keyOpen ? 'map.issueLegend.hideKey' : 'map.issueLegend.showKey');
+  const metrics = ISSUE_METRICS.filter((id) => !hidden.includes(id));
   const stops = Array.from({ length: RAMP_STOPS + 1 }, (_, k) => k / RAMP_STOPS);
 
   // End a preview the popover started (a hovered palette, a dragged handle).
@@ -82,79 +86,106 @@ export function IssueLegend({
     <div
       data-testid="issue-legend-slot"
       data-legend-slot
-      className="flex items-start gap-1"
       style={{ position: 'absolute', bottom: 50, left: 10 + left, zIndex: 1 }}
     >
       <div
         data-testid="issue-legend"
-        style={{
-          background: textHaloAlt,
-          borderRadius: 4,
-          padding: 8,
-          display: 'flex',
-          flexDirection: 'column',
-          gap: 8,
-          maxWidth: 200,
-          color: textColor,
-        }}
+        className="flex flex-col gap-1 rounded"
+        style={{ background: textHaloAlt, color: textColor, padding: showRamp ? 8 : 4, width: showRamp ? 168 : undefined }}
+        onPointerDown={(e) => e.stopPropagation()}
+        onPointerUp={(e) => e.stopPropagation()}
+        onMouseDown={(e) => e.stopPropagation()}
+        onClick={(e) => e.stopPropagation()}
+        onWheel={(e) => e.stopPropagation()}
       >
-        {showRamp && (
-          <div data-testid="issue-legend-ramp" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            <span style={{ fontSize: 11, fontWeight: 600 }}>{t('map.issueLegend.title')}</span>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <svg width="16" height={BAR_HEIGHT} role="img" aria-label={t('map.issueLegend.aria')}>
-                <defs>
-                  <linearGradient id={gradientId} x1="0%" y1="0%" x2="0%" y2="100%">
-                    {stops.map((p) => (
-                      <stop
-                        key={p}
-                        offset={`${(p * 100).toFixed(2)}%`}
-                        stopColor={issueScoreColor(theme, positionToScore(1 - p), palette)}
-                      />
-                    ))}
-                  </linearGradient>
-                </defs>
-                <rect width="16" height={BAR_HEIGHT} fill={`url(#${gradientId})`} rx="2" />
-              </svg>
-              <div style={{ position: 'relative', height: BAR_HEIGHT, minWidth: 112, fontSize: 10 }}>
-                {[
-                  [SCORE_MAX, t('map.issueLegend.error'), 'issue-legend-error'],
-                  [SCORE_WARNING, t('map.issueLegend.warning'), 'issue-legend-warning'],
-                  [0, t('map.issueLegend.clear'), 'issue-legend-clear'],
-                ].map(([score, label, testId]) => (
-                  <span
-                    key={testId as string}
-                    data-testid={testId as string}
-                    style={{
-                      position: 'absolute',
-                      left: 0,
-                      top: Math.min(Math.max(yOf(score as number) - 7, 0), BAR_HEIGHT - 14),
-                      whiteSpace: 'nowrap',
-                      textShadow: `0 1px 2px ${textHaloAlt}`,
-                    }}
-                  >
-                    {label}
+        {/* Grow up from the bottom anchor. Keep both controls at the same
+            screen coordinates, even when the key is wider than its buttons. */}
+        {showKey && (
+          <div id={keyId} hidden={!keyOpen}>
+            {keyOpen && (
+              <div data-testid="issue-legend-key" className="flex flex-col gap-0.5 pb-1 text-[10px]" style={{ width: showRamp ? undefined : 180 }}>
+                <span className="text-[11px] font-semibold">{t('map.issueLegend.keyTitle')}</span>
+                {metrics.length === 0 && <span data-testid="issue-legend-key-none">{t('map.issueLegend.allOff')}</span>}
+                {metrics.map((id) => (
+                  <span key={id} data-testid={`issue-legend-key-${id}`}>
+                    <span className="font-semibold">{t(`map.errorLabels.abbrev.${id}`)}</span>{' '}
+                    {t(`map.issueLegend.key.${id}`, { degrees: LENGTH_DELTA_MIN_INCLINATION_DEG })}
                   </span>
                 ))}
               </div>
+            )}
+          </div>
+        )}
+        <div className="flex items-center gap-1">
+          {showRamp && <span className="mr-auto text-[11px] font-semibold">{t('map.issueLegend.title')}</span>}
+          <LegendCogPopover id="issues" title={t('map.issueScale.title')} width={POPOVER_WIDTH} onClose={endPreview}>
+            {(popRef) => <IssueScaleEditor surveyData={surveyData} closures={closures} pickerPortalInto={popRef} />}
+          </LegendCogPopover>
+          {showKey && (
+            <IconButton
+              type="button"
+              size="sm"
+              icon={<span aria-hidden className="text-sm font-bold">?</span>}
+              active={keyOpen}
+              tooltip={toggleLabel}
+              aria-label={toggleLabel}
+              aria-expanded={keyOpen}
+              aria-controls={keyId}
+              data-testid="issue-legend-key-toggle"
+              onClick={(e) => {
+                // WebKit does not focus buttons on pointer clicks by default.
+                e.currentTarget.focus({ preventScroll: true });
+                setKeyOpen((open) => !open);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape' || !keyOpen) return;
+                e.preventDefault();
+                e.stopPropagation();
+                setKeyOpen(false);
+              }}
+            />
+          )}
+        </div>
+        {showRamp && (
+          <div data-testid="issue-legend-ramp" className="flex gap-1.5">
+            <svg width="16" height={BAR_HEIGHT} role="img" aria-label={t('map.issueLegend.aria')}>
+              <defs>
+                <linearGradient id={gradientId} x1="0%" y1="0%" x2="0%" y2="100%">
+                  {stops.map((p) => (
+                    <stop
+                      key={p}
+                      offset={`${(p * 100).toFixed(2)}%`}
+                      stopColor={issueScoreColor(theme, positionToScore(1 - p), palette)}
+                    />
+                  ))}
+                </linearGradient>
+              </defs>
+              <rect width="16" height={BAR_HEIGHT} fill={`url(#${gradientId})`} rx="2" />
+            </svg>
+            <div style={{ position: 'relative', height: BAR_HEIGHT, minWidth: 112, fontSize: 10 }}>
+              {[
+                [SCORE_MAX, t('map.issueLegend.error'), 'issue-legend-error'],
+                [SCORE_WARNING, t('map.issueLegend.warning'), 'issue-legend-warning'],
+                [0, t('map.issueLegend.clear'), 'issue-legend-clear'],
+              ].map(([score, label, testId]) => (
+                <span
+                  key={testId as string}
+                  data-testid={testId as string}
+                  style={{
+                    position: 'absolute',
+                    left: 0,
+                    top: Math.min(Math.max(yOf(score as number) - 7, 0), BAR_HEIGHT - 14),
+                    whiteSpace: 'nowrap',
+                    textShadow: `0 1px 2px ${textHaloAlt}`,
+                  }}
+                >
+                  {label}
+                </span>
+              ))}
             </div>
           </div>
         )}
-        {showKey && (
-          <div data-testid="issue-legend-key" style={{ display: 'flex', flexDirection: 'column', gap: 2, fontSize: 10 }}>
-            <span style={{ fontSize: 11, fontWeight: 600 }}>{t('map.issueLegend.keyTitle')}</span>
-            {keyRows.length === 0 && <span data-testid="issue-legend-key-none">{t('map.issueLegend.allOff')}</span>}
-            {keyRows.map(([id, abbr, meaning]) => (
-              <span key={id} data-testid={`issue-legend-key-${id}`}>
-                <span style={{ fontWeight: 600 }}>{abbr}</span> {meaning}
-              </span>
-            ))}
-          </div>
-        )}
       </div>
-      <LegendCogPopover id="issues" title={t('map.issueScale.title')} width={POPOVER_WIDTH} onClose={endPreview}>
-        {(popRef) => <IssueScaleEditor surveyData={surveyData} closures={closures} pickerPortalInto={popRef} />}
-      </LegendCogPopover>
     </div>
   );
 }

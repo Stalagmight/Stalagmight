@@ -32,9 +32,9 @@ describe('Survey Issues colour cog', () => {
     useColorScaleStore.getState().resetSession();
   });
 
-  it('sits beside the legend and lists every error, the first one open', () => {
+  it('sits inside the legend and lists every error, the first one open', () => {
     const popover = openCog();
-    expect(screen.getByTestId('issue-legend').contains(screen.getByTestId('issues-legend-settings-button'))).toBe(false);
+    expect(screen.getByTestId('issue-legend')).toContainElement(screen.getByTestId('issues-legend-settings-button'));
     for (const id of ['azimuth', 'inclination', 'inclinationDepth', 'length', 'closure']) {
       expect(popover.querySelector(`[data-testid=issue-scale-row-${id}]`)).not.toBeNull();
     }
@@ -55,7 +55,9 @@ describe('Survey Issues colour cog', () => {
   });
 
   it('switching an error off persists it and drops it from the legend key', async () => {
-    openCog();
+    render(<IssueLegend showRamp showKey />);
+    fireEvent.click(screen.getByTestId('issue-legend-key-toggle'));
+    fireEvent.click(screen.getByTestId('issues-legend-settings-button'));
     expect(screen.getByTestId('issue-legend-key-length')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('issue-scale-enable-length'));
     await waitFor(() => expect(paletteWrites()).toHaveLength(1));
