@@ -8,13 +8,29 @@ import type { SurveyData } from '../types/survey-data';
 /**
  * - `station`: its station 0 joins this station (by Station ID, so it still
  *   means the same station after an undo or a rename while the form is open);
+ * - `point`: joined to nothing, at a specific spot picked on the map;
  * - `center`: joined to nothing, at the middle of the map;
- * - `map`: the user picks the spot on the map next (placement mode).
+ * - `map`: the user places the finished line on the map after entering shots.
  *
  * No answer is `null`: only a project with stations asks, and nothing is
  * chosen for the user there.
  */
-export type LineStart = { kind: 'station'; stationId: number } | { kind: 'center' } | { kind: 'map' };
+export type LineStart =
+  | { kind: 'station'; stationId: number }
+  | { kind: 'point'; position: PlanPoint }
+  | { kind: 'center' }
+  | { kind: 'map' };
+
+/** Value equality for two `LineStart` answers (including `null`). */
+export function lineStartEqual(a: LineStart | null, b: LineStart | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'station' && b.kind === 'station') return a.stationId === b.stationId;
+  if (a.kind === 'point' && b.kind === 'point') {
+    return a.position.x === b.position.x && a.position.y === b.position.y;
+  }
+  return true;
+}
 
 /**
  * How far apart (metres) the depths may be before the form asks to check the

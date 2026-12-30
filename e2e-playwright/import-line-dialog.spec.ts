@@ -101,6 +101,8 @@ test.describe('New line dialog', () => {
     const create = page.getByTestId('import-line-create');
     await expect(nameInput).toHaveValue('Line 2');
     await fillShotRow(page, 0, '10');
+    await page.getByTestId('line-start-field').click();
+    await page.getByTestId('line-start-center').click();
     await expect(create).toBeEnabled();
 
     await nameInput.fill('  ');
@@ -297,7 +299,7 @@ test.describe('New line dialog', () => {
     await expect(page.getByTestId('import-line-create')).toBeDisabled();
   });
 
-  test('"Choose on the map..." hands off to map placement mode', async ({ page }) => {
+  test('"Place line on map after entering shots..." hands off to map placement mode', async ({ page }) => {
     await openImportLineDialog(page);
     await page.getByTestId('line-name-input').fill('Placement Line');
     await fillShotRow(page, 0, '10');

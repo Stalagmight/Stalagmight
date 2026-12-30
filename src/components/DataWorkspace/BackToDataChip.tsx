@@ -21,6 +21,7 @@ export function BackToDataChip({ className = SLOT }: { className?: string }) {
   const { t } = useTranslation();
   const ret = useDataWorkspaceStore((s) => s.returnToData);
   const appMode = useUIStore((s) => s.appMode);
+  const placementModeActive = useUIStore((s) => s.placementMode !== null);
   const name = useRowDisplayName(ret?.rowKey ?? null);
 
   // Leaving Survey by any other route (the mode switcher, a project switch)
@@ -35,7 +36,7 @@ export function BackToDataChip({ className = SLOT }: { className?: string }) {
     [],
   );
 
-  if (!ret || appMode !== 'survey') return null;
+  if (!ret || appMode !== 'survey' || placementModeActive) return null;
 
   const back = () => {
     const store = useDataWorkspaceStore.getState();

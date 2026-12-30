@@ -245,11 +245,12 @@ export interface PlacementModeState {
   additionalLines?: AdditionalPlacementLine[];
   /** The line is dropped and `onComplete` is still adding it to the project. */
   committing?: true;
-  /** What the line is from: the MNemo wizard (`isDmpImportUnderWay`) or New Line's form. */
+  /** What the line is from: the MNemo wizard (`isDmpImportUnderWay`), deferred
+   *  New Line placement (`new-line`), or immediate New Line start picking (`pick-start`). */
   purpose?: PlacementPurpose;
 }
 
-export type PlacementPurpose = 'dmp-import' | 'new-line';
+export type PlacementPurpose = 'dmp-import' | 'new-line' | 'pick-start';
 
 export interface Selection {
   type: 'station' | 'shot' | 'line';

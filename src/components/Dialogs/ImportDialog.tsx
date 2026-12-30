@@ -55,8 +55,8 @@ import { nextShotKind } from '../../utils/shotKind';
 import { trackDialogComplete } from '../../utils/telemetry';
 import { openDivergencePrompt } from '../../utils/divergencePrompt';
 import { LOCK_LOST_NOTICE } from '../../utils/editErrors';
-import { unjoinedStart, type LineStart } from '../../utils/newLineStart';
-import { stationIndexOf } from '../../utils/stationSearch';
+import { lineStartEqual, unjoinedStart, type LineStart } from '../../utils/newLineStart';
+import { stationById, stationByRef, stationIndexOf } from '../../utils/stationSearch';
 import { showNewLine } from '../DataWorkspace/showNewLine';
 import { TOAST_KEYS } from '../../utils/toastKeys';
 import { CreditPeopleFields } from '../common/CreditFields';
@@ -82,7 +82,13 @@ const ROW_AREA_MIN = 120;
 
 interface SavedFormState {
   name: string;
+  /** Original default name when the form first opened, so dirty tracking
+   *  survives a map-pick or placement-cancel round-trip. */
+  initialName?: string;
   people: CreditLists;
+  /** Original prefilled people when the form first opened, so dirty tracking
+   *  survives a map-pick or placement-cancel round-trip. */
+  initialPeople?: CreditLists;
   date: string;
   color: string;
   /** The full grid contents, including partially-filled rows, so a cancelled
@@ -95,6 +101,9 @@ interface SavedFormState {
   caveSectionId?: number | null;
   /** Where the line starts; absent or null while unanswered. */
   start?: LineStart | null;
+  /** Original initial start when the form first opened, so picking a start on
+   *  the map counts as an unsaved change across round-trips. */
+  initialStart?: LineStart | null;
   /** The opening of the project `start` was answered in (`projectOpenGeneration`). */
   startGeneration?: number;
 }
@@ -140,8 +149,10 @@ export default function ImportDialog() {
 
   // Form state. A line must have a name, unique in the project: a new one
   // starts as the first free `Line N`.
-  const [initialName] = useState<string>(() => restored?.name ?? nextFreeLineName(project?.lines));
-  const [name, setName] = useState<string>(initialName);
+  const [initialName] = useState<string>(
+    () => restored?.initialName ?? restored?.name ?? nextFreeLineName(project?.lines)
+  );
+  const [name, setName] = useState<string>(() => restored?.name ?? initialName);
   const [submitError, setSubmitError] = useState<string | null>(saved?.submitError ?? null);
   const nameProblem = lineNameProblem(name, project?.lines);
   // Checked here first; a refusal the backend still made is shown in the same place.
@@ -152,8 +163,10 @@ export default function ImportDialog() {
       : null;
   // Surveyors / explorers of every shot entered here, prefilled with the ones
   // the last line of this session was created or imported with.
-  const [initialPeople] = useState<CreditLists>(() => restored?.people ?? lastUsedCredit);
-  const [people, setPeople] = useState<CreditLists>(initialPeople);
+  const [initialPeople] = useState<CreditLists>(
+    () => restored?.initialPeople ?? restored?.people ?? lastUsedCredit
+  );
+  const [people, setPeople] = useState<CreditLists>(() => restored?.people ?? initialPeople);
   const [peopleTyping, setPeopleTyping] = useState(false);
   const [date, setDate] = useState<string>(restored?.date ?? '');
   // The Section the new line goes into (#327): the one Add line was started
@@ -161,27 +174,38 @@ export default function ImportDialog() {
   const [caveSectionId, setCaveSectionId] = useState<number | null>(
     restored?.caveSectionId ?? saved?.caveSectionId ?? null
   );
-  // Where it starts. The first line has nothing to join. A later one asks:
-  // Survey offers its map, where the user already is; Data offers nothing, so
-  // no line is ever joined, or left unjoined, without a word.
+  // Where it starts. The first line has nothing to join, so it defaults to the
+  // map center. Any later line starts unanswered in both Survey and Data so no
+  // line is joined, left unjoined, or deferred to placement without a choice.
   const stations = useMemo(
     () => (surveyData && surveyData.stationCount > 0 ? stationIndexOf(surveyData, project?.lines) : null),
     [surveyData, project?.lines]
   );
+  const [initialStart] = useState<LineStart | null>(() =>
+    restored?.initialStart !== undefined
+      ? restored.initialStart
+      : restored?.start !== undefined
+        ? restored.start
+        : !stations
+          ? { kind: 'center' }
+          : null
+  );
   const [chosen, setChosen] = useState<{ start: LineStart | null; generation: number }>(() => ({
-    start: restored?.start ?? (!stations ? { kind: 'center' } : fromData ? null : { kind: 'map' }),
+    start: restored?.start !== undefined ? restored.start : (!stations ? { kind: 'center' } : null),
     generation: restored?.startGeneration ?? openGeneration,
   }));
   const setStart = (next: LineStart | null) => setChosen({ start: next, generation: openGeneration });
-  // A station is an answer only while it is the one that was picked: not when
-  // it went while the form was away (an undo), and not once another copy of the
-  // project was loaded (Take the SpeleoDB version), where its Station ID can be
-  // a different station.
+  // A station or map point is an answer only while it belongs to the same open
+  // project: not when the station went away (an undo), and not once another
+  // copy of the project was loaded (Take the SpeleoDB version), where Station
+  // IDs and local coordinates can belong to a different cave.
   const start =
     chosen.start?.kind === 'station' &&
-    (chosen.generation !== openGeneration || !stations?.byId.has(chosen.start.stationId))
+    (chosen.generation !== openGeneration || !stations || !stationById(stations, chosen.start.stationId))
       ? null
-      : chosen.start;
+      : chosen.start?.kind === 'point' && chosen.generation !== openGeneration
+        ? null
+        : chosen.start;
   // The Section picker shares its row, once the project has Sections.
   const wideStart = !project?.cave_sections?.length;
   const [busy, setBusy] = useState(false);
@@ -521,6 +545,93 @@ export default function ImportDialog() {
           ? t('newSection.start.missing')
           : lineRefusal ?? '');
 
+  // The whole form, for when it has to come back (map start pick, Escape on
+  // the map, a refusal). Includes original dirty-tracking baselines so editing
+  // only the name or people still counts as dirty after a round-trip.
+  const captureFormState = (
+    nextStart: LineStart | null = start,
+    nextGeneration: number = openGeneration,
+  ): SavedFormState => ({
+    name,
+    initialName,
+    people,
+    initialPeople,
+    date,
+    color,
+    drafts,
+    nextKey: keyCounterRef.current,
+    caveSectionId,
+    start: nextStart,
+    initialStart,
+    startGeneration: nextGeneration,
+  });
+
+  // The placement step is on Survey's map: the way back goes to where the
+  // form was opened, its shots and drafts with it.
+  const reopenWith = (formState: SavedFormState, nextSubmitError?: string) => {
+    if (!useProjectStore.getState().project) return;
+    if (fromData) useUIStore.getState().setAppMode('data');
+    openDialog('import', {
+      savedFormState: formState,
+      ...(nextSubmitError ? { submitError: nextSubmitError } : {}),
+    });
+  };
+
+  // Pick a start station or point on the map right now, even with zero shots
+  // or incomplete rows (bypasses submit validation), then reopen this form.
+  const handlePickStartOnMap = (restoreStart: LineStart | null = start) => {
+    if (editingBlocked || busy) return;
+    const priorFormState = captureFormState(restoreStart, openGeneration);
+    const pickLineData: LineData = {
+      name: name.trim() || t('newSection.title'),
+      surveyor: null,
+      date: null,
+      color,
+      direction: null,
+      quality: 1.0,
+      shots: [],
+    };
+    trackDialogComplete('import');
+    closeDialog();
+    startPlacementMode(
+      pickLineData,
+      0,
+      ({ snappedToStation, position }) => {
+        const {
+          project: liveProject,
+          surveyData: liveSurveyData,
+          projectOpenGeneration: liveGen,
+        } = useProjectStore.getState();
+        if (!liveProject) return;
+        let pickedStart: LineStart;
+        if (snappedToStation) {
+          const liveIndex =
+            liveSurveyData && liveSurveyData.stationCount > 0
+              ? stationIndexOf(liveSurveyData, liveProject.lines)
+              : null;
+          const entry = liveIndex ? stationByRef(liveIndex, snappedToStation) : undefined;
+          if (!entry) {
+            const msg = t('newSection.start.stationGone');
+            showToast(msg, TOAST_KEYS.COMMAND_FAILED, 'error');
+            reopenWith(priorFormState, msg);
+            return;
+          }
+          pickedStart = { kind: 'station', stationId: entry.id };
+        } else {
+          pickedStart = { kind: 'point', position: { x: position.x, y: position.y } };
+        }
+        reopenWith({
+          ...priorFormState,
+          start: pickedStart,
+          startGeneration: liveGen,
+        });
+      },
+      () => reopenWith(priorFormState),
+      undefined,
+      'pick-start',
+    );
+  };
+
   const handleSubmit = () => {
     if (!submitAllowed) return;
     // The people and date go on every shot (a line holds none of its own).
@@ -539,25 +650,8 @@ export default function ImportDialog() {
     };
     setLastUsedCredit(people);
 
-    // The whole form, for when it has to come back (Escape on the map, a refusal).
-    const formState: SavedFormState = {
-      name,
-      people,
-      date,
-      color,
-      drafts,
-      nextKey: keyCounterRef.current,
-      caveSectionId,
-      start,
-      startGeneration: openGeneration,
-    };
-    // The placement step is on Survey's map: the way back goes to where the
-    // form was opened, its shots with it.
-    const reopen = (submitError?: string) => {
-      if (!useProjectStore.getState().project) return;
-      if (fromData) useUIStore.getState().setAppMode('data');
-      openDialog('import', { savedFormState: formState, ...(submitError ? { submitError } : {}) });
-    };
+    const formState = captureFormState();
+    const reopen = (nextSubmitError?: string) => reopenWith(formState, nextSubmitError);
     /** 'refused' when nothing was created: the form is back, or stays, with why.
      *  Null when it was created in a project that is no longer open. */
     const create = async (spot: NewLineSpot, refuse: (why: string) => void): Promise<LineId | 'refused' | null> => {
@@ -597,10 +691,12 @@ export default function ImportDialog() {
       return;
     }
 
-    const station = start.kind === 'station' ? stations?.byId.get(start.stationId) : undefined;
+    const station = start.kind === 'station' && stations ? stationById(stations, start.stationId) : undefined;
     const spot: NewLineSpot = station
       ? { join: station.ref }
-      : { at: unjoinedStart(useUIStore.getState().getMapViewportCenter(), surveyData) };
+      : start.kind === 'point'
+        ? { at: start.position }
+        : { at: unjoinedStart(useUIStore.getState().getMapViewportCenter(), surveyData) };
     setBusy(true);
     setSubmitError(null);
     // Another dialog may take the slot meanwhile (a quit prompt): then there is
@@ -655,8 +751,15 @@ export default function ImportDialog() {
   const peopleChanged = (['surveyors', 'explorers'] as const).some(
     (role) => people[role].map(personKey).join('\n') !== initialPeople[role].map(personKey).join('\n')
   );
+  const startChanged =
+    (start?.kind === 'station' || start?.kind === 'point') && !lineStartEqual(start, initialStart);
   const isDirty =
-    name !== initialName || peopleChanged || peopleTyping || date !== '' || drafts.some((d) => !isBlankDraft(d));
+    name !== initialName ||
+    peopleChanged ||
+    peopleTyping ||
+    date !== '' ||
+    startChanged ||
+    drafts.some((d) => !isBlankDraft(d));
   const peopleProps = listPeopleProps(
     people,
     (role, next) => setPeople((prev) => ({ ...prev, [role]: next(prev[role]) })),
@@ -738,6 +841,7 @@ export default function ImportDialog() {
                 setStart(next);
                 setSubmitError(null);
               }}
+              onPickOnMap={handlePickStartOnMap}
               stations={stations}
               depthIn={firstDepthIn}
               wide={wideStart}

@@ -10,6 +10,11 @@ After **Place on map...** in the [New line dialog](create-section-dialog.md), th
 new line follows the pointer. Click the map to drop it there. The [DMP import](dmp-import.md#step-5-place-the-rest-by-hand)
 uses the same mode for lines it could not connect.
 
+**Pick start on map now...** (or the crosshair button beside **Starts at** in the
+[New line dialog](create-section-dialog.md)) uses the same map picker before you
+finish entering shots: click a station or open space to fill **Starts at** and
+return to the dialog with your drafts kept.
+
 It does not need to be accurate: the line can be moved later, or anchored to
 a [zero datum](../concepts/zero-datums-and-gps-fixes.md).
 
