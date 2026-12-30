@@ -100,6 +100,7 @@ export class FocusHaloLayer implements CustomLayerInterface {
   private gpu: Record<BufferName, WebGLBuffer> | null = null;
   private disabledReason: string | null = null;
   private checkedFrames = 0;
+  private attribSlots = 0;
 
   private data: FocusHaloRenderData | null = null;
   /** `data` has not reached the GPU. Uploads wait for `render()`, where no
@@ -146,6 +147,7 @@ export class FocusHaloLayer implements CustomLayerInterface {
     this.gl = gl;
     this.disabledReason = null;
     this.checkedFrames = 0;
+    this.attribSlots = gl.getParameter(gl.MAX_VERTEX_ATTRIBS) as number;
     this.stale = true;
     this.lineBundle = linkProgramBundle(
       gl, HALO_LINE_VERTEX_SRC, HALO_LINE_FRAGMENT_SRC, HALO_LINE_UNIFORMS, HALO_LINE_ATTRIBS, '[focusHalo]',
@@ -197,6 +199,11 @@ export class FocusHaloLayer implements CustomLayerInterface {
     gl.enable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
+    // The halo is the first survey layer of a frame, so it finds the slots the
+    // last frame's layers left enabled. An edit has deleted their buffers by now,
+    // and a draw with such a slot fails with an error the next layer to look
+    // would take for its own.
+    for (let slot = 0; slot < this.attribSlots; slot++) gl.disableVertexAttribArray(slot);
     for (const range of data.buffers.ranges) this.drawGroup(gl, matrix, range, data);
     this.checkFrameError(gl);
   }

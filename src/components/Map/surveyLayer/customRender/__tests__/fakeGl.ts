@@ -60,6 +60,7 @@ export class FakeGl {
   readonly MIN = 0x8007;
   readonly MAX = 0x8008;
   readonly NO_ERROR = 0;
+  readonly MAX_VERTEX_ATTRIBS = 0x8869;
 
   drawingBufferWidth = 800;
   drawingBufferHeight = 600;
@@ -296,6 +297,11 @@ export class FakeGl {
     this.draws.push({
       count, offset, equation: this.equation, attribs: this.enabledAttribs.size, uniforms: { ...this.uniformValues },
     });
+  }
+
+  getParameter(pname: number): number {
+    this.bump('getParameter');
+    return pname === this.MAX_VERTEX_ATTRIBS ? 16 : 0;
   }
 
   equation = 0x8006;

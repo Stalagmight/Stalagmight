@@ -147,6 +147,28 @@ test.describe('Focus halo', () => {
     await settled(page);
   });
 
+  test('an edit next to a selection raises no GL error', async ({ page }) => {
+    const { lineId } = await boot(page);
+    await ui(page, 'setSelection', { type: 'line', lineId });
+    await expect.poll(async () => (await getFocusHalo(page))?.shots).toBe(3);
+    await settled(page);
+    // GL keeps an error until someone asks, and the drag preview does: it gives
+    // up its own renderer over an error an earlier layer left behind.
+    await page.evaluate(() => {
+      const w = window as unknown as HaloWindow & { __haloGlErrors__?: number[] };
+      const gl = document.querySelector<HTMLCanvasElement>('canvas.maplibregl-canvas')!.getContext('webgl2')!;
+      gl.getError();
+      w.__haloGlErrors__ = [];
+      w.__stalagmight_map__.on('render', () => w.__haloGlErrors__!.push(gl.getError()));
+    });
+    await seedProjectWithLines(page, [{ ...lineSeeds[0]!, name: 'Halo Added' }]);
+    const errors = (): Promise<number[]> =>
+      page.evaluate(() => (window as unknown as { __haloGlErrors__: number[] }).__haloGlErrors__);
+    await expect.poll(async () => (await errors()).length).toBeGreaterThan(0);
+    await expect.poll(async () => (await getDrawnGeometry(page)).shots.length).toBeGreaterThan(3);
+    expect((await errors()).filter((e) => e !== 0)).toEqual([]);
+  });
+
   test('a hover is steady from the first frame', async ({ page }) => {
     const { lineId, shotId } = await boot(page);
     await ui(page, 'setHoveredShot', { lineId, shotId });

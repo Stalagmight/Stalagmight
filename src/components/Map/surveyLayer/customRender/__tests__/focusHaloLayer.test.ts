@@ -152,6 +152,15 @@ describe('FocusHaloLayer', () => {
     expect(gl.enabledAttribs.size).toBe(0);
   });
 
+  it('does not draw with the slots another layer left enabled', () => {
+    const gl = new FakeGl();
+    const { render } = mount(gl, data([station()]));
+    // The survey layer's ten, whose buffers an edit has deleted since.
+    for (let slot = 0; slot < 10; slot++) gl.enableVertexAttribArray(slot);
+    render();
+    expect(gl.draws.map((d) => d.attribs)).toEqual([4, 4, 4, 4]);
+  });
+
   it('disables itself on a link failure or a GL error', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const broken = new FakeGl();
