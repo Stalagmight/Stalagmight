@@ -194,6 +194,16 @@ impl SetAsideSidecars {
         Ok(set_aside)
     }
 
+    /// Where the sidecar with `suffix` is parked. When it was not there to move,
+    /// where one would be if it appeared since.
+    pub(super) fn parked(&self, db: &Path, suffix: &str) -> PathBuf {
+        let original = sidecar_path(db, suffix);
+        self.moved
+            .iter()
+            .find(|(from, _)| *from == original)
+            .map_or(original, |(_, parked)| parked.clone())
+    }
+
     /// The original file is still at its name (the install failed before or
     /// while replacing it, or put it back): return its sidecars to it, so a
     /// later open recovers exactly what it would have before.

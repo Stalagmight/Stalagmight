@@ -91,6 +91,8 @@ impl Kind {
                 Step::Settled | Step::Staged | Step::Replaced => self.unfinished(),
                 Step::SidecarRemoved => self != Self::Clean,
                 Step::BackupStaged | Step::BackupKept => true,
+                // The repair's own.
+                Step::BeforeSetAside => false,
             })
             .collect()
     }

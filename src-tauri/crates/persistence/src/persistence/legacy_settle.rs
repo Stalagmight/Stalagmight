@@ -18,11 +18,14 @@
 //! the survey the app's open showed. Run it only on a copy: SQLite writes into
 //! the file it settles.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
+
+use super::legacy_copy::is_absent;
 
 /// The sidecars that can hold part of a database's committed state, as the
 /// frozen reader copies them: a `-journal` (rolled back) and a `-wal` (read
@@ -34,6 +37,57 @@ pub fn sidecar_of(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// Copy the sidecars beside `beside` to beside `copy`, at most `max_bytes`
+/// together with the `main_bytes` the file itself took. The error says why in
+/// words; `beside` and its sidecars are only read.
+///
+/// Streamed into newly created files, not `std::fs::copy`: on Windows that
+/// keeps the read-only attribute, which would stop [`settle`] from removing
+/// the copy.
+pub fn copy_sidecars(
+    beside: &Path,
+    copy: &Path,
+    main_bytes: u64,
+    max_bytes: u64,
+) -> std::result::Result<(), String> {
+    let mut remaining = max_bytes.saturating_sub(main_bytes);
+    let over_cap = |path: &Path| {
+        format!(
+            "{} is larger than {} MiB, the most Stalagmight reads",
+            path.display(),
+            max_bytes / (1024 * 1024)
+        )
+    };
+    for suffix in SIDECARS {
+        let from = sidecar_of(beside, suffix);
+        let unreadable = |e: std::io::Error| format!("could not read {}: {e}", from.display());
+        match std::fs::symlink_metadata(&from) {
+            Ok(meta) if !meta.is_file() => {
+                return Err(format!("{} is not a regular file", from.display()));
+            }
+            Ok(_) => {}
+            Err(_) if is_absent(&from) => continue,
+            Err(e) => return Err(unreadable(e)),
+        }
+        let src = std::fs::File::open(&from).map_err(unreadable)?;
+        let meta = src.metadata().map_err(unreadable)?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a regular file", from.display()));
+        }
+        if meta.len() > remaining {
+            return Err(over_cap(&from));
+        }
+        let copied = std::fs::File::create(sidecar_of(copy, suffix))
+            .and_then(|mut dst| std::io::copy(&mut src.take(remaining.saturating_add(1)), &mut dst))
+            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
+        if copied > remaining {
+            return Err(over_cap(&from));
+        }
+        remaining = remaining.saturating_sub(copied);
+    }
+    Ok(())
 }
 
 /// Fold the hot journal or the WAL beside the SQLite file `copy` into it,

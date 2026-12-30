@@ -254,24 +254,7 @@ pub(super) fn fnv1a_48_hex(bytes: &[u8]) -> String {
     format!("{:012x}", hash >> 16)
 }
 
-/// Whether `path`'s final filename component alone exceeds the OS single-component
-/// limit (255 bytes on Unix; 255 UTF-16 code units on Windows). Used to ensure
-/// `InvalidFilename` is only treated as "file cannot exist" when the basename
-/// itself is impossible, keeping `PATH_MAX` failures fail-closed.
-pub(super) fn filename_exceeds_component_limit(path: &Path) -> bool {
-    let Some(name) = path.file_name() else {
-        return false;
-    };
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt as _;
-        name.encode_wide().count() > MAX_FILENAME_BYTES
-    }
-    #[cfg(not(windows))]
-    {
-        name.as_encoded_bytes().len() > MAX_FILENAME_BYTES
-    }
-}
+pub(super) use crate::persistence::legacy_copy::filename_exceeds_component_limit;
 
 /// The name prefix of the pre-upgrade originals kept for the project file at
 /// `original`: `<stem>.<path key>.`, then the UTC stamp and `.pre-v2.stalx`.

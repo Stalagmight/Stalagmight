@@ -1848,7 +1848,7 @@ fn the_open_check_refuses_a_copy_over_the_size_cap_without_reading_it() {
 }
 
 /// Uppercase extensions (`Demo.STALX`) must agree across backup creation
-/// (`attempt_repair` and `pre_restore_path`) and discovery
+/// (`create_numbered_backup` and `pre_restore_path`) and discovery
 /// (`list_project_backups`). Injection: replacing the extension with hardcoded
 /// lowercase `"stalx.backup"` / `"stalx.pre-restore"` hides backups on
 /// case-sensitive filesystems and fails the path equality checks below.
@@ -1857,7 +1857,7 @@ fn uppercase_extension_backups_and_pre_restore_agree_with_discovery() {
     let dir = TempDir::new().unwrap();
     let project = legacy_file(dir.path(), "Demo.STALX", "Current");
 
-    let (repair_backup, _ok) = crate::persistence::recovery::attempt_repair(&project).unwrap();
+    let repair_backup = crate::persistence::recovery::create_numbered_backup(&project).unwrap();
     assert_eq!(repair_backup, dir.path().join("Demo.STALX.backup"));
 
     // A lowercase sibling backup belongs to a different exact filename on

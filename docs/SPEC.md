@@ -3639,8 +3639,8 @@ fails changes nothing:
 
 #### Attempt Repair and Export Salvageable Data
 Attempt Repair (`AppState::repair_project_file`, `core/state/project_salvage.rs`)
-always keeps the damaged original first, as the next free
-`<file>.backup[.N]`:
+keeps the damaged original, as the next free `<file>.backup[.N]`, before it
+writes; a repair that would not help writes nothing:
 
 - **Version 2**: the file is read with salvage (`stalx_v2::decode_salvage`:
   dangling references dropped, an anchorless piece given a `Placement`, a cycle
@@ -3650,19 +3650,49 @@ always keeps the damaged original first, as the next free
   at it (a managed copy is marked unpushed). Every repair is listed. A file
   nothing can rebuild is left as it is; a sound file has nothing to do. Refused
   while the file is open, or for a file made with a newer version.
-- **Legacy SQLite**: 0.6.0's repair of the database in place (REINDEX,
-  VACUUM), run only on a file the open refuses for damage. A file that opens
-  is not touched ("Nothing to repair"), nor is one this version cannot
-  convert although 0.6.0 opens it: that file is not damaged, its open reports
-  `CANNOT_CONVERT` ("This file needs converting ..., and this version cannot
-  convert it: <reason>") instead of offering this dialog, and the repair says
-  so if asked. After the repair the open is tried again: the result is
-  "succeeded" only when the project then opens; otherwise it says why it
-  still cannot be opened.
+- **Legacy SQLite**: 0.6.0's repair (REINDEX, VACUUM, quick check), run on a
+  private copy that includes the file's `-journal` / `-wal`. The copy replaces
+  the original only when the open then accepts it and the original has not
+  changed meanwhile. In every other case nothing is written, and the message
+  says why. The backup is the original with its sidecars folded in, so it opens
+  by itself. A file that opens is not touched ("Nothing to repair"), nor is one
+  this version cannot convert although 0.6.0 opens it: that file is not damaged,
+  and its open reports `CANNOT_CONVERT` ("This file needs converting ..., and
+  this version cannot convert it: <reason>") instead of offering this dialog.
 
-Export Salvageable Data writes the repaired project as version 2 JSON (with
-the counts and the repairs as warnings) for a version 2 file, and the legacy
-salvage export for a SQLite one.
+A SQLite file's schema is code: REINDEX, VACUUM and the quick check run what it
+says. So the repair runs only on a verdict (`persistence/schema_verdict.rs`)
+that the schema check finished and found nothing:
+
+| Verdict | When | Attempt Repair | Export Salvageable Data |
+|---|---|---|---|
+| Clean | the check found only what the app creates | runs | runs |
+| Hostile | it found something else, or an entry it cannot read in a sound file | refused | refused, nothing read |
+| Unreadable | SQLite cannot read the schema | refused | salvages past the damage |
+| Try again | busy, an I/O error, out of time | refused | refused |
+
+Export Salvageable Data writes the project as version 2 JSON, which opens once
+renamed to `.stalx`, with the counts and what is missing or was repaired. For a
+SQLite file it never repairs the database: when the file does not open as it is,
+the survey tables' rows are copied into a new database made with the app's own
+definitions (`persistence/legacy_rebuild.rs`), and the frozen reader opens that.
+Past an unreadable schema this needs SQLite's `writable_schema`, so every schema
+entry is first checked to be a plain table or index stored under its own name.
+The result has no SpeleoDB link and is only exported, never put in the project's
+place: what is missing cannot always be named.
+
+A SQLite project numbers its stations along the line, so a shot that is left out
+would hand every later station its neighbour's name, and join two pieces of cave
+that never met. The salvage cuts the line there instead
+(`persistence/legacy_gaps.rs`): the rest becomes "<name> (part 2)", and names,
+datums, comments, merges and credits go with their stations. A value of the wrong
+type, or a column that is gone, costs that value only. The messages name each cut
+line, each table the file should have and does not, and what converting the old
+file changed.
+
+A repair of either format leaves the `.tmp` files beside the project alone: what
+an interrupted save left can be newer than the damaged file, and Restore from
+Backup offers it.
 
 ### 14.5 Validation Error Recovery
 
@@ -3884,6 +3914,8 @@ schema; the app never writes one.
 
 The dive plan lives beside the project in its own `.plnx` SQLite sidecar
 (`src-tauri/crates/persistence/src/persistence/plnx.rs`), not in the `.stalx`.
+A sidecar whose schema could run its own SQL is refused; see
+[gas-planning.md](gas-planning.md#saved-plans-plnx).
 
 ### 17.2 DMP File Import
 

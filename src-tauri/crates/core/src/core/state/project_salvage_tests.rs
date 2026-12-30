@@ -81,6 +81,11 @@ fn damaged(dir: &Path, extras: &Extras) -> PathBuf {
     path
 }
 
+/// [`damaged`] without extras, for the other tests of the recovery dialog.
+pub(super) fn damaged_file(dir: &Path) -> PathBuf {
+    damaged(dir, &Extras::default())
+}
+
 #[test]
 fn the_load_refuses_the_damaged_file_and_points_at_salvage() {
     let dir = TempDir::new().unwrap();
@@ -287,14 +292,14 @@ fn a_legacy_file_that_opens_is_not_repaired() {
     );
 }
 
-/// A 0.6.0 file the open refuses for damage (a merge naming lines that do
-/// not exist: a foreign-key violation 0.6.0's open refuses) gets 0.6.0's
-/// repair behind a numbered backup, and the answer is the open's: REINDEX
-/// and VACUUM leave the violation, so the repair does not say it succeeded
-/// (review finding J-docs-tests-truth-6). Injection: report success on the
-/// integrity check alone, as before, and this reads "Repair succeeded".
+/// A 0.6.0 file the open refuses for a merge naming lines that do not exist:
+/// REINDEX and VACUUM leave that as it is, so the repair does not say it
+/// succeeded, and the file is not replaced by a copy that opens no better. The
+/// salvage leaves the merge out and saves the rest.
+/// Injection: report success on the integrity check alone and this reads
+/// "Repair succeeded".
 #[test]
-fn a_damaged_legacy_file_is_repaired_and_judged_by_the_open() {
+fn a_repair_that_does_not_help_changes_nothing() {
     crate::app_dirs::init_for_test();
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("legacy.stalx");
@@ -308,6 +313,7 @@ fn a_damaged_legacy_file_is_repaired_and_judged_by_the_open() {
     )
     .unwrap();
     drop(conn);
+    let before = std::fs::read(&path).unwrap();
     assert!(
         !state().open_project(path.clone()).success,
         "the open refuses it"
@@ -319,11 +325,20 @@ fn a_damaged_legacy_file_is_repaired_and_judged_by_the_open() {
     assert!(
         result
             .message
-            .starts_with("Repair completed, but the project still cannot be opened"),
+            .contains("the project still cannot be opened"),
         "{}",
         result.message
     );
-    assert!(Path::new(&result.backup_path).exists(), "behind a backup");
+    assert_eq!(result.backup_path, "");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "nothing written");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+    let salvaged = AppState::salvage_project_file(&path).unwrap();
+    assert!(salvaged.full_project_json.is_some());
+    assert_eq!(
+        salvaged.errors,
+        ["Left out because the line they belong to could not be read: station merges (1)."]
+    );
 }
 
 /// A file this build cannot convert is not damaged: no repair runs, and the

@@ -204,7 +204,8 @@ mod decode_fuzz_tests;
 
 pub use atomic::{
     check_unchanged, open_sniffed, read_capped, read_v2_or_sniff, temp_path, write_atomic,
-    write_atomic_slices, Fingerprint, Guard, OpenedFile, SniffedRead, Stage, WriteError,
+    write_atomic_keeping_temps, write_atomic_slices, Fingerprint, Guard, OpenedFile, SniffedRead,
+    Stage, WriteError,
 };
 pub use cached::{CachedV2, CachedWriteError};
 pub use decode::{decode, decode_salvage};
