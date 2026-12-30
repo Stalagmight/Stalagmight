@@ -400,6 +400,64 @@ describe('SurveyCustomController visibility mask', () => {
     ctrl.destroy();
   });
 
+  it('coalesces hover changes, skips repeats and restores selection on leave', () => {
+    const gl = new TrackingGl();
+    const ctrl = new SurveyCustomController(makeMap(gl));
+    ctrl.sync(syncParams(makeMultiLineSurvey(6, 2)));
+    ctrl.setLineSelect([2]);
+    gl.resetLogs();
+    ctrl.setLineHover([2]);
+    expect(gl.bufferSubDataLog).toEqual([{ dstByteOffset: 32, bytes: 32 }, { dstByteOffset: 48, bytes: 48 }]);
+    gl.resetLogs();
+    ctrl.setLineHover([2]);
+    expect(gl.bufferSubDataLog).toEqual([]);
+    ctrl.setLineHover([3]);
+    expect(gl.bufferDataLog).toEqual([]);
+    expect(gl.bufferSubDataLog).toEqual([{ dstByteOffset: 32, bytes: 64 }, { dstByteOffset: 48, bytes: 96 }]);
+    const [lines, circles] = gl.subDataCalls.slice(-2).map((call) => call.data as Float32Array);
+    expect([lines![8], lines![16], circles![12], circles![24]]).toEqual([1, 2, 1, 2]);
+    ctrl.clearHighlights();
+    expect(lines!.every((v) => !v) && circles!.every((v) => !v)).toBe(true);
+    ctrl.destroy();
+  });
+
+  it('sub-uploads a partial drag within one line and clears its previous slots', () => {
+    const gl = new TrackingGl();
+    const ctrl = new SurveyCustomController(makeMap(gl));
+    ctrl.sync(syncParams(makeMultiLineSurvey(4, 2), new Set([1])));
+    ctrl.setDragHide({ shotGlobalIndices: new Set([2]), stationGlobalIndices: new Set([3]) });
+    gl.resetLogs();
+    ctrl.setDragHide({ shotGlobalIndices: new Set([3]), stationGlobalIndices: new Set([4]) });
+    expect(gl.bufferDataLog).toEqual([]);
+    expect(gl.bufferSubDataLog).toEqual([{ dstByteOffset: 32, bytes: 32 }, { dstByteOffset: 48, bytes: 48 }]);
+    const { lineHide, circleHide } = readHideBuffers(ctrl);
+    expect([lineHide[0], lineHide[8], lineHide[12], circleHide[12], circleHide[16]]).toEqual([1, 0, 1, 0, 1]);
+    ctrl.setDragHide(null);
+    expect([lineHide[0], lineHide[12], circleHide[16]]).toEqual([1, 0, 0]);
+    ctrl.destroy();
+  });
+
+  it('uses full uploads above half the lines or with compacted buffers', () => {
+    const gl = new TrackingGl();
+    const ctrl = new SurveyCustomController(makeMap(gl));
+    const data = makeMultiLineSurvey(4, 2);
+    ctrl.sync(syncParams(data));
+    gl.resetLogs();
+    ctrl.setHighlight([1, 2]);
+    expect(gl.bufferSubDataLog).toHaveLength(2);
+    gl.resetLogs();
+    ctrl.setHighlight([3]);
+    ctrl.setDragHide({ lineIds: new Set([1, 2, 3]) });
+    expect(gl.bufferDataLog).toHaveLength(4);
+    expect(gl.bufferSubDataLog).toEqual([]);
+    ctrl.sync(syncParams(data, undefined, { exclude: { lineIds: new Set([1]) } }));
+    gl.resetLogs();
+    ctrl.setLineSelect([2]);
+    expect(gl.bufferDataLog).toHaveLength(2);
+    expect(gl.bufferSubDataLog).toEqual([]);
+    ctrl.destroy();
+  });
+
   it('composes section-hidden lines with setDragHide so ending a drag never unhides hidden Sections', () => {
     const data = makeMultiLineSurvey(3, 2);
     const gl = new TrackingGl();

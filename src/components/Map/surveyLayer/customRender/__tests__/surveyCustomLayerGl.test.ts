@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CustomRenderMethodInput, Map as MaplibreMap } from 'maplibre-gl';
+import { SurveyGhostLayer } from '../surveyGhostLayer';
+import { buildGhostBuffers } from '../ghostTessellate';
 import { SurveyCustomLayer, type CustomRenderData } from '../surveyCustomLayer';
 import { buildLineBuffers, buildCircleBuffers, buildStationLookup, projectStationsRel } from '../tessellate';
 import { emptySurveyData, type SurveyData } from '../../../../../types/survey-data';
@@ -124,6 +126,71 @@ describe('SurveyCustomLayer resolves GL locations once at link time (#339)', () 
     expect(lineBinds.map((b) => b.target)).toEqual([gl.COPY_WRITE_BUFFER, gl.COPY_WRITE_BUFFER]);
     expect(lineBinds[0]!.buffer).not.toBe(binds[0]!.buffer); // not the circle buffer
     expect(gl.subDataCalls[1]).toEqual({ target: gl.COPY_WRITE_BUFFER, offset: 0, data: data.line.indices });
+  });
+
+  it('sub-uploads only endpoint colors and fills during preview', () => {
+    const gl = new FakeGl();
+    const data = makeData();
+    const layer = new SurveyCustomLayer('custom-survey', data);
+    layer.onAdd(fakeMap, asGl(gl));
+    const allocations = gl.count('bufferData');
+    layer.updatePreviewColors();
+    expect(gl.count('bufferData')).toBe(allocations);
+    expect(gl.subDataCalls.map((call) => call.data)).toEqual([
+      data.line.colorFrom, data.line.colorTo, data.circle.fill,
+    ]);
+    expect(gl.subDataCalls[2]!.data).toBe(data.circle.fill);
+  });
+
+  function makeGhostData() {
+    return {
+      ...makeData(),
+      ...buildGhostBuffers({
+        features: [
+          { emit: 'point', coords: [[0, 0]], movingEnd: 'uniform', properties: { kind: 'station', color: '#ffffff' } },
+          { emit: 'line', coords: [[0, 0], [1, 1]], movingEnd: 'uniform', properties: { kind: 'shot', color: '#ffffff' } },
+        ],
+      }, { colorFor: () => [1, 2, 3, 255], strokeColor: [0, 0, 0, 255], fillAlpha: 1, widthMulFor: () => 1 }),
+    };
+  }
+
+  it('reuses ghost programs between drags and draws nothing while idle', () => {
+    const gl = new FakeGl();
+    const data = makeGhostData();
+    const layer = new SurveyGhostLayer('ghost', data);
+    layer.onAdd(fakeMap, asGl(gl));
+    layer.setOffset(5, 6);
+    layer.render(asGl(gl), renderOptions);
+    layer.setGeometry(null);
+    expect(gl.count('deleteBuffer')).toBe(17);
+    expect(gl.count('deleteProgram')).toBe(0);
+    layer.render(asGl(gl), renderOptions);
+    expect(gl.count('drawElements')).toBe(2);
+    layer.setGeometry(data);
+    layer.render(asGl(gl), renderOptions);
+    expect(gl.count('drawElements')).toBe(4);
+    expect(gl.count('createProgram')).toBe(2);
+    layer.onRemove(fakeMap, asGl(gl));
+    expect(gl.count('deleteProgram')).toBe(2);
+  });
+
+  it('checks all five frames for GL errors again on the second drag', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const gl = new FakeGl();
+    const disable = vi.fn();
+    const layer = new SurveyGhostLayer('ghost', makeGhostData(), disable);
+    layer.onAdd(fakeMap, asGl(gl));
+    for (let i = 0; i < 6; i++) layer.render(asGl(gl), renderOptions);
+    expect(gl.count('getError')).toBe(5);
+
+    layer.setGeometry(null);
+    layer.setGeometry(makeGhostData());
+    for (let i = 0; i < 4; i++) layer.render(asGl(gl), renderOptions);
+    vi.spyOn(gl, 'getError').mockReturnValueOnce(0x0505); // GL_OUT_OF_MEMORY
+    layer.render(asGl(gl), renderOptions);
+    expect(disable).toHaveBeenCalledWith('gl-error-0x505');
+    expect(layer.isDisabled()).toBe(true);
+    expect(gl.count('createProgram')).toBe(2);
   });
 
   it('frees both programs on remove, after which render draws nothing', () => {

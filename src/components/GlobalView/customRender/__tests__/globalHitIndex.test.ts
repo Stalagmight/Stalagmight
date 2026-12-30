@@ -114,6 +114,24 @@ describe('GlobalHitIndex.pick projection cache', () => {
     return { fn: ([lng, lat]) => ((n += 1), { x: lng, y: lat }), calls: () => n };
   }
 
+  it('projects only bounds until entry, invalidating each visited system after a pan', () => {
+    const idx = new GlobalHitIndex([systemA, systemB]);
+    const { fn, calls } = counting();
+    expect(idx.pick(fn, 500, 500, OPTS, 'one')).toBeNull();
+    expect(calls()).toBe(4);
+    expect(idx.pick(fn, 100, 0, OPTS, 'one')?.systemId).toBe('a.tml');
+    expect(calls()).toBe(4 + 3 + 4);
+    expect(idx.pick(fn, 1050, 0, OPTS, 'one')).toBeNull();
+    expect(calls()).toBe(11);
+    expect(idx.pick(fn, 1050, 1000, OPTS, 'one')?.kind).toBe('shot');
+    expect(calls()).toBe(11 + 2 + 2);
+    const pan: ProjectFn = ([x, y]) => fn([x + 500, y]);
+    expect(idx.pick(pan, 100, 0, OPTS, 'two')).toBeNull();
+    expect(calls()).toBe(19);
+    expect(idx.pick(pan, 600, 0, OPTS, 'two')?.kind).toBe('station');
+    expect(calls()).toBe(26);
+  });
+
   it('reprojects once per camera key, not per pick', () => {
     const idx = new GlobalHitIndex([systemA, systemB]);
     const { fn, calls } = counting();

@@ -183,14 +183,14 @@ export function resolveShotEndpointColors(
   shotGlobalIdx: number,
   ctx: DisplayColorContext,
 ): [string, string] {
-  const base = resolveShotDisplayColor(data, lineColor, shotGlobalIdx, ctx);
-  // An issue score is one flat color per shot; the gradient is depth-only.
-  if (ctx.showIssueSeverity && ctx.issueScores) return [base, base];
-  if (ctx.showDepthGradient) {
-    const from = depthColorFor(data.shotDepthIn[shotGlobalIdx]!, ctx) ?? base;
-    const to = depthColorFor(data.shotDepthOut[shotGlobalIdx]!, ctx) ?? base;
-    return [from, to];
+  if (ctx.showDepthGradient && !(ctx.showIssueSeverity && ctx.issueScores)) {
+    const from = depthColorFor(data.shotDepthIn[shotGlobalIdx]!, ctx);
+    const to = depthColorFor(data.shotDepthOut[shotGlobalIdx]!, ctx);
+    if (from !== null && to !== null) return [from, to];
+    const fallback = resolveShotDisplayColor(data, lineColor, shotGlobalIdx, ctx);
+    return [from ?? fallback, to ?? fallback];
   }
+  const base = resolveShotDisplayColor(data, lineColor, shotGlobalIdx, ctx);
   return [base, base];
 }
 

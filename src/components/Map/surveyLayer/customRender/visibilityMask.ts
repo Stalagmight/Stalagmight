@@ -14,7 +14,7 @@
 import type { LoopClosure } from '../../../../types/project';
 import type { SurveyData } from '../../../../types/survey-data';
 import { coalesceVertexRuns } from './incremental';
-import type { CircleBuffers, LineBuffers, StationRel } from './tessellate';
+import type { CircleBuffers, LineBuffers, StationRel, CustomRenderExclusion } from './tessellate';
 import type { ViewportRel } from './labelTessellate';
 
 /** Shared empty set so callers with nothing hidden avoid allocations. */
@@ -71,60 +71,64 @@ export function coalesceVertexSpans(
   return merged;
 }
 
-export interface HideDeltaResult {
-  /** Coalesced `[vStart, vCount]` runs for `uploadLineHideRange`, or `null` to
-   *  signal that a single full `updateHide` upload is cheaper. */
+/** A partial drag may move within a line. Include both owners even when the
+ *  set of whole lines stays the same. */
+export function changedDragLines(prev: CustomRenderExclusion, next: CustomRenderExclusion, survey: SurveyData): number[] {
+  const diff = (a?: ReadonlySet<number>, b?: ReadonlySet<number>) =>
+    diffHiddenLineIds(a ?? EMPTY_HIDDEN_LINES, b ?? EMPTY_HIDDEN_LINES);
+  const changed = new Set(diff(prev.lineIds, next.lineIds));
+  for (const g of diff(prev.shotGlobalIndices, next.shotGlobalIndices)) {
+    const id = survey.shotLineIds[g];
+    if (id !== undefined) changed.add(id);
+  }
+  for (const g of diff(prev.stationGlobalIndices, next.stationGlobalIndices)) {
+    const id = survey.stationLineIds[g];
+    if (id !== undefined) changed.add(id);
+  }
+  return [...changed];
+}
+
+interface AttributeDelta {
+  /** A null run list requests a full upload for fragmented changes. */
   lineRuns: Array<[number, number]> | null;
-  /** Coalesced `[vStart, vCount]` runs for `uploadCircleHideRange`, or `null`
-   *  to signal a full upload. */
   circleRuns: Array<[number, number]> | null;
-  /** True if at least one vertex in either buffer was touched. */
   anyChanged: boolean;
 }
 
-/**
- * Patch ONLY the changed lines' `hide` vertices in `lineBufs.hide` and
- * `circleBufs.hide` in place, returning the coalesced vertex spans to upload
- * via `gl.bufferSubData`.
- *
- * Precondition: live (unexcluded) buffers where each line's segments live at
- * `lineRanges[si * 2 .. +1]` and each station `g` lives at `[4g, 4g + 4)`.
- *
- * When `hasDragHide` is false (the common case outside an active drag), each
- * changed line's shot slice is filled with a single `Float32Array.prototype.fill`
- * call; when a drag is active simultaneously, per-item predicates are evaluated
- * so drag-hidden features stay hidden even if their section is revealed.
- */
-export function applyHiddenLinesToBuffers(
+/** Patch uncompacted buffers in place. Line segments are contiguous, while
+ *  station slots may be interleaved. Only partial drags need per-feature values. */
+export function applyLineAttributeDelta(
   changedLineIds: readonly number[],
-  nextHidden: ReadonlySet<number>,
   surveyData: SurveyData,
   lineIdxById: ReadonlyMap<number, number>,
   lookup: ReadonlyMap<number, ReadonlyMap<number, number>>,
   lineBufs: LineBuffers,
   circleBufs: CircleBuffers,
-  hasDragHide: boolean,
-  hideForShot: (globalShotIdx: number, lineId: number) => boolean,
-  hideForStation: (g: number) => boolean,
-): HideDeltaResult {
+  attribute: 'hide' | 'highlight',
+  valueForLine: (lineId: number) => number,
+  partial: {
+    hideForShot: (globalShotIdx: number, lineId: number) => boolean;
+    hideForStation: (g: number) => boolean;
+  } | null,
+): AttributeDelta {
   const lineSpans: Array<[number, number]> = [];
   const circleSlots: number[] = [];
-  const lineHide = lineBufs.hide;
-  const circleHide = circleBufs.hide;
+  const lineValues = lineBufs[attribute];
+  const circleValues = circleBufs[attribute];
 
   for (let i = 0; i < changedLineIds.length; i++) {
     const lineId = changedLineIds[i]!;
     const si = lineIdxById.get(lineId);
     if (si === undefined) continue;
 
-    // 1. Line (shot) hide vertices for this line's contiguous segment range.
+    const value = valueForLine(lineId);
     const segStart = lineBufs.lineRanges[si * 2]!;
     const segCount = lineBufs.lineRanges[si * 2 + 1]!;
     if (segCount > 0) {
       const vStart = segStart * 4;
       const vCount = segCount * 4;
-      if (!hasDragHide) {
-        lineHide.fill(nextHidden.has(lineId) ? 1 : 0, vStart, vStart + vCount);
+      if (!partial) {
+        lineValues.fill(value, vStart, vStart + vCount);
       } else {
         const line = surveyData.lines[si]!;
         const inner = lookup.get(lineId);
@@ -132,12 +136,12 @@ export function applyHiddenLinesToBuffers(
           let seg = segStart;
           for (let s = 0; s < line.shotCount; s++) {
             if (inner.get(s) === undefined || inner.get(s + 1) === undefined) continue;
-            const val = hideForShot(line.shotOffset + s, lineId) ? 1 : 0;
+            const val = partial.hideForShot(line.shotOffset + s, lineId) ? 1 : 0;
             const base = seg * 4;
-            lineHide[base] = val;
-            lineHide[base + 1] = val;
-            lineHide[base + 2] = val;
-            lineHide[base + 3] = val;
+            lineValues[base] = val;
+            lineValues[base + 1] = val;
+            lineValues[base + 2] = val;
+            lineValues[base + 3] = val;
             seg++;
           }
         }
@@ -145,17 +149,15 @@ export function applyHiddenLinesToBuffers(
       lineSpans.push([vStart, vCount]);
     }
 
-    // 2. Circle (station) hide vertices for every station on this line.
     const inner = lookup.get(lineId);
     if (inner) {
-      const sectionHidden = nextHidden.has(lineId);
       for (const g of inner.values()) {
-        const val = !hasDragHide ? (sectionHidden ? 1 : 0) : hideForStation(g) ? 1 : 0;
+        const val = partial ? Number(partial.hideForStation(g)) : value;
         const base = g * 4;
-        circleHide[base] = val;
-        circleHide[base + 1] = val;
-        circleHide[base + 2] = val;
-        circleHide[base + 3] = val;
+        circleValues[base] = val;
+        circleValues[base + 1] = val;
+        circleValues[base + 2] = val;
+        circleValues[base + 3] = val;
         circleSlots.push(g);
       }
     }

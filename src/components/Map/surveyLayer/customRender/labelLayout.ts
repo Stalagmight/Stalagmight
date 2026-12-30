@@ -27,7 +27,7 @@
  * horizontal/vertical alignment + the offset; each line is aligned within the
  * block per the horizontal anchor.
  */
-import { LABEL_KIND, type LabelKind } from './labelShaders';
+import { LABEL_KIND, LABEL_KIND_COUNT, type LabelKind } from './labelShaders';
 import { SDF_FONT_SIZE, type GlyphAtlas } from './glyphAtlas';
 
 /** MapLibre default text line height, in em. */
@@ -259,44 +259,90 @@ export function shapeLabel(text: string, kind: LabelKind, atlas: GlyphAtlas): Sh
   return { glyphCount: glyphs.length, glyphs };
 }
 
-/** The most labels {@link ShapeCache.fit} lets the cache hold, at about 1.9 KB
- *  a label: a survey of some 90,000 shots. Past it a build re-shapes the labels
- *  the cap cannot hold, as every build did before `fit`. */
+/** Bound retained shapes independently of the size of the current view. */
 export const SHAPE_CACHE_CEILING = 100_000;
 
+interface MemoEntry {
+  shape: ShapedLabel;
+  pass: number;
+}
+
+/** Repeated large builds can reuse the same shapes without touching LRU
+ *  order. Each pass gets the full budget even if the viewport changes. */
+class OversizedShapeCache {
+  private readonly byKind = Array.from({ length: LABEL_KIND_COUNT }, () => new Map<string, MemoEntry>());
+  private pass = 0;
+  private used = 0;
+  size = 0;
+
+  beginPass(): void {
+    this.pass++;
+    this.used = 0;
+  }
+
+  get(kind: LabelKind, text: string, atlas: GlyphAtlas): ShapedLabel {
+    const hit = this.byKind[kind]!.get(text);
+    if (hit) {
+      if (hit.pass !== this.pass) {
+        hit.pass = this.pass;
+        this.used++;
+      }
+      return hit.shape;
+    }
+    const shape = shapeLabel(text, kind, atlas);
+    if (this.used === SHAPE_CACHE_CEILING) return shape;
+    if (this.size === SHAPE_CACHE_CEILING) this.discardUnused();
+    this.byKind[kind]!.set(text, { shape, pass: this.pass });
+    this.size++;
+    this.used++;
+    return shape;
+  }
+
+  /** At most once per pass, reclaim slots still held by earlier passes.
+   *  Once all slots belong to this pass, misses bypass the cache. */
+  private discardUnused(): void {
+    for (let k = 0; k < this.byKind.length; k++) {
+      const keep = new Map<string, MemoEntry>();
+      if (this.used > 0) {
+        for (const [text, entry] of this.byKind[k]!) {
+          if (entry.pass === this.pass) keep.set(text, entry);
+        }
+      }
+      this.byKind[k] = keep;
+    }
+    this.size = this.used;
+  }
+}
+
 /**
- * LRU cache of {@link ShapedLabel} keyed by `(kind, text)`, shared across
- * camera-driven rebuilds so a pan / zoom-out re-scope only RE-PROJECTS + RE-COLLIDES
- * unchanged labels, never re-shapes them (shaping = wrap + per-glyph pen advance,
- * the dominant CPU cost of a build on a large survey). Safe to share a
- * {@link ShapedLabel} across builds: it is immutable and stores ATLAS PIXEL rects,
- * whose origins never move (the atlas grows by doubling height, so a glyph's
- * `(ax, ay)` is stable - see `glyphAtlas.ts`). Insertion-ordered {@link Map} gives
- * O(1) LRU: a hit re-inserts (moves to newest); an overflow evicts the oldest key.
+ * LRU of immutable shapes keyed by (kind, text). Glyph atlas pixel origins
+ * stay fixed when the atlas grows. Oversized builds share repeated shapes
+ * within a pass, stopping inserts at the ceiling to avoid eviction churn.
  */
 export class ShapeCache {
   private readonly entries = new Map<string, ShapedLabel>();
   private readonly floor: number;
   private max: number;
+  private oversized: OversizedShapeCache | null = null;
+  private oldest: IterableIterator<string> | null = null;
 
   /** @param max Cap on cached labels, and the least {@link fit} sets. */
   constructor(max = 20000) {
-    this.floor = Math.max(1, max);
+    this.floor = Math.max(1, Math.min(max, SHAPE_CACHE_CEILING));
     this.max = this.floor;
   }
 
-  /**
-   * Size the cap to `count` labels, the build about to shape, between the
-   * starting cap and {@link SHAPE_CACHE_CEILING}. A build walks its labels in
-   * the same order every time, so a cap below its label count evicts each entry
-   * just before the next build asks for it: every lookup misses and every label
-   * is re-shaped (a 20k-shot survey has ~21.7k labels against the default 20k).
-   * A smaller build (a zoomed-in view, another project) lowers the cap again and
-   * drops the oldest entries past it, so a large survey's labels do not outlive
-   * it.
-   */
+  /** Give each oversized pass the full capacity for its own working set. */
   fit(count: number): void {
+    this.oldest = null;
     this.max = Math.max(this.floor, Math.min(count, SHAPE_CACHE_CEILING));
+    if (count > SHAPE_CACHE_CEILING) {
+      this.entries.clear();
+      this.oversized ??= new OversizedShapeCache();
+      this.oversized.beginPass();
+      return;
+    }
+    this.oversized = null;
     for (const key of this.entries.keys()) {
       if (this.entries.size <= this.max) break;
       this.entries.delete(key);
@@ -305,6 +351,7 @@ export class ShapeCache {
 
   /** Shaped label for `(kind, text)` - cached across builds, shaping on a miss. */
   get(kind: LabelKind, text: string, atlas: GlyphAtlas): ShapedLabel {
+    if (this.oversized) return this.oversized.get(kind, text, atlas);
     const key = `${kind}\0${text}`;
     const hit = this.entries.get(key);
     if (hit !== undefined) {
@@ -316,7 +363,10 @@ export class ShapeCache {
     const shaped = shapeLabel(text, kind, atlas);
     this.entries.set(key, shaped);
     if (this.entries.size > this.max) {
-      const oldest = this.entries.keys().next().value;
+      // A pan can replace the whole working set even below the ceiling.
+      // A live iterator skips deleted keys once and follows LRU touches.
+      this.oldest ??= this.entries.keys();
+      const oldest = this.oldest.next().value;
       if (oldest !== undefined) this.entries.delete(oldest);
     }
     return shaped;
@@ -324,11 +374,13 @@ export class ShapeCache {
 
   /** Drop all cached shapes (e.g. after an atlas reset). */
   clear(): void {
+    this.oldest = null;
+    if (this.oversized) this.oversized = new OversizedShapeCache();
     this.entries.clear();
   }
 
   /** Current cached entry count (for tests / diagnostics). */
   get size(): number {
-    return this.entries.size;
+    return this.oversized?.size ?? this.entries.size;
   }
 }

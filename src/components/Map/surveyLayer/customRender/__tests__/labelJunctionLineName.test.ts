@@ -22,7 +22,7 @@ import type { Map as MaplibreMap } from 'maplibre-gl';
 import { emptySurveyData, type SurveyData } from '../../../../../types/survey-data';
 import type { MapThemeColors } from '../../../../../utils/themeColors';
 import { GlyphAtlas, SDF_BUFFER, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
-import { LABEL_KIND } from '../labelShaders';
+import { LABEL_FLAG, LABEL_KIND } from '../labelShaders';
 import { buildLabelDescriptors, type LabelBuildContext, type LabelDescriptor } from '../labelTessellate';
 import { REVEAL_CEILING, REVEAL_NEVER, shadowedByKind } from '../labelReveal';
 import type { ExtentEm } from '../labelLayout';
@@ -144,17 +144,47 @@ describe('a line name anchors on an own station (N1)', () => {
 });
 
 describe('shadowedByKind', () => {
+  const input = {
+    buildZoom: 14, worldPixelScale: 1000, hideReference: false, hideJump: false,
+    kindVisible: [true, true, true, true, true, true, true],
+  };
   const extent: ExtentEm = { minX: 0, maxX: 2, minY: 0, maxY: 1 };
   const at = (kind: number, x: number): LabelDescriptor =>
     ({ kind, text: 'x', anchorX: x, anchorY: 0, color: [0, 0, 0, 255], ordinal: 0, flags: 0 }) as unknown as LabelDescriptor;
+
+  it('uses the reveal ladder tolerance for both the winner and the decimation floor', () => {
+    const descs = [at(LABEL_KIND.LINE_NAME, 0), { ...at(LABEL_KIND.STATION_LABEL, 0), ordinal: 2 }];
+    const shadows = (delta: number) => shadowedByKind(
+      descs, [extent, extent], [16, REVEAL_NEVER], LABEL_KIND.LINE_NAME, { ...input, step: (6 - delta) / 12 },
+    );
+    expect([...shadows(5e-10)]).toEqual([1]);
+    expect([...shadows(2e-9)]).toEqual([]);
+  });
 
   it('lists the dropped labels under a label of the kind, and nothing else', () => {
     const descs = [at(LABEL_KIND.LINE_NAME, 0), at(LABEL_KIND.STATION_LABEL, 0), at(LABEL_KIND.STATION_LABEL, 1), at(LABEL_KIND.STATION_LABEL, 0)];
     // Station 1 is dropped and under the name; station 2 is far away (1 unit x
     // 1000 px); station 3 sits under the name but cleared (finite reveal).
     const reveal = [10, REVEAL_NEVER, REVEAL_NEVER, 15];
-    const out = shadowedByKind(descs, [extent, extent, extent, extent], reveal, LABEL_KIND.LINE_NAME, 18, 1000);
+    const out = shadowedByKind(descs, [extent, extent, extent, extent], reveal, LABEL_KIND.LINE_NAME, input);
     expect([...out]).toEqual([1]);
+  });
+
+  it('excludes unreachable tiers, separated boxes and names that cannot block a slot', () => {
+    const descs = [
+      at(LABEL_KIND.LINE_NAME, 0),
+      { ...at(LABEL_KIND.STATION_LABEL, 0), ordinal: 1 },
+      at(LABEL_KIND.SHOT_LABEL, 0.02),
+      at(LABEL_KIND.STATION_LABEL, 0),
+    ];
+    const shadows = (nameReveal: number, options = input) => [...shadowedByKind(
+      descs, descs.map(() => extent), [nameReveal, Infinity, Infinity, Infinity], LABEL_KIND.LINE_NAME, options,
+    )];
+    expect(shadows(10)).toEqual([3]);
+    expect(shadows(REVEAL_NEVER)).toEqual([]);
+    expect(shadows(10, { ...input, kindVisible: [true, true, false] })).toEqual([]);
+    descs[0]!.flags = LABEL_FLAG.ALL_REFERENCE;
+    expect(shadows(10, { ...input, hideReference: true })).toEqual([]);
   });
 });
 
@@ -227,7 +257,19 @@ describe('the junction keeps its label beside a branch name (N1)', () => {
   const revealOf = (c: SurveyLabelController, text: string) =>
     c.snapshot().find((l) => l.kind === LABEL_KIND.STATION_LABEL && l.text === text)?.revealZoom;
 
-  it('draws the junction label with line names on, and a toggle shows the station a name covered', () => {
+  it('reuses the buffers when the only covered station is retained under Main', () => {
+    const c = new SurveyLabelController(cameraMap(18), undefined, { atlas: atlas() });
+    c.setStationLabelMode('id');
+    c.sync({ ...params(), hiddenLineIds: new Set([2]) });
+    const layer = h.state.last!;
+    expect(revealOf(c, '7')).toBeGreaterThan(REVEAL_CEILING);
+    c.setLineNamesVisible(false);
+    expect(layer.updateCalls).toBe(0);
+    expect(layer.revealCalls).toBe(1);
+    expect(revealOf(c, '7')).toBeLessThanOrEqual(REVEAL_CEILING);
+  });
+
+  it('draws the junction label with line names on, and a toggle shows the station a name covered', async () => {
     const c = new SurveyLabelController(cameraMap(18), undefined, { atlas: atlas() });
     c.setStationLabelMode('id');
     c.sync(params());
@@ -237,14 +279,16 @@ describe('the junction keeps its label beside a branch name (N1)', () => {
     // Main's first station (7) sits under Main's name: emitted, hidden.
     expect(revealOf(c, '7')).toBeGreaterThan(REVEAL_CEILING);
 
-    const updates = layer.updateCalls;
+    // Branch itself lost its slot, so a toggle needs the full candidate set.
+    expect(c.snapshot().some((label) => label.text === 'Branch')).toBe(false);
     c.setLineNamesVisible(false);
-    // No rebuild: the reveal-only rerun shows the covered station.
-    expect(layer.updateCalls).toBe(updates);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(1);
     expect(revealOf(c, '7')!).toBeLessThanOrEqual(REVEAL_CEILING);
     expect(revealOf(c, '5')!).toBeLessThanOrEqual(REVEAL_CEILING);
     // And back: the names win their spots again.
     c.setLineNamesVisible(true);
+    await Promise.resolve();
     expect(revealOf(c, '7')).toBeGreaterThan(REVEAL_CEILING);
     expect(revealOf(c, '8')!).toBeLessThanOrEqual(REVEAL_CEILING);
   });

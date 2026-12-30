@@ -394,6 +394,19 @@ export class SurveyCustomLayer implements CustomLayerInterface {
     }
   }
 
+  /** Preview writes into the existing, fixed-length arrays. Their GPU stores
+   *  are allocated together in uploadBuffers. Strokes never depend on Levels. */
+  updatePreviewColors(): void {
+    const { gl, data, lineGpu, circleGpu } = this;
+    if (!gl || !data || this.disabled || !lineGpu || !circleGpu) return;
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineGpu.colorFrom);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.line.colorFrom);
+    gl.bindBuffer(gl.ARRAY_BUFFER, lineGpu.colorTo);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.line.colorTo);
+    gl.bindBuffer(gl.ARRAY_BUFFER, circleGpu.fill);
+    gl.bufferSubData(gl.ARRAY_BUFFER, 0, data.circle.fill);
+  }
+
   /** `gl.bufferSubData` a `[vStart, vStart+vCount)` vertex slice of one attribute
    *  from `src` (interleave `elemPerVertex`), reusing the WebGL2 srcOffset/length
    *  overload so no temporary slice is allocated. */
@@ -445,22 +458,16 @@ export class SurveyCustomLayer implements CustomLayerInterface {
     this.subUpload(this.circleGpu.allReference, c.allReference, 1, vStart, vCount);
   }
 
-  /**
-   * Re-upload ONLY the `[vStart, vStart+vCount)` slice of the per-vertex line
-   * hide buffer after a section-visibility toggle mutated those vertices in
-   * place. Zero allocations and O(changed vertices) GPU bandwidth.
-   */
-  uploadLineHideRange(vStart: number, vCount: number): void {
-    const gl = this.gl;
-    if (!gl || this.disabled || !this.lineGpu || !this.data || vCount <= 0) return;
-    this.subUpload(this.lineGpu.hide, this.data.line.hide, 1, vStart, vCount);
-  }
-
-  /** Circle counterpart of {@link uploadLineHideRange}. */
-  uploadCircleHideRange(vStart: number, vCount: number): void {
-    const gl = this.gl;
-    if (!gl || this.disabled || !this.circleGpu || !this.data || vCount <= 0) return;
-    this.subUpload(this.circleGpu.hide, this.data.circle.hide, 1, vStart, vCount);
+  /** One contiguous run of a single per-vertex interaction flag. */
+  uploadFlagRange(
+    target: 'line' | 'circle',
+    attribute: 'hide' | 'highlight',
+    vStart: number,
+    vCount: number,
+  ): void {
+    const gpu = target === 'line' ? this.lineGpu : this.circleGpu;
+    if (!this.gl || this.disabled || !gpu || !this.data || vCount <= 0) return;
+    this.subUpload(gpu[attribute], this.data[target][attribute], 1, vStart, vCount);
   }
 
   /**

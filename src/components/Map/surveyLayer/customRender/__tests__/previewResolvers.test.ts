@@ -4,7 +4,7 @@
  * distance mode. The timing check is opt-in (STALAGMIGHT_PERF=1) so a slow CI
  * runner cannot flake it; run it locally when touching this path.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { makePreviewResolvers, segmentShotOrder, writePreviewColors } from '../previewResolvers';
 import { makeColorResolvers } from '../colorResolvers';
 import { recomputeCircleColors, recomputeLineColors } from '../tessellate';
@@ -120,6 +120,34 @@ describe('colour-scale preview resolvers', () => {
       expect(maxByteDiff(exact.circle.stroke, preview.circle.stroke)).toBe(0);
     });
   }
+
+  it('reuses palette samples across Levels changes and remaps the endpoints', () => {
+    const base = resolveChoice({ id: 'mpl.viridis', reversed: false }, 'depth', theme);
+    const palette = { ...base, rgb: vi.fn(base.rgb) };
+    const first = makePreviewResolvers(data, depthCtx({ palette, scale: null }));
+    const calls = palette.rgb.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    const scale = { min: -5, max: 0, gamma: 1 };
+    const second = makePreviewResolvers(data, depthCtx({ palette, scale }));
+    expect(second.colorForShotEndpoints(0, 1)).not.toEqual(first.colorForShotEndpoints(0, 1));
+    expect(palette.rgb).toHaveBeenCalledTimes(calls);
+  });
+
+  it('retains the eight most recently used palettes even while older palettes stay reachable', () => {
+    const base = resolveChoice({ id: 'mpl.viridis', reversed: false }, 'depth', theme);
+    const palettes = Array.from({ length: 9 }, (_, i) => ({ ...base, key: `test-${i}` }));
+    const sample = (i: number) =>
+      makePreviewResolvers(data, depthCtx({ palette: palettes[i]!, scale: null })).fillForStation(0);
+    const first = sample(0);
+    const second = sample(1);
+    for (let i = 2; i < 8; i++) sample(i);
+    expect(sample(0)).toBe(first);
+    sample(8);
+    expect(sample(0)).toBe(first);
+    const rebaked = sample(1);
+    expect(rebaked).not.toBe(second);
+    expect(rebaked).toEqual(second);
+  });
 
   it('uses the exact resolvers outside depth / scaled-distance mode', () => {
     const ctx: DisplayColorContext = {

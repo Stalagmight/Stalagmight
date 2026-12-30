@@ -14,7 +14,7 @@
  */
 import type { SystemGeometry } from '../systemColor';
 import { distanceToLineSegment } from '../../Map/surveyLayer/hitTest';
-import { extractSystemStations } from './globalTessellate';
+import { extractGlobalStations } from './globalTessellate';
 
 /** Screen projection: `[lng, lat] -> pixel coords`. Wraps `map.project`. */
 export type ProjectFn = (lngLat: [number, number]) => { x: number; y: number };
@@ -49,25 +49,26 @@ interface SystemEntry {
   minLat: number;
   maxLng: number;
   maxLat: number;
-  // Screen-space projections, rebuilt only when the camera key changes (see
-  // GlobalHitIndex.pick). Parallel to `stations` / `shots`; the AABB is the
-  // projected diagonal corners. `projValid` is false until first projected, and
-  // stays false for a degenerate (no-shot / infinite-AABB) system that is never
-  // projected - those are skipped in the scan, as before.
-  projStations: Float64Array;
-  projShots: Float64Array;
+  // Allocate exact screen coordinates on the first bounds hit and reuse
+  // their storage across camera changes.
+  projected: { stations: Float64Array; shots: Float64Array } | null;
+  featuresCurrent: boolean;
   projMinX: number;
   projMinY: number;
   projMaxX: number;
   projMaxY: number;
-  projValid: boolean;
+  boundsValid: boolean;
 }
 
 /** Build the per-system station/shot arrays + world AABB once. */
-function buildEntry(system: SystemGeometry): SystemEntry {
+function buildEntry(
+  system: SystemGeometry,
+  stationTriples: ReturnType<typeof extractGlobalStations>[number],
+): SystemEntry {
   const rawShots = system.geometry.shots;
-  const shotList: number[] = [];
-  const refList: number[] = [];
+  const shots = new Float64Array(rawShots.length * 4);
+  const shotRef = new Uint8Array(rawShots.length);
+  let count = 0;
   let minLng = Infinity;
   let minLat = Infinity;
   let maxLng = -Infinity;
@@ -84,12 +85,14 @@ function buildEntry(system: SystemGeometry): SystemEntry {
     const f1 = shot.from[1]!;
     const t0 = shot.to[0]!;
     const t1 = shot.to[1]!;
-    shotList.push(f0, f1, t0, t1);
-    refList.push(shot.kind !== 'Normal' ? 1 : 0);
+    shots[count * 4] = f0;
+    shots[count * 4 + 1] = f1;
+    shots[count * 4 + 2] = t0;
+    shots[count * 4 + 3] = t1;
+    shotRef[count++] = shot.kind !== 'Normal' ? 1 : 0;
     bump(f0, f1);
     bump(t0, t1);
   }
-  const stationTriples = extractSystemStations(rawShots);
   const stations = new Float64Array(stationTriples.length * 2);
   const stationAllRef = new Uint8Array(stationTriples.length);
   for (let i = 0; i < stationTriples.length; i++) {
@@ -97,25 +100,32 @@ function buildEntry(system: SystemGeometry): SystemEntry {
     stations[i * 2 + 1] = stationTriples[i]![1];
     stationAllRef[i] = stationTriples[i]![2] ? 1 : 0;
   }
-  const shots = new Float64Array(shotList);
   return {
     systemId: system.metadata.file_path,
     stations,
     stationAllRef,
-    shots,
-    shotRef: new Uint8Array(refList),
+    shots: shots.subarray(0, count * 4),
+    shotRef: shotRef.subarray(0, count),
     minLng,
     minLat,
     maxLng,
     maxLat,
-    projStations: new Float64Array(stations.length),
-    projShots: new Float64Array(shots.length),
+    projected: null,
+    featuresCurrent: false,
     projMinX: 0,
     projMinY: 0,
     projMaxX: 0,
     projMaxY: 0,
-    projValid: false,
+    boundsValid: false,
   };
+}
+
+function projectPairs(project: ProjectFn, coords: Float64Array, out: Float64Array): void {
+  for (let i = 0; i < coords.length; i += 2) {
+    const p = project([coords[i]!, coords[i + 1]!]);
+    out[i] = p.x;
+    out[i + 1] = p.y;
+  }
 }
 
 export class GlobalHitIndex {
@@ -124,8 +134,8 @@ export class GlobalHitIndex {
    *  reproject on the next pick (initial state, and the uncached test path). */
   private cachedCameraKey: string | null = null;
 
-  constructor(systems: SystemGeometry[]) {
-    this.entries = systems.map(buildEntry);
+  constructor(systems: SystemGeometry[], stations = extractGlobalStations(systems)) {
+    this.entries = systems.map((system, i) => buildEntry(system, stations[i]!));
   }
 
   /** Number of indexed systems (diagnostics / tests). */
@@ -133,12 +143,8 @@ export class GlobalHitIndex {
     return this.entries.length;
   }
 
-  /**
-   * Project every system's stations + shot endpoints + world-AABB corners into
-   * screen space, once. Skips a degenerate (no-shot / infinite-AABB) system:
-   * projecting its +/-Infinity bounds hands MapLibre an invalid lng/lat and
-   * throws for the WHOLE global map.
-   */
+  /** Refresh only system bounds. Empty systems have infinite bounds that
+   *  MapLibre cannot project. */
   private reproject(project: ProjectFn): void {
     for (const e of this.entries) {
       if (
@@ -147,22 +153,10 @@ export class GlobalHitIndex {
         !Number.isFinite(e.maxLng) ||
         !Number.isFinite(e.maxLat)
       ) {
-        e.projValid = false;
+        e.boundsValid = false;
         continue;
       }
-      for (let s = 0; s < e.stationAllRef.length; s++) {
-        const p = project([e.stations[s * 2]!, e.stations[s * 2 + 1]!]);
-        e.projStations[s * 2] = p.x;
-        e.projStations[s * 2 + 1] = p.y;
-      }
-      for (let i = 0; i < e.shotRef.length; i++) {
-        const a = project([e.shots[i * 4]!, e.shots[i * 4 + 1]!]);
-        const b = project([e.shots[i * 4 + 2]!, e.shots[i * 4 + 3]!]);
-        e.projShots[i * 4] = a.x;
-        e.projShots[i * 4 + 1] = a.y;
-        e.projShots[i * 4 + 2] = b.x;
-        e.projShots[i * 4 + 3] = b.y;
-      }
+      e.featuresCurrent = false;
       // Diagonal corners (the app's global map has no bearing/pitch, so axis
       // order is preserved) give the screen AABB.
       const p1 = project([e.minLng, e.minLat]);
@@ -171,23 +165,13 @@ export class GlobalHitIndex {
       e.projMaxX = Math.max(p1.x, p2.x);
       e.projMinY = Math.min(p1.y, p2.y);
       e.projMaxY = Math.max(p1.y, p2.y);
-      e.projValid = true;
+      e.boundsValid = true;
     }
   }
 
-  /**
-   * The system under the screen point, station-first then shot, or null. A
-   * system whose projected world-AABB (expanded by the larger reach) does not
-   * contain the point is skipped before any per-feature math.
-   *
-   * Projections are cached per `cameraKey`: during hover the camera is static,
-   * so all but the first pick at a given camera reuse the cached screen coords
-   * and never call `project` - otherwise a single large system under the cursor
-   * would re-project all of its (up to ~150k) endpoints on every mousemove. Pass
-   * a stable key that changes iff the projection changes (zoom / center /
-   * bearing / pitch / viewport); pass `null` to reproject every call (the
-   * uncached path, used by tests).
-   */
+  /** Station-first exact picking within the padded system bounds. Each
+   *  system projects its geometry once per camera, only on entry. A null
+   *  camera key disables reuse across picks. */
   pick(
     project: ProjectFn,
     px: number,
@@ -205,7 +189,7 @@ export class GlobalHitIndex {
     let bestShot: { systemId: string; dist: number } | null = null;
 
     for (const e of this.entries) {
-      if (!e.projValid) continue;
+      if (!e.boundsValid) continue;
       // Padded screen-AABB prefilter (cached corners).
       if (
         px < e.projMinX - pad ||
@@ -216,27 +200,37 @@ export class GlobalHitIndex {
         continue;
       }
 
-      // Stations (priority) - cached screen coords, no projection.
+      const projected = e.projected ??= {
+        stations: new Float64Array(e.stations.length),
+        shots: new Float64Array(e.shots.length),
+      };
+      if (!e.featuresCurrent) {
+        projectPairs(project, e.stations, projected.stations);
+        projectPairs(project, e.shots, projected.shots);
+        e.featuresCurrent = true;
+      }
+
+      // Stations have priority over every shot.
       for (let s = 0; s < e.stationAllRef.length; s++) {
         if (!opts.includeReference && e.stationAllRef[s] === 1) continue;
-        const dx = e.projStations[s * 2]! - px;
-        const dy = e.projStations[s * 2 + 1]! - py;
+        const dx = projected.stations[s * 2]! - px;
+        const dy = projected.stations[s * 2 + 1]! - py;
         const dist = Math.hypot(dx, dy);
         if (dist <= opts.stationReach && (!bestStation || dist < bestStation.dist)) {
           bestStation = { systemId: e.systemId, dist };
         }
       }
 
-      // Shots - cached screen coords, no projection.
+      if (bestStation) continue;
       for (let i = 0; i < e.shotRef.length; i++) {
         if (!opts.includeReference && e.shotRef[i] === 1) continue;
         const dist = distanceToLineSegment(
           px,
           py,
-          e.projShots[i * 4]!,
-          e.projShots[i * 4 + 1]!,
-          e.projShots[i * 4 + 2]!,
-          e.projShots[i * 4 + 3]!,
+          projected.shots[i * 4]!,
+          projected.shots[i * 4 + 1]!,
+          projected.shots[i * 4 + 2]!,
+          projected.shots[i * 4 + 3]!,
         );
         if (dist <= opts.shotReach && (!bestShot || dist < bestShot.dist)) {
           bestShot = { systemId: e.systemId, dist };

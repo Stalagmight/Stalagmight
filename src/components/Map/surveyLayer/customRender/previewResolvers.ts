@@ -27,12 +27,32 @@ export const PREVIEW_LUT_SIZE = 4096;
  *  (the caller falls back to the exact resolver). */
 type LutColor = (value: number) => Rgba8 | null;
 
-function makeLutColor(input: ColorScaleInput, auto: { min: number; max: number }): LutColor {
-  const lut = bakeLut(input.palette, PREVIEW_LUT_SIZE);
+// Levels gestures change the mapping into a palette, never its samples.
+// Registry palettes stay reachable, so bound the baked tables separately.
+const MAX_PREVIEW_PALETTES = 8;
+const paletteEntries = new Map<ColorScaleInput['palette'], Rgba8[]>();
+
+function previewEntries(palette: ColorScaleInput['palette']): Rgba8[] {
+  const cached = paletteEntries.get(palette);
+  if (cached) {
+    paletteEntries.delete(palette);
+    paletteEntries.set(palette, cached);
+    return cached;
+  }
+  const lut = bakeLut(palette, PREVIEW_LUT_SIZE);
   const entries: Rgba8[] = [];
   for (let i = 0; i < PREVIEW_LUT_SIZE; i++) {
     entries.push([lut[i * 4]!, lut[i * 4 + 1]!, lut[i * 4 + 2]!, 255]);
   }
+  if (paletteEntries.size >= MAX_PREVIEW_PALETTES) {
+    paletteEntries.delete(paletteEntries.keys().next().value!);
+  }
+  paletteEntries.set(palette, entries);
+  return entries;
+}
+
+function makeLutColor(input: ColorScaleInput, auto: { min: number; max: number }): LutColor {
+  const entries = previewEntries(input.palette);
   const s: LevelsScale = effectiveScale(input, auto);
   const span = s.max - s.min;
   const flat = !(span > 0);

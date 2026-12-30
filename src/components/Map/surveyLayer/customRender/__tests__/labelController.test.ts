@@ -369,7 +369,7 @@ describe('SurveyLabelController style wiring', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('drives the station-label kind visibility via the style inputs (no rebuild), stock stays suppressed', () => {
+  it('builds IDs on first enable and keeps them on hide', async () => {
     const { map } = makeFakeMap();
     const c = makeController(map);
     c.sync(makeParams());
@@ -378,11 +378,15 @@ describe('SurveyLabelController style wiring', () => {
 
     c.setStationLabelMode('id');
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.STATION_LABEL]).toBe(true);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updatesBefore + 1);
     c.setStationLabelMode('off');
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.STATION_LABEL]).toBe(false);
-    // A toggle is a uniform flip, not a buffer rebuild.
-    expect(layer.updateCalls).toBe(updatesBefore);
-    // Stock station labels never un-hide while active.
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updatesBefore + 1);
+    c.setStationLabelMode('id');
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updatesBefore + 1);
   });
 
   it('resolves theme halo colors into the style inputs on build', () => {
@@ -438,7 +442,7 @@ describe('SurveyLabelController all-kinds suppression + toggle routing', () => {
     expect(removed).not.toContain(CUSTOM_ID);
   });
 
-  it('routes every setShow* toggle to its kind uniform without a rebuild', () => {
+  it('updates every kind uniform and coalesces same-tick visibility rebuilds', async () => {
     const { map } = makeFakeMap();
     const c = makeController(map);
     c.sync(makeParams());
@@ -462,8 +466,15 @@ describe('SurveyLabelController all-kinds suppression + toggle routing', () => {
     c.setErrorLabelsVisible(false, true);
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.SHOT_ERROR]).toBe(false);
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.CLOSURE_ERROR]).toBe(true);
-    // Uniform flips, never a buffer rebuild.
-    expect(layer.updateCalls).toBe(updatesBefore);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updatesBefore + 1);
+    c.setErrorLabelsVisible(true, true);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updatesBefore + 2);
+    c.setErrorLabelsVisible(false, false);
+    c.setErrorLabelsVisible(true, true);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updatesBefore + 2);
   });
 
   it('a build sizes the shape cache to its labels before shaping them', () => {
@@ -719,6 +730,15 @@ function cameraController(map: MaplibreMap, opts: Record<string, unknown> = {}):
   return new SurveyLabelController(map, undefined, { atlas: fakeGlyphAtlas(), ...opts });
 }
 
+function allLabels(map: MaplibreMap, opts: Record<string, unknown> = {}): SurveyLabelController {
+  const c = cameraController(map, opts);
+  c.setStationLabelMode('id');
+  c.setShotLabelsVisible(true);
+  c.setStationCommentsVisible(true);
+  c.setShotCommentsVisible(true);
+  return c;
+}
+
 describe('SurveyLabelController zoom gate (viewport build set)', () => {
   beforeEach(() => {
     h.layerState.disabledAfterAdd = false;
@@ -728,27 +748,65 @@ describe('SurveyLabelController zoom gate (viewport build set)', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('builds all kinds above the build zoom (13.5)', () => {
-    const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
-    c.sync(makeParams());
-    const kinds = builtKinds(h.layerState.last!);
-    // Fixture has shot labels, station labels, line names (no comments).
-    expect(kinds.has(LABEL_KIND.SHOT_LABEL)).toBe(true);
-    expect(kinds.has(LABEL_KIND.STATION_LABEL)).toBe(true);
-    expect(kinds.has(LABEL_KIND.LINE_NAME)).toBe(true);
+  it('builds only enabled kinds and forgets hidden ones on the next build', async () => {
+    const c = cameraController(zoomOnlyMap(18).map);
+    c.sync(commentParams());
+    const layer = h.layerState.last!;
+    expect(builtKinds(layer)).toEqual(new Set([LABEL_KIND.LINE_NAME]));
+    expect(c.snapshot().map((d) => d.kind)).toEqual([LABEL_KIND.LINE_NAME, LABEL_KIND.LINE_NAME]);
+    c.setShotLabelsVisible(true);
+    await Promise.resolve();
+    expect(builtKinds(layer)).toEqual(new Set([LABEL_KIND.LINE_NAME, LABEL_KIND.SHOT_LABEL]));
+    c.setShotLabelsVisible(false);
+    c.setShotLabelsVisible(true);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(1);
+    c.setShotLabelsVisible(false);
+    c.setLineNamesVisible(false);
+    c.sync(commentParams());
+    expect(c.snapshot()).toEqual([]);
+    c.setShotLabelsVisible(true);
+    await Promise.resolve();
+    expect(builtKinds(layer)).toEqual(new Set([LABEL_KIND.SHOT_LABEL]));
+    c.setLineNamesVisible(true);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(4);
+    expect(builtKinds(layer)).toEqual(new Set([LABEL_KIND.LINE_NAME, LABEL_KIND.SHOT_LABEL]));
+  });
+
+  it('builds both comment kinds together and recovers culled comments for editing', async () => {
+    const c = cameraController(makeCameraMap(18).map);
+    const params = commentParams();
+    params.surveyData.stationCoords.fill(0);
+    params.surveyData.stationComments.set(1, 'overlap');
+    c.setLineNamesVisible(false);
+    c.sync(params);
+    const layer = h.layerState.last!;
+    c.setCommentOverlapExempt(true, { station: true, shot: true });
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(1);
+    expect(c.snapshot().map((d) => d.text).sort()).toEqual(['overlap', 'sht', 'stn']);
+    c.setCommentOverlapExempt(false, { station: true, shot: true });
+    c.sync({ ...params, surveyData: { ...params.surveyData } });
+    expect(c.snapshot().length).toBeLessThan(3);
+    c.setCommentOverlapExempt(true);
+    await Promise.resolve();
+    expect(c.snapshot().filter((d) => d.kindVisible && d.revealZoom <= 18)).toHaveLength(3);
+    c.setCommentOverlapExempt(false, { station: false, shot: false });
+    await Promise.resolve();
+    expect(c.snapshot().every((d) => !d.kindVisible)).toBe(true);
   });
 
   it('builds ONLY line names between line-minzoom (10) and the build band', () => {
     const cam = zoomOnlyMap(12);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(makeParams());
     expect(builtKinds(h.layerState.last!)).toEqual(new Set([LABEL_KIND.LINE_NAME]));
   });
 
   it('builds nothing below line minzoom (10)', () => {
     const cam = zoomOnlyMap(8);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(makeParams());
     const data = h.layerState.last!.data as LabelRenderData;
     expect(data.buffers.glyphCount).toBe(0);
@@ -756,14 +814,14 @@ describe('SurveyLabelController zoom gate (viewport build set)', () => {
 
   it('keeps the full label set on the way down through the hysteresis band [13, 13.5)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(makeParams()); // build full at 18
     cam.state.zoom = 13.2; // inside the band, still >= drop (13)
     c.sync(makeParams());
     // Hysteresis: already-built stays full (shot labels present at 13.2).
     expect(builtKinds(h.layerState.last!).has(LABEL_KIND.SHOT_LABEL)).toBe(true);
     // A FRESH controller at the same 13.2 builds line-only (below build 13.5).
-    const fresh = cameraController(zoomOnlyMap(13.2).map);
+    const fresh = allLabels(zoomOnlyMap(13.2).map);
     fresh.sync(makeParams());
     expect(builtKinds(h.layerState.last!)).toEqual(new Set([LABEL_KIND.LINE_NAME]));
   });
@@ -969,11 +1027,11 @@ describe('SurveyLabelController emit slack (vertex-load bound)', () => {
     // NOT emitted. At z18 the same survey is spread out → higher horizon (20) →
     // strictly more glyphs. Correctness is never wrong: the missing low-zoom
     // labels appear after a settle/zoom-in rebuild.
-    const low = cameraController(makeCameraMap(14).map, { adaptiveEmitMax: 0 });
+    const low = allLabels(makeCameraMap(14).map, { adaptiveEmitMax: 0 });
     low.sync(makeParams());
     const lowGlyphs = (h.layerState.last!.data as LabelRenderData).buffers.glyphCount;
 
-    const high = cameraController(makeCameraMap(18).map, { adaptiveEmitMax: 0 });
+    const high = allLabels(makeCameraMap(18).map, { adaptiveEmitMax: 0 });
     high.sync(makeParams());
     const highGlyphs = (h.layerState.last!.data as LabelRenderData).buffers.glyphCount;
 
@@ -984,11 +1042,11 @@ describe('SurveyLabelController emit slack (vertex-load bound)', () => {
     // The reported fix: at a zoom where the bounded horizon drops dense-cluster /
     // band-edge labels, adaptive emit (default threshold) emits them all instead -
     // so a zoom-in reveals them with NO rebuild.
-    const bounded = cameraController(makeCameraMap(14).map, { adaptiveEmitMax: 0 });
+    const bounded = allLabels(makeCameraMap(14).map, { adaptiveEmitMax: 0 });
     bounded.sync(makeParams());
     const boundedGlyphs = (h.layerState.last!.data as LabelRenderData).buffers.glyphCount;
 
-    const adaptive = cameraController(makeCameraMap(14).map); // default → emit-all
+    const adaptive = allLabels(makeCameraMap(14).map); // default → emit-all
     adaptive.sync(makeParams());
     const adaptiveGlyphs = (h.layerState.last!.data as LabelRenderData).buffers.glyphCount;
 
@@ -1115,7 +1173,7 @@ describe('SurveyLabelController dim parity (DIM flag)', () => {
 
   it('anchored dim: shot/station/line labels dim, comments do NOT (stock parity)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     // Anchor BOTH lines so every label of a dimmable kind is covered.
@@ -1131,7 +1189,7 @@ describe('SurveyLabelController dim parity (DIM flag)', () => {
 
   it('immovable dim: only the immovable station label dims; line names never do', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1148,7 +1206,7 @@ describe('SurveyLabelController dim parity (DIM flag)', () => {
 
   it('plan-idle tint (#395 revision): EVERY label dims, including comments', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setDimming({ ...EMPTY_DIM, planIdleDim: true });
@@ -1167,7 +1225,7 @@ describe('SurveyLabelController dim parity (DIM flag)', () => {
 
   it('clearing the dim set removes DIM (flags-only)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setDimming({ ...EMPTY_DIM, anchoredLineIds: new Set([1, 2]) });
@@ -1193,7 +1251,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
   // station / shot drag via the `affectedLineIds` set SurveyLayer threads in.
   it('hides the dragged station label + its comment + its line name; leaves other stations and unaffected line names', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1211,7 +1269,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
 
   it('does NOT hide a line name whose line is not in affectedLineIds', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1224,7 +1282,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
 
   it('hides the dragged shot label + its comment', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setDragHide({ shotGlobalIndices: new Set([0]) }); // drag shot global 0
@@ -1234,7 +1292,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
 
   it('a whole-line drag hides that line labels AND its line name', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1248,7 +1306,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
 
   it('setDragHide(null) clears every DRAG_HIDE incl line names (drag end)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1262,7 +1320,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
 
   it('DIM and DRAG_HIDE compose without disturbing each other', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1280,7 +1338,7 @@ describe('SurveyLabelController drag-hide parity (DRAG_HIDE flag)', () => {
 
   it('re-applies drag-hide on a mid-drag rebuild (state survives build)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     const p = commentParams();
     c.sync(p);
     const layer = h.layerState.last!;
@@ -1307,7 +1365,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
 
   it('hides ONLY the picked-up shot comment; leaves the station comment + all labels', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setHiddenComment({ type: 'shot', lineId: 1, id: 0 });
@@ -1321,7 +1379,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
 
   it('hides ONLY the picked-up station comment', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setHiddenComment({ type: 'station', lineId: 1, id: 0 });
@@ -1331,7 +1389,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
 
   it('does not match a comment in a different line (id/line keyed)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setHiddenComment({ type: 'shot', lineId: 2, id: 0 }); // line 2 has no comment here
@@ -1340,7 +1398,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
 
   it('setHiddenComment(null) clears COMMENT_HIDE (drop / cancel)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setHiddenComment({ type: 'shot', lineId: 1, id: 0 });
@@ -1351,7 +1409,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
 
   it('re-applies COMMENT_HIDE on a mid-pickup rebuild (state survives build)', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     c.sync(commentParams());
     const layer = h.layerState.last!;
     c.setHiddenComment({ type: 'shot', lineId: 1, id: 0 });
@@ -1361,7 +1419,7 @@ describe('SurveyLabelController hidden-comment parity (COMMENT_HIDE flag, C3)', 
 
   it('hides a junction station comment when picked up from ANY member line or an archived loop end, with names on or off', () => {
     const cam = zoomOnlyMap(18);
-    const c = cameraController(cam.map);
+    const c = allLabels(cam.map);
     // Line 1 (Main): g0=1:0, g1=1:1, g2=1:2. Line 2 (Side): g3=2:0, g4=2:1.
     // Junction at Main:1 (g1) and Side:0 (g3) sharing Station ID 8; loop end at
     // Side:1 (g4) shown as Station ID 8.
@@ -1495,9 +1553,161 @@ describe('SurveyLabelController reveal rerun on toggle', () => {
   });
   afterEach(() => vi.restoreAllMocks());
 
-  it('a kind toggle reruns the reveal pass (reveal-only upload), NOT a buffer rebuild', () => {
+  it('recovers the station comment when the overlapping shot comment is switched off', async () => {
+    const params = commentParams();
+    params.surveyData.stationCoords.fill(0);
+    const build = async () => {
+      const c = cameraController(makeCameraMap(18).map);
+      c.setLineNamesVisible(false);
+      c.sync(params);
+      c.setStationCommentsVisible(true);
+      await Promise.resolve();
+      return c;
+    };
+    const c = await build();
+    expect(c.snapshot().map((d) => d.text)).toEqual(['stn']);
+    c.setShotCommentsVisible(true);
+    await Promise.resolve();
+    expect(c.snapshot().map((d) => d.text)).toEqual(['sht']);
+    c.setShotCommentsVisible(false);
+    await Promise.resolve();
+    expect(c.snapshot()).toEqual((await build()).snapshot());
+  });
+
+  it('recovers a Reference comment when its overlapping Jump is hidden', async () => {
+    const params = makeParams();
+    const d = params.surveyData;
+    d.stationCoords.fill(0);
+    d.shotFlags.set([shotKindToFlags('Jump'), shotKindToFlags('Reference')]);
+    d.shotComments = new Map([[0, 'jump'], [1, 'reference']]);
+    const build = (jumps: boolean, references = true) => {
+      const c = cameraController(makeCameraMap(18).map);
+      c.setLineNamesVisible(false);
+      c.setJumpShotsVisible(jumps);
+      c.setReferenceShotsVisible(references);
+      c.setShotCommentsVisible(true);
+      c.sync(params);
+      return c;
+    };
+    const c = build(true);
+    expect(c.snapshot().map((label) => label.text)).toEqual(['jump']);
+    c.setJumpShotsVisible(false);
+    await Promise.resolve();
+    expect(c.snapshot()).toEqual(build(false).snapshot());
+    expect(c.snapshot().find((label) => label.text === 'reference')?.revealZoom).toBe(14);
+
+    const hideReferences = build(true);
+    hideReferences.setReferenceShotsVisible(false);
+    await Promise.resolve();
+    expect(hideReferences.snapshot()).toEqual(build(true, false).snapshot());
+  });
+
+  it('recovers a second Reference comment when showing Jumps displaces the first Reference', async () => {
+    // 3 shots spaced 1m apart: Jump (mid 0.5), Ref 1 (mid 1.5), Ref 2 (mid 2.5),
+    // each with a 13-char comment. With Jumps off, Ref 1 beats Ref 2 so Ref 2 is
+    // collision-dropped; turning Jumps on lets Jump beat Ref 1 and uncover Ref 2.
+    const surveyData = emptySurveyData();
+    surveyData.lines = [
+      { id: 1, name: 'L1', color: '#ffffff', direction: 'in' as never, quality: 0, next_shot_id: 4, shotOffset: 0, shotCount: 3 },
+    ];
+    surveyData.stationCount = 4;
+    surveyData.stationCoords = new Float64Array([0, 0, 0, 1, 0, 0, 2, 0, 0, 3, 0, 0]);
+    surveyData.stationLineIds = new Uint32Array([1, 1, 1, 1]);
+    surveyData.stationIndices = new Uint32Array([0, 1, 2, 3]);
+    surveyData.stationIds = new Uint32Array([1, 2, 3, 4]);
+    surveyData.stationFlags = new Uint8Array([0, 0, 0, 0]);
+    surveyData.shotCount = 3;
+    surveyData.shotIds = new Uint32Array([1, 2, 3]);
+    surveyData.shotLineIds = new Uint32Array([1, 1, 1]);
+    surveyData.shotLength = new Float32Array([1, 1, 1]);
+    surveyData.shotAzimuthIn = new Float32Array([90, 90, 90]);
+    surveyData.shotFlags = new Uint8Array([
+      shotKindToFlags('Jump'),
+      shotKindToFlags('Reference'),
+      shotKindToFlags('Reference'),
+    ]);
+    surveyData.shotComments = new Map([[0, 'jump-comment!'], [1, 'ref-comment-1'], [2, 'ref-comment-2']]);
+    const params: LabelSyncParams = { ...makeParams(), surveyData };
+    const fresh = (jumps: boolean) => {
+      const c = cameraController(makeCameraMap(18).map);
+      c.setLineNamesVisible(false);
+      c.setJumpShotsVisible(jumps);
+      c.setReferenceShotsVisible(true);
+      c.setShotCommentsVisible(true);
+      c.sync(params);
+      return c;
+    };
+    const c = fresh(false);
+    expect(c.snapshot().map((l) => l.text)).toContain('ref-comment-1');
+    expect(c.snapshot().map((l) => l.text)).not.toContain('ref-comment-2');
+    c.setJumpShotsVisible(true);
+    await Promise.resolve();
+    expect(c.snapshot()).toEqual(fresh(true).snapshot());
+    expect(c.snapshot().map((l) => l.text)).toContain('ref-comment-2');
+  });
+
+  it('coalesces a multi-setter Shots toggle into a single label rebuild', async () => {
+    const params = commentParams();
+    params.surveyData.stationCoords.fill(0);
+    const c = cameraController(makeCameraMap(18).map);
+    c.setShotLabelsVisible(true);
+    c.setShotCommentsVisible(true);
+    c.setErrorLabelsVisible(true, false);
+    c.sync(params);
+    const layer = h.layerState.last!;
+    const before = layer.updateCalls;
+
+    // Mirror MapCanvas toggling Shots off in one React commit (5 setters).
+    c.setShotLabelsVisible(false);
+    c.setShotCommentsVisible(false);
+    c.setErrorLabelsVisible(false, false);
+    c.setJumpShotsVisible(false);
+    c.setReferenceShotsVisible(false);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(before + 1);
+  });
+
+  it('recovers A at z16 when hiding Main changes which station wins the slot', async () => {
+    const params = makeParams();
+    const d = params.surveyData;
+    d.lines[0]!.name = 'Main';
+    d.lines[1]!.name = null;
+    d.stationNames = new Map([[1, 'B'], [2, 'A']]);
+    // At z18 B just clears Main while A still overlaps it. By z22 A
+    // clears Main but still overlaps B. Alone, A gets the slot first at z16.
+    d.stationCoords.set([0, 0, 0, 2.24, 0, 0, 2.12, 0, 0]);
+    const build = (names: boolean) => {
+      const c = cameraController(makeCameraMap(16).map);
+      c.setLineNamesVisible(names);
+      c.setStationLabelMode('name');
+      c.sync(params);
+      return c;
+    };
+    const c = build(true);
+    expect(c.snapshot().map((label) => [label.text, label.revealZoom])).toEqual([['B', 18], ['Main', 10]]);
+    c.setLineNamesVisible(false);
+    await Promise.resolve();
+    expect(c.snapshot()).toEqual(build(false).snapshot());
+    expect(c.snapshot().map((label) => [label.text, label.revealZoom])).toEqual([['A', 16]]);
+  });
+
+  it('keeps the reveal-only path when only decimation and empty text prevent emission', () => {
+    const params = makeParams();
+    params.surveyData.lines[1]!.name = null;
+    const c = cameraController(makeCameraMap(14).map, { adaptiveEmitMax: 0 });
+    c.setShotLabelsVisible(true);
+    c.sync(params);
+    expect(c.snapshot().map((d) => d.kind)).toEqual([LABEL_KIND.SHOT_LABEL, LABEL_KIND.LINE_NAME]);
+    const layer = h.layerState.last!;
+    c.setLineNamesVisible(false);
+    expect(layer.updateCalls).toBe(0);
+    expect(layer.revealCalls).toBe(1);
+  });
+
+  it('hiding a built kind reruns only the reveal pass', () => {
     const cam = makeCameraMap(18); // has bounds → reveal + rerunReveal actually run
     const c = cameraController(cam.map);
+    c.setShotLabelsVisible(true);
     c.sync(makeParams());
     const layer = h.layerState.last!;
     const revealBefore = layer.revealCalls;
@@ -1511,6 +1721,7 @@ describe('SurveyLabelController reveal rerun on toggle', () => {
   it('a reference-shots toggle reruns the reveal pass (reveal-only upload)', () => {
     const cam = makeCameraMap(18);
     const c = cameraController(cam.map);
+    c.setShotLabelsVisible(true);
     c.sync(makeParams());
     const layer = h.layerState.last!;
     const revealBefore = layer.revealCalls;
@@ -1621,7 +1832,7 @@ describe('SurveyLabelController jump line names below the label band', () => {
     return out;
   }
 
-  it('shows at z12 while station labels are off, and is left out once they are on - as the full build leaves it', () => {
+  it('shows at z12 while station labels are off, and is left out once they are on - as the full build leaves it', async () => {
     const cam = makeCameraMap(12);
     const c = cameraController(cam.map);
     c.sync(tiedJumpParams());
@@ -1636,10 +1847,21 @@ describe('SurveyLabelController jump line names below the label band', () => {
     // still sees the slot it holds.
     const hidden = (r: number[]) => r.length > 0 && r.every((z) => z > REVEAL_CEILING);
     c.setStationLabelMode('id');
+    await Promise.resolve();
+    expect(hidden(jumpNameReveals(layer))).toBe(true);
+    // The reserved slots are still in memory, so a reveal pass can free them.
+    const updates = layer.updateCalls;
+    c.setStationLabelMode('off');
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updates);
+    expect(Math.max(...jumpNameReveals(layer))).toBeLessThan(13.5);
+    c.setStationLabelMode('id');
+    await Promise.resolve();
     expect(hidden(jumpNameReveals(layer))).toBe(true);
     // A rerun (jumps hidden, then shown again) leaves it hidden.
     c.setJumpShotsVisible(false);
     c.setJumpShotsVisible(true);
+    await Promise.resolve();
     expect(hidden(jumpNameReveals(layer))).toBe(true);
 
     // Past the band, the full build agrees: the name never shows there.
@@ -1716,7 +1938,7 @@ describe('SurveyLabelController station label mode (Station IDs / Station names)
     return vfl(layer).kind.filter((k) => k === LABEL_KIND.STATION_LABEL).length / 4;
   }
 
-  it('switching IDs -> names rebuilds once and labels only the named stations', () => {
+  it('switching IDs -> names rebuilds once and labels only the named stations', async () => {
     const c = cameraController(zoomOnlyMap(18).map);
     c.setStationLabelMode('id');
     const p = namedParams();
@@ -1726,6 +1948,7 @@ describe('SurveyLabelController station label mode (Station IDs / Station names)
     const updates = layer.updateCalls;
 
     c.setStationLabelMode('name');
+    await Promise.resolve();
     // The text is baked into the glyph quads, so a text switch is a rebuild.
     expect(layer.updateCalls).toBe(updates + 1);
     expect(stationGlyphs(layer)).toBe(3); // "AB", "C"; g0 and g2 get no label
@@ -1733,27 +1956,32 @@ describe('SurveyLabelController station label mode (Station IDs / Station names)
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.STATION_LABEL]).toBe(true);
 
     c.setStationLabelMode('id');
+    await Promise.resolve();
     expect(layer.updateCalls).toBe(updates + 2);
     expect(stationGlyphs(layer)).toBe(4);
   });
 
-  it('turning the current labels off and on is a uniform flip, not a rebuild', () => {
+  it('turning the current labels off and on is a uniform flip, not a rebuild', async () => {
     const c = cameraController(zoomOnlyMap(18).map);
     c.sync(namedParams());
     const layer = h.layerState.last!;
     const updates = layer.updateCalls;
 
-    c.setStationLabelMode('id'); // the default text: just show it
+    c.setStationLabelMode('id'); // first enable builds the IDs
+    await Promise.resolve();
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.STATION_LABEL]).toBe(true);
     c.setStationLabelMode('off');
+    await Promise.resolve();
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.STATION_LABEL]).toBe(false);
-    expect(layer.updateCalls).toBe(updates);
+    expect(layer.updateCalls).toBe(updates + 1);
 
     c.setStationLabelMode('name'); // off -> names changes the text: one rebuild
-    expect(layer.updateCalls).toBe(updates + 1);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updates + 2);
     c.setStationLabelMode('off'); // hiding keeps the names built...
     c.setStationLabelMode('name'); // ...so showing them again needs no rebuild
-    expect(layer.updateCalls).toBe(updates + 1);
+    await Promise.resolve();
+    expect(layer.updateCalls).toBe(updates + 2);
     expect(layer.lastStyle?.kindEnabled[LABEL_KIND.STATION_LABEL]).toBe(true);
     expect(stationGlyphs(layer)).toBe(3);
   });
@@ -1780,7 +2008,7 @@ describe('SurveyLabelController station label mode (Station IDs / Station names)
     expect(stationLabelFlag(layer, renamed, 1)).toBe(0); // ...and g1 no longer is
   });
 
-  it('name labels carry the dim and drag-hide bits like the ID labels', () => {
+  it('name labels carry the dim and drag-hide bits like the ID labels', async () => {
     const c = cameraController(zoomOnlyMap(18).map);
     const p = namedParams();
     c.sync(p);
@@ -1789,6 +2017,7 @@ describe('SurveyLabelController station label mode (Station IDs / Station names)
     // the rebuild recomputes the full flag byte, so the name label is dimmed too.
     c.setDimming({ ...EMPTY_DIM, immovableStationFeatureIds: new Set([1 * FEATURE_ID_STRIDE + 1]) });
     c.setStationLabelMode('name');
+    await Promise.resolve();
     expect(stationLabelFlag(layer, p, 1) & LABEL_FLAG.DIM).toBe(LABEL_FLAG.DIM);
     expect(stationLabelFlag(layer, p, 3) & LABEL_FLAG.DIM).toBe(0);
     c.setDragHide({ stationGlobalIndices: new Set([3]) });
@@ -1806,6 +2035,7 @@ describe('SurveyLabelController station label mode (Station IDs / Station names)
       [3, [{ line_id: 1, station_index: 1 }]],
     ]);
     p.surveyData.stationIds[3] = p.surveyData.stationIds[1]!;
+    c.setStationLabelMode('id');
     c.sync(p);
     const layer = h.layerState.last!;
     expect(vfl(layer).kind.filter((k) => k === LABEL_KIND.STATION_LABEL).length / 4).toBe(3);

@@ -165,6 +165,18 @@ export class SurveyGhostLayer implements CustomLayerInterface {
     this.offsetY = dyDevicePx;
   }
 
+  /** Each drag owns its geometry. Only the programs survive between drags. */
+  setGeometry(data: GhostRenderData | null): void {
+    this.data = data;
+    this.setOffset(0, 0);
+    if (!data) {
+      this.freeGpu();
+      return;
+    }
+    this.checkedFrames = 0;
+    if (!this.disabled) this.uploadBuffers(data);
+  }
+
   onAdd(_map: MaplibreMap, gl: WebGLRenderingContext | WebGL2RenderingContext): void {
     if (typeof WebGL2RenderingContext === 'undefined' || !(gl instanceof WebGL2RenderingContext)) {
       console.warn('[dragGhost] WebGL2 unavailable; disabling ghost layer');
@@ -173,6 +185,7 @@ export class SurveyGhostLayer implements CustomLayerInterface {
       return;
     }
     this.gl = gl;
+    this.checkedFrames = 0;
     this.disabled = false;
     this.disabledReason = null;
     // linkProgramBundle() already logs getShaderInfoLog / getProgramInfoLog ungated.

@@ -2473,18 +2473,16 @@ export default class SurveyLayer {
    *  reveal pass stops culling comments so ALL stay visible/selectable (C1). */
   private _enableCommentToolOverride(): void {
     this.commentToolActive = true;
-    this.customLabels?.setStationCommentsVisible(true);
-    this.customLabels?.setShotCommentsVisible(true);
-    this.customLabels?.setCommentOverlapExempt(true);
+    this.customLabels?.setCommentOverlapExempt(true, { station: true, shot: true });
   }
 
   /** Restore comment visibility from cached display settings + re-enable comment
    *  collision (custom uniforms + reveal pass). */
   private _disableCommentToolOverride(): void {
     this.commentToolActive = false;
-    this.customLabels?.setStationCommentsVisible(this.cachedShowStationComments);
-    this.customLabels?.setShotCommentsVisible(this.cachedShowShotComments);
-    this.customLabels?.setCommentOverlapExempt(false);
+    this.customLabels?.setCommentOverlapExempt(false, {
+      station: this.cachedShowStationComments, shot: this.cachedShowShotComments,
+    });
   }
 
   // Set highlighted stations by their string IDs (format: "lineId:stationIndex")
@@ -3766,7 +3764,7 @@ export default class SurveyLayer {
     this.cancelDragRender();
     // Tear down the ghost (custom layer / stock follow listener + timer) so
     // nothing fires on a torn-down map.
-    this.dragGhost.end();
+    this.dragGhost.destroy();
 
     // Drop the touch long-press listeners and any pending hold. Done before the
     // live-style guard below, not inside it: the helper holds the canvas element

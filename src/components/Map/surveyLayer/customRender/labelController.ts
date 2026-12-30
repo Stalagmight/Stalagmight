@@ -1,51 +1,10 @@
 /**
- * Controller wiring the custom-render LABEL pass into SurveyLayer (#customRender
- * labels, Phase 2). Sibling of `controller.ts` (geometry); intentionally a
- * SEPARATE class + custom layer so labels enable / fail / rebuild independently
- * of the geometry layer (design §8: "the two custom layers can fail
- * independently"). SurveyLayer constructs one of these alongside the geometry
- * controller and calls `sync(...)` after each flush.
- *
- * SOLE renderer (no gate): the custom label layer is now the only label path -
- * `sync()` always builds/enables it and hides the five stock text layers. It is
- * an independent sibling of the geometry layer (labels anchor from `SurveyData`,
- * not the geometry buffers), so it enables / fails / rebuilds on its own. There
- * is NO stock fallback: an unrecoverable GL failure removes the dead layer and
- * calls `onFatal(reason)` (error state) instead of restoring stock. The
- * `setStockLabelVisibility` restore path survives only for the non-fatal
- * `destroy()` teardown (a later stage deletes the stock label layers).
- *
- * SCOPE (Phase 3): ALL FIVE kinds - shot labels, station labels, line names,
- * station comments, shot comments. It builds every kind's descriptors, hides the
- * five stock text layers while active, and drives each kind's visibility via a
- * shader uniform (the `setShow*` setters). Reference-shot hiding and the
- * move-comment palette tint are reproduced from the flags + `commentColor`
- * resolver already threaded through the tessellator.
- *
- * SCOPE: the build is VIEWPORT-SCOPED with a per-label REVEAL ZOOM
- * (`labelReveal.ts`) that folds the screen-space declutter AND the zoom-band
- * decimation into one float per label - the min live zoom at which it draws.
- * Only anchors inside the padded viewport build; below the label-build zoom
- * (13.5/13 hysteresis) only the cheap line names build (down to their own
- * minzoom 10), below 10 nothing. The reveal pass runs synchronously on every
- * `sync()` (edits stay immediate - the whole point of this project); labels are
- * emitted up to `buildZoom + EMIT_SLACK` so a modest zoom-in needs no rebuild at
- * all (the shader admits more labels per frame as the live zoom rises). A camera
- * settle only rebuilds when the padded viewport is EXITED (pan / zoom-out) or the
- * live zoom passes `buildZoom + EMIT_SLACK/2` (deep zoom-in) - zoom-in otherwise
- * needs no rebuild, which is the core latency fix. ADAPTIVE EMIT sharpens this at
- * high zoom: when the viewport-scoped candidate set is small (`ADAPTIVE_EMIT_MAX`)
- * the build emits it IN FULL (reveal ladder to the app max zoom) so a zoom-in is
- * ENTIRELY rebuild-free - the emitted slack window only bounds vertices in the
- * crowded low-zoom case. A per-kind / reference toggle
- * stays off the render loop: it flips the uniform and reruns the reveal pass
- * (cheap reveal-only re-upload), never a buffer rebuild. The one exception is
- * switching station labels between IDs and names (`setStationLabelMode`): the
- * text is baked into the glyph quads, so that switch rebuilds, like any edit.
- *
- * FONT READINESS: the SDF atlas needs the bundled font loaded (async). If a sync
- * arrives before the font resolves, it is remembered and built once the font is
- * ready (then `triggerRepaint`); every later sync is synchronous.
+ * Owns the survey label layer and its glyph atlas. A sync builds visible
+ * kinds in the padded viewport, gated by zoom. Enabling a missing kind or
+ * changing station text rebuilds the quads. Hiding a kind reuses the
+ * buffers unless a collision cost another label its place in them.
+ * Camera settles rebuild only on a coverage or zoom-band change.
+ * While the font loads, the latest sync waits for the atlas.
  */
 import type { Map as MaplibreMap } from 'maplibre-gl';
 import type { GpsOrigin, DecimalPrecision } from '../../../../types/config';
@@ -78,7 +37,9 @@ import {
   EMIT_SLACK,
   ADAPTIVE_EMIT_MAX,
   emitSlackFor,
+  admittedByZoom,
   shadowedByKind,
+  type RevealInput,
   type RevealReservation,
 } from './labelReveal';
 import { labelColorContextFrom, type StationLabelText } from './labelText';
@@ -155,11 +116,11 @@ const ZOOM_IN_SLACK_REBUILD = EMIT_SLACK / 2;
 const LINE_ONLY_KINDS: ReadonlySet<LabelKind> = new Set([LABEL_KIND.LINE_NAME]);
 /** Below line minzoom: nothing builds. */
 const NO_KINDS: ReadonlySet<LabelKind> = new Set();
-/** The kinds the line-only build leaves out (only built past the band). */
-const EXPENSIVE_KINDS: readonly LabelKind[] = Array.from(
+const ALL_KINDS = Array.from(
   { length: LABEL_KIND_COUNT },
   (_, k) => k as LabelKind,
-).filter((k) => !LINE_ONLY_KINDS.has(k));
+);
+const EXPENSIVE_KINDS = ALL_KINDS.filter((k) => !LINE_ONLY_KINDS.has(k));
 /** How far (CSS px at the expensive kinds' minzoom, where a label's reach in
  *  map units is largest) past a jump / reference line name's own box the
  *  line-only build looks for labels whose slots the name must leave free:
@@ -331,6 +292,10 @@ export class SurveyLabelController {
   /** Hysteresis latch for the expensive kinds (§4): true once past LABEL_BUILD_ZOOM,
    *  stays true until below LABEL_DROP_ZOOM. Drives {@link kindsToBuild}. */
   private fullLabelsBuilt = false;
+  /** Requested kinds, including those with no labels in this viewport. */
+  private builtKinds = NO_KINDS;
+  private hasCollisionDropped = false;
+  private visibilityRebuildQueued = false;
   /** One camera-settle viewport rebuild is queued (coalesces a moveend+zoomend
    *  burst into a single rebuild). */
   private viewportRebuildScheduled = false;
@@ -458,8 +423,7 @@ export class SurveyLabelController {
     return this.active;
   }
 
-  /** Build/refresh the label layer, all five kinds (the sole label path - no
-   *  gate). */
+  /** Refresh visible labels from the latest survey snapshot. */
   sync(params: LabelSyncParams): void {
     // A destroyed (unmounted) or fatal (dead GL) controller never rebuilds.
     if (this.destroyed || this.fatal) return;
@@ -535,14 +499,7 @@ export class SurveyLabelController {
   setShotLabelsVisible(visible: boolean): void {
     this.setKindVisible(LABEL_KIND.SHOT_LABEL, visible);
   }
-  /**
-   * Station labels off, as IDs, or as names (the Display menu's exclusive
-   * Station IDs / Station names pair). Showing or hiding the current text is
-   * the usual uniform flip; changing the text rebuilds, because the text is
-   * baked into the glyph quads (and names mode builds no label for an unnamed
-   * station, so the declutter candidate set changes too). Hiding keeps the
-   * current text, so turning the same labels back on needs no rebuild.
-   */
+  /** Switching between IDs and names needs fresh quads and collision candidates. */
   setStationLabelMode(mode: StationLabelText | 'off'): void {
     if (mode === 'off' || mode === this.stationLabelText) {
       this.setKindVisible(LABEL_KIND.STATION_LABEL, mode !== 'off');
@@ -550,10 +507,7 @@ export class SurveyLabelController {
     }
     this.stationLabelText = mode;
     this.kindVisible[LABEL_KIND.STATION_LABEL] = true;
-    if (this.active) {
-      this.rebuildViewport();
-      this.pushStyle();
-    }
+    this.refreshVisibility(true);
   }
   setLineNamesVisible(visible: boolean): void {
     this.setKindVisible(LABEL_KIND.LINE_NAME, visible);
@@ -567,33 +521,44 @@ export class SurveyLabelController {
   /** The Errors labels: shot labels follow the Shots toggle, closure labels the
    *  Stations toggle (the closure lines hide with the stations). */
   setErrorLabelsVisible(shots: boolean, closures: boolean): void {
-    this.kindVisible[LABEL_KIND.SHOT_ERROR] = shots;
-    this.setKindVisible(LABEL_KIND.CLOSURE_ERROR, closures);
+    this.setKindsVisible([[LABEL_KIND.SHOT_ERROR, shots], [LABEL_KIND.CLOSURE_ERROR, closures]]);
   }
 
   private setKindVisible(kind: LabelKind, visible: boolean): void {
-    this.kindVisible[kind] = visible;
-    // The toggle itself is a pure uniform flip (the shader shows/hides the kind
-    // with no rebuild). It also changes the collision CANDIDATE set, so re-run
-    // the reveal pass + re-upload the reveal buffer - a toggled-off kind stops
-    // occupying declutter space and a toggled-on kind is decluttered against
-    // immediately. rerunReveal no-ops without a world-pixel scale (unit-test
-    // fakes / below-gate), leaving the pure-uniform flip.
-    if (this.active) {
-      this.pushStyle();
-      // A line-only build reserves the expensive kinds that are shown, so
-      // toggling one changes what it reserves: rebuild (cheap at that zoom).
-      if (this.builtLineOnly() && EXPENSIVE_KINDS.includes(kind)) {
-        this.rebuildViewport();
-      } else {
-        this.rerunReveal();
-      }
-    }
+    this.setKindsVisible([[kind, visible]]);
   }
 
-  /** Whether the last build was the line-only one below the label band. */
-  private builtLineOnly(): boolean {
-    return !this.lastBuiltWantFull && this.lastBuildZoom !== undefined && this.lastBuildZoom >= LINE_NAME_MIN_ZOOM;
+  /** Apply related toggles together so at most one build sees the final state. */
+  private setKindsVisible(changes: [LabelKind, boolean][], overlapChanged = false): void {
+    let changed = overlapChanged;
+    let rebuild = false;
+    for (const [kind, visible] of changes) {
+      if (this.kindVisible[kind] === visible) continue;
+      this.kindVisible[kind] = visible;
+      changed = true;
+      if (visible && !this.builtKinds.has(kind)) rebuild = true;
+    }
+    if (changed) this.refreshVisibility(rebuild);
+  }
+
+  /** Adding or removing a competitor can change collision winners several
+   *  overlaps away, and a reveal-only pass cannot recover a label absent from
+   *  the buffers. Coalesce visibility-triggered rebuilds to one per microtask
+   *  so multi-setter UI toggles (e.g. Shots on/off) build at most once. */
+  private refreshVisibility(rebuild = false): void {
+    if (!this.active) return;
+    this.pushStyle();
+    if (this.visibilityRebuildQueued) return;
+    if (!rebuild && !this.hasCollisionDropped) {
+      this.rerunReveal();
+      return;
+    }
+    this.visibilityRebuildQueued = true;
+    queueMicrotask(() => {
+      if (!this.visibilityRebuildQueued) return;
+      this.visibilityRebuildQueued = false;
+      if (!this.destroyed) this.rebuildViewport();
+    });
   }
 
   /**
@@ -648,23 +613,16 @@ export class SurveyLabelController {
     return !this.jumpShotsVisible;
   }
 
-  /** Mirror setShowJumps (label half), #27. */
   setJumpShotsVisible(visible: boolean): void {
+    if (this.jumpShotsVisible === visible) return;
     this.jumpShotsVisible = visible;
-    if (this.active) {
-      this.pushStyle();
-      this.rerunReveal();
-    }
+    this.refreshVisibility();
   }
 
-  /** Mirror setShowReferenceShots (label half): flip the shader uniform, then
-   *  re-declutter (reference-hide changes the collision candidate set). */
   setReferenceShotsVisible(visible: boolean): void {
+    if (this.referenceShotsVisible === visible) return;
     this.referenceShotsVisible = visible;
-    if (this.active) {
-      this.pushStyle();
-      this.rerunReveal();
-    }
+    this.refreshVisibility();
   }
 
   /** Build the current NON-zoom style inputs (DPR, per-kind toggle, halo colors,
@@ -707,9 +665,10 @@ export class SurveyLabelController {
    * their reveal zooms computed once (`labelReveal.ts`), then EMITTED up to
    * `buildZoom + EMIT_SLACK` so a modest zoom-in needs no rebuild. In a unit-test
    * fake with no `getZoom` the zoom gate + viewport + reveal are all skipped
-   * (whole-survey, all kinds, every label visible from any zoom).
+   * (whole-survey, enabled kinds, no collision culling).
    */
   private build(params: LabelSyncParams): LabelRenderData {
+    this.visibilityRebuildQueued = false;
     const t0 = performance.now();
     const { surveyData, gpsOrigin } = params;
     this.lastThemeColors = params.themeColors;
@@ -731,7 +690,9 @@ export class SurveyLabelController {
 
     const zoom = this.map.getZoom?.();
     const hasData = surveyData.stationCount > 0;
-    const kinds = zoom === undefined ? undefined : this.kindsToBuild(zoom, hasData);
+    const kinds = this.kindsToBuild(zoom, hasData);
+    this.builtKinds = kinds;
+    this.hasCollisionDropped = false;
     const vpCtx = zoom === undefined ? null : this.computeViewportContext(anchorX, anchorY);
 
     const tDesc0 = performance.now();
@@ -773,25 +734,21 @@ export class SurveyLabelController {
     if (vpCtx !== null && zoom !== undefined) {
       emitBounded = descriptors.length > this.adaptiveEmitMax;
       emitSlack = emitSlackFor(descriptors.length, zoom, this.adaptiveEmitMax);
-      const full = computeRevealZooms(descriptors, extents, {
+      const input: RevealInput = {
         buildZoom: zoom,
         worldPixelScale: vpCtx.worldPixelScale,
         kindVisible: this.kindVisible,
         hideReference: this.hideReferenceLabels(),
-      hideJump: this.hideJumpLabels(),
+        hideJump: this.hideJumpLabels(),
         commentOverlapExempt: this.commentOverlapExempt,
         slack: emitSlack,
         reserved,
-      });
-      // Emit only labels that clear within the horizon (finite reveal) - except
-      // in a line-only build that reserves slots: there a name hidden now may
-      // still hold a slot (labelReveal's held-back rule), so keep every name,
-      // hidden ones at an unreachable reveal, and the reveal-only rerun replays
-      // it. Line names are few, so this costs nothing. A label a shown line
-      // name beats is kept the same way (hidden), so turning line names off
-      // brings it back on the reveal-only rerun, with no rebuild (RS-FX8, N1).
-      const underNames = this.kindVisible[LABEL_KIND.LINE_NAME]
-        ? shadowedByKind(descriptors, extents, full, LABEL_KIND.LINE_NAME, zoom, vpCtx.worldPixelScale)
+      };
+      const full = computeRevealZooms(descriptors, extents, input);
+      // Reserved names must keep their slots for reveal-only reruns. In a
+      // mixed build, also retain labels a line-name toggle could uncover.
+      const underNames = kinds.size > 1 && kinds.has(LABEL_KIND.LINE_NAME)
+        ? shadowedByKind(descriptors, extents, full, LABEL_KIND.LINE_NAME, input)
         : null;
       const keptDesc: LabelDescriptor[] = [];
       const keptShaped: ShapedLabel[] = [];
@@ -799,7 +756,12 @@ export class SurveyLabelController {
       const keptReveal: number[] = [];
       for (let i = 0; i < descriptors.length; i++) {
         const never = full[i]! === REVEAL_NEVER;
-        if (never && reserved === undefined && underNames?.has(i) !== true) continue;
+        if (never && reserved === undefined && !underNames?.has(i)) {
+          if (!this.hasCollisionDropped && extents[i] && admittedByZoom(descriptors[i]!, zoom + emitSlack)) {
+            this.hasCollisionDropped = true;
+          }
+          continue;
+        }
         keptDesc.push(descriptors[i]!);
         keptShaped.push(shaped[i]!);
         keptExtents.push(extents[i]!);
@@ -1075,10 +1037,7 @@ export class SurveyLabelController {
    * off the render loop (a toggled-off kind frees space; a toggled-on kind is
    * decluttered against immediately). No-op without a world-pixel scale
    * (unit-test fakes / below-gate builds) - the toggle stays a pure uniform flip
-   * there. Note: labels that were NOT emitted (reveal past the horizon at build
-   * time) can only reappear at the next settle / edit rebuild - an accepted deep
-   * approximation, since freed space beyond the emit slack is rare and a camera
-   * nudge rebuilds.
+   * there.
    */
   private rerunReveal(): void {
     if (
@@ -1182,32 +1141,23 @@ export class SurveyLabelController {
     if (this.active) this.refreshFlags();
   }
 
-  /**
-   * Mark the two comment kinds overlap-exempt (or not) while a comment tool is
-   * active (SurveyLayer comment-tool override). Reruns the reveal pass + re-uploads
-   * just the reveal buffer (like a kind toggle): exempt comments skip the collision
-   * cull and stay revealed at their minzoom, so every comment is visible /
-   * selectable for editing. State stored so a build / re-enable reproduces it. (C1)
-   */
-  setCommentOverlapExempt(exempt: boolean): void {
-    if (this.commentOverlapExempt === exempt) return;
+  /** Editing needs every comment, including ones culled at the last build.
+   *  Apply the visibility override and collision exemption in one pass. */
+  setCommentOverlapExempt(exempt: boolean, visibility?: { station: boolean; shot: boolean }): void {
+    const changed = this.commentOverlapExempt !== exempt;
     this.commentOverlapExempt = exempt;
-    if (this.active) this.rerunReveal();
+    this.setKindsVisible(visibility ? [
+      [LABEL_KIND.STATION_COMMENT, visibility.station],
+      [LABEL_KIND.SHOT_COMMENT, visibility.shot],
+    ] : [], changed);
   }
 
-  /**
-   * Which kinds to build at `zoom` (§4). The expensive kinds (shot/station
-   * labels + comments) follow the 13.5/13 hysteresis; line names follow their
-   * own minzoom (10) so they still show at z10..13.5. Returns `undefined` (=
-   * every kind) once past the band, a line-only set in [10, band), or an
-   * empty set below 10. Also latches {@link fullLabelsBuilt} for the hysteresis.
-   */
-  private kindsToBuild(zoom: number, hasData: boolean): ReadonlySet<LabelKind> | undefined {
-    const wantFull = this.fullLabelsBuilt ? zoom >= LABEL_DROP_ZOOM : zoom >= LABEL_BUILD_ZOOM;
+  /** The zoom latch tracks eligibility independently of which kinds are on. */
+  private kindsToBuild(zoom: number | undefined, hasData: boolean): ReadonlySet<LabelKind> {
+    const wantFull = zoom === undefined || zoom >= (this.fullLabelsBuilt ? LABEL_DROP_ZOOM : LABEL_BUILD_ZOOM);
     this.fullLabelsBuilt = wantFull && hasData;
-    if (wantFull) return undefined;
-    if (zoom >= LINE_NAME_MIN_ZOOM) return LINE_ONLY_KINDS;
-    return NO_KINDS;
+    if (wantFull) return new Set(ALL_KINDS.filter((kind) => this.kindVisible[kind]));
+    return zoom >= LINE_NAME_MIN_ZOOM && this.kindVisible[LABEL_KIND.LINE_NAME] ? LINE_ONLY_KINDS : NO_KINDS;
   }
 
   /**
@@ -1461,6 +1411,7 @@ export class SurveyLabelController {
    */
   dispose(): void {
     this.destroyed = true;
+    this.visibilityRebuildQueued = false;
     if (this.hookInstalled && typeof window !== 'undefined') {
       delete (window as unknown as Record<string, unknown>)[CUSTOM_LABELS_SYNC_HOOK];
       this.hookInstalled = false;
