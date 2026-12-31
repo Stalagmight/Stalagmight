@@ -761,9 +761,11 @@ guide](survey-model.md) for the details and the least-squares view).
 2. **Shot vector.** For a shot from station `s` to station `t`:
    - `dz = depth_out - depth_in`; horizontal length
      `h = sqrt(length^2 - dz^2)`, or 0 when that is not positive.
-   - Circular mean of the two azimuths:
-     `d = norm(az_out - az_in + 540) - 180`, `a = norm(az_in + d / 2)`, where
-     `norm(x)` takes the Euclidean remainder `wrapped` of `x` modulo
+   - To compute the circular mean, normalize both readings into `[0, 360)`
+     before subtracting. Use `d = norm(norm(az_out) - norm(az_in) + 540) - 180`
+     and `a = norm(norm(az_in) + d / 2)`. The order matters at an antipodal
+     tie, where `d = -180`. For example, `(512.2, 332.2) -> 62.2` degrees.
+     Here `norm(x)` takes the Euclidean remainder `wrapped` of `x` modulo
      `360.0`. Return `0.0` if rounding gives `wrapped >= 360.0`, otherwise
      `wrapped + 0.0` to turn `-0.0` into `+0.0`. This applies to computed
      bearings only.
@@ -854,6 +856,15 @@ def number(value):
     if not math.isfinite(result):
         raise ValueError("expected a finite number")
     return result
+
+def norm(x):
+    wrapped = x % 360.0
+    return 0.0 if wrapped >= 360.0 else wrapped + 0.0
+
+def average_azimuth(az_in, az_out):
+    start, end = norm(az_in), norm(az_out)
+    d = norm(end - start + 540.0) - 180.0
+    return norm(start + d / 2.0)
 
 def integer(value):
     if type(value) is not int:
@@ -1076,11 +1087,12 @@ def read_stalx(path):
         kind = enum(extras.get("kind", "normal"), ("normal", "jump", "reference"),
                     "reference")
         tail.extend([None] * (4 - len(tail)))
+        az_in, az_out = number(az_in), number(az_out)
         line["shots"].append({
             "uuid": uuid, "from": previous, "to": integer(to),
-            "length": number(length), "azimuth_in": number(az_in),
-            "azimuth_out": number(az_out), "depth_in": number(depth_in),
-            "depth_out": number(depth_out),
+            "length": number(length), "azimuth_in": az_in, "azimuth_out": az_out,
+            "average_azimuth": average_azimuth(az_in, az_out),
+            "depth_in": number(depth_in), "depth_out": number(depth_out),
             "lrud": tuple(None if v is None else number(v) for v in tail),
             "kind": kind, "comment": extras.get("comment"),
             "credit": credit(extras["credit"]) if "credit" in extras else line["credit"],

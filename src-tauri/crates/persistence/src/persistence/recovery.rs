@@ -15,6 +15,7 @@
 //! - [`same_file_on_disk`], what the backup list and a restore mean by "the
 //!   project itself".
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,7 @@ use super::legacy_copy::PrivateCopy;
 use super::legacy_rebuild::{rebuild, tampering_behind_damage, RebuildError};
 use super::legacy_settle;
 use super::schema_verdict::{bound, describe_refused, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
+use super::stalx_v2::MAX_PROJECT_FILE_BYTES;
 use crate::models::NewerSchema;
 
 /// The newest legacy SQLite schema: what the frozen 0.6.0 reader opens. A
@@ -149,6 +151,20 @@ pub enum CopyRepair {
     Failed(String),
 }
 
+/// The preliminary open that decides whether repair is needed also uses
+/// the frozen reader. Only hand it a copy whose recovery files are settled.
+pub fn copy_for_repair(path: &Path) -> Result<PrivateCopy, SchemaVerdict> {
+    let copy = PrivateCopy::of(path).map_err(SchemaVerdict::TryAgain)?;
+    if copy.copied_sidecars().next().is_some() {
+        settle_for_repair(&copy.path())?;
+    }
+    Ok(copy)
+}
+
+fn settle_for_repair(path: &Path) -> Result<(), SchemaVerdict> {
+    legacy_settle::settle(path).map_err(|e| explain(verdict_of_failure(&e), path))
+}
+
 /// 0.6.0's repair, on a private copy: fold in what an unfinished save left
 /// beside the file, then REINDEX, VACUUM and a quick check.
 ///
@@ -168,8 +184,8 @@ pub fn repair_copy(copy: &PrivateCopy) -> CopyRepair {
 
 fn run_repair(copy: &PrivateCopy) -> Result<CopyRepair> {
     let path = copy.path();
-    if let Err(e) = legacy_settle::settle(&path) {
-        return Ok(CopyRepair::Refused(explain(verdict_of_failure(&e), &path)));
+    if let Err(verdict) = settle_for_repair(&path) {
+        return Ok(CopyRepair::Refused(verdict));
     }
     let original = copy.file("original.stalx");
     std::fs::copy(&path, &original).context("could not keep the original")?;
@@ -246,13 +262,24 @@ pub struct LegacySalvage {
 /// run SQL the file chose, or that a newer build wrote.
 pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
     let copy = PrivateCopy::of(path).map_err(|why| anyhow::anyhow!(not_read(&why)))?;
-    // Rolls an unfinished save back at least; folding a WAL in needs a schema.
-    if let Err(e) = legacy_settle::settle(&copy.path()) {
-        tracing::warn!(error = %format!("{e:#}"), "Salvage: the copy could not be settled");
-    }
+    export_copy(copy, MAX_PROJECT_FILE_BYTES, Duration::from_mins(1))
+}
+
+fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<LegacySalvage> {
+    // Only damage permits a read-only rebuild. Never give an unsettled WAL
+    // to the frozen reader, which opens its own copy read-write.
+    let settled = match legacy_settle::settle_with_deadline(&copy.path(), deadline, max_bytes) {
+        Ok(()) => true,
+        Err(e) => match verdict_of_failure(&e) {
+            SchemaVerdict::Unreadable(_) => false,
+            SchemaVerdict::Hostile(refused) => return Err(e.context(unsafe_to_read(&refused))),
+            SchemaVerdict::TryAgain(why) => return Err(e.context(not_read(&why))),
+            SchemaVerdict::Clean => return Err(e),
+        },
+    };
     let whole_schema = {
         let mut conn = Connection::open_with_flags(copy.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        bound(&mut conn, MAX_SURVEY_VALUE_BYTES, REPAIR_DEADLINE)?;
+        bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
         let whole = match SchemaVerdict::of(&conn) {
             SchemaVerdict::Clean => true,
             SchemaVerdict::Unreadable(why) => {
@@ -262,18 +289,20 @@ pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
             SchemaVerdict::Hostile(refused) => anyhow::bail!(unsafe_to_read(&refused)),
             SchemaVerdict::TryAgain(why) => anyhow::bail!(not_read(&why)),
         };
-        check_not_newer(&conn, path)?;
+        check_not_newer(&conn, copy.source())?;
         whole
     };
 
     let opens = |file: &Path| {
         let options = stalagmight_legacy::OpenOptions {
+            max_file_bytes: max_bytes,
+            sqlite_deadline: deadline,
             with_adjusted: false,
             ..Default::default()
         };
         stalagmight_legacy::open_path(file, &options).map(drop)
     };
-    if whole_schema && opens(&copy.path()).is_ok() {
+    if settled && whole_schema && opens(&copy.path()).is_ok() {
         let file = copy.path();
         return Ok(LegacySalvage {
             data: summary(&file)?,
@@ -474,7 +503,21 @@ pub fn create_numbered_backup(path: &Path) -> Result<PathBuf> {
 /// [`create_numbered_backup`] of the file at `path` as `content` holds it: the
 /// one file that is `path` together with what was in its sidecars.
 pub fn create_numbered_backup_of(path: &Path, content: &Path) -> Result<PathBuf> {
-    let mut source = std::fs::File::open(content)?;
+    let (source, metadata) = super::open_regular(content)?;
+    anyhow::ensure!(
+        metadata.len() <= MAX_PROJECT_FILE_BYTES,
+        "The backup source is too large"
+    );
+    numbered_backup(path, source)
+}
+
+/// Keep the same snapshot the repair decoded and fingerprinted.
+pub fn create_numbered_backup_from_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    numbered_backup(path, bytes)
+}
+
+fn numbered_backup(path: &Path, source: impl Read) -> Result<PathBuf> {
+    let mut source = source.take(MAX_PROJECT_FILE_BYTES + 1);
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
@@ -497,7 +540,15 @@ pub fn create_numbered_backup_of(path: &Path, content: &Path) -> Result<PathBuf>
         }
         match options.open(&candidate) {
             Ok(mut out) => {
-                let copied = std::io::copy(&mut source, &mut out).and_then(|_| out.sync_all());
+                let copied = std::io::copy(&mut source, &mut out).and_then(|size| {
+                    if size > MAX_PROJECT_FILE_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "The backup source is too large",
+                        ));
+                    }
+                    out.sync_all()
+                });
                 if let Err(err) = copied {
                     drop(out);
                     let _ = std::fs::remove_file(&candidate);
@@ -623,6 +674,45 @@ fn read_lines(conn: &Connection, started: Instant, deadline: Duration) -> Result
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn export_stops_on_a_wal_size_refusal_or_timeout() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("survey.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE project (name);
+             CREATE TABLE sections (id INTEGER PRIMARY KEY, name TEXT);
+             PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             INSERT INTO sections VALUES (1, zeroblob(32000));",
+        )
+        .unwrap();
+        let cap = std::fs::metadata(&path).unwrap().len();
+        for (limit, deadline, reason) in [
+            (cap, Duration::from_secs(30), "too large"),
+            (MAX_PROJECT_FILE_BYTES, Duration::ZERO, "too long"),
+        ] {
+            let copy = PrivateCopy::of(&path).unwrap();
+            let main = std::fs::File::open(copy.path()).unwrap();
+            let error = export_copy(copy, limit, deadline).unwrap_err();
+            assert!(error.to_string().contains(reason), "{error}");
+            assert_eq!(main.metadata().unwrap().len(), cap);
+        }
+    }
+
+    #[test]
+    fn numbered_backup_refuses_oversized_content_before_copying() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("survey.db");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_PROJECT_FILE_BYTES + 1)
+            .unwrap();
+        let error = create_numbered_backup_of(&path, &path).unwrap_err();
+        assert!(error.to_string().contains("too large"));
+        assert!(!dir.path().join("survey.db.backup").exists());
+    }
 
     #[test]
     fn summary_refuses_schema_code_before_querying_the_survey() {

@@ -278,7 +278,7 @@ pub struct SalvageReport {
     /// The first repairs, in order. Progress uses the full count.
     pub repairs: Vec<Repair>,
     pub omitted_repairs: usize,
-    /// An allocation filled a gap below the counter or an existing id.
+    /// A station or line allocation may reuse an id named by a dive plan.
     pub recycled_ids: bool,
     #[cfg(test)]
     pub(super) passes: usize,
@@ -924,7 +924,7 @@ fn repair_slots(
             repairs.push(Repair::CreatedStation { id: from });
             continue;
         }
-        let Some(to) = stations.take(repairs) else {
+        let Some(to) = stations.take_for_anchor(repairs) else {
             break;
         };
         let name = p.stations.get(&shown.shown(from)).map_or_else(
@@ -944,7 +944,7 @@ fn repair_slots(
             record.shots[index - 1].to = to;
         }
         if stage == Stage::Forest {
-            let Some(closure) = closures.take(repairs) else {
+            let Some(closure) = closures.take() else {
                 break;
             };
             p.counters.next_closure_id = p.counters.next_closure_id.max(closure + 1);

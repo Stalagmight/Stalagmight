@@ -146,6 +146,9 @@ fn read_survey(path: &Path) -> Result<Project, String> {
         SniffedRead::Legacy => crate::persistence::migrate::migrate_path(path)
             .map(|migrated| migrated.project)
             .map_err(|e| e.to_string()),
+        SniffedRead::InvalidVersion { found } => {
+            Err(stalx_v2::DecodeError::UnsupportedVersion { found }.to_string())
+        }
         SniffedRead::Unknown { .. } => Err(format!(
             "Not a Stalagmight project file: {}",
             path.display()

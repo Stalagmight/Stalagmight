@@ -140,15 +140,14 @@ fn a_snapshot_that_fits_only_without_history_says_so() {
 fn a_snapshot_too_large_even_without_history_is_refused_before_upload() {
     let (project, extras) = with_history(10, 256);
     let without_history = size_without_history(&project, &extras);
-    let cap = limit(without_history - 1);
-
-    let err = push_snapshot(&project, &extras, true, cap)
-        .expect_err("nothing fits, so nothing may be sent");
-
-    assert!(
-        matches!(err, SpeleoDbError::UploadTooLarge { size, limit: l } if size == limit(without_history) && l == cap),
-        "got {err:?}"
-    );
+    for cap in [limit(without_history - 1), limit(without_history / 2)] {
+        let err = push_snapshot(&project, &extras, true, cap)
+            .expect_err("nothing fits, so nothing may be sent");
+        assert!(
+            matches!(err, SpeleoDbError::UploadTooLarge { size, limit: l } if size == limit(without_history) && l == cap),
+            "got {err:?}"
+        );
+    }
 }
 
 #[test]

@@ -31,6 +31,15 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(lines[0]["shots"][0]["credit"], doc["credits"][0])
         self.assertIsNone(lines[0]["shots"][2]["credit"])
 
+    def test_average_azimuth_normalizes_before_subtraction(self):
+        doc = json.loads(EXAMPLE)
+        doc["lines"][1][3:5] = [512.2, 332.2]
+        self.path.write_text(json.dumps(doc), encoding="utf-8")
+        _, _, lines, _, _ = self.read(self.path)
+        shot = lines[0]["shots"][0]
+        self.assertEqual((shot["azimuth_in"], shot["azimuth_out"]), (512.2, 332.2))
+        self.assertAlmostEqual(shot["average_azimuth"], 62.2)
+
     def test_invalid_credited_person(self):
         for person in ({}, {"name": None}, {"name": 1}):
             with self.subTest(person=person):

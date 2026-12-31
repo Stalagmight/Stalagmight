@@ -4790,6 +4790,7 @@ dependencies = [
  "chrono",
  "flate2",
  "itoa",
+ "libc",
  "memchr",
  "rusqlite",
  "ryu",

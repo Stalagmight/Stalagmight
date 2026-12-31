@@ -840,24 +840,36 @@ fn local_encodes_include_the_entire_file_in_the_byte_limit() {
 }
 
 #[test]
-fn encoding_aborts_at_the_first_escape_that_will_not_fit() {
+fn local_encoding_stops_at_the_first_overflow_and_pushes_report_the_full_size() {
     let mut project = one_line(2);
     project.stations.values_mut().next().unwrap().name = "\0".repeat(100_000);
     let validated = super::ValidatedProject::validate(&project).unwrap();
     let cap = 4096;
+    let extras = Extras::default();
+    for mode in [Mode::Normal, Mode::DetachedCopy] {
+        let error = super::encode_validated_with_cap(validated, &extras, mode, cap).unwrap_err();
+        assert!(
+            matches!(error, EncodeError::TooLarge { size, cap: actual } if actual == cap && size > cap && size <= cap + 6)
+        );
+    }
+    let full = encode(
+        &project,
+        &extras,
+        Mode::ForPush(super::PushOptions::default()),
+    )
+    .unwrap()
+    .len();
+    assert!(full > 600_000);
     for mode in [
-        Mode::Normal,
-        Mode::DetachedCopy,
         Mode::ForPush(super::PushOptions::default()),
         Mode::ForPush(super::PushOptions {
             byte_cap: cap,
             ..Default::default()
         }),
     ] {
-        let error =
-            super::encode_validated_with_cap(validated, &Extras::default(), mode, cap).unwrap_err();
+        let error = super::encode_validated_with_cap(validated, &extras, mode, cap).unwrap_err();
         assert!(
-            matches!(error, EncodeError::TooLarge { size, cap: actual } if actual == cap && size > cap && size <= cap + 6)
+            matches!(error, EncodeError::TooLarge { size, cap: actual } if actual == cap && size == full)
         );
     }
 }

@@ -50,6 +50,9 @@ tempfile = { workspace = true }
 # models) so the CI packaging gate and crates.io see a versioned dependency.
 stalagmight-legacy = { path = "../legacy", version = "=0.1.0" }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # The undo engine's shared test kit (`survey::changeset::testkit`: the gate
 # surveys, the random walk), for the v2 size gates and property tests.

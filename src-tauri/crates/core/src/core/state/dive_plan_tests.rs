@@ -1106,7 +1106,12 @@ fn a_station_id_its_shots_do_not_vouch_for_is_not_trusted() {
     let lone = free_line(&mut project, Vec::new());
     let lone_pin = anchor(&project, slot(lone, 0));
     assert_eq!(place(&project, &lone_pin), Some(slot(lone, 0)));
-    assert_eq!(place(&project, &forged(&lone_pin)), Some(slot(lone, 0)));
+    assert_eq!(place(&project, &forged(&lone_pin)), None);
+    let legacy = StoredAnchor::Pair(PlanAnchor {
+        station: None,
+        ..pair(&lone_pin).clone()
+    });
+    assert_eq!(place(&project, &legacy), Some(slot(lone, 0)));
 }
 
 /// Two lines K (2 shots) and O (3 shots) joined so that `kept_end` of K meets `other_end`

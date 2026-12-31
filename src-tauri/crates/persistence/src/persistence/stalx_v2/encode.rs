@@ -356,8 +356,29 @@ pub fn encode_validated_with_cap(
     mode: Mode,
     byte_cap: usize,
 ) -> Result<(Vec<u8>, EncodeReport, EncodedLayout), EncodeError> {
+    let cap = match mode {
+        Mode::ForPush(options) => options.byte_cap.min(byte_cap),
+        Mode::Normal | Mode::DetachedCopy => byte_cap,
+    }
+    .min(MAX_V2_FILE_BYTES as usize);
     let mut bytes = Vec::new();
-    let (report, layout) = write_validated(validated, extras, mode, byte_cap, Some(&mut bytes))?;
+    let (report, layout) = match write_validated(validated, extras, mode, cap, Some(&mut bytes)) {
+        Err(EncodeError::TooLarge { .. }) if matches!(mode, Mode::ForPush(_)) => {
+            // Report the smallest upload, including its link and framing but
+            // excluding history. Count the whole file without buffering it.
+            drop(bytes);
+            let bare = Mode::ForPush(PushOptions {
+                keep_undo: false,
+                ..Default::default()
+            });
+            let (report, _) = write_validated(validated, extras, bare, usize::MAX, None)?;
+            return Err(EncodeError::TooLarge {
+                size: report.size,
+                cap,
+            });
+        }
+        result => result?,
+    };
     Ok((bytes, report, layout))
 }
 
@@ -367,7 +388,8 @@ pub fn check_validated_with_cap(
     extras: &Extras,
     byte_cap: usize,
 ) -> Result<EncodeReport, EncodeError> {
-    let (report, _) = write_validated(validated, extras, Mode::Normal, byte_cap, None)?;
+    let cap = byte_cap.min(MAX_V2_FILE_BYTES as usize);
+    let (report, _) = write_validated(validated, extras, Mode::Normal, cap, None)?;
     Ok(report)
 }
 
@@ -389,7 +411,7 @@ fn write_validated(
     validated: ValidatedProject<'_>,
     extras: &Extras,
     mode: Mode,
-    byte_cap: usize,
+    cap: usize,
     bytes: Option<&mut Vec<u8>>,
 ) -> Result<(EncodeReport, EncodedLayout), EncodeError> {
     if let Some(reason) = &extras.read_only {
@@ -414,11 +436,6 @@ fn write_validated(
     // `write_history`/`END` (OPT-04).
     let (undo, redo) = history_for(mode, extras, &mut report.history)?;
     const END: &[u8] = b"\"end\":true}\n";
-    let cap = match mode {
-        Mode::ForPush(options) => options.byte_cap.min(byte_cap),
-        Mode::Normal | Mode::DetachedCopy => byte_cap,
-    }
-    .min(MAX_V2_FILE_BYTES as usize);
     let mut out = if let Some(bytes) = bytes {
         bytes.reserve_exact(estimate_total(project, extras, undo, redo, mode).min(cap));
         Output::new(bytes, cap)
@@ -445,7 +462,7 @@ fn write_validated(
     let tail_start = write_body_records(&mut out, project)?;
     let tail = write_body_tail(&mut out, records_start, project, extras, &[undo, redo]).and_then(
         |dropped| {
-            check_file_size(out.len() + END.len(), cap)?;
+            out.check_additional(END.len())?;
             Ok(dropped)
         },
     );

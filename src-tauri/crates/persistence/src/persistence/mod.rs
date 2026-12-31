@@ -49,6 +49,19 @@ pub use recovery::*;
 /// Follow links for reads. Reject FIFOs before opening and recheck the handle
 /// in case the file at the path was replaced.
 pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with(path, true)
+}
+
+fn open_regular_nofollow(
+    path: &std::path::Path,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    open_regular_with(path, false)
+}
+
+fn open_regular_with(
+    path: &std::path::Path,
+    follow_links: bool,
+) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
     let check = |metadata: std::fs::Metadata| {
         if metadata.is_file() {
             Ok(metadata)
@@ -59,8 +72,21 @@ pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, s
             ))
         }
     };
-    check(std::fs::metadata(path)?)?;
-    let file = std::fs::File::open(path)?;
+    check(if follow_links {
+        std::fs::metadata(path)?
+    } else {
+        std::fs::symlink_metadata(path)?
+    })?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // A FIFO swapped in after the metadata check must not block open.
+        // Regular files ignore O_NONBLOCK.
+        options.custom_flags(libc::O_NONBLOCK | if follow_links { 0 } else { libc::O_NOFOLLOW });
+    }
+    let file = options.open(path)?;
     let metadata = check(file.metadata()?)?;
     Ok((file, metadata))
 }

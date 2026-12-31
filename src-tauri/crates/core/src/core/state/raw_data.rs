@@ -270,7 +270,7 @@ fn parsed_file(path: &Path) -> Result<Arc<Map<String, Value>>> {
         .map_err(|e| anyhow!("Could not read the project file: {e}"))?
     {
         SniffedRead::V2 { bytes, .. } => bytes,
-        SniffedRead::Legacy | SniffedRead::Unknown { .. } => {
+        SniffedRead::Legacy | SniffedRead::InvalidVersion { .. } | SniffedRead::Unknown { .. } => {
             bail!("The project file on disk is not a version 2 .stalx file");
         }
     };

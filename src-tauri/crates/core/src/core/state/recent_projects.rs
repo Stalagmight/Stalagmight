@@ -846,9 +846,11 @@ impl AppState {
                 }
             }
             SniffedRead::Legacy => self.upgrade_and_rename(path, name),
-            SniffedRead::Unknown { .. } => CommandResult::failure(
-                "Failed to open project: this is not a Stalagmight project file".to_string(),
-            ),
+            SniffedRead::InvalidVersion { .. } | SniffedRead::Unknown { .. } => {
+                CommandResult::failure(
+                    "Failed to open project: this is not a Stalagmight project file".to_string(),
+                )
+            }
         }
     }
 

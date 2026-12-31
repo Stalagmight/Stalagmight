@@ -92,14 +92,20 @@ impl<'a> Output<'a> {
     }
 
     #[inline]
-    pub(super) fn extend_from_slice(&mut self, part: &[u8]) -> Result<(), EncodeError> {
-        let size = self.size.saturating_add(part.len());
+    pub(super) fn check_additional(&self, len: usize) -> Result<usize, EncodeError> {
+        let size = self.size.saturating_add(len);
         if size > self.cap {
             return Err(EncodeError::TooLarge {
                 size,
                 cap: self.cap,
             });
         }
+        Ok(size)
+    }
+
+    #[inline]
+    pub(super) fn extend_from_slice(&mut self, part: &[u8]) -> Result<(), EncodeError> {
+        let size = self.check_additional(part.len())?;
         if let Some(bytes) = &mut self.bytes {
             if size > bytes.capacity() && bytes.capacity() > self.cap / 2 {
                 // Geometric growth would reserve more than the entire file budget.

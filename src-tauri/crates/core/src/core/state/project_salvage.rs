@@ -89,6 +89,10 @@ impl AppState {
                 repair_v2(path, &bytes, &fingerprint, &salvage_options())
             }
             SniffedRead::Legacy => self.repair_legacy(path),
+            SniffedRead::InvalidVersion { found } => Err(format!(
+                "Repair failed: {}",
+                decode_error(path, &stalx_v2::DecodeError::UnsupportedVersion { found }).message
+            )),
             SniffedRead::Unknown { .. } => {
                 Err("Repair failed: this is not a Stalagmight project file".to_string())
             }
@@ -127,9 +131,9 @@ impl AppState {
         let open = |file: &Path| {
             crate::persistence::migrate::migrate_path_for_app(file, &adjustment).map(|_| ())
         };
-        let copy = match PrivateCopy::of(path) {
+        let copy = match recovery::copy_for_repair(path) {
             Ok(copy) => copy,
-            Err(why) => return Ok(not_read(&why)),
+            Err(verdict) => return Ok(schema_refusal(&verdict)),
         };
         if let Some(unrepaired) = legacy_without_repair(open(&copy.path()).as_ref()) {
             return Ok(unrepaired);
@@ -170,6 +174,10 @@ impl AppState {
         {
             SniffedRead::V2 { bytes, .. } => salvage_v2(path, &bytes),
             SniffedRead::Legacy => salvage_legacy(path),
+            SniffedRead::InvalidVersion { found } => Err(format!(
+                "Salvage failed: {}",
+                decode_error(path, &stalx_v2::DecodeError::UnsupportedVersion { found }).message
+            )),
             SniffedRead::Unknown { .. } => {
                 Err("Salvage failed: this is not a Stalagmight project file".to_string())
             }
@@ -295,6 +303,7 @@ fn repair_v2(
     }
     install_repaired_v2(
         path,
+        bytes,
         fingerprint,
         project,
         &report,
@@ -303,10 +312,23 @@ fn repair_v2(
     )
 }
 
+// A restored plan file identifies the survey by its creation instant alone.
+fn rotate_identity(project: &mut Project) {
+    project.id = Some(uuid::Uuid::new_v4().to_string());
+    let now = chrono::Utc::now();
+    project.created_at = if now == project.created_at {
+        now + chrono::TimeDelta::nanoseconds(1)
+    } else {
+        now
+    };
+    project.modified_at = project.created_at;
+}
+
 /// Install only a complete repair, checking the deadline after encoding and
 /// keeping the survey and its matching dive plans together on failure.
 fn install_repaired_v2(
     path: &Path,
+    bytes: &[u8],
     fingerprint: &Fingerprint,
     mut project: Project,
     report: &SalvageReport,
@@ -314,15 +336,17 @@ fn install_repaired_v2(
     write: impl FnOnce(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, stalx_v2::WriteError>,
 ) -> Result<RepairResult, String> {
     project.file_path = None;
+    let old_created = project.created_at.to_rfc3339();
     if report.recycled_ids {
-        project.id = Some(uuid::Uuid::new_v4().to_string());
+        rotate_identity(&mut project);
+    } else {
+        project.touch();
     }
-    project.touch();
     let repaired = repaired_bytes(&project, report).map_err(|e| format!("Repair failed: {e}"))?;
     if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err("Repair took too long. Nothing was changed.".into());
     }
-    let backup = recovery::create_numbered_backup(path).map_err(|e| {
+    let backup = recovery::create_numbered_backup_from_bytes(path, bytes).map_err(|e| {
         format!(
             "Repair failed: could not keep a copy of {} before repairing it ({e})",
             name(path)
@@ -331,7 +355,7 @@ fn install_repaired_v2(
     let plans = if report.recycled_ids {
         let prepare = stalx_v2::check_unchanged(path, fingerprint)
             .map_err(|e| e.to_string())
-            .and_then(|()| super::dive_plan::back_up_dive_plans(path, &project));
+            .and_then(|()| super::dive_plan::back_up_dive_plans(path, &old_created));
         match prepare {
             Ok(plans) => plans,
             Err(error) => {
@@ -642,16 +666,7 @@ fn salvage_v2(path: &Path, bytes: &[u8]) -> Result<SalvagedData, String> {
         return Ok(salvaged);
     };
     if report.recycled_ids {
-        // The export may be opened beside the original plans, whose ownership
-        // is keyed by the creation instant alone.
-        project.id = Some(uuid::Uuid::new_v4().to_string());
-        let now = chrono::Utc::now();
-        project.created_at = if now == project.created_at {
-            now + chrono::TimeDelta::nanoseconds(1)
-        } else {
-            now
-        };
-        project.modified_at = project.created_at;
+        rotate_identity(&mut project);
         salvaged.errors.push(
             "Station or line IDs were recycled. Old dive plans cannot be used with this exported copy.".into(),
         );
@@ -763,6 +778,7 @@ mod tests {
         let expired = Instant::now();
         let result = install_repaired_v2(
             &path,
+            &bytes,
             &fingerprint,
             project,
             &report,
@@ -772,6 +788,32 @@ mod tests {
         assert!(result.is_err_and(|e| e == "Repair took too long. Nothing was changed."));
         assert_eq!(std::fs::read(&path)?, bytes);
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn repair_backs_up_only_the_bytes_it_decoded() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = super::super::project_salvage_tests::damaged_file(dir.path());
+        let (bytes, fingerprint) = Fingerprint::read(&path, MAX_PROJECT_FILE_BYTES)?;
+        let (project, report) = decode_salvage_with_options(&bytes, &salvage_options());
+        std::fs::write(&path, b"concurrent edit")?;
+        let backup = dir.path().join("cave.stalx.backup");
+        let result = install_repaired_v2(
+            &path,
+            &bytes,
+            &fingerprint,
+            project.ok_or("salvage failed")?,
+            &report,
+            None,
+            |dest, contents, guard| {
+                assert!(std::fs::read(&backup).is_ok_and(|saved| saved == bytes));
+                write_atomic_keeping_temps(dest, contents, guard)
+            },
+        );
+        assert!(result.is_err_and(|e| e.contains("changed by another program")));
+        assert_eq!(std::fs::read(&path)?, b"concurrent edit");
+        assert!(!backup.exists());
         Ok(())
     }
 
@@ -789,6 +831,7 @@ mod tests {
         assert!(report.recycled_ids);
         let result = install_repaired_v2(
             &path,
+            &bytes,
             &fingerprint,
             project.ok_or("salvage failed")?,
             &report,

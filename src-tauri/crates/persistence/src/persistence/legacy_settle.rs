@@ -28,6 +28,8 @@ use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use super::legacy_copy::is_absent;
 use super::schema_verdict::{bound, MAX_SURVEY_VALUE_BYTES};
 
+mod journal;
+
 /// The sidecars that can hold part of a database's committed state, as the
 /// frozen reader copies them: a `-journal` (rolled back) and a `-wal` (read
 /// through). The `-shm` is an index SQLite rebuilds; it is never copied.
@@ -64,19 +66,14 @@ pub fn copy_sidecars(
     for suffix in SIDECARS {
         let from = sidecar_of(beside, suffix);
         let unreadable = |e: std::io::Error| format!("could not read {}: {e}", from.display());
-        match std::fs::symlink_metadata(&from) {
-            Ok(meta) if !meta.is_file() => {
+        let (src, meta) = match super::open_regular_nofollow(&from) {
+            Ok(opened) => opened,
+            Err(_) if is_absent(&from) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
                 return Err(format!("{} is not a regular file", from.display()));
             }
-            Ok(_) => {}
-            Err(_) if is_absent(&from) => continue,
             Err(e) => return Err(unreadable(e)),
-        }
-        let src = std::fs::File::open(&from).map_err(unreadable)?;
-        let meta = src.metadata().map_err(unreadable)?;
-        if !meta.is_file() {
-            return Err(format!("{} is not a regular file", from.display()));
-        }
+        };
         if meta.len() > remaining {
             return Err(over_cap(&from));
         }
@@ -121,6 +118,11 @@ pub(super) fn limit_pages(conn: &Connection, max_bytes: u64) -> Result<()> {
 
 pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration, max_bytes: u64) -> Result<()> {
     let started = Instant::now();
+    journal::check_bounds(copy, max_bytes, started, deadline)?;
+    anyhow::ensure!(
+        started.elapsed() < deadline,
+        "Checking the database took too long"
+    );
     let mut conn = Connection::open_with_flags(
         copy,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -128,7 +130,11 @@ pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration, max_bytes: u
     .context("could not open the copy read-write")?;
     // A refusal must not checkpoint an oversized WAL when the connection drops.
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
-    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
+    bound(
+        &mut conn,
+        MAX_SURVEY_VALUE_BYTES,
+        deadline.saturating_sub(started.elapsed()),
+    )?;
     // Reading the schema rolls back a hot journal first. Keep the typed
     // SQLite error so recovery can still distinguish damage from a refusal.
     stalagmight_legacy::persistence::check_schema(&conn)?;

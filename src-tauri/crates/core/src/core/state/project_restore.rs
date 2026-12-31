@@ -213,6 +213,10 @@ impl AppState {
                     Err(e) => Err(unopenable_backup(backup, &Unopenable::of_legacy(&e))),
                 }
             }
+            stalx_v2::SniffedRead::InvalidVersion { found } => Err(unopenable_backup(
+                backup,
+                &Unopenable::Other(DecodeError::UnsupportedVersion { found }.to_string()),
+            )),
             stalx_v2::SniffedRead::Unknown { len: 0 } => {
                 Err(unopenable_backup(backup, &Unopenable::Empty))
             }

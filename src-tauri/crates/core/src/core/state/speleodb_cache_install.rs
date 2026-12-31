@@ -382,7 +382,7 @@ impl AppState {
                     Some(migrated.extras.legacy_parity),
                 )
             }
-            SniffedRead::Unknown { .. } => {
+            SniffedRead::InvalidVersion { .. } | SniffedRead::Unknown { .. } => {
                 return Err(SpeleoDbError::Parse(
                     "the downloaded project file was refused: it is not a Stalagmight project"
                         .to_owned(),

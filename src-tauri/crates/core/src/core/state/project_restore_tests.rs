@@ -1901,8 +1901,13 @@ fn newer_project_without_v2_timestamps_keeps_its_file_and_backup() {
     let dir = TempDir::new().unwrap();
     let (project, backup) = cave(&dir);
     let future = r#"{"format":"stalx","version":3,"project":{"name":"Future"},"end":true}"#;
-    for spaces in [0, 4097] {
-        std::fs::write(&project, format!("{}{future}", " ".repeat(spaces))).unwrap();
+    let padding = " ".repeat(4097);
+    for content in [
+        future.to_string(),
+        format!("{padding}{future}"),
+        format!(r#"{{"format":"stalx","version":3,{padding}"requires":{{}},"end":true}}"#),
+    ] {
+        std::fs::write(&project, content).unwrap();
         let before = snapshot(dir.path());
         let refused = state()
             .restore_project_from_backup(&project, &backup)

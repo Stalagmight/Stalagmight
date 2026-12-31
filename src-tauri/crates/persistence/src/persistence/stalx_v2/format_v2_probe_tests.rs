@@ -525,6 +525,30 @@ fn broken_headers_cannot_claim_a_newer_version_or_required_features() {
 }
 
 #[test]
+fn malformed_metadata_does_not_end_a_partial_header_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.stalx");
+    for (fields, version) in [
+        (r#""version":2"#, None),
+        (r#""requires":["future"]"#, Some(3)),
+        (r#""requires":{},"version":2"#, None),
+    ] {
+        let text = format!(
+            r#"{{"format":"stalx","version":3,"project":null,{}{fields},"end":true}}"#,
+            " ".repeat(65_536)
+        );
+        std::fs::write(&path, &text).unwrap();
+        let (header, read) = super::probe::probe_path_counting(&path).unwrap();
+        assert_eq!(read, text.len());
+        assert!(!header.complete && header.project.is_none());
+        assert_eq!(header.version, version);
+        if version.is_some() {
+            assert_eq!(header.requires, ["future"]);
+        }
+    }
+}
+
+#[test]
 fn format_declarations_survive_changed_project_metadata() {
     assert_eq!(
         probe_bytes(br#"{"format":"stalx","version":3"#).version,
@@ -587,7 +611,8 @@ fn project_reads_and_private_copies_refuse_a_fifo_before_opening() {
     std::thread::spawn(move || {
         let refused = super::open_sniffed(&path, 1024).is_err()
             && super::read_capped(&path, 1024).is_err()
-            && crate::persistence::legacy_copy::PrivateCopy::of(&path).is_err();
+            && crate::persistence::legacy_copy::PrivateCopy::of(&path).is_err()
+            && crate::persistence::create_numbered_backup_of(&path, &path).is_err();
         let _ = tx.send(refused);
     });
     assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());

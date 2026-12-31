@@ -136,26 +136,17 @@ fn scan_header(bytes: &[u8], features_only: bool) -> (Header, ProbeStatus) {
         seen_keys: std::collections::HashSet::new(),
     });
     let result = result.and_then(|()| de.end());
-    if !complete && result.as_ref().is_err_and(|e| !e.is_eof()) {
+    if !complete && result.as_ref().is_err_and(serde_json::Error::is_eof) {
+        return (header, ProbeStatus::NeedMore);
+    }
+    if !complete && result.is_err() {
         return (Header::empty(Format::V2), ProbeStatus::Fatal);
     }
     if invalid_shape {
-        // Restore still needs the format declarations even if a future
-        // writer changed the shape of the project metadata.
-        return (
-            Header {
-                version: header.version,
-                requires: header.requires,
-                ..Header::empty(Format::V2)
-            },
-            ProbeStatus::Fatal,
-        );
+        return (header, ProbeStatus::Fatal);
     }
-    if complete || result.is_ok() {
-        header.complete = true;
-        return (header, ProbeStatus::Complete);
-    }
-    (header, ProbeStatus::NeedMore)
+    header.complete = true;
+    (header, ProbeStatus::Complete)
 }
 
 /// The header of the file at `path`, reading as few bytes as it can (64 KiB
@@ -232,6 +223,20 @@ struct HeaderVisitor<'h, 'b> {
     seen_keys: std::collections::HashSet<std::borrow::Cow<'b, str>>,
 }
 
+impl HeaderVisitor<'_, '_> {
+    // Discard partial metadata even on a torn file. Restore still needs
+    // the format declarations if a future writer changed the other fields.
+    fn keep_declarations_only(&mut self) {
+        *self.invalid_shape = true;
+        self.features_only = true;
+        *self.header = Header {
+            version: self.header.version,
+            requires: std::mem::take(&mut self.header.requires),
+            ..Header::empty(Format::V2)
+        };
+    }
+}
+
 impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
     type Value = ();
 
@@ -270,6 +275,12 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                     let Ok(list) =
                         capped_feature_names(raw.get(), CountLimits::default().preserved)
                     else {
+                        // A newer major version can redefine this field. Keep
+                        // scanning so a second version still invalidates it.
+                        if self.header.version.is_some_and(|v| v > super::VERSION) {
+                            self.keep_declarations_only();
+                            continue;
+                        }
                         return Err(de::Error::custom("invalid or oversized requires"));
                     };
                     self.header.requires = list;
@@ -285,8 +296,7 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 "project" => {
                     let raw: &RawValue = map.next_value()?;
                     let Some(project) = project_info(raw.get()) else {
-                        *self.invalid_shape = true;
-                        self.features_only = true;
+                        self.keep_declarations_only();
                         continue;
                     };
                     self.header.project = Some(project);
@@ -294,8 +304,7 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 "speleodb" => {
                     let raw: &RawValue = map.next_value()?;
                     let Some(link) = speleodb(raw.get()) else {
-                        *self.invalid_shape = true;
-                        self.features_only = true;
+                        self.keep_declarations_only();
                         continue;
                     };
                     self.header.speleodb = Some(link);

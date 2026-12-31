@@ -139,6 +139,9 @@ pub enum OpenedFile {
 /// legacy and unknown files).
 #[derive(Debug)]
 pub enum SniffedRead {
+    InvalidVersion {
+        found: String,
+    },
     V2 {
         bytes: Vec<u8>,
         modified: Option<SystemTime>,
@@ -194,15 +197,15 @@ pub fn read_v2_or_sniff(path: &Path, max_bytes: u64) -> std::io::Result<SniffedR
             Ok(SniffedRead::V2 { bytes, modified })
         }
         SniffedOpen::Legacy { .. } => Ok(SniffedRead::Legacy),
-        SniffedOpen::InvalidVersion { len, .. } | SniffedOpen::Unknown { len } => {
-            Ok(SniffedRead::Unknown { len })
-        }
+        SniffedOpen::InvalidVersion { found, .. } => Ok(SniffedRead::InvalidVersion { found }),
+        SniffedOpen::Unknown { len } => Ok(SniffedRead::Unknown { len }),
     }
 }
 
 enum SniffedOpen {
     InvalidVersion {
         found: String,
+        #[cfg(test)]
         len: u64,
     },
     V2 {
@@ -325,6 +328,7 @@ fn sniff_open_file_with_cap(
                 return Ok((
                     SniffedOpen::InvalidVersion {
                         found,
+                        #[cfg(test)]
                         len: known_len,
                     },
                     stats,

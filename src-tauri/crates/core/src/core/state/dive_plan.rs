@@ -125,18 +125,20 @@ struct PlnxContext {
 }
 
 impl PlnxContext {
-    /// The `.plnx` beside the `.stalx` at `stalx`, for `project` (its identity).
-    fn beside(stalx: &Path, project: &Project) -> Self {
+    fn path_beside(stalx: &Path) -> PathBuf {
         let stem = stalx.file_stem().map_or_else(
             || "dive_plans".to_string(),
             |s| s.to_string_lossy().to_string(),
         );
-        let path = match stalx.parent() {
+        match stalx.parent() {
             Some(dir) => dir.join(format!("{stem}.plnx")),
             None => PathBuf::from(format!("{stem}.plnx")),
-        };
+        }
+    }
+
+    fn beside(stalx: &Path, project: &Project) -> Self {
         Self {
-            path,
+            path: Self::path_beside(stalx),
             project_created_at: project.created_at.to_rfc3339(),
             project_name: project.name.clone(),
         }
@@ -546,10 +548,16 @@ impl<'p> Resolver<'p> {
                     p
                 }
             }
-            // Recorded with no neighbours at all: a shot-less line's single station, which
-            // needs none. Distinguished from "both neighbours were DELETED" by the stored
-            // anchor, since a missing uuid and a missing shot both come back as `None`.
-            (None, None) if anchor.a.is_none() && anchor.b.is_none() => 0,
+            // Only a legacy pin with no station id can rely on a shotless
+            // line alone. Explicit ids were already resolved in place_pair.
+            (None, None)
+                if n == 0
+                    && anchor.station.is_none()
+                    && anchor.a.is_none()
+                    && anchor.b.is_none() =>
+            {
+                0
+            }
             (None, None) => return None,
         };
         if index > n {
@@ -836,16 +844,16 @@ fn written_by_legacy(anchor: &StoredAnchor) -> bool {
 /// protect pins that name recycled lines or stations.
 pub(super) fn back_up_dive_plans(
     stalx: &Path,
-    project: &Project,
+    old_created: &str,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
-    let ctx = PlnxContext::beside(stalx, project);
-    let backup = PlnxStore::move_owned_to_backup(&ctx.path, &ctx.project_created_at)
+    let path = PlnxContext::path_beside(stalx);
+    let backup = PlnxStore::move_owned_to_backup(&path, old_created)
         .map_err(|error| format!(
             "Could not back up the dive plans in \"{}\" ({}). Move that file aside and retry repair.",
-            file_name(&ctx.path),
+            file_name(&path),
             crate::core::loading::clamp_quoted_error(&error.to_string())
         ))?;
-    Ok(backup.map(|saved| (ctx.path, saved)))
+    Ok(backup.map(|saved| (path, saved)))
 }
 
 /// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.

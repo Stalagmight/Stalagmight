@@ -660,6 +660,19 @@ fn stale_counters_allocate_past_live_ids_in_every_space() {
     assert_eq!(p.lines()[1].shots[0].to, 101);
     assert_eq!(p.sections[1].id, 8);
     assert_eq!(p.closures[1].id, 8);
+    assert!(report.recycled_ids);
+}
+
+#[test]
+fn reusing_a_closure_id_cannot_change_a_plan_anchor() {
+    let text = damaged(
+        r##""counters":{"closure":9007199254740991},
+        "stations":[[0,"A"],[1,"B"]],
+        "lines":[{"id":0,"start":0,"color":"#000"},["a",1,1,0,0,0,0]],
+        "closures":[{"id":7,"a":0,"b":1},{"id":7,"a":0,"b":1}]"##,
+    );
+    let (project, report) = decode_salvage(text.as_bytes());
+    assert_eq!(project.unwrap().closures[1].id, 1);
     assert!(!report.recycled_ids);
 }
 
@@ -685,11 +698,18 @@ fn missing_archived_line_promotes_children_to_the_surviving_owner() {
 
 #[test]
 fn only_allocations_below_the_high_water_mark_are_recycled() {
-    for (counter, id, recycled) in [(42_947, 0, true), (42_948, 0, true), (42_949, 0, true)] {
+    for (counter, highest, id, recycled) in [
+        (42_947, 42_948, 0, true),
+        (42_948, 42_948, 0, true),
+        (42_949, 42_948, 0, true),
+        (7, 7, 8, true),
+        (8, 7, 8, false),
+        (10, 7, 10, false),
+    ] {
         let text = damaged(&format!(
             r##""counters":{{"line":{counter}}},
             "stations":[[0,"A"]],"lines":[{{"id":1,"start":0,"color":"#000"}},
-            {{"id":1,"start":0,"color":"#000"}},{{"id":42948,"start":0,"color":"#000"}}]"##
+            {{"id":1,"start":0,"color":"#000"}},{{"id":{highest},"start":0,"color":"#000"}}]"##
         ));
         let (project, report) = decode_salvage(text.as_bytes());
         assert_eq!(project.unwrap().lines()[1].id, id);

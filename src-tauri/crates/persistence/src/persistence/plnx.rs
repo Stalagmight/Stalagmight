@@ -85,13 +85,18 @@ impl PlnxStore {
     /// for writing: opening it that way is what lets SQLite roll an unfinished
     /// save back into it.
     pub fn open(path: &Path) -> Result<Self> {
-        if !is_absent(path) {
-            let vetted = Vetted::open(path)?;
-            check_version(&vetted.conn, path)?;
-            check_table_definitions(&vetted.conn)?;
+        if is_absent(path) {
+            anyhow::ensure!(
+                legacy_settle::SIDECARS
+                    .iter()
+                    .all(|suffix| is_absent(&legacy_settle::sidecar_of(path, suffix))),
+                "A recovery file already exists beside the missing dive-plan file"
+            );
+        } else {
+            Vetted::open(path)?;
             check_file_size(path, MAX_PLNX_FILE_BYTES)?;
         }
-        let mut conn = Connection::open(path).context("Failed to open dive-plan file")?;
+        let mut conn = open_connection(path, OpenFlags::default())?;
         check_schema(&mut conn)?;
         check_version(&conn, path)?;
         check_table_definitions(&conn)?;
@@ -152,66 +157,27 @@ impl PlnxStore {
 
     /// The project identity (`created_at`) this file was stamped with, if any.
     pub fn stored_project_created_at(&self) -> Result<Option<String>> {
-        match self.conn.query_row(
-            "SELECT project_created_at FROM plnx_meta WHERE id = 1",
-            [],
-            |row| row.get::<_, Option<String>>(0),
-        ) {
-            Ok(v) => Ok(v),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        read_owner(&self.conn)
     }
 
-    /// Read-only identity probe: opens `path` without ever writing to it or creating it,
-    /// and reads the stamped project identity WITHOUT calling [`init_schema`](Self::init_schema)
-    /// or [`set_user_version`](Self::set_user_version) - safe to call on a `.plnx` that may
-    /// belong to a different project, since ownership must be resolved BEFORE anything is
-    /// ever allowed to mutate a `Foreign` file (#244 Copilot finding: `open()` unconditionally
-    /// initializes schema/pragma before ownership was checked).
-    ///
-    /// Returns `Ok(None)` when the file has no `plnx_meta` table yet (schema never
-    /// initialized - a pre-schema or brand-new file) or no row 1 in it (a `Fresh` file
-    /// that reached [`init_schema`](Self::init_schema) but not
-    /// [`ensure_identity`](Self::ensure_identity)). Only the "no such table" case is
-    /// swallowed; any other SQLite error (corruption, I/O, permissions) propagates, and
-    /// so does a schema that could run SQL the file chose.
+    /// Inspect ownership without initializing or writing to a foreign file.
+    /// Missing metadata means the file has no recorded owner.
     pub fn probe_stored_project_created_at(path: &Path) -> Result<Option<String>> {
         if is_absent(path) {
             return Ok(None);
         }
-        let vetted = Vetted::open(path)?;
-        check_version(&vetted.conn, path)?;
-        check_table_definitions(&vetted.conn)?;
-        match vetted.conn.query_row(
-            "SELECT project_created_at FROM plnx_meta WHERE id = 1",
-            [],
-            |row| row.get::<_, Option<String>>(0),
-        ) {
-            Ok(v) => Ok(v),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            // No `plnx_meta` table yet (schema was never initialized on this file) - not
-            // owned by anyone. "No such table" has the bare SQLITE_ERROR code, so match on
-            // the message. rusqlite reports it as SqliteFailure, or as SqlInputError when
-            // SQLite also gives a byte offset into the SQL; accept both (guard test below,
-            // rusqlite 0.41 / SQLite 3.54). Any other failure (corruption, I/O) propagates.
-            Err(
-                rusqlite::Error::SqliteFailure(_, Some(ref msg))
-                | rusqlite::Error::SqlInputError { ref msg, .. },
-            ) if msg.contains("no such table") => Ok(None),
-            Err(e) => Err(e.into()),
-        }
+        Vetted::open(path)?.owner()
     }
 
     /// Keep a standalone backup before a survey repair reuses deleted ids.
     /// Recover interrupted saves only on a private copy and verify its owner.
     pub fn move_owned_to_backup(path: &Path, owner: &str) -> Result<Option<PathBuf>> {
-        if Self::probe_stored_project_created_at(path)?.as_deref() != Some(owner) {
+        if is_absent(path) || !Vetted::open(path)?.can_move(owner)? {
             return Ok(None);
         }
         let cap = MAX_PLNX_FILE_BYTES;
         check_file_size(path, cap)?;
-        let copy = PrivateCopy::of_bounded(path, cap, Some(cap)).map_err(anyhow::Error::msg)?;
+        let copy = PrivateCopy::of_plans(path, cap).map_err(anyhow::Error::msg)?;
         legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
         anyhow::ensure!(
             Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
@@ -232,13 +198,18 @@ impl PlnxStore {
             return Err(error);
         }
         // Once the main file is gone the backup is the only complete copy.
-        for sidecar in copy.copied_sidecars() {
-            std::fs::remove_file(sidecar).with_context(|| {
-                format!(
-                    "Could not remove a recovery file. Dive plans are backed up as {}",
-                    backup.display()
-                )
-            })?;
+        let shm = legacy_settle::sidecar_of(path, "-shm");
+        for sidecar in copy.copied_sidecars().chain([shm]) {
+            if let Err(error) = std::fs::remove_file(sidecar) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error).with_context(|| {
+                        format!(
+                            "Could not remove a recovery file. Dive plans are backed up as {}",
+                            backup.display()
+                        )
+                    });
+                }
+            }
         }
         Ok(Some(backup))
     }
@@ -416,7 +387,7 @@ impl Vetted {
         let copy = if stands_alone(path)? {
             None
         } else {
-            let copy = PrivateCopy::of_bounded(path, cap, Some(cap)).map_err(anyhow::Error::msg)?;
+            let copy = PrivateCopy::of_plans(path, cap).map_err(anyhow::Error::msg)?;
             legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
             check_file_size(&copy.path(), cap)?;
             Some(copy)
@@ -424,14 +395,69 @@ impl Vetted {
         let read = copy
             .as_ref()
             .map_or_else(|| path.to_path_buf(), PrivateCopy::path);
-        let mut conn = Connection::open_with_flags(
-            read,
+        let mut conn = open_connection(
+            &read,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .context("Failed to open dive-plan file")?;
+        )?;
         check_schema(&mut conn)?;
+        check_version(&conn, path)?;
+        check_table_definitions(&conn)?;
         Ok(Self { conn, _copy: copy })
     }
+
+    fn owner(&self) -> Result<Option<String>> {
+        if stored_definition(&self.conn, "plnx_meta")?.is_none() {
+            return Ok(None);
+        }
+        read_owner(&self.conn)
+    }
+
+    fn can_move(&self, owner: &str) -> Result<bool> {
+        if let Some(stored) = self.owner()? {
+            return Ok(stored == owner);
+        }
+        // A new project would adopt unstamped plans, even after its ids changed.
+        if stored_definition(&self.conn, "dive_plans")?.is_some() {
+            let populated: bool =
+                self.conn
+                    .query_row("SELECT EXISTS(SELECT 1 FROM dive_plans)", [], |row| {
+                        row.get(0)
+                    })?;
+            anyhow::ensure!(
+                !populated,
+                "The dive-plan file contains plans with no project identity"
+            );
+        }
+        Ok(false)
+    }
+}
+
+fn read_owner(conn: &Connection) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT project_created_at FROM plnx_meta WHERE id = 1",
+            [],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+fn open_connection(path: &Path, flags: OpenFlags) -> Result<Connection> {
+    // SQLite's NOFOLLOW checks every component. Resolve directory links
+    // such as /tmp on macOS, leaving the plan file itself unresolved.
+    #[cfg(unix)]
+    let path = {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        parent
+            .canonicalize()?
+            .join(path.file_name().context("Missing dive-plan file name")?)
+    };
+    Connection::open_with_flags(path, flags | OpenFlags::SQLITE_OPEN_NOFOLLOW)
+        .context("Failed to open dive-plan file")
 }
 
 fn check_file_size(path: &Path, cap: u64) -> Result<()> {
@@ -468,8 +494,8 @@ fn stands_alone(path: &Path) -> Result<bool> {
         return Ok(false);
     }
     let mut header = Vec::new();
-    std::fs::File::open(path)
-        .and_then(|file| file.take(20).read_to_end(&mut header))
+    super::open_regular_nofollow(path)
+        .and_then(|(file, _)| file.take(20).read_to_end(&mut header))
         .context("Failed to read dive-plan file")?;
     Ok(header.get(18..20) != Some(&[2, 2]))
 }
@@ -550,6 +576,21 @@ mod tests {
         reason = "tests build from known-valid literals; a failed unwrap should fail the test"
     )]
     use super::*;
+
+    #[test]
+    fn an_absent_plan_file_cannot_inherit_recovery_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing.plnx");
+        for suffix in legacy_settle::SIDECARS {
+            let sidecar = legacy_settle::sidecar_of(&path, suffix);
+            std::fs::write(&sidecar, b"keep").unwrap();
+            let error = PlnxStore::open(&path).err().unwrap();
+            assert!(error.to_string().contains("recovery file"), "{error}");
+            assert!(!path.exists());
+            assert_eq!(std::fs::read(&sidecar).unwrap(), b"keep");
+            std::fs::remove_file(sidecar).unwrap();
+        }
+    }
 
     #[test]
     fn oversized_files_are_refused_before_sqlite_or_a_private_copy() {
@@ -914,12 +955,35 @@ mod tests {
         let link = dir.path().join("cave.plnx");
         std::fs::write(&target, []).unwrap();
         std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(open_connection(&link, OpenFlags::default()).is_err());
+        assert!(stands_alone(&link).is_err());
         assert!(PlnxStore::probe_stored_project_created_at(&link).is_err());
         assert!(PlnxStore::open(&link).is_err());
         assert!(std::fs::read(&target).unwrap().is_empty());
         std::fs::remove_file(&target).unwrap();
         assert!(PlnxStore::open(&link).is_err());
         assert!(!target.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_plan_file_can_be_in_a_linked_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        let link = dir.path().join("link");
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let path = link.join("cave.plnx");
+        PlnxStore::open(&path)
+            .unwrap()
+            .ensure_identity("owner", "Cave")
+            .unwrap();
+        assert_eq!(
+            PlnxStore::probe_stored_project_created_at(&path)
+                .unwrap()
+                .as_deref(),
+            Some("owner")
+        );
     }
 
     /// A plan file as the app writes it, with one plan, then changed by `sql`

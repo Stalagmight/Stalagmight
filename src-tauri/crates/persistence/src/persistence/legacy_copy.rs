@@ -11,6 +11,11 @@ use super::stalx_v2::{Fingerprint, MAX_PROJECT_FILE_BYTES};
 /// units on Windows.
 const MAX_NAME_LENGTH: usize = 255;
 
+enum Database {
+    Survey,
+    Plans,
+}
+
 /// A file and the `-journal` / `-wal` beside it, copied into a temp folder
 /// only this user can read, with what each of them held. Dropping it removes
 /// the copy.
@@ -25,22 +30,26 @@ pub struct PrivateCopy {
 impl PrivateCopy {
     /// Copy the file at `source`. The error says why in words.
     pub fn of(source: &Path) -> Result<Self, String> {
-        Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, None)
+        Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, Database::Survey)
+    }
+
+    pub(super) fn of_plans(source: &Path, max_bytes: u64) -> Result<Self, String> {
+        Self::of_bounded(source, max_bytes, Database::Plans)
     }
 
     /// A legacy survey shares its budget with its sidecars. A plan database
     /// can fill its entire budget and still need a rollback journal.
-    pub(super) fn of_bounded(
-        source: &Path,
-        max_bytes: u64,
-        sidecar_budget: Option<u64>,
-    ) -> Result<Self, String> {
+    fn of_bounded(source: &Path, max_bytes: u64, database: Database) -> Result<Self, String> {
         let dir = tempfile::Builder::new()
             .prefix("stalx-recovery-")
             .tempdir()
             .map_err(|e| format!("could not create a private folder: {e}"))?;
         let copy = dir.path().join("project.stalx");
-        let copied = super::open_regular(source)
+        let opened = match database {
+            Database::Survey => super::open_regular(source),
+            Database::Plans => super::open_regular_nofollow(source),
+        };
+        let copied = opened
             .and_then(|(from, _)| {
                 let mut to = std::fs::File::create(&copy)?;
                 std::io::copy(&mut from.take(max_bytes.saturating_add(1)), &mut to)
@@ -52,11 +61,11 @@ impl PrivateCopy {
                 max_bytes / (1024 * 1024)
             ));
         }
-        if let Some(budget) = sidecar_budget {
-            copy_sidecars(source, &copy, 0, budget)?;
-        } else {
-            copy_sidecars(source, &copy, copied, max_bytes)?;
-        }
+        let main_bytes = match database {
+            Database::Survey => copied,
+            Database::Plans => 0,
+        };
+        copy_sidecars(source, &copy, main_bytes, max_bytes)?;
         let print = |path: &Path| {
             Fingerprint::hash_file(path, max_bytes)
                 .map_err(|e| format!("could not read the copy: {e}"))

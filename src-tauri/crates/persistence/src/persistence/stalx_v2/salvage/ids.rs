@@ -15,6 +15,7 @@ pub(super) struct FreeIds<T> {
     used: HashSet<T>,
     fresh: Range<T>,
     holes: Range<T>,
+    damaged_counter: bool,
 }
 
 impl<T> FreeIds<T>
@@ -34,16 +35,20 @@ where
             used,
             fresh: high..end,
             holes: first..high,
+            damaged_counter: counter < next,
         }
     }
 
-    pub(super) fn take(&mut self, report: &mut SalvageReport) -> Option<T> {
+    pub(super) fn take(&mut self) -> Option<T> {
         let free = |id: &T| !self.used.contains(id);
-        if let Some(id) = self.fresh.find(free) {
-            return Some(id);
-        }
-        let id = self.holes.find(free)?;
-        report.recycled_ids = true;
+        self.fresh.find(free).or_else(|| self.holes.find(free))
+    }
+
+    // Only stations and lines appear in plan anchors. With a damaged counter
+    // the id above the last live one may still be named by a pin.
+    pub(super) fn take_for_anchor(&mut self, report: &mut SalvageReport) -> Option<T> {
+        let id = self.take()?;
+        report.recycled_ids |= self.damaged_counter || id < self.holes.end;
         Some(id)
     }
 }
@@ -84,7 +89,7 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
     for closure in &mut p.closures {
         let from = closure.id;
         if from >= MAX_CLOSURE_ID || !seen.insert(from) {
-            if let Some(to) = ids.take(repairs) {
+            if let Some(to) = ids.take() {
                 closure.id = to;
                 p.counters.next_closure_id = p.counters.next_closure_id.max(to + 1);
                 repairs.push(Repair::RenumberedClosure { from, to });
@@ -138,7 +143,9 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
     let mut ids = station_ids(p);
     let mut remap = BTreeMap::new();
     for (&from, _) in p.stations.range(MAX_STATION_ID..) {
-        let Some(to) = ids.take(repairs) else { break };
+        let Some(to) = ids.take_for_anchor(repairs) else {
+            break;
+        };
         remap.insert(from, to);
         repairs.push(Repair::RenumberedStation { from, to });
     }
@@ -204,7 +211,7 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         if from <= MAX_LINE_ID && seen.insert(from) {
             return true;
         }
-        let Some(to) = ids.take(repairs) else {
+        let Some(to) = ids.take_for_anchor(repairs) else {
             repairs.push(Repair::DroppedLine { id: from });
             return false;
         };
@@ -254,7 +261,7 @@ fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
         let from = section.id;
         let first = seen.insert(from);
         if from >= MAX_SECTION_ID || !first {
-            if let Some(to) = ids.take(repairs) {
+            if let Some(to) = ids.take() {
                 if first {
                     remap.insert(from, to);
                 }

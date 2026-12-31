@@ -250,6 +250,65 @@ fn settling_checks_the_deadline_even_for_short_statements() {
 }
 
 #[test]
+fn rollback_refuses_oversized_database_and_page_numbers_before_writing() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (_, main, journal) = hot_pair(dir.path());
+    let word = |at| u32::from_be_bytes(journal[at..at + 4].try_into().expect("word"));
+    let sector = word(20) as usize;
+    let page_size = word(24) as usize;
+    let cap = main.len() as u64;
+    let past_end = u32::try_from(main.len() / page_size + 1)
+        .expect("page")
+        .to_be_bytes();
+    for (count, field) in [(1_u32, 16), (1, sector), (u32::MAX, sector)] {
+        let mut hot = journal[..sector + page_size + 8].to_vec();
+        hot[8..12].copy_from_slice(&count.to_be_bytes());
+        hot[field..field + 4].copy_from_slice(&past_end);
+        let copy = place(dir.path(), "bounded.db", &main, &[("-journal", &hot)]);
+        let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), cap)
+            .expect_err("rollback exceeds the limit");
+        assert!(error.to_string().contains("too large"), "{error}");
+        assert_eq!(std::fs::read(&copy).expect("read"), main);
+        assert_eq!(
+            std::fs::read(sidecar_of(&copy, "-journal")).expect("journal"),
+            hot
+        );
+    }
+}
+
+#[test]
+fn rollback_checks_later_sectors_and_uses_the_database_page_size_for_old_journals() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (_, main, journal) = hot_pair(dir.path());
+    let sector = u32::from_be_bytes(journal[20..24].try_into().expect("sector")) as usize;
+    let page = u32::from_be_bytes(journal[24..28].try_into().expect("page")) as usize;
+    let mut segment = journal[..sector + page + 8].to_vec();
+    segment[8..12].copy_from_slice(&1_u32.to_be_bytes());
+    segment[24..28].fill(0);
+    let mut hot = segment.clone();
+    hot.resize(hot.len().next_multiple_of(sector), 0);
+    segment[sector..sector + 4].copy_from_slice(&u32::MAX.to_be_bytes());
+    hot.extend(segment);
+    let copy = place(dir.path(), "later.db", &main, &[("-journal", &hot)]);
+    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), main.len() as u64)
+        .expect_err("later page outside the budget");
+    assert!(error.to_string().contains("page number"), "{error}");
+    assert_eq!(std::fs::read(&copy).expect("unchanged"), main);
+}
+
+#[test]
+fn an_inactive_or_truncated_journal_does_not_prevent_settlement() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (main, _, journal) = hot_pair(dir.path());
+    for inactive in [vec![0; 4096], journal[..16].to_vec()] {
+        let copy = place(dir.path(), "inactive.db", &main, &[("-journal", &inactive)]);
+        settle(&copy).expect("no rollback");
+        assert_eq!(std::fs::read(&copy).expect("unchanged"), main);
+        no_sidecars(&copy);
+    }
+}
+
+#[test]
 fn settling_refuses_wal_growth_before_writing_past_the_cap() {
     let dir = tempfile::tempdir().expect("temp");
     let live = dir.path().join("live.db");
