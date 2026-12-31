@@ -955,6 +955,27 @@ else
   fail "--dry-run exited non-zero on a releasable tree"
 fi
 
+echo "== case 26: --dry-run says whether it would tag, honouring --no-tag =="
+# The dry run is how a release manager checks that a candidate bump will not
+# tag, so its tag line has to follow the same flag the real run does.
+D=$(fresh_clone case26)
+if out=$("$D/scripts/release.sh" 8.8.8 --no-edit --dry-run 2>&1); then
+  assert "without --no-tag it would tag" \
+    bash -c 'printf "%s" "$1" | grep -q "^\[dry-run\] Would tag:    v8\.8\.8$"' _ "$out"
+else
+  fail "--dry-run exited non-zero on a releasable tree"
+fi
+if out=$("$D/scripts/release.sh" 8.8.8 --no-edit --no-tag --dry-run 2>&1); then
+  assert "with --no-tag it says it would not tag" \
+    bash -c 'printf "%s" "$1" | grep -q "^\[dry-run\] Would not tag (--no-tag)$"' _ "$out"
+  refute "with --no-tag it does not claim a tag" \
+    bash -c 'printf "%s" "$1" | grep -q "Would tag"' _ "$out"
+else
+  fail "--dry-run --no-tag exited non-zero on a releasable tree"
+fi
+refute "no tag created by either dry run" has_tag "$D" v8.8.8
+assert "tree untouched by either dry run" tree_clean "$D"
+
 echo "== release-channel.sh =="
 # The one definition of what a tag bakes and publishes (#650): release.yml's
 # build, preflight and publish steps and the repoint workflow all read it. The
