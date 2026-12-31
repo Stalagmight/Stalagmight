@@ -81,21 +81,6 @@ impl AnchorSnapshot {
     pub fn frame(&self) -> Option<usize> {
         self.positions.frame()
     }
-
-    /// The pre-edit topology.
-    pub fn topology(&self) -> &Topology {
-        &self.topology
-    }
-
-    /// The pre-edit datums.
-    pub fn datums(&self) -> &[ZeroDatum] {
-        &self.datums
-    }
-
-    /// The pre-edit placements.
-    pub fn placements(&self) -> &[Placement] {
-        &self.placements
-    }
 }
 
 /// The two sides of a merge, by pre-edit station ids: a station of the piece

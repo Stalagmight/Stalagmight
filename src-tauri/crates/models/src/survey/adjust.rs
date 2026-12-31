@@ -66,16 +66,6 @@ pub enum AdjustError {
 }
 
 impl AdjustError {
-    /// Today's internal error text.
-    pub fn message(self) -> &'static str {
-        match self {
-            Self::MultiplePlacementDatums => {
-                "Multiple placement zero datums in a single constraint group"
-            }
-            Self::WouldMoveDatum => "Adjustment would move a zero datum station",
-        }
-    }
-
     /// Today's plain-language reason (`AdjustmentFailure::user_reason`).
     pub fn user_reason(self) -> &'static str {
         match self {
@@ -436,15 +426,9 @@ impl Project {
         }
     }
 
-    /// The report of the Closures Computed View (today's
-    /// `get_adjustment_report`): the skipped closures and the far GPS fixes
-    /// (always current), and the failures of `adjusted` when given.
-    pub fn adjustment_report(&self, adjusted: Option<&AdjustedPositions>) -> AdjustmentReport {
-        self.adjustment_report_with_far(adjusted, self.far_gps_fixes())
-    }
-
-    /// [`Self::adjustment_report`] using a precomputed raw layout `raw` for
-    /// far GPS fix gaps so cache hits do not recompute raw positions.
+    /// The report of the Closures Computed View: the skipped closures and the
+    /// far GPS fixes (always current), and the failures of `adjusted` when
+    /// given. Takes the raw layout so cache hits do not recompute it.
     pub fn adjustment_report_from(
         &self,
         raw: &RawPositions,

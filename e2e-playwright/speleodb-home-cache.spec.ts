@@ -58,7 +58,7 @@ async function seed(page: Page, { signedIn, copies, open, purge, recents }: Seed
       speleodb_list_projects: [],
       speleodb_cached_projects: copies,
       ...(purge ? { speleodb_purge_cached_copies: purge } : {}),
-      ...(recents ? { get_recent_projects: recents, list_recent_projects: recents } : {}),
+      ...(recents ? { list_recent_projects: recents } : {}),
     };
     Object.defineProperty(overrides, 'speleodb_session', {
       enumerable: true,

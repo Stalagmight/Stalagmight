@@ -22,9 +22,7 @@ use super::AppState;
 use crate::core::CommandResult;
 use crate::models::survey::changeset::{HistoryRefs, PreviewRow, RecordedPreview};
 use crate::models::survey::{Project, SplitOptions};
-use crate::models::{
-    LineId, SplitAt, SplitLineOptions, SplitPreview, MAX_LINE_ID, MIN_SPLIT_CHILD_LENGTH_M,
-};
+use crate::models::{LineId, SplitAt, SplitLineOptions, MAX_LINE_ID, MIN_SPLIT_CHILD_LENGTH_M};
 
 /// 0.6.0's refusal of a cut inside a frozen shot (Insert Station's guard: a
 /// new station inside a shot of an adjusted network changes that network).
@@ -174,44 +172,5 @@ impl AppState {
             }),
             Err(failure) => failure,
         }
-    }
-
-    /// What Split Line Here would do beyond the cut, for the dialog, without
-    /// doing it (the split runs on a copy). On the station graph the halves
-    /// share the split station, so the answer is always "nothing else": no
-    /// closure becomes a merge, no half moves, no closure is removed
-    /// (`split_preview_wire`). A refused split returns its reason, exactly as
-    /// [`Self::execute_split_line`] words it.
-    pub fn split_line_preview(
-        &self,
-        line_id: LineId,
-        at: SplitAt,
-        options: &SplitLineOptions,
-    ) -> Result<SplitPreview, String> {
-        self.split_refusal()?;
-        let options = split_options(options);
-        self.with_project(|project| {
-            if let Some(refusal) = frozen_cut_refusal(project, line_id, at, &options) {
-                return Err(refusal);
-            }
-            let preview = project
-                .preview_split_line(line_id, at, &options)
-                .map_err(|e| e.to_string())?;
-            Ok(project.split_preview_wire(&preview))
-        })
-    }
-
-    /// The refusals of Split Line Here that come before the project is read,
-    /// in the order the command decides them: the SpeleoDB edit gate (#191,
-    /// D-B6), then a file made with a newer Stalagmight (open read-only, plan
-    /// 6.4). The preview runs it so it refuses exactly what the split does,
-    /// with the same reason; the split itself meets the same two gates in
-    /// `guard_mutation` and `run_recorded`.
-    fn split_refusal(&self) -> Result<(), String> {
-        if let Err(refused) = self.guard_mutation("Split line") {
-            return Err(refused.error.unwrap_or_default());
-        }
-        self.guard_file_writable()
-            .map_err(|refused| refused.error.unwrap_or_default())
     }
 }

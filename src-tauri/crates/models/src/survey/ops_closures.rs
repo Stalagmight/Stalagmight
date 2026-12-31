@@ -406,14 +406,6 @@ impl Project {
         }
     }
 
-    /// The closure dialog's figures between `a` and `b` (today's
-    /// `compute_closure_metrics`).
-    pub fn closure_preview(&self, a: StationId, b: StationId) -> Result<ClosurePreview, OpError> {
-        self.existing_station(a)?;
-        self.existing_station(b)?;
-        self.closure_metrics(a, b).ok_or(OpError::UnknownStation(a))
-    }
-
     /// The first closure (list order) joining `a` and `b`, either way round.
     pub fn closure_between(&self, a: StationId, b: StationId) -> Option<ClosureId> {
         self.closures

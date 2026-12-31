@@ -138,23 +138,6 @@ fn the_issues_split_keeps_every_closure_and_moves_nothing() {
                 SplitAt::Station { station_index: 2 }
             };
             let before = snapshot(state);
-            let preview = state.split_line_preview(s, at, &options()).unwrap();
-            assert!(
-                snapshot(state) == before,
-                "{what}: the preview changed the project"
-            );
-            assert_eq!(preview.closures_to_merges, 0, "{what}");
-            assert_eq!(preview.moved_side, None, "{what}");
-            assert_eq!(preview.moved_m, 0.0, "{what}");
-            assert!(preview.removed_closures.is_empty(), "{what}");
-            assert!(preview.removed_already_one_point.is_empty(), "{what}");
-            let again = open(&p);
-            assert_eq!(
-                again.state.split_line_preview(s, at, &options()).unwrap(),
-                preview,
-                "{what}: deterministic"
-            );
-
             let result = state.execute_split_line(s, at, options());
             assert!(result.success, "{what}: {:?}", result.error);
             let after_project = project(state);

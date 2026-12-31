@@ -32,8 +32,8 @@
 //! - `closures` - alignment, the across-one-shot skip set, tie groups;
 //!   `metrics` - closure metrics; `adjust`, `lsq` - the Closures Computed
 //!   View ([`AdjustedPositions`], [`SolveHold`]); `roles` - datum roles,
-//!   entrances, GPS gaps; `rigid` - rigid groups, anchored lines, immovable
-//!   stations, merge pairs; `frozen`; `stats`; `graph` - distances and the
+//!   entrances, GPS gaps; `rigid` - rigid groups, anchored lines,
+//!   merge pairs; `frozen`; `stats`; `graph` - distances and the
 //!   ruler; `gas` - the Plan-mode gas engine ([`GasReach`]).
 //!
 //! Old SQLite files are read by the frozen 0.6.0 model
@@ -71,7 +71,6 @@ mod ops_closures;
 mod ops_datums;
 mod ops_detach;
 mod ops_merge;
-mod ops_merge_placed;
 mod ops_move;
 mod sweep;
 
@@ -124,8 +123,7 @@ mod adjust_precision_tests;
 #[expect(
     clippy::unwrap_used,
     clippy::panic,
-    clippy::float_cmp,
-    reason = "test module: panics on a failed assumption are the point, and bit-exact float equality is what it checks"
+    reason = "test module: panics on a failed assumption are the point"
 )]
 mod adjust_tests;
 #[cfg(test)]
@@ -157,7 +155,6 @@ mod gama_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    clippy::panic,
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod graph_tests;
@@ -288,12 +285,6 @@ mod ops_detach_tests;
 #[cfg(test)]
 #[expect(
     clippy::unwrap_used,
-    reason = "test module: panics on a failed assumption are the point"
-)]
-mod ops_merge_placed_tests;
-#[cfg(test)]
-#[expect(
-    clippy::unwrap_used,
     clippy::expect_used,
     reason = "test module: panics on a failed assumption are the point"
 )]
@@ -379,7 +370,7 @@ pub use edit::{
 pub use edit::{
     CreatedShot, DeleteRangePreview, DeleteShotPreview, DeleteSplitPreview, DeletedLine,
     DeletedRange, DeletedShot, EditError, EditReport, Edited, LayoutChange, RangeDeleteMode,
-    ShotEditRun, ShotPlace, SplitLinePreview, SplitOptions, SplitShot,
+    ShotEditRun, ShotPlace, SplitOptions, SplitShot,
 };
 pub use ops::{OpError, OpOutcome};
 pub use ops_closures::{ClosureCreated, ClosureKeepChoices, ClosureNaming};

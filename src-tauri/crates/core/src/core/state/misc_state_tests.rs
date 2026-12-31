@@ -965,9 +965,6 @@ pub(super) const MUTATION_ENTRYPOINTS: &[&str] = &[
     // The DMP wizard's route (#814: the one import that still fails whole).
     "execute_import_lines_all_or_nothing",
     "execute_tml_import_sections",
-    // Import tracking is a recorded edit now (C7).
-    "track_imported_file",
-    "track_line_hashes",
     // By path: gated when the path is the OPEN project.
     "set_project_name_for_path",
     // Warning ignores ride the push (#197).
@@ -996,7 +993,7 @@ fn assert_disabled(label: &str, result: &CommandResult) {
 fn gate_rejects_every_mutation_entrypoint_with_edit_disabled_code() {
     assert_eq!(
         MUTATION_ENTRYPOINTS.len(),
-        27,
+        25,
         "update both the routing and this list when adding a mutation entry"
     );
 
@@ -1181,14 +1178,6 @@ fn gate_rejects_every_mutation_entrypoint_with_edit_disabled_code() {
                 Some(10.0),
                 Vec::new(),
             ),
-        );
-        assert_disabled(
-            "track_imported_file",
-            &state.track_imported_file("hash".to_string()),
-        );
-        assert_disabled(
-            "track_line_hashes",
-            &state.track_line_hashes(vec!["hash".to_string()]),
         );
         assert_same(&snapshot(&state), &before, "the refusals changed nothing");
         assert!(state.get_undo_stack().is_empty());

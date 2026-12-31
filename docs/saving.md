@@ -390,7 +390,7 @@ The frontend asks (`SaveConflictDialog`, a modal: data is at risk):
   appeared where a first save goes (`FILE_EXISTS`; opening it would put a
   stranger's file in the project's place, and the prompt says "A file named
   ... appeared at this location"). It is ONE backend operation
-  (`reload_project_full_binary`, `AppState::do_reload_project_full`, through
+  (`reload_project_full_binary`, `AppState::do_reload_project_full_binary`, through
   `loadProject(path, { reload: true })`): the file is read and decoded (or
   converted) once, as a load reads it, and replaces the session only when it
   opened, in the load's own commit, which also refuses when the session moved
@@ -848,7 +848,6 @@ auto_save_interval_seconds = 30     # Debounce delay in seconds
 The `useAutoSave` hook exposes an `AutoSaveState` with:
 - `status`: `'idle'` | `'pending'` | `'saving'` | `'saved'` | `'error'`
 - `countdownStore`: subscribable store holding the seconds remaining until auto-save fires
-- `cancelPending()`: cancel the current pending auto-save
 
 A manual Ctrl+S while a timer is pending cancels the auto-save timer when it clears `isDirty`.
 

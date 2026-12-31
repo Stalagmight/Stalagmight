@@ -182,14 +182,6 @@ impl Project {
             .map(|_| ())
     }
 
-    /// Whether datum `index` is an entrance (its role, override and the
-    /// default rule, plan 3.8). `None` for an unknown or unplaced datum.
-    pub fn datum_entrance(&self, index: usize) -> Option<bool> {
-        let datum = self.datums.get(index)?;
-        let role = self.datum_roles().get(index).copied().flatten()?;
-        Some(self.datum_is_entrance(datum, role))
-    }
-
     /// What setting a datum with `gps` on `station` (via `via`) would do, for
     /// the Edit Station dialog (today's `preview_zero_datum`): the role it
     /// would have (a stored datum keeps its own), the gap to the surveyed

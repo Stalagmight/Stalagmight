@@ -943,8 +943,7 @@ impl TileCache {
 
         // First, clear expired tiles to free space before checking existing
         // size, so an expired tile about to be deleted is not counted - at most
-        // once a minute (`PUT_SWEEP_INTERVAL_SECS`). Over the size limit,
-        // `evict_lru` sweeps first regardless.
+        // once a minute (`PUT_SWEEP_INTERVAL_SECS`).
         if now - self.last_put_sweep >= PUT_SWEEP_INTERVAL_SECS {
             self.delete_retired(false)?;
             self.last_put_sweep = now;
@@ -1153,62 +1152,6 @@ impl TileCache {
         }
     }
 
-    /// Evict least-recently-used tiles until cache is under the size limit.
-    /// Also removes any expired tiles (TTL exceeded).
-    ///
-    /// Returns the number of bytes freed.
-    pub fn evict_lru(&mut self) -> Result<u64> {
-        let mut freed_bytes: u64 = 0;
-
-        // First, always delete tiles past their provider's retention TTL.
-        // `delete_retired` sums each cutoff against the same predicate it then
-        // deletes with, so the figure cannot drift from the deletion without
-        // costing a whole-table scan per call to find out.
-        freed_bytes += self.delete_retired(true)?;
-
-        // Then, if still over capacity, delete LRU tiles using batch approach
-        let stats = self.get_stats();
-        if stats.total_bytes > self.max_bytes {
-            let target_bytes = self.max_bytes; // Evict until under limit
-
-            // Batch select tiles to evict (more efficient than repeated queries)
-            let mut to_delete: Vec<(i64, i64)> = Vec::new();
-            let mut accumulated_bytes: u64 = 0;
-            let bytes_to_free = stats.total_bytes.saturating_sub(target_bytes);
-
-            {
-                let mut stmt = self
-                    .conn
-                    .prepare("SELECT id, size_bytes FROM tiles ORDER BY accessed_at ASC, id ASC")?;
-                let mut rows = stmt.query([])?;
-
-                while let Some(row) = rows.next()? {
-                    if accumulated_bytes >= bytes_to_free {
-                        break;
-                    }
-                    let id: i64 = row.get(0)?;
-                    let size: i64 = row.get(1)?;
-                    to_delete.push((id, size));
-                    accumulated_bytes += size as u64;
-                }
-            }
-
-            // Delete in batch
-            for (id, size) in to_delete {
-                self.conn
-                    .execute("DELETE FROM tiles WHERE id = ?1", params![id])?;
-                freed_bytes += size as u64;
-            }
-        }
-
-        // Run incremental vacuum to reclaim space if we freed anything
-        if freed_bytes > 0 {
-            let _ = self.conn.execute("PRAGMA incremental_vacuum(100)", []);
-        }
-
-        Ok(freed_bytes)
-    }
-
     /// Clear all tiles from the cache.
     ///
     /// Uses incremental vacuum instead of full VACUUM to avoid blocking
@@ -1357,44 +1300,6 @@ impl TileCache {
             }
         }
     }
-
-    /// Check if a tile exists but is stale (expired TTL).
-    ///
-    /// Returns `false` on DB errors (logs at warn level).
-    pub fn has_stale_tile(&self, provider: &str, z: u32, y: u32, x: u32) -> bool {
-        if self.is_header_bound(provider) {
-            return false;
-        }
-        let now = Self::now();
-        let min_fetched_at = now - self.ttl_for(provider);
-
-        // "May a stored copy answer a FAILED fetch?" - so unlike `get_stale`,
-        // which also feeds the validator lookup, this one does exclude
-        // `no-cache`. The pair is deliberately not symmetric; the asymmetry is
-        // the point.
-        match self.conn.query_row(
-            "SELECT COUNT(*) FROM tiles
-             WHERE provider = ?1 AND z = ?2 AND y = ?3 AND x = ?4
-               AND fetched_at > ?5
-               AND (expires_at IS NULL OR expires_at <= ?6)
-               AND no_cache = 0",
-            params![provider, z, y, x, min_fetched_at, now],
-            |row| row.get::<_, i64>(0),
-        ) {
-            Ok(count) => count > 0,
-            Err(e) => {
-                tracing::warn!(
-                    provider,
-                    z,
-                    y,
-                    x,
-                    error = %e,
-                    "Database error checking stale tile"
-                );
-                false
-            }
-        }
-    }
 }
 
 #[cfg(test)]
@@ -1495,10 +1400,10 @@ mod tests {
         cache.max_bytes = 1024; // Override to 1KB for testing
 
         // Add tiles that will exceed capacity
-        // Each tile is ~400 bytes, so 3 tiles = 1200 bytes > 1024 bytes
-        let tile1 = make_tile_data(400);
-        let tile2 = make_tile_data(400);
-        let tile3 = make_tile_data(400);
+        // Three 300-byte tiles fit in 1024 bytes; a fourth of 200 does not
+        let tile1 = make_tile_data(300);
+        let tile2 = make_tile_data(300);
+        let tile3 = make_tile_data(300);
 
         cache
             .put_granted("esri", 1, 0, 0, &tile1, "image/jpeg")
@@ -1517,8 +1422,10 @@ mod tests {
         set_accessed_at(&cache, "esri", 1, 0, 1, base_time - 50); // middle
         set_accessed_at(&cache, "esri", 1, 0, 2, base_time); // newest
 
-        // Trigger eviction explicitly
-        let _freed = cache.evict_lru().unwrap();
+        // A fourth tile needs the room of the oldest one.
+        cache
+            .put_granted("esri", 1, 0, 3, &make_tile_data(200), "image/jpeg")
+            .unwrap();
 
         // The oldest tile (tile1) should have been evicted
         let stats = cache.get_stats();
@@ -1576,10 +1483,9 @@ mod tests {
         // `a_tile_inside_retention_but_past_max_age_still_answers` - but this
         // one is past the TTL that says it may be on disk at all.
         assert!(
-            !cache.has_stale_tile("esri", 10, 500, 250),
+            cache.get_stale("esri", 10, 500, 250).is_none(),
             "past ttl_days, so not servable by any path"
         );
-        assert!(cache.get_stale("esri", 10, 500, 250).is_none());
     }
 
     // === Test 5: clear_all removes all tiles ===
@@ -1733,14 +1639,6 @@ mod tests {
     }
 
     #[test]
-    fn test_has_stale_tile_returns_false_on_db_error() {
-        let cache = TileCache::in_memory(100, 30).unwrap();
-        drop_tiles_table(&cache);
-
-        assert!(!cache.has_stale_tile("esri", 1, 2, 3));
-    }
-
-    #[test]
     fn test_get_provider_stats_returns_empty_on_db_error() {
         let cache = TileCache::in_memory(100, 30).unwrap();
         drop_tiles_table(&cache);
@@ -1750,11 +1648,11 @@ mod tests {
     }
 
     #[test]
-    fn test_evict_lru_returns_error_when_table_missing() {
-        let mut cache = TileCache::in_memory(100, 30).unwrap();
+    fn purge_retired_returns_error_when_table_missing() {
+        let cache = TileCache::in_memory(100, 30).unwrap();
         drop_tiles_table(&cache);
 
-        let result = cache.evict_lru();
+        let result = cache.purge_retired();
         assert!(result.is_err());
     }
 
@@ -1921,9 +1819,9 @@ mod tests {
         assert_eq!(stats.tile_count, 1);
     }
 
-    // === Test 14: has_fresh_tile and has_stale_tile ===
+    // === Test 14: has_fresh_tile ===
     #[test]
-    fn test_has_fresh_and_stale_tile() {
+    fn test_has_fresh_tile() {
         let mut cache = TileCache::in_memory(100, 30).unwrap();
 
         // Fresh tile with long TTL
@@ -1931,11 +1829,9 @@ mod tests {
             .put_granted("esri", 10, 0, 0, b"fresh", "image/jpeg")
             .unwrap();
         assert!(cache.has_fresh_tile("esri", 10, 0, 0));
-        assert!(!cache.has_stale_tile("esri", 10, 0, 0));
 
         // Non-existent tile
         assert!(!cache.has_fresh_tile("esri", 10, 0, 1));
-        assert!(!cache.has_stale_tile("esri", 10, 0, 1));
     }
 
     // === Test 15: eviction respects TTL ===
@@ -1961,7 +1857,7 @@ mod tests {
         set_fetched_at(&cache, "esri", 10, 0, 1, stale_time);
 
         // Eviction should remove expired tiles
-        let freed = cache.evict_lru().unwrap();
+        let freed = cache.purge_retired().unwrap();
         assert!(freed > 0, "Should have freed expired tiles");
 
         let stats = cache.get_stats();
@@ -2026,8 +1922,8 @@ mod tests {
         let mut cache = TileCache::in_memory(1, 30).unwrap();
         cache.max_bytes = 500; // 500 bytes capacity
 
-        // Add tiles with same timestamp - 3 * 200 = 600 bytes exceeds 500
-        let tile = make_tile_data(200);
+        // Three tiles with the same timestamp, 480 of the 500 bytes
+        let tile = make_tile_data(160);
         cache
             .put_granted("esri", 1, 0, 0, &tile, "image/jpeg")
             .unwrap();
@@ -2044,8 +1940,10 @@ mod tests {
         set_accessed_at(&cache, "esri", 1, 0, 1, same_time);
         set_accessed_at(&cache, "esri", 1, 0, 2, same_time);
 
-        // Force eviction - should evict to under max_bytes (500)
-        cache.evict_lru().unwrap();
+        // A fourth tile needs the room of exactly one
+        cache
+            .put_granted("esri", 1, 0, 3, &make_tile_data(50), "image/jpeg")
+            .unwrap();
 
         let stats = cache.get_stats();
         // Should have evicted at least one tile to get under 500 bytes
@@ -2251,7 +2149,6 @@ mod tests {
             "but it must survive to answer a failed fetch (stale-if-error)"
         );
         assert!(!cache.has_fresh_tile("esri", 1, 2, 3));
-        assert!(cache.has_stale_tile("esri", 1, 2, 3));
     }
 
     #[test]
@@ -2335,10 +2232,6 @@ mod tests {
         // carries the flag that stops it answering a FAILED revalidation.
         let held = cache.get_stale("esri", 1, 2, 3).expect("retained");
         assert!(held.no_cache);
-        assert!(
-            !cache.has_stale_tile("esri", 1, 2, 3),
-            "and reports as not servable"
-        );
     }
 
     #[test]
@@ -2450,10 +2343,10 @@ mod tests {
             .execute("UPDATE tiles SET fetched_at = ?1", params![two_days_ago])
             .unwrap();
 
-        cache.evict_lru().unwrap();
+        cache.purge_retired().unwrap();
 
         // A single global cutoff would have taken both, or neither.
-        assert!(!cache.has_stale_tile("esri", 1, 0, 0));
+        assert_eq!(cache.get_stats().tile_count, 1);
         assert!(cache.get("other", 1, 0, 0).is_some());
     }
 
@@ -2480,7 +2373,7 @@ mod tests {
             "another id"
         );
 
-        cache.evict_lru().unwrap();
+        cache.purge_retired().unwrap();
         let mut stmt = cache
             .conn
             .prepare("SELECT provider FROM tiles ORDER BY provider")
@@ -2521,10 +2414,6 @@ mod tests {
             )
             .unwrap();
         assert_eq!(held, 0, "and the expired tile asked for is gone now");
-        assert!(
-            !cache.has_stale_tile("tomtom", 1, 0, 0),
-            "nothing to fall back on"
-        );
         assert!(cache.get_stale("mapbox", 1, 0, 0).is_some());
 
         cache.purge_retired().unwrap();
@@ -2557,7 +2446,7 @@ mod tests {
     }
 
     #[test]
-    fn a_put_sweeps_at_most_once_a_minute_and_eviction_always() {
+    fn a_put_sweeps_at_most_once_a_minute_and_a_purge_always() {
         let mut cache = TileCache::in_memory(10, 30).unwrap();
         cache.set_provider_ttls(&HashMap::from([("custom-a".to_string(), 1)]));
         let two_days_ago = TileCache::now() - 2 * 24 * 60 * 60;
@@ -2586,9 +2475,9 @@ mod tests {
             .unwrap();
         assert_eq!(count(&cache), 2);
         assert!(!cache.has_fresh_tile("custom-a@1", 1, 0, 0));
-        // `evict_lru` does not wait for it.
+        // `purge_retired` does not wait for it.
         age_all(&cache);
-        cache.evict_lru().unwrap();
+        cache.purge_retired().unwrap();
         assert_eq!(count(&cache), 0);
     }
 
@@ -2921,7 +2810,6 @@ mod tests {
             cache.get_stale("esri", 1, 2, 3).is_none(),
             "past ttl_days means past ttl_days - a stored copy cannot outlive it"
         );
-        assert!(!cache.has_stale_tile("esri", 1, 2, 3), "and reports so");
     }
 
     #[test]
@@ -2948,7 +2836,6 @@ mod tests {
             cache.get_stale("esri", 1, 2, 3).is_some(),
             "but well inside retention, so it can answer a failed fetch"
         );
-        assert!(cache.has_stale_tile("esri", 1, 2, 3));
     }
 
     #[test]
@@ -3164,10 +3051,6 @@ mod tests {
             retained.no_cache,
             "flagged, so the caller refuses to serve it unvalidated"
         );
-        assert!(
-            !cache.has_stale_tile("esri", 1, 2, 3),
-            "which is the question has_stale_tile answers"
-        );
 
         // A plain expired grant, by contrast, is exactly what stale-if-error is
         // for. Same on-disk shape, different permission.
@@ -3186,7 +3069,6 @@ mod tests {
         cache.expire_for_test("esri", 4, 5, 6).unwrap();
         let ordinary = cache.get_stale("esri", 4, 5, 6).expect("retained");
         assert!(!ordinary.no_cache);
-        assert!(cache.has_stale_tile("esri", 4, 5, 6));
     }
 
     #[test]
@@ -3207,7 +3089,7 @@ mod tests {
                 Some("\"v1\""),
             )
             .unwrap();
-        assert!(!cache.has_stale_tile("esri", 1, 2, 3));
+        assert!(cache.get_stale("esri", 1, 2, 3).unwrap().no_cache);
 
         // Revalidated, and now under an ordinary grant.
         cache
@@ -3215,7 +3097,7 @@ mod tests {
             .unwrap();
         cache.expire_for_test("esri", 1, 2, 3).unwrap();
         assert!(
-            cache.has_stale_tile("esri", 1, 2, 3),
+            !cache.get_stale("esri", 1, 2, 3).unwrap().no_cache,
             "the no-cache exclusion must lift when the provider stops sending it"
         );
 
@@ -3223,7 +3105,7 @@ mod tests {
         cache
             .refresh_validated("esri", 1, 2, 3, parse_cache_control("no-cache"))
             .unwrap();
-        assert!(!cache.has_stale_tile("esri", 1, 2, 3));
+        assert!(cache.get_stale("esri", 1, 2, 3).unwrap().no_cache);
     }
 
     #[test]
@@ -3337,7 +3219,7 @@ mod tests {
             .execute("UPDATE tiles SET fetched_at = ?1", params![long_ago])
             .unwrap();
 
-        let freed = cache.evict_lru().unwrap();
+        let freed = cache.purge_retired().unwrap();
         assert_eq!(freed, 4096 + 2048);
         assert_eq!(cache.get_stats().tile_count, 0);
     }
@@ -3362,7 +3244,11 @@ mod tests {
             .execute("UPDATE tiles SET fetched_at = ?1", params![two_days_ago])
             .unwrap();
 
-        assert_eq!(cache.evict_lru().unwrap(), 1024, "only esri's row retired");
+        assert_eq!(
+            cache.purge_retired().unwrap(),
+            1024,
+            "only esri's row retired"
+        );
         assert!(cache.get("other", 1, 0, 0).is_some());
     }
 

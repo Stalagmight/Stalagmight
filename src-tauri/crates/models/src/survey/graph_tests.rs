@@ -60,7 +60,7 @@ fn roles_entrances_and_gps_gaps_match_the_legacy_model() {
         );
 
         let old_gaps = old.gps_fix_gaps();
-        let new_gaps = p.gps_fix_gaps();
+        let new_gaps = p.gps_fix_gaps_from(&p.raw_positions());
         assert_eq!(old_gaps.len(), new_gaps.len(), "seed {seed}: gap count");
         let by_slot: BTreeMap<StationRef, _> = new_gaps
             .iter()
@@ -81,7 +81,7 @@ fn roles_entrances_and_gps_gaps_match_the_legacy_model() {
             fixes += 1;
         }
         let far: Vec<_> = p
-            .far_gps_fixes()
+            .far_gps_fixes_from(&p.raw_positions())
             .iter()
             .map(super::FarFix::to_wire)
             .collect();

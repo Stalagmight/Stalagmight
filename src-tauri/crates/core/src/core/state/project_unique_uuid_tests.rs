@@ -252,7 +252,6 @@ fn unignoring_a_renamed_shot_clears_its_ignore() {
     assert!(short_shot_resolved(&state, 1));
 
     let live = reminted_shot_uuid(1, X[1]);
-    assert!(state.shot_uuid_is_persisted(1, &live));
     state
         .delete_resolved_warning(1, FEATURE_ID_STRIDE + 1, "SHORT_SHOT", Some(&live))
         .unwrap();

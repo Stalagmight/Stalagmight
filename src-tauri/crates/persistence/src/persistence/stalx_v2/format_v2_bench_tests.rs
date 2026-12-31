@@ -167,7 +167,7 @@ fn review_suite() {
         let validated = super::ValidatedProject::validate(&base_p).unwrap();
         let prevalidated_enc_ms = time(reps, || {
             let _ = std::hint::black_box(
-                super::encode_validated(validated, &extras, Mode::Normal).unwrap(),
+                super::encode_validated_with_report(validated, &extras, Mode::Normal).unwrap(),
             );
         });
         let decode_ms = time(reps, || {

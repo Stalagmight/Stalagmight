@@ -76,7 +76,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.delete_shot",
     "command.delete_shot_and_split",
     "command.split_line",
-    "command.split_line_preview",
     "command.combine_candidate",
     "command.combine_candidate_for_lines",
     "command.combine_lines",
@@ -122,7 +121,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.list_dive_plans",
     "command.list_mnemo_ports",
     "command.list_recent_projects",
-    "command.load_display_settings",
     "command.load_dive_plan",
     "command.load_project_full",
     "command.merge_projects",
@@ -202,7 +200,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.speleodb_unwind_target",
     "command.speleodb_rewind_target",
     "command.speleodb_discard_changes",
-    "command.speleodb_discard_cached_copy",
     "command.speleodb_cached_projects",
     "command.speleodb_remove_cached_copy",
     "command.speleodb_purge_cached_copies",
@@ -523,7 +520,6 @@ pub const EVENT_NAMES: &[&str] = &[
     // ── Dwell: other (287-288) ──
     "dwell.global-view",
     "dwell.placement",
-    "command.track_imported_file",
     "action.dialog.delete-shot-choice",
     "dialog-cancel.delete-shot-choice",
     "dwell.dialog.delete-shot-choice",
@@ -1306,7 +1302,10 @@ mod tests {
         //       nobody answers still exits: command.ack_close_request = 776.
         //   - 1 the single-line placement command, superseded by
         //       command.suggest_all_import_placements = 775.
-        assert_eq!(EVENT_NAMES.len(), 775);
+        //   - 4 commands no build of the app calls: command.split_line_preview,
+        //       command.load_display_settings, command.track_imported_file,
+        //       command.speleodb_discard_cached_copy = 771.
+        assert_eq!(EVENT_NAMES.len(), 771);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

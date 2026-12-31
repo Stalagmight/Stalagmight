@@ -55,7 +55,7 @@ pub struct AdjustmentReport {
     /// project; empty when none has run since the last edit.
     pub failures: Vec<AdjustmentFailureReport>,
     /// GPS fixes that fail the gap check, largest gap first
-    /// ([`crate::survey::Project::far_gps_fixes`]). Always current.
+    /// ([`crate::survey::Project::far_gps_fixes_from`]). Always current.
     #[serde(default)]
     pub far_gps_fixes: Vec<FarGpsFix>,
 }

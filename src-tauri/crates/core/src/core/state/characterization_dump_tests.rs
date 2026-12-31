@@ -576,7 +576,6 @@ enum Preview {
     DeleteShotRange(LineId, ShotId, ShotId),
     CombineCandidates(StationRef),
     CombineForLines(LineId, LineId),
-    SplitLine(LineId, SplitAt, SplitLineOptions),
     ZeroDatum(StationRef, GpsCoordinates),
     LineRelationships(LineId),
 }
@@ -589,7 +588,6 @@ impl Preview {
             Self::DeleteShotRange(..) => "delete-shot-range",
             Self::CombineCandidates(..) => "combine-candidates",
             Self::CombineForLines(..) => "combine-for-lines",
-            Self::SplitLine(..) => "split-line",
             Self::ZeroDatum(..) => "zero-datum",
             Self::LineRelationships(..) => "line-relationships",
         }
@@ -620,9 +618,6 @@ impl Preview {
             })),
             Self::CombineCandidates(station) => result_value(state.combine_candidates(*station)),
             Self::CombineForLines(a, b) => result_value(state.combine_candidate_for_lines(*a, *b)),
-            Self::SplitLine(line, at, options) => {
-                result_value(state.split_line_preview(*line, *at, options))
-            }
             Self::ZeroDatum(station, gps) => result_value(state.preview_zero_datum(*station, *gps)),
             Self::LineRelationships(line) => result_value(project().and_then(|p| {
                 if p.line(*line).is_none() {
@@ -643,9 +638,6 @@ impl Preview {
             }
             Self::CombineCandidates(station) => json!({ "station": station }),
             Self::CombineForLines(a, b) => json!({ "a": a, "b": b }),
-            Self::SplitLine(line, at, options) => {
-                json!({ "line_id": line, "at": at, "options": options })
-            }
             Self::ZeroDatum(station, gps) => json!({ "station_ref": station, "coordinates": gps }),
             Self::LineRelationships(line) => json!({ "line_id": line }),
         }
@@ -1587,10 +1579,6 @@ fn split_line_here(s: &mut Script) {
     );
     let options = split_options("Main A", "Main B");
     let cut = SplitAt::Station { station_index: 2 };
-    s.preview(
-        "preview-split-at-station",
-        &Preview::SplitLine(main, cut, options.clone()),
-    );
     s.act("split-at-station", Expect::Ok, |state| {
         state.execute_split_line(main, cut, options)
     });
@@ -1600,10 +1588,6 @@ fn split_line_here(s: &mut Script) {
         distance: 4.0,
     };
     let options = split_options("Main B1", "Main B2");
-    s.preview(
-        "preview-split-along-shot",
-        &Preview::SplitLine(second, cut, options.clone()),
-    );
     s.act("split-along-shot", Expect::Ok, |state| {
         state.execute_split_line(second, cut, options)
     });

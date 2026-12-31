@@ -49,17 +49,6 @@ impl NorthReference {
             NorthReference::Grid => "grid",
         }
     }
-
-    /// Inverse of [`Self::as_str`]. An unrecognised token reads as `Magnetic`,
-    /// which pairs with a 0 correction to mean "nothing recorded" - the
-    /// pre-#438 behaviour, and the only fallback that cannot rotate a cave.
-    pub fn from_token(token: &str) -> Self {
-        match token {
-            "true" => NorthReference::True,
-            "grid" => NorthReference::Grid,
-            _ => NorthReference::Magnetic,
-        }
-    }
 }
 
 /// Where [`AzimuthReference::correction`] came from, so the UI can explain the
@@ -98,18 +87,6 @@ impl CorrectionSource {
         match self {
             CorrectionSource::IgrfAuto { epoch_year } => Some(epoch_year),
             _ => None,
-        }
-    }
-
-    /// Inverse of [`Self::as_str`]. An unrecognised token, or an `igrf` row with
-    /// no epoch, reads as `Unknown`: the number is still applied (it is in the
-    /// correction column), but nothing claims to know where it came from.
-    pub fn from_token(token: &str, epoch_year: Option<i32>) -> Self {
-        match (token, epoch_year) {
-            ("file", _) => CorrectionSource::FileDeclared,
-            ("manual", _) => CorrectionSource::Manual,
-            ("igrf", Some(epoch_year)) => CorrectionSource::IgrfAuto { epoch_year },
-            _ => CorrectionSource::Unknown,
         }
     }
 }
@@ -310,37 +287,5 @@ mod tests {
             AzimuthReference::from_parts(NorthReference::True, 5.0, CorrectionSource::FileDeclared);
         assert!(contradictory.is_identity());
         assert_eq!(contradictory.correction, 0.0);
-    }
-
-    #[test]
-    fn tokens_round_trip_through_the_persisted_form() {
-        for north in [
-            NorthReference::Magnetic,
-            NorthReference::True,
-            NorthReference::Grid,
-        ] {
-            assert_eq!(NorthReference::from_token(north.as_str()), north);
-        }
-        for source in [
-            CorrectionSource::Unknown,
-            CorrectionSource::FileDeclared,
-            CorrectionSource::Manual,
-            CorrectionSource::IgrfAuto { epoch_year: 2026 },
-        ] {
-            assert_eq!(
-                CorrectionSource::from_token(source.as_str(), source.epoch_year()),
-                source
-            );
-        }
-        // An `igrf` row that lost its epoch cannot claim provenance.
-        assert_eq!(
-            CorrectionSource::from_token("igrf", None),
-            CorrectionSource::Unknown
-        );
-        assert_eq!(
-            NorthReference::from_token("wat"),
-            NorthReference::Magnetic,
-            "an unknown token must read as the no-correction default"
-        );
     }
 }

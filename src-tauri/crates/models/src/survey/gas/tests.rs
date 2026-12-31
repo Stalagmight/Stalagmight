@@ -12,16 +12,14 @@
 //! [`Project::gas_reach_field_wire`]: crate::survey::Project::gas_reach_field_wire
 
 use super::super::legacy_convert::{convert, frozen};
-use super::budget::{penetration_budget, required_stages, usable_oc_gas};
+use super::budget::{penetration_budget, required_stages};
 use super::physics::{
     air_z_factor, ata, avg_depth, deliverable_gas, edge_gas, edge_gas_basis, gas_rate,
 };
 use super::profile::route_metrics;
 use crate::config::{DpvRig, DpvUnit, GasConfig, ReservePreset, ReserveProfile};
-use crate::gas::{cylinder_gas_volume, sac_to_rmv};
 use crate::gas::{
-    CylRole, Cylinder, Diver, GasReachField, PlanMode, PlanSegment, RouteProfilePoint,
-    TankMaterial, Team,
+    CylRole, Cylinder, Diver, GasReachField, PlanSegment, RouteProfilePoint, TankMaterial,
 };
 use crate::StationRef;
 use stalagmight_legacy::models::{
@@ -138,18 +136,6 @@ fn edge_gas_matches_basis_times_scalar() {
 }
 
 #[test]
-fn sac_to_rmv_hand_computed() {
-    // 0.5 bar/min against a 24 L reference cylinder ⇒ 12 L/min.
-    assert!((sac_to_rmv(0.5, 24.0) - 12.0).abs() < EPS);
-}
-
-#[test]
-fn cylinder_gas_volume_is_ideal() {
-    // LP85 at 230 bar overfill: 230 × 12 = 2760 L ideal.
-    assert!((cylinder_gas_volume(230.0, 12.0) - 2760.0).abs() < EPS);
-}
-
-#[test]
 fn diver_new_rejects_nonpositive_and_nonfinite() {
     assert!(Diver::new(0.0, None).is_err());
     assert!(Diver::new(-1.0, None).is_err());
@@ -159,17 +145,9 @@ fn diver_new_rejects_nonpositive_and_nonfinite() {
 }
 
 #[test]
-fn diver_from_sac_derives_rmv_and_guards_inputs() {
-    let diver = Diver::from_sac(0.5, 24.0, None).unwrap();
-    assert!((diver.rmv_l_per_min - 12.0).abs() < EPS);
-    assert!(Diver::from_sac(0.0, 24.0, None).is_err());
-    assert!(Diver::from_sac(0.5, 0.0, None).is_err());
-}
-
-#[test]
-fn cylinder_guards_and_gas_volume() {
+fn cylinder_new_guards_its_inputs() {
     // Fill (230) may exceed rated (179) - overfilling is routine, never clamped.
-    let cyl = Cylinder::new(
+    assert!(Cylinder::new(
         12.0,
         179.0,
         230.0,
@@ -177,8 +155,7 @@ fn cylinder_guards_and_gas_volume() {
         CylRole::BackGas,
         None,
     )
-    .unwrap();
-    assert!((cyl.gas_volume_l() - 2760.0).abs() < EPS);
+    .is_ok());
     assert!(Cylinder::new(
         0.0,
         179.0,
@@ -197,28 +174,6 @@ fn cylinder_guards_and_gas_volume() {
         None
     )
     .is_err());
-}
-
-#[test]
-fn team_holds_divers_cylinders_and_mode() {
-    let diver = Diver::new(14.0, None).unwrap();
-    let cyl = Cylinder::new(
-        12.0,
-        179.0,
-        230.0,
-        TankMaterial::Steel,
-        CylRole::BackGas,
-        None,
-    )
-    .unwrap();
-    let team = Team {
-        divers: vec![diver],
-        cylinders_per_diver: vec![vec![cyl]],
-        mode: PlanMode::OpenCircuit,
-    };
-    assert_eq!(team.divers.len(), 1);
-    assert_eq!(team.cylinders_per_diver[0].len(), 1);
-    assert_eq!(team.mode, PlanMode::OpenCircuit);
 }
 
 // ---- Phase 1: gas reachability field ------------------------------------------------
@@ -309,7 +264,7 @@ fn air_z_factor_matches_tabulated_air_and_never_credits() {
 #[test]
 fn deliverable_gas_always_below_ideal_and_conservative_caps_overfill() {
     // At rated (no overfill) the only derate is the Z correction, so deliverable < ideal.
-    assert!(deliverable_gas(207.0, 11.1, 207.0, false) < cylinder_gas_volume(207.0, 11.1));
+    assert!(deliverable_gas(207.0, 11.1, 207.0, false) < 207.0 * 11.1);
     // Overfilled LP steel: conservative caps to rated THEN applies Z; non-conservative only Z.
     let cons = deliverable_gas(230.0, 12.0, 179.0, true);
     let prec = deliverable_gas(230.0, 12.0, 179.0, false);
@@ -810,7 +765,7 @@ fn penetration_budget_all_thirds_is_usable_over_three() {
         &ReserveProfile::default(),
         true,
     );
-    assert!((budget - usable_oc_gas(&cyls, true) / 3.0).abs() < 1e-6);
+    assert!((budget - deliverable_gas(207.0, 11.1, 207.0, true) / 3.0).abs() < 1e-6);
 }
 
 #[test]
@@ -936,76 +891,6 @@ fn penetration_budget_falls_back_to_all_thirds_without_stages() {
     assert!(
         penetration_budget(&one_stage_rig, ReservePreset::OneStage, &prof, true) != thirds_1,
         "OneStage with 1 stage uses the stage path, not the fallback"
-    );
-}
-
-#[test]
-fn usable_oc_gas_counts_backgas_stage_excludes_others_and_derates() {
-    let bg = Cylinder::new(
-        12.0,
-        200.0,
-        200.0,
-        TankMaterial::Steel,
-        CylRole::BackGas,
-        None,
-    )
-    .unwrap();
-    let stage = Cylinder::new(
-        11.0,
-        207.0,
-        207.0,
-        TankMaterial::Aluminium,
-        CylRole::Stage,
-        None,
-    )
-    .unwrap();
-    let deco = Cylinder::new(
-        5.7,
-        207.0,
-        207.0,
-        TankMaterial::Aluminium,
-        CylRole::Deco,
-        None,
-    )
-    .unwrap();
-    let dilout = Cylinder::new(
-        3.0,
-        237.0,
-        200.0,
-        TankMaterial::Steel,
-        CylRole::DilOut,
-        None,
-    )
-    .unwrap();
-    let cyls = [bg, stage, deco, dilout];
-    // Counts back gas + stage (deco/dilout excluded), each Z-derated via deliverable_gas.
-    assert!(
-        (usable_oc_gas(&cyls, false)
-            - (deliverable_gas(200.0, 12.0, 200.0, false)
-                + deliverable_gas(207.0, 11.0, 207.0, false)))
-        .abs()
-            < 1e-6
-    );
-
-    // Overfilled backgas: conservative caps to rated (the "call-it-an-80" convention) then Z;
-    // non-conservative applies only Z to the actual fill.
-    let over = Cylinder::new(
-        12.0,
-        179.0,
-        230.0,
-        TankMaterial::Steel,
-        CylRole::BackGas,
-        None,
-    )
-    .unwrap();
-    assert!(
-        (usable_oc_gas(std::slice::from_ref(&over), true)
-            - deliverable_gas(230.0, 12.0, 179.0, true))
-        .abs()
-            < 1e-6
-    );
-    assert!(
-        (usable_oc_gas(&[over], false) - deliverable_gas(230.0, 12.0, 179.0, false)).abs() < 1e-6
     );
 }
 

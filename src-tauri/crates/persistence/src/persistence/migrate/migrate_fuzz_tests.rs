@@ -2014,7 +2014,7 @@ fn a_gps_fix_gap_of_rounding_has_no_bearing_to_compare() {
     assert!(
         migrated
             .project
-            .gps_fix_gaps()
+            .gps_fix_gaps_from(&migrated.project.raw_positions())
             .iter()
             .any(|(_, gap)| gap.gap_m < 1e-9),
         "seed {seed}: no GPS fix sits on its station any more"

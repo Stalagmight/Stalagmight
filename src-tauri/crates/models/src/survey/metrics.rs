@@ -2,8 +2,8 @@
 //!
 //! - `misclosure_distance`, `horizontal_misclosure`, `vertical_misclosure`:
 //!   between the two ends' raw positions, each end's depth read on its `via`
-//!   line (slot z, so a legacy hand-move z counts as today); the formulas are
-//!   today's `Coordinates::distance_to` / `horizontal_distance_to`.
+//!   line (slot z, so a legacy hand-move z counts as today); straight-line,
+//!   horizontal and vertical.
 //! - `path_length`: the shortest path along SHOTS between the two stations
 //!   (junctions are free, as one station; closures are not traversable). The
 //!   shot graph is a forest (invariant 5), so that path is the unique tree
@@ -222,14 +222,6 @@ impl ShotForest {
 }
 
 impl Project {
-    /// The shortest path along shots between two stations (junctions free,
-    /// closures not traversable); `None` when they are not connected.
-    pub fn shot_path_length(&self, a: StationId, b: StationId) -> Option<f64> {
-        let topology = self.topology();
-        let (da, db) = (topology.dense(a)?, topology.dense(b)?);
-        ShotForest::build(self).path_length(da, db)
-    }
-
     /// The metrics a closure between `a` and `b` would have (the closure
     /// preview, M2): raw positions, station depths. `None` when either station
     /// is on no line.

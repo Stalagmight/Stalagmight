@@ -98,8 +98,6 @@ fn a_loop_end_shows_the_kept_identity_with_its_mark() {
             loop_closure: Some(id),
         })
     );
-    assert_eq!(end.shown_id(), a4);
-    assert!(end.is_foreign() && end.is_loop_end());
     assert_eq!(wire_at(&p, slot(a, 4)).shown, None);
     assert_eq!(wire_at(&p, slot(b, 2)).shown, None);
 
@@ -301,7 +299,7 @@ fn a_foreign_slot_names_its_owner_and_its_own_station() {
     assert_eq!(owner.own_station, Some(identity(a2, "2", Some(a))));
     let native = p.station_owner_wire(slot(b, 0)).unwrap();
     assert!(!native.foreign && native.own_station.is_none());
-    assert_eq!(p.records_wire(b0).len(), 1);
+    assert_eq!(p.stations[&b0].archived.len(), 1);
 }
 
 /// RS 4.3, U-P1-3: when a delete takes the kept station's own line off a

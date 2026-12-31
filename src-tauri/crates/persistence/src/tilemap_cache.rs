@@ -163,12 +163,6 @@ impl TilemapCache {
         }
     }
 
-    /// Remove all expired entries.
-    pub fn cleanup_expired(&mut self) {
-        self.entries
-            .retain(|_, entry| entry.cached_at.elapsed() <= self.ttl);
-    }
-
     /// Get the number of cached entries.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -177,11 +171,6 @@ impl TilemapCache {
     /// Check if the cache is empty.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
-    }
-
-    /// Clear all cached entries.
-    pub fn clear(&mut self) {
-        self.entries.clear();
     }
 
     /// Clear the entries of one provider, and of every revision of it
@@ -344,17 +333,6 @@ mod tests {
     }
 
     #[test]
-    fn test_clear() {
-        let mut cache = TilemapCache::new();
-        let data: Vec<bool> = vec![true; 16384];
-        cache.insert("esri", 18, 0, 0, data);
-        assert_eq!(cache.len(), 1);
-
-        cache.clear();
-        assert!(cache.is_empty());
-    }
-
-    #[test]
     fn clear_provider_keeps_the_other_providers() {
         let mut cache = TilemapCache::new();
         cache.insert("custom-a", 18, 0, 0, vec![true; 16384]);
@@ -376,21 +354,5 @@ mod tests {
         assert!(cache
             .is_tile_available("custom-ab@00000001", 18, 0, 0)
             .is_some());
-    }
-
-    #[test]
-    fn test_cleanup_expired() {
-        let mut cache = TilemapCache::with_config(100, Duration::from_millis(10));
-
-        let data: Vec<bool> = vec![true; 16384];
-        cache.insert("esri", 18, 0, 0, data.clone());
-        cache.insert("esri", 18, 0, 128, data);
-        assert_eq!(cache.len(), 2);
-
-        // Wait for TTL
-        std::thread::sleep(Duration::from_millis(20));
-
-        cache.cleanup_expired();
-        assert!(cache.is_empty());
     }
 }

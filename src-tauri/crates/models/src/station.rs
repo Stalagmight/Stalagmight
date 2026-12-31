@@ -234,11 +234,6 @@ impl GpsCoordinates {
         Ok(())
     }
 
-    /// Checks if coordinates are valid (finite and in range)
-    pub fn is_valid(&self) -> bool {
-        Self::validate(self.latitude, self.longitude, self.depth_reference).is_ok()
-    }
-
     /// Normalizes longitude to [-180, 180) range
     fn normalize_longitude(mut lon: f64) -> f64 {
         while lon >= 180.0 {
@@ -288,31 +283,6 @@ impl Coordinates {
     /// True if all three components are finite (no NaN/±inf).
     pub fn is_finite(&self) -> bool {
         self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
-    }
-
-    /// Construct only if every component is finite. Use at ingest boundaries
-    /// (offsets/moves) so a non-finite value can't enter coordinate computation,
-    /// where it silently poisons every downstream distance/alignment comparison.
-    pub fn new_checked(x: f64, y: f64, z: f64) -> Result<Self, String> {
-        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-            return Err(format!("Coordinates must be finite, got ({x}, {y}, {z})"));
-        }
-        Ok(Self { x, y, z })
-    }
-
-    /// Calculate distance to another coordinate
-    pub fn distance_to(&self, other: &Coordinates) -> f64 {
-        let dx = other.x - self.x;
-        let dy = other.y - self.y;
-        let dz = other.z - self.z;
-        (dx * dx + dy * dy + dz * dz).sqrt()
-    }
-
-    /// Calculate 2D horizontal distance to another coordinate
-    pub fn horizontal_distance_to(&self, other: &Coordinates) -> f64 {
-        let dx = other.x - self.x;
-        let dy = other.y - self.y;
-        (dx * dx + dy * dy).sqrt()
     }
 
     /// Format this offset as a human-readable string with 16-point compass direction.
@@ -413,7 +383,7 @@ pub struct Station {
     pub comment: Option<String>,
     /// The node's Station ID ([`StationId`]): every grouping, command,
     /// move, datum and selection keys on it. A display of the Station ID
-    /// reads the shown one ([`Self::shown_id`]).
+    /// reads the shown one ([`Self::shown`]).
     #[serde(default)]
     pub id: StationId,
     /// The name the slot shows: its node's shown identity's (RS 5.1: the
@@ -473,22 +443,6 @@ impl Station {
             archived: None,
             shown: None,
         }
-    }
-
-    /// The Station ID the slot shows (RS 6): the shown identity's, which is
-    /// the node's own unless a loop closure archives the node.
-    pub fn shown_id(&self) -> StationId {
-        self.shown.as_ref().map_or(self.id, |shown| shown.id)
-    }
-
-    /// Whether the slot is foreign (RS 2): it carries a home-line dot.
-    pub fn is_foreign(&self) -> bool {
-        self.shown.as_ref().is_some_and(|shown| shown.foreign)
-    }
-
-    /// Whether a loop closure archives the slot's node (RS 6: the loop mark).
-    pub fn is_loop_end(&self) -> bool {
-        self.shown.as_ref().is_some_and(|shown| shown.loop_end)
     }
 
     /// The loop closures involving this station; empty when the field is absent.
@@ -612,21 +566,6 @@ impl ClosureStrategy {
             Self::Batch => "Batch",
             Self::LeastSquaresWeighted => "LeastSquaresWeighted",
             Self::Move => "Move",
-        }
-    }
-
-    /// Parse from a SQLite string value, defaulting to Batch
-    pub fn from_str_lossy(s: &str) -> Self {
-        match s {
-            "ProportionalByLength" => Self::ProportionalByLength,
-            "EqualDistribution" => Self::EqualDistribution,
-            "Batch" => Self::Batch,
-            "LeastSquaresWeighted" => Self::LeastSquaresWeighted,
-            "Sequential" => Self::LeastSquaresWeighted,
-            "KeepRaw" => Self::Batch,
-            "ManualAdjustment" => Self::Batch,
-            "Move" => Self::Move,
-            _ => Self::default(),
         }
     }
 }
@@ -829,31 +768,6 @@ mod tests {
         assert!(GpsCoordinates::new(f64::NAN, 0.0, 0.0).is_err());
         assert!(GpsCoordinates::new(0.0, f64::NAN, 0.0).is_err());
         assert!(GpsCoordinates::new(0.0, 0.0, f64::NAN).is_err());
-    }
-
-    #[test]
-    fn gps_coordinates_is_valid_checks_ranges() {
-        let gps = GpsCoordinates::new(10.0, 20.0, 5.0).unwrap();
-        assert!(gps.is_valid());
-
-        let invalid = GpsCoordinates {
-            latitude: 120.0,
-            longitude: 0.0,
-            depth_reference: 0.0,
-        };
-        assert!(!invalid.is_valid());
-    }
-
-    #[test]
-    fn coordinates_distance_calculations() {
-        let a = Coordinates::new(0.0, 0.0, 0.0);
-        let b = Coordinates::new(3.0, 4.0, 12.0);
-
-        let distance = a.distance_to(&b);
-        assert!((distance - 13.0).abs() < 1e-6);
-
-        let horizontal = a.horizontal_distance_to(&b);
-        assert!((horizontal - 5.0).abs() < 1e-6);
     }
 
     #[test]

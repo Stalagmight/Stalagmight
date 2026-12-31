@@ -1,6 +1,5 @@
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use ts_rs::TS;
 
@@ -578,7 +577,7 @@ pub struct CommandResult {
     /// TWO SHAPES, and a consumer must not treat them alike:
     ///
     /// * From ONE command (`ReverseLine` or a `Batch`), this is a
-    ///   PARITY-REDUCED set: [`Command::reversed_line_ids`] drops a line the
+    ///   PARITY-REDUCED set (`net_reversed`): it drops a line the
     ///   batch reversed an even number of times, because such a batch leaves the
     ///   numbering exactly as it found it and there is nothing to mirror. At most
     ///   one entry per line, and `shot_count` is unambiguous because a batch
@@ -846,22 +845,9 @@ impl CommandResult {
         self
     }
 
-    /// Attach the id of the Section a command created.
-    #[must_use]
-    pub fn with_cave_section_id(mut self, section_id: SectionId) -> Self {
-        self.cave_section_id = Some(section_id);
-        self
-    }
-
     /// Attach a created shot ID to this result.
     pub fn with_shot_id(mut self, shot_id: u32) -> Self {
         self.shot_id = Some(shot_id);
-        self
-    }
-
-    /// Attach the saved file path to this result.
-    pub fn with_path(mut self, path: String) -> Self {
-        self.saved_path = Some(path);
         self
     }
 
@@ -930,118 +916,6 @@ impl CommandResult {
 }
 
 impl Command {
-    /// Whether this command can change measured survey geometry.
-    ///
-    /// This classification belongs to the command rather than to any one executor:
-    /// geometry reconciliation, cache invalidation, and other consumers must agree on
-    /// the same exhaustive answer. `UpdateShot` is instance-aware because the variant
-    /// carries both measurements and metadata, and a batch inherits the union of its
-    /// members.
-    #[must_use]
-    pub fn affects_geometry(&self) -> bool {
-        match self {
-            Command::CreateProject { .. }
-            | Command::OpenProject { .. }
-            | Command::SaveProject { .. }
-            | Command::CloseProject
-            | Command::UpdateLineMetadata { .. }
-            | Command::SetShotKind { .. }
-            // Who surveyed a shot and when moves no station.
-            | Command::EditShotCredit { .. }
-            | Command::SetStationComment { .. }
-            | Command::SetStationName { .. }
-            | Command::MoveComment { .. }
-            | Command::RepairIntegrity
-            | Command::UpdateProjectSettings
-            // Import-dedup bookkeeping is a set of hashes; it moves no station.
-            | Command::UntrackImport { .. }
-            // Grouping lines into Sections, and their names and colours.
-            | Command::CreateCaveSection { .. }
-            | Command::UpdateCaveSection { .. }
-            | Command::DeleteCaveSection { .. }
-            | Command::MoveLinesToCaveSection { .. }
-            | Command::ApplyCaveSectionColor { .. }
-            | Command::SetSurfaceElevation => false,
-            Command::UpdateShot { updates, .. } => updates.touches_geometry(),
-            Command::Batch { commands, .. } => commands.iter().any(Command::affects_geometry),
-            Command::CreateLine { .. }
-            | Command::DeleteLine { .. }
-            | Command::ReverseLine { .. }
-            | Command::CreateShot { .. }
-            | Command::DeleteShot { .. }
-            | Command::MergeStations { .. }
-            | Command::UnmergeStations { .. }
-            | Command::UnmergeStationPair { .. }
-            | Command::CreateLoopClosure { .. }
-            | Command::RemoveLoopClosure { .. }
-            | Command::SetZeroDatum { .. }
-            | Command::RemoveZeroDatum { .. }
-            | Command::MoveLine { .. }
-            | Command::MoveSegment { .. }
-            | Command::MoveStation { .. }
-            | Command::MergeProjects { .. }
-            | Command::AddProjectFile { .. } => true,
-        }
-    }
-
-    /// Whether this command can leave a station or a line without its
-    /// identity: create, delete, renumber or re-key stations, or store a line
-    /// name the station-identity epilogue would have to seed or de-duplicate.
-    ///
-    /// `false` is the fast path of that epilogue
-    /// (`AppState::settle_station_identities` in `execute()` and a batch's
-    /// after-snapshot): every command here leaves the stations, their keys and
-    /// the line list as they were, and the two that store a name validate it
-    /// first (`SetStationName`, a rename through `UpdateLineMetadata`), so a
-    /// settled project stays settled and the whole-project pass is skipped.
-    /// Exhaustive on purpose, like [`Self::affects_geometry`]: a new command
-    /// must be classified, and `true` is the safe answer.
-    #[must_use]
-    pub fn can_change_station_identity(&self) -> bool {
-        match self {
-            Command::UpdateLineMetadata { .. }
-            | Command::UpdateShot { .. }
-            | Command::SetShotKind { .. }
-            | Command::EditShotCredit { .. }
-            | Command::SetStationComment { .. }
-            | Command::SetStationName { .. }
-            | Command::MoveComment { .. }
-            | Command::MergeStations { .. }
-            | Command::UnmergeStations { .. }
-            | Command::UnmergeStationPair { .. }
-            | Command::CreateLoopClosure { .. }
-            | Command::RemoveLoopClosure { .. }
-            | Command::SetZeroDatum { .. }
-            | Command::RemoveZeroDatum { .. }
-            | Command::MoveLine { .. }
-            | Command::MoveSegment { .. }
-            | Command::MoveStation { .. }
-            | Command::UntrackImport { .. }
-            | Command::UpdateProjectSettings
-            | Command::SetSurfaceElevation
-            | Command::CreateCaveSection { .. }
-            | Command::UpdateCaveSection { .. }
-            | Command::DeleteCaveSection { .. }
-            | Command::MoveLinesToCaveSection { .. }
-            | Command::ApplyCaveSectionColor { .. } => false,
-            Command::Batch { commands, .. } => {
-                commands.iter().any(Command::can_change_station_identity)
-            }
-            Command::CreateProject { .. }
-            | Command::OpenProject { .. }
-            | Command::SaveProject { .. }
-            | Command::CloseProject
-            | Command::CreateLine { .. }
-            | Command::DeleteLine { .. }
-            | Command::ReverseLine { .. }
-            | Command::CreateShot { .. }
-            | Command::DeleteShot { .. }
-            | Command::MergeProjects { .. }
-            | Command::AddProjectFile { .. }
-            | Command::RepairIntegrity => true,
-        }
-    }
-
     /// The `AddProjectFile` command for `path`, its label taken from the file
     /// name alone (sanitized and clamped like a receipt's `file_name`).
     pub fn add_project_file(path: PathBuf) -> Self {
@@ -1050,64 +924,6 @@ impl Command {
             .map(|n| sanitize_display_text(&n.to_string_lossy(), MAX_FILE_NAME_LEN))
             .unwrap_or_default();
         Command::AddProjectFile { path, file_name }
-    }
-
-    /// Reduce a reverse log to its NET effect: keep an id only when it occurs an
-    /// ODD number of times, in first-occurrence order.
-    ///
-    /// Parity is associative and commutative, so reducing sub-lists and then the
-    /// concatenation gives the same answer as reducing once - nested batches are
-    /// safe. Within a batch the shot count `N` of a SURVIVING line it reverses
-    /// cannot change (`is_batch_allowed` admits no `DeleteShot`, a `CreateShot`
-    /// on a line the same batch reverses is refused; `merge_stations`
-    /// only records relations and `move_segment` only offsets; the `DeleteLine`
-    /// it admits takes the whole line, and `settle_reversed_lines` drops a
-    /// line that is gone), so a line reversed
-    /// twice is not renumbered AT ALL: it must be neither reported nor fixed up.
-    /// Reporting it would be actively wrong, because the two fix-ups
-    /// `settle_reversed_lines` runs are applied once per list entry against one
-    /// final project state, and neither is an involution there - a repeated id
-    /// walks every saved `.plnx` key two stations along a numbering that never
-    /// moved.
-    fn net_reversed(ids: Vec<LineId>) -> Vec<LineId> {
-        let mut counts: HashMap<LineId, usize> = HashMap::new();
-        for id in &ids {
-            *counts.entry(*id).or_insert(0) += 1;
-        }
-        let mut net: Vec<LineId> = Vec::new();
-        for id in ids {
-            if counts.get(&id).is_some_and(|n| n % 2 == 1) && !net.contains(&id) {
-                net.push(id);
-            }
-        }
-        net
-    }
-
-    /// The lines whose station numbering this command reverses, in command
-    /// order, `Batch` included (reversing a multi-selection is one batched user
-    /// action) and PARITY-REDUCED there via [`Self::net_reversed`].
-    ///
-    /// Read declaratively off the command rather than inferred afterwards from
-    /// moved stations: a reverse keeps every station's world position, so there
-    /// is nothing in the geometry to diff, and a line that was reversed AND
-    /// moved in the same action defeats a position-based heuristic outright.
-    /// Undo/redo of a snapshot pair reuses this on the stored command - undoing a
-    /// reverse re-reverses the numbering, so the same lines apply.
-    ///
-    /// The reduction belongs HERE, at the producer, and not in `undo_to`/`redo_to`:
-    /// those aggregate ACROSS commands, where the shot count can differ between
-    /// steps, so their per-step entries must stay intact.
-    pub fn reversed_line_ids(&self) -> Vec<LineId> {
-        match self {
-            Command::ReverseLine { line_id, .. } => vec![*line_id],
-            Command::Batch { commands, .. } => Self::net_reversed(
-                commands
-                    .iter()
-                    .flat_map(Command::reversed_line_ids)
-                    .collect(),
-            ),
-            _ => Vec::new(),
-        }
     }
 
     /// A description of this command from its fields alone, for logs and as
@@ -1372,273 +1188,6 @@ mod tests {
     }
 
     #[test]
-    fn geometry_classification_enumerates_every_command_variant() {
-        let station_a = StationRef::new(1, 0);
-        let station_b = StationRef::new(1, 1);
-        let geometry_update = ShotUpdates {
-            length: Some(4.0),
-            ..Default::default()
-        };
-        let cases = vec![
-            (
-                Command::CreateProject {
-                    name: String::new(),
-                    location: None,
-                },
-                false,
-            ),
-            (
-                Command::OpenProject {
-                    path: PathBuf::new(),
-                },
-                false,
-            ),
-            (Command::SaveProject { path: None }, false),
-            (Command::CloseProject, false),
-            (
-                Command::CreateLine {
-                    name: None,
-                    surveyor: None,
-                    date: None,
-                    color: String::new(),
-                    direction: None,
-                    shots: Vec::new(),
-                    cave_section_id: None,
-                    placement: None,
-                },
-                true,
-            ),
-            (Command::DeleteLine { line_id: 1 }, true),
-            (
-                Command::UpdateLineMetadata {
-                    line_id: 1,
-                    updates: LineUpdates::default(),
-                },
-                false,
-            ),
-            (
-                Command::ReverseLine {
-                    line_id: 1,
-                    swap_left_right: false,
-                },
-                true,
-            ),
-            (
-                Command::CreateShot {
-                    line_id: 1,
-                    shot: ShotData::default(),
-                    after_shot_id: None,
-                    before_shot_id: None,
-                },
-                true,
-            ),
-            (
-                Command::UpdateShot {
-                    line_id: 1,
-                    shot_id: 1,
-                    updates: geometry_update,
-                },
-                true,
-            ),
-            (
-                Command::DeleteShot {
-                    line_id: 1,
-                    shot_id: 1,
-                },
-                true,
-            ),
-            (
-                Command::SetShotKind {
-                    line_id: 1,
-                    shot_id: 1,
-                    kind: ShotKind::Jump,
-                },
-                false,
-            ),
-            (
-                Command::MergeStations {
-                    station_a,
-                    station_b,
-                    keep: None,
-                    renames: None,
-                },
-                true,
-            ),
-            (
-                Command::UnmergeStations {
-                    station_ref: station_a,
-                    renames: None,
-                    rest_keep: None,
-                },
-                true,
-            ),
-            (
-                Command::UnmergeStationPair {
-                    station_a,
-                    station_b,
-                    renames: None,
-                    rest_keep: None,
-                },
-                true,
-            ),
-            (
-                Command::CreateLoopClosure {
-                    station_a,
-                    station_b,
-                    closure_strategy: ClosureStrategy::ProportionalByLength,
-                    keep: None,
-                    renames: None,
-                },
-                true,
-            ),
-            (
-                Command::RemoveLoopClosure {
-                    closure_id: 1,
-                    renames: None,
-                },
-                true,
-            ),
-            (
-                Command::SetZeroDatum {
-                    station_ref: station_a,
-                    coordinates: GpsCoordinates::new(1.0, 2.0, 3.0).unwrap(),
-                    accuracy_m: None,
-                    entrance: None,
-                },
-                true,
-            ),
-            (
-                Command::RemoveZeroDatum {
-                    station_ref: station_a,
-                },
-                true,
-            ),
-            (
-                Command::SetStationComment {
-                    station_ref: station_a,
-                    comment: None,
-                },
-                false,
-            ),
-            (
-                Command::SetStationName {
-                    station_ref: station_a,
-                    name: "4a".to_string(),
-                },
-                false,
-            ),
-            (
-                Command::MoveLine {
-                    line_id: 1,
-                    offset: Coordinates::default(),
-                },
-                true,
-            ),
-            (
-                Command::MoveSegment {
-                    line_id: 1,
-                    offset: Coordinates::default(),
-                },
-                true,
-            ),
-            (
-                Command::MoveStation {
-                    station_ref: station_a,
-                    offset: Coordinates::default(),
-                },
-                true,
-            ),
-            (
-                Command::MoveComment {
-                    source: CommentHolder::Station {
-                        station_ref: station_a,
-                    },
-                    target: CommentHolder::Station {
-                        station_ref: station_b,
-                    },
-                    swap: false,
-                },
-                false,
-            ),
-            (
-                Command::Batch {
-                    commands: vec![Command::CloseProject],
-                    label: None,
-                },
-                false,
-            ),
-            (
-                Command::MergeProjects {
-                    source_paths: Vec::new(),
-                    output_path: PathBuf::new(),
-                    output_name: String::new(),
-                    archive_originals: false,
-                },
-                true,
-            ),
-            (Command::RepairIntegrity, false),
-            (Command::UpdateProjectSettings, false),
-            (Command::SetSurfaceElevation, false),
-            (
-                Command::UntrackImport {
-                    file_hashes: Vec::new(),
-                    line_hashes: Vec::new(),
-                },
-                false,
-            ),
-            (
-                Command::CreateCaveSection {
-                    name: "S".to_string(),
-                    color: "#123456".to_string(),
-                    line_ids: vec![1],
-                },
-                false,
-            ),
-            (
-                Command::UpdateCaveSection {
-                    section_id: 0,
-                    name: None,
-                    color: None,
-                },
-                false,
-            ),
-            (Command::DeleteCaveSection { section_id: 0 }, false),
-            (
-                Command::MoveLinesToCaveSection {
-                    line_ids: vec![1],
-                    section_id: None,
-                },
-                false,
-            ),
-            (Command::ApplyCaveSectionColor { section_id: 0 }, false),
-        ];
-
-        assert_eq!(
-            cases.len(),
-            36,
-            "add every new Command variant to this table"
-        );
-        for (command, expected) in cases {
-            assert_eq!(command.affects_geometry(), expected, "{command:?}");
-        }
-
-        let metadata_update = Command::UpdateShot {
-            line_id: 1,
-            shot_id: 1,
-            updates: ShotUpdates {
-                comment: Some(Some("metadata".to_owned())),
-                ..Default::default()
-            },
-        };
-        assert!(!metadata_update.affects_geometry());
-        assert!(Command::Batch {
-            commands: vec![metadata_update, Command::DeleteLine { line_id: 1 }],
-            label: None,
-        }
-        .affects_geometry());
-    }
-
-    #[test]
     fn legacy_set_shot_reference_undo_entries_still_deserialize() {
         // Pre-#27 persisted undo history is JSON-tagged `set_shot_reference`
         // with an `is_reference` bool. It must still load, otherwise upgrading
@@ -1704,10 +1253,6 @@ mod tests {
         assert!(success.shot_id.is_none());
         assert!(success.saved_path.is_none());
         assert!(success.unlinked_copy_path.is_none());
-
-        let with_path = CommandResult::success().with_path("/tmp/test.stalx".to_string());
-        assert!(with_path.success);
-        assert_eq!(with_path.saved_path.as_deref(), Some("/tmp/test.stalx"));
 
         let with_copy =
             CommandResult::success().with_unlinked_copy_path("/tmp/copy.stalx".to_string());

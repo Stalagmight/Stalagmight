@@ -52,7 +52,7 @@
 //! within a few ulps of opposite can come back with its two readings
 //! exchanged, the bearing the original one.
 
-use crate::{average_azimuth_of, normalize_azimuth, AzimuthReference, ShotData};
+use crate::{average_azimuth_of, normalize_azimuth, ShotData};
 
 /// Reciprocal of a forward azimuth, normalised to `[0, 360)`.
 pub(crate) fn reciprocal(azimuth: f64) -> f64 {
@@ -88,29 +88,6 @@ pub(crate) fn readings_are_antipodal(azimuth_in: f64, azimuth_out: f64) -> bool 
     let bearing = average_azimuth_of(azimuth_in, azimuth_out);
     let swapped = average_azimuth_of(azimuth_out, azimuth_in);
     degrees_apart(bearing, swapped) > 90.0
-}
-
-/// Total local displacement of a run of shots: the local coordinate of the last
-/// station, since station 0 sits at the local origin by definition.
-///
-/// This is what a reverse has to add to `line_offsets` to keep the cave
-/// still - station 0 becomes the far end, so the anchor moves by the span the
-/// line used to cover. Shared by the in-app reverse and the import-time
-/// toggle so the two placements can never disagree.
-///
-/// `reference` is the line's north reference (#438): the displacement has to
-/// be measured in the same rotated frame the coordinate walk uses, or a reverse
-/// of a line carrying a declination compensates by a vector that is off by
-/// exactly that rotation - and the line slides.
-pub fn shot_run_displacement(shots: &[ShotData], reference: AzimuthReference) -> (f64, f64) {
-    let (mut dx, mut dy) = (0.0_f64, 0.0_f64);
-    for shot in shots {
-        let azimuth_rad = shot.average_azimuth_true_rad(reference);
-        let horizontal = shot.horizontal_length();
-        dx += horizontal * azimuth_rad.sin();
-        dy += horizontal * azimuth_rad.cos();
-    }
-    (dx, dy)
 }
 
 /// The `(azimuth_in, azimuth_out)` a reverse writes for one shot read

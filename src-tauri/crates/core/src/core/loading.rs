@@ -226,16 +226,6 @@ pub const PATH_NOT_FOUND_CODE: &str = "FS_PATH_NOT_FOUND";
 /// that used to be answered with macOS Privacy & Security steps (#429).
 pub const PATH_TOO_LONG_CODE: &str = "FS_PATH_TOO_LONG";
 
-/// Prefix stamped onto a save `CommandResult` error when the project's ignore
-/// list could not be read, so the save was refused rather than rebuilding the
-/// file without it (#517).
-///
-/// The message after the marker is a full sentence: the frontend strips the
-/// marker and shows the rest (`saveFailureMessage`, `autosaveFailureMessage`).
-/// (0.6.0's failure router also needed it to keep this refusal out of the
-/// integrity banner's Review & Repair, which is gone.)
-pub const IGNORES_UNREADABLE_CODE: &str = "IGNORES_UNREADABLE";
-
 /// How much of an underlying error may be quoted into a user-facing message.
 ///
 /// SQLite error text embeds the offending SQL and identifiers, which on a file
@@ -580,65 +570,6 @@ pub enum LoadingPhase {
     ImportFinalizing,
 }
 
-impl LoadingPhase {
-    /// Human-readable label for the phase.
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::OpeningFile => "Opening the project file...",
-            Self::LoadingProjectData => "Loading survey data...",
-            Self::LoadingLines => "Loading lines...",
-            Self::ComputingStations => "Calculating station positions...",
-            Self::ComputingStatistics => "Computing statistics...",
-            Self::ValidatingData => "Validating data...",
-            Self::LoadingSettings => "Loading display settings...",
-            Self::Finalizing => "Finalizing...",
-            Self::CreatingFile => "Creating the project file...",
-            Self::InitializingProject => "Initializing project...",
-            Self::SavingSettings => "Saving settings...",
-            Self::ExportPreparing => "Preparing export...",
-            Self::ExportGenerating => "Generating...",
-            Self::ExportWriting => "Writing file...",
-            Self::ExportComplete => "Export complete",
-            Self::ImportParsing => "Reading survey file...",
-            Self::ImportConverting => "Converting to project model...",
-            Self::ImportApplyingChanges => "Applying lines and merges...",
-            Self::ImportFinalizing => "Finalizing import...",
-        }
-    }
-
-    /// Reference weight for this phase (out of 100 within its flow).
-    /// NOTE: ProgressEmitter uses its own phase_weights vec for actual calculations,
-    /// which allows different weight distributions per flow type (open vs create vs export).
-    pub fn weight(&self) -> f32 {
-        match self {
-            // Open phases sum to 100
-            Self::OpeningFile => 5.0,
-            Self::LoadingProjectData => 20.0,
-            Self::LoadingLines => 15.0,
-            Self::ComputingStations => 20.0,
-            Self::ComputingStatistics => 15.0,
-            Self::ValidatingData => 10.0,
-            Self::LoadingSettings => 5.0,
-            Self::Finalizing => 10.0,
-            // Create phases sum to 100
-            Self::CreatingFile => 40.0,
-            Self::InitializingProject => 40.0,
-            Self::SavingSettings => 20.0,
-            // Export phases sum to 100
-            Self::ExportPreparing => 10.0,
-            Self::ExportGenerating => 60.0,
-            Self::ExportWriting => 20.0,
-            Self::ExportComplete => 10.0,
-            // Import phases sum to 100. Applying dominates because line
-            // creation + station merges scale with N.
-            Self::ImportParsing => 15.0,
-            Self::ImportConverting => 20.0,
-            Self::ImportApplyingChanges => 55.0,
-            Self::ImportFinalizing => 10.0,
-        }
-    }
-}
-
 // ============================================================================
 // LoadingProgress
 // ============================================================================
@@ -659,61 +590,12 @@ pub struct LoadingProgress {
 }
 
 // ============================================================================
-// CancellationToken and CancelledError
-// ============================================================================
-
-/// Cancellation token using atomic bool.
-#[derive(Clone, Default)]
-pub struct CancellationToken {
-    cancelled: Arc<AtomicBool>,
-}
-
-impl CancellationToken {
-    /// Create a new cancellation token.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Cancel the operation.
-    pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-    }
-
-    /// Check if the operation was cancelled.
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
-
-    /// Reset the cancellation state.
-    pub fn reset(&self) {
-        self.cancelled.store(false, Ordering::SeqCst);
-    }
-}
-
-/// Error type for cancelled operations.
-#[derive(Debug)]
-pub struct CancelledError;
-
-impl std::fmt::Display for CancelledError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Operation cancelled")
-    }
-}
-
-impl std::error::Error for CancelledError {}
-
-// ============================================================================
 // ProgressEmitter
 // ============================================================================
 
 /// Global loading ID counter.
 /// Starts at 1 because 0 is reserved as "unknown/awaiting handshake" on the frontend.
 static LOADING_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-/// Throttling constants.
-const THROTTLE_ITEMS: u32 = 10;
-const THROTTLE_MS: u64 = 50;
-const HEARTBEAT_MS: u64 = 2000;
 
 /// Emits loading progress events to the frontend.
 pub struct ProgressEmitter {
@@ -845,41 +727,10 @@ impl ProgressEmitter {
         self.emit_progress(phase, None, None);
     }
 
-    /// Update progress within a phase with throttling.
-    /// Use 0-indexed current (0..total-1) or 1-indexed (1..total) - both work.
-    ///
-    /// Throttle: always emit at the start (current=0/1) and end (current=total)
-    /// of a phase, otherwise emit only when BOTH (a) at least `THROTTLE_ITEMS`
-    /// items have advanced since the last emit AND (b) at least `THROTTLE_MS`
-    /// have elapsed. The previous implementation OR'd the conditions, which
-    /// for fast inner loops (e.g. computing 5k+ stations in ~1 s) emitted
-    /// ~500 events because the items rule kept tripping every couple of ms.
-    /// Each event triggers a full Zustand + React re-render on the JS side,
-    /// so a fast Rust loop translated into a ~5 s freeze processing the
-    /// event backlog. AND-gating caps emission at ~20/s in practice.
-    pub fn update_phase(&mut self, phase: LoadingPhase, current: u32, total: u32) {
-        let at_boundary = current == 0 || current == 1 || current == total;
-        let enough_items = current >= self.last_item + THROTTLE_ITEMS;
-        let enough_time = self.last_emit.elapsed() >= Duration::from_millis(THROTTLE_MS);
-        let should_emit = at_boundary || (enough_items && enough_time);
-
-        if should_emit {
-            self.last_item = current;
-            self.emit_progress(phase, Some(current), Some(total));
-        }
-    }
-
     /// Complete a phase - emits progress at 100% for this phase.
     pub fn complete_phase(&mut self, phase: LoadingPhase) {
         // Emit 100% completion for this phase (current=1, total=1 means 100%)
         self.emit_progress(phase, Some(1), Some(1));
-    }
-
-    /// Emit heartbeat for long-running indeterminate phases.
-    pub fn heartbeat(&mut self, phase: LoadingPhase) {
-        if self.last_emit.elapsed() >= Duration::from_millis(HEARTBEAT_MS) {
-            self.emit_progress(phase, None, None);
-        }
     }
 
     /// Emit a progress event. Derives is_indeterminate from current/total.
@@ -1292,22 +1143,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_loading_phase_labels() {
-        assert_eq!(
-            LoadingPhase::OpeningFile.label(),
-            "Opening the project file..."
-        );
-        assert_eq!(
-            LoadingPhase::ComputingStations.label(),
-            "Calculating station positions..."
-        );
-        assert_eq!(
-            LoadingPhase::CreatingFile.label(),
-            "Creating the project file..."
-        );
-    }
-
     /// The open and create phases name the project file, not the SQLite
     /// database of 0.6.0 (`opening_database` / `creating_database`): the
     /// frontend keys its phase labels by these wire names.
@@ -1316,63 +1151,6 @@ mod tests {
         let wire = |phase: LoadingPhase| serde_json::to_value(phase).unwrap();
         assert_eq!(wire(LoadingPhase::OpeningFile), "opening_file");
         assert_eq!(wire(LoadingPhase::CreatingFile), "creating_file");
-    }
-
-    #[test]
-    fn test_loading_phase_weights_sum_to_100_for_open() {
-        let open_phases = [
-            LoadingPhase::OpeningFile,
-            LoadingPhase::LoadingProjectData,
-            LoadingPhase::LoadingLines,
-            LoadingPhase::ComputingStations,
-            LoadingPhase::ComputingStatistics,
-            LoadingPhase::ValidatingData,
-            LoadingPhase::LoadingSettings,
-            LoadingPhase::Finalizing,
-        ];
-        let sum: f32 = open_phases.iter().map(LoadingPhase::weight).sum();
-        assert!(
-            (sum - 100.0).abs() < 0.01,
-            "Open phases should sum to 100, got {sum}"
-        );
-    }
-
-    #[test]
-    fn test_loading_phase_weights_sum_to_100_for_create() {
-        let create_phases = [
-            LoadingPhase::CreatingFile,
-            LoadingPhase::InitializingProject,
-            LoadingPhase::SavingSettings,
-        ];
-        let sum: f32 = create_phases.iter().map(LoadingPhase::weight).sum();
-        assert!(
-            (sum - 100.0).abs() < 0.01,
-            "Create phases should sum to 100, got {sum}"
-        );
-    }
-
-    #[test]
-    fn test_cancellation_token() {
-        let token = CancellationToken::new();
-        assert!(!token.is_cancelled());
-
-        token.cancel();
-        assert!(token.is_cancelled());
-
-        token.reset();
-        assert!(!token.is_cancelled());
-    }
-
-    #[test]
-    fn test_cancellation_token_clone() {
-        let token1 = CancellationToken::new();
-        let token2 = token1.clone();
-
-        token1.cancel();
-        assert!(
-            token2.is_cancelled(),
-            "Cloned token should see cancellation"
-        );
     }
 
     #[test]

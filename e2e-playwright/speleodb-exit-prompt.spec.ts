@@ -351,7 +351,7 @@ test.describe('Sign-out never strands a lock or un-uploaded work', () => {
     await expect.poll(() => authResult(page)).toEqual({ ok: true });
     const log = await calls(page);
     const order = log.map((c) => c.cmd)
-      .filter((c) => ['speleodb_done', 'close_project', 'speleodb_discard_cached_copy', 'speleodb_release_lock', 'speleodb_logout'].includes(c));
+      .filter((c) => ['speleodb_done', 'close_project', 'speleodb_release_lock', 'speleodb_logout'].includes(c));
     // No upload, no close, no discard: the lock is handed back, then the sign-out.
     expect(order).toEqual(['speleodb_release_lock', 'speleodb_logout']);
     expect(log.find((c) => c.cmd === 'speleodb_release_lock')?.args).toEqual({ projectId: 'synthetic-open' });
@@ -376,8 +376,7 @@ test.describe('Sign-out never strands a lock or un-uploaded work', () => {
     await expect(page.getByTestId('speleodb-signout-footer').getByRole('button')).toHaveText(['Cancel', 'Disconnect']);
     await page.getByTestId('speleodb-signout-go').click();
     await expect.poll(() => authResult(page)).toEqual({ ok: true });
-    // Never discarded from the sign-out: only its lock is handed back.
-    expect(await calls(page, 'speleodb_discard_cached_copy')).toEqual([]);
+    // Only its lock is handed back.
     expect((await calls(page, 'speleodb_release_lock')).map((c) => c.args)).toEqual([{ projectId: 'x' }]);
   });
 
@@ -396,7 +395,6 @@ test.describe('Sign-out never strands a lock or un-uploaded work', () => {
     await page.getByTestId('speleodb-signout-open-discard-confirm').click();
     await expect.poll(() => authResult(page)).toEqual({ ok: true });
     expect((await calls(page, 'close_project')).map((c) => c.args)).toEqual([{ releaseLock: true, discardLocal: true, expected: null }]);
-    expect(await calls(page, 'speleodb_discard_cached_copy')).toEqual([]);
     expect((await calls(page, 'speleodb_release_lock')).map((c) => c.args)).toEqual([{ projectId: 'x' }]);
   });
 
@@ -600,7 +598,7 @@ test.describe('Disconnect in Settings runs the sign-out flow first', () => {
     await expect(dialog).toHaveCount(0);
     await expect.poll(async () => (await calls(page, 'speleodb_logout')).length).toBe(1);
     const order = (await calls(page)).map((c) => c.cmd)
-      .filter((c) => ['speleodb_done', 'speleodb_discard_cached_copy', 'speleodb_release_lock', 'speleodb_logout'].includes(c));
+      .filter((c) => ['speleodb_done', 'speleodb_release_lock', 'speleodb_logout'].includes(c));
     expect(order).toEqual(['speleodb_release_lock', 'speleodb_logout']);
     await expect(settings).toBeVisible();
     await expect(page.getByTestId('speleodb-account-login-form')).toBeVisible();

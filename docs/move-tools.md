@@ -91,7 +91,7 @@ When hovering in Move Segment mode, the connected line IDs are resolved asynchro
 
 ## Immovable Stations
 
-A station is immovable if it holds a zero datum, or is tied to one by **aligned** loop closures, transitively. Computed in `MapCanvas` via BFS (`computeImmovableStationKeys`, `src/utils/immovableStations.ts`) over `merged_with` (the other slots of a junction) and aligned `closures_with` links when Move Station or Move Shot is active. Returns `Set<string>` of `"lineId:stationIndex"` keys. The backend's derived set is `immovable_stations` (`survey/rigid.rs`; plan Deviation D15: the frontend walk also follows chain-transitive `closures_with` entries, so it can dim a station the backend would move).
+A station is immovable if it holds a zero datum, or is tied to one by **aligned** loop closures, transitively. Computed in `MapCanvas` via BFS (`computeImmovableStationKeys`, `src/utils/immovableStations.ts`) over `merged_with` (the other slots of a junction) and aligned `closures_with` links when Move Station or Move Shot is active. Returns `Set<string>` of `"lineId:stationIndex"` keys.
 
 "Zero datum" here means EVERY datum, placement datum and GPS fix alike (#741). A GPS fix
 station is immovable like any datum station, although a fix never places raw geometry:

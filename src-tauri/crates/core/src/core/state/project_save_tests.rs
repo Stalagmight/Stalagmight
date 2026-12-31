@@ -660,19 +660,12 @@ fn test_remove_recent_project_absent_is_idempotent_success() {
 }
 
 #[test]
-fn test_import_tracking_fails_when_project_lock_poisoned() {
+fn test_check_duplicate_import_fails_when_project_lock_poisoned() {
     let state = AppState::new().unwrap();
     poison_mutex(&state.project);
 
     let err = state.check_duplicate_import("hash").unwrap_err();
     assert_eq!(err.to_string(), "Failed to lock project");
-
-    // Tracking is a recorded edit now (C7), and the edit pipeline takes the
-    // project lock poison-tolerantly like every recorded edit: with no project
-    // open it refuses as any edit does.
-    let result = state.track_imported_file("hash".to_string());
-    assert!(!result.success);
-    assert_eq!(result.error.as_deref(), Some("No project open"));
 }
 
 /// A Save As onto something that cannot take the file (a folder) fails, and

@@ -65,15 +65,14 @@ use stalagmight_lib::models::{
     DeleteShotImpact, DeleteShotRangeImpact, DetachLinePreview, DetachLineResult, DistanceField,
     DivePlan, DivePlanMeta, DivePlanSnapshot, Diver, ExistingShotUpdate, FarGpsFix, FrozenShotRef,
     GasReachField, GpsBounds, GpsCoordinates, ImportLineConfig, ImportPlacement, KeptMovesReason,
-    LineCreditSummary, LineData, LineEnd, LineRelationships, LineStats, LineUpdates,
-    LoopClosureWire, MarkedPoint, MergeDatumShift, MergeDepthReading, MergeDepths, MergeJunction,
-    MergePreview, NorthReference, PathShot, Person, PlanAnchorSet, PlanMode, PlanSegment,
-    ProjectMetadata, ProjectStats, ProjectWarning, RangeDeleteKind, RouteLeg, RouteProfilePoint,
-    RulerEndpoint, Section, Shot, ShotData, ShotKind, ShotUpdates, SkippedClosure, SpeleoLink,
-    SplitAt, SplitLineOptions, SplitPreview, SplitSide, Station, StationDepthChange,
-    StationMergeWire, StationMove, StationPair, StationRef, StationRun, SurfaceEstimate,
-    SurveyCredit, SurveyDirection, TankMaterial, Team, TornTie, TornTieKind, TornTieReason,
-    UnrecognisedShotKind, ZeroDatumPreview, ZeroDatumWire,
+    LineCreditSummary, LineData, LineEnd, LineRelationships, LineUpdates, LoopClosureWire,
+    MarkedPoint, MergeDatumShift, MergeDepthReading, MergeDepths, MergeJunction, MergePreview,
+    NorthReference, PathShot, Person, PlanAnchorSet, PlanSegment, ProjectMetadata, ProjectStats,
+    ProjectWarning, RangeDeleteKind, RouteLeg, RouteProfilePoint, RulerEndpoint, Section, Shot,
+    ShotData, ShotKind, ShotUpdates, SkippedClosure, SpeleoLink, SplitAt, SplitLineOptions,
+    Station, StationDepthChange, StationMergeWire, StationMove, StationPair, StationRef,
+    StationRun, SurfaceEstimate, SurveyCredit, SurveyDirection, TankMaterial, TornTie, TornTieKind,
+    TornTieReason, UnrecognisedShotKind, ZeroDatumPreview, ZeroDatumWire,
 };
 use stalagmight_lib::models::{
     ArchivedStationWire, ClosureArchive, ClosureEndWire, ClosureKeepPreview, IdentityNotice,
@@ -250,10 +249,8 @@ fn main() {
     // Gas planning (#38)
     export::<TankMaterial>(&out_dir);
     export::<CylRole>(&out_dir);
-    export::<PlanMode>(&out_dir);
     export::<Diver>(&out_dir);
     export::<Cylinder>(&out_dir);
-    export::<Team>(&out_dir);
     export::<PlanSegment>(&out_dir);
     export::<GasReachField>(&out_dir);
     // Dive-plan persistence (#244)
@@ -282,7 +279,6 @@ fn main() {
     export::<LineCreditSummary>(&out_dir);
     export::<LineData>(&out_dir);
     export::<LineUpdates>(&out_dir);
-    export::<LineStats>(&out_dir);
     export::<SurveyDirection>(&out_dir);
     export::<ImportLineConfig>(&out_dir);
     export::<ImportPlacement>(&out_dir);
@@ -310,9 +306,7 @@ fn main() {
     export::<KeptMovesReason>(&out_dir);
     export::<LineEnd>(&out_dir);
     export::<SplitAt>(&out_dir);
-    export::<SplitPreview>(&out_dir);
     export::<SplitLineOptions>(&out_dir);
-    export::<SplitSide>(&out_dir);
     export::<ShotData>(&out_dir);
     export::<ShotKind>(&out_dir);
     export::<UnrecognisedShotKind>(&out_dir);
@@ -627,10 +621,8 @@ fn main() {
         "DistanceField",
         "TankMaterial",
         "CylRole",
-        "PlanMode",
         "Diver",
         "Cylinder",
-        "Team",
         "PlanSegment",
         "GasReachField",
         "MarkedPoint",
@@ -657,7 +649,6 @@ fn main() {
         "LineCreditSummary",
         "LineData",
         "LineUpdates",
-        "LineStats",
         "SurveyDirection",
         "ImportLineConfig",
         "ImportPlacement",
@@ -668,9 +659,7 @@ fn main() {
         "VirtualShotMode",
         "ShotUpdates",
         "SplitAt",
-        "SplitPreview",
         "SplitLineOptions",
-        "SplitSide",
         "CombineCandidate",
         "CombinePick",
         "CombineLinesOptions",

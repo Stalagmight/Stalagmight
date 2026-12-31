@@ -13,8 +13,8 @@ use stalagmight_lib::models::survey::changeset::{
 };
 use stalagmight_lib::models::survey::{self, LineMeta, Project, StartAt};
 use stalagmight_lib::models::{
-    ClosureStrategy, Coordinates, DatumRole, GpsCoordinates, LineId, LineUpdates, ProjectMetadata,
-    Shot, ShotData, ShotKind, ShotUpdates, StationId, StationRef,
+    ClosureStrategy, DatumRole, GpsCoordinates, LineId, LineUpdates, ProjectMetadata, Shot,
+    ShotData, ShotKind, ShotUpdates, StationId, StationRef, WarningSeverity,
 };
 use stalagmight_lib::persistence::stalx_v2::{self, DecodeOptions, Extras, Mode};
 use std::collections::HashSet;
@@ -316,20 +316,6 @@ fn test_station_id_stability() {
     for slot in &refs {
         assert_eq!(reloaded.station_at(*slot), project.station_at(*slot));
     }
-}
-
-/// Test 24: 3D distance calculation - verify Euclidean distance
-#[test]
-fn test_3d_distance_calculation() {
-    let coord_a = Coordinates::new(0.0, 0.0, 0.0);
-    let coord_b = Coordinates::new(3.0, 4.0, 0.0);
-
-    let distance = coord_a.distance_to(&coord_b);
-    assert!((distance - 5.0).abs() < 0.001); // 3-4-5 triangle
-
-    let coord_c = Coordinates::new(0.0, 0.0, 5.0);
-    let distance_3d = coord_a.distance_to(&coord_c);
-    assert!((distance_3d - 5.0).abs() < 0.001);
 }
 
 /// Test 49: Shot pitch values - verify 3D coords account for pitch (placeholder)
@@ -1074,7 +1060,7 @@ fn test_line_metadata_update() {
         let line = project.line(line_id).unwrap();
         assert_eq!(line.name, Some("Updated Name".to_string()));
         let credit = line.shots[0].credit.as_ref().expect("the shot's credit");
-        assert_eq!(credit.surveyor_names().as_deref(), Some("New Surveyor"));
+        assert_eq!(credit.surveyors[0].name, "New Surveyor");
         assert_eq!(line.color, "#ff0000");
         assert_eq!(line.quality, 1.2);
     };
@@ -2162,7 +2148,9 @@ fn test_negative_length_shot() {
     let warnings = Validator::validate_shot(&shot, &config, String::new);
 
     assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LENGTH"));
-    assert!(Validator::has_errors(&warnings));
+    assert!(warnings
+        .iter()
+        .any(|w| w.severity == WarningSeverity::Error));
 }
 
 /// Coverage Test 2: Short shot warning
@@ -2185,10 +2173,7 @@ fn test_short_shot_warning() {
     assert!(warnings.iter().any(|w| w.code == "SHORT_SHOT"));
     // SHORT_SHOT is a warning, not error
     let short_warning = warnings.iter().find(|w| w.code == "SHORT_SHOT").unwrap();
-    assert_eq!(
-        short_warning.severity,
-        stalagmight_lib::core::WarningSeverity::Warning
-    );
+    assert_eq!(short_warning.severity, WarningSeverity::Warning);
 }
 
 /// Coverage Test 3: Long shot warning
@@ -2253,7 +2238,9 @@ fn test_negative_lrud_errors() {
         .filter(|w| w.code == "NEGATIVE_LRUD")
         .collect();
     assert_eq!(lrud_errors.len(), 4); // All 4 LRUD values negative
-    assert!(Validator::has_errors(&warnings));
+    assert!(warnings
+        .iter()
+        .any(|w| w.severity == WarningSeverity::Error));
 }
 
 // ----------------------------------------------------------------------------
@@ -2401,36 +2388,6 @@ fn test_open_nonexistent_file_fails() {
 // Model Tests (5 tests)
 // ----------------------------------------------------------------------------
 
-/// Coverage Test 11: Shot depth_change calculation
-#[test]
-fn test_shot_depth_change_method() {
-    let shot = Shot::new(
-        0,
-        ShotData {
-            azimuth_in: 0.0,
-            azimuth_out: 0.0,
-            length: 10.0,
-            depth_in: 10.0,
-            depth_out: 15.0,
-            ..Default::default()
-        },
-    );
-    assert!((shot.depth_change() - 5.0).abs() < 0.001);
-
-    let shot2 = Shot::new(
-        1,
-        ShotData {
-            azimuth_in: 0.0,
-            azimuth_out: 0.0,
-            length: 10.0,
-            depth_in: 20.0,
-            depth_out: 12.0,
-            ..Default::default()
-        },
-    );
-    assert!((shot2.depth_change() - (-8.0)).abs() < 0.001);
-}
-
 /// Coverage Test 12: Line insert shot after
 #[test]
 fn test_line_insert_shot_after() {
@@ -2485,8 +2442,7 @@ fn test_line_to_line_data() {
         line.shots[0]
             .credit
             .as_ref()
-            .and_then(|c| c.surveyor_names())
-            .as_deref(),
+            .map(|c| c.surveyors[0].name.as_str()),
         Some("John")
     );
     assert_eq!(line.color, "#ff0000");

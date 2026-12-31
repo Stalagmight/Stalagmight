@@ -81,12 +81,6 @@ pub fn average_azimuth_of(azimuth_in: f64, azimuth_out: f64) -> f64 {
     normalize_azimuth(azimuth_in + diff / 2.0)
 }
 
-/// Convert horizontal + vertical components into slope length.
-#[cfg_attr(not(test), expect(dead_code))] // used only by tests; dead in the lib build
-pub(crate) fn slope_length_from_components(horizontal: f64, dz: f64) -> f64 {
-    (horizontal * horizontal + dz * dz).sqrt()
-}
-
 /// Compute pitch (degrees) from horizontal + vertical components.
 /// Positive pitch corresponds to increasing depth (downwards).
 pub fn pitch_from_components(horizontal: f64, dz: f64) -> f64 {
@@ -617,67 +611,6 @@ impl ShotUpdates {
 }
 
 impl Shot {
-    /// False if any numeric field is non-finite (NaN/±inf).
-    pub fn all_finite(&self) -> bool {
-        let direct = [
-            self.azimuth_in,
-            self.azimuth_out,
-            self.length,
-            self.depth_in,
-            self.depth_out,
-        ];
-        if direct.iter().any(|v| !v.is_finite()) {
-            return false;
-        }
-        let opts = [
-            self.pitch_in,
-            self.pitch_out,
-            self.left,
-            self.right,
-            self.up,
-            self.down,
-            self.temperature,
-        ];
-        !opts.into_iter().flatten().any(|v| !v.is_finite())
-    }
-
-    /// Replace any non-finite (NaN/±inf) numeric field with a safe finite value:
-    /// the required core fields become `0.0`, optional fields become `None`.
-    /// Returns true if anything was changed. Used at the load boundary to
-    /// neutralize geometry corrupt-on-disk before it can poison coordinate
-    /// computation (a single NaN propagates through the whole cascade); the
-    /// degenerate-but-finite result is localized and visible.
-    pub fn sanitize_non_finite(&mut self) -> bool {
-        if self.all_finite() {
-            return false;
-        }
-        for f in [
-            &mut self.azimuth_in,
-            &mut self.azimuth_out,
-            &mut self.length,
-            &mut self.depth_in,
-            &mut self.depth_out,
-        ] {
-            if !f.is_finite() {
-                *f = 0.0;
-            }
-        }
-        for o in [
-            &mut self.pitch_in,
-            &mut self.pitch_out,
-            &mut self.left,
-            &mut self.right,
-            &mut self.up,
-            &mut self.down,
-            &mut self.temperature,
-        ] {
-            if matches!(o, Some(v) if !v.is_finite()) {
-                *o = None;
-            }
-        }
-        true
-    }
-
     /// Create a new shot from shot data.  Identity comes from
     /// [`ShotData::uuid`] when the data carries one (an Ariane import, a split,
     /// a reverse); otherwise a fresh v4 is minted.  See [`Shot::with_uuid`] for
@@ -751,12 +684,11 @@ impl Shot {
 
     /// Replace this shot's survey credit (an empty one is stored as `None`).
     ///
-    /// Every way a credit reaches a shot goes through here or
-    /// [`Self::set_shared_credit`] (an import's `ShotData`, an edit, an undo
-    /// or redo replayed from the file, a deserialized snapshot), and each
-    /// stores it [`SurveyCredit::into_storable`]: no control character, no
-    /// name past the length cap, no role past [`crate::MAX_PEOPLE_PER_ROLE`]
-    /// people.
+    /// Every way a credit reaches a shot goes through here (an import's
+    /// `ShotData`, an edit, an undo or redo replayed from the file, a
+    /// deserialized snapshot), and is stored [`SurveyCredit::into_storable`]:
+    /// no control character, no name past the length cap, no role past
+    /// [`crate::MAX_PEOPLE_PER_ROLE`] people.
     pub fn set_credit(&mut self, credit: SurveyCredit) {
         self.credit = stored_credit(credit.into_storable()).map(Arc::new);
     }
@@ -839,22 +771,10 @@ impl Shot {
         reference.to_true(self.average_azimuth_measured())
     }
 
-    /// [`Self::average_azimuth_true`] in radians - the form every geometry walk
-    /// wants, so that no call site has to remember both the correction and the
-    /// conversion.
-    pub fn average_azimuth_true_rad(&self, reference: AzimuthReference) -> f64 {
-        self.average_azimuth_true(reference).to_radians()
-    }
-
     /// Horizontal projection of the shot length (meters).
     /// Shot.length is slope distance, so horizontal is derived from depth change.
     pub fn horizontal_length(&self) -> f64 {
         horizontal_length_from_slope(self.length, self.depth_out - self.depth_in)
-    }
-
-    /// Get depth change for this shot
-    pub fn depth_change(&self) -> f64 {
-        self.depth_out - self.depth_in
     }
 
     /// Convert to ShotData (for undo snapshots)
@@ -1007,11 +927,6 @@ impl ShotData {
     /// True-north bearing in degrees. Mirrors [`Shot::average_azimuth_true`].
     pub fn average_azimuth_true(&self, reference: AzimuthReference) -> f64 {
         reference.to_true(self.average_azimuth_measured())
-    }
-
-    /// True-north bearing in radians. Mirrors [`Shot::average_azimuth_true_rad`].
-    pub fn average_azimuth_true_rad(&self, reference: AzimuthReference) -> f64 {
-        self.average_azimuth_true(reference).to_radians()
     }
 }
 
@@ -1304,10 +1219,8 @@ mod tests {
     }
 
     #[test]
-    fn depth_change_and_conversion_roundtrip() {
+    fn conversion_roundtrip() {
         let shot = Shot::new(4, base_shot_data());
-        assert!((shot.depth_change() - 2.0).abs() < 1e-6);
-
         let data = shot.to_shot_data();
         assert_eq!(data.azimuth_in, 10.0);
         assert_eq!(data.comment.as_deref(), Some("note"));
@@ -1533,12 +1446,6 @@ mod tests {
             naive_escapes, 360,
             "precondition: the bare rem_euclid wrap escapes [0, 360) for 360 grid pairs"
         );
-    }
-
-    #[test]
-    fn slope_length_from_components_pythagorean() {
-        let s = slope_length_from_components(3.0, 4.0);
-        assert!((s - 5.0).abs() < 1e-6);
     }
 
     #[test]

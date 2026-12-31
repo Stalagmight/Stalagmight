@@ -259,8 +259,6 @@ pub struct TileFetchStatsResponse {
     pub in_flight: u64,
     /// Average latency of completed tile fetches in ms
     pub avg_latency_ms: u64,
-    /// Last tile fetch latency in ms
-    pub last_latency_ms: u64,
     /// Total tiles successfully fetched
     pub total_fetched: u64,
     /// Total fetch errors (after retries exhausted)
@@ -287,7 +285,6 @@ pub(crate) fn get_tile_fetch_stats_impl(state: &AppState) -> TileFetchStatsRespo
     TileFetchStatsResponse {
         in_flight: snap.in_flight,
         avg_latency_ms,
-        last_latency_ms: snap.last_latency_ms,
         total_fetched: snap.total_fetched,
         total_errors: snap.total_errors,
     }

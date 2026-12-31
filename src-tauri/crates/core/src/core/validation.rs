@@ -2,9 +2,9 @@ use crate::config::ValidationConfig;
 use crate::models::shot::implied_pitch_deg;
 use crate::models::survey::{Line, Project, Shot};
 use crate::models::warning::severity_for_code;
-use crate::models::{LineId, ShotData};
+use crate::models::ShotData;
 
-use super::{ValidationWarning, WarningSeverity};
+use super::ValidationWarning;
 
 /// Valid range for a recorded inclination/pitch, in degrees. A value outside
 /// [-90, 90] is physically impossible (issue #57).
@@ -304,31 +304,11 @@ impl Validator {
         warnings
     }
 
-    /// Check if any warnings are errors
-    pub fn has_errors(warnings: &[ValidationWarning]) -> bool {
-        warnings
-            .iter()
-            .any(|w| w.severity == WarningSeverity::Error)
-    }
-
     /// Shot `index` of `line` checked against the project's own thresholds
-    /// (`settings.validation`, #57: stored in the file, authoritative over
-    /// the global config), each warning naming the shot by
-    /// [`Self::shot_label`], with the shot as its part
-    /// (`Project::shot_marked`, RS-PROSE).
-    pub fn validate_project_shot(
-        project: &Project,
-        line: &Line,
-        index: usize,
-    ) -> Vec<ValidationWarning> {
-        Self::validate_project_shot_named(project, line, index, || {
-            project.shot_marked(line.id, index)
-        })
-    }
-
-    /// [`Self::validate_project_shot`] with the shot named by `shot_label`
-    /// (asked only when a check fires, plain or marked): a whole-project
-    /// pass names its shots through one `SlotTexts` (RS-FX9).
+    /// (`settings.validation`: stored in the file, authoritative over the
+    /// global config). `shot_label` names the shot and is asked only when a
+    /// check fires, so a whole-project pass can name its shots through one
+    /// `SlotTexts`.
     pub fn validate_project_shot_named(
         project: &Project,
         line: &Line,
@@ -339,16 +319,6 @@ impl Validator {
             return Vec::new();
         };
         Self::validate_shot(&geometry(shot), &project.settings.validation, shot_label)
-    }
-
-    /// A shot as the user reads it: `Main Line: 4 \u{2192} 5`, the line's
-    /// label, then the names the line shows the stations the shot runs
-    /// between by, a dotted slot or a loop end qualified (`Branch: 12 (Main)
-    /// \u{2192} 13`, [`Project::shot_text`], RS-FX5; a chain index stands in
-    /// for a station the line does not reach). The Warnings tab strips this
-    /// prefix by the frontend's `shotLabelAt`, which words it the same.
-    pub fn shot_label(project: &Project, line: LineId, index: usize) -> String {
-        project.shot_text(line, index)
     }
 }
 
@@ -382,7 +352,7 @@ fn geometry(shot: &Shot) -> ShotData {
 )]
 mod tests {
     use super::*;
-    use crate::models::GpsCoordinates;
+    use crate::models::{GpsCoordinates, WarningSeverity};
 
     /// A shot's label as `Project::shot_label_at` writes it, for a line named
     /// `Line <line>` whose stations are named by index.
@@ -464,7 +434,9 @@ mod tests {
         };
 
         let warnings = Validator::validate_shot(&shot, &default_config(), || shot_name(0, 0));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
     }
 
     /// #275 B4 backstop: NaN fails every range comparison in validate_shot,
@@ -632,7 +604,9 @@ mod tests {
         };
         let warnings = Validator::validate_shot(&negative_shot, &config, || shot_name(0, 0));
         assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LENGTH"));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
 
         // Zero length should produce error
         let zero_shot = ShotData {
@@ -643,7 +617,9 @@ mod tests {
         };
         let warnings = Validator::validate_shot(&zero_shot, &config, || shot_name(0, 0));
         assert!(warnings.iter().any(|w| w.code == "ZERO_LENGTH"));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
 
         // Very short shot (below min threshold) should produce warning
         let short_shot = ShotData {
@@ -700,7 +676,9 @@ mod tests {
         };
         let warnings = Validator::validate_shot(&shot_360, &config, || shot_name(0, 0));
         assert!(warnings.iter().any(|w| w.code == "INVALID_AZIMUTH"));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
 
         // Invalid: azimuth_out >= 360
         let shot_out_400 = ShotData {
@@ -790,7 +768,9 @@ mod tests {
         };
         let warnings = Validator::validate_shot(&neg_left, &config, || shot_name(0, 0));
         assert!(warnings.iter().any(|w| w.code == "NEGATIVE_LRUD"));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
 
         // Invalid: negative right
         let neg_right = ShotData {
@@ -885,14 +865,6 @@ mod tests {
         // Test GpsCoordinates::new() uses validation
         assert!(GpsCoordinates::new(45.0, -93.0, 10.0).is_ok());
         assert!(GpsCoordinates::new(100.0, 0.0, 0.0).is_err());
-
-        // Test is_valid() method
-        let valid_gps = GpsCoordinates {
-            latitude: 45.0,
-            longitude: -93.0,
-            depth_reference: 10.0,
-        };
-        assert!(valid_gps.is_valid());
     }
 
     /// Test 5.5: Verify azimuth in/out difference threshold
@@ -1026,7 +998,9 @@ mod tests {
         assert!(warnings
             .iter()
             .any(|w| w.code == "LENGTH_BELOW_DEPTH_CHANGE"));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
 
         // Sign-agnostic: a 5m rise with a 3m slope is equally impossible.
         let bad_up = ShotData {
@@ -1328,7 +1302,9 @@ mod tests {
         };
         let warnings = Validator::validate_shot(&bad_in, &config, || shot_name(0, 0));
         assert!(warnings.iter().any(|w| w.code == "INVALID_PITCH"));
-        assert!(Validator::has_errors(&warnings));
+        assert!(warnings
+            .iter()
+            .any(|w| w.severity == WarningSeverity::Error));
 
         let bad_out = ShotData {
             pitch_in: Some(0.0),
@@ -1462,9 +1438,14 @@ mod tests {
             )
             .unwrap();
         let line = project.line(line).unwrap().clone();
-        assert!(Validator::validate_project_shot(&project, &line, 0).is_empty());
+        let check = |project: &Project, index: usize| {
+            Validator::validate_project_shot_named(project, &line, index, || {
+                project.shot_marked(line.id, index)
+            })
+        };
+        assert!(check(&project, 0).is_empty());
         project.settings.validation.warn_shot_length_max = 8.0;
-        let long = Validator::validate_project_shot(&project, &line, 0);
+        let long = check(&project, 0);
         assert_eq!(long.len(), 1);
         assert_eq!(long[0].code, "LONG_SHOT");
         assert_eq!(
@@ -1485,20 +1466,17 @@ mod tests {
                 crate::models::ProsePart::Text { .. }
             ]
         ));
-        let lrud = Validator::validate_project_shot(&project, &line, 1);
+        let lrud = check(&project, 1);
         assert_eq!(lrud.len(), 1);
         assert_eq!(lrud[0].code, "NEGATIVE_LRUD");
         assert!(lrud[0].message.starts_with("Shot Main: 1 \u{2192} 2 "));
         // No such shot: nothing to check.
-        assert!(Validator::validate_project_shot(&project, &line, 2).is_empty());
+        assert!(check(&project, 2).is_empty());
         // A station the line does not reach is named by its chain index, and a
         // line that is gone by the unnamed-line label.
+        assert_eq!(project.shot_text(line.id, 2), "Main: 2 \u{2192} 3");
         assert_eq!(
-            Validator::shot_label(&project, line.id, 2),
-            "Main: 2 \u{2192} 3"
-        );
-        assert_eq!(
-            Validator::shot_label(&project, line.id + 1, 0),
+            project.shot_text(line.id + 1, 0),
             format!("{}: 0 \u{2192} 1", crate::models::UNNAMED_LINE)
         );
     }

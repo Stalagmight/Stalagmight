@@ -188,18 +188,8 @@ impl Project {
         Some(gap_between(surveyed, gps, &frame, distances.get(station)))
     }
 
-    /// The gap of every GPS fix, by datum index in list order (today's
-    /// `gps_fix_gaps`): one raw layout and one multi-source Dijkstra. Returns
-    /// immediately without computing raw positions when the project holds no
-    /// GPS fix.
-    pub fn gps_fix_gaps(&self) -> Vec<(usize, DatumGap)> {
-        if self.datums.len() < 2 || self.datums_with_role(DatumRole::GpsFix).is_empty() {
-            return Vec::new();
-        }
-        self.gps_fix_gaps_from(&self.raw_positions())
-    }
-
-    /// [`Self::gps_fix_gaps`] from this state's raw layout `positions`.
+    /// The gap of every GPS fix, by datum index in list order, from this
+    /// state's raw layout `positions`: one multi-source Dijkstra.
     pub fn gps_fix_gaps_from(&self, positions: &RawPositions) -> Vec<(usize, DatumGap)> {
         let Some(frame) = self.frame_datum().and_then(|f| self.datums.get(f)) else {
             return Vec::new();
@@ -224,15 +214,7 @@ impl Project {
     }
 
     /// Every GPS fix whose gap exceeds its threshold, largest gap first, ties
-    /// by slot (today's `far_gps_fixes`).
-    pub fn far_gps_fixes(&self) -> Vec<FarFix> {
-        if self.datums.len() < 2 || self.datums_with_role(DatumRole::GpsFix).is_empty() {
-            return Vec::new();
-        }
-        self.far_gps_fixes_from(&self.raw_positions())
-    }
-
-    /// [`Self::far_gps_fixes`] using a precomputed raw layout `positions`.
+    /// by slot, from this state's raw layout `positions`.
     pub fn far_gps_fixes_from(&self, positions: &RawPositions) -> Vec<FarFix> {
         let mut far: Vec<FarFix> = self
             .gps_fix_gaps_from(positions)
@@ -259,13 +241,8 @@ impl Project {
         far
     }
 
-    /// The data of every GPS-gap warning, sorted by slot (today's
-    /// `warnings.rs` block): one per fix whose gap exceeds its threshold.
-    pub fn gps_gap_warnings(&self) -> Vec<GpsGapWarning> {
-        self.gps_gap_warnings_from(&self.raw_positions())
-    }
-
-    /// [`Self::gps_gap_warnings`] from this state's raw layout `positions`.
+    /// The data of every GPS-gap warning, sorted by slot: one per fix whose gap
+    /// exceeds its threshold. Reads this state's raw layout `positions`.
     pub fn gps_gap_warnings_from(&self, positions: &RawPositions) -> Vec<GpsGapWarning> {
         let mut out: Vec<GpsGapWarning> = self
             .gps_fix_gaps_from(positions)

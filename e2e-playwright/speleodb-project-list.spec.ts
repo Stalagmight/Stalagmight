@@ -23,7 +23,7 @@ for (const density of ['cards', 'table'] as const) {
       (window as unknown as Record<string, unknown>).__MOCK_IPC_OVERRIDES__ = {
         speleodb_session: { logged_in: true, user_email: 'me@example.com', endpoint: 'https://example.com' },
         speleodb_list_projects: summaries,
-        get_recent_projects: [metadata], list_recent_projects: [metadata],
+        list_recent_projects: [metadata],
         // Keep the download pending to inspect the home screen during the open.
         speleodb_open_project: new Promise(() => {}),
       };

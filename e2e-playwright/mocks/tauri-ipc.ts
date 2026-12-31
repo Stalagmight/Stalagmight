@@ -88,35 +88,6 @@ interface MockShot {
 }
 
 /**
- * Create a mock project with optional custom data.
- */
-function createMockProject(overrides?: Partial<MockProject>): MockProject {
-  return {
-    id: 'mock-project-001',
-    name: 'Test Project',
-    lines: [],
-    station_merges: [],
-    zero_datums: [],
-    ...overrides,
-  };
-}
-
-/**
- * Create a mock line with optional custom data.
- */
-function createMockLine(overrides?: Partial<MockLine>): MockLine {
-  return {
-    id: 'mock-line-001',
-    name: 'Test Line',
-    surveyor: 'Test Surveyor',
-    date: new Date().toISOString().split('T')[0] ?? '',
-    color: '#3b82f6',
-    shots: [],
-    ...overrides,
-  };
-}
-
-/**
  * Set up Tauri IPC mocks before the page loads.
  * This intercepts all Tauri API calls and returns mock data.
  */
@@ -555,7 +526,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
       // Duplicate import mock state - configurable for hash-tracking tests
       let mockCheckDuplicateResult = false; // Default: no duplicate
-      let trackImportedFileCalls: Array<{ hash: string }> = [];
       let mergeStationCalls: Array<{
         stationA: { line_id: number; station_index: number };
         stationB: { line_id: number; station_index: number };
@@ -639,10 +609,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         windowDestroyCount = 0;
         windowCloseCount = 0;
       };
-      (window as unknown as Record<string, unknown>).__MOCK_GET_TRACK_IMPORTED_FILE_CALLS__ = () => [...trackImportedFileCalls];
-      (window as unknown as Record<string, unknown>).__MOCK_RESET_TRACK_IMPORTED_FILE_CALLS__ = () => {
-        trackImportedFileCalls = [];
-      };
+      (window as unknown as Record<string, unknown>).__MOCK_GET_DISPLAY_SETTINGS__ = () => ({ ...mockDisplaySettings });
       (window as unknown as Record<string, unknown>).__MOCK_GET_MERGE_STATION_CALLS__ = () => [...mergeStationCalls];
       (window as unknown as Record<string, unknown>).__MOCK_RESET_MERGE_STATION_CALLS__ = () => {
         mergeStationCalls = [];
@@ -2235,7 +2202,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
         'close_project', 'save_project', 'speleodb_done', 'speleodb_release_lock',
         // A project switch / quit settles the open project's lock first.
         'speleodb_settle_open_lock',
-        'speleodb_discard_cached_copy', 'speleodb_logout', 'speleodb_login', 'speleodb_check_login',
+        'speleodb_logout', 'speleodb_login', 'speleodb_check_login',
         'install_app_update_and_restart',
         // Home's remove-copy prompt and Settings' purge: specs assert the consent
         // flag each one carried.
@@ -2998,7 +2965,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // DebugDialog expects string[] log lines prefixed with a level.
             return ['INFO [mock] app started', 'DEBUG [mock] project loaded'];
 
-          case 'get_project':
           case 'get_project_state': {
             // Generate mock stations from lines with merged_with data
             const mockStations: Array<{
@@ -4088,11 +4054,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             // Configurable via __MOCK_SET_CHECK_DUPLICATE_RESULT__
             return mockCheckDuplicateResult;
 
-          case 'track_imported_file':
-            console.log('[Mock IPC] track_imported_file called with:', args);
-            trackImportedFileCalls.push({ hash: (args?.hash as string) ?? '' });
-            return { success: true, line_ids: [] };
-
           case 'parse_gpx': {
             return buildMockGpxFile(args?.path as string | undefined);
           }
@@ -4594,8 +4555,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             };
           }
 
-          case 'import_dmp':
-          case 'parse_dmp': {
+          case 'import_dmp': {
             return {
               version: 5,
               lines: [
@@ -5060,10 +5020,8 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 // file is not reported as a duplicate. This mock does not keep
                 // hash SETS (`check_line_hashes` answers false for everything
                 // and `check_duplicate_import` reads one configurable flag), so
-                // the faithful replay is to clear that flag and drop the
-                // recorded track calls the withdrawal has just undone.
+                // the faithful replay is to clear that flag.
                 mockCheckDuplicateResult = false;
-                trackImportedFileCalls = [];
                 result = { success: true, line_ids: [] };
               } else if (command?.type === 'delete_line') {
                 // Withdrawing an abandoned import (#394) removes N lines in
@@ -5451,11 +5409,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return { success: true };
           }
 
-          case 'move_shot':
-            // Mock move shot - just return success
-            console.log('[Mock IPC] move_shot called with:', args);
-            return { success: true };
-
           case 'get_anchored_line_ids':
             // Return line IDs that have zero datums
             console.log('[Mock IPC] get_anchored_line_ids called');
@@ -5791,9 +5744,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               mockNameRedo.length > 0 ||
               (structuralRedo.length > 0 && structuralUndo.length === structuralRedoDepth)
             );
-
-          case 'get_undo_state':
-            return { can_undo: false, can_redo: false };
 
           case 'get_config':
             // Return saved config if available (for testing persistence),
@@ -6591,7 +6541,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return [baseConfig, false];
           }
 
-          case 'get_recent_projects':
           case 'list_recent_projects':
             return [
               {
@@ -6650,7 +6599,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
                 : p
             );
 
-          case 'get_warnings':
           case 'get_project_warnings':
             return [];
 
@@ -6790,10 +6738,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           }
 
           // Display settings (per-project) - uses in-memory storage for persistence testing
-          case 'load_display_settings':
-            // Return current display settings from in-memory storage
-            return { ...mockDisplaySettings };
-
           case 'save_display_setting': {
             // Persist setting to in-memory storage
             const key = args?.key as string;
@@ -6828,9 +6772,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'plugin:window|close':
             windowCloseCount += 1;
             return null;
-
-          case 'get_stations':
-            return [];
 
           // Plugin commands
           case 'plugin:dialog|open':
@@ -7132,18 +7073,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             win.__MOCK_DELETE_SPLIT_CALLS__ = [...(Array.isArray(existing) ? existing : []), args ?? null];
             return { success: true, line_ids: [] };
           }
-
-          case 'split_line_preview':
-            // Still registered, but the frontend no longer asks: on the station
-            // graph the halves share the split station, so a split moves,
-            // merges and removes nothing (plan W6) - the answer is always empty.
-            return {
-              closures_to_merges: 0,
-              moved_side: null,
-              moved_m: 0,
-              removed_closures: [],
-              removed_already_one_point: [],
-            };
 
           case 'split_line': {
             console.log('[Mock IPC] split_line called with:', args);
@@ -8560,20 +8489,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'speleodb_discard_changes':
             return { kind: 'discarded', local_path: '/mock/project.stalx',
               lock: { kind: args?.keepLock === false ? 'released' : 'editing' } };
-          // Sign-out's discard of a cached copy that is not open. Specs assert the
-          // invocation (via __MOCK_EXIT_CALLS__). Like the backend, it refuses
-          // without the explicit consent flag (the mock's copies all hold
-          // un-uploaded work: that is why the sign-out asks about them).
-          case 'speleodb_discard_cached_copy':
-            if (args?.discardUnpushed !== true) {
-              return {
-                success: false,
-                warnings: [],
-                error: 'This copy has changes that were never uploaded to SpeleoDB, or its state could not be read. Nothing was removed.',
-                line_ids: [],
-              };
-            }
-            return { success: true, warnings: [], error: null, line_ids: [] };
           // Cached SpeleoDB copies on the home screen. Nothing is cached in a mocked
           // run; specs that need copies (owner-classified) override the listing.
           case 'speleodb_cached_projects':
@@ -8736,61 +8651,4 @@ export async function setupTauriMocks(page: Page): Promise<void> {
   });
 }
 
-/**
- * Set up mocks with a custom project already loaded.
- */
-export async function setupTauriMocksWithProject(
-  page: Page,
-  project: Partial<MockProject>
-): Promise<void> {
-  await page.addInitScript(
-    (projectData) => {
-      const currentProject = {
-        id: projectData.id ?? 'mock-project-001',
-        name: projectData.name ?? 'Test Project',
-        lines: projectData.lines ?? [],
-        station_merges: projectData.station_merges ?? [],
-        zero_datums: projectData.zero_datums ?? [],
-      };
-
-      const mockHandler = (cmd: string, args?: Record<string, unknown>): unknown => {
-        if (cmd !== 'push_frontend_log') {
-          console.log(`[Mock IPC] Command: ${cmd}`, args);
-        }
-
-        switch (cmd) {
-          case 'get_project':
-          case 'load_project':
-            return currentProject;
-          case 'save_project':
-            return { success: true, line_ids: [] };
-          case 'push_frontend_log':
-            return null;
-          default:
-            return null;
-        }
-      };
-
-      (window as unknown as { __TAURI_INTERNALS__: unknown }).__TAURI_INTERNALS__ = {
-        invoke: async (cmd: string, args?: Record<string, unknown>) => {
-          return mockHandler(cmd, args);
-        },
-        transformCallback: (callback: () => void) => {
-          const id = Math.random().toString(36).substring(7);
-          (window as unknown as Record<string, unknown>)[`_${id}`] = callback;
-          return id;
-        },
-        // sep()/delimiter() in @tauri-apps/api/path read these synchronously.
-        plugins: {
-          path: { sep: '/', delimiter: ':' },
-        },
-      };
-
-      console.log('[Mock IPC] Tauri mocks with project installed');
-    },
-    project
-  );
-}
-
-export { createMockProject, createMockLine };
 export type { MockProject, MockLine, MockShot };

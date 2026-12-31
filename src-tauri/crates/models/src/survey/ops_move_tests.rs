@@ -1,6 +1,6 @@
 //! Placements and the move tools (plan 4.4): Move Segment / Line, Move
 //! Station (today's shot rewrite, generalised to every line through the
-//! station), and the rigid / anchored / co-located / immovable sets.
+//! station), and the rigid / anchored / co-located sets.
 
 use crate::StationRef;
 
@@ -220,7 +220,7 @@ fn move_station_refuses_datum_stations_zero_length_shots_and_bad_offsets() {
     assert_still(&xy_all(&before), &xy_all(&p), 0.0);
 }
 
-// ----- rigid groups, anchored lines, co-located and immovable stations -----
+// ----- rigid groups, anchored lines and co-located stations -----
 
 /// Three pieces: A (datum at A:0), D (datum at D:0, tied to A:0 by a legacy
 /// `Tie`), and B, a free loop whose end comes back within 5 mm of its start,
@@ -269,27 +269,21 @@ fn rigid_groups_follow_aligned_closures_and_anchored_lines_every_datum() {
 }
 
 #[test]
-fn colocated_and_immovable_stations_follow_aligned_closures() {
+fn colocated_stations_follow_aligned_closures() {
     let (mut p, [a, d, b]) = tied_survey();
-    let (a0, d0, d1, b0, b4) = (
-        at(&p, a, 0),
-        at(&p, d, 0),
-        at(&p, d, 1),
-        at(&p, b, 0),
-        at(&p, b, 4),
-    );
+    let (a0, d1, b0, b4) = (at(&p, a, 0), at(&p, d, 1), at(&p, b, 0), at(&p, b, 4));
     let aligned = p.closure_alignment(&p.raw_positions());
     let ties = p.tie_groups(&aligned);
-    assert_eq!(ties.group(b0), [b0, b4]);
-    assert_eq!(ties.group(at(&p, b, 2)), [at(&p, b, 2)]);
-    assert_eq!(
-        p.immovable_stations(&ties),
-        vec![a0, d0, d1],
-        "datum stations and what aligned closures tie to them"
-    );
+    let group = |ties: &super::TieGroups, station| {
+        let found = ties.groups().find(|g| g.contains(&station));
+        found.unwrap().to_vec()
+    };
+    assert_eq!(group(&ties, b0), [b0, b4]);
+    assert_eq!(group(&ties, a0), [a0, d1]);
+    assert_eq!(group(&ties, at(&p, b, 2)), [at(&p, b, 2)]);
     // Tear the snap (move B:4 2 cm away): it is no longer co-located.
     ok(p.move_station(b4, [0.02, 0.0, 0.0]));
     let aligned = p.closure_alignment(&p.raw_positions());
-    assert_eq!(p.tie_groups(&aligned).group(b0), [b0]);
+    assert_eq!(group(&p.tie_groups(&aligned), b0), [b0]);
     near(xy(&p, b0), [100.0, 100.0], 1e-9, "B:0 stays");
 }

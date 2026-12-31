@@ -743,36 +743,6 @@ impl DmpShot {
     }
 }
 
-impl DmpDirection {
-    /// Convert to internal SurveyDirection
-    pub fn to_survey_direction(&self) -> crate::models::SurveyDirection {
-        match self {
-            DmpDirection::In => crate::models::SurveyDirection::In,
-            DmpDirection::Out => crate::models::SurveyDirection::Out,
-        }
-    }
-}
-
-impl DmpSection {
-    /// Convert to our internal LineData format
-    pub fn to_line_data(&self, color: String) -> crate::models::LineData {
-        crate::models::LineData {
-            name: Some(self.name.clone()),
-            surveyor: None,
-            date: Some(self.date.date()),
-            color,
-            direction: Some(self.direction.to_survey_direction()),
-            quality: 1.0,
-            shots: self
-                .shots
-                .iter()
-                .filter(|s| s.shot_type == DmpShotType::Standard)
-                .map(DmpShot::to_shot_data)
-                .collect(),
-        }
-    }
-}
-
 // ============================================================================
 // Tests
 // ============================================================================
@@ -1679,20 +1649,6 @@ mod tests {
         assert!(lines.is_empty(), "unsupported version = no patterns");
     }
 
-    #[test]
-    fn test_dmp_direction_to_survey_direction() {
-        let d_in = DmpDirection::In;
-        let d_out = DmpDirection::Out;
-        assert_eq!(
-            d_in.to_survey_direction(),
-            crate::models::SurveyDirection::In
-        );
-        assert_eq!(
-            d_out.to_survey_direction(),
-            crate::models::SurveyDirection::Out
-        );
-    }
-
     /// The MNemo records inclination positive-UP, but `depth_in` / `depth_out`
     /// are positive-DOWN.  Left unreconciled the two disagree, and every
     /// downstream consumer has to guess which frame a pitch is in.
@@ -1796,98 +1752,6 @@ mod tests {
     }
 
     #[test]
-    fn test_dmp_section_to_section_data_filters_non_standard_shots() {
-        let shots = vec![
-            DmpShot {
-                shot_type: DmpShotType::CsA,
-                heading_in: 0.0,
-                heading_out: 0.0,
-                length: 1.0,
-                depth_in: 0.0,
-                depth_out: 0.0,
-                pitch_in: 0.0,
-                pitch_out: 0.0,
-                left: 0.0,
-                right: 0.0,
-                up: 0.0,
-                down: 0.0,
-                temperature: 0.0,
-                hour: 0,
-                minute: 0,
-                second: 0,
-                marker_index: 0,
-                comment: None,
-            },
-            DmpShot {
-                shot_type: DmpShotType::Standard,
-                heading_in: 90.0,
-                heading_out: 270.0,
-                length: 5.0,
-                depth_in: 0.0,
-                depth_out: 1.0,
-                pitch_in: 0.0,
-                pitch_out: 0.0,
-                left: 1.0,
-                right: 1.0,
-                up: 2.0,
-                down: 0.5,
-                temperature: 18.0,
-                hour: 10,
-                minute: 30,
-                second: 0,
-                marker_index: 1,
-                comment: None,
-            },
-            DmpShot {
-                shot_type: DmpShotType::EndOfSurvey,
-                heading_in: 0.0,
-                heading_out: 0.0,
-                length: 0.0,
-                depth_in: 0.0,
-                depth_out: 0.0,
-                pitch_in: 0.0,
-                pitch_out: 0.0,
-                left: 0.0,
-                right: 0.0,
-                up: 0.0,
-                down: 0.0,
-                temperature: 0.0,
-                hour: 0,
-                minute: 0,
-                second: 0,
-                marker_index: 0,
-                comment: None,
-            },
-        ];
-        let hash = compute_section_hash("TST", DmpDirection::Out, &shots);
-        let line = DmpSection {
-            version: 4,
-            name: "TST".to_string(),
-            direction: DmpDirection::Out,
-            date: NaiveDate::from_ymd_opt(2024, 6, 15)
-                .unwrap()
-                .and_hms_opt(10, 30, 0)
-                .unwrap(),
-            shots,
-            content_hash: hash,
-        };
-
-        let line_data = line.to_line_data("#ff0000".to_string());
-        // Only Standard shots should be included
-        assert_eq!(
-            line_data.shots.len(),
-            1,
-            "only Standard shots should be included"
-        );
-        assert_eq!(line_data.shots[0].length, 5.0);
-        assert_eq!(line_data.name.as_deref(), Some("TST"));
-        assert_eq!(
-            line_data.direction,
-            Some(crate::models::SurveyDirection::Out)
-        );
-    }
-
-    #[test]
     fn test_end_of_section_patterns_all_versions() {
         // V2 has one pattern of 16 bytes
         let v2 = end_of_section_patterns(2);
@@ -1913,71 +1777,6 @@ mod tests {
         // Invalid version has no patterns
         let invalid = end_of_section_patterns(99);
         assert!(invalid.is_empty());
-    }
-
-    #[test]
-    fn test_line_data_filters_non_standard_shots_via_to_line_data() {
-        // A DmpSection with only EOS/CsA shots should produce empty shot list in LineData
-        let shots = vec![
-            DmpShot {
-                shot_type: DmpShotType::EndOfSurvey,
-                heading_in: 0.0,
-                heading_out: 0.0,
-                length: 0.0,
-                depth_in: 0.0,
-                depth_out: 0.0,
-                pitch_in: 0.0,
-                pitch_out: 0.0,
-                left: 0.0,
-                right: 0.0,
-                up: 0.0,
-                down: 0.0,
-                temperature: 0.0,
-                hour: 0,
-                minute: 0,
-                second: 0,
-                marker_index: 0,
-                comment: None,
-            },
-            DmpShot {
-                shot_type: DmpShotType::CsA,
-                heading_in: 0.0,
-                heading_out: 0.0,
-                length: 1.0,
-                depth_in: 0.0,
-                depth_out: 0.0,
-                pitch_in: 0.0,
-                pitch_out: 0.0,
-                left: 0.0,
-                right: 0.0,
-                up: 0.0,
-                down: 0.0,
-                temperature: 0.0,
-                hour: 0,
-                minute: 0,
-                second: 0,
-                marker_index: 0,
-                comment: None,
-            },
-        ];
-        let hash = compute_section_hash("TST", DmpDirection::In, &shots);
-        let line = DmpSection {
-            version: 3,
-            name: "TST".to_string(),
-            direction: DmpDirection::In,
-            date: NaiveDate::from_ymd_opt(2024, 6, 15)
-                .unwrap()
-                .and_hms_opt(10, 30, 0)
-                .unwrap(),
-            shots,
-            content_hash: hash,
-        };
-
-        let line_data = line.to_line_data("#ff0000".to_string());
-        assert!(
-            line_data.shots.is_empty(),
-            "only non-Standard shots → empty shot list"
-        );
     }
 
     // ========================================================================
@@ -3001,8 +2800,7 @@ mod tests {
         assert_eq!(shot.pitch_out, 35.0, "DmpShot leaves the parser in +down");
 
         // ...and the conversion boundary passes it through unchanged.
-        let line_data = dmp.lines[0].to_line_data(String::new());
-        let shot_data = &line_data.shots[0];
+        let shot_data = shot.to_shot_data();
         assert_eq!(shot_data.pitch_in, Some(20.0), "ShotData pitch_in");
         assert_eq!(shot_data.pitch_out, Some(35.0), "ShotData pitch_out");
     }

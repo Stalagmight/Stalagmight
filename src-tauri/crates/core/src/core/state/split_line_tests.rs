@@ -1,7 +1,7 @@
 //! Split Line Here (#335) through `AppState`, on the station graph: one undo
 //! entry covers the whole operation (bit-exact both ways), a cut along a shot
 //! inserts a station first, a cut near a shot's end snaps to that end's
-//! station, the preview refuses exactly what the split refuses, and the
+//! station, and the
 //! halves share the split station (plan 5.4, declared change 12.2).
 //!
 //! The model-level oracle is `models::survey::edit::split_tests`; these pin
@@ -21,8 +21,7 @@
 //!   `a_split_with_no_line_id_left_is_refused`,
 //!   `a_cut_inside_a_shot_with_no_shot_id_left_is_refused`,
 //!   `a_cut_inside_a_shot_of_a_full_line_is_refused`,
-//!   `a_plain_split_previews_no_move`,
-//!   `the_preview_refuses_exactly_what_the_split_refuses` (the two "datum on
+//!   `a_split_accepts_and_refuses_each_kind_of_cut` (the two "datum on
 //!   both halves" rows left with the dialog's sides, S9; a read-only file
 //!   row added);
 //! - adapted: `a_datum_on_both_halves_is_refused_before_the_shot_splits` ->
@@ -232,9 +231,8 @@ fn a_cut_near_a_shot_end_snaps_to_that_station() {
     );
 }
 
-/// Run a split that must be refused before anything mutates: the split and
-/// its preview fail with one reason, the project is unchanged to the bit,
-/// no history entry is pushed and the project stays clean.
+/// Run a split that must be refused before anything mutates: the split
+/// gives a reason, the project is unchanged to the bit, no history entry is pushed and the project stays clean.
 fn assert_refused(
     state: &AppState,
     line: LineId,
@@ -245,14 +243,8 @@ fn assert_refused(
     let before = snapshot(state);
     let depth = state.get_undo_stack().len();
     let dirty = state.has_unsaved_changes();
-    let preview = state.split_line_preview(line, at, options);
     let result = state.execute_split_line(line, at, options.clone());
     assert!(!result.success, "{what}: the split was accepted");
-    assert_eq!(
-        preview.err(),
-        result.error,
-        "{what}: preview and split agree"
-    );
     assert!(
         snapshot(state) == before,
         "{what}: a refused split changed the project"
@@ -462,8 +454,8 @@ fn a_loop_closure_on_the_split_station_stays_on_the_first_half() {
 /// station 10 onto station 2 with a 0.5 m misclosure, and is split at station
 /// 5. In 0.6.0 the closure became the halves' only tie and turned into a
 /// merge, moving one half by the misclosure. On the station graph the halves
-/// share station 5, so the closure still closes a loop: the preview reports
-/// nothing beyond the cut, the closure stays, and nothing moves.
+/// share station 5, so the closure still closes a loop: the closure stays, and
+/// nothing moves.
 #[test]
 fn a_loop_closure_across_the_cut_stays_a_loop_and_nothing_moves() {
     let mut p = empty("Loop");
@@ -493,16 +485,7 @@ fn a_loop_closure_across_the_cut_stays_a_loop_and_nothing_moves() {
     );
     let opened = open(&p);
     let state = &opened.state;
-    let before = snapshot(state);
     let at = SplitAt::Station { station_index: 5 };
-
-    let preview = state.split_line_preview(main, at, &options()).unwrap();
-    assert!(snapshot(state) == before, "the preview changed the project");
-    assert_eq!(preview.closures_to_merges, 0);
-    assert_eq!(preview.moved_side, None);
-    assert_eq!(preview.moved_m, 0.0);
-    assert!(preview.removed_closures.is_empty());
-    assert!(preview.removed_already_one_point.is_empty());
 
     let result = state.execute_split_line(main, at, options());
     assert!(result.success, "{:?}", result.error);
@@ -520,24 +503,6 @@ fn a_loop_closure_across_the_cut_stays_a_loop_and_nothing_moves() {
         assert!(apart(was, now) < 1e-9, "{at:?} moved");
     }
     assert!(after.closures_across_one_shot().is_empty());
-}
-
-/// A split that leaves every tie in place moves nothing, and says so.
-#[test]
-fn a_plain_split_previews_no_move() {
-    let (p, main) = main_survey();
-    let opened = open(&p);
-    let state = &opened.state;
-    let preview = state
-        .split_line_preview(main, SplitAt::Station { station_index: 1 }, &options())
-        .unwrap();
-    assert_eq!(preview.closures_to_merges, 0);
-    assert_eq!(preview.moved_side, None);
-    assert_eq!(preview.moved_m, 0.0);
-    assert!(!state.has_unsaved_changes(), "a preview is read-only");
-
-    let refused = state.split_line_preview(main, SplitAt::Station { station_index: 0 }, &options());
-    assert!(refused.unwrap_err().contains("first or last station"));
 }
 
 /// The ignores of a shot past the cut follow it into the second half: an
@@ -725,7 +690,7 @@ fn a_cut_inside_a_shot_of_a_full_line_is_refused() {
 
 /// S12: a cut inside a frozen shot (on a loop a snap closes, in a piece a
 /// zero datum holds: an adjusted network) is refused by the command layer,
-/// at the point 0.6.0 refused it, by the preview too; a cut at a station of
+/// at the point 0.6.0 refused it; a cut at a station of
 /// the same line, which inserts nothing, still goes ahead.
 #[test]
 fn a_cut_inside_a_frozen_shot_is_refused() {
@@ -849,11 +814,10 @@ fn a_split_keeps_the_closures_computed_view() {
     }
 }
 
-/// The Split dialog's preview refuses exactly what the split refuses, with
-/// the same reason, and accepts what it accepts. Each row opens a fresh
-/// project, asks for the preview, then runs the split.
+/// Which cuts a split accepts and which it refuses. Each row runs the split on
+/// a fresh project.
 #[test]
-fn the_preview_refuses_exactly_what_the_split_refuses() {
+fn a_split_accepts_and_refuses_each_kind_of_cut() {
     type Setup = fn(&AppState, LineId) -> (LineId, SplitAt, SplitLineOptions);
     let rows: Vec<(&str, Setup, bool)> = vec![
         (
@@ -1023,16 +987,11 @@ fn the_preview_refuses_exactly_what_the_split_refuses() {
         let opened = open(&p);
         let state = &opened.state;
         let (line, at, opts) = setup(state, main);
-        let preview = state.split_line_preview(line, at, &opts);
         let result = state.execute_split_line(line, at, opts);
-        assert_eq!(preview.is_ok(), accepted, "{what}: preview {preview:?}");
         assert_eq!(result.success, accepted, "{what}: split {:?}", result.error);
-        if let Err(reason) = preview {
-            assert_eq!(Some(reason), result.error, "{what}");
-        }
     }
 
-    // A SpeleoDB project open without its lock: both refuse at the edit gate.
+    // A SpeleoDB project open without its lock: refused at the edit gate.
     let (p, main) = main_survey();
     let opened = open(&p);
     let state = &opened.state;
@@ -1053,7 +1012,7 @@ fn the_preview_refuses_exactly_what_the_split_refuses() {
         "{reason}"
     );
 
-    // A file made with a newer Stalagmight opens read-only: both refuse.
+    // A file made with a newer Stalagmight opens read-only: refused.
     let (p, main) = main_survey();
     let opened = open(&p);
     let text = std::fs::read_to_string(&opened.path).unwrap();

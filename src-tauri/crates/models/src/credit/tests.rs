@@ -141,25 +141,6 @@ fn identity_vectors_shared_with_the_frontend() {
     assert!(!raw("Ann", Some("a @x.org")).same_as(&raw("ann", Some("a@x.org"))));
 }
 
-#[test]
-fn join_distinct_names_writes_each_display_name_once() {
-    let people = vec![
-        person("Jo Diver", Some("jo@caves.example")),
-        person("Ann", None),
-        person("JO   diver", Some("jo.diver@divers.example")),
-        person("ann", Some("ann@x.org")),
-    ];
-    assert_eq!(
-        join_names(&people).as_deref(),
-        Some("Jo Diver, Ann, JO   diver, ann")
-    );
-    assert_eq!(
-        join_distinct_names(&people).as_deref(),
-        Some("Jo Diver, Ann")
-    );
-    assert_eq!(join_distinct_names(&[]), None);
-}
-
 /// #718: the legacy column's text per case, and what [`legacy_people`] reads
 /// back from it.
 #[test]
@@ -370,15 +351,10 @@ fn people_are_cleaned_of_control_characters() {
     assert!(clean.is_sanitized());
 }
 
-/// `add_person` stops at the role cap; `merge_people` keeps order, drops
-/// repeats by identity and caps.
+/// `merge_people` keeps order, drops repeats by identity and stops at the
+/// role cap.
 #[test]
-fn adding_and_merging_people_respect_the_role_cap() {
-    let mut list: Vec<Person> = (0..MAX_PEOPLE_PER_ROLE)
-        .map(|i| person(&format!("P{i}"), None))
-        .collect();
-    assert!(!add_person(&mut list, person("One More", None)));
-    assert_eq!(list.len(), MAX_PEOPLE_PER_ROLE);
+fn merging_people_respects_the_role_cap() {
     let merged = merge_people([
         vec![person("A", None), person("B", None)],
         vec![person("a", None), person("C", None)],
@@ -394,17 +370,7 @@ fn adding_and_merging_people_respect_the_role_cap() {
 }
 
 #[test]
-fn add_remove_and_dedupe_use_identity() {
-    let mut list = vec![person("A", None)];
-    assert!(!add_person(&mut list, person("a", None)));
-    assert!(add_person(&mut list, person("A", Some("a@x.org"))));
-    assert!(add_person(&mut list, person("B", None)));
-    assert_eq!(list.len(), 3);
-    assert!(remove_person(&mut list, &person(" a ", None)));
-    assert_eq!(names(&list), ["A", "B"]);
-    assert_eq!(list[0].email.as_deref(), Some("a@x.org"));
-    assert!(!remove_person(&mut list, &person("C", None)));
-
+fn dedupe_uses_identity() {
     let deduped = dedupe_people(vec![
         person("B", None),
         person("b", None),
@@ -424,8 +390,6 @@ fn from_legacy_and_names() {
     assert_eq!(names(&credit.explorers), ["nh"]);
     assert_eq!(names(&credit.surveyors), ["ds", "kb"]);
     assert_eq!(credit.date, date);
-    assert_eq!(credit.surveyor_names().as_deref(), Some("ds, kb"));
-    assert_eq!(credit.explorer_names().as_deref(), Some("nh"));
     assert!(SurveyCredit::from_legacy(None, None).is_empty());
     assert!(SurveyCredit::from_legacy(Some("unknown"), None).is_empty());
     assert!(EMPTY_CREDIT.is_empty());

@@ -712,14 +712,6 @@ fn a_new_projects_display_settings_ride_its_first_save() {
         state.get_display_setting("test_key").unwrap().as_deref(),
         Some("test_value")
     );
-    assert_eq!(
-        state
-            .load_display_settings()
-            .unwrap()
-            .get("test_key")
-            .map(String::as_str),
-        Some("test_value")
-    );
 
     let path = dir.path().join("fresh.stalx");
     assert!(state.save_project(Some(path.clone())).success);

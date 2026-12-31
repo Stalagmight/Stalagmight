@@ -3,19 +3,13 @@
 //! local-only save (plan 6.5 mode 4). Ungated: view state, never pushed.
 
 use anyhow::Result;
-use std::collections::HashMap;
 
 use super::AppState;
 
 impl AppState {
-    /// The open project's display settings.
-    pub fn load_display_settings(&self) -> Result<HashMap<String, String>> {
-        Ok(self.with_file(|file| {
-            file.display_settings()
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect()
-        }))
+    /// One display setting.
+    pub fn get_display_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.with_file(|file| file.display_settings().get(key).cloned()))
     }
 
     /// Set one display setting. Durable at once on a version 2 file (a
@@ -62,10 +56,5 @@ impl AppState {
             self.with_file(|file| file.local_pending = true);
         }
         Ok(())
-    }
-
-    /// One display setting.
-    pub fn get_display_setting(&self, key: &str) -> Result<Option<String>> {
-        Ok(self.with_file(|file| file.display_settings().get(key).cloned()))
     }
 }

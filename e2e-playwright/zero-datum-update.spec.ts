@@ -283,10 +283,6 @@ async function extendMocksWithZeroDatumTracking(page: Page): Promise<void> {
         return undoStack.length > 0;
       }
 
-      if (cmd === 'get_undo_state') {
-        return { can_undo: undoStack.length > 0, can_redo: false };
-      }
-
       return originalInvoke(cmd, args);
     };
 

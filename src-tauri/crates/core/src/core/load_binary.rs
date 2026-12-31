@@ -496,58 +496,9 @@ pub fn encode_envelope(result: &LoadProjectFullBinaryResult) -> Result<Vec<u8>> 
     Ok(bytes)
 }
 
-/// Convenience/test wrapper over [`pack_from_project_precomputed`] that computes
-/// alignment, frozen shots, and penetration on the fly and packs a live
-/// [`crate::models::survey::Project`] into the binary refresh envelope.
-pub fn pack_from_project(
-    project: &crate::models::survey::Project,
-    raw: &crate::models::survey::RawPositions,
-    include_reference_legs: bool,
-    warnings: Vec<ProjectWarning>,
-) -> LoadProjectFullBinaryResult {
-    pack_from_project_with_meta(
-        project,
-        raw,
-        include_reference_legs,
-        warnings,
-        0,
-        DisplaySettings::default(),
-        false,
-    )
-}
-
-/// Convenience/test wrapper over [`pack_from_project_precomputed`] that computes
-/// alignment, frozen shots, and penetration on the fly with explicit load
-/// metadata (`loading_id`, `display_settings`, `is_remote`). Production load and
-/// refresh call [`pack_from_project_precomputed`] directly with cached views.
-pub fn pack_from_project_with_meta(
-    project: &crate::models::survey::Project,
-    raw: &crate::models::survey::RawPositions,
-    include_reference_legs: bool,
-    warnings: Vec<ProjectWarning>,
-    loading_id: u64,
-    display_settings: DisplaySettings,
-    is_remote: bool,
-) -> LoadProjectFullBinaryResult {
-    let aligned = project.closure_alignment(raw);
-    let frozen_shots = project.frozen_shots(&aligned);
-    let penetration_distance = project.penetration(include_reference_legs);
-    pack_from_project_precomputed(
-        project,
-        raw,
-        &aligned,
-        frozen_shots,
-        penetration_distance,
-        warnings,
-        loading_id,
-        display_settings,
-        is_remote,
-    )
-}
-
-/// [`pack_from_project_with_meta`] reusing memoised closure alignment, frozen
-/// shots and penetration distance so refreshes avoid recomputing geometry-only
-/// graph walks.
+/// Packs a live [`crate::models::survey::Project`] into the binary refresh
+/// envelope, reusing memoised closure alignment, frozen shots and penetration
+/// distance so refreshes avoid recomputing geometry-only graph walks.
 #[expect(
     clippy::too_many_arguments,
     reason = "packs precomputed refresh artifacts alongside explicit load envelope metadata"
@@ -1367,8 +1318,19 @@ mod tests {
             false,
         ))
         .unwrap();
-        let direct_bytes =
-            encode_envelope(&pack_from_project(&project, &raw, false, Vec::new())).unwrap();
+        let aligned = project.closure_alignment(&raw);
+        let direct_bytes = encode_envelope(&pack_from_project_precomputed(
+            &project,
+            &raw,
+            &aligned,
+            project.frozen_shots(&aligned),
+            project.penetration(false),
+            Vec::new(),
+            0,
+            DisplaySettings::default(),
+            false,
+        ))
+        .unwrap();
 
         // Full-envelope parity across every wire field (including station_gps,
         // station_closures_with, station_comments, zero_datums, loop_closures,

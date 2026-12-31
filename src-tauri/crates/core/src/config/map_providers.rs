@@ -262,19 +262,6 @@ impl CustomTileProviderConfig {
             .map_or(CacheLimit::Days(MAX_CACHE_DAYS), |s| s.cache_limit)
     }
 
-    /// Retention for this entry's tiles, in days: the user's setting within
-    /// [`Self::cache_limit`], else the limit for a preset and
-    /// `default_ttl_days` (the global `cache.tile_ttl_days`) for a custom
-    /// endpoint.
-    pub fn cache_days(&self, default_ttl_days: u32) -> u32 {
-        custom_cache_days(
-            self.cache_limit(),
-            self.service().is_some(),
-            self.cache_ttl_days,
-            default_ttl_days,
-        )
-    }
-
     /// Rewrite a preset entry's endpoint and credit from its service, so a
     /// hand edit or an older build's copy cannot point it elsewhere. An unknown
     /// preset id is dropped: the entry stays, as a custom endpoint.
@@ -804,18 +791,6 @@ mod tests {
         let mut list = vec![e];
         normalize_custom_providers(&mut list);
         assert_eq!(list[0].cache_ttl_days, Some(30), "Mapbox allows 30 days");
-        assert_eq!(list[0].cache_days(7), 30);
-        list[0].cache_ttl_days = None;
-        assert_eq!(list[0].cache_days(7), 30, "a preset defaults to its limit");
-
-        let mut endpoint = entry("custom-b1", "https://tiles.example.com/{z}/{x}/{y}");
-        assert_eq!(
-            endpoint.cache_days(7),
-            7,
-            "a custom endpoint, to the global days"
-        );
-        endpoint.cache_ttl_days = Some(0);
-        assert_eq!(endpoint.cache_days(7), 1);
     }
 
     #[test]

@@ -1,5 +1,5 @@
-//! Rigid groups, anchored lines and immovable stations (plan 3.6, 3.8), the
-//! sets the Move tools read.
+//! Rigid groups and anchored lines (plan 3.6, 3.8), the sets the Move tools
+//! read.
 //!
 //! - **Rigid group**: stations joined by shots and aligned closures (snaps and
 //!   ties), transitively: what moves together under Move Segment / Move Line
@@ -7,10 +7,6 @@
 //! - **Anchored lines**: every line of a rigid group holding a datum, GPS
 //!   fixes included (today's `get_anchored_line_ids`); Move Segment refuses
 //!   them.
-//! - **Immovable stations**: every datum station (fixes included) and every
-//!   station tied to one by aligned closures, transitively (today's
-//!   frontend `computeImmovableStationKeys` over `merged_with` and aligned
-//!   `closures_with`); Move Station refuses them.
 //! - **Merge pairs** for the wire (plan 9.2): each junction's first slot
 //!   paired with its other slots.
 //! - **Co-located stations** of one station: its tie group
@@ -24,7 +20,7 @@ use std::collections::BTreeSet;
 use crate::{LineId, StationId, StationRef};
 
 use super::topology::find;
-use super::{Project, TieGroups};
+use super::Project;
 
 /// The rigid groups of one state.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,15 +153,5 @@ impl Project {
             }
         }
         out
-    }
-
-    /// Every station the Move Station tool refuses: datum stations and the
-    /// stations tied to them, ascending.
-    pub fn immovable_stations(&self, ties: &TieGroups) -> Vec<StationId> {
-        let mut out: BTreeSet<StationId> = BTreeSet::new();
-        for datum in &self.datums {
-            out.extend(ties.group(datum.station).iter().copied());
-        }
-        out.into_iter().collect()
     }
 }

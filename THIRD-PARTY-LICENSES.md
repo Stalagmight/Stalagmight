@@ -11,7 +11,7 @@ from the dependency lockfiles - do not edit by hand. CI fails if this file is
 stale or hand-edited; regenerate after any dependency change.
 
 <!-- lockfile-hashes
-Cargo.lock=a7a2ecd8437f8ecc3285fdfb5c3a0194b7da23207c22b5185f0785ae5dff427a
+Cargo.lock=938dc22aecaff195905cf1dcdb967ed180be8e28a9a56958567eaba023ede39a
 pnpm-lock.yaml=04df2d11646da385b782504f826dcb2a3e9e7d31952f5d59e52220f1666db4d8
 gen-third-party-licenses.mjs=de05dcca7ccbfed12082a2a0e3d1f9812b0c289f1ed08cccf481fb287e73eaab
 about.toml=c7bd02edf652dab73230740c94195d391bfe6e103f17f226c8e0c2e517df1c46

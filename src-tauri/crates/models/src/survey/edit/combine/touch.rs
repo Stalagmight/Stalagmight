@@ -532,22 +532,6 @@ impl Project {
         })
     }
 
-    /// What combining `other` into `kept` would do (the combine run on a
-    /// copy), refused exactly as the combine is.
-    pub fn preview_combine(
-        &self,
-        kept: LineId,
-        other: LineId,
-        join: Option<CombineJoinEnds>,
-    ) -> Result<CombineReport, EditError> {
-        let join = self.combine_join(kept, other, join)?;
-        let decision = self
-            .decide_combine(&join, &self.raw_positions())
-            .map_err(EditError::Refused)?;
-        let mut copy = self.clone();
-        copy.run_combine(self, &decision, &super::apply::plain_options(), true)
-    }
-
     /// Combine `other` into `kept` (module docs of `combine.rs`). Refused, with
     /// nothing changed, as the candidate says; the combined line's name is
     /// validated as a rename when it is not empty.

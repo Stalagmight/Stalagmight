@@ -748,11 +748,6 @@ pub fn start_periodic_flush(collector: TelemetryCollector) {
     }
 }
 
-/// Returns true when the telemetry feature is compiled in.
-pub fn is_feature_enabled() -> bool {
-    cfg!(feature = "telemetry")
-}
-
 // ── Tests (only with feature enabled) ────────────────────────────────
 
 #[cfg(all(test, feature = "telemetry"))]

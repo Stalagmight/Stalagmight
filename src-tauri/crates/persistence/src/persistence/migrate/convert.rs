@@ -168,7 +168,7 @@ impl Credits {
 
 /// A legacy shot's measurements as a station-graph [`survey::Shot`] ending at
 /// `to`. Non-finite readings are replaced exactly as the 0.6.0 save heal
-/// (`Shot::sanitize_non_finite`) would have before writing: a required
+/// would have before writing: a required
 /// reading becomes 0, an optional one is dropped. Returns whether anything
 /// was replaced. A finite distance past [`survey::MAX_MEASUREMENT_M`] (the
 /// length, a depth, a passage dimension; version 2 refuses it, review finding

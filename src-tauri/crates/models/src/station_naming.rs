@@ -178,13 +178,7 @@ fn first_free(
     }
 }
 
-/// The seed of an unnamed line: `Line n` with the smallest `n >= 1` no line
-/// holds.
-pub fn seed_line_name(taken: &dyn Fn(&str) -> bool) -> String {
-    seed_line_name_from(&mut 1, taken)
-}
-
-/// [`seed_line_name`] searching from `n = *from`, with a cursor as
+/// The first free `Line {n}` searching from `n = *from`, with a cursor as
 /// [`name_with_free_letter_from`] keeps one.
 pub fn seed_line_name_from(from: &mut u64, taken: &dyn Fn(&str) -> bool) -> String {
     first_free(from, |n| format!("Line {n}"), taken)

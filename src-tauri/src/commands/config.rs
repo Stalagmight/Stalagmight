@@ -580,20 +580,6 @@ pub(crate) fn remember_people_impl(
     Ok(state.get_config().people.recent)
 }
 
-/// Load all display settings from the current project database
-#[tauri::command]
-pub fn load_display_settings(
-    state: State<AppState>,
-) -> Result<std::collections::HashMap<String, String>, String> {
-    load_display_settings_impl(state.inner())
-}
-
-pub(crate) fn load_display_settings_impl(
-    state: &AppState,
-) -> Result<std::collections::HashMap<String, String>, String> {
-    state.load_display_settings().map_err(|e| e.to_string())
-}
-
 /// Save a display setting to the current project.
 ///
 /// Updates in-memory display state synchronously in strict IPC arrival order

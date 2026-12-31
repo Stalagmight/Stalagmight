@@ -379,7 +379,7 @@ impl AppState {
         // `file_path`, which this check can never match.) `close_project` would
         // self-deadlock under the guard, so this goes through
         // `close_open_project_locked` - the same teardown with the guard passed
-        // in. (`replace_cache_for_session` uses the same one-acquisition shape.)
+        // in. (`replace_cache_as_agreed` uses the same one-acquisition shape.)
         //
         // The cost of closing first: if the trash below fails for an unrelated
         // reason (no write access to the parent directory), the project is now
@@ -391,7 +391,7 @@ impl AppState {
         // kept rendering a phantom project with no backend behind it.
         //
         // Matched on file identity, not `==`, for the same reason
-        // `replace_cache_for_session` does: `same_file`'s canonicalization resolves
+        // `replace_cache_as_agreed` does: `same_file`'s canonicalization resolves
         // `.`/`..`, symlinked parent directories and (on Windows) case/short-name
         // differences, so a second spelling of the open project's path still tears
         // the session down. A plain comparison was survivable while this check only

@@ -5,19 +5,16 @@
 //! The two lists are survey content (`Project::imported_file_hashes` /
 //! `imported_line_hashes`, captured by the undo engine's `ImportHashes`
 //! lists), so every change to them is a recorded edit: an import records
-//! them inside its own entry, a withdrawal (#394) forgets them with
-//! `Command::UntrackImport` in the same batch as its deletes, and the
-//! stand-alone track calls record one entry each. A change made behind the
+//! them inside its own entry, and a withdrawal (#394) forgets them with
+//! `Command::UntrackImport` in the same batch as its deletes. A change made behind the
 //! history's back would make the next undo of an entry that touched the
 //! lists refuse (its recorded list no longer matches the live one).
 
 use anyhow::Result;
 
 use super::commands::{Applied, Record};
-use super::import_funnel::track_hashes;
 use super::AppState;
-use crate::core::{Command, CommandResult};
-use crate::models::survey::changeset::HistoryRefs;
+use crate::core::Command;
 use crate::models::survey::Project;
 
 impl AppState {
@@ -50,52 +47,6 @@ impl AppState {
             }
             None => vec![false; hashes.len()],
         })
-    }
-
-    /// Track an imported file hash in the project (one undo entry; nothing
-    /// is recorded when the hash is already tracked).
-    pub fn track_imported_file(&self, hash: String) -> CommandResult {
-        self.record_tracking("Track imported file", |project| {
-            track_hashes(project, Some(&hash), &[]);
-        })
-    }
-
-    /// Batch-track imported line hashes, skipping duplicates (one undo
-    /// entry; nothing is recorded when every hash is already tracked).
-    pub fn track_line_hashes(&self, hashes: Vec<String>) -> CommandResult {
-        self.record_tracking("Track imported lines", |project| {
-            track_hashes(project, None, &hashes);
-        })
-    }
-
-    /// Run a tracking change as a recorded edit (gated like every edit).
-    fn record_tracking(&self, label: &str, change: impl FnOnce(&mut Project)) -> CommandResult {
-        let permit = match self.begin_edit(label) {
-            Ok(permit) => permit,
-            Err(refused) => return refused,
-        };
-        let recorded = self.run_recorded(
-            &permit,
-            |_| Record {
-                kind: "track_import".to_string(),
-                label: label.to_string(),
-                refs: HistoryRefs::default(),
-                ..Record::default()
-            },
-            |project, _| {
-                change(project);
-                Ok(())
-            },
-        );
-        match recorded {
-            Ok(recorded) => {
-                if recorded.changed {
-                    tracing::info!(what = label, "Tracked import hashes");
-                }
-                recorded.into_result(|()| CommandResult::success())
-            }
-            Err(failure) => failure,
-        }
     }
 }
 

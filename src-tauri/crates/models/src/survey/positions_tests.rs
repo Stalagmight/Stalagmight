@@ -310,7 +310,10 @@ fn the_shot_vector_is_bit_for_bit_the_legacy_one() {
         for reference in references {
             assert_eq!(
                 new.average_azimuth_true_rad(reference).to_bits(),
-                legacy.average_azimuth_true_rad(reference).to_bits()
+                legacy
+                    .average_azimuth_true(reference)
+                    .to_radians()
+                    .to_bits()
             );
         }
     }

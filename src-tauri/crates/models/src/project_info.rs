@@ -122,8 +122,7 @@ pub struct ProjectStats {
     pub line_count: usize,
     /// Every shot, Reference shots included.
     pub shot_count: usize,
-    /// Surveyed length: the sum of [`crate::LineStats::total_length`], which leaves
-    /// out Reference shots (#689).
+    /// Surveyed length over every line. Reference shots are left out (#689).
     pub total_length: f64,
     /// Shallowest absolute station z, from the station positions (#481).
     pub min_depth: f64,

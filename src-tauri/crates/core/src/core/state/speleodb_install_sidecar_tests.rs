@@ -109,7 +109,7 @@ fn install(
         InheritedUndo::Drop,
         &DecodeOptions::default(),
     )?;
-    state.replace_cache_for_session(prepared, dest, ID, policy, generation)
+    state.replace_cache_as_agreed(prepared, dest, ID, policy, generation, None)
 }
 
 /// Bug: a cache install renamed the download over the cache file and left the

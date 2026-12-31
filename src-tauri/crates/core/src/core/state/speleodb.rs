@@ -2376,12 +2376,13 @@ mod tests {
             InheritedUndo::Drop,
             &crate::persistence::stalx_v2::DecodeOptions::default(),
         )?;
-        state.replace_cache_for_session(
+        state.replace_cache_as_agreed(
             prepared,
             dest,
             GUARD_ID,
             policy,
             state.speleodb_session_generation(),
+            None,
         )
     }
 

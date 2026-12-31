@@ -1,19 +1,18 @@
 /**
  * The quit gate counts every command the backend's exit waits for.
  *
- * `close_project` and the sign-out's `speleodb_discard_cached_copy` register an
- * exit-holding transfer in the backend (`commands/exit_wait.rs`), but the
- * frontend gate used to miss them: a quit during a slow close-release or a
- * sign-out discard destroyed the window while the backend kept the process alive,
- * windowless, until the command finished. Both are now counted at the IPC
- * boundary (`speleoNetworkCommands.ts`), whoever calls them. These run the real
- * `invokeIpc` against a pending Tauri `invoke`.
+ * `close_project` registers an exit-holding transfer in the backend
+ * (`commands/exit_wait.rs`). A quit during a slow close-release must not destroy
+ * the window while the backend keeps the process alive, windowless, until the
+ * command finishes, so it is counted at the IPC boundary
+ * (`speleoNetworkCommands.ts`), whoever calls it. This runs the real `invokeIpc`
+ * against a pending Tauri `invoke`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 
 const pending = vi.hoisted(() => new Map<string, (value: unknown) => void>());
-const HELD = vi.hoisted(() => new Set(['close_project', 'speleodb_discard_cached_copy']));
+const HELD = vi.hoisted(() => new Set(['close_project']));
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn((command: string) =>
     HELD.has(command)
@@ -45,7 +44,6 @@ vi.mock('../../utils/exitConfirm', () => ({ askExitConfirm: vi.fn(async () => tr
 
 import { useBeforeUnload } from '../useBeforeUnload';
 import QuitWaitDialog from '../../components/Dialogs/QuitWaitDialog';
-import { invokeIpc } from '../../utils/ipc';
 import { resetQuitConfirmationForTests, resetUpdateRestartForTests } from '../../utils/quit';
 import { QUIT_SETTLE_MS, resetQuitWaitForTests, useQuitWait } from '../../utils/quitAfterWork';
 import { useSpeleoNetworkStore } from '../../store/speleoNetworkStore';
@@ -106,23 +104,6 @@ describe('a quit waits for the commands the backend exit waits for', () => {
     await act(async () => { await closing; });
     await settle();
     // Re-issued once the close has settled: nothing is open any more, so it quits.
-    expect(destroyMock).toHaveBeenCalledOnce();
-  });
-
-  it("sign-out's discard of a cached copy keeps the window and shows the waiting prompt", async () => {
-    let discarding!: Promise<unknown>;
-    act(() => {
-      discarding = invokeIpc('speleodb_discard_cached_copy', { projectId: 'synthetic', discardUnpushed: true });
-    });
-
-    await act(closeRequested);
-    expect(destroyMock).not.toHaveBeenCalled();
-    expect(useQuitWait.getState().waiting).toBe(true);
-    expect(screen.getByTestId('quit-wait-dialog')).toBeVisible();
-
-    await finish('speleodb_discard_cached_copy', { success: true });
-    await act(async () => { await discarding; });
-    await settle();
     expect(destroyMock).toHaveBeenCalledOnce();
   });
 });

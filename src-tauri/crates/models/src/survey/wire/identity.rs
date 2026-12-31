@@ -12,11 +12,10 @@
 use std::collections::HashMap;
 
 use crate::{
-    ArchivedStationWire, ClosureArchive, ClosureEndWire, ClosureKeepPreview, DetachLinePreview,
-    DetachLineResult, IdentityNotice, KeepCandidate, LetteredStationWire, LineId,
-    LoopClosureNaming, MergeKeepPreview, NameCollisionWire, NameRepeatWire, RemoveClosureNaming,
-    RenameSuggestion, RestoredIdentityWire, ShownElsewhereWire, StationId, StationIdentity,
-    StationOwner, StationRef,
+    ClosureArchive, ClosureEndWire, ClosureKeepPreview, DetachLinePreview, DetachLineResult,
+    IdentityNotice, KeepCandidate, LetteredStationWire, LineId, LoopClosureNaming,
+    MergeKeepPreview, NameCollisionWire, NameRepeatWire, RemoveClosureNaming, RenameSuggestion,
+    RestoredIdentityWire, ShownElsewhereWire, StationId, StationIdentity, StationOwner, StationRef,
 };
 
 use super::super::{
@@ -218,20 +217,6 @@ impl Project {
             unarchived: report.unarchived.clone(),
             hidden: report.hidden.iter().map(hidden_wire).collect(),
         }
-    }
-
-    /// A closure's archived end on the wire (RS 5): its own identity and the
-    /// one it is shown as; `None` when the closure archives nothing.
-    pub fn closure_archive_wire(&self, closure: &LoopClosure) -> Option<ClosureArchive> {
-        let (archived, kept) = closure.archive()?;
-        Some(ClosureArchive {
-            end: match closure.archived? {
-                ClosureEnd::A => ClosureEndWire::A,
-                ClosureEnd::B => ClosureEndWire::B,
-            },
-            station: self.station_identity(archived)?,
-            shown_as: self.shown_identity(kept)?,
-        })
     }
 
     /// One station a dialog may keep, picked at `slot`.
@@ -443,16 +428,6 @@ impl Project {
                 })
                 .collect(),
             comments_hidden: naming.comments_hidden.iter().map(hidden_wire).collect(),
-        })
-    }
-
-    /// The records of `node` on the wire (RS 3).
-    pub fn records_wire(&self, node: StationId) -> Vec<ArchivedStationWire> {
-        self.stations.get(&node).map_or_else(Vec::new, |s| {
-            s.archived
-                .iter()
-                .map(|r| super::stations::record_wire(self, r))
-                .collect()
         })
     }
 }

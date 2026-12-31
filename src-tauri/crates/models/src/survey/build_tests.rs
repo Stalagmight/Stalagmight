@@ -181,7 +181,7 @@ fn junction_names_are_checked_on_every_line_they_are_on() {
     let (mut p, [l0, l1, _]) = three_line_junction();
     let s1 = at(&p, l0, 1);
     let a = at(&p, l1, 1);
-    assert!(p.name_conflicts(s1).is_empty());
+    assert!(p.conflicts_with_name(s1, &p.stations[&s1].name).is_empty());
     // Renaming s1 to "1a" collides with L1's station "1a" (s1 is on L1 too).
     assert_eq!(
         p.conflicts_with_name(s1, "1a"),
@@ -189,7 +189,7 @@ fn junction_names_are_checked_on_every_line_they_are_on() {
     );
     p.stations.get_mut(&s1).unwrap().name = "1a".to_string();
     assert_eq!(
-        p.name_conflicts(a),
+        p.conflicts_with_name(a, &p.stations[&a].name),
         vec![NameConflict {
             line: l1,
             other: s1
@@ -202,7 +202,7 @@ fn junction_names_are_checked_on_every_line_they_are_on() {
     assert_eq!(letters.len(), 1);
     assert_eq!((letters[0].station, letters[0].other), (a, s1));
     assert_eq!(p.stations[&a].name, "1aa");
-    assert!(p.name_conflicts(s1).is_empty());
+    assert!(p.conflicts_with_name(s1, &p.stations[&s1].name).is_empty());
     assert!(p.is_valid());
 }
 
@@ -240,10 +240,6 @@ fn closure_strategies_read_the_shared_spellings_and_add_tie() {
     ] {
         let read: ClosureStrategy = serde_json::from_str(text).unwrap();
         assert_eq!(read, expected, "{text}");
-        assert_eq!(
-            ClosureStrategy::from_str_lossy(text.trim_matches('"')),
-            expected
-        );
         if let Some(shared) = expected.to_shared() {
             assert_eq!(ClosureStrategy::from(shared), expected);
             // The shared enum writes the same spelling.
@@ -254,11 +250,6 @@ fn closure_strategies_read_the_shared_spellings_and_add_tie() {
         }
     }
     assert_eq!(ClosureStrategy::Tie.to_shared(), None);
-    assert_eq!(ClosureStrategy::Tie.as_str(), "Tie");
-    assert_eq!(
-        ClosureStrategy::from_str_lossy("bogus"),
-        ClosureStrategy::Batch
-    );
 }
 
 #[test]

@@ -1576,7 +1576,10 @@ impl<'a> Case<'a> {
     fn adjustment_report(&mut self, legacy: &LegacySurvey) {
         let config = ClosureAdjustmentConfig::default();
         let old = json(&legacy.adjustment_report);
-        let new = json(self.p.adjustment_report_wire(&config));
+        let new = json(self.p.adjustment_report_from(
+            &self.p.raw_positions(),
+            Some(&self.p.adjusted_positions(&config)),
+        ));
         let skipped = |v: &Value| -> BTreeSet<u64> {
             v["skipped_closures"]
                 .as_array()

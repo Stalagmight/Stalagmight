@@ -43,23 +43,11 @@ fn a_split_at_a_station_shares_it_and_moves_nothing() {
     );
     assert_valid(&p);
     let before = p.raw_positions();
-    let preview = p
-        .preview_split_line(
-            l,
-            SplitAt::Station { station_index: 2 },
-            &options("Front", "Back"),
-        )
-        .unwrap();
-    assert_eq!(preview.station, Some(k));
-    assert_eq!((preview.shots_a, preview.shots_b), (2, 2));
-    assert!(preview.hand_move_copied);
-    assert!(preview.promoted_closures.is_empty());
     let second = ok(p.split_line(
         l,
         SplitAt::Station { station_index: 2 },
         &options("Front", "Back"),
     ));
-    assert_eq!(second, preview.new_line);
     assert_eq!(p.line_stations(l).unwrap().last(), Some(&k));
     assert_eq!(p.line_stations(second).unwrap()[0], k);
     assert_eq!(names(&p, second), ["2", "3", "4"]);

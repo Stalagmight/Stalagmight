@@ -151,19 +151,6 @@ impl GasReach {
     fn index(&self, station: StationId) -> Option<usize> {
         self.stations.binary_search(&station).ok()
     }
-
-    /// Gas to reach `station`, litres; `None` when unreachable or unknown.
-    pub fn gas_at(&self, station: StationId) -> Option<f64> {
-        self.index(station)
-            .and_then(|i| self.gas_to_reach.get(i).copied().flatten())
-    }
-
-    /// Whether `station` is in reach.
-    pub fn is_reachable(&self, station: StationId) -> bool {
-        self.index(station)
-            .and_then(|i| self.reachable.get(i).copied())
-            .unwrap_or(false)
-    }
 }
 
 impl Project {

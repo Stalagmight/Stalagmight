@@ -3,7 +3,7 @@
 //! The warnings of a project, every one hung on a shot (the list, Ignore and
 //! "Go to" are all shot-keyed):
 //!
-//! - **Per shot**: [`Validator::validate_project_shot`], against the
+//! - **Per shot**: [`Validator`] on each shot, against the
 //!   project's own thresholds (`settings.validation`, #57).
 //! - **GPS gaps** (`DATUM_GPS_GAP` / `DATUM_GPS_GAP_START`, #741): one per GPS
 //!   fix further from where the survey puts it than its threshold, on the
@@ -317,7 +317,7 @@ fn closure_across_one_shot_warnings(project: &Project, aligned: &[bool]) -> Vec<
 /// `i - 1`), else the first shot of the component's first line that has one.
 /// The primary surface is the notice drawn with the adjusted view itself;
 /// this row is where the user reads which part and why. The shot is a part
-/// ([`Project::shot_marked`]: the words of [`Validator::shot_label`]).
+/// ([`Project::shot_marked`]).
 fn adjustment_failure_warnings(
     project: &Project,
     failures: &[AdjustmentFailure],
@@ -747,16 +747,6 @@ impl AppState {
             file.mark_dirty();
         });
         Ok(())
-    }
-
-    /// Every shot uuid is durable with the survey now (ignores ride the same
-    /// save): true when the shot exists in the open project.
-    pub fn shot_uuid_is_persisted(&self, _line_id: u32, uuid: &str) -> bool {
-        self.project
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .is_some_and(|p| p.shot_by_uuid(uuid).is_some())
     }
 
     /// Drop an ignore as given (ungated, unpinned). Marks the project dirty

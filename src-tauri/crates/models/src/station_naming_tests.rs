@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashSet};
 use super::station_naming::{
     dedupe_line_name, family_letter, fill_line_station_names, is_number_led, letter_families,
     name_after_end, name_before_start, name_with_free_letter, next_free_integer,
-    plan_combine_prefixes, seed_line_name, settle_line_station_names, trailing_number,
-    CombinePrefixReason, CombinePrefixes,
+    plan_combine_prefixes, settle_line_station_names, trailing_number, CombinePrefixReason,
+    CombinePrefixes,
 };
 
 fn set<'a>(names: &'a [&'a str]) -> HashSet<&'a str> {
@@ -191,9 +191,7 @@ fn long_repeats_and_runs_are_named_in_one_pass() {
 }
 
 #[test]
-fn line_names_seed_and_dedupe() {
-    let taken = set(&["Line 1", "Line 3"]);
-    assert_eq!(seed_line_name(&|n| taken.contains(n)), "Line 2");
+fn line_names_dedupe() {
     let taken = set(&["Main", "Main (2)"]);
     assert_eq!(dedupe_line_name("Main", &|n| taken.contains(n)), "Main (3)");
 }

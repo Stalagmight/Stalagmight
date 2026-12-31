@@ -672,8 +672,9 @@ fn shot_forest_hld_matches_naive_oracle_and_avoids_cancellation() {
 
     // Check extreme-ratio path (b1[2] <-> b2[2]): exact 0.001 + 0.002 + 0.003 + 0.004 = 0.010
     let tiny = p
-        .shot_path_length(at(&p, b1, 2), at(&p, b2, 2))
-        .expect("same tree");
+        .closure_metrics(at(&p, b1, 2), at(&p, b2, 2))
+        .expect("same tree")
+        .path_length;
     assert!(
         (tiny - 0.010).abs() < 1e-15,
         "expected exact 0.010 without trunk cancellation, got {tiny:.17}"
@@ -737,7 +738,7 @@ fn shot_forest_hld_matches_naive_oracle_and_avoids_cancellation() {
 /// `closure_archive_wire` across chained archives, junction records, and
 /// non-archiving closures.
 #[test]
-fn loop_closures_wire_matches_per_closure_archive_wire() {
+fn loop_closures_wire_resolves_archive_chains() {
     let mut p = project();
     let main = free_line(&mut p, [0.0, 0.0], run(90.0, 8, 10.0));
     let (m2, m4, m6) = (at(&p, main, 2), at(&p, main, 4), at(&p, main, 6));
@@ -793,10 +794,7 @@ fn loop_closures_wire_matches_per_closure_archive_wire() {
     let aligned = p.closure_alignment(&raw);
     let wire = p.loop_closures_wire(&raw, &aligned);
     assert_eq!(wire.len(), p.closures.len());
-    for (w, c) in wire.iter().zip(&p.closures) {
-        assert_eq!(w.archived, p.closure_archive_wire(c), "closure {}", c.id);
-    }
-    // Verify chain resolution: e1 is shown_as m8.
+    // Chain resolution: e1 is shown_as m8.
     assert_eq!(wire[0].archived.as_ref().unwrap().shown_as.id, m8);
     assert_eq!(wire[1].archived.as_ref().unwrap().shown_as.id, m8);
     assert!(wire[2].archived.is_none());

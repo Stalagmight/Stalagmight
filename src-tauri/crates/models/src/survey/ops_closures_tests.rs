@@ -45,7 +45,7 @@ fn a_closure_stores_its_ends_hints_and_strategy_and_derives_its_figures() {
     assert!((metrics.misclosure_distance - 30.0).abs() < TOL);
     assert_eq!(xy_all(&p), before, "a closure moves nothing");
 
-    let preview = p.closure_preview(a0, a3).unwrap();
+    let preview = p.closure_metrics(a0, a3).unwrap();
     assert!((preview.path_length - 30.0).abs() < TOL);
 
     // Not next to the knot {a0, a3}: a closure from a1 or a4 would squeeze

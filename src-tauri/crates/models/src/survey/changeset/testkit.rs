@@ -191,11 +191,6 @@ impl GateSurvey {
     pub fn station(&self, line: LineId, index: usize) -> StationId {
         station_of(&self.project, line, index)
     }
-
-    /// The session id of shot `index` of `line`.
-    pub fn shot_id(&self, line: LineId, index: usize) -> ShotId {
-        self.project.line(line).expect("a gate line").shots[index].id
-    }
 }
 
 fn station_of(p: &Project, line: LineId, index: usize) -> StationId {

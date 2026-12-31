@@ -1733,7 +1733,6 @@ pub fn run() {
             commands::project::project_read_only_reason,
             commands::project::project_file_is_legacy,
             commands::project::close_project,
-            commands::project::speleodb_discard_cached_copy,
             commands::project::take_unrecognised_shot_kinds,
             commands::project::history_discarded,
             commands::project::history_discarded_from_earlier_version,
@@ -1830,7 +1829,6 @@ pub fn run() {
             commands::shot::split_shot_at_distance,
             commands::shot::delete_shot_and_split,
             commands::shot::split_line,
-            commands::shot::split_line_preview,
             commands::shot::delete_last_shot_and_line,
             commands::shot::preview_delete_shot_range,
             commands::shot::delete_shot_range_split,
@@ -1869,7 +1867,6 @@ pub fn run() {
             commands::mnemo::cancel_mnemo_pull,
             commands::import::calculate_file_hash,
             commands::import::check_duplicate_import,
-            commands::import::track_imported_file,
             commands::import::check_line_hashes,
             commands::import::import_lines,
             commands::import::add_project_file,
@@ -1907,7 +1904,6 @@ pub fn run() {
             commands::config::update_map_palette,
             commands::config::remember_people,
             // Display settings (per-project)
-            commands::config::load_display_settings,
             commands::config::save_display_setting,
             // Raw table browsing (data table fullscreen)
             commands::raw_data::get_raw_table_names,
@@ -4078,7 +4074,6 @@ mod tests {
         assert_eq!(snap.total_fetched, 0);
         assert_eq!(snap.total_errors, 0);
         assert_eq!(snap.total_latency_ms, 0);
-        assert_eq!(snap.last_latency_ms, 0);
     }
 
     #[test]
@@ -4099,7 +4094,6 @@ mod tests {
         assert_eq!(snap.in_flight, 0);
         assert_eq!(snap.total_fetched, 1);
         assert_eq!(snap.total_latency_ms, 150);
-        assert_eq!(snap.last_latency_ms, 150);
     }
 
     #[test]
@@ -4112,7 +4106,6 @@ mod tests {
         let snap = stats.snapshot();
         assert_eq!(snap.total_fetched, 2);
         assert_eq!(snap.total_latency_ms, 300);
-        assert_eq!(snap.last_latency_ms, 200); // last overwrites
     }
 
     #[test]

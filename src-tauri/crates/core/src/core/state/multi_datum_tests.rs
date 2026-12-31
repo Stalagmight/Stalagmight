@@ -151,7 +151,7 @@ fn merging_two_placed_pieces_and_undo_restores_both_placements() {
         let at = slot(a, i);
         assert_eq!(xy(&merged, at), xy(&placed, at), "A never moves");
     }
-    let gaps = merged.gps_fix_gaps();
+    let gaps = merged.gps_fix_gaps_from(&merged.raw_positions());
     let (_, gap) = gaps.iter().find(|(i, _)| *i == 1).unwrap();
     assert!((gap.gap_m - 30.0).abs() < 0.01, "gap {}", gap.gap_m);
 

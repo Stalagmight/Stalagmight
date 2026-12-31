@@ -182,7 +182,7 @@ pub use shot_run::ShotEditRun;
 pub use shots::{CreatedShot, DeleteShotPreview, DeletedShot, ShotPlace, SplitShot};
 
 use super::Promotion;
-pub use split::{SplitLinePreview, SplitOptions};
+pub use split::SplitOptions;
 
 /// Why an operation was refused. Nothing changed.
 #[derive(Debug, Clone, PartialEq)]

@@ -219,11 +219,6 @@ fn parts_match_label(parts: &[ProsePart], label: &str) -> bool {
     rest.is_empty()
 }
 
-/// The history item of `entry` at `index` of its stack.
-pub fn history_item(index: usize, entry: &HistoryEntry) -> UndoHistoryItem {
-    history_item_with_preview(index, entry, preview(entry))
-}
-
 pub(crate) fn history_item_with_preview(
     index: usize,
     entry: &HistoryEntry,
@@ -298,16 +293,6 @@ fn wants_digest_preview(kind: &str) -> bool {
             | "set_station_comment"
             | "add_project_file"
     )
-}
-
-/// The entry's preview (module docs).
-fn preview(entry: &HistoryEntry) -> PreviewData {
-    if !entry.preview.rows.is_empty() {
-        return recorded_preview(entry);
-    }
-    digest_preview(&entry.kind, &entry.changes)
-        .filter(|p| !p.changes.is_empty())
-        .unwrap_or_else(|| fallback_action_preview(entry))
 }
 
 /// The entry's preview, caching bounded changeset-derived rows on immutable

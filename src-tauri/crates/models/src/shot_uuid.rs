@@ -5,8 +5,7 @@
 //! The replacement id is DERIVED, not random ([`reminted_shot_uuid`]): it is a
 //! function of the line and the id it replaces. A file that is opened and
 //! never saved therefore reads to the same ids every time, two independent
-//! loads of one revision agree (SpeleoDB Unwind), and a key stored against the
-//! old id elsewhere can still be recognised ([`stored_shot_uuid_matches`]).
+//! loads of one revision agree (SpeleoDB Unwind).
 //! The frozen 0.6.0 reader (`stalagmight-legacy`) heals with the same rule.
 
 use crate::LineId;
@@ -50,13 +49,6 @@ fn remint_attempt(line_id: LineId, old: &str, attempt: u32) -> String {
     uuid::Builder::from_random_bytes(*hashed.as_bytes())
         .into_uuid()
         .to_string()
-}
-
-/// Whether an id stored against `line_id` somewhere outside the project (an
-/// ignored warning, a dive-plan anchor) names the live shot whose id is `live`:
-/// either it is that id, or the shot was renamed from it by a uniqueness heal.
-pub fn stored_shot_uuid_matches(line_id: LineId, stored: &str, live: &str) -> bool {
-    stored == live || reminted_shot_uuid(line_id, stored) == live
 }
 
 /// The live id that a key stored against `stored` in `line_id` names, given

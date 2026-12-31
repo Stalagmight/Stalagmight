@@ -44,7 +44,6 @@ const NOT_AN_EDIT: &[(&str, &str)] = &[
     ("do_create_project_full", "create"),
     ("do_load_project_full", "open"),
     ("do_load_project_full_binary", "open"),
-    ("do_reload_project_full", "open again from disk"),
     ("do_reload_project_full_binary", "open again from disk"),
     ("save_project_overwriting", "save"),
     ("delete_project", "closes the project whose file it deletes"),
@@ -65,7 +64,6 @@ const NOT_AN_EDIT: &[(&str, &str)] = &[
     // These never touch the open project: they refuse to delete its copy. The scan
     // reports them because the delete they share with `delete_project` can close
     // a project, which they tell it not to do.
-    ("speleodb_discard_cached_copy", "shares the delete helper"),
     ("speleodb_remove_cached_copy", "shares the delete helper"),
     ("speleodb_purge_cached_copies", "shares the delete helper"),
     ("speleodb_remove_detached_copy", "shares the delete helper"),

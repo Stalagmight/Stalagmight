@@ -78,19 +78,8 @@ or its state could not be read. Nothing was removed.";
 const OTHER_ACCOUNTS_REMOVAL_REFUSAL: &str = "This copy belongs to another SpeleoDB account, \
 so it cannot be removed while you are signed in. Nothing was removed.";
 
-/// Refusal text when sign-out's Discard names a copy the session is not the account
-/// of (another account's or instance's, or no session at all). The sign-out only
-/// lists the signed-in account's projects, so reaching this means the call did not
-/// come from that list.
-const NOT_THIS_ACCOUNTS_REFUSAL: &str = "Only copies downloaded by the SpeleoDB account in \
-use can be discarded here. Nothing was removed.";
-
 /// Refusal text when Home's "Remove local copy" names the project open right now.
 const REMOVE_OPEN_REFUSAL: &str = "This project is open. Close it first, then remove its copy.";
-
-/// Refusal text when sign-out's Discard names the project open right now.
-const DISCARD_OPEN_REFUSAL: &str =
-    "This project is open. Close it first, then discard its changes.";
 
 /// Refusal text when the copy's `.stalx` is no longer linked to SpeleoDB (an
 /// unlink keeps the file, which may have been edited and saved since). No listing
@@ -725,43 +714,6 @@ impl AppState {
         }
         self.speleodb_record_cache_owner(&path, endpoint, &email, &link.project_name);
         Ok(())
-    }
-
-    /// The backend guard of sign-out's per-project Discard
-    /// (`AppState::speleodb_discard_cached_copy`), which must not rely on the
-    /// dialog's consent: `Some(refusal)` unless the copy of `project_id` may be
-    /// thrown away now. Refused: a copy the session is not the account of (the same
-    /// rule as the lock hand-back after a removal: owner recorded as this account,
-    /// or no owner recorded and the copy is from this instance; signed out reaches
-    /// nothing), the open project, and - unless `discard_unpushed` carries the
-    /// user's explicit Discard - a copy with un-uploaded or unreadable work.
-    pub(super) fn cached_copy_discard_refusal(
-        &self,
-        root: &Path,
-        project_id: &str,
-        discard_unpushed: bool,
-    ) -> Option<String> {
-        if self
-            .copy_account_session(&cache_path_in(root, project_id))
-            .is_none()
-        {
-            return Some(NOT_THIS_ACCOUNTS_REFUSAL.to_owned());
-        }
-        match self.cached_copy_removal(root, project_id, discard_unpushed) {
-            Removal::Allowed | Removal::Debris => None,
-            Removal::Open => Some(DISCARD_OPEN_REFUSAL.to_owned()),
-            Removal::AtRisk => Some(UNPUSHED_REFUSAL.to_owned()),
-            Removal::Unlinked => Some(UNLINKED_REFUSAL.to_owned()),
-            Removal::NotACacheDir => Some(NOT_A_CACHE_DIR_REFUSAL.to_owned()),
-        }
-    }
-
-    /// Sign-out's Discard, past [`Self::cached_copy_discard_refusal`]: trash the
-    /// copy's `.stalx` (see [`Self::trash_cached_copy`]), refusing a copy that was
-    /// opened since the check.
-    pub(super) fn discard_cached_copy_files(&self, root: &Path, project_id: &str) -> CommandResult {
-        self.trash_cached_copy(root, project_id)
-            .unwrap_or_else(|| CommandResult::failure(DISCARD_OPEN_REFUSAL.to_owned()))
     }
 
     /// May the copy of `project_id` be removed now?
