@@ -1036,7 +1036,8 @@ Download.
 ```
 
 Covers all four scripts. For `release.sh` it clones the repo to a temp directory and
-drives the real script through a normal bump, a `--no-tag` bump, and the refusal
+drives the real script through a normal bump, a `--no-tag` bump, a `--dry-run` with
+and without `--no-tag` (whose tag line must follow the flag), and the refusal
 or recovery cases (re-releasing the current version, an existing tag, a drifted
 version-string format, an empty `[Unreleased]`, a `Cargo.lock` already out of step,
 a `Cargo.lock` whose stanza is missing entirely, a failing `$EDITOR`, and a failing

@@ -4,7 +4,7 @@ set -euo pipefail
 # release.sh - bump version, update changelog, commit and tag
 #
 # Usage:
-#   ./scripts/release.sh <major|minor|patch|X.Y.Z> [--no-edit] [--dry-run]
+#   ./scripts/release.sh <major|minor|patch|X.Y.Z> [--no-edit] [--no-tag] [--dry-run]
 #
 # The changelog is driven by the ## [Unreleased] section in CHANGELOG.md.
 # Write your release notes there BEFORE running this script. The script
@@ -101,7 +101,7 @@ for arg in "$@"; do
 done
 
 if [ -z "$VERSION_ARG" ]; then
-  echo "Usage: $0 <major|minor|patch|X.Y.Z> [--no-edit] [--dry-run]" >&2
+  echo "Usage: $0 <major|minor|patch|X.Y.Z> [--no-edit] [--no-tag] [--dry-run]" >&2
   exit 1
 fi
 
@@ -197,7 +197,13 @@ if [ "$DRY_RUN" = true ]; then
   echo "  THIRD-PARTY-LICENSES.md: regenerate with '${GEN_THIRD_PARTY[*]}'"
   echo "  CHANGELOG.md:         move [Unreleased] content under v$NEW_VERSION"
   echo "[dry-run] Would commit: chore: release v$NEW_VERSION"
-  echo "[dry-run] Would tag:    v$NEW_VERSION"
+  # Mirror the real run's --no-tag branch below: the dry run is how a release
+  # manager confirms a candidate bump will not tag.
+  if [ "$NO_TAG" = true ]; then
+    echo "[dry-run] Would not tag (--no-tag)"
+  else
+    echo "[dry-run] Would tag:    v$NEW_VERSION"
+  fi
   exit 0
 fi
 
