@@ -90,6 +90,7 @@ fn survey_of(
         (
             d.gps.latitude,
             d.gps.longitude,
+            d.gps.depth_reference,
             format!("station {}", d.station),
         )
     }))?;
@@ -168,6 +169,22 @@ pub(crate) fn decode_error(e: DecodeError) -> ReadError {
             count: max.saturating_add(1),
             max,
         },
+        DecodeError::Invalid { ref violations }
+            if violations.iter().any(|v| {
+                matches!(
+                    v,
+                    stalagmight_models::survey::Violation::OutOfBounds {
+                        field: stalagmight_models::survey::NumberField::DatumGps { .. },
+                        ..
+                    } | stalagmight_models::survey::Violation::NonFinite {
+                        field: stalagmight_models::survey::NumberField::DatumGps { .. },
+                        ..
+                    }
+                )
+            }) =>
+        {
+            ReadError::invalid(InvalidKind::InvalidValue, detail)
+        }
         DecodeError::ByteOrderMark
         | DecodeError::UnsupportedVersion { .. }
         | DecodeError::Conventions { .. }

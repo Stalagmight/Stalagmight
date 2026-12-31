@@ -1065,9 +1065,218 @@ fn the_owner_fault_messages_read_as_one_sentence() {
             "archived station 40 of station 7 is archived under itself through other \
              archived stations",
         ),
+        (
+            Violation::ArchivedOwnerOutOfOrder {
+                station: 7,
+                archived: 40,
+                into: 41,
+            },
+            "archived station 40 of station 7 is archived under 41, which appears before it",
+        ),
     ];
     for (violation, text) in cases {
         assert_eq!(violation.to_string(), text);
         assert!(!text.contains("  "), "{text:?}");
     }
+}
+
+#[test]
+fn v2_spec_validation_rules_hold() {
+    use crate::{GpsCoordinates, MAX_DEPTH_REFERENCE_M, MAX_LINE_ID};
+
+    // Project id bounds
+    expect_violation(
+        |p| p.id = Some(String::new()),
+        &Violation::InvalidProjectId { id: String::new() },
+    );
+    let long_id = "a".repeat(super::MAX_SHOT_UUID_CHARS + 1);
+    expect_violation(
+        |p| p.id = Some(long_id.clone()),
+        &Violation::InvalidProjectId {
+            id: long_id.clone(),
+        },
+    );
+
+    // Line counter bounds and non-reuse
+    expect_violation(
+        |p| p.counters.next_line_id = 1,
+        &Violation::CounterNotAbove {
+            counter: CounterKind::Line,
+            next: 1,
+            max_in_use: 2,
+        },
+    );
+    expect_violation(
+        |p| p.counters.next_line_id = MAX_LINE_ID + 2,
+        &Violation::CounterOutOfRange {
+            counter: CounterKind::Line,
+            next: u64::from(MAX_LINE_ID) + 2,
+        },
+    );
+
+    // Closure counter must be at least 1
+    expect_violation(
+        |p| p.counters.next_closure_id = 0,
+        &Violation::CounterOutOfRange {
+            counter: CounterKind::Closure,
+            next: 0,
+        },
+    );
+
+    // Section color validation
+    expect_violation(
+        |p| {
+            let id = p.mint_section_id().unwrap();
+            p.sections.push(Section {
+                id,
+                name: "BadColor".to_string(),
+                color: "not-hex".to_string(),
+            });
+        },
+        &Violation::InvalidSectionColor {
+            section: 0,
+            color: "not-hex".to_string(),
+        },
+    );
+
+    // Line sigma_scale (quality) must be strictly positive
+    expect_violation(
+        |p| p.line_mut(0).unwrap().quality = 0.0,
+        &Violation::OutOfBounds {
+            field: NumberField::LineQuality { line: 0 },
+            value: 0.0,
+            bound: 0.0,
+        },
+    );
+    expect_violation(
+        |p| p.line_mut(0).unwrap().quality = -1.5,
+        &Violation::OutOfBounds {
+            field: NumberField::LineQuality { line: 0 },
+            value: -1.5,
+            bound: 0.0,
+        },
+    );
+
+    // Datum WGS84 GPS bounds
+    expect_violation(
+        |p| {
+            p.placements.clear();
+            p.push_datum(ZeroDatum::new(
+                0,
+                GpsCoordinates {
+                    latitude: 95.0,
+                    longitude: 0.0,
+                    depth_reference: 0.0,
+                },
+            ));
+        },
+        &Violation::OutOfBounds {
+            field: NumberField::DatumGps {
+                datum: 0,
+                field: "latitude",
+            },
+            value: 95.0,
+            bound: 90.0,
+        },
+    );
+    expect_violation(
+        |p| {
+            p.placements.clear();
+            p.push_datum(ZeroDatum::new(
+                0,
+                GpsCoordinates {
+                    latitude: 0.0,
+                    longitude: 181.0,
+                    depth_reference: 0.0,
+                },
+            ));
+        },
+        &Violation::OutOfBounds {
+            field: NumberField::DatumGps {
+                datum: 0,
+                field: "longitude",
+            },
+            value: 181.0,
+            bound: 180.0,
+        },
+    );
+    expect_violation(
+        |p| {
+            p.placements.clear();
+            p.push_datum(ZeroDatum::new(
+                0,
+                GpsCoordinates {
+                    latitude: 0.0,
+                    longitude: 0.0,
+                    depth_reference: MAX_DEPTH_REFERENCE_M + 1.0,
+                },
+            ));
+        },
+        &Violation::OutOfBounds {
+            field: NumberField::DatumGps {
+                datum: 0,
+                field: "depth reference",
+            },
+            value: MAX_DEPTH_REFERENCE_M + 1.0,
+            bound: MAX_DEPTH_REFERENCE_M,
+        },
+    );
+}
+
+#[test]
+fn archived_owner_must_appear_after_child_in_list() {
+    let (mut p, [l0, l1, _]) = three_line_junction();
+    let s1 = at(&p, l0, 1);
+    let parent = p.mint_station_id().unwrap();
+    let child = p.mint_station_id().unwrap();
+    let mut rec_parent = record(parent, "P", vec![l1]);
+    rec_parent.into = None;
+    let mut rec_child = record(child, "C", Vec::new());
+    rec_child.into = Some(parent);
+    // Parent placed before child breaks oldest-first ordering.
+    p.stations.get_mut(&s1).unwrap().archived = vec![rec_parent, rec_child];
+    assert_eq!(
+        p.validate(),
+        vec![Violation::ArchivedOwnerOutOfOrder {
+            station: s1,
+            archived: child,
+            into: parent,
+        }]
+    );
+}
+
+#[test]
+fn history_entry_clamps_out_of_range_timestamps() {
+    use super::changeset::{
+        decode_entry, encode_entry, Changeset, EntryLimits, HistoryEntry, HistoryRefs,
+        RecordedPreview,
+    };
+    let early = chrono::DateTime::parse_from_rfc3339("0000-06-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let entry = HistoryEntry {
+        timestamp: early,
+        kind: "test".to_string(),
+        label: "Test".to_string(),
+        label_parts: Vec::new(),
+        refs: HistoryRefs::default(),
+        preview: RecordedPreview::default(),
+        changes: Changeset::default(),
+    };
+    let encoded = encode_entry(&entry).unwrap();
+    assert!(
+        encoded.contains("\"t\":\"0001-01-01T00:00:00.000000000Z\""),
+        "{encoded}"
+    );
+    let raw_early = encoded.replace(
+        "\"t\":\"0001-01-01T00:00:00.000000000Z\"",
+        "\"t\":\"0000-06-01T00:00:00Z\"",
+    );
+    let decoded = decode_entry(&raw_early, &EntryLimits::default()).unwrap();
+    assert_eq!(
+        decoded.timestamp,
+        chrono::DateTime::parse_from_rfc3339("0001-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc)
+    );
 }

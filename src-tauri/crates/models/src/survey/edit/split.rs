@@ -175,6 +175,7 @@ impl Project {
         l.name = Some(name_a);
         l.color.clone_from(&options.color_a);
         second.assign_session_shot_ids();
+        self.observe_line_id(new_id);
         self.lines_mut().push(second);
         self.repoint_vias(line, new_id, &second_stations);
         let arrived: BTreeSet<StationId> = chain[k + 1..].iter().copied().collect();

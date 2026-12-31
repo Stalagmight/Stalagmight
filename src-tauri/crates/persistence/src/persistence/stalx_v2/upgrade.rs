@@ -81,6 +81,7 @@ pub(super) fn settles(violation: &Violation) -> bool {
             | Violation::DanglingArchivedOwner { .. }
             | Violation::ArchivedUnderHistory { .. }
             | Violation::ArchivedOwnerCycle { .. }
+            | Violation::ArchivedOwnerOutOfOrder { .. }
     )
 }
 

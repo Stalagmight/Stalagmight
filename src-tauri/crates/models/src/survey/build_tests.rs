@@ -172,7 +172,7 @@ fn the_caches_follow_every_mutable_borrow_of_the_lines() {
     assert_eq!(p.slots_of(s2).len(), 2);
     assert!(p.slots_of(old).is_empty());
     p.lines_mut().pop();
-    assert_eq!(p.next_line_id(), 2);
+    assert_eq!(p.next_line_id(), 3, "line ids are never reused");
     assert!(p.line(2).is_none());
 }
 

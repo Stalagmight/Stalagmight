@@ -622,15 +622,15 @@ fn check_counts(counts: &LoadedCounts, limits: CountLimits) -> Result<(), ReadEr
 }
 
 /// Refuse a zero datum no survey can have, before any geometry uses it.
-/// `datums` yields `(latitude, longitude, where)`; `where` names it in the
-/// error.
-fn validate_datums(datums: impl IntoIterator<Item = (f64, f64, String)>) -> Result<(), ReadError> {
-    for (lat, lon, at) in datums {
-        // A range never contains NaN or an infinity, so this also refuses those.
-        if !((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)) {
+/// `datums` yields `(latitude, longitude, depth_reference, where)`.
+fn validate_datums(
+    datums: impl IntoIterator<Item = (f64, f64, f64, String)>,
+) -> Result<(), ReadError> {
+    for (lat, lon, depth, at) in datums {
+        if stalagmight_models::GpsCoordinates::validate(lat, lon, depth).is_err() {
             return Err(ReadError::invalid(
                 InvalidKind::InvalidValue,
-                format!("zero datum on {at}: latitude/longitude out of range"),
+                format!("zero datum on {at}: GPS coordinates out of range"),
             ));
         }
     }

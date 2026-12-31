@@ -354,7 +354,11 @@ pub(super) fn generate(seed: u64, shape: Shape) -> (Project, Extras) {
                     gps: GpsCoordinates {
                         latitude: rng.range(-89.0, 89.0),
                         longitude: rng.range(-180.0, 180.0),
-                        depth_reference: rng.awkward(-100.0, 100.0),
+                        depth_reference: rng.awkward_within(
+                            -100.0,
+                            100.0,
+                            crate::models::MAX_DEPTH_REFERENCE_M,
+                        ),
                     },
                     accuracy_m: rng.chance(0.5).then(|| rng.range(0.1, 30.0)),
                     entrance: rng.chance(0.3).then(|| rng.chance(0.5)),
