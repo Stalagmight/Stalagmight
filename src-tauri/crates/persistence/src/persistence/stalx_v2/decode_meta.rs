@@ -363,12 +363,22 @@ pub(super) fn read_local(raw: &RawValue, limits: &CountLimits) -> (LocalState, V
     };
     for (key, value) in pairs {
         match key.as_ref() {
-            "display" if value.get().len() as u64 > super::MAX_DISPLAY_FILE_BYTES => {
-                drop("oversized display settings".to_string());
-            }
             "display" => match members(value.get(), limits.display_settings) {
                 Ok(settings) => {
+                    // Unknown values stay borrowed and cannot crowd out a real preference.
+                    let mut remaining = super::MAX_DISPLAY_FILE_BYTES;
+                    if value.get().len() as u64 > remaining {
+                        drop("oversized display settings".to_string());
+                    }
                     for (k, v) in settings {
+                        if !LocalState::is_display_key(&k) {
+                            continue;
+                        }
+                        let size = (k.len() + v.get().len()) as u64;
+                        if size > remaining {
+                            continue;
+                        }
+                        remaining -= size;
                         match display_text(v) {
                             Some(text) => {
                                 local.display.insert(k.into_owned(), text);

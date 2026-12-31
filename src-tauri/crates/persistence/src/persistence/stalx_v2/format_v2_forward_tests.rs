@@ -194,7 +194,6 @@ fn display_toggles_are_json_booleans_and_strings_still_read() {
     );
     let expected: std::collections::BTreeMap<String, String> = [
         ("geometryMode", "measured"),
-        ("grid", "true"),
         ("gridSpacing", "10"),
         ("hiddenSections", "[1,2]"),
         ("showGrid", "true"),

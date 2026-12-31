@@ -243,27 +243,31 @@ impl DisplayPersistHandle {
 
     /// Reuse an existing target view when a download names a different
     /// project. Only a replacement of the same open id owns that view.
+    /// Return the existing view, if any, and whether the store is up to date.
     pub(super) fn save_cache_display(
         &self,
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
         same_open_id: bool,
-    ) -> Option<BTreeMap<String, String>> {
+    ) -> (Option<BTreeMap<String, String>>, bool) {
         let _io = self
             .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !same_open_id {
             if let Some(existing) = self.store.load_primary(keys) {
-                return Some(existing);
+                return (Some(existing), true);
             }
         }
-        if !display.is_empty() {
-            if let Err(error) = self.store.save(keys, display) {
-                tracing::warn!(%error, "Could not preserve display settings across SpeleoDB download");
-            }
-        }
-        None
+        let persisted = display.is_empty()
+            || match self.store.save(keys, display) {
+                Ok(written) => written,
+                Err(error) => {
+                    tracing::warn!(%error, "Could not preserve display settings across SpeleoDB download");
+                    false
+                }
+            };
+        (None, persisted)
     }
 
     /// Schedule a coalesced background flush of pending display settings.

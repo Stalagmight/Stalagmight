@@ -233,6 +233,7 @@ impl PreparedDownload {
         fingerprint: Fingerprint,
         display_keys: DisplayKeys,
         display_settings: BTreeMap<String, String>,
+        display_needs_seed: bool,
     ) -> Opened {
         let Self {
             mut project,
@@ -248,6 +249,7 @@ impl PreparedDownload {
         file.display_keys = display_keys;
         file.persisted_display = display_settings.clone();
         file.display_settings = display_settings;
+        file.display_needs_seed = display_needs_seed;
         file.legacy_parity = legacy_parity;
         file.conversion = conversion;
         file.upgrade_pending = upgrade_pending;
@@ -578,9 +580,9 @@ impl AppState {
             && project
                 .as_ref()
                 .is_some_and(|p| p.id == prepared.project.id);
-        let existing = self
-            .display_persist
-            .save_cache_display(&incoming_keys, &display, same_id);
+        let (existing, _) =
+            self.display_persist
+                .save_cache_display(&incoming_keys, &display, same_id);
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).

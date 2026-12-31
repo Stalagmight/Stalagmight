@@ -143,6 +143,32 @@ pub struct LocalState {
 }
 
 impl LocalState {
+    /// Only preferences the app reads may consume space in the local store.
+    pub fn is_display_key(key: &str) -> bool {
+        matches!(
+            key,
+            "showStations"
+                | "showShots"
+                | "showSectionNames"
+                | "showStationLabels"
+                | "showStationNames"
+                | "showShotData"
+                | "showShotErrors"
+                | "showReferenceShots"
+                | "showVirtualShots"
+                | "showJumps"
+                | "showZeroDatum"
+                | "showGrid"
+                | "showSatellite"
+                | "showDepthGradient"
+                | "showStationComments"
+                | "showShotComments"
+                | "gridSpacing"
+                | "geometryMode"
+                | "hiddenSections"
+        )
+    }
+
     /// Whether there is no writable per-machine state to emit, excluding
     /// legacy migration input.
     pub fn is_empty(&self) -> bool {

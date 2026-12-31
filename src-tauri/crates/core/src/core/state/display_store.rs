@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::persistence::stalx_v2::{
-    read_capped, write_atomic, Fingerprint, Guard, MAX_DISPLAY_FILE_BYTES,
+    read_capped, write_atomic, Fingerprint, Guard, LocalState, MAX_DISPLAY_FILE_BYTES,
 };
 
 /// Current payload version written to per-project display-settings files.
@@ -148,8 +148,13 @@ impl DisplayStore {
                 return (found, keys.by_id.is_some());
             }
         }
-        if !legacy_fallback.is_empty() && Self::encode(legacy_fallback).is_ok() {
-            return (legacy_fallback.clone(), true);
+        let legacy: BTreeMap<_, _> = legacy_fallback
+            .iter()
+            .filter(|(k, _)| LocalState::is_display_key(k))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !legacy.is_empty() && Self::encode(&legacy).is_ok() {
+            return (legacy, true);
         }
         (BTreeMap::new(), false)
     }
@@ -175,6 +180,7 @@ impl DisplayStore {
     }
 
     /// Load existing stored display settings for `keys` without seeding.
+    #[cfg(test)]
     pub(super) fn load(&self, keys: &DisplayKeys) -> Option<BTreeMap<String, String>> {
         if let Some(id_key) = keys.by_id.as_deref() {
             if let Some(found) = self.read_key(id_key) {
@@ -269,7 +275,7 @@ impl DisplayStore {
         Some(out)
     }
 
-    fn encode(display: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
+    pub(super) fn encode(display: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
         let mapped: BTreeMap<&str, serde_json::Value> = display
             .iter()
             .map(|(k, v)| {
@@ -362,8 +368,12 @@ mod tests {
         legacy.insert("showGrid".to_string(), "true".to_string());
         legacy.insert("gridSpacing".to_string(), "25".to_string());
 
-        // First open seeds from legacy fallback.
-        let loaded = store.load_or_seed(&path_only, &legacy);
+        let mut padded = legacy.clone();
+        padded.insert(
+            "_pad".to_string(),
+            "x".repeat(MAX_DISPLAY_FILE_BYTES as usize - 8),
+        );
+        let loaded = store.load_or_seed(&path_only, &padded);
         assert_eq!(loaded, legacy);
 
         // Subsequent open reads stored values even when legacy fallback is empty.
@@ -401,7 +411,7 @@ mod tests {
         let previous = BTreeMap::from([("grid".into(), "true".into())]);
         store.save(&keys, &previous).unwrap();
         let bytes = std::fs::read(&file).unwrap();
-        let huge = BTreeMap::from([("hidden".into(), "x".repeat(1024 * 1024))]);
+        let huge = BTreeMap::from([("hiddenSections".into(), "x".repeat(1024 * 1024))]);
         assert!(store.save(&keys, &huge).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
         assert_eq!(store.load(&keys), Some(previous.clone()));
@@ -412,7 +422,7 @@ mod tests {
             store.load_with_legacy_fallback(&keys, &huge),
             (BTreeMap::new(), false)
         );
-        let escaped = BTreeMap::from([("hidden".into(), "\n".repeat(512 * 1024))]);
+        let escaped = BTreeMap::from([("hiddenSections".into(), "\n".repeat(512 * 1024))]);
         assert_eq!(
             store.load_with_legacy_fallback(&keys, &escaped),
             (BTreeMap::new(), false)

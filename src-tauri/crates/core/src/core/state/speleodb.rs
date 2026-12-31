@@ -2539,7 +2539,7 @@ mod tests {
         let temp = TempDir::new().expect("temp dir");
         let dest = temp.path().join("cache.stalx");
         seed_linked_stalx(&dest, GUARD_ID, false);
-        set_display(&dest, "grid", "off");
+        set_display(&dest, "showGrid", "false");
 
         let native = server_stalx();
 
@@ -2561,8 +2561,11 @@ mod tests {
         );
         assert!(state.open_project(dest.clone()).success, "reopen cache");
         assert_eq!(
-            state.get_display_setting("grid").expect("get").as_deref(),
-            Some("off"),
+            state
+                .get_display_setting("showGrid")
+                .expect("get")
+                .as_deref(),
+            Some("false"),
             "local view toggles survive across the replaced copy"
         );
         let leftovers: Vec<_> = std::fs::read_dir(temp.path())

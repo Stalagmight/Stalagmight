@@ -47,49 +47,77 @@ fn notice_of_open(state: &AppState, path: &Path) -> Option<ConversionNoticeView>
 
 #[test]
 fn closed_legacy_rename_and_unlink_preserve_display_settings() {
+    #[derive(Clone, Copy)]
+    enum Route {
+        Rename,
+        ClosedUnlink,
+        OpenUnlink,
+    }
     use super::legacy_fixture_kit::{frozen, write_legacy_file_with, Legacy, LegacyExtras};
+    use Route::{ClosedUnlink, OpenUnlink, Rename};
 
     crate::app_dirs::init_for_test();
     crate::test_helpers::with_isolated_config(|| {
         let dir = TempDir::new().unwrap();
-        for unlink in [false, true] {
-            let stem = unique_stem("closed-display");
-            let path = dir.path().join(format!("{stem}.stalx"));
-            let project = Legacy::new(stem.clone(), None);
-            let mut extras = LegacyExtras::default();
-            extras
-                .display_settings
-                .insert("gridSpacing".into(), "25".into());
-            if unlink {
-                extras.speleo_link = Some(frozen(&link()));
+        for route in [Rename, ClosedUnlink, OpenUnlink] {
+            for blocked in [false, true] {
+                let stem = unique_stem("closed-display");
+                let path = dir.path().join(format!("{stem}.stalx"));
+                let project = Legacy::new(stem.clone(), None);
+                let mut extras = LegacyExtras::default();
+                extras
+                    .display_settings
+                    .insert("gridSpacing".into(), "25".into());
+                if !matches!(route, Rename) {
+                    extras.speleo_link = Some(frozen(&link()));
+                }
+                write_legacy_file_with(&path, &project, &extras);
+                let state = AppState::new().unwrap();
+                let store = dir.path().join(format!("{stem}-store"));
+                if blocked || matches!(route, OpenUnlink) {
+                    std::fs::write(&store, "blocked").unwrap();
+                }
+                state.set_display_dir_for_tests(store.clone());
+                match route {
+                    OpenUnlink => {
+                        assert!(state.open_project(path.clone()).success);
+                        assert!(state.with_file(|file| file.display_needs_seed));
+                        if !blocked {
+                            std::fs::remove_file(&store).unwrap();
+                        }
+                        state.speleodb_unlink().unwrap();
+                        assert_eq!(state.with_file(|file| file.display_needs_seed), blocked);
+                        assert!(state.close_project().success);
+                    }
+                    ClosedUnlink => state
+                        .speleodb_remove_link_at(
+                            path.clone(),
+                            SpeleoManagedFile {
+                                path: path.display().to_string(),
+                                project_id: ID.to_owned(),
+                                project_name: "Linked".to_owned(),
+                                endpoint: link().endpoint,
+                                can_open_remote: true,
+                            },
+                        )
+                        .unwrap(),
+                    Rename => {
+                        let result =
+                            state.set_project_name_for_path(path.clone(), "Renamed".into());
+                        assert!(result.success, "{:?}", result.error);
+                    }
+                }
+                assert!(is_v2(&path));
+                if blocked {
+                    std::fs::remove_file(&store).unwrap();
+                }
+                let _ = notice_of_open(&state, &path);
+                assert_eq!(
+                    state.get_display_setting("gridSpacing").unwrap().as_deref(),
+                    Some("25")
+                );
+                forget_backups(&stem);
             }
-            write_legacy_file_with(&path, &project, &extras);
-            let state = AppState::new().unwrap();
-            state.set_display_dir_for_tests(dir.path().join("store"));
-            if unlink {
-                state
-                    .speleodb_remove_link_at(
-                        path.clone(),
-                        SpeleoManagedFile {
-                            path: path.display().to_string(),
-                            project_id: ID.to_owned(),
-                            project_name: "Linked".to_owned(),
-                            endpoint: link().endpoint,
-                            can_open_remote: true,
-                        },
-                    )
-                    .unwrap();
-            } else {
-                let result = state.set_project_name_for_path(path.clone(), "Renamed".into());
-                assert!(result.success, "{:?}", result.error);
-            }
-            assert!(is_v2(&path));
-            let _ = notice_of_open(&state, &path);
-            assert_eq!(
-                state.get_display_setting("gridSpacing").unwrap().as_deref(),
-                Some("25")
-            );
-            forget_backups(&stem);
         }
     });
 }

@@ -16,6 +16,18 @@ interface GridOverlayProps {
 /** Available grid spacing options in meters */
 export const GRID_SPACING_OPTIONS = [1, 5, 10, 25, 50, 100] as const;
 
+const MAX_LINES_PER_AXIS = 10_000;
+
+function* gridPositions(min: number, max: number, spacing: number): Generator<number> {
+  let position = min;
+  for (let i = 0; i < MAX_LINES_PER_AXIS && position <= max; i++) {
+    yield position;
+    const next = position + spacing;
+    if (!(next > position)) break;
+    position = next;
+  }
+}
+
 /**
  * GridOverlay renders a coordinate grid on the map that scales with the survey data.
  * Grid lines are rendered in map coordinates (meters) and update when the map view changes.
@@ -34,6 +46,9 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
 
   // Generate grid GeoJSON based on current station bounds
   const generateGridGeoJSON = useCallback((): GeoJSON.FeatureCollection => {
+    if (!Number.isFinite(gridSpacing) || gridSpacing < 0.1 || gridSpacing > 10_000) {
+      return { type: 'FeatureCollection', features: [] };
+    }
     const hasSurveyCoords = surveyData !== null && surveyData.stationCount > 0;
     if (!hasSurveyCoords && stations.length === 0) {
       return { type: 'FeatureCollection', features: [] };
@@ -75,10 +90,13 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
     const gridMinY = Math.floor(minY / gridSpacing) * gridSpacing;
     const gridMaxY = Math.ceil(maxY / gridSpacing) * gridSpacing;
 
+    if (![gridMinX, gridMaxX, gridMinY, gridMaxY].every(Number.isFinite)) {
+      return { type: 'FeatureCollection', features: [] };
+    }
     const features: GeoJSON.Feature[] = [];
 
     // Vertical lines (constant X)
-    for (let x = gridMinX; x <= gridMaxX; x += gridSpacing) {
+    for (const x of gridPositions(gridMinX, gridMaxX, gridSpacing)) {
       const start = metersToMapCoords(x, gridMinY, gpsOrigin);
       const end = metersToMapCoords(x, gridMaxY, gpsOrigin);
       features.push({
@@ -92,7 +110,7 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
     }
 
     // Horizontal lines (constant Y)
-    for (let y = gridMinY; y <= gridMaxY; y += gridSpacing) {
+    for (const y of gridPositions(gridMinY, gridMaxY, gridSpacing)) {
       const start = metersToMapCoords(gridMinX, y, gpsOrigin);
       const end = metersToMapCoords(gridMaxX, y, gpsOrigin);
       features.push({

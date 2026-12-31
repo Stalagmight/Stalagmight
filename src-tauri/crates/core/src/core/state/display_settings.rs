@@ -7,6 +7,7 @@
 use anyhow::Result;
 use std::collections::HashMap;
 
+use super::display_store::DisplayStore;
 use super::AppState;
 
 impl AppState {
@@ -20,20 +21,27 @@ impl AppState {
         }))
     }
 
+    /// Validate the complete encoded payload, including escaping and store
+    /// metadata, before publishing a change to the worker or the UI.
+    fn update_display_setting(&self, key: &str, value: &str) -> Result<bool> {
+        self.with_file(|file| {
+            if file.display_settings.get(key).map(String::as_str) == Some(value) {
+                return Ok(false);
+            }
+            let mut next = file.display_settings.clone();
+            next.insert(key.to_owned(), value.to_owned());
+            DisplayStore::encode(&next).map_err(anyhow::Error::msg)?;
+            file.display_settings = next;
+            file.display_seq = file.display_seq.saturating_add(1);
+            Ok(!file.display_keys.is_empty())
+        })
+    }
+
     /// Set one display setting and persist it immediately to the per-project
     /// app-data store (without touching `.stalx` or marking the project
     /// unsaved). A new project keeps preferences in memory until its first save.
     pub fn save_display_setting(&self, key: &str, value: &str) -> Result<()> {
-        let changed = self.with_file(|file| {
-            if file.display_settings.get(key).map(String::as_str) == Some(value) {
-                return false;
-            }
-            file.display_settings
-                .insert(key.to_string(), value.to_string());
-            file.display_seq = file.display_seq.saturating_add(1);
-            true
-        });
-        if changed {
+        if self.update_display_setting(key, value)? {
             self.display_persist
                 .flush_now()
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -46,16 +54,7 @@ impl AppState {
     /// IPC command so rapid display toggles coalesce into one atomic write
     /// without blocking the UI thread or touching `.stalx`).
     pub fn save_display_setting_coalesced(&self, key: &str, value: &str) -> Result<()> {
-        let should_schedule = self.with_file(|file| {
-            if file.display_settings.get(key).map(String::as_str) == Some(value) {
-                return false;
-            }
-            file.display_settings
-                .insert(key.to_string(), value.to_string());
-            file.display_seq = file.display_seq.saturating_add(1);
-            !file.display_keys.is_empty()
-        });
-        if should_schedule && !self.display_persist.schedule() {
+        if self.update_display_setting(key, value)? && !self.display_persist.schedule() {
             if let Err(err) = self.display_persist.flush_now() {
                 tracing::warn!(
                     error = %err,

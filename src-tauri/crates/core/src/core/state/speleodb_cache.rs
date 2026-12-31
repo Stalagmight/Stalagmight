@@ -212,7 +212,9 @@ impl AppState {
             CacheFile::Absent | CacheFile::Unreadable => (None, BTreeMap::new()),
         };
         let keys = DisplayKeys::for_project(id.as_deref(), Some(dest));
-        self.display_store.load(&keys).unwrap_or(fallback)
+        self.display_store
+            .load_with_legacy_fallback(&keys, &fallback)
+            .0
     }
 }
 
@@ -625,14 +627,14 @@ mod tests {
         let temp = tempfile::TempDir::new().expect("temp");
         let dest = temp.path().join("project.stalx");
         write_v2(&dest, "Local", Some(&fixture_link("http://x/", false)));
-        set_display(&dest, "show_station_names", "true");
+        set_display(&dest, "showStationNames", "true");
         let native = temp.path().join("download.stalx");
         write_v2(
             &native,
             "Server Copy",
             Some(&fixture_link("http://x/", false)),
         );
-        set_display(&native, "show_station_names", "false");
+        set_display(&native, "showStationNames", "false");
         set_display(&native, "pushers_view", "1");
         let state = AppState::new().expect("state");
 
@@ -651,7 +653,7 @@ mod tests {
         assert!(state.open_project(dest.clone()).success, "open installed");
         let display = state.load_display_settings().expect("display");
         assert_eq!(
-            display.get("show_station_names").map(String::as_str),
+            display.get("showStationNames").map(String::as_str),
             Some("true")
         );
         assert!(
@@ -745,14 +747,14 @@ mod tests {
         );
         let linked = temp.path().join("linked.stalx");
         write_v2(&linked, "Linked", Some(&fixture_link("http://x/", true)));
-        set_display(&linked, "view", "kept");
+        set_display(&linked, "gridSpacing", "25");
         let CacheFile::Read { link, display, .. } = read_cache_file(&linked) else {
             panic!("a version 2 copy reads");
         };
         let link = link.expect("linked");
         assert!(link.has_unpushed_edits);
         assert_eq!(link.project_id, ID);
-        assert_eq!(display.get("view").map(String::as_str), Some("kept"));
+        assert_eq!(display.get("gridSpacing").map(String::as_str), Some("25"));
     }
 
     /// A whole legacy cache copy as 0.6.0 left it: linked and dirty, with two view

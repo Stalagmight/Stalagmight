@@ -400,6 +400,14 @@ impl FileState {
         sync.last_verify_at = parse_time(link.last_verify_at.as_ref());
     }
 
+    /// Keep a recoverable copy until the local store has accepted the seed.
+    pub(super) fn preserve_display_for_save(&self, extras: &mut Extras) {
+        extras.local.keep_legacy_display = self.display_needs_seed;
+        if self.display_needs_seed {
+            extras.local.display.clone_from(&self.display_settings);
+        }
+    }
+
     pub(crate) fn display_settings(&self) -> &BTreeMap<String, String> {
         &self.display_settings
     }
@@ -910,6 +918,7 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.display_persist.retry_seed();
         let extras = {
             let file = self
                 .file
@@ -918,6 +927,7 @@ impl AppState {
             let mut extras = on_disk.extras;
             extras.speleodb.clone_from(&file.extras.speleodb);
             extras.local = file.extras.local.clone();
+            file.preserve_display_for_save(&mut extras);
             extras.generator = super::project_io::generator();
             extras
         };

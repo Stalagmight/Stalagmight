@@ -301,8 +301,10 @@ fn write_strip(
             state.display_persist.seed_if_needed(&mut file);
         }
         Strip::Legacy { project, mut file } => {
-            let bytes = stalx_v2::encode(&project, &file.extras, Mode::Normal)
-                .map_err(|e| e.to_string())?;
+            let mut extras = file.extras.clone();
+            file.preserve_display_for_save(&mut extras);
+            let bytes =
+                stalx_v2::encode(&project, &extras, Mode::Normal).map_err(|e| e.to_string())?;
             // The original is made whole and kept in the backups folder first,
             // as the upgrading save does (`legacy_upgrade`), and the dive-plan
             // pins and the conversion notice follow as after that save.

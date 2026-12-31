@@ -1246,7 +1246,7 @@ mod tests {
                 &extras_for(Some(&old_link)),
             );
             write_v2(&dest, "Previous", Some(&link()));
-            set_display(&dest, "test_view", "local");
+            set_display(&dest, "gridSpacing", "25");
             let state = AppState::new().expect("state");
             state
                 .install_linked_download_with_limits(
@@ -1269,10 +1269,10 @@ mod tests {
             assert!(state.open_project(dest.clone()).success);
             assert_eq!(
                 state
-                    .get_display_setting("test_view")
+                    .get_display_setting("gridSpacing")
                     .expect("display")
                     .as_deref(),
-                Some("local")
+                Some("25")
             );
         });
     }

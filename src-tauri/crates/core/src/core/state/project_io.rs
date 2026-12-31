@@ -447,10 +447,7 @@ impl AppState {
         };
         let encoded_dirty_seq = file.dirty_seq;
         let mut extras = file.extras.clone();
-        if file.display_needs_seed {
-            extras.local.keep_legacy_display = true;
-            extras.local.display = file.persisted_display.clone();
-        }
+        file.preserve_display_for_save(&mut extras);
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();

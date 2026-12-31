@@ -353,7 +353,7 @@ fn local_and_history_are_lenient() {
         .unwrap();
     let text = base.replacen(
         "\"local\":{",
-        "\"local\":{\"zz\":1,\"display\":{\"bad\":5,\"grid\":true},",
+        "\"local\":{\"zz\":1,\"display\":{\"showShots\":5,\"showGrid\":true},",
         1,
     );
     let decoded = open(&text).unwrap();
@@ -364,9 +364,14 @@ fn local_and_history_are_lenient() {
         .filter(|n| matches!(n, DecodeNote::LocalDropped { .. }))
         .collect();
     assert_eq!(dropped.len(), 1, "{:?}", decoded.notes);
-    assert!(!decoded.extras.local.display.contains_key("bad"));
+    assert!(!decoded.extras.local.display.contains_key("showShots"));
     assert_eq!(
-        decoded.extras.local.display.get("grid").map(String::as_str),
+        decoded
+            .extras
+            .local
+            .display
+            .get("showGrid")
+            .map(String::as_str),
         Some("true")
     );
     assert_eq!(

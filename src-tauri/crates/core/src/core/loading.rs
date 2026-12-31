@@ -516,7 +516,7 @@ impl DisplaySettings {
             grid_spacing: map
                 .get("gridSpacing")
                 .and_then(|s| s.parse::<f64>().ok())
-                .filter(|value| value.is_finite() && *value > 0.0)
+                .filter(|value| (0.1..=10_000.0).contains(value))
                 .unwrap_or(10.0),
             geometry_mode: map
                 .get("geometryMode")
@@ -1159,7 +1159,16 @@ mod tests {
 
     #[test]
     fn grid_spacing_requires_a_finite_positive_value() {
-        for value in ["NaN", "Infinity", "-1", "0", "1e999"] {
+        for spacing in [0.1_f64, 10_000.0] {
+            let map = HashMap::from([("gridSpacing".to_string(), spacing.to_string())]);
+            assert_eq!(
+                DisplaySettings::from_stored(&map).grid_spacing.to_bits(),
+                spacing.to_bits()
+            );
+        }
+        for value in [
+            "NaN", "Infinity", "-1", "0", "1e999", "1e-20", "1e-9", "0.05", "100000",
+        ] {
             let map = HashMap::from([("gridSpacing".to_string(), value.to_string())]);
             let settings = DisplaySettings::from_stored(&map);
             assert_eq!(

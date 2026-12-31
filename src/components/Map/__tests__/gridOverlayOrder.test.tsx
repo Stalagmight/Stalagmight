@@ -88,6 +88,30 @@ afterEach(() => {
   useUIStore.setState(priorDisplay);
 });
 
+describe('GridOverlay spacing and bounds', () => {
+  function gridLines(spacing: number, stations: Station[]) {
+    useProjectStore.setState({ stations });
+    useUIStore.setState({ gridSpacing: spacing });
+    const { map } = makeMap([]);
+    render(<GridOverlay map={map} gpsOrigin={null} />);
+    const source = vi.mocked(map.addSource).mock.calls[0]![1] as { data: GeoJSON.FeatureCollection };
+    return source.data.features;
+  }
+
+  it.each([NaN, Infinity, -1, 0, 1e-20, 1e-9, 0.05, 100000])('ignores invalid spacing %s', (spacing) => {
+    expect(gridLines(spacing, [makeStation(0, 0, 0)])).toHaveLength(0);
+  });
+
+  it('stops when the spacing cannot advance either coordinate', () => {
+    expect(gridLines(1, [makeStation(0, 1e20, 1e20)])).toHaveLength(2);
+  });
+
+  it('bounds the number of grid lines even for a very wide survey', () => {
+    const lines = gridLines(0.1, [makeStation(0, 0, 0), makeStation(1, 1e8, 1e8)]);
+    expect(lines).toHaveLength(20_000);
+  });
+});
+
 describe('GridOverlay layer anchoring', () => {
   it('goes below the bottom-most survey layer, not on top of the survey', () => {
     // initializeLayers adds the ghost shot hitbox first, so anchoring there puts

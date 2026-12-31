@@ -343,8 +343,13 @@ fn a_read_only_earlier_revision_opens_without_its_history_or_a_save_promise() {
             prepared.project.id.as_deref(),
             Some(&source),
         );
-        let opened =
-            prepared.into_opened(source, fingerprint, keys, std::collections::BTreeMap::new());
+        let opened = prepared.into_opened(
+            source,
+            fingerprint,
+            keys,
+            std::collections::BTreeMap::new(),
+            false,
+        );
         assert!(opened.history.is_empty(), "{:?}", opened.history);
         assert_eq!(
             opened.history_dropped,

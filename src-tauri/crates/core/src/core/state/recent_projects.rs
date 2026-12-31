@@ -866,11 +866,12 @@ impl AppState {
         };
         let mut project = opened.project;
         name.clone_into(&mut project.name);
-        let extras = &mut opened.file.extras;
+        let mut extras = opened.file.extras.clone();
+        opened.file.preserve_display_for_save(&mut extras);
         extras.generator = generator();
         // The legacy history is dropped by the conversion (plan 7.2.8).
         extras.history = History::default();
-        let bytes = match encode(&project, extras, Mode::Normal) {
+        let bytes = match encode(&project, &extras, Mode::Normal) {
             Ok(bytes) => bytes,
             Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
         };

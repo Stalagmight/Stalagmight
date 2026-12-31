@@ -1643,3 +1643,102 @@ fn unavailable_app_data_does_not_acknowledge_a_seed_or_a_toggle() {
     assert_eq!(stored["gridSpacing"], "30");
     assert_eq!(stored["showGrid"], "true");
 }
+
+#[test]
+fn unknown_legacy_display_padding_cannot_block_a_real_toggle() {
+    use super::stalx_fixtures::set_display;
+    for spare in [8, 48] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        let project = simple_survey("Padded");
+        let path = write_v2(dir.path(), "padded.stalx", &project, &Extras::default());
+        set_display(&path, "gridSpacing", "25");
+        set_display(
+            &path,
+            "_pad",
+            &"x".repeat(stalx_v2::MAX_DISPLAY_FILE_BYTES as usize - spare),
+        );
+        let state = open_with_store(&path, &store);
+        let keys = DisplayKeys::for_project(project.id.as_deref(), Some(&path));
+        assert_eq!(state.get_display_setting("_pad").unwrap(), None);
+        state.save_display_setting("showGrid", "true").unwrap();
+        let stored = state.display_store.load(&keys).unwrap();
+        assert_eq!(stored["gridSpacing"], "25");
+        assert_eq!(stored["showGrid"], "true");
+        assert!(!stored.contains_key("_pad"));
+    }
+}
+
+#[test]
+fn both_display_update_paths_refuse_oversize_changes_before_mutating_memory() {
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    let path = write_v2(
+        dir.path(),
+        "size.stalx",
+        &simple_survey("Size"),
+        &Extras::default(),
+    );
+    let state = open_with_store(&path, &store);
+    state.save_display_setting("gridSpacing", "25").unwrap();
+    let before = state.load_display_settings().unwrap();
+    let seq = state.with_file(|f| f.display_seq);
+    let huge = "\n".repeat(stalx_v2::MAX_DISPLAY_FILE_BYTES as usize / 2 - 16);
+    assert!(state.save_display_setting("hiddenSections", &huge).is_err());
+    assert!(state
+        .save_display_setting_coalesced("hiddenSections", &huge)
+        .is_err());
+    assert_eq!(state.load_display_settings().unwrap(), before);
+    assert_eq!(state.with_file(|f| f.display_seq), seq);
+    state.save_display_setting("showGrid", "true").unwrap();
+    assert_eq!(read_stored_display(&path, &store)["showGrid"], "true");
+}
+
+#[test]
+fn an_in_place_download_retries_a_failed_display_seed_on_save() {
+    use super::speleodb_cache::{InheritedUndo, OpenProjectToken};
+    use super::stalx_fixtures::{extras_for, fixture_link, set_display};
+
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    std::fs::write(&store, "blocked").unwrap();
+    let link = fixture_link("https://example.invalid", false);
+    let outgoing = simple_survey("Outgoing");
+    let incoming = simple_survey("Incoming");
+    assert_ne!(outgoing.id, incoming.id);
+    let path = write_v2(
+        dir.path(),
+        "managed.stalx",
+        &outgoing,
+        &extras_for(Some(&link)),
+    );
+    set_display(&path, "gridSpacing", "25");
+    let state = open_with_store(&path, &store);
+    let source = write_v2(dir.path(), "download.stalx", &incoming, &Extras::default());
+    let prepared = state
+        .prepare_download(
+            &source,
+            link,
+            InheritedUndo::Drop,
+            &DecodeOptions::default(),
+        )
+        .unwrap();
+    let consent = OpenProjectToken {
+        generation: state.speleodb_session_generation(),
+        revision: state.current_revision(),
+        dirty_seq: state.with_file(|file| file.dirty_seq),
+    };
+    state
+        .open_project_download(prepared, path, consent, false)
+        .unwrap();
+    assert!(state.with_file(|f| f.display_needs_seed));
+    std::fs::remove_file(&store).unwrap();
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    assert!(!state.with_file(|f| f.display_needs_seed));
+    let target = DisplayKeys::for_project(incoming.id.as_deref(), None);
+    assert_eq!(
+        state.display_store.load(&target).unwrap()["gridSpacing"],
+        "25"
+    );
+}
