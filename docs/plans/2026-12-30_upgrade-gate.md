@@ -1,6 +1,6 @@
 # Ask before upgrading an older-format project
 
-Issue: #970. Status: design, decisions 1-5 made, open questions below. Code
+Issue: #970. Status: design, decisions 1-6 made, open questions below. Code
 references are to `release/0.6.0` at `36d1409ce`.
 
 ## Problem
@@ -25,6 +25,10 @@ says so.
    SpeleoDB opens read-only, with the reason, until SpeleoDB accepts version 2.
 5. **Ask on every open.** "Keep read-only" is not remembered; the read-only
    banner keeps an Upgrade button. No per-file state is stored.
+6. **Earlier 0.6 files get a notice, not a prompt.** A version 2 file from an
+   earlier 0.6 build (`upgrade_pending`, `project_load.rs:350`) stays editable;
+   after its first save a notice says it was upgraded and that earlier 0.6
+   builds can't open it. 0.5 can't open it either way.
 
 ## Behaviour by case
 
@@ -34,7 +38,7 @@ file opened                         opens as      prompt
 older format, clean conversion      read-only     Upgrade / Keep read-only
 older format, unexplained mismatch  read-only     what differs; "Upgrade anyway"
 older format, linked to SpeleoDB    read-only     why it waits; no Upgrade button
-version 2, earlier 0.6 build        (open Q2)
+version 2, earlier 0.6 build        editable      notice after the first save
 version 2, newer Stalagmight        read-only     unchanged
 ```
 
@@ -85,10 +89,6 @@ reading each test.
 
 ## Open questions
 
-- **Q2: earlier 0.6 version 2 files.** A version 2 file from an earlier 0.6
-  build is upgraded to kept stations silently today (`upgrade_pending`,
-  `project_load.rs:350`). 0.5 can't open it either way, so the case for asking
-  is weaker. Same prompt, a notice only, or unchanged?
 - **Q3: when to keep the original.** Keep it at Upgrade, so the prompt and the
   notice can show the exact file, or at first save, as today.
 - **Q4: the SpeleoDB signal.** The client has no server-version or format
