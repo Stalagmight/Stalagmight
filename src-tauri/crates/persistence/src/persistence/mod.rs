@@ -96,3 +96,39 @@ fn open_regular_with(
     let metadata = check(file.metadata()?)?;
     Ok((file, metadata))
 }
+
+/// Open an existing directory without following a final symlink and tighten its
+/// Unix permissions to 0o700 through the open handle (`fchmod`).
+pub fn ensure_private_dir_handle(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY);
+        let dir = options.open(path)?;
+        let meta = dir.metadata()?;
+        if !meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is not a private directory", path.display()),
+            ));
+        }
+        if meta.permissions().mode() & 0o777 != 0o700 {
+            dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        let meta = std::fs::symlink_metadata(path)?;
+        if !meta.is_dir() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("{} is not a private directory", path.display()),
+            ));
+        }
+        Ok(())
+    }
+}

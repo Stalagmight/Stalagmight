@@ -586,9 +586,10 @@ fn stage(dir: &Path, stem: &str, original: &Original, state: Staged) -> Option<P
     let backups = upgrade_backup_dir()?;
     std::fs::create_dir_all(&backups).ok()?;
     let prefix = super::project_io::upgrade_backup_prefix(&destination);
+    let pid = std::process::id();
     let kept = backups.join(format!("{prefix}{STAMP}.pre-v2.stalx"));
-    let partial = backups.join(format!(".{prefix}{STAMP}.pre-v2.stalx.partial"));
-    let staged_copy = dir.join(format!(".{stem}.stalx.settled-1-0"));
+    let partial = backups.join(format!(".{prefix}{STAMP}.pre-v2.stalx.{pid}.partial"));
+    let staged_copy = dir.join(format!(".{stem}.stalx.settled-{pid}-0"));
     let temp = stalx_v2::temp_path(&destination);
     let half = |bytes: &[u8]| bytes[..bytes.len() / 2].to_vec();
     let settled = &original.settled;
@@ -1460,7 +1461,7 @@ fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
     for long_stem in ["a".repeat(240), "é".repeat(120), stem_a, "🌊".repeat(60)] {
         let p = dir.path().join(format!("{long_stem}.stalx"));
         let prefix = super::project_io::upgrade_backup_prefix(&p);
-        let staged_name = format!(".{prefix}{sample_stamp}.pre-v2.stalx.partial");
+        let staged_name = format!(".{prefix}{sample_stamp}.pre-v2.stalx.{}.partial", u32::MAX);
         assert!(
             staged_name.len() <= 255,
             "staged name is {} bytes (> 255): {staged_name}",
@@ -1907,4 +1908,142 @@ fn upgrade_v2_overwrite_refuses_symlink_without_copying_target_into_backups() {
         kept_originals(&stem).is_empty(),
         "target bytes must not be copied into backups/"
     );
+}
+
+#[test]
+fn cleanly_closed_wal_legacy_open_recents_and_save_never_trips_externally_modified() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("clean-wal-recents");
+    let path = dir.path().join(format!("{stem}.stalx"));
+    write_legacy(&path, &mut Rng::new(19), "CleanWal");
+    {
+        let conn = Connection::open(&path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        conn.close().unwrap();
+    }
+    let wal = sidecar_path(&path, "-wal");
+    let shm = sidecar_path(&path, "-shm");
+    assert!(!wal.exists());
+    assert!(!shm.exists());
+
+    let state = open_fresh(&path).unwrap();
+    let recents = state.get_recent_projects();
+    assert!(
+        recents.iter().any(|r| r.file_path == path),
+        "opened WAL legacy project must appear in recents: {recents:?}"
+    );
+    assert!(
+        !wal.exists() && !shm.exists(),
+        "get_recent_projects must not leave -wal or -shm beside the file"
+    );
+
+    // Also simulate a read-only external SQLite probe dropping an empty 0-byte
+    // `-wal` and `-shm` after open: save must still succeed without a false
+    // EXTERNALLY_MODIFIED conflict and clean up the empty sidecars.
+    std::fs::write(&wal, b"").unwrap();
+    std::fs::write(&shm, vec![0u8; 32 * 1024]).unwrap();
+
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    assert_eq!(stalx_v2::sniff(&std::fs::read(&path).unwrap()), Format::V2);
+    assert!(!wal.exists() && !shm.exists());
+    forget_backups(&stem);
+}
+
+#[cfg(unix)]
+#[test]
+fn create_private_dir_rejects_untrusted_symlink_to_cache_subpaths_and_parent_traversal() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _config = isolated_config();
+    let root_temp = TempDir::new().unwrap();
+    let cache_root = root_temp.path().join("cache");
+    std::fs::create_dir(&cache_root).unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(&cache_root);
+
+    let sym_to_cache = root_temp.path().join("symlink-to-cache");
+    std::os::unix::fs::symlink(&cache_root, &sym_to_cache).unwrap();
+
+    assert!(super::project_io::create_private_dir(&sym_to_cache.join("sub/nested")).is_err());
+    assert!(
+        !cache_root.join("sub").exists(),
+        "untrusted symlink into cache must not create nested subdirs inside cache"
+    );
+
+    let outside = root_temp.path().join("outside");
+    assert!(super::project_io::create_private_dir(&sym_to_cache.join("../outside")).is_err());
+    assert!(
+        !outside.exists(),
+        "parent traversal through symlink must not create outside dir"
+    );
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(super::project_io::create_private_dir(&sym_to_cache.join("../outside")).is_err());
+    assert_eq!(
+        std::fs::symlink_metadata(&outside)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+}
+
+#[test]
+fn remove_leftovers_keeps_other_live_pid_and_recent_partial_files_untouched() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("leftovers-guard");
+    let path = dir.path().join(format!("{stem}.stalx"));
+    write_legacy(&path, &mut Rng::new(23), "LeftoverGuard");
+
+    let backups = upgrade_backup_dir().unwrap();
+    std::fs::create_dir_all(&backups).unwrap();
+    let prefix = super::project_io::upgrade_backup_prefix(&path);
+    let my_pid = std::process::id();
+    let other_pid = if my_pid == 1 { 2 } else { 1 };
+
+    let own_settled = dir.path().join(format!(".{stem}.stalx.settled-{my_pid}-0"));
+    let other_settled = dir
+        .path()
+        .join(format!(".{stem}.stalx.settled-{other_pid}-0"));
+    let own_partial = backups.join(format!(".{prefix}{STAMP}.pre-v2.stalx.{my_pid}.partial"));
+    let other_partial = backups.join(format!(".{prefix}{STAMP}.pre-v2.stalx.{other_pid}.partial"));
+    let legacy_recent_partial = backups.join(format!(".{prefix}{STAMP}.pre-v2.stalx.partial"));
+    for file in [
+        &own_settled,
+        &other_settled,
+        &own_partial,
+        &other_partial,
+        &legacy_recent_partial,
+    ] {
+        std::fs::write(file, b"staged").unwrap();
+    }
+
+    let state = open_fresh(&path).unwrap();
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+
+    assert!(!own_settled.exists(), "own PID settled file must be reaped");
+    assert!(!own_partial.exists(), "own PID partial file must be reaped");
+    assert!(
+        other_settled.exists(),
+        "other PID recent settled file must not be unlinked"
+    );
+    assert!(
+        other_partial.exists(),
+        "other PID recent partial file must not be unlinked"
+    );
+    assert!(
+        legacy_recent_partial.exists(),
+        "recent PID-less partial file must not be unlinked"
+    );
+    for file in [&other_settled, &other_partial, &legacy_recent_partial] {
+        let _ = std::fs::remove_file(file);
+    }
+    forget_backups(&stem);
 }

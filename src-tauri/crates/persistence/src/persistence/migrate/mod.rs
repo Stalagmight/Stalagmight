@@ -115,7 +115,7 @@ use std::path::Path;
 use stalagmight_legacy::{LegacySurvey, OpenOptions};
 
 /// The frozen reader's refusal (re-exported so the app can say why).
-pub use stalagmight_legacy::LegacyError;
+pub use stalagmight_legacy::{GapPieceRange, LegacyError};
 
 use crate::models::config::ClosureAdjustmentConfig;
 use crate::models::survey::{Project, Violation};
@@ -192,6 +192,8 @@ pub struct LegacyParity {
     pub counter_parity_shots: BTreeSet<String>,
     /// Shot uuids renamed during legacy load or migration, keyed by `(line_id, old_uuid)`.
     pub renamed_shot_uuids: BTreeMap<(LineId, String), String>,
+    /// Surviving shot runs for each gap-repaired original line id.
+    pub rebased_lines: BTreeMap<LineId, Vec<GapPieceRange>>,
 }
 
 /// Why a legacy project could not be migrated.
@@ -424,6 +426,7 @@ pub fn migrate(
                 })
                 .collect(),
             renamed_shot_uuids,
+            rebased_lines: legacy.load.rebased_lines.clone(),
         },
     };
 
@@ -566,8 +569,12 @@ pub fn legacy_header_with(
 
     let mut file = std::fs::File::open(path)?;
     let mut total_bytes = file.metadata()?.len();
+    let mut wal_exists = false;
     for suffix in ["-wal", "-journal"] {
         let sidecar = sidecar_path(path, suffix);
+        if suffix == "-wal" && std::fs::symlink_metadata(&sidecar).is_ok() {
+            wal_exists = true;
+        }
         if let Ok(meta) = std::fs::metadata(&sidecar) {
             if meta.is_file() {
                 total_bytes = total_bytes.saturating_add(meta.len());
@@ -579,14 +586,18 @@ pub fn legacy_header_with(
             max: opts.max_file_bytes,
         });
     }
-    let mut magic = [0u8; 16];
-    file.read_exact(&mut magic).map_err(|e| match e.kind() {
-        std::io::ErrorKind::UnexpectedEof => LegacyError::NotSqlite,
-        _ => LegacyError::Io(e),
-    })?;
-    if magic.as_slice() != SQLITE_MAGIC {
+    let mut db_header = [0u8; 20];
+    let mut read_len = 0usize;
+    while read_len < db_header.len() {
+        match file.read(&mut db_header[read_len..])? {
+            0 => break,
+            n => read_len += n,
+        }
+    }
+    if read_len < SQLITE_MAGIC.len() || &db_header[..SQLITE_MAGIC.len()] != SQLITE_MAGIC {
         return Err(LegacyError::NotSqlite);
     }
+    let is_wal_mode = read_len >= 20 && (db_header[18] == 2 || db_header[19] == 2);
 
     let expires = Instant::now().checked_add(opts.sqlite_deadline);
     let check_deadline = || -> Result<(), LegacyError> {
@@ -597,9 +608,33 @@ pub fn legacy_header_with(
         }
         Ok(())
     };
+    check_deadline()?;
     let sql = legacy_header_sql_error;
 
-    let conn = open_legacy_header_connection(path, opts, expires)?;
+    // Declare before `conn` so the SQLite connection closes before the temp
+    // directory is removed. Copying WAL-mode databases avoids SQLite creating
+    // empty `-wal`/`-shm` sidecars in the user's directory during a probe.
+    let _private_copy;
+    let open_path = if is_wal_mode || wal_exists {
+        let copy = super::legacy_copy::PrivateCopy::of_survey_bounded(path, opts.max_file_bytes)
+            .map_err(|msg| {
+                if msg.contains("file limit") || msg.contains("is larger than") {
+                    LegacyError::TooLarge {
+                        max: opts.max_file_bytes,
+                    }
+                } else {
+                    LegacyError::Corrupt(msg)
+                }
+            })?;
+        let copy_path = copy.path();
+        _private_copy = Some(copy);
+        copy_path
+    } else {
+        _private_copy = None;
+        path.to_path_buf()
+    };
+
+    let conn = open_legacy_header_connection(&open_path, opts, expires)?;
     if let Some(refused) =
         stalagmight_legacy::persistence::refused_schema_object(&conn).map_err(sql)?
     {

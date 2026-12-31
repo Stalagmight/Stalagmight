@@ -794,3 +794,60 @@ fn closed_rename_and_rename_back_on_unwound_linked_copy_keeps_state_consistent()
         assert_eq!(sync2.base_survey.as_deref(), Some(base_digest.as_str()));
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn closed_v2_rename_through_unix_symlink_to_cache_updates_canonical_cache_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let cache_root = dir.path().join("cache");
+        let project_dir = cache_root.join(ID);
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _cache = super::speleodb_local_state::TestCacheRoot::set(&cache_root);
+
+        let cached = project_dir.join("project.stalx");
+        let link = super::stalx_fixtures::fixture_link("https://sdb.example/", false);
+        super::stalx_fixtures::write_v2(&cached, "Original Cached", Some(&link));
+        std::fs::set_permissions(&cached, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let alias = outside.join("linked-alias.stalx");
+        std::os::unix::fs::symlink(&cached, &alias).unwrap();
+
+        let state = AppState::new().unwrap();
+        let renamed =
+            state.set_project_name_for_path(alias.clone(), "Renamed Cached V2".to_string());
+        assert!(renamed.success, "{:?}", renamed.error);
+
+        assert!(
+            std::fs::symlink_metadata(&alias)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "outside symlink must remain a symlink rather than materializing a second linked copy"
+        );
+        let decoded = super::stalx_fixtures::decoded(&cached);
+        assert_eq!(decoded.project.name, "Renamed Cached V2");
+        assert_eq!(
+            std::fs::symlink_metadata(&cached)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&project_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+    });
+}

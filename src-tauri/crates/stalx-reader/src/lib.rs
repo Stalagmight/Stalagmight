@@ -618,6 +618,7 @@ struct LoadedCounts {
     shots: usize,
     station_merges: usize,
     loop_closures: usize,
+    cave_section_lines: usize,
 }
 
 /// Refuse a loaded survey over the caps, before the steps that scale with it.
@@ -634,6 +635,11 @@ fn check_counts(counts: &LoadedCounts, limits: CountLimits) -> Result<(), ReadEr
             Limit::LoopClosures,
             counts.loop_closures,
             limits.loop_closures,
+        ),
+        (
+            Limit::CaveSectionLines,
+            counts.cave_section_lines,
+            limits.cave_section_lines,
         ),
     ] {
         if count > max {

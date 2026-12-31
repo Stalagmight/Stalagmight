@@ -109,6 +109,7 @@ pub use error::LegacyError;
 pub use open::{
     open_bytes, open_path, OpenOptions, DEFAULT_MAX_FILE_BYTES, SUPPORTED_SCHEMA_VERSION,
 };
+pub use persistence::legacy_gaps::{DroppedReferences, GapPieceRange};
 pub use survey::{
     positions_of, HistoryPresence, LegacyExtras, LegacySurvey, LoadReport, Positions, Slot,
 };

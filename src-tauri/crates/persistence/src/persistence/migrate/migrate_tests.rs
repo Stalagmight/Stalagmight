@@ -1814,3 +1814,29 @@ fn legacy_header_limits_unindexed_fixes_before_sorting() {
     assert!(read(1).unwrap_err().to_string().contains("exceeds"));
     assert_eq!(read(2).unwrap().summary.unwrap().center, Some([-87., 21.]));
 }
+
+#[test]
+fn legacy_header_on_cleanly_closed_wal_db_leaves_no_sidecars() {
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 10.0), (90.0, 12.0)]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("clean-wal.stalx");
+    std::fs::write(&path, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        conn.close().unwrap();
+    }
+    let wal = super::sidecar_path(&path, "-wal");
+    let shm = super::sidecar_path(&path, "-shm");
+    assert!(!wal.exists(), "cleanly closed WAL DB should have no -wal");
+    assert!(!shm.exists(), "cleanly closed WAL DB should have no -shm");
+
+    let header = super::legacy_header(&path).unwrap();
+    assert_eq!(header.summary.as_ref().unwrap().lines, 1);
+    assert!(!wal.exists(), "legacy_header must not create -wal");
+    assert!(!shm.exists(), "legacy_header must not create -shm");
+}

@@ -399,18 +399,17 @@ impl<'p> Resolver<'p> {
     }
 
     /// Where the shot a stored uuid names is now, in whichever line holds it:
-    /// a line-specific remap from legacy migration first, else the stored id
-    /// (preferring a derived replacement on `line_id` before another line's
-    /// shot), else the derived replacement a uniqueness heal gave that shot.
+    /// an explicit line-specific remap from legacy migration is authoritative
+    /// (if that reminted shot was deleted, return `None` instead of falling
+    /// back to another line's copy of `uuid`); otherwise prefer `line_id`,
+    /// then a deterministic reminted id, then the stored uuid.
     fn locate(&self, line_id: LineId, uuid: &str) -> Option<ShotLocation> {
         let index = self.project.shot_uuids();
         if let Some(remapped) = self
             .legacy
             .and_then(|legacy| legacy.renamed_shot_uuids.get(&(line_id, uuid.to_owned())))
         {
-            if let Some(loc) = index.get(remapped) {
-                return Some(loc);
-            }
+            return index.get(remapped);
         }
         if let Some(loc) = index.get(uuid) {
             if loc.line == line_id {
@@ -632,22 +631,61 @@ impl<'p> Resolver<'p> {
         stored != parity
     }
 
-    /// A pre-#24 key (module docs, rule 3): exactly the station 0.6.0 resolved it to, in
-    /// whichever line holds its shot now, shown on the key's line when the station is on it.
+    /// A legacy station key (module docs, rule 3): exactly the station 0.6.0 resolved it to, in
+    /// whichever line holds its shot now, remapping positional and start keys across any
+    /// gap-repaired pieces of the line while `legacy_parity` is present.
     fn place_key(&self, key: &StationKey) -> Option<StationRef> {
-        let (station, holder) = match &key.anchor {
-            StationAnchor::LineStart => (self.project.line(key.line_id)?.start, None),
+        let rebased = self
+            .legacy
+            .and_then(|legacy| legacy.rebased_lines.get(&key.line_id));
+        let (station, preferred, fallback) = match &key.anchor {
+            StationAnchor::LineStart => {
+                if let Some(pieces) = rebased {
+                    let piece = pieces
+                        .iter()
+                        .find(|p| p.first_shot <= 0 && 0 <= p.last_shot)?;
+                    let index = u32::try_from(0_i64.checked_sub(piece.first_shot)?).ok()?;
+                    let station = self
+                        .project
+                        .station_at(StationRef::new(piece.piece_line_id, index))?;
+                    (station, Some(piece.piece_line_id), Some(key.line_id))
+                } else {
+                    (
+                        self.project.line(key.line_id)?.start,
+                        Some(key.line_id),
+                        None,
+                    )
+                }
+            }
             StationAnchor::AfterShot(uuid) => {
                 let loc = self.locate(key.line_id, uuid)?;
                 let shot = self.project.line(loc.line)?.shots.get(loc.index)?;
-                (shot.to, Some(loc.line))
+                (shot.to, Some(key.line_id), Some(loc.line))
             }
-            StationAnchor::Index(i) => (
-                self.project.station_at(StationRef::new(key.line_id, *i))?,
-                None,
-            ),
+            StationAnchor::Index(i) => {
+                if let Some(pieces) = rebased {
+                    let orig = i64::from(*i);
+                    let piece = pieces.iter().find(|p| {
+                        orig >= p.first_shot
+                            && p.last_shot
+                                .checked_add(1)
+                                .is_some_and(|last_station| orig <= last_station)
+                    })?;
+                    let index = u32::try_from(orig.checked_sub(piece.first_shot)?).ok()?;
+                    let station = self
+                        .project
+                        .station_at(StationRef::new(piece.piece_line_id, index))?;
+                    (station, Some(piece.piece_line_id), Some(key.line_id))
+                } else {
+                    (
+                        self.project.station_at(StationRef::new(key.line_id, *i))?,
+                        Some(key.line_id),
+                        None,
+                    )
+                }
+            }
         };
-        self.slot_of(station, &[Some(key.line_id), holder])
+        self.slot_of(station, &[preferred, fallback])
     }
 
     /// Resolve a stored LIST of anchors, DROPPING any that no longer place (each counted into
@@ -1066,18 +1104,75 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
     })
 }
 
-pub(super) fn transfer_cache_plans(
+/// Classification of dive-plan errors during SpeleoDB cache replacement.
+pub(super) enum CachePlanError {
+    /// Ownership could not be read (corrupt, non-SQLite, or symlink `.plnx`).
+    Unreadable(String),
+    /// The `.plnx` was readable and owned, but upgrading or transferring failed.
+    UpgradeFailed(String),
+}
+
+pub(super) fn transfer_cache_plans_for_install(
     path: &Path,
     outgoing: &Project,
     parity: Option<&LegacyParity>,
     new_id: Option<&str>,
-) -> Result<Option<PlanUpgrade>, String> {
+) -> Result<Option<PlanUpgrade>, CachePlanError> {
     if parity.is_none() && outgoing.id.as_deref() == new_id {
         return Ok(None);
     }
     let ctx = PlnxContext::beside(path, outgoing);
-    upgrade_owned_plans(&ctx, outgoing, parity, new_id)
-        .map_err(|e| plans_not_opened(&ctx.path, "Could not update dive plans", &e))
+    upgrade_owned_plans_classified(
+        &ctx,
+        outgoing,
+        parity,
+        new_id,
+        "Could not update dive plans",
+    )
+}
+
+pub(super) fn upgrade_cache_plans_for_install(
+    stalx: &Path,
+    project: &Project,
+    parity: Option<&LegacyParity>,
+) -> Result<Option<PlanUpgrade>, CachePlanError> {
+    let Some(parity) = parity else {
+        return Ok(None);
+    };
+    let ctx = PlnxContext::beside(stalx, project);
+    upgrade_owned_plans_classified(
+        &ctx,
+        project,
+        Some(parity),
+        project.id.as_deref(),
+        "Could not upgrade dive plans",
+    )
+}
+
+fn upgrade_owned_plans_classified(
+    ctx: &PlnxContext,
+    project: &Project,
+    parity: Option<&LegacyParity>,
+    new_id: Option<&str>,
+    context: &str,
+) -> Result<Option<PlanUpgrade>, CachePlanError> {
+    let ownership = read_ownership(ctx)
+        .map_err(|e| CachePlanError::Unreadable(plans_not_opened(&ctx.path, context, &e)))?;
+    if ownership != Ownership::Owned {
+        return Ok(None);
+    }
+    let resolver = parity.map(|parity| Resolver::new(project, Some(parity)));
+    PlnxStore::upgrade_for_save(
+        &ctx.path,
+        &ctx.owner,
+        new_id,
+        DIVE_PLAN_SCHEMA_VERSION as i32,
+        |id, json| match &resolver {
+            Some(resolver) => upgrade_snapshot(resolver, id, json),
+            None => Ok(None),
+        },
+    )
+    .map_err(|e| CachePlanError::UpgradeFailed(plans_not_opened(&ctx.path, context, &e)))
 }
 
 fn upgrade_owned_plans(
@@ -1124,7 +1219,8 @@ fn upgrade_snapshot(
 }
 
 /// `p` with every 0.6.0 anchor that places (through `r`) replaced by the anchor of its
-/// station.
+/// station, and unresolved legacy anchors rewritten so clearing `legacy_parity` cannot
+/// silently rebind them to an unrelated shot or rebased station.
 fn reanchor_legacy(
     r: &Resolver<'_>,
     mut p: PersistedDivePlanSnapshot,
@@ -1135,6 +1231,40 @@ fn reanchor_legacy(
         }
         if let Some(fresh) = r.place(anchor).and_then(|s| to_anchor(r.project, Some(s))) {
             *anchor = fresh;
+            return;
+        }
+        let Some(legacy) = r.legacy else {
+            return;
+        };
+        match anchor {
+            StoredAnchor::Legacy(key) => match &mut key.anchor {
+                StationAnchor::AfterShot(stored_uuid) => {
+                    if let Some(reminted) = legacy
+                        .renamed_shot_uuids
+                        .get(&(key.line_id, stored_uuid.clone()))
+                    {
+                        *stored_uuid = reminted.clone();
+                    }
+                }
+                StationAnchor::LineStart | StationAnchor::Index(_)
+                    if legacy.rebased_lines.contains_key(&key.line_id) =>
+                {
+                    key.anchor = StationAnchor::Index(u32::MAX);
+                }
+                _ => {}
+            },
+            StoredAnchor::Pair(pair) => {
+                for slot in [&mut pair.a, &mut pair.b] {
+                    if let Some(stored_uuid) = slot.as_mut() {
+                        if let Some(reminted) = legacy
+                            .renamed_shot_uuids
+                            .get(&(pair.line_id, stored_uuid.clone()))
+                        {
+                            *stored_uuid = reminted.clone();
+                        }
+                    }
+                }
+            }
         }
     };
     p.origin.iter_mut().for_each(renew);

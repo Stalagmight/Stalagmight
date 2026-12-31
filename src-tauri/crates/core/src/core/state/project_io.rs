@@ -33,39 +33,64 @@ fn ensure_single_private_dir(path: &Path) -> std::io::Result<()> {
                 use std::os::unix::fs::DirBuilderExt as _;
                 builder.mode(0o700);
             }
-            builder.recursive(true).create(path)?;
+            match builder.create(path) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
         }
         Err(e) => return Err(e),
     }
-    let meta = std::fs::symlink_metadata(path)?;
-    if !meta.is_dir() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} is not a private directory", path.display()),
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        if meta.permissions().mode() & 0o777 != 0o700 {
-            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    crate::persistence::ensure_private_dir_handle(path)
+}
+
+/// Prepare a trusted root (`cache_root()` or `upgrade_backup_dir()`): create it
+/// if absent, canonicalize it once (allowing the root itself to be a symlink),
+/// and tighten the canonical directory through an `O_NOFOLLOW | O_DIRECTORY`
+/// handle on Unix.
+pub(super) fn prepare_trusted_root(root: &Path) -> std::io::Result<PathBuf> {
+    match std::fs::symlink_metadata(root) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            match builder.recursive(true).create(root) {
+                Ok(()) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(err),
+            }
         }
+        Err(e) => return Err(e),
     }
-    Ok(())
+    let canon = root.canonicalize()?;
+    crate::persistence::ensure_private_dir_handle(&canon)?;
+    Ok(canon)
 }
 
 pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    if let Some(root) = super::speleodb_local_state::cache_root() {
-        let matched = path
-            .strip_prefix(&root)
-            .ok()
-            .map(|rel| (root.clone(), rel))
-            .or_else(|| {
-                let canon_root = root.canonicalize().ok()?;
-                let rel = path.strip_prefix(&canon_root).ok()?;
-                Some((canon_root, rel))
-            });
-        if let Some((base, rel)) = matched {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} contains a disallowed path segment", path.display()),
+        ));
+    }
+    let trusted_roots = [
+        super::speleodb_local_state::cache_root(),
+        upgrade_backup_dir(),
+    ];
+    for root in trusted_roots.iter().flatten() {
+        let matched = path.strip_prefix(root).ok().or_else(|| {
+            let canon_root = root.canonicalize().ok()?;
+            path.strip_prefix(&canon_root).ok()
+        });
+        if let Some(rel) = matched {
             let mut segments = Vec::new();
             for component in rel.components() {
                 match component {
@@ -81,8 +106,7 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
                     }
                 }
             }
-            ensure_single_private_dir(&base)?;
-            let mut cur = base;
+            let mut cur = prepare_trusted_root(root)?;
             for seg in segments {
                 cur.push(seg);
                 ensure_single_private_dir(&cur)?;
@@ -90,7 +114,58 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
             return Ok(());
         }
     }
-    ensure_single_private_dir(path)
+    // Reject paths that enter a trusted private root through an untrusted
+    // symlinked ancestor (for example `<symlink_to_cache>/sub/nested`).
+    for root in trusted_roots.iter().flatten() {
+        if let (Some(resolved_path), Some(resolved_root)) = (
+            resolve_cache_path(path, true),
+            resolve_cache_path(root, true),
+        ) {
+            if resolved_path.starts_with(&resolved_root) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!(
+                        "{} reaches a private root through an untrusted symlink",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let mut missing = Vec::new();
+    let mut anc = path.to_path_buf();
+    loop {
+        match std::fs::symlink_metadata(&anc) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} is not a private directory", anc.display()),
+                    ));
+                }
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = anc.file_name().map(std::ffi::OsStr::to_os_string) else {
+                    return Err(e);
+                };
+                missing.push(name);
+                if !anc.pop() || anc.as_os_str().is_empty() {
+                    return Err(e);
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    if missing.is_empty() {
+        return ensure_single_private_dir(path);
+    }
+    let mut cur = anc;
+    for seg in missing.into_iter().rev() {
+        cur.push(seg);
+        ensure_single_private_dir(&cur)?;
+    }
+    Ok(())
 }
 
 /// Resolve `path` component-by-component: canonicalize existing ancestors,
@@ -355,8 +430,8 @@ pub(super) fn upgrade_backup_dir() -> Option<PathBuf> {
 pub(super) const MAX_FILENAME_BYTES: usize = 255;
 
 /// Bytes added around `<stem>` by the longest generated pre-upgrade backup name:
-/// `.<stem>.<12-hex-key>.<26-byte-UTC-stamp>.pre-v2.stalx.partial`.
-const UPGRADE_BACKUP_OVERHEAD_BYTES: usize = 1 + 14 + 26 + 13 + 8;
+/// `.<stem>.<12-hex-key>.<26-byte-UTC-stamp>.pre-v2.stalx.<10-digit-pid>.partial`.
+const UPGRADE_BACKUP_OVERHEAD_BYTES: usize = 1 + 14 + 26 + 13 + 11 + 8;
 
 /// Cap on the `<stem>` portion of [`upgrade_backup_prefix`] so both the staged
 /// `.partial` file and the final `.pre-v2.stalx` file stay within
@@ -788,9 +863,15 @@ impl AppState {
             if !warning.is_empty() {
                 warning.push(' ');
             }
-            warning.push_str(
-                "Dive plans could not be copied. The original dive-plan file is unchanged.",
-            );
+            if same_plans && backup.is_some() {
+                warning.push_str(
+                    "Dive plans could not be copied; the previous file was kept as the backup above.",
+                );
+            } else {
+                warning.push_str(
+                    "Dive plans could not be copied. The original dive-plan file is unchanged.",
+                );
+            }
         }
         let new_display_keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
         let mask_path_fallback =

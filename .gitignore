@@ -35,6 +35,7 @@ src-tauri/target/
 # User must commit and push/PR all fixtures manually.
 *.stalx
 *.stalx.*.tmp
+.stalx-*.tmp
 *.stalx-journal
 *.stalx-wal
 *.stalx-shm
@@ -51,6 +52,9 @@ src-tauri/target/
 *.plnx-shm
 *.plnx.backup
 *.plnx.backup.*
+*.plnx.backup*-journal
+*.plnx.backup*-wal
+*.plnx.backup*-shm
 *.tml
 *.tmlu
 *.mak

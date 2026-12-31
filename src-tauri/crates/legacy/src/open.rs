@@ -300,7 +300,9 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
             split_lines: gaps.split_lines,
             trimmed_lines: gaps.trimmed_lines,
             dropped_station_rows: gaps.dropped_station_rows,
+            dropped_references: gaps.dropped_references,
             split_line_parents: gaps.split_line_parents,
+            rebased_lines: gaps.rebased_lines,
             validation_stored,
             derived_shot_uuids,
             renamed_shot_uuids: redriven

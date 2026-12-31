@@ -1037,3 +1037,62 @@ fn large_gap_split_with_many_merges_is_fast_and_respects_deadline() {
         .unwrap();
     assert_eq!(surviving, 5000);
 }
+
+#[test]
+fn older_schema_zero_datum_extras_without_start_shot_uuid_preserves_fixes_after_leading_gap() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 15.], &[12.]]);
+    let lines: Vec<u32> = query(&path, "SELECT id FROM sections ORDER BY id");
+    let (line_a, line_b) = (lines[0], lines[1]);
+    let shot0_uuid: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+            [line_a],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let shot_b0_uuid: String = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+            [line_b],
+            |row| row.get(0),
+        )
+        .unwrap();
+
+    // Older zero_datum_extras table without the optional start_shot_uuid column:
+    // line_a has a placement datum at station 1 (which moves to station 0 once
+    // shot 0 is deleted), and line_b has an unrelated GPS fix at station 1.
+    sql(
+        &path,
+        &format!(
+            "DELETE FROM shots WHERE section_id = {line_a} AND sequence_order = 0;
+             INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+                 VALUES ({line_a}, 1, 20.5, -87.25, 0.0);
+             DROP TABLE IF EXISTS zero_datum_extras;
+             CREATE TABLE zero_datum_extras (
+                 position INTEGER PRIMARY KEY,
+                 section_id INTEGER NOT NULL,
+                 station_index INTEGER NOT NULL,
+                 shot_uuid TEXT,
+                 in_zero_datums INTEGER NOT NULL,
+                 latitude REAL,
+                 longitude REAL,
+                 depth_reference REAL,
+                 accuracy_m REAL
+             );
+             INSERT INTO zero_datum_extras
+                 (position, section_id, station_index, shot_uuid, in_zero_datums, latitude, longitude, depth_reference, accuracy_m)
+             VALUES
+                 (0, {line_a}, 1, '{shot0_uuid}', 1, NULL, NULL, NULL, 2.5),
+                 (1, {line_b}, 1, '{shot_b0_uuid}', 0, 20.501, -87.251, 0.0, 3.5);"
+        ),
+    );
+
+    let migrated = migrate_path(&path).unwrap();
+    assert_eq!(migrated.project.datums.len(), 2);
+    assert_eq!(migrated.project.datums[0].accuracy_m, Some(2.5));
+    assert_eq!(migrated.project.datums[1].accuracy_m, Some(3.5));
+    assert!((migrated.project.datums[1].gps.latitude - 20.501).abs() < 1e-9);
+}

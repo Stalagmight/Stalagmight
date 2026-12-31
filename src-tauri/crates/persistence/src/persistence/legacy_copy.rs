@@ -18,8 +18,9 @@ enum Database {
     Plans,
 }
 
-/// Content of the rollback journal and WAL at open. Missing and empty
-/// sidecars are distinct. SQLite can commit without touching the main file.
+/// Content of the rollback journal and WAL at open. A 0-byte `-wal` has no
+/// frames and is treated the same as absent, so a read-only SQLite probe
+/// never triggers a false external-modification conflict.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SidecarSnapshot(Vec<(&'static str, [u8; 32])>);
 
@@ -38,6 +39,9 @@ impl SidecarSnapshot {
                 let (file, _) = super::open_regular_nofollow(&path)?;
                 let fp = Fingerprint::hash_open_file(file, remaining)?;
                 remaining -= fp.len;
+                if suffix == "-wal" && fp.len == 0 {
+                    continue;
+                }
                 entries.push((suffix, fp.sha256));
             }
         }
@@ -63,6 +67,11 @@ impl PrivateCopy {
         Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, Database::Survey)
     }
 
+    /// Copy the file at `source` under an explicit combined byte cap.
+    pub(super) fn of_survey_bounded(source: &Path, max_bytes: u64) -> Result<Self, String> {
+        Self::of_bounded(source, max_bytes, Database::Survey)
+    }
+
     /// A converting save replaces a regular file, never a link.
     pub fn for_upgrade(source: &Path) -> Result<Self, String> {
         Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, Database::Upgrade)
@@ -72,7 +81,13 @@ impl PrivateCopy {
         SidecarSnapshot(
             self.sidecars
                 .iter()
-                .filter_map(|(suffix, fp)| Some((*suffix, fp.as_ref()?.sha256)))
+                .filter_map(|(suffix, fp)| {
+                    let fp = fp.as_ref()?;
+                    if *suffix == "-wal" && fp.len == 0 {
+                        return None;
+                    }
+                    Some((*suffix, fp.sha256))
+                })
                 .collect(),
         )
     }

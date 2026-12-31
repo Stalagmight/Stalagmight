@@ -705,3 +705,132 @@ fn publish_to_a_server_that_refuses_the_format_says_so_and_never_creates_twice()
         assert_eq!(creates(), 1, "no second server project");
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn symlinked_cache_root_succeeds_on_publish_save_and_pull_and_preflight_blocks_post() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    crate::test_helpers::with_isolated_config(|| {
+        let temp = tempfile::tempdir().expect("temp");
+        let real_cache = temp.path().join("real-cache");
+        std::fs::create_dir(&real_cache).expect("create real cache");
+        std::fs::set_permissions(&real_cache, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen real cache perms");
+        let sym_cache = temp.path().join("sym-cache");
+        std::os::unix::fs::symlink(&real_cache, &sym_cache).expect("symlink cache root");
+
+        let (endpoint, seen) = server(Upload::Accept);
+        let creates = || {
+            seen.lock()
+                .expect("log")
+                .lines
+                .iter()
+                .filter(|l| l.starts_with("POST /api/v2/projects/ "))
+                .count()
+        };
+        let params = || crate::speleodb::SpeleoPublishParams {
+            message: Some("Symlink cache publish".to_owned()),
+            name: "SymCave".to_owned(),
+            description: String::new(),
+            country: "US".to_owned(),
+            visibility: crate::speleodb::Visibility::Private,
+            latitude: None,
+            longitude: None,
+        };
+        let local = temp.path().join("local.stalx");
+        write_file(&local, &line_survey("Local"), &extras_for(None));
+
+        // 1. Broken cache_root (a regular file) must fail BEFORE any create POST.
+        let blocked_root = temp.path().join("blocked-cache");
+        std::fs::write(&blocked_root, b"not a dir").expect("write blocker");
+        {
+            let _blocked = TestCacheRoot::set(&blocked_root);
+            let state = AppState::new().expect("state");
+            assert!(state.open_project(local.clone()).success);
+            {
+                let mut session = state.speleodb.lock().expect("session");
+                session.endpoint = Some(endpoint.clone());
+                session.email = Some(ME.to_owned());
+                session.token_store = TokenStore::from_in_memory_token("tok-1");
+                session.rehydrate_attempted = true;
+            }
+            assert!(
+                state.speleodb_publish(params()).is_err(),
+                "publish must refuse an unusable cache root"
+            );
+            assert_eq!(
+                creates(),
+                0,
+                "broken cache root must fail before sending create POST"
+            );
+        }
+
+        // 2. Symlinked TestCacheRoot succeeds on Publish, Save, and Pull.
+        let _cache = TestCacheRoot::set(&sym_cache);
+        let state = AppState::new().expect("state");
+        assert!(state.open_project(local).success);
+        {
+            let mut session = state.speleodb.lock().expect("session");
+            session.endpoint = Some(endpoint.clone());
+            session.email = Some(ME.to_owned());
+            session.token_store = TokenStore::from_in_memory_token("tok-1");
+            session.rehydrate_attempted = true;
+        }
+        let published = state
+            .speleodb_publish(params())
+            .expect("publish via symlinked cache root");
+        assert_eq!(creates(), 1);
+        let cached = PathBuf::from(&published.local_path);
+        assert!(cached.exists());
+        assert_eq!(
+            std::fs::symlink_metadata(&real_cache)
+                .expect("real cache meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        let saved = state.save_project(None);
+        assert!(
+            saved.success,
+            "save via symlinked cache root: {:?}",
+            saved.error
+        );
+
+        // Pull replacement through the same symlinked cache root.
+        let download = temp.path().join("download.stalx");
+        let link = SpeleoLink {
+            endpoint,
+            project_id: published.project_id.clone(),
+            project_name: "SymCave".to_owned(),
+            base_commit_sha: Some("tip-2".to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        };
+        write_file(&download, &line_survey("Pulled"), &extras_for(Some(&link)));
+        let prepared = state
+            .prepare_download(
+                &download,
+                link.clone(),
+                InheritedUndo::Drop,
+                &crate::persistence::stalx_v2::DecodeOptions::default(),
+            )
+            .expect("prepare download");
+        assert!(state.close_project().success);
+        state
+            .replace_cache_for_session(
+                prepared,
+                &cached,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .expect("pull via symlinked cache root");
+        assert_eq!(decoded(&cached).project.name, "Pulled");
+    });
+}

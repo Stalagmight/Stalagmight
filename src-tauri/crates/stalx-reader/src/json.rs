@@ -108,6 +108,11 @@ pub(crate) fn check_project(
             shots: project.lines().iter().map(|l| l.shots.len()).sum(),
             station_merges: crate::survey::junction_pair_count(project),
             loop_closures: project.closures.len(),
+            cave_section_lines: project
+                .lines()
+                .iter()
+                .filter(|l| l.section_id.is_some())
+                .count(),
         },
         options.count_limits,
     )?;

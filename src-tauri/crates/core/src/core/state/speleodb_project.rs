@@ -255,6 +255,16 @@ impl AppState {
             self.speleodb_session_generation()
         };
 
+        // Prepare and verify the cache root BEFORE the irreversible create POST
+        // so a broken or unavailable cache folder never leaks an empty project.
+        let cache_root = super::speleodb_local_state::cache_root().ok_or_else(|| {
+            local_dto(SpeleoDbError::Io(
+                "no app cache directory available".to_owned(),
+            ))
+        })?;
+        super::project_io::create_private_dir(&cache_root)
+            .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
+
         // 1. Create the project. `type: stalagmight` + `exclude_geojson: false` are fixed
         //    (the repo-layout contract, [#208]); lat/long are both-or-neither;
         //    `created_by` is injected server-side. Runs once (create is
@@ -477,6 +487,11 @@ fn rename_on_disk(
         }
     };
     let private = super::project_io::is_under_cache_root(path);
+    if private {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            super::project_io::create_private_dir(parent).map_err(|e| e.to_string())?;
+        }
+    }
     let written = if private {
         cached.rename_atomic_private(path, name, stalx_v2::Guard::Expect(expected))
     } else {

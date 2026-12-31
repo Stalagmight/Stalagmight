@@ -2985,6 +2985,33 @@ mod legacy {
                 )
             };
             let original = std::fs::read(&plans).unwrap();
+            let original_cache = std::fs::read(&w.path).unwrap();
+            crate::persistence::plnx::EXPIRE_UPGRADE_AT_COMMIT.set(true);
+            assert!(
+                install().is_err(),
+                "owned .plnx upgrade failure must abort cache replacement"
+            );
+            assert!(!crate::persistence::plnx::EXPIRE_UPGRADE_AT_COMMIT.take());
+            assert_eq!(
+                std::fs::read(&w.path).unwrap(),
+                original_cache,
+                "original legacy cache must survive when owned .plnx upgrade fails"
+            );
+            assert_eq!(std::fs::read(&plans).unwrap(), original);
+            let surviving = open(&w.path);
+            let loaded_before = surviving.load_dive_plan(id).unwrap();
+            assert_eq!(loaded_before.stale_ref_count, 0);
+            let surviving_proj = project_of(&surviving);
+            assert!(near(
+                xy(&surviving_proj, loaded_before.snapshot.origin.unwrap()),
+                w.before[0].1
+            ));
+            assert!(near(
+                xy(&surviving_proj, loaded_before.snapshot.endpoint.unwrap()),
+                w.before[5].1
+            ));
+            drop(surviving);
+
             let obstacle = crate::persistence::stalx_v2::temp_path(&w.path);
             std::fs::create_dir(&obstacle).unwrap();
             assert!(install().is_err());
@@ -3442,6 +3469,44 @@ fn save_as_onto_case_variant_extension_preserves_dive_plans() {
 }
 
 #[test]
+fn save_as_onto_case_variant_with_damaged_plnx_reports_backup_accurately() {
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let upper = dir.path().join("cave.STALX");
+        let (project, _) = one_line(3);
+        let bytes = crate::persistence::stalx_v2::encode(
+            &project,
+            &crate::persistence::stalx_v2::Extras::default(),
+            crate::persistence::stalx_v2::Mode::Normal,
+        )
+        .unwrap();
+        std::fs::write(&upper, bytes).unwrap();
+        let plnx = dir.path().join("cave.plnx");
+        std::fs::write(&plnx, b"damaged").unwrap();
+
+        let state = open_file(&upper);
+        let lower = dir.path().join("cave.stalx");
+        let saved = state.execute(Command::SaveProject { path: Some(lower) });
+        assert!(saved.success, "{:?}", saved.error);
+        assert!(!plnx.exists());
+        assert_eq!(
+            std::fs::read(dir.path().join("cave.plnx.backup")).unwrap(),
+            b"damaged"
+        );
+        let warning = &saved.warnings[0].message;
+        assert!(
+            warning.contains("backed up as cave.plnx.backup"),
+            "{warning}"
+        );
+        assert!(warning.contains("could not be copied"), "{warning}");
+        assert!(
+            !warning.contains("original dive-plan file is unchanged"),
+            "warning must not claim the moved file is unchanged: {warning}"
+        );
+    });
+}
+
+#[test]
 fn refused_save_as_leaves_target_plnx_and_active_sidecars_untouched() {
     crate::test_helpers::with_isolated_config(|| {
         let dir = TempDir::new().unwrap();
@@ -3597,6 +3662,432 @@ fn duplicate_shot_uuid_legacy_after_shot_pins_stay_on_their_own_lines_after_save
         assert_eq!(loaded.stale_ref_count, 0);
         assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_a, 1)));
         assert_eq!(loaded.snapshot.endpoint, Some(StationRef::new(line_b, 1)));
+    });
+}
+
+#[test]
+fn deleted_reminted_duplicate_shot_stays_stale_before_and_after_first_save() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let legacy_path = dir.path().join("dup-del.stalx");
+        let mut legacy = stalagmight_legacy::LegacyProject::new("DupDel".to_string(), None);
+        let shared = "11111111-2222-4333-8444-555555555555";
+        let line_a = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line A".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    uuid: Some(shared.to_string()),
+                    azimuth_in: 90.0,
+                    azimuth_out: 90.0,
+                    length: 10.0,
+                    depth_in: 5.0,
+                    depth_out: 5.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        let line_b = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line B".to_string()),
+                color: "#993366".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    uuid: Some(shared.to_string()),
+                    azimuth_in: 180.0,
+                    azimuth_out: 180.0,
+                    length: 12.0,
+                    depth_in: 6.0,
+                    depth_out: 6.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        let created_at = legacy.created_at.to_rfc3339();
+        let bytes =
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap();
+        std::fs::write(&legacy_path, bytes).unwrap();
+        rusqlite::Connection::open(&legacy_path)
+            .unwrap()
+            .execute("UPDATE shots SET uuid = ?1", [shared])
+            .unwrap();
+
+        let legacy_plnx = dir.path().join("dup-del.plnx");
+        let plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: line_a,
+                anchor: StationAnchor::AfterShot(shared.to_string()),
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: line_b,
+                anchor: StationAnchor::AfterShot(shared.to_string()),
+            })),
+            waypoints: Vec::new(),
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let plan_id = {
+            let store = PlnxStore::open(&legacy_plnx).unwrap();
+            store.ensure_identity(&created_at, "DupDel").unwrap();
+            store
+                .insert(
+                    "Dup del pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+
+        let state = open_file(&legacy_path);
+        let shot_b_id = project_of(&state).line(line_b).unwrap().shots[0].id;
+        let deleted = state.execute(Command::DeleteShot {
+            line_id: line_b,
+            shot_id: shot_b_id,
+        });
+        assert!(deleted.success, "{:?}", deleted.error);
+
+        let before_save = state.load_dive_plan(plan_id).unwrap();
+        assert_eq!(
+            before_save.snapshot.origin,
+            Some(StationRef::new(line_a, 1))
+        );
+        assert_eq!(
+            before_save.snapshot.endpoint, None,
+            "deleted reminted shot on line B must not fall back to line A's shared UUID"
+        );
+        assert_eq!(before_save.stale_ref_count, 1);
+
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(saved.success, "{:?}", saved.error);
+
+        let reopened = open_file(&legacy_path);
+        assert!(reopened.with_file(|f| f.legacy_parity.is_none()));
+        let after_reopen = reopened.load_dive_plan(plan_id).unwrap();
+        assert_eq!(
+            after_reopen.snapshot.origin,
+            Some(StationRef::new(line_a, 1))
+        );
+        assert_eq!(
+            after_reopen.snapshot.endpoint, None,
+            "deleted reminted shot must stay stale after legacy_parity clears on save"
+        );
+        assert_eq!(after_reopen.stale_ref_count, 1);
+    });
+}
+
+#[test]
+fn gap_rebased_positional_and_line_start_pins_survive_or_stay_stale_through_save_and_reopen() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let shot_data = |len: f64| stalagmight_legacy::models::ShotData {
+            azimuth_in: 90.0,
+            azimuth_out: 90.0,
+            length: len,
+            depth_in: 5.0,
+            depth_out: 5.0,
+            ..Default::default()
+        };
+
+        // 1. Leading gap: original shots [0, 1, 2], shot 0 deleted -> surviving [1, 2].
+        let lead_path = dir.path().join("lead-gap.stalx");
+        let mut lead_legacy = stalagmight_legacy::LegacyProject::new("LeadGap".to_string(), None);
+        let lead_line = lead_legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Lead".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![shot_data(10.0), shot_data(11.0), shot_data(12.0)],
+                ..Default::default()
+            })
+            .id;
+        lead_legacy.ensure_shot_uuids();
+        let lead_created = lead_legacy.created_at.to_rfc3339();
+        std::fs::write(
+            &lead_path,
+            stalagmight_legacy::write_v18(
+                &lead_legacy,
+                &stalagmight_legacy::LegacyExtras::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        rusqlite::Connection::open(&lead_path)
+            .unwrap()
+            .execute(
+                "DELETE FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+                [lead_line],
+            )
+            .unwrap();
+
+        let lead_plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: lead_line,
+                anchor: StationAnchor::LineStart,
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: lead_line,
+                anchor: StationAnchor::Index(3),
+            })),
+            waypoints: vec![
+                StoredAnchor::Legacy(StationKey {
+                    line_id: lead_line,
+                    anchor: StationAnchor::Index(0),
+                }),
+                StoredAnchor::Legacy(StationKey {
+                    line_id: lead_line,
+                    anchor: StationAnchor::Index(1),
+                }),
+                StoredAnchor::Legacy(StationKey {
+                    line_id: lead_line,
+                    anchor: StationAnchor::Index(2),
+                }),
+            ],
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let lead_plan_id = {
+            let store = PlnxStore::open(&lead_path.with_extension("plnx")).unwrap();
+            store.ensure_identity(&lead_created, "LeadGap").unwrap();
+            store
+                .insert(
+                    "Lead pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&lead_plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+
+        let lead_state = open_file(&lead_path);
+        let check_lead = |loaded: &crate::models::DivePlan| {
+            assert_eq!(
+                loaded.snapshot.origin, None,
+                "LineStart is stale when shot 0 is missing"
+            );
+            assert_eq!(
+                loaded.snapshot.endpoint,
+                Some(StationRef::new(lead_line, 2)),
+                "original station 3 maps to rebased station 2"
+            );
+            assert_eq!(
+                loaded.snapshot.waypoints,
+                vec![StationRef::new(lead_line, 0), StationRef::new(lead_line, 1),],
+                "original station 0 is stale; stations 1 and 2 remap to 0 and 1"
+            );
+            assert_eq!(loaded.stale_ref_count, 2);
+        };
+        check_lead(&lead_state.load_dive_plan(lead_plan_id).unwrap());
+        let saved_lead = lead_state.execute(Command::SaveProject { path: None });
+        assert!(saved_lead.success, "{:?}", saved_lead.error);
+        let reopened_lead = open_file(&lead_path);
+        assert!(reopened_lead.with_file(|f| f.legacy_parity.is_none()));
+        check_lead(&reopened_lead.load_dive_plan(lead_plan_id).unwrap());
+
+        // 2. Interior gap: original shots [0, 1, 2, 3], shots 1 and 2 deleted -> surviving [0, 3].
+        //    Also covers [0, 2] behavior: shot 0 survives on original line, later piece on split_id,
+        //    and deleted interior station 2 is stale.
+        let mid_path = dir.path().join("mid-gap.stalx");
+        let mut mid_legacy = stalagmight_legacy::LegacyProject::new("MidGap".to_string(), None);
+        let mid_line = mid_legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Mid".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![
+                    shot_data(10.0),
+                    shot_data(11.0),
+                    shot_data(12.0),
+                    shot_data(13.0),
+                ],
+                ..Default::default()
+            })
+            .id;
+        mid_legacy.ensure_shot_uuids();
+        let mid_created = mid_legacy.created_at.to_rfc3339();
+        std::fs::write(
+            &mid_path,
+            stalagmight_legacy::write_v18(
+                &mid_legacy,
+                &stalagmight_legacy::LegacyExtras::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        rusqlite::Connection::open(&mid_path)
+            .unwrap()
+            .execute(
+                "DELETE FROM shots WHERE section_id = ?1 AND sequence_order IN (1, 2)",
+                [mid_line],
+            )
+            .unwrap();
+
+        let mid_plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: mid_line,
+                anchor: StationAnchor::LineStart,
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: mid_line,
+                anchor: StationAnchor::Index(4),
+            })),
+            waypoints: vec![
+                StoredAnchor::Legacy(StationKey {
+                    line_id: mid_line,
+                    anchor: StationAnchor::Index(1),
+                }),
+                StoredAnchor::Legacy(StationKey {
+                    line_id: mid_line,
+                    anchor: StationAnchor::Index(2),
+                }),
+                StoredAnchor::Legacy(StationKey {
+                    line_id: mid_line,
+                    anchor: StationAnchor::Index(3),
+                }),
+            ],
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let mid_plan_id = {
+            let store = PlnxStore::open(&mid_path.with_extension("plnx")).unwrap();
+            store.ensure_identity(&mid_created, "MidGap").unwrap();
+            store
+                .insert(
+                    "Mid pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&mid_plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+
+        let mid_state = open_file(&mid_path);
+        let split_id = project_of(&mid_state)
+            .lines()
+            .iter()
+            .find(|l| l.id != mid_line)
+            .expect("split piece must exist")
+            .id;
+        let check_mid = |loaded: &crate::models::DivePlan| {
+            assert_eq!(loaded.snapshot.origin, Some(StationRef::new(mid_line, 0)));
+            assert_eq!(loaded.snapshot.endpoint, Some(StationRef::new(split_id, 1)));
+            assert_eq!(
+                loaded.snapshot.waypoints,
+                vec![StationRef::new(mid_line, 1), StationRef::new(split_id, 0),],
+                "station 2 inside gap must be stale; stations 1 and 3 remap onto their pieces"
+            );
+            assert_eq!(loaded.stale_ref_count, 1);
+        };
+        check_mid(&mid_state.load_dive_plan(mid_plan_id).unwrap());
+        let saved_mid = mid_state.execute(Command::SaveProject { path: None });
+        assert!(saved_mid.success, "{:?}", saved_mid.error);
+        let reopened_mid = open_file(&mid_path);
+        assert!(reopened_mid.with_file(|f| f.legacy_parity.is_none()));
+        check_mid(&reopened_mid.load_dive_plan(mid_plan_id).unwrap());
+
+        // 3. Single-shot interior gap [0, 2]: all 4 stations [0, 1, 2, 3] survive across two pieces.
+        let one_gap_path = dir.path().join("one-gap.stalx");
+        let mut one_gap = stalagmight_legacy::LegacyProject::new("OneGap".to_string(), None);
+        let og_line = one_gap
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("OneGap".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![shot_data(10.0), shot_data(11.0), shot_data(12.0)],
+                ..Default::default()
+            })
+            .id;
+        one_gap.ensure_shot_uuids();
+        let og_created = one_gap.created_at.to_rfc3339();
+        std::fs::write(
+            &one_gap_path,
+            stalagmight_legacy::write_v18(&one_gap, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap(),
+        )
+        .unwrap();
+        rusqlite::Connection::open(&one_gap_path)
+            .unwrap()
+            .execute(
+                "DELETE FROM shots WHERE section_id = ?1 AND sequence_order = 1",
+                [og_line],
+            )
+            .unwrap();
+        let og_plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: og_line,
+                anchor: StationAnchor::LineStart,
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: og_line,
+                anchor: StationAnchor::Index(3),
+            })),
+            waypoints: vec![
+                StoredAnchor::Legacy(StationKey {
+                    line_id: og_line,
+                    anchor: StationAnchor::Index(1),
+                }),
+                StoredAnchor::Legacy(StationKey {
+                    line_id: og_line,
+                    anchor: StationAnchor::Index(2),
+                }),
+            ],
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let og_plan_id = {
+            let store = PlnxStore::open(&one_gap_path.with_extension("plnx")).unwrap();
+            store.ensure_identity(&og_created, "OneGap").unwrap();
+            store
+                .insert(
+                    "OneGap pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&og_plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+        let og_state = open_file(&one_gap_path);
+        let og_split = project_of(&og_state)
+            .lines()
+            .iter()
+            .find(|l| l.id != og_line)
+            .expect("split piece")
+            .id;
+        let check_og = |loaded: &crate::models::DivePlan| {
+            assert_eq!(loaded.stale_ref_count, 0);
+            assert_eq!(loaded.snapshot.origin, Some(StationRef::new(og_line, 0)));
+            assert_eq!(loaded.snapshot.endpoint, Some(StationRef::new(og_split, 1)));
+            assert_eq!(
+                loaded.snapshot.waypoints,
+                vec![StationRef::new(og_line, 1), StationRef::new(og_split, 0),]
+            );
+        };
+        check_og(&og_state.load_dive_plan(og_plan_id).unwrap());
+        let saved_og = og_state.execute(Command::SaveProject { path: None });
+        assert!(saved_og.success, "{:?}", saved_og.error);
+        let reopened_og = open_file(&one_gap_path);
+        check_og(&reopened_og.load_dive_plan(og_plan_id).unwrap());
     });
 }
 

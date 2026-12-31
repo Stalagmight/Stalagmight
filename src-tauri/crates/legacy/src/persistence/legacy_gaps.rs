@@ -86,14 +86,53 @@ struct Line {
     broken: bool,
 }
 
+/// One surviving consecutive stretch of shots from a gap-repaired legacy line.
+/// Original station index `i` maps to `(piece_line_id, i - first_shot)` for
+/// `first_shot <= i <= last_shot + 1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GapPieceRange {
+    pub first_shot: i64,
+    pub last_shot: i64,
+    pub piece_line_id: LineId,
+}
+
+/// Station-indexed rows dropped during gap repair, broken down by table.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DroppedReferences {
+    pub station_merges: usize,
+    pub loop_closures: usize,
+    pub zero_datums: usize,
+    pub gps_fixes: usize,
+    pub station_offsets: usize,
+    pub station_comments: usize,
+    pub station_names: usize,
+    pub station_ids: usize,
+}
+
+impl DroppedReferences {
+    /// Cross-references matching `stalx-reader`'s `unresolved_references`
+    /// without double-counting `zero_datum_extras` placement mirrors.
+    pub const fn unresolved_references(&self) -> usize {
+        self.station_merges
+            + self.loop_closures
+            + self.zero_datums
+            + self.gps_fixes
+            + self.station_comments
+            + self.station_names
+    }
+}
+
 /// Summary of missing-shot repairs applied during an ordinary open.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GapRepair {
     pub split_lines: usize,
     pub trimmed_lines: usize,
     pub dropped_station_rows: usize,
+    pub dropped_references: DroppedReferences,
     /// Maps each newly created split piece line id back to its pre-split line id.
     pub split_line_parents: BTreeMap<LineId, LineId>,
+    /// Surviving shot runs for each gap-repaired original line id.
+    pub rebased_lines: BTreeMap<LineId, Vec<GapPieceRange>>,
 }
 
 /// Cut every line of the rebuilt survey where shots are missing, and move or
@@ -106,7 +145,7 @@ pub fn cut_at_missing_shots(conn: &Connection, _shots_lost: bool) -> rusqlite::R
         line.pieces
             .retain(|piece| piece.line <= i64::from(MAX_LINE_ID));
     }
-    let (notes, _) = cut(conn, &lines, None)?;
+    let (notes, _, _) = cut(conn, &lines, None)?;
     Ok(notes)
 }
 
@@ -131,7 +170,7 @@ pub fn split_for_open_before(
                 .all(|piece| piece.line <= i64::from(MAX_LINE_ID)),
         "Not enough line IDs to split the survey at missing shots"
     );
-    let (_, dropped_station_rows) = cut(conn, &lines, expires)?;
+    let (_, dropped_station_rows, dropped_references) = cut(conn, &lines, expires)?;
     let split_line_parents = lines
         .iter()
         .flat_map(|(&orig, line)| {
@@ -146,6 +185,27 @@ pub fn split_for_open_before(
                 })
         })
         .collect();
+    let rebased_lines = lines
+        .iter()
+        .filter(|(_, line)| line.broken)
+        .filter_map(|(&orig, line)| {
+            let orig_id = LineId::try_from(orig).ok()?;
+            let ranges = line
+                .pieces
+                .iter()
+                .filter_map(|piece| {
+                    let count = i64::try_from(piece.shots.len()).ok()?;
+                    let last_shot = piece.first.checked_add(count.checked_sub(1)?)?;
+                    Some(GapPieceRange {
+                        first_shot: piece.first,
+                        last_shot,
+                        piece_line_id: LineId::try_from(piece.line).ok()?,
+                    })
+                })
+                .collect::<Vec<_>>();
+            Some((orig_id, ranges))
+        })
+        .collect();
     Ok(GapRepair {
         split_lines: lines.values().filter(|line| line.pieces.len() > 1).count(),
         trimmed_lines: lines
@@ -153,7 +213,9 @@ pub fn split_for_open_before(
             .filter(|line| line.broken && line.pieces.len() <= 1)
             .count(),
         dropped_station_rows,
+        dropped_references,
         split_line_parents,
+        rebased_lines,
     })
 }
 
@@ -161,7 +223,7 @@ fn cut(
     conn: &Connection,
     lines: &BTreeMap<i64, Line>,
     expires: Option<Instant>,
-) -> rusqlite::Result<(Vec<String>, usize)> {
+) -> rusqlite::Result<(Vec<String>, usize, DroppedReferences)> {
     let mut notes = Vec::new();
     let mut named = 0_usize;
     let mut unnamed = 0_usize;
@@ -189,13 +251,25 @@ fn cut(
         notes.push(format!("Shots are missing from {unnamed} more line(s)."));
     }
     let mut dropped_total = 0_usize;
+    let mut dropped_refs = DroppedReferences::default();
     for (table, stations, rows) in STATIONS {
         check_deadline(expires)?;
         if columns(conn, table)?.is_empty() {
             continue;
         }
-        let dropped = follow(conn, table, stations, lines, expires)?;
+        let (dropped, dropped_fixes) = follow(conn, table, stations, lines, expires)?;
         dropped_total = dropped_total.saturating_add(dropped);
+        match *table {
+            "station_merges" => dropped_refs.station_merges = dropped,
+            "loop_closures" => dropped_refs.loop_closures = dropped,
+            "zero_datums" => dropped_refs.zero_datums = dropped,
+            "zero_datum_extras" => dropped_refs.gps_fixes = dropped_fixes,
+            "station_offsets" => dropped_refs.station_offsets = dropped,
+            "station_comments" => dropped_refs.station_comments = dropped,
+            "station_names" => dropped_refs.station_names = dropped,
+            "station_ids" => dropped_refs.station_ids = dropped,
+            _ => {}
+        }
         if dropped > 0 {
             notes.push(format!(
                 "Left out because their station could not be read: {rows} ({dropped})."
@@ -205,7 +279,7 @@ fn cut(
     if has_column(conn, "zero_datum_extras", "in_zero_datums")? {
         anchor_datums(conn, expires)?;
     }
-    Ok((notes, dropped_total))
+    Ok((notes, dropped_total, dropped_refs))
 }
 
 /// The shots of every line, as stretches of consecutive numbers.
@@ -460,28 +534,36 @@ fn cut_line(
 }
 
 /// Point the rows of `table` at the pieces their stations are on now, and drop
-/// those whose station is gone. Returns how many were dropped.
+/// those whose station is gone. Returns `(dropped_rows, dropped_gps_fixes)`.
 fn follow(
     conn: &Connection,
     table: &str,
     stations: &[(&str, &str)],
     lines: &BTreeMap<i64, Line>,
     expires: Option<Instant>,
-) -> rusqlite::Result<usize> {
+) -> rusqlite::Result<(usize, usize)> {
     check_deadline(expires)?;
     let names = stations
         .iter()
         .map(|(line, index)| format!(", {line}, {index}"))
         .collect::<Vec<_>>()
         .concat();
+    let track_fixes =
+        table == "zero_datum_extras" && has_column(conn, "zero_datum_extras", "in_zero_datums")?;
+    let extra_col = if track_fixes { ", in_zero_datums" } else { "" };
     type Station = (i64, i64);
-    let rows: Vec<(i64, Vec<Station>)> = conn
-        .prepare(&format!("SELECT rowid{names} FROM {table}"))?
+    let rows: Vec<(i64, Vec<Station>, bool)> = conn
+        .prepare(&format!("SELECT rowid{names}{extra_col} FROM {table}"))?
         .query_map([], |row| {
             let at = (0..stations.len())
                 .map(|i| Ok((row.get(1 + 2 * i)?, row.get(2 + 2 * i)?)))
                 .collect::<rusqlite::Result<_>>()?;
-            Ok((row.get(0)?, at))
+            let is_fix = if track_fixes {
+                row.get::<_, Option<i64>>(1 + 2 * stations.len())? == Some(0)
+            } else {
+                false
+            };
+            Ok((row.get(0)?, at, is_fix))
         })?
         .collect::<rusqlite::Result<_>>()?;
     let now = |(line, index): Station| -> Option<Station> {
@@ -498,8 +580,9 @@ fn follow(
     };
     let mut moves = Vec::new();
     let mut dropped = 0;
+    let mut dropped_fixes = 0;
     let mut delete_stmt = conn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?1"))?;
-    for (idx, (row, was)) in rows.into_iter().enumerate() {
+    for (idx, (row, was, is_fix)) in rows.into_iter().enumerate() {
         if idx.is_multiple_of(DEADLINE_STRIDE) {
             check_deadline(expires)?;
         }
@@ -520,6 +603,9 @@ fn follow(
             None => {
                 delete_stmt.execute([row])?;
                 dropped += 1;
+                if is_fix {
+                    dropped_fixes += 1;
+                }
             }
         }
     }
@@ -548,7 +634,7 @@ fn follow(
         bound.push(row);
         update_stmt.execute(rusqlite::params_from_iter(bound.iter().copied()))?;
     }
-    Ok(dropped)
+    Ok((dropped, dropped_fixes))
 }
 
 /// Bring the GPS table in line with the stations. It is ignored whole when a
@@ -562,6 +648,9 @@ fn anchor_datums(conn: &Connection, expires: Option<Instant>) -> rusqlite::Resul
              AND d.station_index = zero_datum_extras.station_index)",
         [],
     )?;
+    if !has_column(conn, "zero_datum_extras", "shot_uuid")? {
+        return Ok(());
+    }
     let moved: Vec<(i64, i64)> = conn
         .prepare(
             "SELECT position, section_id FROM zero_datum_extras
@@ -569,27 +658,38 @@ fn anchor_datums(conn: &Connection, expires: Option<Instant>) -> rusqlite::Resul
         )?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
-    let anchored = has_column(conn, "shots", "uuid")?
-        && has_column(conn, "zero_datum_extras", "start_shot_uuid")?;
-    if moved.is_empty() || !anchored {
+    if moved.is_empty() {
         return Ok(());
     }
+    let has_shot_uuid = has_column(conn, "shots", "uuid")?;
+    let has_start_shot_uuid = has_column(conn, "zero_datum_extras", "start_shot_uuid")?;
     for (idx, (position, line)) in moved.into_iter().enumerate() {
         if idx.is_multiple_of(DEADLINE_STRIDE) {
             check_deadline(expires)?;
         }
-        let first: Option<Option<String>> = conn
-            .query_row(
-                "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
-                [line],
-                |row| row.get(0),
-            )
-            .optional()?;
-        conn.execute(
-            "UPDATE zero_datum_extras SET shot_uuid = NULL, start_shot_uuid = ?1
-             WHERE position = ?2",
-            params![first.flatten(), position],
-        )?;
+        if has_start_shot_uuid {
+            let first: Option<String> = if has_shot_uuid {
+                conn.query_row(
+                    "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",
+                    [line],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .optional()?
+                .flatten()
+            } else {
+                None
+            };
+            conn.execute(
+                "UPDATE zero_datum_extras SET shot_uuid = NULL, start_shot_uuid = ?1
+                 WHERE position = ?2",
+                params![first, position],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE zero_datum_extras SET shot_uuid = NULL WHERE position = ?1",
+                [position],
+            )?;
+        }
     }
     Ok(())
 }

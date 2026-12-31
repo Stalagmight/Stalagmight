@@ -91,8 +91,12 @@ pub struct LoadReport {
     pub trimmed_lines: usize,
     /// Station-indexed records dropped because their shot was missing.
     pub dropped_station_rows: usize,
+    /// Repair-dropped station rows by table category.
+    pub dropped_references: crate::persistence::legacy_gaps::DroppedReferences,
     /// Maps each newly created split piece line id back to its pre-split line id.
     pub split_line_parents: BTreeMap<LineId, LineId>,
+    /// Surviving shot runs for each gap-repaired original line id.
+    pub rebased_lines: BTreeMap<LineId, Vec<crate::persistence::legacy_gaps::GapPieceRange>>,
     /// Whether the file stores its own validation thresholds. When it does not,
     /// `project.validation` holds the 0.6.0 hardcoded default, and the app
     /// would have used the user's global thresholds instead.

@@ -1828,3 +1828,59 @@ fn hostile_rollback_journal_with_zero_count_or_zero_sector_is_refused() {
         );
     }
 }
+
+#[test]
+fn gap_splitting_cannot_bypass_cave_section_lines_cap() {
+    let dir = TempDir::new().unwrap();
+    let mut project = Project::new("SparseSection".to_string(), None);
+    let line_id = project.add_line(descending("Main", 1.0, 11)).id;
+    let sec = project.add_section("Upper".to_string(), "#123456".to_string());
+    project.set_line_section(line_id, Some(sec));
+    project.ensure_shot_uuids();
+    let path = save(&dir, &project);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM shots WHERE sequence_order % 2 = 1", [])
+        .unwrap();
+
+    let err = read_file_with(
+        &path,
+        &ReadOptions::default()
+            .count_limits(CountLimits::default().sections(10).cave_section_lines(1)),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::CaveSectionLines,
+                count: 6,
+                max: 1,
+            }
+        ),
+        "expected CaveSectionLines TooComplex, got: {err:?}"
+    );
+}
+
+#[test]
+fn gap_containing_orphan_comment_is_counted_in_unresolved_references() {
+    let dir = TempDir::new().unwrap();
+    let mut project = Project::new("OrphanComment".to_string(), None);
+    let line_id = project.add_line(descending("Main", 1.0, 4)).id;
+    project.ensure_shot_uuids();
+    let path = save(&dir, &project);
+    // Delete shots 1 and 2, leaving surviving shots 0 and 3, with an orphan
+    // comment at deleted station 2 inside the gap.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "DELETE FROM shots WHERE section_id = {line_id} AND sequence_order IN (1, 2);
+             INSERT INTO station_comments (section_id, station_index, comment)
+             VALUES ({line_id}, 2, 'orphan inside gap');"
+        ))
+        .unwrap();
+
+    let survey = read_file(&path).unwrap();
+    assert!(survey.station_comments.is_empty());
+    assert_eq!(survey.unresolved_references, 1);
+}

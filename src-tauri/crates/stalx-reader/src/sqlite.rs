@@ -69,6 +69,7 @@ pub(crate) fn read(
             shots: lp.lines.iter().map(|l| l.shots.len()).sum(),
             station_merges: lp.station_merges.len(),
             loop_closures: lp.loop_closures.len(),
+            cave_section_lines: lp.lines.iter().filter(|l| l.section_id.is_some()).count(),
         },
         options.count_limits,
     )?;
@@ -86,7 +87,8 @@ pub(crate) fn read(
             "closure id exceeds the survey id range",
         ));
     }
-    let unresolved = unresolved_references(lp);
+    let unresolved = unresolved_references(lp)
+        .saturating_add(legacy.load.dropped_references.unresolved_references());
 
     remaining(expires)?;
     // The conversion the app runs on open. The legacy Closures Computed View

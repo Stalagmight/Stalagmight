@@ -797,7 +797,17 @@ impl AppState {
                         }
                     }
                 };
-                let renamed = if super::project_io::is_under_cache_root(&open_path) {
+                let private = super::project_io::is_under_cache_root(&open_path);
+                if private {
+                    if let Some(parent) = open_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        if let Err(e) = super::project_io::create_private_dir(parent) {
+                            return CommandResult::failure(format!(
+                                "Failed to rename project: {e}"
+                            ));
+                        }
+                    }
+                }
+                let renamed = if private {
                     cached.rename_atomic_private(&open_path, name, Guard::Expect(&expected))
                 } else {
                     cached.rename_atomic(&open_path, name, Guard::Expect(&expected))
@@ -829,6 +839,22 @@ impl AppState {
 
     /// The closed file's half of [`Self::set_project_name_for_path`].
     fn rename_closed_project(&self, path: &Path, name: &str) -> CommandResult {
+        let resolved = if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            match path.canonicalize() {
+                Ok(resolved) => resolved,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return rename_local_save_failure(&LocalSaveError::Missing(format!(
+                        "{} was moved or deleted by another program",
+                        path.display()
+                    )));
+                }
+                Err(e) => return CommandResult::failure(format!("Failed to open project: {e}")),
+            }
+        } else {
+            path.to_path_buf()
+        };
+        let path = resolved.as_path();
         // The sniffer applies the tighter v2 limit before buffering the body.
         let read = match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES) {
             Ok(read) => read,
@@ -873,7 +899,17 @@ impl AppState {
                     }
                 };
                 self.while_closed(path, || {
-                    let write = if super::project_io::is_under_cache_root(path) {
+                    let private = super::project_io::is_under_cache_root(path);
+                    if private {
+                        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                            if let Err(e) = super::project_io::create_private_dir(parent) {
+                                return CommandResult::failure(format!(
+                                    "Failed to rename project: {e}"
+                                ));
+                            }
+                        }
+                    }
+                    let write = if private {
                         stalx_v2::write_atomic_private
                     } else {
                         write_atomic
@@ -955,6 +991,13 @@ impl AppState {
         };
         let private = super::project_io::is_under_cache_root(path);
         self.while_closed(path, || {
+            if private {
+                if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    if let Err(e) = super::project_io::create_private_dir(parent) {
+                        return CommandResult::failure(format!("Failed to rename project: {e}"));
+                    }
+                }
+            }
             match legacy_upgrade::upgrade(
                 path,
                 &bytes,

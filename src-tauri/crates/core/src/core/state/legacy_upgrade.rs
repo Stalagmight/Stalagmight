@@ -556,17 +556,15 @@ fn sync_backup_dir(dir: &Path) -> Result<(), String> {
 /// That copy is returned as [`Kept::Already`], which a failed write never
 /// removes.
 fn stage_backup(original: &Path, bytes: &[u8]) -> Result<StagedBackup, String> {
-    let dir = super::project_io::upgrade_backup_dir()
+    let raw_dir = super::project_io::upgrade_backup_dir()
         .ok_or_else(|| "the app data folder is not available".to_owned())?;
-    if std::fs::symlink_metadata(&dir).is_err() {
-        super::project_io::create_private_dir(&dir)
-            .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
+    let existed = std::fs::symlink_metadata(&raw_dir).is_ok();
+    let dir = super::project_io::prepare_trusted_root(&raw_dir)
+        .map_err(|e| format!("could not prepare {}: {e}", raw_dir.display()))?;
+    if !existed {
         if let Some(parent) = dir.parent() {
             sync_backup_dir(parent)?;
         }
-    }
-    if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
-        return Err(format!("{} is not a backup directory", dir.display()));
     }
     if let Some(same) = already_kept(&dir, original, bytes) {
         tracing::info!(
@@ -585,7 +583,7 @@ fn stage_backup(original: &Path, bytes: &[u8]) -> Result<StagedBackup, String> {
     let name = format!("{prefix}{stamp}.pre-v2.stalx");
     let kept = dir.join(&name);
     // Hidden, and not ending in `.pre-v2.stalx`: never listed by Recovery.
-    let staged = dir.join(format!(".{name}.partial"));
+    let staged = dir.join(format!(".{name}.{}.partial", std::process::id()));
     let mut file = create_staged(&staged)
         .map_err(|e| format!("could not create {}: {e}", staged.display()))?;
     let backup = StagedBackup {
@@ -705,6 +703,39 @@ fn hidden_sibling_prefix(path: &Path, what: &str) -> String {
     format!(".{base}.{key}.{what}-")
 }
 
+/// Whether a staged leftover file may be unlinked: own PID (same-process saves
+/// are serialized), or on Linux a dead PID at least one hour old (matching
+/// `atomic.rs`), or a legacy PID-less `.partial` at least one hour old.
+fn can_reap_leftover(pid: Option<u32>, path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.is_dir() {
+        return false;
+    }
+    let my_pid = std::process::id();
+    if pid == Some(my_pid) {
+        return true;
+    }
+    let stale_age = meta
+        .modified()
+        .ok()
+        .and_then(|time| time.elapsed().ok())
+        .is_some_and(|age| age >= std::time::Duration::from_hours(1));
+    if !stale_age {
+        return false;
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = pid {
+        return matches!(Path::new(&format!("/proc/{pid}")).try_exists(), Ok(false));
+    }
+    #[cfg(not(target_os = "linux"))]
+    if pid.is_some() {
+        return false;
+    }
+    true
+}
+
 /// Remove what an upgrade of `original` killed earlier left behind: a staged
 /// settled copy beside it ([`hidden_sibling`]) and a partial backup in the
 /// backups folder ([`stage_backup`]). Neither is ever needed: at every step the
@@ -714,12 +745,33 @@ fn remove_leftovers(original: &Path) {
         return;
     }
     let staged_prefix = hidden_sibling_prefix(original, "settled");
-    let is_ours = |rest: &str| {
-        rest.split_once('-').is_some_and(|(pid, n)| {
-            [pid, n]
-                .iter()
-                .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-        })
+    let parse_settled_pid = |rest: &str| -> Option<u32> {
+        let (pid_str, seq_str) = rest.split_once('-')?;
+        if pid_str.is_empty()
+            || seq_str.is_empty()
+            || !pid_str.bytes().all(|b| b.is_ascii_digit())
+            || !seq_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let pid = pid_str.parse::<u32>().ok()?;
+        let seq = seq_str.parse::<u64>().ok()?;
+        (rest == format!("{pid}-{seq}")).then_some(pid)
+    };
+    let parse_partial_pid = |rest: &str| -> Option<Option<u32>> {
+        let body = rest.strip_suffix(".partial")?;
+        if let Some(stamp) = body.strip_suffix(".pre-v2.stalx") {
+            return super::project_restore::is_upgrade_stamp(stamp).then_some(None);
+        }
+        let (stamp, pid_str) = body.rsplit_once(".pre-v2.stalx.")?;
+        if !super::project_restore::is_upgrade_stamp(stamp)
+            || pid_str.is_empty()
+            || !pid_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return None;
+        }
+        let pid = pid_str.parse::<u32>().ok()?;
+        (pid_str == pid.to_string()).then_some(Some(pid))
     };
     let partial_prefix = format!(".{}", super::project_io::upgrade_backup_prefix(original));
     let folder = original
@@ -730,28 +782,31 @@ fn remove_leftovers(original: &Path) {
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            entry
+        .filter_map(|entry| {
+            let pid = entry
                 .file_name()
                 .to_string_lossy()
                 .strip_prefix(&staged_prefix)
-                .is_some_and(is_ours)
+                .and_then(parse_settled_pid)?;
+            Some((Some(pid), entry.path()))
         });
     let partial = super::project_io::upgrade_backup_dir()
         .and_then(|dir| std::fs::read_dir(dir).ok())
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
-            entry
+        .filter_map(|entry| {
+            let pid = entry
                 .file_name()
                 .to_string_lossy()
                 .strip_prefix(&partial_prefix)
-                .and_then(|rest| rest.strip_suffix(".pre-v2.stalx.partial"))
-                .is_some_and(super::project_restore::is_upgrade_stamp)
+                .and_then(parse_partial_pid)?;
+            Some((pid, entry.path()))
         });
-    for entry in staged.chain(partial) {
-        let path = entry.path();
+    for (pid, path) in staged.chain(partial) {
+        if !can_reap_leftover(pid, &path) {
+            continue;
+        }
         match std::fs::remove_file(&path) {
             Ok(()) => {
                 tracing::info!(path = ?path, "Removed what an interrupted upgrade left behind");
