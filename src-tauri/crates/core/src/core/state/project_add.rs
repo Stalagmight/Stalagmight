@@ -36,7 +36,15 @@ use crate::models::survey::{AppendSummary, Project};
 use crate::models::{
     warning_is_ignorable, FEATURE_ID_STRIDE, MAX_LINES_IN_ID_SPACE, MAX_LINE_ID, MAX_STATION_ID,
 };
-use crate::persistence::stalx_v2::IgnoredWarning;
+use crate::persistence::stalx_v2::{
+    self, CountLimits, IgnoredWarning, Mode, ValidatedProject, MAX_V2_FILE_BYTES,
+};
+
+#[derive(Debug, Clone)]
+pub(super) struct PendingAdd {
+    ignores: Vec<IgnoredWarning>,
+    byte_cap: usize,
+}
 
 /// The import-dedup entry an add records for its source, in
 /// `Project::imported_file_hashes` beside the content hashes the importers
@@ -122,8 +130,6 @@ fn append_into(project: &mut Project, source: &SourceProject) -> Result<AddRepor
         Some(&identity),
         &source.project.imported_line_hashes,
     )?;
-    crate::persistence::stalx_v2::check_record_counts(project)
-        .map_err(|error| format!("Add refused: {error}"))?;
     let shot_count = summary
         .new_lines()
         .iter()
@@ -165,6 +171,23 @@ fn carried_ignores(source: &SourceProject, summary: &AppendSummary) -> Vec<Ignor
         }
     }
     carried
+}
+
+/// Count both the appended survey and the ignores that will accompany it
+/// before allocating the changeset or preparing a save.
+fn check_record_counts(
+    project: &Project,
+    ignores: usize,
+    ignore_cap: usize,
+) -> Result<(), stalx_v2::EncodeError> {
+    stalx_v2::check_record_counts(project)?;
+    if ignores > ignore_cap {
+        return Err(stalx_v2::EncodeError::TooComplex {
+            limit: stalx_v2::Limit::IgnoredWarnings,
+            max: ignore_cap,
+        });
+    }
+    Ok(())
 }
 
 /// The note a converted source gets (RS 8.2, 8.3): which older file it was
@@ -244,6 +267,21 @@ impl AppState {
         permit: &super::edit_admission::EditPermit<'_>,
         cmd: &Command,
     ) -> CommandResult {
+        self.add_with_limits(
+            permit,
+            cmd,
+            MAX_V2_FILE_BYTES as usize,
+            CountLimits::default().ignored_warnings,
+        )
+    }
+
+    pub(super) fn add_with_limits(
+        &self,
+        permit: &super::edit_admission::EditPermit<'_>,
+        cmd: &Command,
+        byte_cap: usize,
+        ignore_cap: usize,
+    ) -> CommandResult {
         let Command::AddProjectFile { path, .. } = cmd else {
             return CommandResult::failure("Not an add of a project file".to_string());
         };
@@ -279,7 +317,7 @@ impl AppState {
         };
         add_window(self, AddWindow::DuringRead);
 
-        let mut carried: Vec<(String, String)> = Vec::new();
+        let mut carried = 0;
         let outcome = self.run_recorded(
             permit,
             |project| Record::of(project, cmd),
@@ -300,25 +338,33 @@ impl AppState {
                     report.summary.line_map.len(),
                     report.shot_count,
                 );
-                // Under the same project guard as the copy, so a save never
-                // sees the lines without their ignores (lock order: project,
-                // then file).
-                let ignores = carried_ignores(&source, &report.summary);
-                carried = self.hold_carried_ignores(ignores);
+                let mut ignores = carried_ignores(&source, &report.summary);
+                let combined = self.with_file(|file| {
+                    let list = &file.extras.ignored_warnings;
+                    if !ignores.is_empty() {
+                        let held: BTreeSet<_> = list
+                            .iter()
+                            .map(|i| (i.shot.as_str(), i.code.as_str()))
+                            .collect();
+                        ignores.retain(|i| !held.contains(&(i.shot.as_str(), i.code.as_str())));
+                    }
+                    list.len().saturating_add(ignores.len())
+                });
+                check_record_counts(project, combined, ignore_cap)
+                    .map_err(|error| format!("Add refused: {error}"))?;
+                carried = ignores.len();
+                record.pending_add = Some(PendingAdd { ignores, byte_cap });
                 Ok(report)
             },
         );
         let recorded = match outcome {
             Ok(recorded) => recorded,
-            Err(failure) => {
-                self.drop_carried_ignores(&carried);
-                return failure;
-            }
+            Err(failure) => return failure,
         };
         recorded.into_result(|report| {
             tracing::info!(
                 lines = report.summary.line_map.len(),
-                ignores = carried.len(),
+                ignores = carried,
                 renamed_uuids = report.summary.shot_uuid_renames.len(),
                 purpose = "add a project file into the open project",
                 "Added a .stalx file's survey to the open project"
@@ -330,40 +376,47 @@ impl AppState {
         })
     }
 
-    /// Add `ignores` to the open file's ignores, keeping one already held
-    /// for the same shot and code. Returns the (shot, code) keys it added.
-    fn hold_carried_ignores(&self, ignores: Vec<IgnoredWarning>) -> Vec<(String, String)> {
-        self.with_file(|file| {
-            let list = &mut file.extras.ignored_warnings;
-            let mut held: BTreeSet<(String, String)> = list
-                .iter()
-                .map(|i| (i.shot.clone(), i.code.clone()))
-                .collect();
-            let mut added = Vec::new();
-            for ignore in ignores {
-                let key = (ignore.shot.clone(), ignore.code.clone());
-                if held.insert(key.clone()) {
-                    list.push(ignore);
-                    added.push(key);
-                }
-            }
-            list.sort();
-            added
-        })
-    }
-
-    /// Take back what [`Self::hold_carried_ignores`] added (the add was
-    /// refused after the copy).
-    fn drop_carried_ignores(&self, keys: &[(String, String)]) {
-        if keys.is_empty() {
-            return;
-        }
-        let keys: BTreeSet<&(String, String)> = keys.iter().collect();
-        self.with_file(|file| {
-            file.extras
-                .ignored_warnings
-                .retain(|i| !keys.contains(&(i.shot.clone(), i.code.clone())));
+    /// Check the exact next save, including the undo step, under the project
+    /// lock. Publish the combined ignores only once the check succeeds.
+    pub(super) fn check_add_save(
+        &self,
+        project: &mut Project,
+        entry: &crate::core::undo::UndoEntry,
+        add: PendingAdd,
+    ) -> Result<(), String> {
+        let mut extras = self.with_file(|file| {
+            let mut extras = file.extras.clone();
+            file.preserve_display_for_save(&mut extras);
+            let window = self.persist_window(file);
+            extras.history = self
+                .undo_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .persisted_after(entry, window);
+            extras
         });
+        extras.generator = super::project_io::generator();
+        if extras.speleodb.is_some() {
+            let sync = &mut extras.local.speleodb;
+            let now = chrono::Utc::now();
+            super::speleodb_base_survey::vouch_for_edit(sync, Some(now));
+            sync.unpushed_edits = true;
+            sync.last_edit_at = Some(now);
+            sync.unwound_from = None;
+        }
+        extras.ignored_warnings.extend(add.ignores);
+        extras.ignored_warnings.sort();
+        let original_id = project.id.clone();
+        project.ensure_id();
+        let result = ValidatedProject::validate(project)
+            .map_err(|violations| stalx_v2::EncodeError::Invalid { violations })
+            .and_then(|validated| {
+                stalx_v2::encode_validated_with_cap(validated, &extras, Mode::Normal, add.byte_cap)
+            });
+        project.id = original_id;
+        result.map_err(|error| format!("Add refused: {error}"))?;
+        self.with_file(|file| file.extras.ignored_warnings = extras.ignored_warnings);
+        Ok(())
     }
 }
 

@@ -209,7 +209,7 @@ pub use atomic::{
     Stage, WriteError,
 };
 pub use cached::{CachedV2, CachedWriteError};
-pub use decode::{decode, decode_salvage};
+pub use decode::{decode, decode_salvage, decode_salvage_with_options};
 pub use digest::survey_digest;
 pub use encode::{
     check_import_hashes, check_record_counts, encode, encode_validated, encode_validated_with_cap,

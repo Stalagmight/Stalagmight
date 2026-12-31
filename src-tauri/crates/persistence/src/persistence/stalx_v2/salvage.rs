@@ -1,6 +1,6 @@
 //! Salvage (plan 6.6): open a file that parses but breaks the model
-//! invariants, and repair a copy as best it can. Every repair is reported;
-//! nothing here runs on a normal open.
+//! invariants, and repair a copy as best it can. Every repair is counted, and
+//! the first repairs are listed. Nothing here runs on a normal open.
 //!
 //! Repairs run in stages, earliest first, re-validating after each pass: ids,
 //! then references, then chains / orphans / cycles, then anchors and
@@ -18,9 +18,7 @@ use crate::models::{LineId, SectionId, StationId, MAX_LINE_ID, MAX_SECTION_ID, M
 
 use super::decode::parse;
 use super::error::DecodeError;
-use super::types::{
-    CountLimits, DecodeNote, DecodeOptions, Extras, Limit, Mode, MAX_V2_FILE_BYTES,
-};
+use super::types::{CountLimits, DecodeNote, DecodeOptions, Extras, Limit, Mode};
 use super::EncodeError;
 
 mod ids;
@@ -28,6 +26,12 @@ mod ids;
 /// Bound repeated dependency changes across stages and the legacy upgrade.
 /// Each round processes an entire class of damage, independent of its size.
 const MAX_ROUNDS: usize = 32;
+
+const MAX_REPAIRS: usize = 10_000;
+
+fn display_name(name: &str) -> String {
+    crate::models::sanitize_display_text(&name[..name.floor_char_boundary(128)], 128)
+}
 
 /// One repair salvage made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,10 +275,14 @@ impl fmt::Display for Repair {
 pub struct SalvageReport {
     /// Why the file could not be read at all (no project then).
     pub error: Option<DecodeError>,
+    /// The first repairs, in order. Progress uses the full count.
     pub repairs: Vec<Repair>,
+    pub omitted_repairs: usize,
+    #[cfg(test)]
+    pub(super) passes: usize,
     /// Violations left when salvage gave up (no project then).
     pub remaining: Vec<Violation>,
-    /// The file's extras, when it parsed.
+    /// The file's extras, without obsolete undo history on a repaired copy.
     pub extras: Option<Extras>,
     pub notes: Vec<DecodeNote>,
     /// What the load-time upgrade did, for a file an earlier build of
@@ -282,13 +290,32 @@ pub struct SalvageReport {
     pub upgrade: Option<super::UpgradeReport>,
 }
 
-pub(super) fn run(bytes: &[u8]) -> (Option<Project>, SalvageReport) {
-    run_with_cap(bytes, MAX_V2_FILE_BYTES as usize)
+impl SalvageReport {
+    pub fn repair_count(&self) -> usize {
+        self.repairs.len() + self.omitted_repairs
+    }
+
+    pub(super) fn push(&mut self, repair: Repair) {
+        if self.repairs.len() < MAX_REPAIRS {
+            self.repairs.push(repair);
+        } else {
+            self.omitted_repairs += 1;
+        }
+    }
 }
 
+#[cfg(test)]
 pub(super) fn run_with_cap(bytes: &[u8], byte_cap: usize) -> (Option<Project>, SalvageReport) {
+    run_with_options(bytes, &DecodeOptions::default(), byte_cap)
+}
+
+pub(super) fn run_with_options(
+    bytes: &[u8],
+    options: &DecodeOptions,
+    byte_cap: usize,
+) -> (Option<Project>, SalvageReport) {
     let mut report = SalvageReport::default();
-    let doc = match parse(bytes, &DecodeOptions::default()) {
+    let doc = match options.in_time().and_then(|()| parse(bytes, options)) {
         Ok(doc) => doc,
         Err(error) => {
             report.error = Some(error);
@@ -315,72 +342,84 @@ pub(super) fn run_with_cap(bytes: &[u8], byte_cap: usize) -> (Option<Project>, S
         report.notes = doc.notes;
         return (None, report);
     }
-    let mut earlier = doc.earlier;
-    let (mut project, extras, notes) = match doc.assemble(Some(&mut report.repairs)) {
+    let earlier = doc.earlier;
+    let (mut project, mut extras, notes) = match doc.assemble(Some(&mut report)) {
         Ok(parts) => parts,
         Err(error) => {
             report.error = Some(error);
             return (None, report);
         }
     };
-    // A file an earlier build of version 2 wrote: its own damage is repaired
-    // first, then the load-time upgrade runs (it settles what such a file
-    // shows per line, RS 8.2), then whatever is left is repaired.
     report.notes = notes;
+    // The old undo entries describe the damaged graph and cannot be replayed.
+    extras.history = super::History::default();
+    let result = repair(
+        &mut project,
+        earlier,
+        &extras,
+        &mut report,
+        options,
+        byte_cap,
+    );
+    report.extras = Some(extras);
+    match result {
+        Ok(true) => (Some(project), report),
+        Ok(false) => (None, report),
+        Err(error) => {
+            report.error = Some(error);
+            (None, report)
+        }
+    }
+}
+
+fn repair(
+    project: &mut Project,
+    mut earlier: bool,
+    extras: &Extras,
+    report: &mut SalvageReport,
+    options: &DecodeOptions,
+    byte_cap: usize,
+) -> Result<bool, DecodeError> {
     let mut added_bytes = 0;
     for _ in 0..MAX_ROUNDS {
-        let plan = Plan::of(&project, earlier);
+        let plan = Plan::of(project, earlier, options)?;
         if plan.stage == Stage::Done {
             if earlier {
+                // Settle per-line names only after repairing the original graph.
                 earlier = false;
-                match super::upgrade::run(&mut project, &|| Ok(())) {
-                    Ok(upgrade) => report.upgrade = Some(upgrade),
-                    Err(error) => {
-                        report.error = Some(error);
-                        break;
-                    }
-                }
+                report.upgrade = Some(super::upgrade::run(project, &|| options.in_time())?);
                 continue;
             }
             // Canonical spelling, generated records and upgrade metadata all
             // contribute to the output limits, even for a tiny input.
-            let writable = super::ValidatedProject::validate(&project)
-                .map_err(|violations| EncodeError::Invalid { violations })
-                .and_then(|validated| {
-                    super::encode_validated_with_cap(validated, &extras, Mode::Normal, byte_cap)
-                });
-            if let Err(error) = writable {
-                report.error = Some(output_error(error));
-                break;
-            }
-            report.extras = Some(extras);
-            return (Some(project), report);
+            let validated = super::ValidatedProject::validate(project)
+                .map_err(|violations| DecodeError::Invalid { violations })?;
+            options.in_time()?;
+            super::encode_validated_with_cap(validated, extras, Mode::Normal, byte_cap)
+                .map_err(output_error)?;
+            options.in_time()?;
+            return Ok(true);
         }
-        let before = report.repairs.len();
-        if let Err(error) = plan.apply(
-            &mut project,
-            &mut report.repairs,
-            &mut added_bytes,
-            byte_cap,
-        ) {
-            report.error = Some(error);
-            break;
+        let before = report.repair_count();
+        #[cfg(test)]
+        {
+            report.passes += 1;
         }
-        if report.repairs.len() == before {
+        plan.apply(project, report, &mut added_bytes, byte_cap, options)?;
+        if report.repair_count() == before {
             break;
         }
     }
-    report.extras = Some(extras);
-    if report.error.is_none() {
-        report.remaining = project.validate();
-        if report.remaining.is_empty() {
-            report.error = Some(DecodeError::BadValue {
-                at: "salvage".into(),
-                message: "repair budget exhausted".into(),
-            });
-        }
+    report.remaining = project
+        .validate_with_deadline(options.deadline, |_| true)
+        .ok_or(DecodeError::DeadlinePassed)?;
+    if report.remaining.is_empty() {
+        return Err(DecodeError::BadValue {
+            at: "salvage".into(),
+            message: "repair budget exhausted".into(),
+        });
     }
-    (None, report)
+    Ok(false)
 }
 
 fn output_error(error: EncodeError) -> DecodeError {
@@ -405,7 +444,7 @@ fn unname_repeats(
     p: &mut Project,
     station: StationId,
     repeats: &HashSet<(StationId, LineId)>,
-    repairs: &mut Vec<Repair>,
+    repairs: &mut SalvageReport,
 ) {
     let Some(s) = p.stations.get_mut(&station) else {
         return;
@@ -525,9 +564,9 @@ struct Plan {
 }
 
 impl Plan {
-    fn of(p: &Project, earlier: bool) -> Self {
+    fn of(p: &Project, earlier: bool, options: &DecodeOptions) -> Result<Self, DecodeError> {
         let mut plan = Self::default();
-        p.visit_violations(None, |v| {
+        let complete = p.visit_violations(options.deadline, |v| {
             if earlier && super::upgrade::settles(&v) {
                 return true;
             }
@@ -544,7 +583,7 @@ impl Plan {
             // Id repair walks the physical records directly.
             plan.stage != Stage::Ids
         });
-        plan
+        complete.then_some(plan).ok_or(DecodeError::DeadlinePassed)
     }
 
     fn note(&mut self, v: Violation) {
@@ -637,9 +676,10 @@ impl Plan {
     fn apply(
         self,
         p: &mut Project,
-        repairs: &mut Vec<Repair>,
+        repairs: &mut SalvageReport,
         added: &mut usize,
         cap: usize,
+        options: &DecodeOptions,
     ) -> Result<(), DecodeError> {
         match self.stage {
             Stage::Ids => ids::repair(p, repairs),
@@ -661,10 +701,12 @@ impl Plan {
             }
             Stage::Metadata => {
                 if self.letter {
-                    for l in p.letter_collisions_with(BTreeSet::new) {
+                    for l in
+                        p.letter_collisions_with_deadline(BTreeSet::new, &|| options.in_time())?
+                    {
                         repairs.push(Repair::RenamedStation {
                             id: l.station,
-                            name: l.to,
+                            name: display_name(&l.to),
                         });
                     }
                 }
@@ -689,7 +731,7 @@ impl Plan {
         Ok(())
     }
 
-    fn attachments(self, p: &mut Project, repairs: &mut Vec<Repair>) {
+    fn attachments(self, p: &mut Project, repairs: &mut SalvageReport) {
         for (station, repeats) in self.named_twice {
             unname_repeats(p, station, &repeats, repairs);
         }
@@ -763,7 +805,7 @@ fn retain_indexed<T>(values: &mut Vec<T>, drop: &HashSet<usize>, mut report: imp
     }
 }
 
-fn clear_stale(p: &mut Project, repairs: &mut Vec<Repair>) {
+fn clear_stale(p: &mut Project, repairs: &mut SalvageReport) {
     let dropped = p.drop_stale_attachments();
     repairs.push(Repair::ClearedAttachments {
         vias: dropped.datum_vias.len() + dropped.closure_vias.len() + dropped.archived_lines.len(),
@@ -792,7 +834,7 @@ fn clear_stale(p: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
-fn remint(p: &mut Project, targets: &BTreeSet<(LineId, usize)>, repairs: &mut Vec<Repair>) {
+fn remint(p: &mut Project, targets: &BTreeSet<(LineId, usize)>, repairs: &mut SalvageReport) {
     let mut used: HashSet<_> = p
         .lines()
         .iter()
@@ -822,7 +864,7 @@ fn repair_slots(
     p: &mut Project,
     stage: Stage,
     slots: Vec<(LineId, usize, StationId)>,
-    repairs: &mut Vec<Repair>,
+    repairs: &mut SalvageReport,
     added: &mut usize,
     cap: usize,
 ) -> Result<(), DecodeError> {
@@ -926,7 +968,7 @@ fn repair_slots(
     Ok(())
 }
 
-fn fix_sections(p: &mut Project, repairs: &mut Vec<Repair>) {
+fn fix_sections(p: &mut Project, repairs: &mut SalvageReport) {
     let mut taken: HashSet<_> = p.sections.iter().map(|s| s.name.clone()).collect();
     let mut suffix = HashMap::new();
     for section in &mut p.sections {
@@ -945,7 +987,7 @@ fn fix_sections(p: &mut Project, repairs: &mut Vec<Repair>) {
                     section.name.clone_from(&name);
                     repairs.push(Repair::RenamedSection {
                         id: section.id,
-                        name,
+                        name: display_name(&name),
                     });
                     break;
                 }
@@ -980,7 +1022,7 @@ fn fresh_closure_id(p: &Project) -> ClosureId {
         .max(1)
 }
 
-fn lower_counter(p: &mut Project, counter: CounterKind, repairs: &mut Vec<Repair>) {
+fn lower_counter(p: &mut Project, counter: CounterKind, repairs: &mut SalvageReport) {
     let to = match counter {
         CounterKind::Station => {
             p.counters.next_station_id = MAX_STATION_ID;
@@ -1009,7 +1051,7 @@ fn lower_counter(p: &mut Project, counter: CounterKind, repairs: &mut Vec<Repair
     repairs.push(Repair::LoweredCounter { counter, to });
 }
 
-fn raise_counter(p: &mut Project, counter: CounterKind, repairs: &mut Vec<Repair>) {
+fn raise_counter(p: &mut Project, counter: CounterKind, repairs: &mut SalvageReport) {
     let to = match counter {
         CounterKind::Station => {
             let next = fresh_station_id(p);

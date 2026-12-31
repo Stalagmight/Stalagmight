@@ -502,7 +502,7 @@ pub struct DecodeOptions {
     /// the final check) and inside the upgrade's long steps (per line or
     /// junction, RS-FX9), so only the parse and the checks run to
     /// completion once started: for a reader with a time budget
-    /// (stalx-reader). The app sets none.
+    /// (stalx-reader or recovery).
     pub deadline: Option<Instant>,
 }
 

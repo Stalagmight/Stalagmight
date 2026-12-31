@@ -41,8 +41,7 @@ const MAX_NOTICE_BYTES: usize = 64 * 1024 * 1024;
 /// linear, so a check per line bounds the overrun to one line's work.
 pub(crate) type InTime<'a, E> = &'a dyn Fn() -> Result<(), E>;
 
-/// The [`InTime`] of an upgrade with no deadline (the 0.6.0 migration,
-/// salvage).
+/// The [`InTime`] of an upgrade with no deadline (the 0.6.0 migration).
 pub(crate) fn no_deadline() -> Result<(), Infallible> {
     Ok(())
 }
@@ -369,8 +368,7 @@ pub(crate) fn settle<E>(
 ) -> Result<Settled, E> {
     let (closures_archived, refused) = archive_closures(project, in_time)?;
     in_time()?;
-    let pairs = before.pairs.clone();
-    let lettered = project.letter_collisions_with(move || pairs);
+    let lettered = project.letter_collisions_with_deadline(|| before.pairs.clone(), in_time)?;
     in_time()?;
     let mut homes = HomeLines::default();
     let (names, comments_hidden, lines, mut notice_bytes) =

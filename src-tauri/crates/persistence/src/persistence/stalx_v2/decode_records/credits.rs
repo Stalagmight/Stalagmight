@@ -8,7 +8,9 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 use crate::models::{Person, SurveyCredit, MAX_PERSON_EMAIL_BYTES, MAX_PERSON_NAME_BYTES};
 
 use super::super::{types::MAX_PEOPLE_PER_CREDIT, DecodeError, Limit, MAX_INTEGER};
-use super::{known, parse_date, seen, skip_unknown, value, Ctx, Key, Loc, OtherKeys};
+use super::{
+    check_members, known, parse_date, seen, skip_unknown, value, Ctx, Key, Loc, OtherKeys,
+};
 
 pub(in super::super) struct CreditsSeed<'c, 'l> {
     pub(in super::super) ctx: &'c mut Ctx<'l>,
@@ -119,6 +121,7 @@ impl<'de> Visitor<'de> for CreditSeed<'_, '_> {
         let mut others = OtherKeys::new();
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            check_members(ctx, mask, &others)?;
             let Some(index) = known(&KEYS, &key) else {
                 skip_unknown(&mut map, ctx, &mut others, &key)?;
                 continue;
@@ -220,6 +223,7 @@ impl<'de> Visitor<'de> for PersonSeed<'_, '_> {
         let mut email = None;
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            check_members(ctx, mask, &others)?;
             let Some(index) = known(&KEYS, &key) else {
                 skip_unknown(&mut map, ctx, &mut others, &key)?;
                 continue;

@@ -726,3 +726,39 @@ fn a_failed_check_is_never_taken_for_a_clean_one() {
         ));
     }
 }
+
+#[test]
+fn an_oversized_line_name_only_costs_its_summary_row() {
+    let dir = TempDir::new().expect("temp dir");
+    let path = named_line(&dir, &[&[3.0], &[4.0]]);
+    let length = 16 * 1024 * 1024 + 1;
+    Connection::open(&path)
+        .expect("open")
+        .execute(
+            "UPDATE sections SET name=?1 WHERE name='Line 0'",
+            ["x".repeat(length)],
+        )
+        .expect("large line name");
+    stalagmight_legacy::open_path(
+        &path,
+        &stalagmight_legacy::OpenOptions {
+            with_adjusted: false,
+            ..Default::default()
+        },
+    )
+    .expect("the whole project opens");
+    let salvage = export_salvageable(&path).expect("a salvage");
+    let file = salvage.project_file.as_ref().expect("whole project");
+    assert_eq!(
+        query::<i64>(file, "SELECT max(length(name)) FROM sections"),
+        [i64::try_from(length).expect("length")]
+    );
+    assert_eq!(salvage.data.line_count, 2);
+    assert!(salvage
+        .data
+        .lines_json
+        .as_deref()
+        .is_some_and(|s| s.contains("Line 1")));
+    assert_eq!(salvage.data.errors.len(), 1);
+    assert!(salvage.data.errors[0].contains("too large"));
+}

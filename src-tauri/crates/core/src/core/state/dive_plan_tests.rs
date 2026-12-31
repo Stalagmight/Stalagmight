@@ -2731,3 +2731,27 @@ fn the_gas_field_is_the_engines_answer_cached_per_revision_and_inputs() {
     assert_eq!(after, engine(&cylinder(24.0)));
     assert_ne!(after, large, "a 400 m first shot changes the reach");
 }
+
+#[test]
+fn listing_newer_dive_plans_reports_the_version_before_table_changes() {
+    for sql in [
+        "ALTER TABLE dive_plans ADD COLUMN description TEXT",
+        "CREATE INDEX plans_by_name ON dive_plans(name)",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let (project, _) = one_line(3);
+        let state = saved_state(&dir, project);
+        state
+            .save_dive_plan(None, "Mine".to_string(), empty_snapshot())
+            .unwrap();
+        let path = dir.path().join("cave.plnx");
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!("PRAGMA user_version=2; {sql};"))
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let error = state.list_dive_plans().unwrap_err();
+        assert!(error.contains("newer version of Stalagmight"), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+}

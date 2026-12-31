@@ -118,10 +118,18 @@ fn refusal(extras: &Extras, violations: Vec<Violation>) -> DecodeError {
 
 /// Best-effort repair of a file that parses but breaks the model invariants
 /// (plan 6.6): the repaired project (in memory only; the caller saves it to a
-/// copy) and a report of every repair. `None` when the file does not parse or
+/// copy) and a bounded report. `None` when the file does not parse or
 /// the repairs do not converge.
 pub fn decode_salvage(bytes: &[u8]) -> (Option<Project>, SalvageReport) {
-    salvage::run(bytes)
+    decode_salvage_with_options(bytes, &DecodeOptions::default())
+}
+
+/// Apply the reader's limits and cooperative deadline to best-effort repair.
+pub fn decode_salvage_with_options(
+    bytes: &[u8],
+    options: &DecodeOptions,
+) -> (Option<Project>, SalvageReport) {
+    salvage::run_with_options(bytes, options, super::MAX_V2_FILE_BYTES as usize)
 }
 
 /// What the sniff found in the first bytes.
@@ -360,10 +368,9 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
             // (e.g. a non-canonical header placing `conventions` before
             // `requires`), probe the header once on the cold error path.
             if !self.seen_requires {
-                let probed = super::probe::probe_bytes(self.whole.as_bytes());
                 let mut unknown = Vec::new();
                 let mut seen = HashSet::new();
-                for name in probed.requires {
+                for name in super::probe::required_features(self.whole.as_bytes()) {
                     if !KNOWN_FEATURES.contains(&name.as_str()) && seen.insert(name.clone()) {
                         unknown.push(name);
                     }
@@ -862,7 +869,7 @@ impl RawDoc {
     /// it refuses.
     pub(super) fn assemble(
         self,
-        mut repairs: Option<&mut Vec<super::Repair>>,
+        mut repairs: Option<&mut SalvageReport>,
     ) -> Result<(Project, Extras, Vec<DecodeNote>), DecodeError> {
         let Self {
             meta,

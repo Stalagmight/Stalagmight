@@ -187,6 +187,7 @@ impl PlnxStore {
             return Ok(None);
         }
         let vetted = Vetted::open(path)?;
+        check_version(&vetted.conn, path)?;
         check_table_definitions(&vetted.conn)?;
         match vetted.conn.query_row(
             "SELECT project_created_at FROM plnx_meta WHERE id = 1",
@@ -397,7 +398,7 @@ impl Vetted {
 }
 
 fn check_file_size(path: &Path) -> Result<()> {
-    let metadata = std::fs::metadata(path).context("Failed to inspect dive-plan file")?;
+    let metadata = std::fs::symlink_metadata(path).context("Failed to inspect dive-plan file")?;
     anyhow::ensure!(
         metadata.is_file(),
         "The dive-plan file must be a regular file"
@@ -838,13 +839,28 @@ mod tests {
             "{err:#}"
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        // The identity probe the plan commands run first still reads it.
+        let probe = PlnxStore::probe_stored_project_created_at(&path).unwrap_err();
         assert_eq!(
-            PlnxStore::probe_stored_project_created_at(&path)
-                .unwrap()
-                .as_deref(),
-            Some("2026-05-05T00:00:00Z")
+            probe.downcast_ref::<crate::models::NewerSchema>(),
+            err.downcast_ref()
         );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_symlink_without_initializing_its_target() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let target = dir.path().join("target");
+        let link = dir.path().join("cave.plnx");
+        std::fs::write(&target, []).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(PlnxStore::probe_stored_project_created_at(&link).is_err());
+        assert!(PlnxStore::open(&link).is_err());
+        assert!(std::fs::read(&target).unwrap().is_empty());
+        std::fs::remove_file(&target).unwrap();
+        assert!(PlnxStore::open(&link).is_err());
+        assert!(!target.exists());
     }
 
     /// A plan file as the app writes it, with one plan, then changed by `sql`

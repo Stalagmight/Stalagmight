@@ -59,6 +59,8 @@ pub(crate) struct Record {
     /// fails (used by imports so they do not run a redundant second validation
     /// just to supply 0.6.0's refusal text).
     pub(crate) invalid_message: Option<String>,
+    /// An Add needs the encoded undo step to check the next save before commit.
+    pub(super) pending_add: Option<super::project_add::PendingAdd>,
 }
 
 impl Record {
@@ -72,6 +74,7 @@ impl Record {
             refs: super::labels::command_refs(project, cmd),
             preview: super::labels::command_preview(project, cmd),
             invalid_message: None,
+            pending_add: None,
         }
     }
 
@@ -415,7 +418,6 @@ impl AppState {
         }
         let impact = changes.derived_impact();
         project.touch();
-        self.bump_revision_for(impact);
         let entry = HistoryEntry {
             timestamp: chrono::Utc::now(),
             kind: record.kind,
@@ -425,22 +427,38 @@ impl AppState {
             preview: record.preview,
             changes,
         };
-        self.with_file(super::open_file::FileState::mark_dirty);
-        let pushed = self
+        let prepared = self
             .undo_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .record(entry);
-        if let Err(e) = pushed {
-            // The edit stands; only its history entry could not be encoded
-            // (a model bug: validate refuses non-finite numbers). Undo must
-            // not step over a missing entry, so the stacks are cleared.
-            tracing::error!(error = ?e, "the undo entry of an edit could not be encoded; history cleared");
-            self.undo_stack
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
+            .prepare(entry);
+        if let Some(add) = record.pending_add {
+            let checked = prepared
+                .as_ref()
+                .map_err(|e| format!("Add refused: {e}"))
+                .and_then(|entry| self.check_add_save(project, entry, add));
+            if let Err(message) = checked {
+                *project = std::sync::Arc::try_unwrap(before).unwrap_or_else(|arc| (*arc).clone());
+                return Err(CommandResult::failure(message));
+            }
         }
+        self.bump_revision_for(impact);
+        self.with_file(super::open_file::FileState::mark_dirty);
+        let mut stack = self
+            .undo_stack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match prepared {
+            Ok(entry) => stack.record_prepared(entry),
+            Err(e) => {
+                // The edit stands; only its history entry could not be encoded
+                // (a model bug: validate refuses non-finite numbers). Undo must
+                // not step over a missing entry, so the stacks are cleared.
+                tracing::error!(error = ?e, "the undo entry of an edit could not be encoded; history cleared");
+                stack.clear();
+            }
+        }
+        drop(stack);
         drop(guard);
         self.mark_remote_forward_edit();
         Ok(Recorded {

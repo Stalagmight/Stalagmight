@@ -309,6 +309,7 @@ pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
             None
         }
     };
+    notes.append(&mut data.errors);
     data.errors = notes;
     Ok(LegacySalvage {
         data,
@@ -357,13 +358,20 @@ fn summary_with_deadline(file: &Path, deadline: Duration) -> Result<SalvagedData
     };
     // `SELECT *`, so a column the file lacks is a missing value too.
     let mut stmt = conn.prepare("SELECT * FROM project LIMIT 1")?;
-    let (name, location) = stmt
+    let mut errors = Vec::new();
+    let (name, location) = match stmt
         .query_row([], |row| {
             Ok((text_in(row, "name"), text_in(row, "location")))
         })
-        .optional()?
-        .unwrap_or_default();
-    let (line_count, lines_json) = read_lines(&conn, started, deadline)?;
+        .optional()
+    {
+        Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) => {
+            errors.push("The project details were too large for the recovery summary.".into());
+            (None, None)
+        }
+        result => result?.unwrap_or_default(),
+    };
+    let (line_count, lines_json) = read_lines(&conn, started, deadline, &mut errors)?;
     let shot_count = count("shots");
     let merge_count = count("station_merges");
     if started.elapsed() >= deadline {
@@ -377,7 +385,7 @@ fn summary_with_deadline(file: &Path, deadline: Duration) -> Result<SalvagedData
         merge_count,
         lines_json: Some(lines_json),
         full_project_json: None,
-        errors: Vec::new(),
+        errors,
     })
 }
 
@@ -512,7 +520,8 @@ struct SummaryJson(Vec<u8>);
 impl std::io::Write for SummaryJson {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
-        if self.0.len().saturating_add(bytes.len()) > MAX_SUMMARY_BYTES {
+        // Reserve the closing bracket even if a line has to be skipped.
+        if self.0.len().saturating_add(bytes.len()) >= MAX_SUMMARY_BYTES {
             return Err(std::io::Error::other("The recovery summary is too large"));
         }
         self.0.extend_from_slice(bytes);
@@ -524,36 +533,64 @@ impl std::io::Write for SummaryJson {
     }
 }
 
-fn read_lines(conn: &Connection, started: Instant, deadline: Duration) -> Result<(usize, String)> {
-    use std::io::Write as _;
-    let mut stmt = conn.prepare("SELECT * FROM sections ORDER BY rowid")?;
-    let mut rows = stmt.query([])?;
+fn read_lines(
+    conn: &Connection,
+    started: Instant,
+    deadline: Duration,
+    errors: &mut Vec<String>,
+) -> Result<(usize, String)> {
+    // SQLITE_TOOBIG ends a statement. Read each record separately so the
+    // rowid cursor can still reach the next line without lifting the limit.
+    let mut ids = conn.prepare("SELECT rowid FROM sections ORDER BY rowid")?;
+    let mut details = conn.prepare("SELECT * FROM sections WHERE rowid = ?1")?;
     let mut json = SummaryJson(vec![b'[']);
     let mut count = 0;
-    while let Some(row) = rows.next()? {
+    let mut omitted = 0;
+    for id in ids.query_map([], |row| row.get::<_, i64>(0))? {
         if started.elapsed() >= deadline {
             anyhow::bail!("Reading the recovery summary took too long");
         }
-        let Ok(id) = row.get::<_, u32>("id") else {
-            continue;
-        };
         if count >= stalagmight_legacy::models::MAX_LINES_IN_ID_SPACE {
             anyhow::bail!("Too many lines in the recovery summary");
         }
-        if count > 0 {
-            json.write_all(b",")?;
-        }
-        let line = SalvagedLine {
-            id,
-            name: text_in(row, "name"),
-            surveyor: text_in(row, "surveyor"),
-            date: text_in(row, "date"),
-            color: text_in(row, "color").unwrap_or_default(),
+        let line = details.query_row([id?], |row| {
+            Ok(row.get::<_, u32>("id").ok().map(|id| SalvagedLine {
+                id,
+                name: text_in(row, "name"),
+                surveyor: text_in(row, "surveyor"),
+                date: text_in(row, "date"),
+                color: text_in(row, "color").unwrap_or_default(),
+            }))
+        });
+        let line = match line {
+            Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) => {
+                count += 1;
+                omitted += 1;
+                continue;
+            }
+            Ok(None) => continue,
+            Ok(Some(line)) => line,
+            Err(e) => return Err(e.into()),
         };
-        serde_json::to_writer(&mut json, &line)?;
         count += 1;
+        let start = json.0.len();
+        if start > 1 {
+            json.0.push(b',');
+        }
+        if let Err(e) = serde_json::to_writer(&mut json, &line) {
+            if !e.is_io() {
+                return Err(e.into());
+            }
+            json.0.truncate(start);
+            omitted += 1;
+        }
     }
-    json.write_all(b"]")?;
+    if omitted != 0 {
+        errors.push(format!(
+            "{omitted} line(s) were too large for the recovery summary."
+        ));
+    }
+    json.0.push(b']');
     Ok((count, String::from_utf8(json.0)?))
 }
 
@@ -599,14 +636,20 @@ mod tests {
             [MAX_SURVEY_VALUE_BYTES + 1],
         )
         .unwrap();
-        let error = summary(&path).unwrap_err();
-        assert_eq!(
-            error
-                .downcast_ref::<rusqlite::Error>()
-                .unwrap()
-                .sqlite_error_code(),
-            Some(rusqlite::ErrorCode::TooBig)
-        );
+        conn.execute("INSERT INTO sections VALUES (3, 'Next')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO project VALUES (zeroblob(?1))",
+            [MAX_SURVEY_VALUE_BYTES + 1],
+        )
+        .unwrap();
+        let data = summary(&path).unwrap();
+        assert_eq!(data.line_count, 3);
+        assert!(data.project_name.is_none());
+        assert_eq!(data.errors.len(), 2);
+        let lines: serde_json::Value = serde_json::from_str(&data.lines_json.unwrap()).unwrap();
+        assert_eq!(lines[0]["name"], "Line");
+        assert_eq!(lines[1]["name"], "Next");
     }
 
     #[test]
@@ -621,11 +664,14 @@ mod tests {
              INSERT INTO sections VALUES (2, CAST(zeroblob(1500000) AS TEXT));",
         )
         .unwrap();
-        let error = summary(&path).unwrap_err();
-        assert!(
-            error.to_string().contains("summary is too large"),
-            "{error}"
-        );
+        conn.execute("INSERT INTO sections VALUES (3, 'Next')", [])
+            .unwrap();
+        let data = summary(&path).unwrap();
+        assert_eq!(data.line_count, 3);
+        assert_eq!(data.errors.len(), 1);
+        let lines: serde_json::Value = serde_json::from_str(&data.lines_json.unwrap()).unwrap();
+        assert_eq!(lines[0]["id"], 1);
+        assert_eq!(lines[1]["name"], "Next");
     }
 
     #[test]

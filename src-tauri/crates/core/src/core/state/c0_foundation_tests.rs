@@ -700,3 +700,35 @@ fn a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup() 
         Some("true")
     );
 }
+
+#[test]
+fn unknown_features_take_precedence_over_a_missing_project_time_in_either_order() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("future.stalx");
+    let state = AppState::new().unwrap();
+    let project = r#""project":{"name":"Future","created":"2026-01-01T00:00:00Z"}"#;
+    let requires = r#""requires":["future"]"#;
+    for (a, b) in [(project, requires), (requires, project)] {
+        let text = format!(r#"{{"format":"stalx","version":2,"solver":1,{a},{b},"end":true}}"#);
+        std::fs::write(&path, text).unwrap();
+        let error = state.read_project_file(&path).err().unwrap();
+        assert_eq!(error.code, "NEWER_SCHEMA", "{}", error.message);
+        assert!(error.message.contains("future"));
+    }
+}
+
+#[test]
+fn missing_and_unsupported_conventions_have_distinct_load_errors() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(dir.path(), &survey(), &Extras::default());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let state = AppState::new().unwrap();
+    for (replacement, expected) in [
+        ("", "CORRUPT"),
+        (r#""length":"ft","#, "UNSUPPORTED_CONVENTIONS"),
+    ] {
+        std::fs::write(&path, text.replacen(r#""length":"m","#, replacement, 1)).unwrap();
+        let error = state.read_project_file(&path).err().unwrap();
+        assert_eq!(error.code, expected, "{}", error.message);
+    }
+}

@@ -108,7 +108,6 @@ fn conventions_are_fixed() {
     for (from, to) in [
         ("\"length\":\"m\"", "\"length\":\"ft\""),
         ("\"inclination\":\"+down\"", "\"inclination\":\"+up\""),
-        ("\"angles\":\"deg\",", ""),
         (
             "\"temperature\":\"degC\"",
             "\"temperature\":\"degC\",\"pressure\":\"bar\"",
@@ -120,6 +119,11 @@ fn conventions_are_fixed() {
             "{to}"
         );
     }
+    let no_angles = base.replacen("\"angles\":\"deg\",", "", 1);
+    assert!(matches!(
+        open(&no_angles).unwrap_err(),
+        DecodeError::Missing { ref field, .. } if field == "angles"
+    ));
     let missing = base.replacen(
         &base[base.find("\"conventions\"").unwrap()..base.find("\"generator\"").unwrap()],
         "",

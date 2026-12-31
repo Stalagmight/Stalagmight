@@ -7,7 +7,7 @@ use std::ops::Range;
 use crate::models::survey::{ClosureId, Line, Project, MAX_CLOSURE_ID};
 use crate::models::{StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
 
-use super::Repair;
+use super::{Repair, SalvageReport};
 
 /// Prefer unused ids above the high-water mark. Salvage may fill holes
 /// when that would exhaust the space. Each candidate is visited at most once.
@@ -54,7 +54,7 @@ pub(super) fn closure_ids(p: &Project) -> impl Iterator<Item = ClosureId> + use<
     )
 }
 
-pub(super) fn repair(p: &mut Project, repairs: &mut Vec<Repair>) {
+pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
     repair_lines(p, repairs);
     repair_sections(p, repairs);
     let mut ids = closure_ids(p);
@@ -129,8 +129,8 @@ pub(super) fn repair(p: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
-fn repair_lines(p: &mut Project, repairs: &mut Vec<Repair>) {
-    let before = repairs.len();
+fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
+    let before = repairs.repair_count();
     let mut counts = HashMap::new();
     let mut preferred = p.counters.next_line_id;
     if preferred > MAX_LINE_ID + 1 {
@@ -142,12 +142,20 @@ fn repair_lines(p: &mut Project, repairs: &mut Vec<Repair>) {
             preferred = preferred.max(line.id + 1);
         }
     }
-    let mut ids = available(
-        counts.keys().copied().collect(),
-        0,
-        preferred,
-        MAX_LINE_ID + 1,
-    );
+    // A dangling attachment must not acquire a new owner during renumbering.
+    let used = counts
+        .keys()
+        .copied()
+        .chain(p.datums.iter().filter_map(|d| d.via))
+        .chain(p.closures.iter().flat_map(|c| [c.a_via, c.b_via]).flatten())
+        .chain(
+            p.stations
+                .values()
+                .flat_map(|s| &s.archived)
+                .flat_map(|r| r.lines.iter().copied()),
+        )
+        .collect();
+    let mut ids = available(used, 0, preferred, MAX_LINE_ID + 1);
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     p.lines_mut().retain_mut(|line| {
@@ -168,7 +176,7 @@ fn repair_lines(p: &mut Project, repairs: &mut Vec<Repair>) {
         repairs.push(Repair::RenumberedLine { from, to });
         true
     });
-    if repairs.len() > before {
+    if repairs.repair_count() > before {
         p.counters.next_line_id = preferred;
     }
     if !remap.is_empty() {
@@ -190,7 +198,7 @@ fn repair_lines(p: &mut Project, repairs: &mut Vec<Repair>) {
     }
 }
 
-fn repair_sections(p: &mut Project, repairs: &mut Vec<Repair>) {
+fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
     let used = p
         .sections
         .iter()

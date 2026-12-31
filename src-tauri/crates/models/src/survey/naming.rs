@@ -56,6 +56,13 @@ pub struct NameCollision {
     pub identities: Vec<StationId>,
 }
 
+// All identities in a group have the same name at the start of the pass.
+// Keeping just ids avoids copying a junction name for every incident line.
+struct Collision {
+    line: LineId,
+    identities: Vec<StationId>,
+}
+
 /// A station rule L gave a letter suffix (RS 2), for the op's notice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetteredStation {
@@ -306,24 +313,22 @@ impl Project {
         native: &NativeSlots,
         long_names: &HashMap<StationId, StationId>,
         position: usize,
-    ) -> Vec<NameCollision> {
+    ) -> Vec<Collision> {
         let Some(line) = self.lines.get(position) else {
             return Vec::new();
         };
         // A name's repeats all name the identity that showed it first and
         // each later identity once (`line_name_repeats`), so the collision of
         // a name is found by a map and its identities need no repeat check.
-        let mut out: Vec<NameCollision> = Vec::new();
+        let mut out: Vec<Collision> = Vec::new();
         let mut of_name: HashMap<StationId, usize> = HashMap::new();
-        for (name, first, second) in self.line_name_repeats(topology, native, long_names, position)
-        {
+        for (_, first, second) in self.line_name_repeats(topology, native, long_names, position) {
             if let Some(&at) = of_name.get(&first) {
                 out[at].identities.push(second);
             } else {
                 of_name.insert(first, out.len());
-                out.push(NameCollision {
+                out.push(Collision {
                     line: line.id,
-                    name: name.to_string(),
                     identities: vec![first, second],
                 });
             }
@@ -339,6 +344,13 @@ impl Project {
         let long_names = self.long_name_keys();
         (0..self.lines.len())
             .flat_map(|position| self.line_collisions(topology, &native, &long_names, position))
+            .filter_map(|group| {
+                Some(NameCollision {
+                    line: group.line,
+                    name: self.stations.get(group.identities.first()?)?.name.clone(),
+                    identities: group.identities,
+                })
+            })
             .collect()
     }
 
@@ -354,27 +366,36 @@ impl Project {
         self.letter_collisions_with(|| before.native_pairs())
     }
 
-    /// [`Self::letter_collisions`] where "already shown on the line" is
-    /// given as the `(identity, line)` pairs the state before showed by its
-    /// own name,
-    /// computed only once a collision is found: for an upgrade whose state
-    /// before is not a model of this kind (a 0.6.0 file's slots, an earlier
-    /// version 2 file's per-line names, plan 2026-11-23 RS 8.2 and 8.3).
-    ///
-    /// A pass costs about the slots of the lines its collisions touch, so a
-    /// crafted file (a line of 99,999 stations sharing one name, an upgrade
-    /// that archives 50,000 closures) settles instead of hanging: the lines
-    /// each identity is shown on and the names each line shows are worked
-    /// out once per pass and kept current as it letters ([`Lettering`]).
+    /// Settle collisions using the original native slots, computed lazily
+    /// because an upgraded file may have no collisions.
     pub fn letter_collisions_with(
         &mut self,
         before: impl FnOnce() -> BTreeSet<(StationId, LineId)>,
     ) -> Vec<LetteredStation> {
+        self.letter_collisions_with_deadline(before, &|| Ok::<_, std::convert::Infallible>(()))
+            .unwrap_or_else(|never| match never {})
+    }
+
+    /// Check the reader's deadline while scanning lines and assigning letters.
+    /// On cancellation the caller must discard the partially upgraded copy.
+    pub fn letter_collisions_with_deadline<E>(
+        &mut self,
+        before: impl FnOnce() -> BTreeSet<(StationId, LineId)>,
+        in_time: &dyn Fn() -> Result<(), E>,
+    ) -> Result<Vec<LetteredStation>, E> {
         let mut out = Vec::new();
         let mut before = Some(before);
         let mut before_pairs: Option<BTreeSet<(StationId, LineId)>> = None;
         loop {
-            let collisions = self.name_collisions();
+            in_time()?;
+            let topology = self.topology();
+            let native = NativeSlots::of(self);
+            let long_names = self.long_name_keys();
+            let mut collisions = Vec::new();
+            for position in 0..self.lines.len() {
+                in_time()?;
+                collisions.extend(self.line_collisions(topology, &native, &long_names, position));
+            }
             if collisions.is_empty() {
                 break;
             }
@@ -385,20 +406,13 @@ impl Project {
                 break;
             };
             let mut letters = Lettering::new(self);
-            let mut changed = false;
+            let mut renamed = HashSet::new();
             for collision in collisions {
-                // An earlier letter of this pass may have settled it. Each
-                // identity is a shown one, so its name is its own record's.
-                let holders: Vec<StationId> = collision
-                    .identities
-                    .iter()
-                    .copied()
-                    .filter(|id| {
-                        self.stations
-                            .get(id)
-                            .is_some_and(|s| s.name == collision.name)
-                    })
-                    .collect();
+                in_time()?;
+                // A fresh letter is free on every native line, so the only
+                // identities that still hold this name are the untouched ones.
+                let mut holders = collision.identities;
+                holders.retain(|id| !renamed.contains(id));
                 if holders.len() < 2 {
                     continue;
                 }
@@ -412,26 +426,31 @@ impl Project {
                     continue;
                 };
                 for identity in holders.into_iter().filter(|&id| id != keeper) {
-                    let fresh = letters.free_letter(self, identity, &collision.name);
-                    letters.rename(identity, &collision.name, &fresh);
-                    if let Some(s) = self.stations.get_mut(&identity) {
-                        s.name.clone_from(&fresh);
-                    }
-                    changed = true;
+                    in_time()?;
+                    let Some(station) = self.stations.get(&identity) else {
+                        continue;
+                    };
+                    let fresh = letters.free_letter(self, identity, &station.name);
+                    letters.rename(identity, &station.name, &fresh);
+                    let Some(station) = self.stations.get_mut(&identity) else {
+                        continue;
+                    };
+                    let from = std::mem::replace(&mut station.name, fresh.clone());
+                    renamed.insert(identity);
                     out.push(LetteredStation {
                         station: identity,
                         line: collision.line,
                         other: keeper,
-                        from: collision.name.clone(),
+                        from,
                         to: fresh,
                     });
                 }
             }
-            if !changed {
+            if renamed.is_empty() {
                 break;
             }
         }
-        out
+        Ok(out)
     }
 
     /// The dialogs' other answer to each of `letters` (RS 4.1 step 6): the
@@ -791,9 +810,49 @@ fn shift(counts: &mut HashMap<usize, usize>, from: usize, to: usize, slots: usiz
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_helpers::{add, project};
+    use super::super::test_helpers::{add, at, flat, project};
     use super::super::StartAt;
     use super::Lettering;
+
+    #[test]
+    fn lettering_shared_long_names_keeps_one_change_for_thousands_of_lines() {
+        let mut p = project();
+        let line = add(&mut p, StartAt::New, vec![flat(0.0, 1.0)]);
+        let first = p.lines()[0].clone();
+        let second = at(&p, line, 1);
+        for id in 1..4096 {
+            p.lines_mut().push(super::super::Line {
+                id,
+                ..first.clone()
+            });
+        }
+        let name = "x".repeat(3 * 1024 * 1024);
+        p.set_shown_name(first.start, name.clone());
+        p.set_shown_name(second, name.clone());
+        let letters = p.letter_collisions_with(Default::default);
+        assert_eq!(letters.len(), 1);
+        assert_eq!(letters[0].from, name);
+        assert_eq!(letters[0].to, format!("{name}-a"));
+        assert!(p.name_collisions().is_empty());
+    }
+
+    #[test]
+    fn lettering_checks_the_deadline_during_the_line_scan() {
+        let mut p = project();
+        for _ in 0..4 {
+            add(&mut p, StartAt::New, vec![]);
+        }
+        let checks = std::cell::Cell::new(0);
+        let result = p.letter_collisions_with_deadline(Default::default, &|| {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                Err("expired")
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Err("expired"));
+    }
 
     #[test]
     fn every_line_at_a_large_hub_uses_one_name_symbol() {

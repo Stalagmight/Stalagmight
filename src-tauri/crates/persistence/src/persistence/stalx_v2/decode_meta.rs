@@ -182,11 +182,11 @@ pub(super) fn preserve(
 pub(super) fn read_conventions(raw: &RawValue, whole: &str) -> Result<(), DecodeError> {
     let mut fields = Fields::of(raw, "the conventions member", whole)?;
     for (key, expected) in CONVENTIONS {
-        let found: Option<String> = fields.opt(key)?;
-        if found.as_deref() != Some(expected) {
+        let found: String = fields.req(key)?;
+        if found != expected {
             return Err(DecodeError::Conventions {
                 key: key.to_string(),
-                found: found.unwrap_or_else(|| "(missing)".to_string()),
+                found,
             });
         }
     }

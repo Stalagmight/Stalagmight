@@ -1604,3 +1604,72 @@ fn an_add_past_the_combined_closure_limit_rolls_back() {
     assert!(!state.has_unsaved_changes());
     assert_unchanged(&state, &before, "over the closure limit");
 }
+
+fn assert_add_budget_rollback(
+    state: &AppState,
+    source: &Path,
+    bytes: usize,
+    ignores: usize,
+    reason: &str,
+) {
+    let before = snapshot(state);
+    let held = ignores_of(state);
+    let depth = undo_depth(state);
+    let result = {
+        let permit = state.begin_edit("Add").unwrap();
+        state.add_with_limits(
+            &permit,
+            &Command::add_project_file(source.to_owned()),
+            bytes,
+            ignores,
+        )
+    };
+    assert!(!result.success);
+    assert!(
+        result.error.as_deref().is_some_and(|e| e.contains(reason)),
+        "{:?}",
+        result.error
+    );
+    assert!(result.import_receipt.is_none());
+    assert_eq!(ignores_of(state), held);
+    assert_eq!(undo_depth(state), depth);
+    assert!(!state.has_unsaved_changes());
+    assert_unchanged(state, &before, reason);
+}
+
+#[test]
+fn an_add_past_the_combined_ignore_limit_rolls_back() {
+    let dir = TempDir::new().unwrap();
+    let (state, _) = open_target(dir.path(), false);
+    state.with_file(|file| {
+        file.extras.ignored_warnings.push(IgnoredWarning {
+            shot: "t0-0".into(),
+            code: "LONG_SHOT".into(),
+            at: fixed_time(7),
+            comment: None,
+        });
+    });
+    let source = source_with_ignores(dir.path());
+    assert_add_budget_rollback(&state, &source, usize::MAX, 1, "1 ignored warnings");
+    assert!(add(&state, &source).success);
+    assert_eq!(ignores_of(&state).len(), 2);
+}
+
+#[test]
+fn an_add_past_the_combined_byte_limit_rolls_back() {
+    let dir = TempDir::new().unwrap();
+    let comment = |p: &mut Project| {
+        let station = p.lines()[0].start;
+        p.set_shown_comment(station, Some("x".repeat(32 * 1024)));
+    };
+    let (state, path) = open_target_with(dir.path(), false, comment);
+    let mut incoming = source_alpha();
+    comment(&mut incoming);
+    let source = write_v2(dir.path(), "other.stalx", &incoming);
+    let cap = 50 * 1024;
+    assert!(std::fs::read(path).unwrap().len() < cap);
+    assert!(std::fs::read(&source).unwrap().len() < cap);
+    assert_add_budget_rollback(&state, &source, cap, usize::MAX, "byte limit");
+    // The survey fits this larger cap, but its undo step repeats the added comment.
+    assert_add_budget_rollback(&state, &source, 90 * 1024, usize::MAX, "byte limit");
+}

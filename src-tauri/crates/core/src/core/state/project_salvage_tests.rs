@@ -521,3 +521,20 @@ fn salvage_refuses_a_file_over_the_size_cap_without_reading_it() {
         "{err}"
     );
 }
+
+#[test]
+fn export_lists_a_bounded_sample_of_repairs_and_counts_the_rest() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("many.stalx");
+    let duplicates = r#"[0,"duplicate"],"#.repeat(40);
+    let broken = text(&Extras::default()).replacen(
+        r#""stations":["#,
+        &format!(r#""stations":[{duplicates}"#),
+        1,
+    );
+    std::fs::write(&path, broken).unwrap();
+    let data = AppState::salvage_project_file(&path).unwrap();
+    assert!(data.full_project_json.is_some());
+    assert_eq!(data.errors.len(), 6);
+    assert_eq!(data.errors[5], "and 35 more repairs");
+}

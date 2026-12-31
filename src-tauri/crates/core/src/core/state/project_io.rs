@@ -327,14 +327,18 @@ impl AppState {
     /// per-stack preference so as much history as possible rides to SpeleoDB.
     /// Takes the `undo_stack` and `config` locks while the caller holds `file`.
     pub(super) fn history_to_persist(&self, file: &FileState) -> History {
-        let window = (!self
-            .undo_policy_for(file.speleo_link().as_ref())
-            .unlimited_depth())
-        .then(|| self.get_config().general.undo_persist_limit);
+        let window = self.persist_window(file);
         self.undo_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .persisted_window(window)
+    }
+
+    pub(super) fn persist_window(&self, file: &FileState) -> Option<usize> {
+        (!self
+            .undo_policy_for(file.speleo_link().as_ref())
+            .unlimited_depth())
+        .then(|| self.get_config().general.undo_persist_limit)
     }
 
     /// The save (plan 6.5): validate, encode in memory, write atomically with

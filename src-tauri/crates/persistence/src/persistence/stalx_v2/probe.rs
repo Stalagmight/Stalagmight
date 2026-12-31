@@ -117,7 +117,17 @@ pub fn probe_bytes(bytes: &[u8]) -> Header {
     probe_bytes_status(bytes).0
 }
 
+/// Only the feature declaration can explain an unreadable header field.
+/// Keep the ordinary probe strict so it never returns partial project data.
+pub(super) fn required_features(bytes: &[u8]) -> Vec<String> {
+    scan_header(bytes, true).0.requires
+}
+
 fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
+    scan_header(bytes, false)
+}
+
+fn scan_header(bytes: &[u8], features_only: bool) -> (Header, ProbeStatus) {
     let format = match sniff_detail(bytes) {
         Sniffed::Incomplete(_) => return (Header::empty(Format::Unknown), ProbeStatus::NeedMore),
         Sniffed::Legacy => Format::Legacy,
@@ -133,6 +143,7 @@ fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
     let mut fatal = false;
     let result = de.deserialize_map(HeaderVisitor {
         header: &mut header,
+        features_only,
         complete: &mut complete,
         fatal: &mut fatal,
         seen_keys: std::collections::HashSet::new(),
@@ -211,6 +222,7 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
 
 struct HeaderVisitor<'h, 'b> {
     header: &'h mut Header,
+    features_only: bool,
     complete: &'h mut bool,
     fatal: &'h mut bool,
     /// Every top-level key met so far, to fail closed on duplicate keys (SEC-01).
@@ -237,6 +249,10 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 // the header is complete right here.
                 *self.complete = true;
                 return Err(de::Error::custom("header complete"));
+            }
+            if self.features_only && key != "requires" {
+                map.next_value::<IgnoredAny>()?;
+                continue;
             }
             match key.as_ref() {
                 "version" => {

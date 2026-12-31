@@ -760,15 +760,9 @@ fn an_upgrade_asks_its_deadline_inside_its_steps() {
     );
 }
 
-/// Pre-PR review (RS-FX9 item 3): the records of station 0 all name line 1
-/// (A3 allows one). Validation finds all but one as repeats, and salvage
-/// repaired each by walking the station's whole record list, so 200,000
-/// records cost about 4e10 record visits; salvage has no deadline. The
-/// repeats are now grouped per station and settled in one walk of its
-/// records, each repeat still reported: 4x the records (25,000 then
-/// 100,000) take about 4x the time ([`crate::models::linear_time`],
-/// RS-FX10). Injection: on 3b6bdf77e salvage took 58 s here at 200,000
-/// records, quadratic.
+/// Only the first record may name line 1. Clearing every later reference
+/// and turning its record into history costs one walk of the station's
+/// records, even when the repair list fills up.
 #[test]
 fn salvaging_many_records_naming_one_line_is_linear() {
     assert_linear(
@@ -781,12 +775,14 @@ fn salvaging_many_records_naming_one_line_is_linear() {
             let elapsed = started.elapsed();
             let project = project.unwrap();
             assert!(project.validate().is_empty());
-            let unnamed = report
-                .repairs
-                .iter()
-                .filter(|r| matches!(r, super::Repair::UnnamedArchivedLine { line: 1, .. }))
-                .count();
-            assert_eq!(unnamed, records - 1);
+            assert_eq!(report.repair_count(), 2 * (records - 1));
+            assert_eq!(report.repairs.len(), 10_000);
+            for pair in report.repairs.chunks_exact(2) {
+                assert!(matches!(pair, [
+                    super::Repair::UnnamedArchivedLine { station: 0, archived: a, line: 1 },
+                    super::Repair::ArchivedBecameHistory { station: 0, archived: b }
+                ] if a == b));
+            }
             let kept = &project.stations[&0].archived;
             assert_eq!(kept[0].lines, [1], "the first record keeps the line");
             assert!(kept[1..].iter().all(|r| r.lines.is_empty()));

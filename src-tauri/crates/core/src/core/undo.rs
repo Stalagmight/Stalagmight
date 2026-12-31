@@ -319,13 +319,52 @@ impl UndoStack {
 
     /// Record a new step: stamp it, encode it, push it, clear the redo
     /// branch, enforce the bound. On an encode failure nothing changes.
-    pub fn record(&mut self, mut entry: HistoryEntry) -> Result<(), EntryError> {
+    pub fn record(&mut self, entry: HistoryEntry) -> Result<(), EntryError> {
+        let entry = self.prepare(entry)?;
+        self.record_prepared(entry);
+        Ok(())
+    }
+
+    pub(super) fn prepare(&self, mut entry: HistoryEntry) -> Result<UndoEntry, EntryError> {
         entry.timestamp = self.next_stamp();
-        let entry = UndoEntry::new(entry)?;
+        UndoEntry::new(entry)
+    }
+
+    pub(super) fn record_prepared(&mut self, entry: UndoEntry) {
         self.push_undo_tracked(entry);
         self.clear_redo();
         self.enforce_depth_limit();
-        Ok(())
+    }
+
+    /// The save window after committing a forward edit. Redo will be empty,
+    /// so both byte limits apply to the same suffix of undo, newest first.
+    pub(super) fn persisted_after(&self, entry: &UndoEntry, window: Option<usize>) -> History {
+        let (depth, bytes) = match self.depth_limit {
+            DepthLimit::Count(n) => (n, self.count_byte_budget),
+            DepthLimit::Bytes(n) => (usize::MAX, n),
+        };
+        let depth = depth
+            .min(window.unwrap_or(usize::MAX))
+            .min(CountLimits::default().history_entries);
+        let budget = if window.is_some() {
+            bytes.min(COUNT_MODE_PERSIST_BYTE_CAP)
+        } else {
+            bytes
+        };
+        let mut history = History::default();
+        let mut used = 0usize;
+        for step in std::iter::once(entry)
+            .chain(self.undo_entries())
+            .take(depth)
+        {
+            used = used.saturating_add(step.bytes());
+            if !history.undo.is_empty() && used > budget {
+                break;
+            }
+            history.undo.push(step.raw.clone());
+        }
+        history.undo.reverse();
+        history
     }
 
     pub fn pop_undo(&mut self) -> Option<UndoEntry> {
@@ -637,6 +676,27 @@ mod persisted_window_tests {
             raw,
             origin: EntryOrigin::Session,
             preview_cache: OnceLock::new(),
+        }
+    }
+
+    #[test]
+    fn projected_save_window_matches_committing_a_forward_edit() {
+        for window in [Some(0), Some(1), Some(10), None] {
+            for depth in [0, 2, 8] {
+                let mut stack = UndoStack::new_with_limit(depth);
+                if window.is_none() {
+                    stack.set_byte_budget(400);
+                } else {
+                    stack.set_count_byte_budget(400);
+                }
+                stack.push_undo(make_entry(40));
+                stack.push_undo(make_entry(60));
+                stack.push_redo(make_entry(20));
+                let entry = make_entry(140);
+                let projected = stack.persisted_after(&entry, window);
+                stack.record_prepared(entry);
+                assert_eq!(projected, stack.persisted_window(window));
+            }
         }
     }
 

@@ -478,15 +478,18 @@ fn more_than_a_report_of_chain_repairs_converges_in_one_batch() {
     let text = damaged(&format!(
         r##""stations":[[0,"A"]],"lines":[{{"id":0,"start":0,"color":"#000"}},{shots}],"placements":[{{"station":0,"x":0,"y":0}}]"##
     ));
-    let (p, repairs) = salvaged(&text);
+    let (p, report) = decode_salvage(text.as_bytes());
+    let p = p.unwrap();
     assert_eq!(p.stations.len(), 10_101);
-    assert_eq!(
-        repairs
-            .iter()
-            .filter(|r| matches!(r, Repair::ReplacedChainStation { .. }))
-            .count(),
-        10_100
-    );
+    assert!(p.validate().is_empty());
+    // One pass replaces every repeat, then one letters their shared name.
+    assert_eq!(report.passes, 2);
+    assert_eq!(report.repair_count(), 20_200);
+    assert_eq!(report.repairs.len(), 10_000);
+    assert!(report
+        .repairs
+        .iter()
+        .all(|r| matches!(r, Repair::ReplacedChainStation { .. })));
 }
 
 #[test]
@@ -538,4 +541,75 @@ fn alias_upgrade_with_a_full_preserved_budget_remains_writable() {
     );
     let encoded = encode(&project.unwrap(), &extras, Mode::Normal).unwrap();
     assert!(decode(&encoded, &DecodeOptions::default()).is_ok());
+}
+
+#[test]
+fn recycled_line_ids_do_not_capture_stale_attachments() {
+    let text = damaged(
+        r##"
+        "counters":{"line":42949},
+        "stations":[[0,"A",{"archived":[{"id":3,"name":"old","lines":[4]}]}],[1,"B"],[2,"C"]],
+        "lines":[{"id":1,"start":0,"color":"#000"},["a",1,5,0,0,0,0],
+                 {"id":1,"start":0,"color":"#000"},["b",2,1,0,0,0,0]],
+        "datums":[{"station":0,"via":0,"lat":3,"lon":4}],
+        "closures":[{"id":1,"a":0,"b":1,"a_via":2,"b_via":3}]"##,
+    );
+    let (mut project, repairs) = salvaged(&text);
+    assert!(repairs.contains(&Repair::RenumberedLine { from: 1, to: 5 }));
+    assert_eq!(project.lines()[1].id, 5);
+    assert_eq!(project.datums[0].via, None);
+    project.detach_line_auto(0, 5, None).unwrap();
+    assert_eq!(project.datums[0].station, 0);
+}
+
+#[test]
+fn salvage_measures_output_without_discarded_history() {
+    let text = damaged(&format!(
+        r##""lines":[{{"id":0,"color":"#000","start":42}}],"history":{{"undo":["{}"]}}"##,
+        "h".repeat(8192)
+    ));
+    let cap = 4096;
+    assert!(text.len() > cap);
+    let (p, report) = super::salvage::run_with_cap(text.as_bytes(), cap);
+    assert!(report.repairs.contains(&Repair::CreatedStation { id: 42 }));
+    let extras = report.extras.unwrap();
+    assert!(extras.history.is_empty());
+    assert!(encode(&p.unwrap(), &extras, Mode::Normal).unwrap().len() <= cap);
+}
+
+#[test]
+fn repair_names_are_short_and_sanitized_only_in_the_report() {
+    let name = format!(r"A\n\u202e{}", "水".repeat(90));
+    let text = damaged(&format!(
+        r##""sections":[{{"id":0,"name":"{name}","color":"#abc"}},{{"id":1,"name":"{name}","color":"#abc"}}],
+        "stations":[[0,"{name}"],[1,"{name}"]],
+        "lines":[{{"id":0,"start":0,"color":"#000"}},["a",1,1,0,0,0,0]],
+        "placements":[{{"station":0,"x":0,"y":0}}]"##
+    ));
+    let (p, repairs) = salvaged(&text);
+    assert!(p.stations[&1].name.ends_with("-a"));
+    assert!(p.sections[1].name.ends_with(" (2)"));
+    assert!(p.stations[&1].name.len() > 256 && p.sections[1].name.len() > 256);
+    let names: Vec<_> = repairs
+        .iter()
+        .filter_map(|repair| match repair {
+            Repair::RenamedStation { name, .. } | Repair::RenamedSection { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names.len(), 2);
+    for name in names {
+        assert!(name.starts_with("A水") && name.len() <= 128);
+    }
+}
+
+#[test]
+fn salvage_honors_an_expired_deadline() {
+    let options = DecodeOptions {
+        deadline: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    let (p, report) = super::decode_salvage_with_options(base(2).as_bytes(), &options);
+    assert!(p.is_none());
+    assert_eq!(report.error, Some(DecodeError::DeadlinePassed));
 }

@@ -5,7 +5,7 @@
 //! by the load ("cannot be opened normally") and the recovery dialog offers
 //! salvage. [`stalx_v2::decode_salvage`] repairs a copy of the model in memory
 //! (drop dangling references, give an anchorless piece a placement, break a
-//! cycle into a `Batch` closure, ...), and every repair is reported:
+//! cycle into a `Batch` closure, ...), and lists the first repairs:
 //!
 //! - "Attempt Repair" keeps the damaged file as `<name>.stalx.backup` (the
 //!   next free `.backup.N`; "Restore from Backup" lists it) and writes the
@@ -35,6 +35,7 @@
 
 use std::path::Path;
 use std::sync::MutexGuard;
+use std::time::{Duration, Instant};
 
 use super::conversion_notice::ConversionNotice;
 use super::project_io::{generator, same_file};
@@ -48,13 +49,21 @@ use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::recovery::CopyRepair;
 use crate::persistence::schema_verdict::{describe_refused, SchemaVerdict};
 use crate::persistence::stalx_v2::{
-    self, decode_salvage, encode, read_v2_or_sniff, write_atomic_keeping_temps, Extras,
-    Fingerprint, Guard, History, Mode, SalvageReport, SniffedRead, MAX_PROJECT_FILE_BYTES,
+    self, decode_salvage_with_options, encode, read_v2_or_sniff, write_atomic_keeping_temps,
+    DecodeOptions, Extras, Fingerprint, Guard, Mode, SalvageReport, SniffedRead,
+    MAX_PROJECT_FILE_BYTES,
 };
 use crate::persistence::{recovery, RepairResult, SalvagedData};
 
 /// How many repairs a message lists before it says how many more there are.
 const LISTED: usize = 5;
+
+fn salvage_options() -> DecodeOptions {
+    DecodeOptions {
+        deadline: Some(Instant::now() + Duration::from_mins(1)),
+        ..DecodeOptions::default()
+    }
+}
 
 impl AppState {
     /// The recovery dialog's "Attempt Repair" on the file at `path` (see the
@@ -77,7 +86,7 @@ impl AppState {
             SniffedRead::V2 { bytes, modified } => {
                 let fingerprint = Fingerprint::of(&bytes, modified);
                 let _not_open = self.hold_closed(path)?;
-                repair_v2(path, &bytes, &fingerprint)
+                repair_v2(path, &bytes, &fingerprint, &salvage_options())
             }
             SniffedRead::Legacy => self.repair_legacy(path),
             SniffedRead::Unknown { .. } => {
@@ -173,7 +182,6 @@ impl AppState {
 fn repaired_bytes(project: &Project, report: &SalvageReport) -> Result<Vec<u8>, String> {
     let mut extras: Extras = report.extras.clone().unwrap_or_default();
     extras.generator = generator();
-    extras.history = History::default();
     extras.read_only = None;
     // The first writable open will migrate these preferences into app data.
     extras.local.keep_legacy_display = !extras.local.display.is_empty();
@@ -193,12 +201,12 @@ fn repairs_text(report: &SalvageReport) -> String {
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("; ");
-    if let Some(more) = report.repairs.len().checked_sub(LISTED).filter(|n| *n > 0) {
+    if let Some(more) = report.repair_count().checked_sub(LISTED).filter(|n| *n > 0) {
         text.push_str(" (and ");
         text.push_str(&more.to_string());
         text.push_str(" more)");
     }
-    text
+    clamp_quoted_error(&text)
 }
 
 /// The sentence a repair adds when the damaged file was one an earlier build
@@ -231,11 +239,16 @@ fn unrepairable(report: &SalvageReport) -> String {
         text.push_str(if i == 0 { ": " } else { "; " });
         text.push_str(&violation.to_string());
     }
-    text
+    clamp_quoted_error(&text)
 }
 
-fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<RepairResult, String> {
-    let (project, report) = decode_salvage(bytes);
+fn repair_v2(
+    path: &Path,
+    bytes: &[u8],
+    fingerprint: &Fingerprint,
+    options: &DecodeOptions,
+) -> Result<RepairResult, String> {
+    let (project, report) = decode_salvage_with_options(bytes, options);
     if report
         .extras
         .as_ref()
@@ -259,7 +272,7 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
     }
     let Some(mut project) = project else {
         tracing::warn!(
-            repairs = report.repairs.len(),
+            repairs = report.repair_count(),
             remaining = report.remaining.len(),
             "Salvage could not rebuild the project"
         );
@@ -283,6 +296,9 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
     project.file_path = None;
     project.touch();
     let repaired = repaired_bytes(&project, &report).map_err(|e| format!("Repair failed: {e}"))?;
+    if options.deadline.is_some_and(|end| Instant::now() >= end) {
+        return Err("Repair took too long. Nothing was changed.".into());
+    }
     let backup = recovery::create_numbered_backup(path).map_err(|e| {
         format!(
             "Repair failed: could not keep a copy of {} before repairing it ({e})",
@@ -297,13 +313,13 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
     }
     tracing::info!(
         path = ?path,
-        repairs = report.repairs.len(),
+        repairs = report.repair_count(),
         purpose = "repair a project the load refused",
         "Repaired the project in place; the damaged original is kept"
     );
     let mut message = format!(
         "Repair succeeded: {} fix(es): {}. The damaged original is kept as {}.",
-        report.repairs.len(),
+        report.repair_count(),
         repairs_text(&report),
         name(&backup)
     );
@@ -538,7 +554,7 @@ fn conversion_notes(migrated: &crate::persistence::migrate::Migrated) -> Vec<Str
 }
 
 fn salvage_v2(bytes: &[u8]) -> SalvagedData {
-    let (project, report) = decode_salvage(bytes);
+    let (project, report) = decode_salvage_with_options(bytes, &salvage_options());
     let mut salvaged = SalvagedData::default();
     let Some(project) = project else {
         // Nothing rebuilt: say why, and what the header still tells.
@@ -546,6 +562,9 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
             "The project could not be rebuilt: {}",
             unrepairable(&report)
         ));
+        if matches!(report.error, Some(stalx_v2::DecodeError::DeadlinePassed)) {
+            return salvaged;
+        }
         let header = stalx_v2::probe_bytes(bytes);
         if let Some(info) = header.project {
             salvaged.project_name = Some(info.name);
@@ -593,8 +612,54 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
         report
             .repairs
             .iter()
-            .map(|repair| format!("Repaired: {repair}")),
+            .take(LISTED)
+            .map(|repair| clamp_quoted_error(&format!("Repaired: {repair}"))),
     );
+    let more = report.repair_count().saturating_sub(LISTED);
+    if more > 0 {
+        salvaged.errors.push(format!("and {more} more repairs"));
+    }
     salvaged.errors.extend(upgrade_text(&report));
     salvaged
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::survey::Violation;
+    use stalx_v2::Repair;
+
+    #[test]
+    fn repair_messages_clamp_file_controlled_text() {
+        let name = "a".repeat(500);
+        let mut report = SalvageReport::default();
+        report.repairs.push(Repair::RenamedStation {
+            id: 1,
+            name: name.clone(),
+        });
+        report
+            .remaining
+            .push(Violation::InvalidProjectId { id: name });
+        for text in [repairs_text(&report), unrepairable(&report)] {
+            assert!(text.ends_with("..."));
+            assert!(text.chars().count() <= crate::core::loading::MAX_QUOTED_ERROR_CHARS + 3);
+        }
+    }
+
+    #[test]
+    fn expired_repair_leaves_the_original_alone() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = super::super::project_salvage_tests::damaged_file(dir.path());
+        let bytes = std::fs::read(&path)?;
+        let fingerprint = Fingerprint::of(&bytes, None);
+        let options = DecodeOptions {
+            deadline: Some(Instant::now()),
+            ..salvage_options()
+        };
+        let result = repair_v2(&path, &bytes, &fingerprint, &options);
+        assert!(result.is_err_and(|e| e.contains("Nothing was changed")));
+        assert_eq!(std::fs::read(&path)?, bytes);
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
 }

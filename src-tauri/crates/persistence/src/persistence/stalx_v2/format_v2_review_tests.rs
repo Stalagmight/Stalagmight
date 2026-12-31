@@ -673,22 +673,34 @@ fn streaming_record_member_cap_includes_known_keys_in_either_order() {
         .map(|i| format!(r#""k{i}":0"#))
         .collect::<Vec<_>>()
         .join(",");
-    for fields in [
-        format!(r#""comment":"x","external":"y",{keys}"#),
-        format!(r#"{keys},"comment":"x","external":"y""#),
+    let marker = r#""stations":["#;
+    for (prefix, known, suffix) in [
+        (
+            r#""stations":[[1234567,"test",{"#,
+            r#""comment":"x","external":"y""#,
+            "}],",
+        ),
+        (
+            r#""credits":[{"#,
+            r#""surveyors":[],"explorers":[]"#,
+            r#"}],"stations":["#,
+        ),
+        (
+            r#""credits":[{"surveyors":[{"#,
+            r#""name":"A","email":"a""#,
+            r#"}]}],"stations":["#,
+        ),
     ] {
-        let edited = base.replacen(
-            r#""stations":["#,
-            &format!(r#""stations":[[1234567,"test",{{{fields}}}],"#),
-            1,
-        );
-        assert!(matches!(
-            decode(edited.as_bytes(), &DecodeOptions::default()),
-            Err(DecodeError::TooComplex {
-                limit: super::Limit::Preserved,
-                max: 10_100
-            })
-        ));
+        for fields in [format!("{known},{keys}"), format!("{keys},{known}")] {
+            let edited = base.replacen(marker, &format!("{prefix}{fields}{suffix}"), 1);
+            assert!(matches!(
+                decode(edited.as_bytes(), &DecodeOptions::default()),
+                Err(DecodeError::TooComplex {
+                    limit: super::Limit::Preserved,
+                    max: 10_100
+                })
+            ));
+        }
     }
 }
 
