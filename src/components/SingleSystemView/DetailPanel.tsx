@@ -43,6 +43,7 @@ import { CreditDetail, MultiShotDetail, lineCredits, useSelectedShots } from './
 import { CenterLocateIcon, DetailRow, StatCard } from './DetailPanelParts';
 import { LineSectionDetailRow } from './LineSectionDetailRow';
 import { StationDatumDetail } from './StationDatumDetail';
+import { SurfaceEstimateDetail } from './SurfaceEstimateDetail';
 import { StationRecords } from './StationRecords';
 import { StationOtherLines } from './StationOtherLines';
 import { StationNameRows } from './StationNames';
@@ -795,6 +796,8 @@ function StationDetail({ station }: { station: Station }) {
           <DetailRow label={t('detailPanel.labels.x')} value={`${formatFixed(displayStation.coordinates.x, undefined, precision.coordinates)} ${t('common.units.meters')}`} />
           <DetailRow label={t('detailPanel.labels.y')} value={`${formatFixed(displayStation.coordinates.y, undefined, precision.coordinates)} ${t('common.units.meters')}`} />
           <DetailRow label={t('detailPanel.labels.depth')} value={`${formatFixed(displayStation.coordinates.z, undefined, precision.depth)} ${t('common.units.meters')}`} />
+
+          {!station.is_zero_datum && <SurfaceEstimateDetail station={station} gpsPrecision={precision.gps} />}
 
           {isDistanceGradientRoot && (
             <div className="pt-2 border-t border-border">

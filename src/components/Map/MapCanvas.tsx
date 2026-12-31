@@ -66,6 +66,7 @@ import PlacementOverlay from './PlacementOverlay';
 import { PlacementIndicator } from './PlacementIndicator';
 import { useReportMapCenter } from './useReportMapCenter';
 import GridOverlay from './GridOverlay';
+import SurfaceEstimateCircle from './SurfaceEstimateCircle';
 import { GasLegend } from './GasLegend';
 import { IssueLegend, otherLegendSelector } from './IssueLegend';
 import { MapDevStatsPanels } from './MapDevStatsPanels';
@@ -3863,6 +3864,7 @@ function MapCanvas() {
 
       {/* Grid overlay using MapLibre layer */}
       {mapLoaded && map.current && <GridOverlay map={map.current} gpsOrigin={gpsOrigin} />}
+      {mapLoaded && map.current && <SurfaceEstimateCircle map={map.current} gpsOrigin={gpsOrigin} />}
 
       <div className="map-legend-layer">
         {/* Use the painted color mode so a Warnings-tab visit is honored. */}

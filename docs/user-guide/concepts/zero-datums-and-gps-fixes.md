@@ -61,6 +61,27 @@ when it is on the first or last station of a line, and not when it is in
 the middle of one (a radiolocation point, for example). You can change it for
 a GPS fix in the Edit Station dialog.
 
+## Estimated surface position
+
+Select a station connected to a zero datum, and its details estimate where it
+is on the surface: latitude, longitude, and the radius it is **likely within**
+(about 95% of the time). The map draws that circle dashed. **Copy coordinates**
+copies the position for a GPS or a maps app.
+
+The position comes from the Closures Computed View, whichever view you are in.
+The radius allows for:
+
+- errors in each shot, which loop closures and extra GPS fixes reduce;
+- a compass or declination that is off by about 1 degree everywhere, which
+  adds up with distance: about 9 m at 500 m from the zero datum. A line's
+  **Closure Adj. Weight** scales it;
+- GPS error: a fix's **Accuracy (m)**, or 5 m for a placement datum or a fix
+  left at 0.
+
+When a loop or a GPS fix misses by more than these allow, the radius is wider
+and the details say so. It is a best guess for searching topside, not a GPS
+reading: a mistake in the survey can put the station outside the circle.
+
 ## The far GPS fix warning
 
 When a GPS fix is further from where the survey puts its station than
