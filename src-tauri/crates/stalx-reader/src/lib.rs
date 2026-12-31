@@ -78,8 +78,9 @@ use std::time::{Duration, Instant};
 use stalagmight_persistence::persistence::stalx_v2::{sniff, Format};
 
 pub use survey::{
-    CorrectionSource, Direction, FileFormat, LoopClosure, North, Person, Section, Shot, ShotKind,
-    StationComment, StationId, StationMerge, StationName, StationPosition, Survey, ZeroDatum,
+    CaveSection, ClosureStrategy, CorrectionSource, Direction, FileFormat, LoopClosure, North,
+    Person, Section, Shot, ShotKind, StationComment, StationId, StationMerge, StationName,
+    StationPosition, Survey, ZeroDatum,
 };
 
 /// Default cap on the input size, in bytes.
@@ -158,7 +159,7 @@ pub struct CountLimits {
     /// credit objects, and expanded people independently. In either format,
     /// a shared team counts once per section that uses it.
     pub credit_people: usize,
-    /// Zero datum GPS fixes and accuracies (`zero_datum_extras`, one row per
+    /// Placement datums (`zero_datums`), GPS fixes and accuracies (`zero_datum_extras`, one row per
     /// datum). A row may name no station, so the table is capped on its own.
     /// JSON: `datums`.
     pub zero_datum_extras: usize,
@@ -444,9 +445,9 @@ pub fn read_file(path: &Path) -> Result<Survey, ReadError> {
     read_file_with(path, &ReadOptions::default())
 }
 
-/// Read a `.stalx` file. Streams at most `max_file_bytes + 1` bytes from `path`
-/// straight into the private copy, so the input is never held in memory (a
-/// JSON file is read into memory from the copy to decode it).
+/// Stream a `.stalx` file into a private copy. A SQLite file shares its
+/// `max_file_bytes` budget with any sibling WAL and rollback journal.
+/// A JSON file is read into memory from the copy to decode it.
 pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
     contain_panics(|| {
         let dir = private_dir(options)?;
@@ -461,7 +462,7 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
                 max: options.max_file_bytes,
             });
         }
-        read_copy(&copy, options)
+        read_copy(path, &copy, written, options)
     })
 }
 
@@ -550,7 +551,12 @@ const SNIFF_BYTES: u64 = 4096;
 
 /// Read the private copy. The caller keeps the temp dir alive across this call;
 /// every connection to the copy is dropped before it returns.
-fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
+fn read_copy(
+    source: &Path,
+    copy: &Path,
+    main_bytes: u64,
+    options: &ReadOptions,
+) -> Result<Survey, ReadError> {
     // ONE clock for the whole read: each SQLite connection gets only what is left,
     // and every later phase checks it before starting.
     let expires = deadline_instant(options.deadline);
@@ -567,6 +573,14 @@ fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
             continue;
         }
         if !padded && sniff(&head) == Format::Legacy {
+            let max = options.max_file_bytes;
+            stalagmight_persistence::persistence::legacy_settle::copy_sidecars(
+                source, copy, main_bytes, max,
+            )
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::FileTooLarge => ReadError::TooLarge { max },
+                _ => e.into(),
+            })?;
             return sqlite::read(copy, options, expires);
         }
         if first == Some(b'{') || (!padded && looks_like_v2_or_bom_stalx(&head)) {

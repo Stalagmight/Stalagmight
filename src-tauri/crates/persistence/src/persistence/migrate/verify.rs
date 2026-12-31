@@ -190,6 +190,14 @@ pub(super) fn verify(
     for (position, line) in project.lines().iter().enumerate() {
         let (hops, gap) = lines.get(position).copied().unwrap_or((1, 0.0));
         let dust = DUST_PER_HOP_M * f64::from(hops);
+        if !gap.is_finite() {
+            v.mismatches.push(mismatch(
+                StationRef::new(line.id, 0),
+                Axis::Horizontal,
+                gap,
+                dust,
+            ));
+        }
         for index in 0..line.station_count() {
             let slot = StationRef::new(line.id, index as u32);
             v.slots_checked += 1;
@@ -205,18 +213,11 @@ pub(super) fn verify(
                     .push(mismatch(slot, Axis::Missing, f64::INFINITY, 0.0));
                 continue;
             };
-            if !old.iter().all(|c| c.is_finite()) {
-                // The old build had no position to show here (a non-finite
-                // reading upstream); the migrated one sanitised it.
-                expect(&mut v, ExpectedClass::LegacyNotFinite, 0.0);
-                continue;
-            }
-            let dxy = (new[0] - old[0]).hypot(new[1] - old[1]);
-            let dz = (new[2] - old[2]).abs();
+            let [dxy, dz] = differences(slot, new, old, &mut v.mismatches);
             v.max_xy_m = v.max_xy_m.max(dxy);
             v.max_z_m = v.max_z_m.max(dz);
-            if dxy.is_nan() || dxy > dust {
-                if gap > dust && dxy <= gap + dust {
+            if dxy > dust {
+                if gap.is_finite() && gap > dust && dxy <= gap + dust {
                     expect(&mut v, ExpectedClass::TornMergeCollapsed, dxy);
                     torn_lines.insert(line.id);
                 } else {
@@ -224,7 +225,7 @@ pub(super) fn verify(
                         .push(mismatch(slot, Axis::Horizontal, dxy, dust));
                 }
             }
-            if dz.is_nan() || dz > DEPTH_TOLERANCE_M {
+            if dz > DEPTH_TOLERANCE_M {
                 let station = topology.station_at(slot);
                 if station.is_some_and(|s| changed_ties.contains(&s)) {
                     expect(&mut v, ExpectedClass::SnapAlignmentChanged, dz);
@@ -235,7 +236,15 @@ pub(super) fn verify(
             }
         }
     }
-    v.adjusted = verify_adjusted(built, legacy, &positions, &lines, &torn_lines, adjustment);
+    v.adjusted = verify_adjusted(
+        built,
+        legacy,
+        &positions,
+        &lines,
+        &torn_lines,
+        &changed_ties,
+        adjustment,
+    );
     v
 }
 
@@ -330,6 +339,7 @@ fn verify_adjusted(
     raw: &RawPositions,
     lines: &[(u32, f64)],
     torn_lines: &BTreeSet<LineId>,
+    changed_ties: &BTreeSet<StationId>,
     adjustment: &ClosureAdjustmentConfig,
 ) -> AdjustedCheck {
     let Some(old_adjusted) = legacy.adjusted_positions.as_ref() else {
@@ -494,14 +504,10 @@ fn verify_adjusted(
         };
         for index in 0..line.station_count() {
             let slot = old_slot(StationRef::new(line.id, index as u32));
-            if legacy
-                .adjusted_positions
-                .as_ref()
-                .and_then(|a| a.get(&slot))
-                != legacy.raw_positions.get(&slot)
-            {
-                facts[k].legacy_measured = false;
-            }
+            facts[k].legacy_measured &= old_adjusted
+                .get(&slot)
+                .zip(legacy.raw_positions.get(&slot))
+                .is_some_and(|(a, b)| same_position(a, b));
         }
     }
 
@@ -527,16 +533,19 @@ fn verify_adjusted(
                     .push(mismatch(slot, Axis::Missing, f64::INFINITY, 0.0));
                 continue;
             };
-            if !old.iter().all(|c| c.is_finite()) {
-                expect_in(&mut v.expected, ExpectedClass::LegacyNotFinite, 0.0);
-                continue;
-            }
-            let dxy = (new[0] - old[0]).hypot(new[1] - old[1]);
-            let dz = (new[2] - old[2]).abs();
+            let [dxy, mut dz] = differences(slot, new, old, &mut v.mismatches);
             v.max_xy_m = v.max_xy_m.max(dxy);
             v.max_z_m = v.max_z_m.max(dz);
-            let xy_out = dxy.is_nan() || dxy > tolerance;
-            let z_out = dz.is_nan() || dz > DEPTH_TOLERANCE_M;
+            if dz > DEPTH_TOLERANCE_M
+                && topology
+                    .station_at(slot)
+                    .is_some_and(|s| changed_ties.contains(&s))
+            {
+                expect_in(&mut v.expected, ExpectedClass::SnapAlignmentChanged, dz);
+                dz = 0.0;
+            }
+            let xy_out = dxy > tolerance;
+            let z_out = dz > DEPTH_TOLERANCE_M;
             match class {
                 Some(class) if xy_out || z_out => {
                     // A class explains a difference only as large as the
@@ -548,8 +557,8 @@ fn verify_adjusted(
                         legacy.raw_positions.get(&old_slot(slot)).copied(),
                         old,
                     );
-                    let xy_beyond = !within(dxy, tolerance + bound[0]);
-                    let z_beyond = !within(dz, DEPTH_TOLERANCE_M + bound[1]);
+                    let xy_beyond = xy_out && !within(dxy, tolerance + bound[0]);
+                    let z_beyond = z_out && !within(dz, DEPTH_TOLERANCE_M + bound[1]);
                     if xy_beyond {
                         v.mismatches.push(mismatch(
                             slot,
@@ -572,7 +581,7 @@ fn verify_adjusted(
                     }
                 }
                 Some(_) => {}
-                None if xy_out && !z_out && dxy <= tolerance + precision => {
+                None if xy_out && !z_out && within(dxy, tolerance + precision) => {
                     expect_in(&mut v.expected, ExpectedClass::LegacySolvePrecision, dxy);
                 }
                 None => {
@@ -691,23 +700,42 @@ fn class_bound(
     };
     let xy = |a: [f64; 3], b: &[f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]);
     let slack = 1e-6 + 1e-9 * budget.scale;
-    let bound = [
+    [
         budget.xy + xy(new_raw, &old_raw) + xy(old_raw, old_adjusted) + slack,
         budget.z + (new_raw[2] - old_raw[2]).abs() + (old_raw[2] - old_adjusted[2]).abs() + slack,
-    ];
-    if bound.iter().all(|b| b.is_finite()) {
-        bound
-    } else {
-        [f64::INFINITY; 2]
-    }
+    ]
 }
 
-/// `d <= bound`, a NaN difference never within.
 fn within(d: f64, bound: f64) -> bool {
-    matches!(
-        d.partial_cmp(&bound),
-        Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal)
-    )
+    bound.is_finite() && d <= bound
+}
+
+fn same_position(a: &[f64; 3], b: &[f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| {
+        x.partial_cmp(y) == Some(std::cmp::Ordering::Equal) || (x.is_nan() && y.is_nan())
+    })
+}
+
+/// Record incomparable axes immediately. The other axis still goes through
+/// the normal tolerances, and maxima only include finite displacements.
+fn differences(
+    slot: StationRef,
+    new: [f64; 3],
+    old: &[f64; 3],
+    errors: &mut Vec<Mismatch>,
+) -> [f64; 2] {
+    let mut finite = |axis, d: f64| {
+        if d.is_finite() {
+            d
+        } else {
+            errors.push(mismatch(slot, axis, f64::INFINITY, 0.0));
+            0.0
+        }
+    };
+    [
+        finite(Axis::Horizontal, (new[0] - old[0]).hypot(new[1] - old[1])),
+        finite(Axis::Depth, (new[2] - old[2]).abs()),
+    ]
 }
 
 #[cfg(test)]
@@ -863,19 +891,52 @@ fn changed_tie_groups(
                 uf.union(a, b);
             }
         }
-        let mut size = vec![0usize; n];
-        let roots: Vec<usize> = (0..n).map(|d| uf.find(d)).collect();
-        for &r in &roots {
-            size[r] += 1;
-        }
-        roots.iter().map(|&r| (r, size[r])).collect::<Vec<_>>()
+        (0..n).map(|d| uf.find(d)).collect::<Vec<_>>()
     };
-    let (derived, flagged) = (groups(false), groups(true));
+    let changed = changed_members(&groups(false), &groups(true));
     topology
         .stations()
         .iter()
-        .enumerate()
-        .filter(|&(d, _)| derived[d] != flagged[d])
-        .map(|(_, &s)| s)
+        .copied()
+        .zip(changed)
+        .filter_map(|(id, changed)| changed.then_some(id))
         .collect()
+}
+
+/// A group is unchanged iff it maps to exactly one group in the other
+/// partition and that group maps back to it. Root labels are arbitrary.
+fn changed_members(a: &[usize], b: &[usize]) -> Vec<bool> {
+    let splits = |from: &[usize], to: &[usize]| {
+        let mut split = vec![false; from.len()];
+        for (i, &root) in from.iter().enumerate() {
+            split[root] |= to[i] != to[root];
+        }
+        split
+    };
+    let (left, right) = (splits(a, b), splits(b, a));
+    a.iter()
+        .zip(b)
+        .map(|(&x, &y)| left[x] || right[y])
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn membership_changes_even_when_root_and_size_match() {
+        assert_eq!(
+            changed_members(&[0, 0, 2, 2, 4, 4], &[0, 2, 2, 0, 5, 5]),
+            [true, true, true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_matching_nan_does_not_make_a_measured_position_adjusted() {
+        let measured = [4.0, -0.0, f64::NAN];
+        assert!(same_position(&measured, &[4.0, 0.0, f64::NAN]));
+        assert!(!same_position(&measured, &[4.1, 0.0, f64::NAN]));
+        assert!(!same_position(&measured, &[4.0, 0.0, 1.0]));
+    }
 }

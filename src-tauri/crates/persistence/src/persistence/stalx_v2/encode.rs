@@ -192,7 +192,8 @@ pub fn check_record_counts(project: &Project) -> Result<(), EncodeError> {
     check_record_counts_with_limits(project, &DecodeOptions::default())
 }
 
-fn check_record_counts_with_limits(
+/// Apply the same record budgets to an in-memory survey as to its version 2 file.
+pub fn check_record_counts_with_limits(
     project: &Project,
     options: &DecodeOptions,
 ) -> Result<(), EncodeError> {

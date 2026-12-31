@@ -768,3 +768,85 @@ fn an_oversized_line_name_only_costs_its_summary_row() {
     assert_eq!(salvage.data.errors.len(), 1);
     assert!(salvage.data.errors[0].contains("too large"));
 }
+
+#[test]
+fn ordinary_migration_splits_gaps_before_resolving_stations_and_shot_warnings() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 11., 12., 13., 14.], &[7.]]);
+    let ids: Vec<u32> = query(&path, "SELECT id FROM sections ORDER BY id");
+    let (main, side) = (ids[0], ids[1]);
+    sql(
+        &path,
+        &format!(
+            "DELETE FROM shots WHERE section_id = {main} AND sequence_order = 2;
+         UPDATE shots SET kind = 99 WHERE section_id = {main} AND sequence_order = 4;
+         INSERT INTO station_comments VALUES ({main}, 4, 'beyond gap');
+         INSERT INTO station_merges (station_a_section, station_a_index, station_b_section,
+             station_b_index, merged_at) VALUES ({main}, 5, {side}, 0, '2023-11-14T22:13:20+00:00');
+         INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+             VALUES ({main}, 4, 20.5, -87.25, 0.0);
+         INSERT INTO resolved_warnings (section_id, shot_id, shot_uuid, warning_code, resolved_at)
+             VALUES ({main}, 4, 'shot-4', 'length', '2023-11-14T22:13:20+00:00'),
+                    ({main}, 1, NULL, 'positional', '2023-11-14T22:13:20+00:00');"
+        ),
+    );
+    let before = std::fs::read(&path).unwrap();
+    let migrated = migrate_path(&path).unwrap();
+    let project = &migrated.project;
+    let first = project.line(main).unwrap();
+    let part = project
+        .lines()
+        .iter()
+        .find(|line| line.id != main && line.id != side)
+        .unwrap();
+    assert_eq!(first.shots.len(), 2);
+    assert_eq!(part.shots.len(), 2);
+    assert_ne!(first.shots[1].to, part.start);
+    assert_eq!(project.station(part.start).unwrap().name, "S3");
+    let fourth = project.station(part.shots[0].to).unwrap();
+    assert_eq!(fourth.name, "S4");
+    assert_eq!(fourth.comment.as_deref(), Some("beyond gap"));
+    assert_eq!(project.datums[0].station, fourth.id);
+    assert_eq!(part.shots[1].to, project.line(side).unwrap().start);
+    let warning = &migrated.extras.unrecognised_shot_kinds[0];
+    assert_eq!(
+        (warning.line_id, warning.shot_number, warning.shot_id),
+        (part.id, 2, part.shots[1].id)
+    );
+    assert_eq!(migrated.extras.ignored_warnings.len(), 1);
+    assert_eq!(migrated.extras.ignored_warnings[0].shot, part.shots[1].uuid);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn negative_sequence_moves_station_keys_from_the_high_end() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 11., 12.], &[7.]]);
+    sql(
+        &path,
+        "UPDATE shots SET sequence_order = -1 WHERE sequence_order = 2;",
+    );
+    let conn = Connection::open(&path).unwrap();
+    stalagmight_legacy::persistence::legacy_gaps::cut_at_missing_shots(&conn, true).unwrap();
+    let names: Vec<String> = query(
+        &path,
+        "SELECT station_index || name FROM station_names ORDER BY station_index",
+    );
+    assert_eq!(names, ["1S0", "2S1", "3S2"]);
+}
+
+#[test]
+fn shot_warning_uses_survey_position_when_sequence_numbers_start_above_zero() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 11., 12.]]);
+    sql(
+        &path,
+        "UPDATE shots SET sequence_order = sequence_order + 10;
+                UPDATE shots SET kind = 99 WHERE sequence_order = 11;",
+    );
+    let migrated = migrate_path(&path).unwrap();
+    let line = &migrated.project.lines()[0];
+    let warning = &migrated.extras.unrecognised_shot_kinds[0];
+    assert_eq!(warning.shot_number, 2);
+    assert_eq!(warning.shot_id, line.shots[1].id);
+}

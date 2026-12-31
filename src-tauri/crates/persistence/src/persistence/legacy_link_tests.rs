@@ -223,6 +223,8 @@ fn a_hot_journal_defeats_the_read_only_read_and_only_the_recovering_one_reads_it
         .expect("backdate");
     let hot = dir.path().join("hot.stalx");
     copy_with_a_hot_journal(&src, &hot);
+    let main = std::fs::read(&hot).expect("main");
+    let journal = std::fs::read(journal_of(&hot)).expect("journal");
     assert!(
         read_link(&hot, &ReadOptions::default()).is_err(),
         "a read-only connection cannot roll a hot journal back"
@@ -237,6 +239,11 @@ fn a_hot_journal_defeats_the_read_only_read_and_only_the_recovering_one_reads_it
     .expect("the recovering read rolls the journal back")
     .expect("linked");
     assert!(link.has_unpushed_edits);
+    assert_eq!(main, std::fs::read(&hot).expect("unchanged main"));
+    assert_eq!(
+        journal,
+        std::fs::read(journal_of(&hot)).expect("unchanged journal")
+    );
     let version: i64 = rusqlite::Connection::open(&hot)
         .expect("open")
         .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -299,4 +306,28 @@ fn a_cache_copy_at_another_schema_version_is_left_to_the_full_open() {
         read_link(&path, &ReadOptions::default()).is_ok(),
         "the link alone reads at any version"
     );
+}
+
+#[test]
+fn link_probe_reads_wal_commits_without_checkpointing_the_source() {
+    let dir = tempfile::tempdir().expect("temp");
+    let path = write_legacy(dir.path(), "wal.stalx", Some(old_link(None, false)));
+    let writer = rusqlite::Connection::open(&path).expect("open");
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        UPDATE speleo_link SET project_name='WAL project';",
+        )
+        .expect("commit");
+    let snapshot = || {
+        ["", "-wal", "-shm"].map(|suffix| {
+            std::fs::read(super::legacy_settle::sidecar_of(&path, suffix)).expect("file")
+        })
+    };
+    let before = snapshot();
+    let link = read_link(&path, &ReadOptions::default())
+        .expect("read")
+        .expect("link");
+    assert_eq!(link.project_name, "WAL project");
+    assert_eq!(snapshot(), before);
 }

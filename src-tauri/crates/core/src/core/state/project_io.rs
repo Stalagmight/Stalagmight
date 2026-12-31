@@ -467,6 +467,7 @@ impl AppState {
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();
+        let sidecars = file.legacy_sidecars.clone();
         let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
         let parity = file.legacy_parity.clone();
         // Release `file` before validation, encoding, and disk I/O (while still
@@ -589,7 +590,7 @@ impl AppState {
                 })
         };
         let written = if upgrade || over_legacy {
-            legacy_upgrade::upgrade(&target, &bytes, guard, upgrade_plans)
+            legacy_upgrade::upgrade(&target, &bytes, guard, &sidecars, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
         } else if copy_from.is_some() || (!detached && parity.is_some()) {
             // Save As and a migrated download can also write their first v2 file.
@@ -614,7 +615,9 @@ impl AppState {
                 if let (Some(settled), true) = (settled, to_open_file) {
                     // The original was settled in place (same survey, other
                     // bytes): the next save's guard expects what is there now.
-                    file.fingerprint = Some(settled);
+                    let (main, sidecars) = *settled;
+                    file.fingerprint = Some(main);
+                    file.legacy_sidecars = sidecars;
                 }
                 return match error {
                     UpgradeError::Write(
@@ -626,12 +629,6 @@ impl AppState {
                     UpgradeError::Write(WriteError::Io { error, .. }) => {
                         save_failure("Failed to save", &target, &anyhow::Error::from(error))
                     }
-                    UpgradeError::Sidecar { path, error } => save_failure(
-                        "Failed to save",
-                        &target,
-                        &anyhow::Error::from(error)
-                            .context(format!("could not remove {}", path.display())),
-                    ),
                     e @ (UpgradeError::Unfinished(_)
                     | UpgradeError::Backup(_)
                     | UpgradeError::Plans(_)) => {

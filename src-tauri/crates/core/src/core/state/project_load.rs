@@ -16,12 +16,8 @@
 //!   dropped with the existing banner; the conversion notice is kept when
 //!   the verification moved slots or left anything unexplained.
 //!
-//! Load is pure: the project in memory is exactly the file's (no heals), and
-//! nothing derived is written back. An open writes at most two things, both
-//! state the file already implies (docs/saving.md, "What an open writes"):
-//! the link probe of `load_project_full` rolls a legacy file's hot journal
-//! back into it in place (SQLite's own recovery, as 0.6.0's open did), and a
-//! linked file whose undo mode was never set gets this machine's, by a
+//! Legacy link preflight and migration recover journals on private copies.
+//! A linked version 2 file whose undo mode was never set gets this machine's by a
 //! local-only save that copies the history byte for byte
 //! ([`AppState::persist_pending_local_state`]).
 //!
@@ -98,6 +94,9 @@ impl Opened {
         // Stream SHA-256 directly without allocating a full-file buffer under
         // the `project` mutex (H13 / OPT-02).
         Fingerprint::matches_path(path, expected).unwrap_or(false)
+            && (self.file.origin != super::open_file::FileOrigin::Legacy
+                || crate::persistence::legacy_copy::SidecarSnapshot::read(path, expected.len)
+                    .is_ok_and(|current| current == self.file.legacy_sidecars))
     }
 }
 
@@ -413,6 +412,9 @@ impl AppState {
                 })
             }
             OpenedFile::Legacy { fingerprint } => {
+                let sidecars =
+                    crate::persistence::legacy_copy::SidecarSnapshot::read(path, fingerprint.len)
+                        .map_err(|e| sniff_error(path, &e))?;
                 let config = self.get_config();
                 let migrated = crate::persistence::migrate::migrate_path_for_app(
                     path,
@@ -437,6 +439,7 @@ impl AppState {
                 let unrecognised_shot_kinds = std::mem::take(&mut extras.unrecognised_shot_kinds);
                 let mut file =
                     FileState::from_migrated(extras, Some(fingerprint), &migrated.report);
+                file.legacy_sidecars = sidecars;
                 let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
                 self.display_persist
                     .load_for_file(&mut file, keys, &legacy_display);

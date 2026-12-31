@@ -140,34 +140,9 @@ pub(super) fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpellin
     })
 }
 
-/// The SpeleoDB link of the `.stalx` at `path`, read the cheapest way that can
-/// answer (the shared probe, [`LegacyRead::Recover`]).
-///
-/// A version 2 file is read from its header. A legacy SQLite file is read
-/// read-only FIRST, because that is the answer for every ordinary file and it
-/// neither migrates nor writes a file this probe may be about to refuse. But a
-/// read-only connection cannot recover a hot rollback journal - it fails with
-/// `SQLITE_READONLY_ROLLBACK` where a read-write open rolls the journal back and
-/// succeeds - so a read-only miss is NOT evidence that the file is unopenable.
-/// Escalating is what keeps this probe's verdict aligned with the open it
-/// guards; without it the guard fell open in exactly the state where the file
-/// was about to become a fully usable second managed copy.
-///
-/// The escalation rolls the journal back and does nothing else (no migration,
-/// no integrity check), and that distinction is load-bearing. The only write
-/// this probe may make is the journal rollback itself: unavoidable (it is the
-/// only way to see what the file committed) and identical to what the next
-/// ordinary open would do anyway. A full open would also run the migration
-/// chain, whose v15 step drops the persisted undo/redo history - so a file this
-/// probe is about to REFUSE would have been rewritten before the user ever saw
-/// the prompt, with "Cancel" unable to put it back.
-///
-/// `None` covers both "no link" (an unmanaged project) and "nothing could read
-/// one" - the caller treats them the same, and the full open immediately after
-/// reports the unreadable case far better than this probe could (see
-/// [`foreign_link_in`]'s degradation list). Every handle is dropped before
-/// returning, which matters on Windows: SQLite holds the file without
-/// `FILE_SHARE_DELETE` and the real open follows immediately.
+/// Read the version 2 header or the link on a private SQLite copy. A
+/// recovering probe sees commits behind a hot journal without changing a file
+/// the user may decide to leave alone.
 fn link_row_of(path: &Path) -> Option<SpeleoLink> {
     match probe_link(path, LegacyRead::Recover) {
         FileLink::Read(link) => link,
@@ -246,6 +221,9 @@ fn read_for_strip(
             ))
         }
         OpenedFile::Legacy { fingerprint } => {
+            let sidecars =
+                crate::persistence::legacy_copy::SidecarSnapshot::read(path, fingerprint.len)
+                    .map_err(|e| e.to_string())?;
             let migrated = crate::persistence::migrate::migrate_path_for_app(path, adjustment)
                 .map_err(|e| e.to_string())?;
             let mut project = migrated.project;
@@ -255,6 +233,7 @@ fn read_for_strip(
             let mut extras = migrated.extras;
             let legacy = std::mem::take(&mut extras.display_settings);
             let mut file = FileState::from_migrated(extras, None, &migrated.report);
+            file.legacy_sidecars = sidecars;
             let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
             state
                 .display_persist
@@ -305,13 +284,19 @@ fn write_strip(
             file.preserve_display_for_save(&mut extras);
             let bytes =
                 stalx_v2::encode(&project, &extras, Mode::Normal).map_err(|e| e.to_string())?;
-            super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(fingerprint), || {
-                super::dive_plan::upgrade_dive_plan_anchors_beside(
-                    path,
-                    &project,
-                    file.legacy_parity.as_ref(),
-                )
-            })
+            super::legacy_upgrade::upgrade(
+                path,
+                &bytes,
+                Guard::Expect(fingerprint),
+                &file.legacy_sidecars,
+                || {
+                    super::dive_plan::upgrade_dive_plan_anchors_beside(
+                        path,
+                        &project,
+                        file.legacy_parity.as_ref(),
+                    )
+                },
+            )
             .map_err(|failure| failure.error.to_string())?;
             state.display_persist.seed_if_needed(&mut file);
             state.finish_closed_upgrade(path, file.conversion);

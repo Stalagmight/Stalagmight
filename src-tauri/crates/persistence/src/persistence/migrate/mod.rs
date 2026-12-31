@@ -40,9 +40,8 @@
 //! 9. **Per-file state** (7.2.9): [`MigratedExtras`].
 //!
 //! Every rule that fires is counted in the [`MigrationReport`]. The result
-//! is held in memory. [`migrate_path`] reads the original through a private
-//! copy and never writes it; the app's open can roll a hot journal back into
-//! it before (docs/saving.md, "What an open writes").
+//! is held in memory. [`migrate_path`] and the app's link check recover
+//! journals on private copies, leaving the original untouched.
 
 mod assemble;
 pub(crate) use assemble::legacy_project_id;
@@ -428,17 +427,31 @@ fn unrecognised_shot_kinds(
     legacy: &LegacySurvey,
     project: &Project,
 ) -> Vec<crate::models::UnrecognisedShotKind> {
+    if legacy.load.unrecognised_shot_kinds.is_empty() {
+        return Vec::new();
+    }
+    let indices: BTreeMap<_, _> = legacy
+        .project
+        .lines
+        .iter()
+        .flat_map(|line| {
+            line.shots
+                .iter()
+                .enumerate()
+                .map(move |(i, shot)| ((line.id, shot.id), i))
+        })
+        .collect();
     legacy
         .load
         .unrecognised_shot_kinds
         .iter()
         .filter_map(|found| {
             let line = project.line(found.line_id)?;
-            let index = usize::try_from(found.shot_number.checked_sub(1)?).ok()?;
+            let &index = indices.get(&(found.line_id, found.shot_id))?;
             Some(crate::models::UnrecognisedShotKind {
                 line_id: found.line_id,
                 shot_id: line.shots.get(index)?.id,
-                shot_number: found.shot_number,
+                shot_number: u32::try_from(index + 1).ok()?,
                 line_name: line.name.clone(),
                 raw_value: found.raw_value.clone(),
             })
@@ -609,42 +622,53 @@ pub fn legacy_header_with(
     let mut south = f64::INFINITY;
     let mut north = f64::NEG_INFINITY;
     let mut longitudes: Vec<f64> = Vec::new();
-    match conn.prepare("SELECT latitude, longitude, depth_reference FROM zero_datums") {
-        Ok(mut stmt) => {
-            let mut rows = stmt.query([]).map_err(sql)?;
-            let mut scanned_rows: usize = 0;
-            while let Some(row) = rows.next().map_err(sql)? {
-                scanned_rows = scanned_rows.saturating_add(1);
-                if scanned_rows > opts.max_datums {
-                    return Err(LegacyError::Corrupt(format!(
-                        "zero_datums exceeds the {}-row listing cap",
-                        opts.max_datums
-                    )));
+    let mut scanned_rows = 0usize;
+    for (table, query) in [
+        (
+            "zero_datums",
+            "SELECT latitude, longitude, depth_reference FROM zero_datums",
+        ),
+        (
+            "zero_datum_extras",
+            "SELECT latitude, longitude, depth_reference FROM zero_datum_extras
+             WHERE in_zero_datums = 0 ORDER BY position",
+        ),
+    ] {
+        let mut stmt = match conn.prepare(query) {
+            Ok(stmt) => stmt,
+            Err(e) if is_missing_schema_error(&e) => continue,
+            Err(e) => return Err(sql(e)),
+        };
+        let mut rows = stmt.query([]).map_err(sql)?;
+        while let Some(row) = rows.next().map_err(sql)? {
+            scanned_rows = scanned_rows.saturating_add(1);
+            if scanned_rows > opts.max_datums {
+                return Err(LegacyError::Corrupt(format!(
+                    "{table} exceeds the {}-row listing cap",
+                    opts.max_datums
+                )));
+            }
+            if scanned_rows.is_multiple_of(256) {
+                check_deadline()?;
+            }
+            let Ok(latitude) = row.get::<_, f64>(0) else {
+                continue;
+            };
+            let Ok(longitude) = row.get::<_, f64>(1) else {
+                continue;
+            };
+            let Ok(depth) = row.get::<_, f64>(2) else {
+                continue;
+            };
+            if let Ok(gps) = GpsCoordinates::new(latitude, longitude, depth) {
+                if center.is_none() {
+                    center = Some([gps.longitude, gps.latitude]);
                 }
-                if scanned_rows.is_multiple_of(256) {
-                    check_deadline()?;
-                }
-                let Ok(latitude) = row.get::<_, f64>(0) else {
-                    continue;
-                };
-                let Ok(longitude) = row.get::<_, f64>(1) else {
-                    continue;
-                };
-                let Ok(depth) = row.get::<_, f64>(2) else {
-                    continue;
-                };
-                if let Ok(gps) = GpsCoordinates::new(latitude, longitude, depth) {
-                    if center.is_none() {
-                        center = Some([gps.longitude, gps.latitude]);
-                    }
-                    south = south.min(gps.latitude);
-                    north = north.max(gps.latitude);
-                    longitudes.push(gps.longitude);
-                }
+                south = south.min(gps.latitude);
+                north = north.max(gps.latitude);
+                longitudes.push(gps.longitude);
             }
         }
-        Err(e) if is_missing_schema_error(&e) => {}
-        Err(e) => return Err(sql(e)),
     }
     // A pre-v9 file has no link table: no link. Pre-v16 (v9-v15) files have
     // `speleo_link` without the `undo_mode` column (MECI-04).

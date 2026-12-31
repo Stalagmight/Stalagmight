@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use stalagmight_legacy::persistence::refused_schema_object;
 use stalagmight_legacy::{LegacyError, LegacyProject, LegacySurvey, OpenOptions};
 use stalagmight_models::config::ClosureAdjustmentConfig;
+use stalagmight_models::survey::{MAX_CLOSURE_ID, MAX_SHOTS_PER_LINE};
 use stalagmight_persistence::persistence::migrate::{migrate, MigrateError, Migrated};
 
 use crate::survey::{FileFormat, ReadMeta};
@@ -24,6 +25,13 @@ pub(crate) fn read(
     expires: Instant,
 ) -> Result<Survey, ReadError> {
     let max_value_bytes = i32::try_from(options.max_file_bytes).unwrap_or(i32::MAX);
+    stalagmight_persistence::persistence::legacy_settle::check_journal_bounds(
+        copy,
+        options.max_file_bytes,
+        Instant::now(),
+        remaining(expires)?,
+    )
+    .map_err(|e| ReadError::invalid(InvalidKind::Corrupt, e.to_string()))?;
     let schema_version = inspect(
         copy,
         max_value_bytes,
@@ -72,6 +80,12 @@ pub(crate) fn read(
             format!("section {}", d.station_ref.line_id),
         )
     }))?;
+    if lp.loop_closures.iter().any(|c| c.id >= MAX_CLOSURE_ID) {
+        return Err(ReadError::invalid(
+            InvalidKind::InvalidValue,
+            "closure id exceeds the survey id range",
+        ));
+    }
     let unresolved = unresolved_references(lp);
 
     remaining(expires)?;
@@ -81,7 +95,7 @@ pub(crate) fn read(
     let migrated = migrate(&legacy, &ClosureAdjustmentConfig::default()).map_err(migrate_error)?;
     remaining(expires)?;
     crate::survey::check_credits(&migrated.project, options)?;
-    crate::survey::check_station_name_bytes(&migrated.project, options.max_file_bytes)?;
+    crate::json::check_project(&migrated.project, options, expires)?;
     let derived = derived_uuids(&legacy, &migrated);
     let survey = Survey::from_model(
         &migrated.project,
@@ -247,6 +261,11 @@ fn check_row_counts(conn: &rusqlite::Connection, limits: CountLimits) -> Result<
         ("shot_credits", Limit::ShotCredits, limits.shot_credits),
         ("credit_people", Limit::CreditPeople, limits.credit_people),
         (
+            "zero_datums",
+            Limit::ZeroDatumExtras,
+            limits.zero_datum_extras,
+        ),
+        (
             "zero_datum_extras",
             Limit::ZeroDatumExtras,
             limits.zero_datum_extras,
@@ -279,6 +298,23 @@ fn check_row_counts(conn: &rusqlite::Connection, limits: CountLimits) -> Result<
         if count > max {
             return Err(ReadError::TooComplex { what, count, max });
         }
+        if table == "shots" && count > MAX_SHOTS_PER_LINE {
+            let longest: i64 = conn
+                .query_row(
+                    "SELECT max(n) FROM (SELECT count(*) AS n FROM shots GROUP BY section_id)",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(sql_invalid)?;
+            let longest = usize::try_from(longest).unwrap_or(usize::MAX);
+            if longest > MAX_SHOTS_PER_LINE {
+                return Err(ReadError::TooComplex {
+                    what: Limit::Shots,
+                    count: longest,
+                    max: MAX_SHOTS_PER_LINE,
+                });
+            }
+        }
     }
     Ok(())
 }
@@ -300,9 +336,11 @@ fn inspect(
 
     let sql_err = sql_invalid;
     let mut conn =
-        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .map_err(sql_err)?;
     // Same hardening as the load connection: this one parses the file's schema too.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(sql_err)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(sql_err)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)

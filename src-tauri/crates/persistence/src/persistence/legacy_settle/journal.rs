@@ -29,7 +29,7 @@ fn database_page_size(copy: &Path) -> Result<u32> {
     Ok(size)
 }
 
-pub(in crate::persistence) fn check_bounds(
+pub fn check_bounds(
     copy: &Path,
     max_bytes: u64,
     started: Instant,

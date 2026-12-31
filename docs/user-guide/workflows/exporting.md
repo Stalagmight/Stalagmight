@@ -56,11 +56,14 @@ replacing stays as it was.
   shot's two stations (`from`, `to`) and their Station IDs (`from_id`,
   `to_id`), then length, bearings in and out, depths in and out, left, right,
   up, down, kind and comment.
-- **JSON**: the project name and location, then every line with its name,
-  people, dates, color, its section (when it is in one) and shots. Each shot has the same `from`, `to`,
-  `from_id` and `to_id` as the CSV.
-- CSV and JSON hold the shot readings only: no zero datums, merges or loop
-  closures.
+  CSV contains shot readings only.
+- **JSON** includes project details, cave sections, lines, shots, station
+  names, comments and raw coordinates, datums, placements and loop closures.
+  Shared Station IDs identify junctions. Each shot includes its UUID, credits
+  and the same `from`, `to`, `from_id` and `to_id` as the CSV. Schema version
+  2 uses metres, degrees and degrees Celsius. Depth and pitch increase
+  downwards. A missing left, right, up or down reading is `null`.
+  **Check before sharing.** JSON includes GPS locations and entrance details.
 
 ## What the Ariane file keeps
 

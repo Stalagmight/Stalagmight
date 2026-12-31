@@ -673,7 +673,7 @@ fn positions_report_their_datum_anchor_and_the_frame_datum() {
 }
 
 #[test]
-fn every_list_is_sorted_and_reads_are_deterministic() {
+fn list_order_is_deterministic() {
     // Store merges and closures in the reverse of their sorted order, so only the
     // reader's own sort can put them right.
     let mut project = full_project();
@@ -704,10 +704,6 @@ fn every_list_is_sorted_and_reads_are_deterministic() {
         .station_merges
         .windows(2)
         .all(|w| (w[0].a, w[0].b) <= (w[1].a, w[1].b)));
-    assert!(first
-        .zero_datums
-        .windows(2)
-        .all(|w| w[0].station <= w[1].station));
     assert!(first.loop_closures.windows(2).all(|w| w[0].id <= w[1].id));
     assert!(first
         .stations
@@ -796,7 +792,7 @@ fn the_frame_datum_anchors_its_component_even_when_it_is_not_the_lowest() {
 /// `full_project` plus a separate Loose section whose placement datum (its
 /// first in list order) is at Loose 2, followed by a GPS fix at Loose 0: a
 /// LOWER station than its placement datum (#741).
-fn project_with_a_fix() -> (Project, u32) {
+pub(super) fn project_with_a_fix() -> (Project, u32) {
     let mut project = full_project();
     let loose = project.add_line(descending("Loose", 1.0, 2)).id;
     project.ensure_shot_uuids();
@@ -831,7 +827,7 @@ fn a_gps_fix_never_anchors_its_component() {
             .iter()
             .map(|d| d.station)
             .collect::<Vec<_>>(),
-        vec![at(main, 0), at(loose, 0), at(loose, 2)],
+        vec![at(main, 0), at(loose, 2), at(loose, 0)],
         "every datum is listed, the fix included"
     );
     for p in survey.stations.unwrap() {
@@ -1572,4 +1568,73 @@ fn a_merge_that_closes_a_loop_reads_as_a_tie_closure() {
     );
     // The other merge is still the one junction.
     assert_eq!(survey.station_merges.len(), 1);
+}
+
+#[test]
+fn wal_commits_are_included_and_share_the_file_budget() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        INSERT INTO shots(section_id,sequence_order,azimuth_in,azimuth_out,length,depth_in,depth_out,uuid)
+        SELECT min(section_id),4,90,90,12,20,20,'wal-shot' FROM shots").unwrap();
+    let main = std::fs::read(&path).unwrap();
+    let wal = dir.path().join("synthetic.stalx-wal");
+    let committed = std::fs::read(&wal).unwrap();
+    let survey = read_file_with(&path, &ReadOptions::default()).unwrap();
+    assert_eq!(survey.sections[0].shots[4].uuid, "wal-shot");
+    assert_eq!(std::fs::read(&path).unwrap(), main);
+    assert_eq!(std::fs::read(wal).unwrap(), committed);
+    let options = ReadOptions::default().max_file_bytes((main.len() + committed.len() - 1) as u64);
+    assert!(matches!(
+        read_file_with(&path, &options),
+        Err(ReadError::TooLarge { .. })
+    ));
+}
+
+#[test]
+fn placement_datums_count_even_without_extras() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    let options = ReadOptions::default().count_limits(CountLimits::default().zero_datum_extras(0));
+    assert!(matches!(
+        read_file_with(&path, &options),
+        Err(ReadError::TooComplex {
+            what: Limit::ZeroDatumExtras,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn out_of_range_closure_id_is_invalid_file_content() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE loop_closures SET closure_id = 9007199254740991", [])
+        .unwrap();
+    assert_eq!(
+        invalid_kind(&read_file(&path).unwrap_err()),
+        Some(InvalidKind::InvalidValue)
+    );
+}
+
+#[test]
+fn too_many_shots_on_one_line_is_a_limit_refusal() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "WITH RECURSIVE seq(i) AS (SELECT 4 UNION ALL SELECT i+1 FROM seq WHERE i<99999)
+         INSERT INTO shots(section_id,sequence_order,azimuth_in,azimuth_out,length,depth_in,depth_out)
+         SELECT (SELECT min(id) FROM sections), i,0,0,1,0,0 FROM seq;"
+    ).unwrap();
+    assert!(matches!(
+        read_file(&path),
+        Err(ReadError::TooComplex {
+            what: Limit::Shots,
+            count: 100_000,
+            max: 99_999
+        })
+    ));
 }

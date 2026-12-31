@@ -29,6 +29,7 @@ use super::legacy_copy::is_absent;
 use super::schema_verdict::{bound, MAX_SURVEY_VALUE_BYTES};
 
 pub(super) mod journal;
+pub use journal::check_bounds as check_journal_bounds;
 
 /// The sidecars that can hold part of a database's committed state, as the
 /// frozen reader copies them: a `-journal` (rolled back) and a `-wal` (read
@@ -38,7 +39,7 @@ pub const SIDECARS: [&str; 2] = ["-journal", "-wal"];
 /// A new database must also have a free name for SQLite's shared-memory index.
 pub(super) const ALL_SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
-pub(super) fn sidecars_absent(path: &Path) -> bool {
+pub fn sidecars_absent(path: &Path) -> bool {
     ALL_SIDECARS
         .iter()
         .all(|suffix| is_absent(&sidecar_of(path, suffix)))
@@ -51,48 +52,52 @@ pub fn sidecar_of(db: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Copy the sidecars beside `beside` to beside `copy`, at most `max_bytes`
-/// together with the `main_bytes` the file itself took. The error says why in
-/// words; `beside` and its sidecars are only read.
-///
-/// Streamed into newly created files, not `std::fs::copy`: on Windows that
-/// keeps the read-only attribute, which would stop [`settle`] from removing
-/// the copy.
+/// Stream the journal and WAL into the private directory under the same
+/// byte cap as the main file. A fresh file avoids carrying a Windows
+/// read-only attribute onto a copy SQLite must be able to recover.
 pub fn copy_sidecars(
     beside: &Path,
     copy: &Path,
     main_bytes: u64,
     max_bytes: u64,
-) -> std::result::Result<(), String> {
+) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
     let mut remaining = max_bytes.saturating_sub(main_bytes);
-    let over_cap = |path: &Path| {
-        format!(
-            "{} is larger than {} MiB, the most Stalagmight reads",
-            path.display(),
-            max_bytes / (1024 * 1024)
-        )
-    };
     for suffix in SIDECARS {
         let from = sidecar_of(beside, suffix);
-        let unreadable = |e: std::io::Error| format!("could not read {}: {e}", from.display());
+        let over_cap = || {
+            Error::new(
+                ErrorKind::FileTooLarge,
+                format!(
+                    "{} with its SQLite sidecars is larger than the {}-byte file limit",
+                    beside.display(),
+                    max_bytes
+                ),
+            )
+        };
         let (src, meta) = match super::open_regular_nofollow(&from) {
             Ok(opened) => opened,
             Err(_) if is_absent(&from) => continue,
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
-                return Err(format!("{} is not a regular file", from.display()));
+            Err(e) if e.kind() == ErrorKind::InvalidInput => {
+                return Err(Error::new(
+                    e.kind(),
+                    format!("{} is not a regular file", from.display()),
+                ));
             }
-            Err(e) => return Err(unreadable(e)),
+            Err(e) => {
+                return Err(Error::new(
+                    e.kind(),
+                    format!("could not read {}: {e}", from.display()),
+                ))
+            }
         };
         if meta.len() > remaining {
-            return Err(over_cap(&from));
+            return Err(over_cap());
         }
         let copied = std::fs::File::create(sidecar_of(copy, suffix))
             .and_then(|mut dst| std::io::copy(&mut src.take(remaining.saturating_add(1)), &mut dst))
-            .map_err(|e| format!("could not copy {}: {e}", from.display()))?;
-        if copied > remaining {
-            return Err(over_cap(&from));
-        }
-        remaining = remaining.saturating_sub(copied);
+            .map_err(|e| Error::new(e.kind(), format!("could not copy {}: {e}", from.display())))?;
+        remaining = remaining.checked_sub(copied).ok_or_else(over_cap)?;
     }
     Ok(())
 }

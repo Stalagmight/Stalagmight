@@ -1,6 +1,5 @@
 pub mod kept;
 pub mod legacy_copy;
-mod legacy_gaps;
 pub mod legacy_link;
 mod legacy_rebuild;
 pub mod legacy_settle;

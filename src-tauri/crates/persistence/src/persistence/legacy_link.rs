@@ -15,13 +15,8 @@
 //! - the frozen 0.6.0 schema guard ([`stalagmight_legacy::persistence::check_schema`])
 //!   before anything else, so a crafted file cannot make the read run SQL it
 //!   chose (views, triggers, virtual tables, expression defaults);
-//! - read-only unless [`ReadOptions::recover`] asks for the one write SQLite
-//!   makes on its own: rolling back a hot journal left by a kill or a power
-//!   loss (a read-only connection fails with `SQLITE_READONLY_ROLLBACK`);
-//! - optional caps for an untrusted download (a server revision): the longest
-//!   value SQLite may produce and a deadline after which any statement is
-//!   interrupted.
-//!
+//! - a private copy for recovery, including WAL commits and hot journals,
+//!   and a deadline even for local files.
 //!
 //! [`read_cached_copy`] reads the view toggles beside the link, for the
 //! SpeleoDB cache's own reader (`read_cache_file`), on a copy at the frozen
@@ -39,13 +34,13 @@ use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
 use rusqlite::{Connection, OpenFlags};
 
+use super::legacy_copy::PrivateCopy;
 use crate::models::{SpeleoLink, UndoMode};
 
 /// How [`read_link`] opens the file.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ReadOptions {
-    /// Open read-write, so SQLite rolls a hot rollback journal back before the
-    /// read. That rollback is the only write: no migration, no other change.
+    /// Allow SQLite to roll back a hot journal on the private copy.
     pub recover: bool,
     /// The longest string or blob SQLite may produce (`SQLITE_LIMIT_LENGTH`),
     /// for a file from outside the app. `None` keeps SQLite's default.
@@ -61,7 +56,7 @@ pub struct ReadOptions {
 /// cap or the deadline): nothing is known about its link, and in particular
 /// NOT that it has none.
 pub fn read_link(path: &Path, options: &ReadOptions) -> Result<Option<SpeleoLink>> {
-    let (conn, started) = open_guarded(path, options)?;
+    let (_copy, conn, started) = open_guarded(path, options)?;
     let link = load_link(&conn)?;
     within_deadline(started, options)?;
     Ok(link)
@@ -80,7 +75,7 @@ pub struct CachedCopy {
 /// connection. Only the frozen reader's current schema can be read directly.
 /// Older migrations can change view keys, so callers fall back to a full open.
 pub fn read_cached_copy(path: &Path, options: &ReadOptions) -> Result<CachedCopy> {
-    let (conn, started) = open_guarded(path, options)?;
+    let (_copy, conn, started) = open_guarded(path, options)?;
     let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version != stalagmight_legacy::SUPPORTED_SCHEMA_VERSION {
         anyhow::bail!(
@@ -108,30 +103,39 @@ pub fn read_cached_copy(path: &Path, options: &ReadOptions) -> Result<CachedCopy
 
 /// Open `path` as [`ReadOptions`] says, with the caps applied and the frozen
 /// schema guard passed. Returns the connection and when the read started.
-fn open_guarded(path: &Path, options: &ReadOptions) -> Result<(Connection, Instant)> {
-    if !path.exists() {
-        anyhow::bail!("File does not exist: {}", path.display());
-    }
+fn open_guarded(path: &Path, options: &ReadOptions) -> Result<(PrivateCopy, Connection, Instant)> {
+    let started = Instant::now();
+    within_deadline(started, options)?;
+    let copy = PrivateCopy::of(path).map_err(anyhow::Error::msg)?;
+    within_deadline(started, options)?;
+    super::legacy_settle::journal::check_bounds(
+        &copy.path(),
+        super::stalx_v2::MAX_PROJECT_FILE_BYTES,
+        started,
+        deadline(options),
+    )?;
     let flags = if options.recover {
         OpenFlags::SQLITE_OPEN_READ_WRITE
     } else {
         OpenFlags::SQLITE_OPEN_READ_ONLY
     };
-    let started = Instant::now();
-    let mut conn = Connection::open_with_flags(path, flags)
+    let mut conn = Connection::open_with_flags(copy.path(), flags)
         .context("Failed to open the legacy project to read its SpeleoDB link")?;
     harden(&mut conn, started, options)?;
     stalagmight_legacy::persistence::check_schema(&conn)?;
-    Ok((conn, started))
+    Ok((copy, conn, started))
+}
+
+fn deadline(options: &ReadOptions) -> Duration {
+    options
+        .deadline
+        .unwrap_or(super::migrate::DEFAULT_LEGACY_HEADER_DEADLINE)
 }
 
 /// The progress handler interrupts a long statement; a read made of short ones
 /// is checked once at the end, as 0.6.0's untrusted open was.
 fn within_deadline(started: Instant, options: &ReadOptions) -> Result<()> {
-    if options
-        .deadline
-        .is_some_and(|deadline| started.elapsed() >= deadline)
-    {
+    if started.elapsed() >= deadline(options) {
         anyhow::bail!("The SpeleoDB link read ran past its deadline");
     }
     Ok(())
@@ -144,13 +148,12 @@ fn harden(conn: &mut Connection, started: Instant, options: &ReadOptions) -> Res
     if let Some(max) = options.max_value_bytes {
         conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max)?;
     }
-    if let Some(deadline) = options.deadline {
-        let expires = started + deadline;
-        conn.progress_handler(1_000, Some(move || Instant::now() > expires))?;
-        // A crafted page is read through the checked path, not a mapping.
-        conn.pragma_update(None, "mmap_size", 0i64)?;
-        conn.pragma_update(None, "cell_size_check", true)?;
-    }
+    let deadline = deadline(options);
+    conn.progress_handler(1_000, Some(move || started.elapsed() >= deadline))?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+    conn.pragma_update(None, "mmap_size", 0i64)?;
+    conn.pragma_update(None, "cell_size_check", true)?;
+    conn.pragma_update(None, "temp_store", "FILE")?;
     Ok(())
 }
 
@@ -225,5 +228,23 @@ fn load_link(conn: &Connection) -> Result<Option<SpeleoLink>> {
         Ok(link) => Ok(Some(link)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn link_probes_disable_mmap_and_check_cell_sizes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut conn = Connection::open(dir.path().join("probe.stalx"))?;
+        conn.pragma_update(None, "mmap_size", 4096)?;
+        conn.pragma_update(None, "cell_size_check", false)?;
+        harden(&mut conn, Instant::now(), &ReadOptions::default())?;
+        let pragma = |name| conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0));
+        assert_eq!(pragma("mmap_size")?, 0);
+        assert_eq!(pragma("cell_size_check")?, 1);
+        Ok(())
     }
 }

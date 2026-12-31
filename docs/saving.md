@@ -186,18 +186,12 @@ modification time and SHA-256: the save guard below), and sniffs it
 Opening converts legacy data in memory and may seed
 [display settings](#display-settings) in app data. Writing the converted
 survey to disk waits for a save (or a Recents rename or link strip, below).
-Three writes can affect the project file itself during an open.
+For a legacy file, both the SpeleoDB link check and migration read private
+copies. SQLite can roll a hot journal back or read committed WAL pages
+there without changing the original or its sidecars.
 
-- **A hot journal rolled back.** The app's open (`load_project_full`) first
-  probes the file's SpeleoDB link (`speleodb_foreign`, the one-local-copy
-  guard). For a legacy file an old build was killed writing, the read-only
-  probe cannot read past the hot `-journal`, so it opens the original
-  read-write, and SQLite rolls the journal back into it in place and deletes
-  it, as 0.6.0's own open did. This happens before the fingerprint is read
-  and before any backup: the original's bytes change, the survey 0.6.0
-  committed does not. Where that read-write open is not possible (a
-  write-protected file) the journal stays, and the first save's upgrade
-  settles it (below).
+Two writes can affect a version 2 file during an open.
+
 - **A materialized undo mode.** A linked version 2 file whose `speleodb`
   member has no `undo_mode` (a file from another writer; this build always
   writes it) gets this machine's default, written at once by a local-only
@@ -480,32 +474,26 @@ appear beside one (an old build opening it would roll the journal's pages into
 it), and the original must never lose one while it still needs it (the file
 alone opens as another survey). The upgrade runs in this order:
 
-1. Read the original and check the guard: a file that is not what the open read
-   refuses with `EXTERNALLY_MODIFIED` before anything is written.
-2. If a hot journal or a WAL with frames is beside it, **settle** it: fold them
-   into a private copy (`persistence::legacy_settle`: a read-write SQLite open
-   rolls the journal back and checkpoints the WAL, exactly as the frozen
-   reader's open does on its own copy, so the result is the survey the open
-   showed), write that copy beside the original under a hidden name, sync it,
-   check the guard again, and rename it over the original. The original's bytes
-   change, its survey does not.
-3. Remove every `-journal` / `-wal` / `-shm` beside the original: none holds
-   anything the file does not now.
-4. Keep the original: write its bytes to `<app data>/backups/` under a hidden
-   name, sync it, rename it to `<stem>.<path key>.<UTC stamp>.pre-v2.stalx`, sync the
-   folder. The kept copy is one self-contained SQLite file, never a pair. When
-   a copy of this project with the same bytes is already kept (the original
-   restored from Recovery, then saved again), nothing is written: Recovery
-   would only list the same original twice.
-5. Write version 2 (`write_atomic`, above), guarded by what the original holds
-   now.
+1. Compare the main file and the presence and contents of `-wal` and
+   `-journal` with the open snapshot. Even a WAL-only commit causes
+   `EXTERNALLY_MODIFIED`.
+2. Fold any hot journal or WAL into a private copy. This produces a
+   self-contained SQLite file with the survey the app opened.
+3. Stage that file under a hidden name in `<app data>/backups/`. Sync the
+   file and its directory before touching the original. Reuse an identical
+   backup if Recovery already has one.
+4. If the original needed recovery, stage and sync the settled copy beside
+   it, recheck the original and its sidecars, then rename the copy over it.
+   Move the sidecars out of SQLite's sight and sync the directory. Recheck
+   the parked files before discarding them. Publish the backup as
+   `<stem>.<path key>.<UTC stamp>.pre-v2.stalx` and sync its directory.
+5. Write version 2 with `write_atomic`. Check the settled file and require
+   that no SQLite sidecars have appeared.
 
-A kill between any two steps leaves the project's path holding the survey the
-user had or the complete version 2 file. Between steps 2 and 3 the settled file
-sits beside the old sidecar: that is SQLite's own state after a rollback or a
-checkpoint, and a replay leaves the file as it is. The Recovery dialog only
-ever sees a complete kept original, and only once the original beside the
-project needs no sidecar.
+A kill between steps leaves the original survey or the complete version 2
+file. During step 4, replaying the old journal or WAL on the settled file
+leaves the survey unchanged. Recovery only lists the new backup once the
+project can be restored without replaying a sidecar.
 
 If a step fails, the original stays whole (settled, or as it was). When the
 settle already rewrote it, the session's guard follows the new bytes, so the

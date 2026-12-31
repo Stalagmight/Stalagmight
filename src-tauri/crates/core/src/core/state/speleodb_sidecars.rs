@@ -101,8 +101,8 @@ fn parked_sidecar_path(db: &Path, suffix: &str) -> PathBuf {
 pub(super) fn has_hot_journal(db: &Path) -> bool {
     let journal_path = sidecar_path(db, "-journal");
     let mut header = [0u8; JOURNAL_MAGIC.len()];
-    match std::fs::File::open(&journal_path) {
-        Ok(mut journal) => match journal.read_exact(&mut header) {
+    match crate::persistence::open_regular_nofollow(&journal_path) {
+        Ok((mut journal, _)) => match journal.read_exact(&mut header) {
             Ok(()) => header == JOURNAL_MAGIC,
             // Shorter than a header: nothing was ever armed in it.
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
@@ -147,51 +147,55 @@ impl SetAsideSidecars {
     /// replaced (and puts back what had already moved): installing next to it is
     /// exactly the replay this prevents.
     pub(super) fn take(db: &Path) -> Result<Self, SpeleoDbError> {
-        let mut set_aside = Self { moved: Vec::new() };
+        Self::take_checked(db).map_err(|e| {
+            SpeleoDbError::Io(format!(
+                "could not move SQLite sidecars aside before replacing {}: {e}",
+                db.display()
+            ))
+        })
+    }
+
+    pub(super) fn take_checked(db: &Path) -> std::io::Result<Self> {
+        let mut parked = Self { moved: Vec::new() };
+        if let Err(error) = parked.park(db) {
+            parked.restore();
+            return Err(error);
+        }
+        Ok(parked)
+    }
+
+    fn park(&mut self, db: &Path) -> std::io::Result<()> {
         for suffix in SIDECARS {
             let original = sidecar_path(db, suffix);
             match std::fs::symlink_metadata(&original) {
-                Ok(_) => {}
+                Ok(m) if m.is_file() => {}
+                Ok(_) => {
+                    return Err(std::io::Error::other(format!(
+                        "{} is not a regular file",
+                        original.display()
+                    )))
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                 Err(e)
                     if e.kind() == std::io::ErrorKind::InvalidFilename
                         && super::project_io::filename_exceeds_component_limit(&original) =>
                 {
-                    continue;
+                    continue
                 }
-                Err(e) => {
-                    set_aside.restore();
-                    return Err(SpeleoDbError::Io(format!(
-                        "could not move {} aside before replacing the project: {e}",
-                        original.display()
-                    )));
-                }
+                Err(e) => return Err(e),
             }
             let parked = parked_sidecar_path(db, suffix);
-            match std::fs::rename(&original, &parked) {
-                Ok(()) => set_aside.moved.push((original, parked)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    set_aside.restore();
-                    return Err(SpeleoDbError::Io(format!(
-                        "could not move {} aside before replacing the project: {e}",
-                        original.display()
-                    )));
-                }
-            }
+            move_to_free_name(&original, &parked)?;
+            self.moved.push((original, parked));
         }
-        if !set_aside.moved.is_empty() {
-            tracing::info!(
-                path = %db.display(),
-                count = set_aside.moved.len(),
-                purpose = "keep a stale SQLite sidecar from replaying into the installed copy",
-                "speleodb: set aside the outgoing cache file's sidecars"
-            );
-            // Durable BEFORE the new file takes the name: after a crash the
-            // directory must not show the new file beside the old journal.
-            super::speleodb_cache_install::sync_cache_directory(db);
+        if !self.is_empty() {
+            sync_directory(db)?;
         }
-        Ok(set_aside)
+        Ok(())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.moved.is_empty()
     }
 
     /// Where the sidecar with `suffix` is parked. When it was not there to move,
@@ -209,7 +213,7 @@ impl SetAsideSidecars {
     /// later open recovers exactly what it would have before.
     pub(super) fn restore(self) {
         for (original, parked) in self.moved.iter().rev() {
-            if let Err(error) = std::fs::rename(parked, original) {
+            if let Err(error) = move_to_free_name(parked, original) {
                 tracing::error!(
                     %error,
                     path = %original.display(),
@@ -238,7 +242,45 @@ impl SetAsideSidecars {
                 );
             }
         }
+        if let Some((original, _)) = self.moved.first() {
+            super::speleodb_cache_install::sync_cache_directory(original);
+        }
     }
+}
+
+fn move_to_free_name(from: &Path, to: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(to) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            use crate::persistence::stalx_v2::{check_guard, rename_checked, Guard, WriteError};
+
+            rename_checked(from, to, || check_guard(to, Guard::Absent)).map_err(|e| match e {
+                WriteError::Io { error, .. } => error,
+                other => std::io::Error::other(other),
+            })
+        }
+        Err(e) => Err(e),
+        Ok(_) => {
+            tracing::warn!(path = ?to, "Keeping an existing SQLite sidecar after an interrupted replacement");
+            Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                format!("{} already exists", to.display()),
+            ))
+        }
+    }
+}
+
+fn sync_directory(db: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let dir = db
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        std::fs::File::open(dir)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = db;
+    Ok(())
 }
 
 #[cfg(not(unix))]
@@ -286,6 +328,23 @@ mod tests {
         assert!(super::super::project_io::filename_exceeds_component_limit(
             &impossible_name
         ));
+    }
+
+    #[test]
+    fn a_parked_wal_from_an_interrupted_save_survives_a_second_attempt() {
+        let dir = TempDir::new().unwrap();
+        let db = dir.path().join("survey.stalx");
+        let journal = sidecar_path(&db, "-journal");
+        let wal = sidecar_path(&db, "-wal");
+        let parked = parked_sidecar_path(&db, "-wal");
+        std::fs::write(&journal, b"journal").unwrap();
+        std::fs::write(&wal, b"new").unwrap();
+        std::fs::write(&parked, b"old").unwrap();
+        assert!(SetAsideSidecars::take(&db).is_err());
+        assert_eq!(std::fs::read(&journal).unwrap(), b"journal");
+        assert_eq!(std::fs::read(&wal).unwrap(), b"new");
+        assert_eq!(std::fs::read(&parked).unwrap(), b"old");
+        assert!(!parked_sidecar_path(&db, "-journal").exists());
     }
 
     /// Two long-named projects sharing a >237-byte prefix park their sidecars

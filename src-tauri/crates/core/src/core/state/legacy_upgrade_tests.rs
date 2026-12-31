@@ -1392,18 +1392,8 @@ fn same_named_projects_in_different_folders_keep_separate_originals() {
     forget_backups(&stem);
 }
 
-/// The app's open (`load_project_full`, the IPC) of a 0.6.0 file an old build
-/// was killed writing: its SpeleoDB-link probe cannot read the file read-only
-/// past the hot journal, so it opens the original read-write, and SQLite rolls
-/// the journal back into it in place, as 0.6.0's own open did. That is one of
-/// the two writes an open makes (saving.md, "What an open writes"; review
-/// finding D-migration-upgrade-11): the session then reads the survey 0.6.0
-/// committed, and the first save upgrades a file with no sidecar left, so the
-/// settle step above runs only where this rollback cannot (a write-protected
-/// original, an open that skips the probe such as `Command::OpenProject`, the
-/// STAGED and REAL engines here).
 #[test]
-fn the_app_open_rolls_a_hot_journal_back_before_the_first_save() {
+fn the_app_open_preserves_a_hot_journal_until_the_first_save() {
     struct NullSink;
     impl crate::core::events::EventSink for NullSink {
         fn emit(&self, _event: &str, _payload: serde_json::Value) {}
@@ -1426,8 +1416,8 @@ fn the_app_open_rolls_a_hot_journal_back_before_the_first_save() {
     state.do_load_project_full(path.clone()).unwrap();
 
     assert!(
-        !sidecar_path(&path, "-journal").exists(),
-        "the open rolled the journal back and removed it"
+        has_hot_journal(&path),
+        "link preflight and migration must leave recovery to the private copy"
     );
     assert_eq!(
         opened_as(&path).as_deref(),
@@ -1615,4 +1605,103 @@ fn long_utf8_stem_upgrades_creates_discoverable_backup_and_restores() {
             let _ = std::fs::remove_file(&backup.path);
         }
     }
+}
+
+#[test]
+fn a_wal_commit_after_open_refuses_the_first_converting_save() {
+    let _config = isolated_config();
+    for when in [None, Some(Step::Staged)] {
+        let dir = TempDir::new().unwrap();
+        let stem = unique_stem("wal-conflict");
+        let path = Original::build(9, Kind::Clean)
+            .unwrap()
+            .place(dir.path(), &format!("{stem}.stalx"))
+            .unwrap();
+        let writer = std::rc::Rc::new(Connection::open(&path).unwrap());
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        UPDATE project SET name='at open';",
+            )
+            .unwrap();
+        let state = open_fresh(&path).unwrap();
+        let main = std::fs::read(&path).unwrap();
+        let wal = sidecar_path(&path, "-wal");
+        let at_open = std::fs::read(&wal).unwrap();
+        let connection = std::rc::Rc::clone(&writer);
+        let commit = move || {
+            connection
+                .execute_batch("UPDATE project SET name='newer survey';")
+                .unwrap();
+        };
+        if let Some(step) = when {
+            super::legacy_upgrade::ACT_AT.with(|act| {
+                *act.borrow_mut() = Some((step, Box::new(commit)));
+            });
+        } else {
+            commit();
+        }
+        let saved = state.save_project(None);
+        assert!(!saved.success);
+        assert!(saved
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with(super::open_file::EXTERNALLY_MODIFIED_CODE));
+        assert_ne!(std::fs::read(&wal).unwrap(), at_open);
+        assert_eq!(
+            writer
+                .query_row("SELECT name FROM project", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "newer survey"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), main);
+        assert!(kept_originals(&stem).is_empty());
+    }
+}
+
+#[test]
+fn failed_backup_directory_sync_leaves_the_sqlite_pair_untouched() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("backup-sync");
+    let path = Original::build(9, Kind::Wal)
+        .unwrap()
+        .place(dir.path(), &format!("{stem}.stalx"))
+        .unwrap();
+    let state = open_fresh(&path).unwrap();
+    let snapshot =
+        || ["", "-wal", "-shm"].map(|suffix| std::fs::read(sidecar_path(&path, suffix)).unwrap());
+    let before = snapshot();
+    super::legacy_upgrade::FAIL_BACKUP_SYNC.with(|fail| fail.set(true));
+    let saved = state.save_project(None);
+    assert!(!saved.success);
+    assert!(saved.error.as_deref().unwrap().contains("sync"));
+    assert_eq!(snapshot(), before);
+    assert!(kept_originals(&stem).is_empty());
+}
+
+#[test]
+fn retry_after_a_blocked_sidecar_move_checks_the_settled_database_and_restored_wal() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("park-retry");
+    let path = Original::build(9, Kind::Wal)
+        .unwrap()
+        .place(dir.path(), &format!("{stem}.stalx"))
+        .unwrap();
+    let state = open_fresh(&path).unwrap();
+    let wal = sidecar_path(&path, "-wal");
+    let saved_wal = std::fs::read(&wal).unwrap();
+    let blocked = sidecar_path(&path, "-shm.set-aside");
+    std::fs::write(&blocked, b"previous").unwrap();
+    assert!(!state.save_project(None).success);
+    assert_eq!(std::fs::read(&blocked).unwrap(), b"previous");
+    assert_eq!(std::fs::read(&wal).unwrap(), saved_wal);
+    std::fs::remove_file(blocked).unwrap();
+    let retried = state.save_project(None);
+    assert!(retried.success, "{:?}", retried.error);
+    assert!(!wal.exists());
+    forget_backups(&stem);
 }

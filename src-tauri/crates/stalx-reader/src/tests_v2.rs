@@ -487,13 +487,54 @@ fn bytes_that_look_like_json_but_are_no_stalx_are_not_a_stalx() {
 #[test]
 fn an_old_file_and_its_json_conversion_read_the_same() {
     let dir = TempDir::new().unwrap();
-    let path = super::tests::save(&dir, &super::tests::full_project());
+    let (mut original, loose) = super::tests::project_with_a_fix();
+    original.surface_elevation = Some(12.5);
+    original.zero_datums[1].entrance = Some(false);
+    let section = original.add_section("North".to_owned(), "#aabbcc".to_owned());
+    original.set_line_section(loose, Some(section));
+    original.add_line(stalagmight_legacy::models::LineData {
+        name: Some("Empty".to_owned()),
+        surveyor: Some("Ada".to_owned()),
+        date: "2025-03-04".parse().ok(),
+        color: "#112233".to_owned(),
+        ..Default::default()
+    });
+    let path = super::tests::save(&dir, &original);
     let from_sqlite = read_file_with(&path, &with_stations()).unwrap();
     let migrated = stalagmight_persistence::persistence::migrate::migrate_path(&path).unwrap();
     let json = encoded(&migrated.project);
 
     let from_json = read_bytes(&json, &with_stations()).unwrap();
 
+    assert_eq!(from_sqlite.surface_elevation, Some(12.5));
+    assert_eq!(from_sqlite.cave_sections[0].name, "North");
+    assert_eq!(
+        from_sqlite
+            .sections
+            .iter()
+            .find(|line| line.id == loose)
+            .unwrap()
+            .cave_section_id,
+        Some(section)
+    );
+    let empty = from_sqlite
+        .sections
+        .iter()
+        .find(|line| line.shots.is_empty())
+        .unwrap();
+    assert_eq!(empty.surveyor.as_deref(), Some("Ada"));
+    assert_eq!(empty.date.as_deref(), Some("2025-03-04"));
+    assert_eq!(from_sqlite.zero_datums[1].station.index, 2);
+    assert_eq!(from_sqlite.zero_datums[1].accuracy_m, Some(3.0));
+    assert_eq!(from_sqlite.zero_datums[1].entrance, Some(false));
+    assert_eq!(
+        from_sqlite.zero_datums[1].correction,
+        migrated.project.datums[1].correction
+    );
+    assert_eq!(
+        from_sqlite.loop_closures[0].strategy,
+        super::ClosureStrategy::Batch
+    );
     assert_eq!(from_sqlite.format, FileFormat::Sqlite);
     assert_eq!(from_json.format, FileFormat::Json);
     let same = |survey: &Survey| {
@@ -880,4 +921,30 @@ fn read_file_refuses_a_fifo_before_opening() {
         );
     });
     assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+}
+
+#[test]
+fn demoted_merges_count_as_closures_in_both_formats() {
+    let dir = TempDir::new().unwrap();
+    let path = super::tests::save(&dir, &super::tests::full_project());
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "DELETE FROM loop_closures;
+         INSERT INTO station_merges (station_a_section,station_a_index,station_b_section,station_b_index,merged_at)
+         SELECT min(id),4,max(id),2,'2025-01-02T00:00:00Z' FROM sections;"
+    ).unwrap();
+    let migrated = stalagmight_persistence::persistence::migrate::migrate_path(&path).unwrap();
+    assert_eq!(migrated.project.closures.len(), 1);
+    let opts = ReadOptions::default().count_limits(CountLimits::default().loop_closures(0));
+    for result in [
+        read_file_with(&path, &opts),
+        read_bytes(&encoded(&migrated.project), &opts),
+    ] {
+        assert!(matches!(
+            result,
+            Err(ReadError::TooComplex {
+                what: Limit::LoopClosures,
+                ..
+            })
+        ));
+    }
 }

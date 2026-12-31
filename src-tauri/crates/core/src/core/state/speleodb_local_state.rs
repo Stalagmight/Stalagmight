@@ -70,8 +70,7 @@ pub(super) enum LegacyRead {
     /// journal, which is what a replace would otherwise throw away (see
     /// `speleodb_sidecars`).
     HotJournalUnreadable,
-    /// Read-only first; on a miss, again read-write so SQLite rolls a hot
-    /// journal back (the only write, and the one the next open would make).
+    /// Allow a hot rollback journal to be recovered on the private copy.
     Recover,
 }
 
@@ -123,18 +122,14 @@ fn legacy_link_at(path: &Path, legacy: LegacyRead) -> FileLink {
     {
         return FileLink::Unreadable("a hot rollback journal is beside it".to_owned());
     }
-    let read_only = legacy_link::read_link(path, &ReadOptions::default());
-    let read = match (read_only, legacy) {
-        (Err(read_only_error), LegacyRead::Recover) => legacy_link::read_link(
-            path,
-            &ReadOptions {
-                recover: true,
-                ..ReadOptions::default()
-            },
-        )
-        .map_err(|e| format!("{e:#} (read-only: {read_only_error:#})")),
-        (read, _) => read.map_err(|e| format!("{e:#}")),
-    };
+    let read = legacy_link::read_link(
+        path,
+        &ReadOptions {
+            recover: legacy == LegacyRead::Recover,
+            ..ReadOptions::default()
+        },
+    )
+    .map_err(|e| format!("{e:#}"));
     match read {
         Ok(link) => FileLink::Read(link),
         // `try_exists` rather than `exists`: an Err there (a permission denial on

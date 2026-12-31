@@ -1676,3 +1676,116 @@ fn legacy_credit_text_is_cut_only_at_utf8_boundaries() {
         assert_eq!(person.email.as_ref(), Some(&expected));
     }
 }
+
+#[test]
+fn infinite_merge_gap_cannot_explain_a_later_finite_displacement() {
+    let mut p = project();
+    let a = line(&mut p, "A", &[(90., 10.)]);
+    let b = line(&mut p, "B", &[(0., 10.)]);
+    p.merge_stations(at(b, 0), at(a, 1)).unwrap();
+    let mut legacy = open(&p, &LegacyExtras::default());
+    let built = super::assemble::build(&legacy, &mut super::MigrationReport::default()).unwrap();
+    for (slot, pos) in &mut legacy.raw_positions {
+        if slot.line_id == b {
+            if slot.station_index == 0 {
+                pos[0] = f64::INFINITY;
+            } else {
+                pos[0] += 42.;
+            }
+        }
+    }
+    let report = super::verify::verify(&built, &legacy, &ClosureAdjustmentConfig::default());
+    assert!(!report.is_clean());
+    assert!(report.unplaced() > 0);
+    assert!(report
+        .mismatches
+        .iter()
+        .any(|m| m.line_id == b && m.station_index == 1 && m.displacement_m.is_finite()));
+}
+
+#[test]
+fn non_finite_depth_and_wrong_horizontal_are_both_flagged_in_both_views() {
+    let mut p = project();
+    line(&mut p, "A", &[(90., 10.)]);
+    let mut legacy = open(&p, &LegacyExtras::default());
+    let built = super::assemble::build(&legacy, &mut super::MigrationReport::default()).unwrap();
+    for positions in [
+        &mut legacy.raw_positions,
+        legacy.adjusted_positions.as_mut().unwrap(),
+    ] {
+        let pos = positions.values_mut().next_back().unwrap();
+        pos[0] += 50.;
+        pos[2] = f64::NAN;
+    }
+    let report = super::verify::verify(&built, &legacy, &ClosureAdjustmentConfig::default());
+    let AdjustedCheck::Compared(adjusted) = &report.adjusted else {
+        panic!("missing adjusted view")
+    };
+    for errors in [&report.mismatches, &adjusted.mismatches] {
+        assert!(errors
+            .iter()
+            .any(|m| m.axis == super::Axis::Depth && !m.displacement_m.is_finite()));
+        assert!(errors
+            .iter()
+            .any(|m| m.axis == super::Axis::Horizontal && m.displacement_m > 49.));
+    }
+}
+
+#[test]
+fn legacy_header_includes_gps_fixes_in_bounds_and_budget() {
+    let mut p = project();
+    let id = line(&mut p, "Main", &[(0., 10.)]);
+    p.set_zero_datum(at(id, 0), GpsCoordinates::new(20., -87., 0.).unwrap())
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fix.stalx");
+    std::fs::write(&path, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
+    rusqlite::Connection::open(&path).unwrap().execute(
+        "INSERT INTO zero_datum_extras(position,section_id,station_index,in_zero_datums,latitude,longitude,depth_reference)
+         VALUES (1,?1,1,0,21.,-86.,0.)", [id]).unwrap();
+    let summary = super::legacy_header(&path).unwrap().summary.unwrap();
+    assert_eq!(summary.center, Some([-87., 20.]));
+    assert_eq!(summary.bounds, Some([-87., 20., -86., 21.]));
+    assert!(super::legacy_header_with(
+        &path,
+        &super::LegacyHeaderOptions {
+            max_datums: 1,
+            ..Default::default()
+        }
+    )
+    .is_err());
+}
+
+#[test]
+fn adjusted_tie_changes_explain_depth_only_at_the_affected_stations() {
+    let mut p = project();
+    let a = line(&mut p, "A", &[(90., 10.), (0., 10.)]);
+    let b = line(&mut p, "B", &[(90., 10.), (0., 10.)]);
+    p.merge_stations(at(b, 0), at(a, 0)).unwrap();
+    let snap = p
+        .create_loop_closure(at(b, 2), at(a, 2), OldStrategy::Move)
+        .unwrap();
+    let mut legacy = open(&p, &LegacyExtras::default());
+    let mut built =
+        super::assemble::build(&legacy, &mut super::MigrationReport::default()).unwrap();
+    built.legacy_snap_alignment.insert(snap.id, false);
+    for (slot, pos) in legacy.adjusted_positions.as_mut().unwrap() {
+        if slot.line_id == b && slot.station_index > 0 {
+            pos[2] += 5.;
+        }
+    }
+    let report = super::verify::verify(&built, &legacy, &ClosureAdjustmentConfig::default());
+    let AdjustedCheck::Compared(adjusted) = &report.adjusted else {
+        panic!("missing adjusted view")
+    };
+    assert_eq!(
+        adjusted.expected[&ExpectedClass::SnapAlignmentChanged].slots,
+        1
+    );
+    assert_eq!(adjusted.mismatches.len(), 1);
+    let mismatch = &adjusted.mismatches[0];
+    assert_eq!(
+        (mismatch.line_id, mismatch.station_index, mismatch.axis),
+        (b, 1, super::Axis::Depth)
+    );
+}

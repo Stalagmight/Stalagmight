@@ -914,13 +914,19 @@ impl AppState {
             Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
         };
         self.while_closed(path, || {
-            match legacy_upgrade::upgrade(path, &bytes, Guard::Expect(&expected), || {
-                super::dive_plan::upgrade_dive_plan_anchors_beside(
-                    path,
-                    &project,
-                    opened.file.legacy_parity.as_ref(),
-                )
-            }) {
+            match legacy_upgrade::upgrade(
+                path,
+                &bytes,
+                Guard::Expect(&expected),
+                &opened.file.legacy_sidecars,
+                || {
+                    super::dive_plan::upgrade_dive_plan_anchors_beside(
+                        path,
+                        &project,
+                        opened.file.legacy_parity.as_ref(),
+                    )
+                },
+            ) {
                 Ok(_) => {
                     tracing::info!(
                         path = ?path,

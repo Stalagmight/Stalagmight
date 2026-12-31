@@ -14,7 +14,30 @@ const MAX_NAME_LENGTH: usize = 255;
 #[derive(Debug)]
 enum Database {
     Survey,
+    Upgrade,
     Plans,
+}
+
+/// Content of the rollback journal and WAL at open. Missing and empty
+/// sidecars are distinct. SQLite can commit without touching the main file.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SidecarSnapshot(Vec<(&'static str, [u8; 32])>);
+
+impl SidecarSnapshot {
+    pub fn read(source: &Path, main_len: u64) -> std::io::Result<Self> {
+        let mut remaining = MAX_PROJECT_FILE_BYTES.saturating_sub(main_len);
+        let mut entries = Vec::new();
+        for suffix in SIDECARS {
+            let path = sidecar_of(source, suffix);
+            if !is_absent(&path) {
+                let (file, _) = super::open_regular_nofollow(&path)?;
+                let fp = Fingerprint::hash_open_file(file, remaining)?;
+                remaining -= fp.len;
+                entries.push((suffix, fp.sha256));
+            }
+        }
+        Ok(Self(entries))
+    }
 }
 
 /// A file and the `-journal` / `-wal` beside it, copied into a temp folder
@@ -35,6 +58,20 @@ impl PrivateCopy {
         Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, Database::Survey)
     }
 
+    /// A converting save replaces a regular file, never a link.
+    pub fn for_upgrade(source: &Path) -> Result<Self, String> {
+        Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, Database::Upgrade)
+    }
+
+    pub fn sidecar_snapshot(&self) -> SidecarSnapshot {
+        SidecarSnapshot(
+            self.sidecars
+                .iter()
+                .filter_map(|(suffix, fp)| Some((*suffix, fp.as_ref()?.sha256)))
+                .collect(),
+        )
+    }
+
     pub(super) fn of_plans(source: &Path, max_bytes: u64) -> Result<Self, String> {
         Self::of_bounded(source, max_bytes, Database::Plans)
     }
@@ -49,7 +86,7 @@ impl PrivateCopy {
         let copy = dir.path().join("project.stalx");
         let opened = match database {
             Database::Survey => super::open_regular(source),
-            Database::Plans => super::open_regular_nofollow(source),
+            Database::Plans | Database::Upgrade => super::open_regular_nofollow(source),
         };
         let copied = opened
             .and_then(|(from, _)| {
@@ -64,10 +101,10 @@ impl PrivateCopy {
             ));
         }
         let main_bytes = match database {
-            Database::Survey => copied,
+            Database::Survey | Database::Upgrade => copied,
             Database::Plans => 0,
         };
-        copy_sidecars(source, &copy, main_bytes, max_bytes)?;
+        copy_sidecars(source, &copy, main_bytes, max_bytes).map_err(|e| e.to_string())?;
         let print = |path: &Path| {
             Fingerprint::hash_file(path, max_bytes)
                 .map_err(|e| format!("could not read the copy: {e}"))
@@ -134,7 +171,7 @@ impl PrivateCopy {
             Database::Survey => {
                 Fingerprint::matches_path(&self.source, &self.main).unwrap_or(false)
             }
-            Database::Plans => holds(&self.source, Some(&self.main)),
+            Database::Plans | Database::Upgrade => holds(&self.source, Some(&self.main)),
         };
         main_matches && self.sidecars_match(|suffix| sidecar_of(&self.source, suffix))
     }

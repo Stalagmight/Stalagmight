@@ -123,6 +123,22 @@ impl Database {
         if expires.is_some_and(|e| std::time::Instant::now() >= e) {
             anyhow::bail!("interrupted: Downloaded SQLite processing deadline exceeded");
         }
+        // Station references are positional. Split sparse lines on the
+        // private copy before load_project compacts shot rows into vectors.
+        let sparse: bool = db.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM shots GROUP BY section_id
+             HAVING min(sequence_order) != 0 OR max(sequence_order) != count(*) - 1)",
+            [],
+            |row| row.get(0),
+        )?;
+        if sparse {
+            let tx = db.conn.unchecked_transaction()?;
+            let notes = crate::persistence::legacy_gaps::cut_at_missing_shots(&tx, false)?;
+            tx.commit()?;
+            if !notes.is_empty() {
+                tracing::warn!(changes = notes.len(), "Split legacy lines at missing shots");
+            }
+        }
         Ok(db)
     }
 

@@ -205,17 +205,18 @@ mod decode_fuzz_tests;
 
 pub(super) use atomic::sync_parent;
 pub use atomic::{
-    check_guard, check_unchanged, open_sniffed, read_capped, read_v2_or_sniff, temp_path,
-    write_atomic, write_atomic_keeping_temps, write_atomic_slices, Fingerprint, Guard, OpenedFile,
-    SniffedRead, Stage, WriteError,
+    check_guard, check_unchanged, open_sniffed, read_capped, read_v2_or_sniff, rename_checked,
+    temp_path, write_atomic, write_atomic_keeping_temps, write_atomic_slices, Fingerprint, Guard,
+    OpenedFile, SniffedRead, Stage, WriteError,
 };
 pub use cached::{CachedV2, CachedWriteError};
 pub use decode::{decode, decode_salvage, decode_salvage_with_options};
 pub use digest::survey_digest;
 pub use encode::{
-    check_import_hashes, check_record_counts, check_validated_with_cap, encode, encode_validated,
-    encode_validated_with_cap, encode_validated_with_layout, encode_validated_with_report,
-    encode_with_report, EncodeReport, EncodedLayout, HistoryCut, ValidatedProject,
+    check_import_hashes, check_record_counts, check_record_counts_with_limits,
+    check_validated_with_cap, encode, encode_validated, encode_validated_with_cap,
+    encode_validated_with_layout, encode_validated_with_report, encode_with_report, EncodeReport,
+    EncodedLayout, HistoryCut, ValidatedProject,
 };
 pub use error::{DecodeError, EncodeError};
 pub use local::{rename_project, rewrite_download, rewrite_local, rewrite_local_keeping_history};

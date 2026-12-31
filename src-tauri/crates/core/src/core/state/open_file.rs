@@ -197,6 +197,7 @@ pub(crate) struct FileState {
     /// `None` until something of ours is on disk. For a legacy origin it is
     /// the SQLite file's, so the upgrading save is guarded too.
     pub(crate) fingerprint: Option<Fingerprint>,
+    pub(crate) legacy_sidecars: crate::persistence::legacy_copy::SidecarSnapshot,
     /// Those bytes themselves, with the fingerprint computed from them, where
     /// the read or write that set the fingerprint kept them. A local-only
     /// save rewrites from them instead of reading the file first, so a
@@ -898,7 +899,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.display_persist.retry_seed();
-        let extras = {
+        let (extras, sidecars) = {
             let file = self
                 .file
                 .lock()
@@ -908,7 +909,7 @@ impl AppState {
             extras.local = file.extras.local.clone();
             file.preserve_display_for_save(&mut extras);
             extras.generator = super::project_io::generator();
-            extras
+            (extras, file.legacy_sidecars.clone())
         };
         let validated = crate::persistence::stalx_v2::ValidatedProject::validate(&project)
             .map_err(|violations| {
@@ -922,10 +923,13 @@ impl AppState {
             crate::persistence::stalx_v2::Mode::Normal,
         )
         .map_err(|e| LocalSaveError::Encode(e.to_string()))?;
-        let upgraded =
-            super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected), || {
-                super::dive_plan::upgrade_dive_plan_anchors_beside(path, &project, Some(&parity))
-            });
+        let upgraded = super::legacy_upgrade::upgrade(
+            path,
+            &bytes,
+            Guard::Expect(expected),
+            &sidecars,
+            || super::dive_plan::upgrade_dive_plan_anchors_beside(path, &project, Some(&parity)),
+        );
         {
             let mut file = self
                 .file
@@ -948,7 +952,9 @@ impl AppState {
                 }
                 Err(failure) => {
                     if let Some(settled) = failure.settled {
-                        file.fingerprint = Some(settled);
+                        let (main, sidecars) = *settled;
+                        file.fingerprint = Some(main);
+                        file.legacy_sidecars = sidecars;
                     }
                     return Err(match failure.error {
                         super::legacy_upgrade::UpgradeError::Write(e) => write_error(&e),

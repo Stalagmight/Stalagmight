@@ -13,7 +13,7 @@ use std::time::Instant;
 use crate::{remaining, ReadError};
 
 use stalagmight_models::station::{GpsCoordinates, StationRef};
-use stalagmight_models::survey::{ClosureStrategy, Project};
+use stalagmight_models::survey::{ClosureStrategy as ModelStrategy, Project};
 use stalagmight_models::{
     join_names, LineCreditSummary, LineId, NorthReference, ShotKind as ModelShotKind, SurveyCredit,
     SurveyDirection, EMPTY_CREDIT,
@@ -77,11 +77,11 @@ type ModelStationId = stalagmight_models::StationId;
 ///
 /// # Ordering
 ///
-/// Every list is sorted, so the same file content always reads to the same
-/// value: sections by id, shots in survey order, merges by `(a, b)`, zero
-/// datums, comments, names and station positions by station, loop closures by
-/// id. [`Survey::modified_at`] changes on every save; leave it out of any
-/// content hash.
+/// Sections and closures follow id order. Shots follow survey order and
+/// zero datums retain file placement order so the first datum defines the
+/// same origin as in the app. Merges are sorted by `(a, b)`, comments,
+/// names and station positions by station. [`Survey::modified_at`] changes
+/// on every save, so leave it out of any content hash.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct Survey {
@@ -101,6 +101,8 @@ pub struct Survey {
     pub created_at: String,
     /// RFC 3339.
     pub modified_at: String,
+    pub surface_elevation: Option<f64>,
+    pub cave_sections: Vec<CaveSection>,
     pub sections: Vec<Section>,
     /// Two positions of one junction station: for each station on two or more
     /// sections, its first position (lowest `(section_id, index)`) paired
@@ -178,8 +180,17 @@ pub struct StationId {
 
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
+pub struct CaveSection {
+    pub id: u32,
+    pub name: String,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Section {
     pub id: u32,
+    pub cave_section_id: Option<u32>,
     pub name: Option<String>,
     /// The distinct surveyor names of its shots joined with `", "` (each shot
     /// carries its own credit: [`Shot::surveyors`]).
@@ -323,6 +334,11 @@ pub struct ZeroDatum {
     pub longitude: f64,
     /// Depth of the datum station, metres, positive down.
     pub depth: f64,
+    pub accuracy_m: Option<f64>,
+    /// Explicit entrance override, if recorded.
+    pub entrance: Option<bool>,
+    /// Local east and north displacement of the placement from GPS, in metres.
+    pub correction: Option<[f64; 2]>,
     /// Horizontal disagreement, metres, between where this datum's station sits
     /// in the local frame and where its GPS says it should be relative to the
     /// frame datum. For a datum that places its piece, `Some(~0)` when
@@ -338,7 +354,32 @@ pub struct ZeroDatum {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
+pub enum ClosureStrategy {
+    ProportionalByLength,
+    EqualDistribution,
+    Batch,
+    LeastSquaresWeighted,
+    Move,
+    Tie,
+}
+
+impl From<ModelStrategy> for ClosureStrategy {
+    fn from(strategy: ModelStrategy) -> Self {
+        match strategy {
+            ModelStrategy::ProportionalByLength => Self::ProportionalByLength,
+            ModelStrategy::EqualDistribution => Self::EqualDistribution,
+            ModelStrategy::Batch => Self::Batch,
+            ModelStrategy::LeastSquaresWeighted => Self::LeastSquaresWeighted,
+            ModelStrategy::Move => Self::Move,
+            ModelStrategy::Tie => Self::Tie,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoopClosure {
+    pub strategy: ClosureStrategy,
     pub id: u64,
     /// Each end at the position of the section it was made on (a junction's
     /// first position when that is not recorded).
@@ -509,11 +550,13 @@ impl Survey {
                     latitude: d.gps.latitude,
                     longitude: d.gps.longitude,
                     depth: d.gps.depth_reference,
+                    accuracy_m: d.accuracy_m,
+                    entrance: d.entrance,
+                    correction: d.correction,
                     residual_m: None,
                 });
             }
         }
-        zero_datums.sort_by_key(|z| z.station);
         remaining(expires)?;
         let mut loop_closures: Vec<LoopClosure> = project
             .closures
@@ -523,7 +566,8 @@ impl Survey {
                     id: c.id,
                     a: junctions.position(project, c.a, c.a_via)?,
                     b: junctions.position(project, c.b, c.b_via)?,
-                    tie: c.strategy == ClosureStrategy::Tie,
+                    strategy: c.strategy.into(),
+                    tie: c.strategy == ModelStrategy::Tie,
                 })
             })
             .collect();
@@ -628,6 +672,16 @@ impl Survey {
             location: project.location.clone(),
             created_at: project.created_at.to_rfc3339(),
             modified_at: project.modified_at.to_rfc3339(),
+            surface_elevation: project.settings.surface_elevation,
+            cave_sections: project
+                .sections
+                .iter()
+                .map(|s| CaveSection {
+                    id: s.id,
+                    name: s.name.clone(),
+                    color: s.color.clone(),
+                })
+                .collect(),
             sections: lines
                 .into_iter()
                 .map(|line| Section::from_model(project, line, meta, &mut people, expires))
@@ -667,13 +721,18 @@ impl Section {
         Ok(Self {
             id: line.id,
             name: line.name.clone(),
-            surveyor: join_names(&summary.surveyor_people()),
-            date: line
-                .shots
-                .iter()
-                .filter_map(|s| credit_of(s).date)
-                .min()
-                .map(|d| d.format("%Y-%m-%d").to_string()),
+            cave_section_id: line.section_id,
+            surveyor: if line.shots.is_empty() {
+                line.legacy_surveyor.clone()
+            } else {
+                join_names(&summary.surveyor_people())
+            },
+            date: (if line.shots.is_empty() {
+                line.legacy_date
+            } else {
+                summary.date_min
+            })
+            .map(|day| day.to_string()),
             direction: match line.direction {
                 SurveyDirection::In => Direction::In,
                 SurveyDirection::Out => Direction::Out,

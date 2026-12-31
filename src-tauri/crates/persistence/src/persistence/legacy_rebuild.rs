@@ -17,9 +17,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags};
 
 use stalagmight_legacy::models::MAX_LINE_ID;
 
-use super::legacy_gaps::cut_at_missing_shots;
 use super::recovery::RefusedSchemaObject;
 use super::schema_verdict::{bound, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
+use stalagmight_legacy::persistence::legacy_gaps::cut_at_missing_shots;
 
 /// What a row costs in the file beside its text and blobs, at the least: its
 /// cell pointer, size and record header.

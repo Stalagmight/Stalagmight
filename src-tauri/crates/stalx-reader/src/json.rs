@@ -76,6 +76,32 @@ fn survey_of(
     expires: Instant,
 ) -> Result<Survey, ReadError> {
     let project = &decoded.project;
+    check_project(project, options, expires)?;
+    remaining(expires)?;
+    let none = HashSet::default();
+    let survey = Survey::from_model(
+        project,
+        &ReadMeta {
+            format: FileFormat::Json,
+            format_version: stalx_v2::VERSION,
+            schema_version: 0,
+            derived_uuids: &none,
+            unresolved_references: 0,
+            newer_content: decoded.read_only().map(ToString::to_string),
+        },
+        options.with_stations,
+        expires,
+    )?;
+    remaining(expires)?;
+    Ok(survey)
+}
+
+/// Apply the final survey limits to both decoded and converted files.
+pub(crate) fn check_project(
+    project: &stalagmight_models::survey::Project,
+    options: &ReadOptions,
+    expires: Instant,
+) -> Result<(), ReadError> {
     check_counts(
         &LoadedCounts {
             sections: project.lines().len(),
@@ -94,23 +120,21 @@ fn survey_of(
             format!("station {}", d.station),
         )
     }))?;
-    remaining(expires)?;
-    let none = HashSet::default();
-    let survey = Survey::from_model(
+    stalx_v2::check_record_counts_with_limits(
         project,
-        &ReadMeta {
-            format: FileFormat::Json,
-            format_version: stalx_v2::VERSION,
-            schema_version: 0,
-            derived_uuids: &none,
-            unresolved_references: 0,
-            newer_content: decoded.read_only().map(ToString::to_string),
+        &DecodeOptions {
+            max_file_bytes: options.max_file_bytes,
+            limits: decoder_limits(options.count_limits),
+            deadline: Some(expires),
         },
-        options.with_stations,
-        expires,
-    )?;
-    remaining(expires)?;
-    Ok(survey)
+    )
+    .map_err(|error| match error {
+        stalx_v2::EncodeError::TooComplex { limit, max } => {
+            decode_error(DecodeError::TooComplex { limit, max })
+        }
+        stalx_v2::EncodeError::Original(error) => decode_error(error),
+        other => ReadError::Internal(other.to_string()),
+    })
 }
 
 /// The decoder's caps from the reader's (`CountLimits`' field docs say which

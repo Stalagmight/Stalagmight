@@ -88,10 +88,7 @@ impl Fingerprint {
     }
 
     /// Check a file whose final component must still be a regular file.
-    pub(in crate::persistence) fn matches_path_nofollow(
-        path: &Path,
-        expected: &Self,
-    ) -> std::io::Result<bool> {
+    pub fn matches_path_nofollow(path: &Path, expected: &Self) -> std::io::Result<bool> {
         Self::matches_open_file(crate::persistence::open_regular_nofollow(path)?, expected)
     }
 
@@ -480,6 +477,9 @@ pub enum Guard<'a> {
     Overwrite,
     /// The bytes last read or written: anything else is an external change.
     Expect(&'a Fingerprint),
+    /// A settled SQLite database must still be a regular file, with no
+    /// sidecars recreated while staging the replacement.
+    Settled(&'a Fingerprint),
     /// Nothing: a first save must not replace a file that appeared meanwhile.
     Absent,
 }
@@ -714,6 +714,7 @@ fn precheck_guard_metadata(dest: &Path, guard: Guard<'_>) -> Result<(), WriteErr
                 Ok(())
             }
         }
+        Guard::Settled(_) => check_settled_path(dest),
         Guard::Expect(expected) => match std::fs::metadata(dest) {
             Ok(metadata) if metadata.len() == expected.len => Ok(()),
             Ok(metadata) => Err(WriteError::ExternallyModified {
@@ -953,7 +954,9 @@ fn write_slices(
         sweep_stale_temps(dest, &legacy_temp, &prefix);
     }
     sync_parent(dest);
-    let modified = std::fs::metadata(dest).and_then(|m| m.modified()).ok();
+    let modified = std::fs::symlink_metadata(dest)
+        .and_then(|m| m.modified())
+        .ok();
     Ok(Fingerprint {
         len,
         modified,
@@ -992,48 +995,44 @@ fn place(temp: &Path, dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
         }
         check_guard(dest, guard)?;
     }
-    #[cfg(not(any(unix, windows)))]
-    let _ = guard;
-    #[cfg(windows)]
-    {
-        // Retry briefly on transient Windows antivirus/indexer sharing locks (H6).
-        let mut last_err = None;
-        for attempt in 0..5u64 {
-            if attempt > 0 {
-                check_guard(dest, guard)?;
+    if matches!(guard, Guard::Settled(_)) {
+        check_settled_path(dest)?;
+    }
+    rename_checked(temp, dest, || check_guard(dest, guard))
+}
+
+/// Rename a staged file, repeating the caller's guard before each retry on
+/// transient Windows sharing locks.
+pub fn rename_checked(
+    temp: &Path,
+    dest: &Path,
+    recheck: impl Fn() -> Result<(), WriteError>,
+) -> Result<(), WriteError> {
+    let mut attempt = 0;
+    loop {
+        if attempt > 0 {
+            recheck()?;
+        }
+        match std::fs::rename(temp, dest) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if cfg!(windows)
+                    && attempt < 4
+                    && (error.kind() == std::io::ErrorKind::PermissionDenied
+                        || matches!(error.raw_os_error(), Some(5 | 32))) =>
+            {
+                attempt += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10 * attempt));
             }
-            match std::fs::rename(temp, dest) {
-                Ok(()) => return Ok(()),
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::PermissionDenied
-                        || matches!(error.raw_os_error(), Some(5 | 32)) =>
-                {
-                    last_err = Some(error);
-                    std::thread::sleep(std::time::Duration::from_millis(10 * (attempt + 1)));
-                }
-                Err(error) => {
-                    return Err(WriteError::Io {
-                        stage: Stage::Rename,
-                        path: dest.to_path_buf(),
-                        error,
-                    });
-                }
+            Err(error) => {
+                return Err(WriteError::Io {
+                    stage: Stage::Rename,
+                    path: dest.to_path_buf(),
+                    error,
+                })
             }
         }
-        return Err(WriteError::Io {
-            stage: Stage::Rename,
-            path: dest.to_path_buf(),
-            error: last_err.unwrap_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::PermissionDenied, "rename failed")
-            }),
-        });
     }
-    #[cfg(not(windows))]
-    std::fs::rename(temp, dest).map_err(|error| WriteError::Io {
-        stage: Stage::Rename,
-        path: dest.to_path_buf(),
-        error,
-    })
 }
 
 fn fill_slices(file: File, parts: &[&[u8]], temp: &Path) -> Result<(u64, [u8; 32]), WriteError> {
@@ -1067,6 +1066,23 @@ fn fill_slices(file: File, parts: &[&[u8]], temp: &Path) -> Result<(u64, [u8; 32
     Ok((len, hasher.finalize().into()))
 }
 
+fn external_change(dest: &Path) -> WriteError {
+    WriteError::ExternallyModified {
+        path: dest.to_path_buf(),
+        found_len: std::fs::symlink_metadata(dest).ok().map(|m| m.len()),
+    }
+}
+
+fn check_settled_path(dest: &Path) -> Result<(), WriteError> {
+    if super::super::legacy_settle::sidecars_absent(dest)
+        && std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file())
+    {
+        Ok(())
+    } else {
+        Err(external_change(dest))
+    }
+}
+
 /// Check the destination before preparing related files. The atomic writer
 /// repeats the check immediately before publishing the save.
 pub fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
@@ -1078,6 +1094,12 @@ pub fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     match guard {
         Guard::Overwrite => Ok(()),
         Guard::Expect(expected) => check_unchanged(dest, expected),
+        Guard::Settled(expected) => {
+            if !Fingerprint::matches_path_nofollow(dest, expected).unwrap_or(false) {
+                return Err(external_change(dest));
+            }
+            check_settled_path(dest)
+        }
         Guard::Absent => {
             if std::fs::symlink_metadata(dest).is_ok() {
                 Err(WriteError::Exists {
