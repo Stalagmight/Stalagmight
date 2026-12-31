@@ -1171,7 +1171,7 @@ fn a_merge_chain_survives_save_and_reopen() {
     let before = snapshot(state);
     let c1 = xy(&project(state), slot(c, 1));
 
-    let saved = opened.dir.path().join("chain.stalx");
+    let saved = opened.path.clone();
     assert!(
         state
             .execute(Command::SaveProject {
@@ -1189,7 +1189,7 @@ fn a_merge_chain_survives_save_and_reopen() {
     assert_eq!(snapshot(&other).0, before.0, "the same survey");
 
     // And the history rides the file: the reopened project undoes the datum.
-    save_close_reopen(state, &opened.dir.path().join("chain.stalx"));
+    save_close_reopen(state, &opened.path);
     assert_eq!(history(state).len(), 3);
     assert!(state.undo().success);
     assert!(project(state).datums.is_empty());

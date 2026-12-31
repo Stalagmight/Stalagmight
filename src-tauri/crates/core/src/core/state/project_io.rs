@@ -11,7 +11,7 @@ use super::open_file::{
 };
 use crate::models::survey::Project;
 use crate::persistence::stalx_v2::{
-    write_atomic, CachedV2, Guard, History, Mode, ValidatedProject, WriteError,
+    write_atomic, CachedV2, EncodeError, Guard, History, Mode, ValidatedProject, WriteError,
 };
 
 /// What a failed save actually was, once the error chain and the destination
@@ -446,17 +446,28 @@ impl AppState {
         // Release `file` before validation, encoding, and disk I/O (while still
         // holding `file_io_lock`) so mid-save display toggles never block.
         drop(file);
-        let detached_project = if detached {
-            let mut copy = project.clone();
-            copy.id = Some(uuid::Uuid::new_v4().to_string());
-            Some(copy)
+        // Encode the destination identity under the project guard without
+        // cloning the survey. Only a successful ordinary save adopts it.
+        let original_id = project.id.clone();
+        if detached || (!to_open_file && open_path.is_some()) {
+            project.id = Some(uuid::Uuid::new_v4().to_string());
         } else {
-            None
+            project.ensure_id();
+        }
+        let mode = if detached {
+            Mode::DetachedCopy
+        } else {
+            Mode::Normal
         };
-        let project_to_encode = detached_project.as_ref().unwrap_or(project);
-        let validated = match ValidatedProject::validate(project_to_encode) {
-            Ok(validated) => validated,
-            Err(violations) => {
+        let encoded = ValidatedProject::validate(project)
+            .map_err(|violations| EncodeError::Invalid { violations })
+            .and_then(|validated| {
+                crate::persistence::stalx_v2::encode_validated_with_layout(validated, &extras, mode)
+            });
+        let saved_id = std::mem::replace(&mut project.id, original_id);
+        let (mut bytes, layout) = match encoded {
+            Ok((bytes, _, layout)) => (bytes, Some(layout)),
+            Err(EncodeError::Invalid { violations }) => {
                 let first = &violations[0];
                 tracing::error!(
                     count = violations.len(),
@@ -465,16 +476,6 @@ impl AppState {
                 );
                 return CommandResult::failure(format!("Can't save: {first}"));
             }
-        };
-        let mode = if detached {
-            Mode::DetachedCopy
-        } else {
-            Mode::Normal
-        };
-        let (mut bytes, layout) = match crate::persistence::stalx_v2::encode_validated_with_layout(
-            validated, &extras, mode,
-        ) {
-            Ok((bytes, _, layout)) => (bytes, Some(layout)),
             Err(e) => {
                 tracing::error!(error = %e, "Encoding the project failed");
                 return CommandResult::failure(format!("Can't save: {e}"));
@@ -566,10 +567,10 @@ impl AppState {
             drop(file);
             drop(_io_guard);
             drop(proj_guard);
-            if let (Some(copy), Some(display)) = (detached_project.as_ref(), detached_display) {
+            if let Some(display) = detached_display {
                 if !display.is_empty() {
-                    let keys = DisplayKeys::for_project(copy.id.as_deref(), Some(&target));
-                    if let Err(error) = self.display_store.save(&keys, &display) {
+                    let keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
+                    if let Err(error) = self.display_persist.save_under_lock(&keys, &display) {
                         tracing::warn!(
                             error = %error,
                             purpose = "seed display settings for detached copy",
@@ -582,6 +583,7 @@ impl AppState {
             tracing::info!(path = ?target, "Saved an unlinked copy of a SpeleoDB-managed project");
             return CommandResult::success().with_unlinked_copy_path(target.display().to_string());
         }
+        project.id = saved_id;
         project.file_path = Some(target.clone());
         let mutated_mid_save = file.dirty_seq != encoded_dirty_seq;
         if mark_cleared && !mutated_mid_save {
@@ -707,20 +709,19 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.close_open_project_under_io_lock(project, &io_guard, true)
+        self.close_open_project_under_io_lock(project, &io_guard, None)
     }
 
     /// [`Self::close_open_project_locked`] when the caller already holds
-    /// `file_io_lock`. Pass `flush_outgoing_display = false` when the caller
-    /// already folded live in-memory display settings into replacement bytes on
-    /// disk under `io_guard`.
+    /// `file_io_lock`. A cache replacement has already saved a snapshot to
+    /// the incoming keys and needs only the toggles that arrived since.
     pub(super) fn close_open_project_under_io_lock(
         &self,
         project: &mut Option<Project>,
         _io_guard: &std::sync::MutexGuard<'_, ()>,
-        flush_outgoing_display: bool,
+        replacement: Option<(&DisplayKeys, u64)>,
     ) -> CommandResult {
-        if flush_outgoing_display {
+        if replacement.is_none() {
             if let Err(error) = self.display_persist.flush_now() {
                 tracing::warn!(
                     error = %error,
@@ -731,10 +732,19 @@ impl AppState {
         } else {
             self.display_persist.clear_scheduled_work();
         }
-        *self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = FileState::default();
+        // Take the final snapshot and end the file session under one lock so
+        // no toggle can land between the sequence check and close.
+        let outgoing = self.with_file(std::mem::take);
+        if let Some((keys, snapshotted_seq)) = replacement {
+            if outgoing.display_seq > snapshotted_seq {
+                if let Err(error) = self
+                    .display_persist
+                    .save_under_lock(keys, &outgoing.display_settings)
+                {
+                    tracing::warn!(%error, "Could not preserve display toggles made during cache install");
+                }
+            }
+        }
         *project = None;
         // A session boundary: the caller holds the `project` guard, which is the
         // bump rule (`speleodb_session`).

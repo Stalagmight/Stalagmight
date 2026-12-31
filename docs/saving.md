@@ -221,8 +221,8 @@ Three writes can affect the project file itself during an open.
 1. Lock the project and resolve the destination (the open file or an
    explicit path with the .stalx extension). Refuse a read-only project
    (READ_ONLY_FILE) or an unreachable folder (FS_PATH_NOT_FOUND).
-2. For Save a Copy (a different explicit destination for a linked project),
-   clone the project and give the clone a fresh UUIDv4 project.id.
+2. Use a fresh UUIDv4 project.id for Save As to a different file and
+   Save a Copy. On ordinary saves, assign a UUIDv4 if the id is missing.
 3. Validate the project to encode. An invariant violation refuses the save
    ("Can't save: ...") and leaves the project in memory.
 4. Build the bytes with stalx_v2::encode_validated_with_layout, the
@@ -243,7 +243,8 @@ Three writes can affect the project file itself during an open.
    of a SpeleoDB project), seed the copy's display settings in app data
    when available, note it in recents and return unlinked_copy_path without
    touching the open project's path, guard or flags
-8. Update file_path, fingerprint, origin (now version 2) and display keys.
+8. Adopt the saved project.id and update file_path, fingerprint, origin
+   (now version 2) and display keys.
    Clear dirty unless dirty_seq moved during the save. Clear local_pending
    and local_pending_asks, remember the saved history and release the locks.
    Flush pending display settings separately, best-effort.
@@ -301,9 +302,9 @@ updating paths or dirty state. A late result cannot repaint a replacement projec
 
 A save never changes the survey (no save-time heals), so it needs no
 `refreshProjectState()`; the store still refreshes after a save of a project
-the integrity check had flagged, as a cheap safety net. The only state that
-changes is `file_path` (on first save or Save As), which the backend returns
-via `CommandResult.saved_path`. When the save produced a detached copy instead
+the integrity check had flagged, as a cheap safety net. On first save or
+Save As, the backend returns `file_path` via `CommandResult.saved_path`.
+When the save produced a detached copy instead
 (see Save a Copy below), the path comes back in `unlinked_copy_path` and
 `saved_path` is absent.
 
@@ -578,8 +579,16 @@ Recovery under the destination's name.
 derived from `project.id` first, then one derived from the canonical file
 path. If neither has settings, the app reads legacy `local.display` values
 (strings or booleans) or the migrated SQLite settings as a one-time seed.
-Committing the open seeds the store or promotes path settings to the id key.
-New project files and rewrites of `local` omit `display`.
+Committing a writable open seeds the store or promotes path settings to
+the id key. A read-only open keeps the fallback in memory. An ordinary
+save of an id-less file moves its preferences to the new id. The path
+entry is removed best-effort after the id entry is durable. Save As copies
+current preferences to the new id so changes there leave the original
+alone. New project files and rewrites of `local` omit `display`.
+
+The store requires an absolute app-data directory. If none is available,
+settings stay in memory. Reads and writes are capped at 1 MiB per file.
+Foreground and background writes share `store_io_lock`.
 
 The UI command `save_display_setting` updates `FileState.display_settings`
 immediately and schedules a background write (120 ms debounce, 400 ms

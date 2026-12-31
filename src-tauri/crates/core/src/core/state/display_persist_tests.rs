@@ -62,9 +62,7 @@ fn write_v2(dir: &Path, filename: &str, project: &Project, extras: &Extras) -> P
 
 fn open_with_store(path: &Path, store_dir: &Path) -> AppState {
     let state = AppState::new().unwrap();
-    state
-        .display_store
-        .set_dir_for_test(Some(store_dir.to_path_buf()));
+    state.set_display_dir_for_tests(store_dir.to_path_buf());
     let res = state.execute(Command::OpenProject {
         path: path.to_path_buf(),
     });
@@ -283,6 +281,35 @@ fn switching_projects_flushes_previous_and_never_clobbers_next() {
 }
 
 #[test]
+fn switching_to_a_second_path_with_the_same_id_keeps_the_outgoing_toggle() {
+    let dir = TempDir::new().unwrap();
+    let store_dir = dir.path().join("display-store");
+    let project = simple_survey("Shared identity");
+    let a = write_v2(dir.path(), "a.stalx", &project, &Extras::default());
+    let b = write_v2(dir.path(), "b.stalx", &project, &Extras::default());
+    super::stalx_fixtures::set_display(&b, "showGrid", "false");
+    let state = open_with_store(&a, &store_dir);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+    state
+        .save_display_setting_coalesced("showGrid", "true")
+        .unwrap();
+    let result = state.execute(Command::OpenProject { path: b.clone() });
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(
+        state.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        read_stored_display(&b, &store_dir)
+            .get("showGrid")
+            .map(String::as_str),
+        Some("true")
+    );
+}
+
+#[test]
 fn full_save_flushes_pending_display_toggle_without_writing_to_stalx() {
     let dir = TempDir::new().unwrap();
     let store_dir = dir.path().join("display-store");
@@ -320,6 +347,94 @@ fn full_save_flushes_pending_display_toggle_without_writing_to_stalx() {
             .get("showGrid")
             .map(String::as_str),
         Some("true")
+    );
+}
+
+#[test]
+fn save_as_copies_preferences_and_isolates_subsequent_toggles() {
+    let dir = TempDir::new().unwrap();
+    let store_dir = dir.path().join("display-store");
+    let original = simple_survey("Local");
+    let a = write_v2(dir.path(), "a.stalx", &original, &Extras::default());
+    let b = dir.path().join("b.stalx");
+    let before = std::fs::read(&a).unwrap();
+    let state = open_with_store(&a, &store_dir);
+    state.save_display_setting("showGrid", "true").unwrap();
+
+    // A write failure after encoding must leave the session on A.
+    let blocked = dir.path().join("blocked.stalx");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(
+        !state
+            .execute(Command::SaveProject {
+                path: Some(blocked)
+            })
+            .success
+    );
+    assert_eq!(state.get_project_state().unwrap().id, original.id);
+    assert_eq!(state.open_project_path(), Some(a.clone()));
+
+    let saved = state.execute(Command::SaveProject {
+        path: Some(b.clone()),
+    });
+    assert!(saved.success, "{:?}", saved.error);
+    let copy_id = stalx_v2::probe_path(&b).unwrap().project.unwrap().id;
+    assert!(copy_id.is_some());
+    assert_ne!(copy_id, original.id);
+    assert_eq!(state.get_project_state().unwrap().id, copy_id);
+    assert_eq!(state.open_project_path(), Some(b.clone()));
+    assert_eq!(
+        read_stored_display(&b, &store_dir)
+            .get("showGrid")
+            .map(String::as_str),
+        Some("true")
+    );
+    state.save_display_setting("showGrid", "false").unwrap();
+    let reopened = state.execute(Command::OpenProject { path: a.clone() });
+    assert!(reopened.success, "{:?}", reopened.error);
+    assert_eq!(std::fs::read(a).unwrap(), before);
+    assert_eq!(state.get_project_state().unwrap().id, original.id);
+    assert_eq!(
+        state.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("true")
+    );
+    assert_eq!(
+        read_stored_display(&b, &store_dir)
+            .get("showGrid")
+            .map(String::as_str),
+        Some("false")
+    );
+}
+
+#[test]
+fn saving_an_idless_file_promotes_its_display_settings_once() {
+    let dir = TempDir::new().unwrap();
+    let store_dir = dir.path().join("display-store");
+    let mut project = simple_survey("Older file");
+    project.id = None;
+    let path = write_v2(dir.path(), "older.stalx", &project, &Extras::default());
+    let state = open_with_store(&path, &store_dir);
+    let path_only = DisplayKeys::for_project(None, Some(&path));
+    state.save_display_setting("showGrid", "true").unwrap();
+    let initial = state.display_store.load(&path_only).unwrap();
+    assert!(state.execute(Command::SaveProject { path: None }).success);
+    let id = stalx_v2::probe_path(&path)
+        .unwrap()
+        .project
+        .unwrap()
+        .id
+        .unwrap();
+    assert_eq!(
+        state.get_project_state().unwrap().id.as_deref(),
+        Some(id.as_str())
+    );
+    assert_eq!(state.display_store.load(&path_only), None);
+    let id_only = DisplayKeys::for_project(Some(&id), None);
+    assert_eq!(state.display_store.load(&id_only), Some(initial));
+    assert!(state.execute(Command::SaveProject { path: None }).success);
+    assert_eq!(
+        stalx_v2::probe_path(&path).unwrap().project.unwrap().id,
+        Some(id)
     );
 }
 
@@ -426,6 +541,34 @@ fn external_modification_of_stalx_is_untouched_by_display_writes() {
         "{:?}",
         refused.error
     );
+}
+
+#[test]
+fn opening_a_read_only_file_keeps_legacy_display_in_memory_only() {
+    let dir = TempDir::new().unwrap();
+    let store_dir = dir.path().join("display-store");
+    let path = write_v2(
+        dir.path(),
+        "ro.stalx",
+        &simple_survey("RO"),
+        &Extras::default(),
+    );
+    super::stalx_fixtures::set_display(&path, "showGrid", "true");
+    let text = std::fs::read_to_string(&path).unwrap().replacen(
+        r#""requires":[]"#,
+        r#""requires":["future"]"#,
+        1,
+    );
+    std::fs::write(&path, &text).unwrap();
+    let state = open_with_store(&path, &store_dir);
+    assert!(state.read_only_reason().is_some());
+    assert_eq!(
+        state.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("true")
+    );
+    drop(state);
+    assert!(!store_dir.exists());
+    assert_eq!(std::fs::read_to_string(path).unwrap(), text);
 }
 
 #[test]
@@ -719,7 +862,7 @@ fn legacy_v2_local_display_seeds_store_on_first_open() {
 }
 
 #[test]
-fn speleodb_cache_replace_serializes_with_background_display_writer() {
+fn speleodb_cache_replace_keeps_toggles_made_after_the_install_snapshot() {
     use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
     use crate::core::state::stalx_fixtures::{extras_for, fixture_link};
 
@@ -743,16 +886,7 @@ fn speleodb_cache_replace_serializes_with_background_display_writer() {
         .display_persist
         .set_timings_for_test(Duration::from_millis(5), Duration::from_millis(15));
 
-    let s_toggles = Arc::clone(&state);
-    let toggle_thread = std::thread::spawn(move || {
-        for i in 0..40 {
-            let _ = s_toggles.save_display_setting_coalesced(
-                "showGrid",
-                if i % 2 == 0 { "true" } else { "false" },
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    });
+    state.save_display_setting("showGrid", "true").unwrap();
 
     let mut rev2_link = link.clone();
     rev2_link.base_commit_sha = Some("rev-2".to_string());
@@ -765,16 +899,43 @@ fn speleodb_cache_replace_serializes_with_background_display_writer() {
         )
         .unwrap();
     let gen = state.speleodb_session_generation();
-    state
-        .replace_cache_for_session(
+    let incoming = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(&path));
+    // Pause after the first store write, before the install closes the open
+    // session. Even a toggle already flushed to the old id must follow it.
+    let notice = state.pending_download_notice.lock().unwrap();
+    let installer = Arc::clone(&state);
+    let destination = path.clone();
+    let install = std::thread::spawn(move || {
+        installer.replace_cache_for_session(
             prepared,
-            &path,
+            &destination,
             &link.project_id,
             LocalEditsPolicy::Discard,
             gen,
         )
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.display_store.load(&incoming).is_none() {
+        assert!(Instant::now() < deadline, "cache snapshot was never saved");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    state
+        .save_display_setting_coalesced("showGrid", "false")
         .unwrap();
-    toggle_thread.join().unwrap();
+    state
+        .save_display_setting_coalesced("showStationNames", "true")
+        .unwrap();
+    assert!(state
+        .display_persist
+        .wait_idle_for_test(Duration::from_secs(3)));
+    drop(notice);
+    install.join().unwrap().unwrap();
+    let stored = read_stored_display(&path, &store_dir);
+    assert_eq!(stored.get("showGrid").map(String::as_str), Some("false"));
+    assert_eq!(
+        stored.get("showStationNames").map(String::as_str),
+        Some("true")
+    );
 
     assert!(!stalx_v2::temp_path(&path).exists());
     let decoded =
@@ -847,6 +1008,12 @@ fn speleodb_in_place_download_reload_serializes_with_background_display_writer()
     let decoded =
         stalx_v2::decode(&std::fs::read(&path).unwrap(), &DecodeOptions::default()).unwrap();
     assert_eq!(decoded.project.name, "Rev2Reload");
+    assert_eq!(
+        read_stored_display(&path, &store_dir)
+            .get("showGrid")
+            .map(String::as_str),
+        Some("false")
+    );
     assert!(decoded.extras.local.display.is_empty());
     assert_eq!(
         state

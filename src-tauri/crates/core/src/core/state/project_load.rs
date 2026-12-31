@@ -312,13 +312,8 @@ impl AppState {
                 let mut file =
                     FileState::from_v2(decoded.extras, fingerprint, Some(Arc::clone(&bytes)));
                 let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
-                let (display_settings, display_needs_seed) = self
-                    .display_store
-                    .load_with_legacy_fallback(&keys, &legacy_display);
-                file.display_keys = keys;
-                file.display_settings = display_settings;
-                file.persisted_display = file.display_settings.clone();
-                file.display_needs_seed = display_needs_seed;
+                self.display_persist
+                    .load_for_file(&mut file, keys, &legacy_display);
                 // A mark over exactly BASE's survey is stale (S2): the copy opens
                 // clean, and the open's local-only save writes that. It judges
                 // the bytes on disk, so an earlier version 2 file upgraded below
@@ -393,13 +388,8 @@ impl AppState {
                 let mut file =
                     FileState::from_migrated(extras, Some(fingerprint), &migrated.report);
                 let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
-                let (display_settings, display_needs_seed) = self
-                    .display_store
-                    .load_with_legacy_fallback(&keys, &legacy_display);
-                file.display_keys = keys;
-                file.display_settings = display_settings;
-                file.persisted_display = file.display_settings.clone();
-                file.display_needs_seed = display_needs_seed;
+                self.display_persist
+                    .load_for_file(&mut file, keys, &legacy_display);
                 Ok(Opened {
                     project,
                     file,
@@ -496,7 +486,7 @@ impl AppState {
             history,
             history_dropped,
             unrecognised_shot_kinds: _,
-            replacing,
+            replacing: _,
         } = opened;
         // A pull that migrated a legacy revision into this cache path left its
         // conversion notice for the open of the copy it installed
@@ -558,20 +548,6 @@ impl AppState {
         let history_unreadable = history_dropped.is_some();
         file.path = project.file_path.clone();
         file.session_id = super::open_file::next_file_session_id();
-        file.persisted_display = file.display_settings.clone();
-        if file.display_needs_seed && !file.display_settings.is_empty() {
-            if let Err(error) = self
-                .display_store
-                .save(&file.display_keys, &file.display_settings)
-            {
-                tracing::warn!(
-                    error = %error,
-                    purpose = "seed display settings store on project open",
-                    "Could not seed display settings into app-data store"
-                );
-            }
-            file.display_needs_seed = false;
-        }
         let mut follow_up_display = false;
         {
             let _owned_io;
@@ -585,18 +561,7 @@ impl AppState {
                     &_owned_io
                 }
             };
-            let same_as_outgoing = {
-                let current = self
-                    .file
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                current
-                    .path
-                    .as_deref()
-                    .zip(project.file_path.as_deref())
-                    .is_some_and(|(a, b)| super::project_io::same_file(a, b))
-            };
-            if io.flush_outgoing_display && replacing.is_none() && !same_as_outgoing {
+            if io.flush_outgoing_display {
                 if let Err(error) = self.display_persist.flush_now() {
                     tracing::warn!(
                         error = %error,
@@ -604,14 +569,27 @@ impl AppState {
                         "Could not flush pending display settings before opening next project"
                     );
                 }
+                // Two paths can carry the same id. A toggle flushed after
+                // the incoming read takes precedence over its stale fallback.
+                self.with_file(|current| {
+                    if current.display_seq > 0
+                        && !current.display_keys.is_empty()
+                        && current.display_keys.primary() == file.display_keys.primary()
+                    {
+                        file.display_settings = current.display_settings.clone();
+                        file.persisted_display = current.persisted_display.clone();
+                        file.display_needs_seed = false;
+                    }
+                });
             } else {
                 self.display_persist.clear_scheduled_work();
             }
+            self.display_persist.seed_if_needed(&mut file);
+            let mut current = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(since_seq) = io.carry_newer_display_since {
-                let current = self
-                    .file
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if current.display_seq > since_seq {
                     file.display_settings = current.display_settings.clone();
                     file.display_seq = 1;
@@ -619,10 +597,7 @@ impl AppState {
                 }
             }
             *proj_guard = Some(project);
-            *self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = file;
+            *current = file;
         }
         if follow_up_display {
             let _ = self.display_persist.schedule();
@@ -780,7 +755,10 @@ impl AppState {
         let fingerprint = self.install_prepared(&mut prepared, &dest)?;
         let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(&dest));
         if !display.is_empty() {
-            if let Err(error) = self.display_store.save(&incoming_keys, &display) {
+            if let Err(error) = self
+                .display_persist
+                .save_under_lock(&incoming_keys, &display)
+            {
                 tracing::warn!(
                     error = %error,
                     purpose = "preserve display settings across SpeleoDB reload",

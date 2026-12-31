@@ -929,7 +929,7 @@ fn display_toggle(state: &AppState, path: &Path, rng: &mut Rng) -> Result<(), Fa
 /// The file changes behind the app's back: the save is refused and touches
 /// nothing, the edit stays in memory, and the Overwrite answer writes it.
 fn external_change(state: &AppState, path: &Path) -> Result<(), Fail> {
-    let p = project_of(state)?;
+    let mut p = project_of(state)?;
     let dirty = state.has_unsaved_changes();
     let mut other = read(path)?;
     other.extend_from_slice(b"\n");
@@ -956,6 +956,12 @@ fn external_change(state: &AppState, path: &Path) -> Result<(), Fail> {
     })?;
     let r = state.save_project_overwriting(None);
     check(r.success, || format!("the overwrite failed: {:?}", r.error))?;
+    if p.id.is_none() {
+        p.id = project_of(state)?.id;
+        check(p.id.is_some(), || {
+            "overwrite left the project without an id".to_string()
+        })?;
+    }
     check(body(&decoded(path)?.project)? == body(&p)?, || {
         "the overwrite did not write the in-memory edit".to_string()
     })?;
@@ -974,7 +980,16 @@ fn save_copy(state: &AppState, path: &Path, dir: &Path, k: usize) -> Result<Path
     });
     check(r.success, || format!("save a copy failed: {:?}", r.error))?;
     let file = decoded(&copy)?;
-    check(body(&file.project)? == body(&p)?, || {
+    check(file.project.id.is_some() && file.project.id != p.id, || {
+        "the copy did not get a fresh project id".to_string()
+    })?;
+    let session_id = if linked { &p.id } else { &file.project.id };
+    check(&project_of(state)?.id == session_id, || {
+        "the session kept the wrong project id".to_string()
+    })?;
+    let mut expected = p;
+    expected.id.clone_from(&file.project.id);
+    check(body(&file.project)? == body(&expected)?, || {
         "the copy's survey differs".to_string()
     })?;
     if linked {

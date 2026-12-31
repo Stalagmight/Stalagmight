@@ -9,6 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+#[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
@@ -55,12 +56,18 @@ impl DisplayKeys {
 /// Persistent per-project display-settings store.
 ///
 /// Uses `<data_local_dir>/display-settings/<key>.json` on desktop and Android.
-/// In unit tests, defaults to an isolated per-process temp directory (or an
+/// In tests, defaults to an isolated per-process temp directory (or an
 /// explicit `set_dir_for_test` directory) so parallel tests never race with
 /// `app_dirs::init_for_test` or leak state across test binaries.
 #[derive(Debug, Default)]
 pub(super) struct DisplayStore {
+    #[cfg(any(test, feature = "test-support"))]
     dir_override: Mutex<Option<PathBuf>>,
+}
+
+// Tauri can supply "." when the platform data directory is unavailable.
+fn display_dir(base: &Path) -> Option<PathBuf> {
+    base.is_absolute().then(|| base.join("display-settings"))
 }
 
 #[derive(Serialize)]
@@ -77,13 +84,11 @@ struct StoredFileIn {
 
 impl DisplayStore {
     pub(super) fn new() -> Self {
-        Self {
-            dir_override: Mutex::new(None),
-        }
+        Self::default()
     }
 
     /// Override the on-disk storage directory (tests only).
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(super) fn set_dir_for_test(&self, dir: Option<PathBuf>) {
         *self
             .dir_override
@@ -91,6 +96,11 @@ impl DisplayStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = dir;
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[expect(
+        clippy::expect_used,
+        reason = "a test must never fall back to user data"
+    )]
     fn resolve_dir(&self) -> Option<PathBuf> {
         if let Some(dir) = self
             .dir_override
@@ -100,26 +110,19 @@ impl DisplayStore {
         {
             return Some(dir);
         }
-        #[cfg(test)]
-        {
-            static TEST_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-            let dir = TEST_DIR.get_or_init(|| {
-                std::env::temp_dir().join(format!(
-                    "stalagmight-test-display-settings-{}",
-                    std::process::id()
-                ))
-            });
-            Some(dir.clone())
-        }
-        #[cfg(not(test))]
-        {
-            crate::app_dirs::data_local_dir()
-                .map(|d| d.join("display-settings"))
-                .or_else(|| {
-                    directories::ProjectDirs::from("com", "stalagmight", "Stalagmight")
-                        .map(|d| d.data_local_dir().join("display-settings"))
-                })
-        }
+        static TEST_DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+        let dir = TEST_DIR.get_or_init(|| tempfile::tempdir().expect("create test display store"));
+        display_dir(dir.path())
+    }
+
+    #[cfg(not(any(test, feature = "test-support")))]
+    fn resolve_dir(&self) -> Option<PathBuf> {
+        crate::app_dirs::data_local_dir()
+            .and_then(display_dir)
+            .or_else(|| {
+                let dirs = directories::ProjectDirs::from("com", "stalagmight", "Stalagmight")?;
+                display_dir(dirs.data_local_dir())
+            })
     }
 
     /// Read display settings for `keys` without writing to disk.
@@ -192,7 +195,21 @@ impl DisplayStore {
         let Some(primary) = keys.primary() else {
             return Ok(());
         };
-        self.write_key(primary, display)
+        let Some(dir) = self.resolve_dir() else {
+            tracing::debug!(
+                key = primary,
+                "Display-settings directory unavailable, keeping view toggles in memory only"
+            );
+            return Ok(());
+        };
+        Self::write_key(&dir, primary, display)?;
+        // Retire the path fallback only after its replacement is durable.
+        if keys.by_id.is_some() {
+            if let Some(key) = &keys.by_path {
+                let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
+            }
+        }
+        Ok(())
     }
 
     fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {
@@ -236,15 +253,8 @@ impl DisplayStore {
         Some(out)
     }
 
-    fn write_key(&self, key: &str, display: &BTreeMap<String, String>) -> Result<(), String> {
-        let Some(dir) = self.resolve_dir() else {
-            tracing::debug!(
-                key,
-                "Display-settings directory unavailable; keeping view toggles in memory only"
-            );
-            return Ok(());
-        };
-        std::fs::create_dir_all(&dir).map_err(|e| {
+    fn write_key(dir: &Path, key: &str, display: &BTreeMap<String, String>) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| {
             format!(
                 "could not create display-settings directory {}: {e}",
                 dir.display()
@@ -267,6 +277,11 @@ impl DisplayStore {
         })
         .map_err(|e| format!("could not encode display settings: {e}"))?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > MAX_DISPLAY_FILE_BYTES {
+            return Err(format!(
+                "display-settings payload exceeds {MAX_DISPLAY_FILE_BYTES} bytes"
+            ));
+        }
         let path = dir.join(format!("{key}.json"));
         write_atomic(&path, &bytes, Guard::Overwrite)
             .map(|_| ())
@@ -338,10 +353,40 @@ mod tests {
         // and survives moving the file to another path.
         let with_id = DisplayKeys::for_project(Some("proj-uuid-1"), Some(&project_path));
         assert_eq!(store.load_or_seed(&with_id, &BTreeMap::new()), legacy);
+        assert_eq!(store.load(&path_only), None);
 
         let moved_path = dir.path().join("subdir").join("renamed.stalx");
         let moved_keys = DisplayKeys::for_project(Some("proj-uuid-1"), Some(&moved_path));
         assert_eq!(store.load_or_seed(&moved_keys, &BTreeMap::new()), legacy);
+    }
+
+    #[test]
+    fn only_absolute_data_directories_can_host_the_store() {
+        assert_eq!(display_dir(Path::new(".")), None);
+        assert_eq!(display_dir(Path::new("relative/data")), None);
+        let isolated = DisplayStore::new().resolve_dir().unwrap();
+        assert!(isolated.is_absolute());
+        assert!(isolated.starts_with(std::env::temp_dir()));
+        assert_eq!(DisplayStore::new().resolve_dir(), Some(isolated));
+    }
+
+    #[test]
+    fn oversized_display_cannot_replace_a_readable_store_or_be_loaded() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(Some("oversized"), None);
+        let file = dir.path().join(format!("{}.json", keys.primary().unwrap()));
+        let previous = BTreeMap::from([("grid".into(), "true".into())]);
+        store.save(&keys, &previous).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let huge = BTreeMap::from([("hidden".into(), "x".repeat(1024 * 1024))]);
+        assert!(store.save(&keys, &huge).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert_eq!(store.load(&keys), Some(previous));
+        let oversized = serde_json::json!({"v":1, "display":huge}).to_string();
+        std::fs::write(file, oversized).unwrap();
+        assert_eq!(store.load(&keys), None);
     }
 
     #[test]

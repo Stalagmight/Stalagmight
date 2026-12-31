@@ -252,9 +252,10 @@ new one on the next save.
 | `created` | time | Exact creation instant used to match `.plnx` dive plans. |
 | `modified` | time | Last edit. A save without an edit does not change it. |
 
-Creation and Save a Copy each mint a fresh UUIDv4. Migrating a legacy
-SQLite project derives a deterministic UUIDv5 from its creation time and
-name. A v2 file can omit `id`. Readers should preserve an existing id.
+Creation, Save As to a different file and Save a Copy each mint a fresh
+UUIDv4. Migrating a legacy SQLite project derives a deterministic UUIDv5
+from its creation time and name. A v2 file can omit `id`. An ordinary save
+preserves an existing id or assigns a UUIDv4 if it is missing.
 
 ### 5.3 `settings`
 
@@ -321,7 +322,10 @@ Display settings live in `<data_local_dir>/display-settings/<key>.json` on
 each machine. Stalagmight looks up `project.id` first, then the canonical
 file path. Only if neither yields preferences does it use legacy
 `local.display` as a one-time seed, accepting strings and booleans and
-ignoring malformed settings. The writer never emits `local.display`.
+ignoring malformed settings. A read-only open keeps this fallback in memory.
+The writer never emits `local.display`. When a project gains an id, Stalagmight
+moves its path-based preferences to that id. Save As gives the new file an
+independent copy of the current preferences.
 
 | Key | Type | Meaning |
 |---|---|---|
@@ -1108,7 +1112,8 @@ For context; nothing here changes the format. The app's side is
   when the survey matches its BASE digest (the latter two via local-only
   rewrites that keep the survey and history byte for byte).
 - **Display settings** live in `DisplayStore` under
-  `<data_local_dir>/display-settings/` (5.6). Opening can seed the store.
+  `<data_local_dir>/display-settings/` (5.6). A writable open can seed the store.
+  Each settings file is capped at 1 MiB on both read and write.
   Toggling a setting never rewrites `.stalx`, even for read-only or legacy
   projects.
 - **A save** validates the survey (section 6) and refuses to write an invalid
@@ -1137,8 +1142,8 @@ For context; nothing here changes the format. The app's side is
   until the file fits the 5 MiB upload limit. An Unwind position recorded
   without a watermark ships no undo at all (the inherited extent is
   unknown). It is sent as `application/json`, named `project.stalx`.
-- **Save a Copy** clones the managed project with a fresh UUIDv4
-  `project.id` before encoding in `Mode::DetachedCopy`. The copy omits
+- **Save a Copy** encodes the managed project with a fresh UUIDv4
+  `project.id` in `Mode::DetachedCopy`. The copy omits
   `speleodb` and all of `local`, drops inherited history and gets its own
   display settings in app data when available. The managed file keeps its id.
 - **The BASE survey digest.** `local.speleodb.unpushed` is written the moment

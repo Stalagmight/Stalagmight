@@ -37,21 +37,40 @@ impl Fuzzer {
             .map_or(self.top, |&wall| (wall - 1).min(self.top))
     }
 
-    /// One save/close/reopen.
-    pub(super) fn cross_once(&mut self) {
+    /// A legacy origin is saved to a new file in the run's temp directory.
+    /// Its fresh project id belongs to every undo depth of the new copy.
+    fn save_to_run_file(&mut self, label: &str) -> Option<std::path::PathBuf> {
         let path = self.save_path();
-        self.starting_move("save".to_string());
+        let save_as = self
+            .state
+            .open_project_path()
+            .is_some_and(|open| open != path);
+        self.starting_move(label.to_string());
         let saved = self.catching(|f| f.state.save_project(Some(path.clone())));
         self.finished_move();
-        let Some(saved) = saved else {
-            return;
-        };
+        let saved = saved?;
         if !saved.success {
             self.fail(
                 "save_project failed",
                 &format!("  error: {:?}", saved.error),
             );
         }
+        if save_as {
+            let id = self.live().id;
+            assert!(id.is_some() && id != self.depth(self.cursor).project.id);
+            for record in self.depths.iter_mut().flatten() {
+                record.project.id.clone_from(&id);
+                record.bytes = canonical_bytes(&record.project, record.project.counters);
+            }
+        }
+        Some(path)
+    }
+
+    /// One save/close/reopen.
+    pub(super) fn cross_once(&mut self) {
+        let Some(path) = self.save_to_run_file("save") else {
+            return;
+        };
         self.outcome.saves += 1;
         self.note(format!("save -> ok (depth {})", self.cursor));
         if self.state.has_unsaved_changes() {
@@ -288,18 +307,8 @@ impl Fuzzer {
     /// `SAVES`: save where the project is, with no close and no reopen. The
     /// history and the survey are what they were; the project is clean.
     pub(super) fn save_in_place(&mut self) {
-        let path = self.save_path();
-        self.starting_move("save in place".to_string());
-        let saved = self.catching(|f| f.state.save_project(Some(path.clone())));
-        self.finished_move();
-        let Some(saved) = saved else {
+        if self.save_to_run_file("save in place").is_none() {
             return;
-        };
-        if !saved.success {
-            self.fail(
-                "save_project failed",
-                &format!("  error: {:?}", saved.error),
-            );
         }
         if self.state.has_unsaved_changes() {
             self.fail("a save in place left the project dirty", "");

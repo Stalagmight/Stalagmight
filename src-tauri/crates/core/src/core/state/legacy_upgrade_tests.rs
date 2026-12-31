@@ -1153,11 +1153,13 @@ fn a_damaged_pair_is_never_replaced() {
     assert_eq!(entries(dir.path()).len(), 2, "{:?}", entries(dir.path()));
     assert!(kept_originals(&stem).is_empty());
     let elsewhere = dir.path().join(format!("{stem}-copy.stalx"));
+    let mut expected = state.get_project_state().unwrap();
+    assert_eq!(canonical(&expected), original.survey);
     assert!(state.save_project(Some(elsewhere.clone())).success);
-    assert_eq!(
-        opened_as(&elsewhere).as_deref(),
-        Ok(original.survey.as_str())
-    );
+    let saved = state.get_project_state().unwrap();
+    assert!(saved.id.is_some() && saved.id != expected.id);
+    expected.id = saved.id;
+    assert_eq!(opened_as(&elsewhere), Ok(canonical(&expected)));
     forget_backups(&stem);
 }
 

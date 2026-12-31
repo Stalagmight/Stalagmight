@@ -9,6 +9,11 @@ use super::AppState;
 // this crate's own tests.
 #[cfg(any(test, feature = "test-support"))]
 impl AppState {
+    /// Keep a test's display settings separate from other tests in this process.
+    pub fn set_display_dir_for_tests(&self, dir: std::path::PathBuf) {
+        self.display_store.set_dir_for_test(Some(dir));
+    }
+
     /// Install `project` as the open project (a new, unsaved one: no file
     /// state, empty history).
     #[cfg(any(test, feature = "test-support"))]

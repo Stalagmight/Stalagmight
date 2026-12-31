@@ -43,7 +43,7 @@
 //! Everything is generated in code. No fixture is read, copied or derived from.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::Connection;
 use tempfile::TempDir;
@@ -281,8 +281,9 @@ fn check_save_open_save(seed: u32, closures: bool, moves: usize) -> Checked {
     let session = canonical_snapshot(&state);
     let mut generations: Vec<Vec<u8>> = Vec::new();
     let mut live = state;
+    // Keep the destination fixed so each generation retains its project id.
+    let path = temp.path().join("survey.stalx");
     for generation in 0..3 {
-        let path: PathBuf = temp.path().join(format!("gen{generation}.stalx"));
         let saved = live.save_project(Some(path.clone()));
         if !saved.success {
             problems.push(format!(

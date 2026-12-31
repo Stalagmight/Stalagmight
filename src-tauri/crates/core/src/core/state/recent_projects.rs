@@ -855,7 +855,7 @@ impl AppState {
     /// (plan 7.2.10, `legacy_upgrade`: the original made whole and kept in the
     /// backups folder before the rename), with `name` as its name.
     fn upgrade_and_rename(&self, path: &Path, name: &str) -> CommandResult {
-        let opened = match self.read_project_file(path) {
+        let mut opened = match self.read_project_file(path) {
             Ok(opened) => opened,
             Err(e) => {
                 return CommandResult::failure(format!("Failed to open project: {}", e.message))
@@ -866,13 +866,11 @@ impl AppState {
         };
         let mut project = opened.project;
         name.clone_into(&mut project.name);
-        let parity = opened.file.legacy_parity;
-        let notice = opened.file.conversion;
-        let mut extras = opened.file.extras;
+        let extras = &mut opened.file.extras;
         extras.generator = generator();
         // The legacy history is dropped by the conversion (plan 7.2.8).
         extras.history = History::default();
-        let bytes = match encode(&project, &extras, Mode::Normal) {
+        let bytes = match encode(&project, extras, Mode::Normal) {
             Ok(bytes) => bytes,
             Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
         };
@@ -883,7 +881,13 @@ impl AppState {
                     purpose = "rename a closed legacy project",
                     "Upgraded a legacy project to version 2 to rename it"
                 );
-                self.finish_closed_upgrade(path, &project, parity.as_ref(), notice);
+                self.display_persist.seed_if_needed(&mut opened.file);
+                self.finish_closed_upgrade(
+                    path,
+                    &project,
+                    opened.file.legacy_parity.as_ref(),
+                    opened.file.conversion,
+                );
                 CommandResult::success().with_no_change()
             }
             Err(failure) => match &failure.error {

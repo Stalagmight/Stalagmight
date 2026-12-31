@@ -559,25 +559,31 @@ impl AppState {
                 (_, None) => return Err(super::speleodb_cache::unlinked_refusal(project_id, dest)),
             }
         }
-        // Serialize against background display-settings writes to `dest` and
-        // `<dest>.tmp` across the whole install + close span.
+        // Serialize the cache install and close against project saves. Display
+        // toggles can still arrive while the downloaded survey is written.
         let io_guard = self
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // The open copy's toggles in memory are the authority for its own file.
         let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(dest));
-        let display = if replaces_open {
-            self.with_file(|file| file.display_settings().clone())
+        let (display, snapshotted_seq) = if replaces_open {
+            self.with_file(|file| (file.display_settings().clone(), file.display_seq))
         } else if !on_disk_display.is_empty() {
-            on_disk_display
+            (on_disk_display, 0)
         } else {
-            self.display_store.load(&incoming_keys).unwrap_or_default()
+            (
+                self.display_store.load(&incoming_keys).unwrap_or_default(),
+                0,
+            )
         };
         let bytes = prepared.cache_bytes()?;
         super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
         if !display.is_empty() {
-            if let Err(error) = self.display_store.save(&incoming_keys, &display) {
+            if let Err(error) = self
+                .display_persist
+                .save_under_lock(&incoming_keys, &display)
+            {
                 tracing::warn!(
                     error = %error,
                     purpose = "preserve display settings across SpeleoDB cache replace",
@@ -601,7 +607,11 @@ impl AppState {
                     notice,
                 });
         if replaces_open {
-            self.close_open_project_under_io_lock(&mut project, &io_guard, false);
+            self.close_open_project_under_io_lock(
+                &mut project,
+                &io_guard,
+                Some((&incoming_keys, snapshotted_seq)),
+            );
         } else {
             // Installing a cache is itself a completed mutation, even from home.
             self.bump_speleodb_session();

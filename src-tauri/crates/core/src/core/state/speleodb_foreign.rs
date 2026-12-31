@@ -29,6 +29,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::display_store::DisplayKeys;
 use super::open_file::FileState;
 use super::speleodb::local_dto;
 use super::speleodb_local_state::{probe_link, FileLink, LegacyRead};
@@ -191,7 +192,7 @@ enum Strip {
     /// A version 2 file: `rewrite_local` with the link cleared.
     V2 {
         original: Vec<u8>,
-        extras: stalx_v2::Extras,
+        file: Box<FileState>,
         keep_history: bool,
     },
     /// A legacy file: its first write upgrades it (plan 6.5's rule for any
@@ -199,11 +200,7 @@ enum Strip {
     /// is kept in the backups folder first.
     Legacy {
         project: Box<crate::models::survey::Project>,
-        extras: stalx_v2::Extras,
-        /// The migration's record parity and conversion notice, which the
-        /// upgrade still owes (`AppState::finish_closed_upgrade`).
-        parity: Option<crate::persistence::migrate::LegacyParity>,
-        notice: Option<super::conversion_notice::ConversionNotice>,
+        file: Box<FileState>,
     },
 }
 
@@ -211,6 +208,7 @@ enum Strip {
 /// unlinked) and what to write. A file that is not a Stalagmight project, or
 /// breaks an invariant, is refused instead of half-edited.
 fn read_for_strip(
+    state: &AppState,
     path: &Path,
     adjustment: &crate::models::config::ClosureAdjustmentConfig,
     validation: &crate::models::config::ValidationConfig,
@@ -230,13 +228,18 @@ fn read_for_strip(
                 extras: decoded.extras,
                 ..FileState::default()
             };
+            let legacy = std::mem::take(&mut file.extras.local.display);
+            let keys = DisplayKeys::for_project(decoded.project.id.as_deref(), Some(path));
+            state
+                .display_persist
+                .load_for_file(&mut file, keys, &legacy);
             let link = file.speleo_link();
             file.set_speleo_link(None);
             Ok((
                 link,
                 Strip::V2 {
                     original: bytes,
-                    extras: file.extras,
+                    file: Box::new(file),
                     keep_history,
                 },
                 fingerprint,
@@ -249,16 +252,20 @@ fn read_for_strip(
             if !migrated.extras.validation_stored {
                 project.settings.validation = validation.clone();
             }
-            let mut file = FileState::from_migrated(migrated.extras, None, &migrated.report);
+            let mut extras = migrated.extras;
+            let legacy = std::mem::take(&mut extras.display_settings);
+            let mut file = FileState::from_migrated(extras, None, &migrated.report);
+            let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
+            state
+                .display_persist
+                .load_for_file(&mut file, keys, &legacy);
             let link = file.speleo_link();
             file.set_speleo_link(None);
             Ok((
                 link,
                 Strip::Legacy {
                     project: Box::new(project),
-                    extras: file.extras,
-                    parity: file.legacy_parity,
-                    notice: file.conversion,
+                    file: Box::new(file),
                 },
                 fingerprint,
             ))
@@ -270,7 +277,7 @@ fn read_for_strip(
 }
 
 /// Write `strip` over `path`, guarded by the fingerprint of the bytes read.
-/// Takes no state lock but `pending_upgrade_notices`.
+/// Display preferences are seeded only once the guarded rewrite succeeds.
 fn write_strip(
     state: &AppState,
     path: &Path,
@@ -280,31 +287,33 @@ fn write_strip(
     match strip {
         Strip::V2 {
             original,
-            extras,
+            mut file,
             keep_history,
         } => {
             let bytes = if keep_history {
-                stalx_v2::rewrite_local_keeping_history(&original, &extras)
+                stalx_v2::rewrite_local_keeping_history(&original, &file.extras)
             } else {
-                stalx_v2::rewrite_local(&original, &extras)
+                stalx_v2::rewrite_local(&original, &file.extras)
             }
             .map_err(|e| e.to_string())?;
             write_atomic(path, &bytes, Guard::Expect(fingerprint)).map_err(|e| e.to_string())?;
+            state.display_persist.seed_if_needed(&mut file);
         }
-        Strip::Legacy {
-            project,
-            extras,
-            parity,
-            notice,
-        } => {
-            let bytes =
-                stalx_v2::encode(&project, &extras, Mode::Normal).map_err(|e| e.to_string())?;
+        Strip::Legacy { project, mut file } => {
+            let bytes = stalx_v2::encode(&project, &file.extras, Mode::Normal)
+                .map_err(|e| e.to_string())?;
             // The original is made whole and kept in the backups folder first,
             // as the upgrading save does (`legacy_upgrade`), and the dive-plan
             // pins and the conversion notice follow as after that save.
             super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(fingerprint))
                 .map_err(|failure| failure.error.to_string())?;
-            state.finish_closed_upgrade(path, &project, parity.as_ref(), notice);
+            state.display_persist.seed_if_needed(&mut file);
+            state.finish_closed_upgrade(
+                path,
+                &project,
+                file.legacy_parity.as_ref(),
+                file.conversion,
+            );
         }
     }
     Ok(())
@@ -408,7 +417,7 @@ impl AppState {
             )));
         }
         let (found, strip, fingerprint) =
-            read_for_strip(&path, &config.closure_adjustment, &config.validation)
+            read_for_strip(self, &path, &config.closure_adjustment, &config.validation)
                 .map_err(|e| local_dto(SpeleoDbError::Io(e)))?;
         // A link naming a DIFFERENT project is the case this exists for, and the
         // only one that refuses. NO link at all is still a success: the desired

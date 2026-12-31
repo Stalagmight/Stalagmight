@@ -14,12 +14,13 @@
 //! is therefore impossible, and disk I/O runs while holding ONLY
 //! `store_io_lock`.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::display_store::DisplayStore;
+use super::display_store::{DisplayKeys, DisplayStore};
 use super::open_file::FileState;
 
 /// Coalescing window after a display setting change before flushing to disk.
@@ -88,6 +89,50 @@ impl DisplayPersistHandle {
             file,
             worker: Mutex::new(None),
         }
+    }
+
+    /// Resolve preferences during a read without seeding a project that may
+    /// still fail to open or upgrade.
+    pub(super) fn load_for_file(
+        &self,
+        file: &mut FileState,
+        keys: DisplayKeys,
+        legacy: &BTreeMap<String, String>,
+    ) {
+        let (display, needs_seed) = self.store.load_with_legacy_fallback(&keys, legacy);
+        file.display_keys = keys;
+        file.persisted_display = display.clone();
+        file.display_settings = display;
+        file.display_needs_seed = needs_seed;
+    }
+
+    /// Commit a legacy fallback or path promotion only on a writable open
+    /// or after a successful rewrite of a closed file.
+    pub(super) fn seed_if_needed(&self, file: &mut FileState) {
+        if !file.display_needs_seed || file.extras.read_only.is_some() {
+            return;
+        }
+        if !file.display_settings.is_empty() {
+            if let Err(error) = self.save_under_lock(&file.display_keys, &file.display_settings) {
+                tracing::warn!(%error, "Could not seed the display settings store");
+                return;
+            }
+        }
+        file.display_needs_seed = false;
+    }
+
+    /// Serialize foreground writes with the worker. Callers must release the
+    /// file mutex first, since the worker takes it under the store lock.
+    pub(super) fn save_under_lock(
+        &self,
+        keys: &DisplayKeys,
+        display: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let _io_guard = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.store.save(keys, display)
     }
 
     /// Schedule a coalesced background flush of pending display settings.
@@ -329,6 +374,38 @@ impl Drop for DisplayPersistHandle {
             let _ = handle.join();
         }
     }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "unit test asserts foreground write ordering"
+)]
+#[test]
+fn foreground_saves_wait_for_the_worker_store_lock() {
+    use std::sync::mpsc::{channel, RecvTimeoutError};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(DisplayStore::new());
+    store.set_dir_for_test(Some(dir.path().to_owned()));
+    let handle = DisplayPersistHandle::new(Arc::clone(&store), Arc::default());
+    let keys = DisplayKeys::for_project(Some("test"), None);
+    let settings = BTreeMap::from([("grid".to_string(), "false".to_string())]);
+    let (started, ready) = channel();
+    let (done, result) = channel();
+    std::thread::scope(|scope| {
+        let guard = handle.store_io_lock.lock().unwrap();
+        scope.spawn(|| {
+            started.send(()).unwrap();
+            done.send(handle.save_under_lock(&keys, &settings)).unwrap();
+        });
+        ready.recv().unwrap();
+        let blocked = result.recv_timeout(Duration::from_millis(50));
+        drop(guard);
+        assert_eq!(blocked, Err(RecvTimeoutError::Timeout));
+        result.recv().unwrap().unwrap();
+    });
+    assert_eq!(store.load(&keys), Some(settings));
 }
 
 fn worker_loop(

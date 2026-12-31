@@ -45,6 +45,55 @@ fn notice_of_open(state: &AppState, path: &Path) -> Option<ConversionNoticeView>
     state.take_conversion_notice()
 }
 
+#[test]
+fn closed_legacy_rename_and_unlink_preserve_display_settings() {
+    use super::legacy_fixture_kit::{frozen, write_legacy_file_with, Legacy, LegacyExtras};
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        for unlink in [false, true] {
+            let stem = unique_stem("closed-display");
+            let path = dir.path().join(format!("{stem}.stalx"));
+            let project = Legacy::new(stem.clone(), None);
+            let mut extras = LegacyExtras::default();
+            extras
+                .display_settings
+                .insert("gridSpacing".into(), "25".into());
+            if unlink {
+                extras.speleo_link = Some(frozen(&link()));
+            }
+            write_legacy_file_with(&path, &project, &extras);
+            let state = AppState::new().unwrap();
+            state.set_display_dir_for_tests(dir.path().join("store"));
+            if unlink {
+                state
+                    .speleodb_remove_link_at(
+                        path.clone(),
+                        SpeleoManagedFile {
+                            path: path.display().to_string(),
+                            project_id: ID.to_owned(),
+                            project_name: "Linked".to_owned(),
+                            endpoint: link().endpoint,
+                            can_open_remote: true,
+                        },
+                    )
+                    .unwrap();
+            } else {
+                let result = state.set_project_name_for_path(path.clone(), "Renamed".into());
+                assert!(result.success, "{:?}", result.error);
+            }
+            assert!(is_v2(&path));
+            let _ = notice_of_open(&state, &path);
+            assert_eq!(
+                state.get_display_setting("gridSpacing").unwrap().as_deref(),
+                Some("25")
+            );
+            forget_backups(&stem);
+        }
+    });
+}
+
 /// A Recents rename upgrades a closed 0.6.0 file whose conversion moved two
 /// stations: the open of that file later in the session says so, once, even
 /// when another project was opened in between, and says the file is already

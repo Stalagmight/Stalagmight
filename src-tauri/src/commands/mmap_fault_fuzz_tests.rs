@@ -592,7 +592,8 @@ impl World {
             ));
             return None;
         }
-        step.memory_before = memory(&self.state);
+        let project_before = self.state.get_project_state();
+        step.memory_before = project_before.as_ref().map(canonical);
         trace(&format!(
             "FZ706-STEP seed={seed} i={index} shape={} memory={} {}",
             step.shape,
@@ -629,6 +630,21 @@ impl World {
             _ => {}
         }
         step.outcome = self.apply_tracked(&step.what);
+        if verb == "save-as" && step.outcome == "ok" {
+            if let (Some(mut before), Some((target, _))) = (project_before, &step.save_target) {
+                if before
+                    .file_path
+                    .as_ref()
+                    .is_some_and(|p| !same_file(p, target))
+                {
+                    let saved_id = self.state.get_project_state().and_then(|p| p.id);
+                    assert!(saved_id.is_some() && saved_id != before.id);
+                    // Only the copy's identity can differ in the canonical survey.
+                    before.id = saved_id;
+                    step.memory_before = Some(canonical(&before));
+                }
+            }
+        }
         *self.ran.entry(verb).or_default() += 1;
         trace(&format!(
             "FZ706-DONE seed={seed} i={index} {}",
@@ -1032,7 +1048,7 @@ fn a_file_truncated_under_the_app_is_neither_read_nor_overwritten() {
             .state
             .do_load_project_full(open.clone())
             .expect("open the project");
-        let before = memory(&world.state);
+        let mut expected = world.state.get_project_state().expect("open survey");
         std::fs::OpenOptions::new()
             .write(true)
             .open(&open)
@@ -1040,7 +1056,7 @@ fn a_file_truncated_under_the_app_is_neither_read_nor_overwritten() {
             .expect("another program truncates the open file");
         assert_eq!(
             memory(&world.state),
-            before,
+            Some(canonical(&expected)),
             "the survey in memory is untouched"
         );
         let saved = project::save_project_impl(&world.state, None);
@@ -1061,7 +1077,9 @@ fn a_file_truncated_under_the_app_is_neither_read_nor_overwritten() {
             &DecodeOptions::default(),
         )
         .expect("a v2 file");
-        assert_eq!(Some(canonical(&decoded.project)), before);
+        assert!(decoded.project.id.is_some() && decoded.project.id != expected.id);
+        expected.id.clone_from(&decoded.project.id);
+        assert_eq!(canonical(&decoded.project), canonical(&expected));
     });
 }
 
