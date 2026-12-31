@@ -209,12 +209,15 @@ impl Project {
                 line_node,
                 rest_node,
             });
+            let slot_from = slot(pre, d.station, Some(d.line));
+            let other_slot = slot(pre, d.station, d.toward);
             torn.push(TornTie {
                 kind: TornTieKind::Junction,
                 reason: d.reason,
                 station: d.station,
-                slot: slot(pre, d.station, Some(d.line)),
-                other_slot: slot(pre, d.station, d.toward),
+                slot: slot_from,
+                other_slot,
+                held: (d.reason == TornTieReason::ZeroDatum).then_some(other_slot),
                 closure: Some(id),
             });
         }
@@ -224,6 +227,29 @@ impl Project {
         for tear in &tears {
             self.archive_tear(tear, (jo != jk).then_some(jo));
         }
+
+        // Snapshot every closure's pre-combine `(station_a, slot_a, slot_b)`
+        // AFTER junction detachment and BEFORE line reversal or join folding:
+        // restored archived station IDs exist in this topology, `via: None`
+        // ends resolve solely to the remaining staying line(s), and every
+        // `(line_id, station_index)` still matches the pre-combine station
+        // addresses shown in the dialog.
+        let post_detach = self.topology_arc();
+        let snap_slot = |s: StationId, line: Option<LineId>| -> StationRef {
+            line.and_then(|l| post_detach.slot_on(s, l))
+                .or_else(|| post_detach.first_slot(s))
+                .unwrap_or_else(|| slot(pre, s, line))
+        };
+        let closure_slots: HashMap<ClosureId, (StationId, StationRef, StationRef)> = self
+            .closures
+            .iter()
+            .map(|c| {
+                (
+                    c.id,
+                    (c.a, snap_slot(c.a, c.a_via), snap_slot(c.b, c.b_via)),
+                )
+            })
+            .collect();
 
         // The two sides, after the tears (step 5's snaps read them). At a
         // merged join each side is its line without the join station and
@@ -291,7 +317,25 @@ impl Project {
             let pulled = decision.shifting && (a == Side::Moving) != (b == Side::Moving);
             if crosses || pulled {
                 closure.strategy = ClosureStrategy::Batch;
-                let reason = if held_parts.contains(&closure.a) || held_parts.contains(&closure.b) {
+                let (station_a, slot_a, slot_b) =
+                    closure_slots.get(&closure.id).copied().unwrap_or_else(|| {
+                        (
+                            closure.a,
+                            slot(pre, closure.a, closure.a_via),
+                            slot(pre, closure.b, closure.b_via),
+                        )
+                    });
+                // Both `crosses` (Moving vs Fixed) and `pulled` (Moving vs
+                // non-Moving) guarantee that exactly one end is on the moving
+                // side; test only the staying end against `held_parts` so the
+                // classification and `held` always agree on the same endpoint.
+                debug_assert_ne!(a == Side::Moving, b == Side::Moving);
+                let (staying_station, staying_slot) = if a == Side::Moving {
+                    (closure.b, slot_b)
+                } else {
+                    (closure.a, slot_a)
+                };
+                let reason = if held_parts.contains(&staying_station) {
                     TornTieReason::ZeroDatum
                 } else if crosses {
                     TornTieReason::Loop
@@ -301,9 +345,10 @@ impl Project {
                 torn.push(TornTie {
                     kind: TornTieKind::SnappedClosure,
                     reason,
-                    station: closure.a,
-                    slot: slot(pre, closure.a, closure.a_via),
-                    other_slot: slot(pre, closure.b, closure.b_via),
+                    station: station_a,
+                    slot: slot_a,
+                    other_slot: slot_b,
+                    held: (reason == TornTieReason::ZeroDatum).then_some(staying_slot),
                     closure: Some(closure.id),
                 });
             }
@@ -530,12 +575,21 @@ impl Project {
             for closure in &mut self.closures {
                 if let Some(&reason) = ordinary.get(&closure.id) {
                     closure.strategy = ClosureStrategy::Batch;
+                    let (station_a, slot_a, slot_b) =
+                        closure_slots.get(&closure.id).copied().unwrap_or_else(|| {
+                            (
+                                closure.a,
+                                slot(pre, closure.a, closure.a_via),
+                                slot(pre, closure.b, closure.b_via),
+                            )
+                        });
                     torn.push(TornTie {
                         kind: TornTieKind::SnappedClosure,
                         reason,
-                        station: closure.a,
-                        slot: slot(pre, closure.a, closure.a_via),
-                        other_slot: slot(pre, closure.b, closure.b_via),
+                        station: station_a,
+                        slot: slot_a,
+                        other_slot: slot_b,
+                        held: None,
                         closure: Some(closure.id),
                     });
                 }

@@ -81,6 +81,7 @@ impl<'p> Before<'p> {
                 TornTieReason::ZeroDatum => WireTornTieReason::ZeroDatum,
                 TornTieReason::Moved => WireTornTieReason::JoinedStationMoves,
             },
+            held: tie.held,
         }
     }
 

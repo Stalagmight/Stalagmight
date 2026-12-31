@@ -122,6 +122,9 @@ pub struct TornTie {
     /// The other side: the junction's slot on the line it stays shared with
     /// (towards the far side), or the snap's end `b`'s first slot.
     pub other_slot: StationRef,
+    /// When `reason` is [`TornTieReason::ZeroDatum`], the end held in place by
+    /// a zero datum (either `slot` or `other_slot`), before the combine.
+    pub held: Option<StationRef>,
     /// The snap's id, or the id of the `Batch` closure the junction became
     /// (`None` in a preview of a blocked choice).
     pub closure: Option<ClosureId>,

@@ -122,6 +122,11 @@ pub struct TornTie {
     pub station_b: StationRef,
     pub kind: TornTieKind,
     pub reason: TornTieReason,
+    /// When `reason` is [`TornTieReason::ZeroDatum`], the end held in place by
+    /// a zero datum (either `station_a` or `station_b`), before the combine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub held: Option<StationRef>,
 }
 
 /// What a tie the combine removes (#746), or the loop closure that replaces
