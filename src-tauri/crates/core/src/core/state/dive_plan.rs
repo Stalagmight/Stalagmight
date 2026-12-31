@@ -120,6 +120,7 @@ struct PlnxContext {
     owner: PlanOwner,
     project_name: String,
     session_id: Option<u64>,
+    is_legacy: bool,
 }
 
 impl PlnxContext {
@@ -140,6 +141,15 @@ impl PlnxContext {
             owner: PlanOwner::of(project),
             session_id: None,
             project_name: project.name.clone(),
+            is_legacy: false,
+        }
+    }
+
+    fn bind_owner(&self, store: &PlnxStore) -> anyhow::Result<()> {
+        if self.is_legacy {
+            store.bind_legacy_owner(&self.owner, &self.project_name)
+        } else {
+            store.bind_owner(&self.owner, &self.project_name)
         }
     }
 }
@@ -979,6 +989,7 @@ pub(super) fn copy_dive_plans_from_file(
         owner: PlanOwner::of(project),
         session_id: None,
         project_name: project.name.clone(),
+        is_legacy: false,
     };
     if probe_ownership(&source)? != Ownership::Owned {
         return Ok(None);
@@ -1159,7 +1170,14 @@ impl AppState {
             _ => return Err("Save the project before saving dive plans.".to_string()),
         };
         let mut ctx = PlnxContext::beside(stalx, p);
-        ctx.session_id = Some(self.with_file(|file| file.session_id));
+        let (session_id, is_legacy) = self.with_file(|file| {
+            (
+                file.session_id,
+                file.origin == super::open_file::FileOrigin::Legacy,
+            )
+        });
+        ctx.session_id = Some(session_id);
+        ctx.is_legacy = is_legacy;
         Ok(ctx)
     }
 
@@ -1308,8 +1326,7 @@ impl AppState {
             .map_err(|e| format!("Could not serialize the dive plan: {e}"))?;
         let _session = self.plan_session(ctx.session_id)?;
         let store = open_store(&ctx)?;
-        store
-            .bind_owner(&ctx.owner, &ctx.project_name)
+        ctx.bind_owner(&store)
             .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
         let now = Utc::now().to_rfc3339();
         let sv = DIVE_PLAN_SCHEMA_VERSION as i32;
@@ -1336,8 +1353,7 @@ impl AppState {
         }
         let _session = self.plan_session(ctx.session_id)?;
         let store = open_store(&ctx)?;
-        store
-            .bind_owner(&ctx.owner, &ctx.project_name)
+        ctx.bind_owner(&store)
             .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
         if !store
             .delete(id)
@@ -1365,7 +1381,11 @@ impl AppState {
             let ctx = PlnxContext::beside(path, project);
             let plans = upgrade_owned_plans(&ctx, project, Some(&parity), project.id.as_deref())
                 .map_err(|e| plans_not_opened(&ctx.path, "Could not upgrade dive plans", &e))?;
-            self.with_file(|file| file.legacy_parity = None);
+            self.with_file(|file| {
+                if file.legacy_parity.take().is_some() {
+                    file.session_id = super::open_file::next_file_session_id();
+                }
+            });
             Ok(plans.map_or(0, |p| p.rewritten))
         })
     }

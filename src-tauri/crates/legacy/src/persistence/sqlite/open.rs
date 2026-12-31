@@ -137,7 +137,7 @@ impl Database {
         let mut gaps = crate::persistence::legacy_gaps::GapRepair::default();
         if sparse {
             let tx = db.conn.unchecked_transaction()?;
-            gaps = crate::persistence::legacy_gaps::split_for_open(&tx)?;
+            gaps = crate::persistence::legacy_gaps::split_for_open_before(&tx, expires)?;
             tx.commit()?;
         }
         Ok((db, gaps))

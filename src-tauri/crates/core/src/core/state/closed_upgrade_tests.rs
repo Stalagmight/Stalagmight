@@ -704,3 +704,93 @@ fn the_converting_save_says_it_converted_the_file() {
         forget_backups(&stem);
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn closed_legacy_rename_through_unix_symlink_succeeds() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let stem = unique_stem("closed-symlink-rename");
+        let target = dir.path().join(format!("{stem}.stalx"));
+        write_legacy_unchanged(&target);
+        let alias = dir.path().join("alias.stalx");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+
+        let state = AppState::new().unwrap();
+        let renamed =
+            state.set_project_name_for_path(alias.clone(), "Renamed Via Symlink".to_string());
+        assert!(renamed.success, "{:?}", renamed.error);
+        assert!(is_v2(&target), "target must be upgraded to v2");
+        assert!(
+            std::fs::symlink_metadata(&alias)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "symlink itself remains a link to the upgraded target"
+        );
+        let decoded = super::stalx_fixtures::decoded(&target);
+        assert_eq!(decoded.project.name, "Renamed Via Symlink");
+        forget_backups(&stem);
+    });
+}
+
+#[test]
+fn closed_rename_and_rename_back_on_unwound_linked_copy_keeps_state_consistent() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("unwound-linked.stalx");
+        let base_sha = "abc1234";
+        let project = super::stalx_fixtures::line_survey("Original");
+        let mut extras = super::stalx_fixtures::extras_for(Some(&SpeleoLink {
+            endpoint: "http://x/".to_owned(),
+            project_id: ID.to_owned(),
+            project_name: "Original".to_owned(),
+            base_commit_sha: Some(base_sha.to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        }));
+        extras.local.speleodb.unwound_from = Some("previous-tip".to_owned());
+        let initial_bytes = stalx_v2::encode(&project, &extras, stalx_v2::Mode::Normal).unwrap();
+        let base_digest = stalx_v2::survey_digest(&initial_bytes, base_sha).unwrap();
+        extras.local.speleodb.base_survey = Some(base_digest.clone());
+        extras.local.speleodb.base_survey_edit = None;
+        let seeded = stalx_v2::encode(&project, &extras, stalx_v2::Mode::Normal).unwrap();
+        std::fs::write(&path, seeded).unwrap();
+
+        let state = AppState::new().unwrap();
+        let first = state.set_project_name_for_path(path.clone(), "Renamed".to_string());
+        assert!(first.success, "{:?}", first.error);
+        let after_rename = super::stalx_fixtures::decoded(&path);
+        assert_eq!(after_rename.project.name, "Renamed");
+        let sync1 = &after_rename.extras.local.speleodb;
+        assert!(sync1.unpushed_edits);
+        assert_eq!(
+            sync1.unwound_from, None,
+            "closed forward rename must forget the unwind pointer"
+        );
+        assert!(sync1.last_edit_at.is_some());
+        assert_eq!(
+            sync1.base_survey_edit, sync1.last_edit_at,
+            "closed rename must keep base_survey_edit vouched"
+        );
+        assert_eq!(sync1.base_survey.as_deref(), Some(base_digest.as_str()));
+
+        let back = state.set_project_name_for_path(path.clone(), "Original".to_string());
+        assert!(back.success, "{:?}", back.error);
+        let after_back = super::stalx_fixtures::decoded(&path);
+        assert_eq!(after_back.project.name, "Original");
+        let sync2 = &after_back.extras.local.speleodb;
+        assert!(
+            !sync2.unpushed_edits,
+            "renaming back to BASE survey must clear the stale unpushed mark"
+        );
+        assert_eq!(sync2.unwound_from, None);
+        assert!(sync2.last_edit_at.is_some());
+        assert_eq!(sync2.base_survey_edit, sync2.last_edit_at);
+        assert_eq!(sync2.base_survey.as_deref(), Some(base_digest.as_str()));
+    });
+}

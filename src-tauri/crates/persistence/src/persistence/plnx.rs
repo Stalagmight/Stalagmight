@@ -528,6 +528,21 @@ impl PlnxStore {
 
     /// Claim a fresh file or promote a matching timestamp-only owner.
     pub fn bind_owner(&self, owner: &PlanOwner, name: &str) -> Result<()> {
+        self.bind_owner_with_stamp(owner, name, true)
+    }
+
+    /// Claim a fresh file or check ownership without stamping `project_id`.
+    /// Used while an unconverted legacy file still has only a name-derived id.
+    pub fn bind_legacy_owner(&self, owner: &PlanOwner, name: &str) -> Result<()> {
+        self.bind_owner_with_stamp(owner, name, false)
+    }
+
+    fn bind_owner_with_stamp(
+        &self,
+        owner: &PlanOwner,
+        name: &str,
+        stamp_project_id: bool,
+    ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         self.ensure_identity(&owner.created_at, name)?;
         let stored = self
@@ -537,7 +552,7 @@ impl PlnxStore {
             stored.matches(owner),
             "These dive plans belong to a different project."
         );
-        if stored.project_id.is_none() && owner.project_id.is_some() {
+        if stamp_project_id && stored.project_id.is_none() && owner.project_id.is_some() {
             tx.execute(
                 "UPDATE plnx_meta SET project_id = ?1 WHERE id = 1",
                 [&owner.project_id],
@@ -1025,7 +1040,11 @@ fn is_unsupported_link_error(error: &std::io::Error) -> bool {
     }
     #[cfg(unix)]
     {
-        error.raw_os_error() == Some(libc::ENOTSUP)
+        // FAT/exFAT and some network volumes report EPERM (distinct from EACCES)
+        // when hard links are not supported.
+        error.raw_os_error().is_some_and(|code| {
+            code == libc::ENOTSUP || code == libc::EOPNOTSUPP || code == libc::EPERM
+        })
     }
     #[cfg(not(unix))]
     {
@@ -2180,6 +2199,29 @@ mod tests {
         restore().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"saved");
         assert!(!backup.exists());
+
+        #[cfg(unix)]
+        {
+            std::fs::write(&backup, b"fat-saved").unwrap();
+            let eperm = || std::io::Error::from_raw_os_error(libc::EPERM);
+            let eacces = || std::io::Error::from_raw_os_error(libc::EACCES);
+            // Destination still exists: even EPERM must not overwrite it.
+            assert!(restore_name(&path, &backup, Err(eperm())).is_err());
+            assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+            std::fs::remove_file(&path).unwrap();
+            // EACCES is a real permission denial, not an unsupported hard-link FS.
+            assert_eq!(
+                restore_name(&path, &backup, Err(eacces()))
+                    .unwrap_err()
+                    .raw_os_error(),
+                Some(libc::EACCES)
+            );
+            assert!(backup.exists() && !path.exists());
+            // Raw EPERM on an absent target falls back to rename (FAT/exFAT).
+            restore_name(&path, &backup, Err(eperm())).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), b"fat-saved");
+            assert!(!backup.exists());
+        }
     }
 
     #[test]

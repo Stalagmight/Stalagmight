@@ -401,3 +401,47 @@ fn settling_refuses_wal_growth_before_writing_past_the_cap() {
     settle(&copy).expect("larger budget");
     assert!(std::fs::metadata(&copy).expect("metadata").len() > cap);
 }
+
+#[test]
+fn rollback_refuses_sector_256_hiding_high_pgno_at_offset_512() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (_, main, _) = hot_pair(dir.path());
+    let page_size = 4096_usize;
+    let mut hot = vec![0u8; 512 + 4 + page_size + 4];
+    hot[0..8].copy_from_slice(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
+    hot[8..12].copy_from_slice(&1_u32.to_be_bytes());
+    hot[16..20].copy_from_slice(&1_u32.to_be_bytes());
+    hot[20..24].copy_from_slice(&256_u32.to_be_bytes());
+    hot[24..28].copy_from_slice(&(page_size as u32).to_be_bytes());
+    hot[512..516].copy_from_slice(&1_000_000_u32.to_be_bytes());
+
+    let copy = place(dir.path(), "sector256.db", &main, &[("-journal", &hot)]);
+    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), main.len() as u64)
+        .expect_err("sub-512 sector must be refused");
+    assert!(error.to_string().contains("geometry"), "{error}");
+    assert_eq!(std::fs::read(&copy).expect("unchanged"), main);
+}
+
+#[test]
+fn settling_refuses_wal_frame_with_high_pgno_even_with_small_db_size() {
+    let dir = tempfile::tempdir().expect("temp");
+    let live = dir.path().join("live.db");
+    committed_db(&live);
+    let main = std::fs::read(&live).expect("main");
+    let page_size = 4096_u32;
+    let mut wal = vec![0u8; 32 + 24 + page_size as usize];
+    wal[0..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
+    wal[4..8].copy_from_slice(&3_007_000_u32.to_be_bytes());
+    wal[8..12].copy_from_slice(&page_size.to_be_bytes());
+    wal[16..24].copy_from_slice(&[9, 8, 7, 6, 5, 4, 3, 2]);
+    // High frame pgno paired with a small commit db_size.
+    wal[32..36].copy_from_slice(&1_000_000_u32.to_be_bytes());
+    wal[36..40].copy_from_slice(&2_u32.to_be_bytes());
+    wal[40..48].copy_from_slice(&[9, 8, 7, 6, 5, 4, 3, 2]);
+
+    let copy = place(dir.path(), "wal_pgno.db", &main, &[("-wal", &wal)]);
+    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), 1024 * 1024)
+        .expect_err("WAL frame pgno past cap must be refused");
+    assert!(error.to_string().contains("WAL page number"), "{error}");
+    assert_eq!(std::fs::read(&copy).expect("unchanged"), main);
+}

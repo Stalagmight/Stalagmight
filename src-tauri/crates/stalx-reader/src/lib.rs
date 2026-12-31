@@ -163,7 +163,7 @@ pub struct CountLimits {
     /// datum). A row may name no station, so the table is capped on its own.
     /// JSON: `datums`.
     pub zero_datum_extras: usize,
-    /// Station IDs (`station_ids`, one row per station, like
+    /// Station IDs and SQLite `station_comments` (one row per station, like
     /// `station_names`). A row may name no station: capped on its own. JSON:
     /// `stations`.
     pub station_ids: usize,
@@ -177,7 +177,7 @@ pub struct CountLimits {
     /// JSON only: archived stations (stations merged into another one and
     /// not kept), each counted once plus once per line it names.
     pub archived: usize,
-    /// JSON only: legacy per-line hand moves.
+    /// Per-line hand moves (SQLite: `station_offsets`; JSON: `hand_moves`).
     pub hand_moves: usize,
     /// JSON only: placements of datum-less pieces.
     pub placements: usize,

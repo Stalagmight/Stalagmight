@@ -147,6 +147,16 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
         )
         .map_err(|e| LegacyError::from_load(&e))?;
     }
+    let wal = sidecar_of(copy, "-wal");
+    if wal.try_exists()? {
+        crate::persistence::journal::check_wal_bounds(
+            std::fs::File::open(wal)?,
+            opts.max_file_bytes,
+            started,
+            opts.sqlite_deadline,
+        )
+        .map_err(|e| LegacyError::from_load(&e))?;
+    }
     let max_value_bytes = i32::try_from(opts.max_file_bytes).unwrap_or(i32::MAX);
     let (schema_version, history) = inspect(copy, max_value_bytes, expires)?;
     if schema_version > SCHEMA_VERSION {
@@ -290,6 +300,7 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
             split_lines: gaps.split_lines,
             trimmed_lines: gaps.trimmed_lines,
             dropped_station_rows: gaps.dropped_station_rows,
+            split_line_parents: gaps.split_line_parents,
             validation_stored,
             derived_shot_uuids,
             renamed_shot_uuids: redriven
@@ -596,6 +607,24 @@ mod tests {
         );
     }
 
+    fn synthetic_journal_at(
+        count: u32,
+        db_pages: u32,
+        sector: u32,
+        page_size: u32,
+        pgno_offset: usize,
+        pgno: u32,
+    ) -> Vec<u8> {
+        let mut bytes = vec![0u8; pgno_offset + 4 + page_size as usize + 4];
+        bytes[0..8].copy_from_slice(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
+        bytes[8..12].copy_from_slice(&count.to_be_bytes());
+        bytes[16..20].copy_from_slice(&db_pages.to_be_bytes());
+        bytes[20..24].copy_from_slice(&sector.to_be_bytes());
+        bytes[24..28].copy_from_slice(&page_size.to_be_bytes());
+        bytes[pgno_offset..pgno_offset + 4].copy_from_slice(&pgno.to_be_bytes());
+        bytes
+    }
+
     fn synthetic_journal(
         count: u32,
         db_pages: u32,
@@ -604,13 +633,18 @@ mod tests {
         pgno: u32,
     ) -> Vec<u8> {
         let layout_sector = if sector == 0 { 512 } else { sector as usize };
-        let mut bytes = vec![0u8; layout_sector + 4 + page_size as usize + 4];
-        bytes[0..8].copy_from_slice(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
-        bytes[8..12].copy_from_slice(&count.to_be_bytes());
-        bytes[16..20].copy_from_slice(&db_pages.to_be_bytes());
-        bytes[20..24].copy_from_slice(&sector.to_be_bytes());
-        bytes[24..28].copy_from_slice(&page_size.to_be_bytes());
-        bytes[layout_sector..layout_sector + 4].copy_from_slice(&pgno.to_be_bytes());
+        synthetic_journal_at(count, db_pages, sector, page_size, layout_sector, pgno)
+    }
+
+    fn synthetic_wal(page_size: u32, pgno: u32, db_size: u32) -> Vec<u8> {
+        let mut bytes = vec![0u8; 32 + 24 + page_size as usize];
+        bytes[0..4].copy_from_slice(&0x377f_0682_u32.to_be_bytes());
+        bytes[4..8].copy_from_slice(&3_007_000_u32.to_be_bytes());
+        bytes[8..12].copy_from_slice(&page_size.to_be_bytes());
+        bytes[16..24].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        bytes[32..36].copy_from_slice(&pgno.to_be_bytes());
+        bytes[36..40].copy_from_slice(&db_size.to_be_bytes());
+        bytes[40..48].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
         bytes
     }
 
@@ -636,6 +670,14 @@ mod tests {
                 "zero sector with count",
                 synthetic_journal(1, 0, 0, 4096, 1_000_000),
             ),
+            (
+                "sector 256 hiding high pgno at offset 512",
+                synthetic_journal_at(1, 0, 256, 4096, 512, 1_000_000),
+            ),
+            (
+                "sector 256 with high pgno at offset 256",
+                synthetic_journal_at(1, 0, 256, 4096, 256, 1_000_000),
+            ),
         ] {
             std::fs::write(&journal, &bytes).unwrap();
             let err = super::open_path(&path, &opts).unwrap_err();
@@ -644,5 +686,14 @@ mod tests {
                 "{label}: expected refusal, got {err:?}"
             );
         }
+        std::fs::remove_file(&journal).unwrap();
+
+        let wal = super::sidecar_of(&path, "-wal");
+        std::fs::write(&wal, synthetic_wal(4096, 1_000_000, 2)).unwrap();
+        let err = super::open_path(&path, &opts).unwrap_err();
+        assert!(
+            matches!(err, LegacyError::Corrupt(_)),
+            "wal high pgno: expected refusal, got {err:?}"
+        );
     }
 }

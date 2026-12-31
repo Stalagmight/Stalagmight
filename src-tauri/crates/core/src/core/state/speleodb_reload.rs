@@ -123,20 +123,39 @@ impl AppState {
                             )
                     })
                 }) {
-                    if let Some(plans) = super::dive_plan::transfer_cache_plans(
+                    match super::dive_plan::transfer_cache_plans(
                         dest,
                         outgoing.project,
                         outgoing.parity.as_ref(),
                         prepared.project.id.as_deref(),
-                    )? {
-                        return Ok(Some(plans));
+                    ) {
+                        Ok(Some(plans)) => return Ok(Some(plans)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                path = ?dest,
+                                "Could not transfer dive plans during cache install; proceeding"
+                            );
+                            return Ok(None);
+                        }
                     }
                 }
-                super::dive_plan::upgrade_dive_plan_anchors_beside(
+                match super::dive_plan::upgrade_dive_plan_anchors_beside(
                     dest,
                     &prepared.project,
                     prepared.legacy_parity.as_ref(),
-                )
+                ) {
+                    Ok(plans) => Ok(plans),
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            path = ?dest,
+                            "Could not upgrade dive plans during cache install; proceeding"
+                        );
+                        Ok(None)
+                    }
+                }
             })
         });
         self.display_persist

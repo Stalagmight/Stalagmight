@@ -379,6 +379,21 @@ pub fn migrate(
                 .or_insert_with(|| final_id.clone());
         }
     }
+    // Shots moved to a new split piece and renamed there still carry the
+    // pre-split line id in saved `.plnx` anchors. Map `(orig_line, old)` unless
+    // the pre-split line itself kept or renamed its own shot with `old`.
+    let split_aliases: Vec<_> = renamed_shot_uuids
+        .iter()
+        .filter_map(|((line_id, old), final_id)| {
+            let &orig_line = legacy.load.split_line_parents.get(line_id)?;
+            let key = (orig_line, old.clone());
+            (!renamed_shot_uuids.contains_key(&key) && !built.final_uuid.contains_key(&key))
+                .then(|| (key, final_id.clone()))
+        })
+        .collect();
+    for (key, final_id) in split_aliases {
+        renamed_shot_uuids.entry(key).or_insert(final_id);
+    }
     let extras = MigratedExtras {
         speleo_link: legacy.extras.speleo_link.as_ref().map(convert::speleo_link),
         speleo_undo_chain: legacy.extras.speleo_undo_chain.clone(),

@@ -91,6 +91,8 @@ pub struct LoadReport {
     pub trimmed_lines: usize,
     /// Station-indexed records dropped because their shot was missing.
     pub dropped_station_rows: usize,
+    /// Maps each newly created split piece line id back to its pre-split line id.
+    pub split_line_parents: BTreeMap<LineId, LineId>,
     /// Whether the file stores its own validation thresholds. When it does not,
     /// `project.validation` holds the 0.6.0 hardcoded default, and the app
     /// would have used the user's global thresholds instead.

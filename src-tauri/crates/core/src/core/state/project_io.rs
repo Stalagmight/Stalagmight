@@ -56,11 +56,35 @@ fn ensure_single_private_dir(path: &Path) -> std::io::Result<()> {
 
 pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     if let Some(root) = super::speleodb_local_state::cache_root() {
-        if let Ok(rel) = path.strip_prefix(&root) {
-            ensure_single_private_dir(&root)?;
-            let mut cur = root;
+        let matched = path
+            .strip_prefix(&root)
+            .ok()
+            .map(|rel| (root.clone(), rel))
+            .or_else(|| {
+                let canon_root = root.canonicalize().ok()?;
+                let rel = path.strip_prefix(&canon_root).ok()?;
+                Some((canon_root, rel))
+            });
+        if let Some((base, rel)) = matched {
+            let mut segments = Vec::new();
             for component in rel.components() {
-                cur.push(component);
+                match component {
+                    std::path::Component::Normal(seg) => segments.push(seg),
+                    _ => {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!(
+                                "{} contains a disallowed cache path segment",
+                                path.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+            ensure_single_private_dir(&base)?;
+            let mut cur = base;
+            for seg in segments {
+                cur.push(seg);
                 ensure_single_private_dir(&cur)?;
             }
             return Ok(());
@@ -69,32 +93,57 @@ pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     ensure_single_private_dir(path)
 }
 
+/// Resolve `path` component-by-component: canonicalize existing ancestors,
+/// resolve `..` lexically (failing closed if traversal escapes root), and
+/// leave the final component unresolved unless `follow_leaf` is true.
+fn resolve_cache_path(path: &Path, follow_leaf: bool) -> Option<PathBuf> {
+    use std::path::Component;
+    let components: Vec<_> = path.components().collect();
+    if components.is_empty() {
+        return None;
+    }
+    let mut cur = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        let cwd = std::env::current_dir().ok()?;
+        cwd.canonicalize().unwrap_or(cwd)
+    };
+    let last = components.len() - 1;
+    for (idx, component) in components.into_iter().enumerate() {
+        match component {
+            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
+            Component::RootDir => cur.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !cur.pop() {
+                    return None;
+                }
+            }
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if follow_leaf || idx < last {
+                    if let Ok(resolved) = cur.canonicalize() {
+                        cur = resolved;
+                    }
+                }
+            }
+        }
+    }
+    Some(cur)
+}
+
 /// Whether `path` resides inside the SpeleoDB pull cache directory.
 pub(super) fn is_under_cache_root(path: &Path) -> bool {
     let Some(root) = super::speleodb_local_state::cache_root() else {
         return false;
     };
-    let normalize = |p: &Path| -> PathBuf {
-        if let Ok(resolved) = p.canonicalize() {
-            return resolved;
-        }
-        let mut tail = Vec::new();
-        let mut current = p;
-        while let Some(parent) = current.parent() {
-            if let Some(name) = current.file_name() {
-                tail.push(name.to_os_string());
-            }
-            if let Ok(mut base) = parent.canonicalize() {
-                for component in tail.into_iter().rev() {
-                    base.push(component);
-                }
-                return base;
-            }
-            current = parent;
-        }
-        p.to_path_buf()
+    let (Some(resolved_path), Some(resolved_root)) = (
+        resolve_cache_path(path, false),
+        resolve_cache_path(&root, true),
+    ) else {
+        return false;
     };
-    normalize(path).starts_with(normalize(&root))
+    resolved_path.starts_with(resolved_root)
 }
 
 /// What a failed save actually was, once the error chain and the destination
@@ -638,7 +687,9 @@ impl AppState {
             (false, true) => Some(ConversionFile::SavedAsNewFile),
             _ => None,
         };
-        let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
+        let over_legacy = (!to_open_file || matches!(guard, Guard::Overwrite))
+            && !replaces_link
+            && holds_legacy_file(&target);
         let save_as = path.is_some() && !to_open_file;
         let in_cache = is_under_cache_root(&target);
         if in_cache {
@@ -835,7 +886,8 @@ impl AppState {
             }
             None => SavedV2::Raw(std::sync::Arc::from(bytes)),
         };
-        if !to_open_file {
+        let cleared_parity = file.legacy_parity.take().is_some();
+        if !to_open_file || cleared_parity {
             file.session_id = next_file_session_id();
         }
         file.path = Some(target.clone());
@@ -849,7 +901,6 @@ impl AppState {
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
-        file.legacy_parity = None;
         file.dirty = mutated_mid_save;
         file.local_pending = false;
         file.local_pending_asks = false;

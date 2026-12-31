@@ -467,6 +467,16 @@ pub fn read_capped(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
     read_capped_with_modified(path, max_bytes).map(|(bytes, _)| bytes)
 }
 
+/// Like [`read_capped`], refusing a symbolic link at the final component.
+pub fn read_capped_nofollow(path: &Path, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let (file, metadata) = crate::persistence::open_regular_nofollow(path)?;
+    let metadata_len = metadata.len();
+    if metadata_len > max_bytes {
+        return Err(too_large_error(max_bytes));
+    }
+    finish_read_capped(file, Vec::new(), metadata_len, max_bytes)
+}
+
 fn read_capped_with_modified(
     path: &Path,
     max_bytes: u64,
@@ -895,7 +905,47 @@ pub fn write_atomic_slices_private(
     write_slices(dest, parts, guard, WriteMode::Private)
 }
 
-fn is_unsupported_lock_error(error: &std::io::Error) -> bool {
+#[cfg(unix)]
+type CommitLockKey = PathBuf;
+#[cfg(not(unix))]
+type CommitLockKey = ();
+
+#[cfg(unix)]
+fn commit_lock_key(dest: &Path) -> CommitLockKey {
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf())
+}
+
+#[cfg(not(unix))]
+fn commit_lock_key(_dest: &Path) -> CommitLockKey {}
+
+thread_local! {
+    static HELD_COMMIT_LOCKS: std::cell::RefCell<Vec<CommitLockKey>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+struct CommitLockGuard {
+    _file: Option<File>,
+    key: Option<CommitLockKey>,
+}
+
+impl Drop for CommitLockGuard {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            HELD_COMMIT_LOCKS.with(|held| {
+                let mut held = held.borrow_mut();
+                if let Some(pos) = held.iter().rposition(|k| k == &key) {
+                    held.remove(pos);
+                }
+            });
+        }
+    }
+}
+
+pub(super) fn is_unsupported_lock_error(error: &std::io::Error) -> bool {
     if matches!(
         error.kind(),
         std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
@@ -904,7 +954,13 @@ fn is_unsupported_lock_error(error: &std::io::Error) -> bool {
     }
     #[cfg(unix)]
     {
-        error.raw_os_error() == Some(libc::ENOTSUP)
+        error.raw_os_error().is_some_and(|code| {
+            code == libc::ENOTSUP
+                || code == libc::EOPNOTSUPP
+                || code == libc::ENOLCK
+                || code == libc::ENOSYS
+                || code == libc::EINVAL
+        })
     }
     #[cfg(not(unix))]
     {
@@ -912,15 +968,32 @@ fn is_unsupported_lock_error(error: &std::io::Error) -> bool {
     }
 }
 
-fn acquire_commit_lock(dest: &Path) -> Result<Option<File>, WriteError> {
+fn acquire_commit_lock(dest: &Path) -> Result<CommitLockGuard, WriteError> {
+    let key = commit_lock_key(dest);
+    let already_held = HELD_COMMIT_LOCKS.with(|held| held.borrow().iter().any(|k| k == &key));
+    if already_held {
+        return Ok(CommitLockGuard {
+            _file: None,
+            key: None,
+        });
+    }
     match lock_for_commit(dest) {
-        Ok(lock) => Ok(Some(lock)),
+        Ok(lock) => {
+            HELD_COMMIT_LOCKS.with(|held| held.borrow_mut().push(key.clone()));
+            Ok(CommitLockGuard {
+                _file: Some(lock),
+                key: Some(key),
+            })
+        }
         Err(error) if is_unsupported_lock_error(&error) => {
             tracing::warn!(
                 %error,
                 "Cannot lock the save directory. Only writes in this process are serialized"
             );
-            Ok(None)
+            Ok(CommitLockGuard {
+                _file: None,
+                key: None,
+            })
         }
         Err(error) => Err(WriteError::Io {
             stage: Stage::Guard,
@@ -966,9 +1039,9 @@ fn create_unique_temp(dest: &Path, mode: WriteMode) -> Result<(PathBuf, String, 
     }
 }
 
-/// Stage and sync `bytes` beside `dest` and check `guard`, then run
-/// `before_commit` without holding the directory commit lock so sibling files
-/// can commit atomically before `dest` is renamed into place.
+/// Stage and sync `bytes` beside `dest` and check `guard`, then hold the
+/// directory commit lock across `before_commit` and `place` so paired sibling
+/// writes cannot interleave across processes.
 pub fn write_atomic_staged<T, E>(
     dest: &Path,
     bytes: &[u8],
@@ -985,11 +1058,6 @@ where
     } else {
         WriteMode::Save
     };
-    let path_lock = acquire_path_write_lock(dest);
-    let _path_guard = path_lock
-        .lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     precheck_guard_metadata(dest, guard)?;
     if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
         return Err(WriteError::Io {
@@ -1019,6 +1087,15 @@ where
         path: legacy_temp.clone(),
         error,
     })?;
+    // Hold the commit lock before the per-path lock and across `before_commit`
+    // + `place` so paired `(plnx, stalx)` writes serialize across processes and
+    // re-entrant sibling writes on this thread never invert locks.
+    let _commit_lock = acquire_commit_lock(dest)?;
+    let path_lock = acquire_path_write_lock(dest);
+    let _path_guard = path_lock
+        .lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (temp, prefix, file) = create_unique_temp(dest, mode)?;
     #[cfg(unix)]
     if mode != WriteMode::Private {
@@ -1042,8 +1119,7 @@ where
             return Err(error);
         }
     };
-    let placed = acquire_commit_lock(dest).and_then(|_commit_lock| {
-        check_guard(dest, guard)?;
+    let placed = check_guard(dest, guard).and_then(|()| {
         #[cfg(test)]
         after_guard(dest);
         failpoint(Stage::Rename).map_err(|error| WriteError::Io {
@@ -1076,11 +1152,6 @@ fn write_slices(
     guard: Guard<'_>,
     mode: WriteMode,
 ) -> Result<Fingerprint, WriteError> {
-    let path_lock = acquire_path_write_lock(dest);
-    let _path_guard = path_lock
-        .lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
     precheck_guard_metadata(dest, guard)?;
     let legacy_temp = temp_path(dest);
     let io = |stage: Stage, path: &Path| {
@@ -1101,8 +1172,13 @@ fn write_slices(
     }
     failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
     // A shared directory may contain a writer with our PID on another host.
-    // Serialize temp creation with sweeping as well as the final guard.
+    // Acquire the directory commit lock before the per-path lock.
     let _commit_lock = acquire_commit_lock(dest)?;
+    let path_lock = acquire_path_write_lock(dest);
+    let _path_guard = path_lock
+        .lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (temp, prefix, file) = create_unique_temp(dest, mode)?;
     #[cfg(unix)]
     if mode != WriteMode::Private {

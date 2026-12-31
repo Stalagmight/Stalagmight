@@ -7,9 +7,22 @@
 //! is a line of its own, and whatever names a station follows it to its piece.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
-use crate::models::{MAX_LINES_IN_ID_SPACE, MAX_LINE_ID};
+use crate::models::{LineId, MAX_LINES_IN_ID_SPACE, MAX_LINE_ID};
 use rusqlite::{params, Connection, OptionalExtension as _};
+
+const DEADLINE_STRIDE: usize = 256;
+
+fn check_deadline(expires: Option<Instant>) -> rusqlite::Result<()> {
+    if expires.is_some_and(|deadline| Instant::now() >= deadline) {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_INTERRUPT),
+            Some("interrupted: SQLite processing deadline exceeded".to_owned()),
+        ));
+    }
+    Ok(())
+}
 
 /// How many cut lines the notes name before they only count them.
 const NAMED: usize = 5;
@@ -52,6 +65,12 @@ struct Piece {
 }
 
 impl Piece {
+    /// The highest station index held by this piece, or `None` on overflow.
+    fn last(&self) -> Option<i64> {
+        let len = i64::try_from(self.shots.len()).ok()?;
+        self.first.checked_add(len)
+    }
+
     /// The number in this piece of what was station `index` of the line.
     fn holds(&self, index: i64) -> Option<i64> {
         let within = index.checked_sub(self.first)?;
@@ -68,30 +87,41 @@ struct Line {
 }
 
 /// Summary of missing-shot repairs applied during an ordinary open.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GapRepair {
     pub split_lines: usize,
     pub trimmed_lines: usize,
     pub dropped_station_rows: usize,
+    /// Maps each newly created split piece line id back to its pre-split line id.
+    pub split_line_parents: BTreeMap<LineId, LineId>,
 }
 
 /// Cut every line of the rebuilt survey where shots are missing, and move or
 /// drop what names a station there. `shots_lost` says some were seen to be
 /// unreadable. Returns what changed, in words for a person.
 pub fn cut_at_missing_shots(conn: &Connection, _shots_lost: bool) -> rusqlite::Result<Vec<String>> {
-    let mut lines = pieces_by_line(conn)?;
+    let mut lines = pieces_by_line(conn, None)?;
     // Only explicit salvage may drop pieces that have no representable id.
     for line in lines.values_mut() {
         line.pieces
             .retain(|piece| piece.line <= i64::from(MAX_LINE_ID));
     }
-    let (notes, _) = cut(conn, &lines)?;
+    let (notes, _) = cut(conn, &lines, None)?;
     Ok(notes)
 }
 
 /// Ordinary opens must account for every piece before changing any rows.
 pub fn split_for_open(conn: &Connection) -> anyhow::Result<GapRepair> {
-    let lines = pieces_by_line(conn)?;
+    split_for_open_before(conn, None)
+}
+
+/// [`split_for_open`] enforcing `expires` across split and station-update loops.
+pub fn split_for_open_before(
+    conn: &Connection,
+    expires: Option<Instant>,
+) -> anyhow::Result<GapRepair> {
+    check_deadline(expires)?;
+    let lines = pieces_by_line(conn, expires)?;
     let pieces: usize = lines.values().map(|line| line.pieces.len().max(1)).sum();
     anyhow::ensure!(
         pieces <= MAX_LINES_IN_ID_SPACE
@@ -101,7 +131,21 @@ pub fn split_for_open(conn: &Connection) -> anyhow::Result<GapRepair> {
                 .all(|piece| piece.line <= i64::from(MAX_LINE_ID)),
         "Not enough line IDs to split the survey at missing shots"
     );
-    let (_, dropped_station_rows) = cut(conn, &lines)?;
+    let (_, dropped_station_rows) = cut(conn, &lines, expires)?;
+    let split_line_parents = lines
+        .iter()
+        .flat_map(|(&orig, line)| {
+            line.pieces
+                .iter()
+                .filter(move |piece| piece.line != orig)
+                .filter_map(move |piece| {
+                    Some((
+                        LineId::try_from(piece.line).ok()?,
+                        LineId::try_from(orig).ok()?,
+                    ))
+                })
+        })
+        .collect();
     Ok(GapRepair {
         split_lines: lines.values().filter(|line| line.pieces.len() > 1).count(),
         trimmed_lines: lines
@@ -109,15 +153,21 @@ pub fn split_for_open(conn: &Connection) -> anyhow::Result<GapRepair> {
             .filter(|line| line.broken && line.pieces.len() <= 1)
             .count(),
         dropped_station_rows,
+        split_line_parents,
     })
 }
 
-fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<(Vec<String>, usize)> {
+fn cut(
+    conn: &Connection,
+    lines: &BTreeMap<i64, Line>,
+    expires: Option<Instant>,
+) -> rusqlite::Result<(Vec<String>, usize)> {
     let mut notes = Vec::new();
     let mut named = 0_usize;
     let mut unnamed = 0_usize;
     for (line, Line { pieces, .. }) in lines.iter().filter(|(_, line)| line.broken) {
-        let name = cut_line(conn, *line, pieces)?;
+        check_deadline(expires)?;
+        let name = cut_line(conn, *line, pieces, expires)?;
         if named == NAMED {
             unnamed += 1;
             continue;
@@ -140,10 +190,11 @@ fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<(Vec<
     }
     let mut dropped_total = 0_usize;
     for (table, stations, rows) in STATIONS {
+        check_deadline(expires)?;
         if columns(conn, table)?.is_empty() {
             continue;
         }
-        let dropped = follow(conn, table, stations, lines)?;
+        let dropped = follow(conn, table, stations, lines, expires)?;
         dropped_total = dropped_total.saturating_add(dropped);
         if dropped > 0 {
             notes.push(format!(
@@ -152,13 +203,17 @@ fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<(Vec<
         }
     }
     if has_column(conn, "zero_datum_extras", "in_zero_datums")? {
-        anchor_datums(conn)?;
+        anchor_datums(conn, expires)?;
     }
     Ok((notes, dropped_total))
 }
 
 /// The shots of every line, as stretches of consecutive numbers.
-fn pieces_by_line(conn: &Connection) -> rusqlite::Result<BTreeMap<i64, Line>> {
+fn pieces_by_line(
+    conn: &Connection,
+    expires: Option<Instant>,
+) -> rusqlite::Result<BTreeMap<i64, Line>> {
+    check_deadline(expires)?;
     let mut lines: BTreeMap<i64, Vec<Piece>> = conn
         .prepare("SELECT id FROM sections")?
         .query_map([], |row| Ok((row.get(0)?, Vec::new())))?
@@ -184,7 +239,12 @@ fn pieces_by_line(conn: &Connection) -> rusqlite::Result<BTreeMap<i64, Line>> {
     ))?;
     let mut rows = stmt.query([])?;
     let mut last: Option<(i64, i64)> = None;
+    let mut seen = 0_usize;
     while let Some(row) = rows.next()? {
+        if seen.is_multiple_of(DEADLINE_STRIDE) {
+            check_deadline(expires)?;
+        }
+        seen = seen.saturating_add(1);
         let (line, number): (i64, i64) = (row.get(0)?, row.get(1)?);
         let Some(pieces) = lines.get_mut(&line) else {
             continue;
@@ -207,6 +267,9 @@ fn pieces_by_line(conn: &Connection) -> rusqlite::Result<BTreeMap<i64, Line>> {
     let mut out = BTreeMap::new();
     for (line, mut pieces) in lines {
         for (i, piece) in pieces.iter_mut().enumerate() {
+            if i.is_multiple_of(DEADLINE_STRIDE) {
+                check_deadline(expires)?;
+            }
             if i > 0 {
                 while used.contains(&next) {
                     next += 1;
@@ -227,7 +290,13 @@ fn pieces_by_line(conn: &Connection) -> rusqlite::Result<BTreeMap<i64, Line>> {
 
 /// Make every piece after the first a line of its own, with the properties of
 /// the line it was part of. Returns that line's name.
-fn cut_line(conn: &Connection, line: i64, pieces: &[Piece]) -> rusqlite::Result<String> {
+fn cut_line(
+    conn: &Connection,
+    line: i64,
+    pieces: &[Piece],
+    expires: Option<Instant>,
+) -> rusqlite::Result<String> {
+    check_deadline(expires)?;
     let name = conn
         .query_row("SELECT name FROM sections WHERE id = ?1", [line], |row| {
             row.get::<_, Option<String>>(0)
@@ -249,33 +318,42 @@ fn cut_line(conn: &Connection, line: i64, pieces: &[Piece]) -> rusqlite::Result<
         .prepare("SELECT rowid FROM shots WHERE section_id = ?1")?
         .query_map([line], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for row in shots.iter().filter(|row| !kept.contains(row)) {
-        conn.execute("DELETE FROM shots WHERE rowid = ?1", [row])?;
+    let mut delete_shot = conn.prepare("DELETE FROM shots WHERE rowid = ?1")?;
+    for (idx, row) in shots.iter().filter(|row| !kept.contains(row)).enumerate() {
+        if idx.is_multiple_of(DEADLINE_STRIDE) {
+            check_deadline(expires)?;
+        }
+        delete_shot.execute([row])?;
     }
+    let mut insert_section = conn.prepare(&format!(
+        "INSERT INTO sections (id, name{copied}) SELECT ?1, ?2{copied}
+         FROM sections WHERE id = ?3"
+    ))?;
+    let mut clone_stmts = Vec::new();
+    for (table, key, rest) in [
+        ("credit_sections", "section_id", "surveyor, date"),
+        ("cave_section_lines", "line_id", "cave_section_id"),
+    ] {
+        if has_column(conn, table, key)? {
+            clone_stmts.push(conn.prepare(&format!(
+                "INSERT OR IGNORE INTO {table} ({key}, {rest})
+                 SELECT ?1, {rest} FROM {table} WHERE {key} = ?2"
+            ))?);
+        }
+    }
+    let mut update_shot =
+        conn.prepare("UPDATE shots SET section_id = ?1, sequence_order = ?2 WHERE rowid = ?3")?;
     // Move later pieces out of the way before renumbering a negative prefix.
     for (i, piece) in pieces.iter().enumerate().rev() {
+        check_deadline(expires)?;
         if i > 0 {
-            conn.execute(
-                &format!(
-                    "INSERT INTO sections (id, name{copied}) SELECT ?1, ?2{copied}
-                     FROM sections WHERE id = ?3"
-                ),
-                params![piece.line, format!("{name} (part {})", i + 1), line],
-            )?;
-            for (table, key, rest) in [
-                ("credit_sections", "section_id", "surveyor, date"),
-                ("cave_section_lines", "line_id", "cave_section_id"),
-            ] {
-                if !has_column(conn, table, key)? {
-                    continue;
-                }
-                conn.execute(
-                    &format!(
-                        "INSERT OR IGNORE INTO {table} ({key}, {rest})
-                         SELECT ?1, {rest} FROM {table} WHERE {key} = ?2"
-                    ),
-                    [piece.line, line],
-                )?;
+            insert_section.execute(params![
+                piece.line,
+                format!("{name} (part {})", i + 1),
+                line
+            ])?;
+            for stmt in &mut clone_stmts {
+                stmt.execute([piece.line, line])?;
             }
         }
         let upwards = i == 0
@@ -285,41 +363,62 @@ fn cut_line(conn: &Connection, line: i64, pieces: &[Piece]) -> rusqlite::Result<
                 |row| row.get::<_, bool>(0),
             )?;
         for step in 0..piece.shots.len() {
+            if step.is_multiple_of(DEADLINE_STRIDE) {
+                check_deadline(expires)?;
+            }
             let number = if upwards {
                 piece.shots.len() - 1 - step
             } else {
                 step
             };
             let (row, _) = &piece.shots[number];
-            conn.execute(
-                "UPDATE shots SET section_id = ?1, sequence_order = ?2 WHERE rowid = ?3",
-                params![piece.line, i64::try_from(number).unwrap_or(i64::MAX), row],
-            )?;
+            update_shot.execute(params![
+                piece.line,
+                i64::try_from(number).unwrap_or(i64::MAX),
+                row
+            ])?;
         }
     }
     // A repeated UUID claims its credit and ignores only once, in shot
     // order. The physical moves run backwards to avoid key collisions.
-    let credits = has_column(conn, "shot_credits", "shot_uuid")?;
-    let ignores = has_column(conn, "resolved_warnings", "shot_uuid")?;
+    let mut update_credits = has_column(conn, "shot_credits", "shot_uuid")?
+        .then(|| {
+            conn.prepare(
+                "UPDATE shot_credits SET section_id = ?1
+                 WHERE section_id = ?2 AND shot_uuid = ?3",
+            )
+        })
+        .transpose()?;
+    let mut update_ignores = has_column(conn, "resolved_warnings", "shot_uuid")?
+        .then(|| {
+            conn.prepare(
+                "UPDATE resolved_warnings SET section_id = ?1
+                 WHERE section_id = ?2 AND shot_uuid = ?3",
+            )
+        })
+        .transpose()?;
     let mut claimed = BTreeSet::new();
     for piece in pieces {
-        for uuid in piece.shots.iter().filter_map(|(_, uuid)| uuid.as_deref()) {
+        check_deadline(expires)?;
+        for (idx, uuid) in piece
+            .shots
+            .iter()
+            .filter_map(|(_, uuid)| uuid.as_deref())
+            .enumerate()
+        {
+            if idx.is_multiple_of(DEADLINE_STRIDE) {
+                check_deadline(expires)?;
+            }
             if !claimed.insert(uuid) || piece.line == line {
                 continue;
             }
-            if credits {
-                conn.execute(
-                    "UPDATE shot_credits SET section_id = ?1
-                     WHERE section_id = ?2 AND shot_uuid = ?3",
-                    params![piece.line, line, uuid],
-                )?;
+            if let Some(stmt) = &mut update_credits {
+                stmt.execute(params![piece.line, line, uuid])?;
             }
-            if ignores && !uuid.is_empty() {
-                conn.execute(
-                    "UPDATE resolved_warnings SET section_id = ?1
-                     WHERE section_id = ?2 AND shot_uuid = ?3",
-                    params![piece.line, line, uuid],
-                )?;
+            if !uuid.is_empty() {
+                if let Some(stmt) = &mut update_ignores {
+                    stmt.execute(params![piece.line, line, uuid])?;
+                }
             }
         }
     }
@@ -367,7 +466,9 @@ fn follow(
     table: &str,
     stations: &[(&str, &str)],
     lines: &BTreeMap<i64, Line>,
+    expires: Option<Instant>,
 ) -> rusqlite::Result<usize> {
+    check_deadline(expires)?;
     let names = stations
         .iter()
         .map(|(line, index)| format!(", {line}, {index}"))
@@ -389,13 +490,19 @@ fn follow(
             // A line without shots has its start, and nothing else.
             return (index == 0).then_some((line, 0));
         }
-        pieces
-            .iter()
-            .find_map(|piece| Some((piece.line, piece.holds(index)?)))
+        // Pieces are ordered by ascending `first` and non-decreasing `last`, so
+        // the first piece with `last >= index` is the earliest piece that can hold it.
+        let idx = pieces.partition_point(|piece| piece.last().is_some_and(|last| last < index));
+        let piece = pieces.get(idx)?;
+        Some((piece.line, piece.holds(index)?))
     };
     let mut moves = Vec::new();
     let mut dropped = 0;
-    for (row, was) in rows {
+    let mut delete_stmt = conn.prepare(&format!("DELETE FROM {table} WHERE rowid = ?1"))?;
+    for (idx, (row, was)) in rows.into_iter().enumerate() {
+        if idx.is_multiple_of(DEADLINE_STRIDE) {
+            check_deadline(expires)?;
+        }
         match was.iter().copied().map(now).collect::<Option<Vec<_>>>() {
             Some(is) if is == was => {}
             Some(is) => {
@@ -411,20 +518,35 @@ fn follow(
                 moves.push((order, is, row));
             }
             None => {
-                conn.execute(&format!("DELETE FROM {table} WHERE rowid = ?1"), [row])?;
+                delete_stmt.execute([row])?;
                 dropped += 1;
             }
         }
     }
+    check_deadline(expires)?;
     moves.sort_unstable();
-    for (_, is, row) in moves {
-        let set = stations
-            .iter()
-            .zip(&is)
-            .map(|((line, index), (l, i))| format!("{line} = {l}, {index} = {i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        conn.execute(&format!("UPDATE {table} SET {set} WHERE rowid = ?1"), [row])?;
+    let set = stations
+        .iter()
+        .enumerate()
+        .map(|(i, (line, index))| format!("{line} = ?{}, {index} = ?{}", i * 2 + 1, i * 2 + 2))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let row_param = stations.len() * 2 + 1;
+    let mut update_stmt = conn.prepare(&format!(
+        "UPDATE {table} SET {set} WHERE rowid = ?{row_param}"
+    ))?;
+    let mut bound = Vec::with_capacity(row_param);
+    for (idx, (_, is, row)) in moves.into_iter().enumerate() {
+        if idx.is_multiple_of(DEADLINE_STRIDE) {
+            check_deadline(expires)?;
+        }
+        bound.clear();
+        for (l, i) in is {
+            bound.push(l);
+            bound.push(i);
+        }
+        bound.push(row);
+        update_stmt.execute(rusqlite::params_from_iter(bound.iter().copied()))?;
     }
     Ok(dropped)
 }
@@ -432,7 +554,8 @@ fn follow(
 /// Bring the GPS table in line with the stations. It is ignored whole when a
 /// placement in it has no datum, and a row is ignored when the shot it names
 /// beside its station is not there: a piece's first station ends no shot now.
-fn anchor_datums(conn: &Connection) -> rusqlite::Result<()> {
+fn anchor_datums(conn: &Connection, expires: Option<Instant>) -> rusqlite::Result<()> {
+    check_deadline(expires)?;
     conn.execute(
         "DELETE FROM zero_datum_extras WHERE in_zero_datums != 0 AND NOT EXISTS (
              SELECT 1 FROM zero_datums AS d WHERE d.section_id = zero_datum_extras.section_id
@@ -451,7 +574,10 @@ fn anchor_datums(conn: &Connection) -> rusqlite::Result<()> {
     if moved.is_empty() || !anchored {
         return Ok(());
     }
-    for (position, line) in moved {
+    for (idx, (position, line)) in moved.into_iter().enumerate() {
+        if idx.is_multiple_of(DEADLINE_STRIDE) {
+            check_deadline(expires)?;
+        }
         let first: Option<Option<String>> = conn
             .query_row(
                 "SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = 0",

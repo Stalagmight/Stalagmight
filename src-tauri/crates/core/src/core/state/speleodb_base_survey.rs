@@ -254,6 +254,16 @@ pub(super) fn vouch_for_edit(sync: &mut LocalSync, at: Option<chrono::DateTime<c
     }
 }
 
+/// Apply the forward-edit sync bookkeeping to a linked copy's `LocalSync`:
+/// vouch for the edit timestamp, mark unpushed edits, and forget any Unwind
+/// chain position so real user work is never treated as disposable chain state.
+pub(super) fn record_forward_edit(sync: &mut LocalSync, now: chrono::DateTime<chrono::Utc>) {
+    vouch_for_edit(sync, Some(now));
+    sync.unpushed_edits = true;
+    sync.last_edit_at = Some(now);
+    sync.unwound_from = None;
+}
+
 /// The open's half: a file just read (`bytes`) whose mark is stale opens clean.
 /// The mark is cleared in memory and left for the open's local-only save
 /// (`local_pending`, written by `persist_pending_local_state`). Returns whether

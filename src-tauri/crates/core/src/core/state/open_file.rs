@@ -961,7 +961,9 @@ impl AppState {
                     ));
                     file.fingerprint = Some(fingerprint);
                     file.origin = FileOrigin::V2;
-                    file.legacy_parity = None;
+                    if file.legacy_parity.take().is_some() {
+                        file.session_id = next_file_session_id();
+                    }
                     file.saved_history = History::default();
                     file.history_unread = false;
                     file.local_pending = false;

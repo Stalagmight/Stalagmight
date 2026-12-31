@@ -450,7 +450,14 @@ impl AppState {
                     parity.as_ref(),
                 ) {
                     Ok(plans) => plans,
-                    Err(error) => return Some(CommandResult::failure(error)),
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            path = ?path,
+                            "Could not upgrade dive plans before deleting open legacy project; proceeding"
+                        );
+                        None
+                    }
                 };
                 // Snapshot what releasing a held SpeleoDB write lock needs, HERE,
                 // while the file state still holds the link. Three constraints pin
@@ -848,6 +855,12 @@ impl AppState {
                 let renamed = rename_project(&bytes, name).and_then(|renamed| {
                     if stamp_linked_rename(&mut extras) {
                         extras.local.keep_legacy_display = true;
+                        if super::speleodb_base_survey::holds_base_survey(
+                            &renamed,
+                            &extras.local.speleodb,
+                        ) {
+                            extras.local.speleodb.unpushed_edits = false;
+                        }
                         stalx_v2::rewrite_local_keeping_history(&renamed, &extras)
                     } else {
                         Ok(renamed)
@@ -908,6 +921,17 @@ impl AppState {
     /// (plan 7.2.10, `legacy_upgrade`: the original made whole and kept in the
     /// backups folder before the rename), with `name` as its name.
     fn upgrade_and_rename(&self, path: &Path, name: &str) -> CommandResult {
+        let resolved = match path.canonicalize() {
+            Ok(resolved) => resolved,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return rename_local_save_failure(&LocalSaveError::Missing(format!(
+                    "{} was moved or deleted by another program",
+                    path.display()
+                )));
+            }
+            Err(e) => return CommandResult::failure(format!("Failed to open project: {e}")),
+        };
+        let path = resolved.as_path();
         let mut opened = match self.read_project_file(path) {
             Ok(opened) => opened,
             Err(e) => {
@@ -968,8 +992,10 @@ fn stamp_linked_rename(extras: &mut stalx_v2::Extras) -> bool {
     if extras.speleodb.is_none() {
         return false;
     }
-    extras.local.speleodb.unpushed_edits = true;
-    extras.local.speleodb.last_edit_at = Some(chrono::Utc::now());
+    super::speleodb_base_survey::record_forward_edit(
+        &mut extras.local.speleodb,
+        chrono::Utc::now(),
+    );
     true
 }
 

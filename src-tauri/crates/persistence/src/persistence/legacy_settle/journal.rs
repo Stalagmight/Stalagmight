@@ -10,15 +10,24 @@ pub fn check_bounds(
     started: Instant,
     deadline: Duration,
 ) -> anyhow::Result<()> {
-    let path = sidecar_of(copy, "-journal");
-    if is_absent(&path) {
-        return Ok(());
+    let journal = sidecar_of(copy, "-journal");
+    if !is_absent(&journal) {
+        stalagmight_legacy::persistence::journal::check_bounds(
+            open_regular_nofollow(&journal)?.0,
+            || open_regular_nofollow(copy).map(|(file, _)| file),
+            max_bytes,
+            started,
+            deadline,
+        )?;
     }
-    stalagmight_legacy::persistence::journal::check_bounds(
-        open_regular_nofollow(&path)?.0,
-        || open_regular_nofollow(copy).map(|(file, _)| file),
-        max_bytes,
-        started,
-        deadline,
-    )
+    let wal = sidecar_of(copy, "-wal");
+    if !is_absent(&wal) {
+        stalagmight_legacy::persistence::journal::check_wal_bounds(
+            open_regular_nofollow(&wal)?.0,
+            max_bytes,
+            started,
+            deadline,
+        )?;
+    }
+    Ok(())
 }

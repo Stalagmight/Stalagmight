@@ -899,6 +899,64 @@ fn station_ids_are_counted_against_their_own_cap() {
 }
 
 #[test]
+fn station_comments_and_station_offsets_are_counted_against_their_caps() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "DELETE FROM station_ids;
+         DELETE FROM station_comments;
+         DELETE FROM station_offsets;
+         INSERT OR REPLACE INTO station_comments (section_id, station_index, comment)
+             VALUES (1, 0, 'c0'), (1, 1, 'c1'), (1, 2, 'c2');
+         INSERT OR REPLACE INTO station_offsets (section_id, station_index, offset_x, offset_y, offset_z)
+             VALUES (1, 0, 1.0, 0.0, 0.0), (1, 1, 2.0, 0.0, 0.0);",
+    )
+    .unwrap();
+    drop(conn);
+
+    let err = read_file_with(
+        &path,
+        &ReadOptions::default().count_limits(CountLimits::default().station_ids(2)),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::StationIds,
+                count: 3,
+                max: 2
+            }
+        ),
+        "{err}"
+    );
+
+    let err = read_file_with(
+        &path,
+        &ReadOptions::default().count_limits(CountLimits::default().hand_moves(1)),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::HandMoves,
+                count: 2,
+                max: 1
+            }
+        ),
+        "{err}"
+    );
+
+    assert!(read_file_with(
+        &path,
+        &ReadOptions::default().count_limits(CountLimits::default().hand_moves(2))
+    )
+    .is_ok());
+}
+
+#[test]
 #[expect(clippy::panic, reason = "the panic is the input under test")]
 fn a_panic_during_the_read_becomes_an_internal_error() {
     let dir = TempDir::new().unwrap();

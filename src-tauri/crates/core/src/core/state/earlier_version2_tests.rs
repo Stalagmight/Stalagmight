@@ -389,3 +389,87 @@ fn stray_sqlite_sidecars_beside_upgrade_pending_v2_do_not_block_save() {
         assert_eq!(std::fs::read(&journal).unwrap(), b"stray journal");
     });
 }
+
+#[test]
+fn conflict_overwrite_of_earlier_v2_replaced_by_sqlite_wal_settles_and_backs_up_wal() {
+    crate::test_helpers::with_isolated_config(|| {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let stem = super::legacy_upgrade_tests::unique_stem("earlier-v2-sqlite-wal");
+        let path = write_earlier(dir.path(), &stem);
+
+        let state = open(&path);
+        assert!(state.file_is_legacy());
+
+        // Another program replaces the earlier v2 file on disk with a SQLite
+        // `.stalx` whose latest commit lives only in its uncheckpointed WAL.
+        let mut legacy = stalagmight_legacy::LegacyProject::new("BeforeWal".to_string(), None);
+        legacy.ensure_shot_uuids();
+        let sqlite_bytes =
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap();
+        let scratch = TempDir::new().unwrap();
+        let live = scratch.path().join("live.stalx");
+        std::fs::write(&live, sqlite_bytes).unwrap();
+        let conn = rusqlite::Connection::open(&live).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        conn.execute_batch(
+            "PRAGMA wal_autocheckpoint = 0;
+             UPDATE project SET name = 'CommittedInWal';",
+        )
+        .unwrap();
+        let main_bytes = std::fs::read(&live).unwrap();
+        let wal_bytes =
+            std::fs::read(crate::persistence::legacy_settle::sidecar_of(&live, "-wal")).unwrap();
+        let shm_bytes =
+            std::fs::read(crate::persistence::legacy_settle::sidecar_of(&live, "-shm")).unwrap();
+        drop(conn);
+
+        std::fs::write(&path, &main_bytes).unwrap();
+        let wal_path = crate::persistence::legacy_settle::sidecar_of(&path, "-wal");
+        let shm_path = crate::persistence::legacy_settle::sidecar_of(&path, "-shm");
+        std::fs::write(&wal_path, &wal_bytes).unwrap();
+        std::fs::write(&shm_path, &shm_bytes).unwrap();
+
+        let checked = state.save_project(None);
+        assert!(!checked.success, "ordinary save must report conflict first");
+        assert!(checked
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with(super::open_file::EXTERNALLY_MODIFIED_CODE));
+
+        let overwritten = state.save_project_overwriting(None);
+        assert!(overwritten.success, "{:?}", overwritten.error);
+        assert_eq!(
+            stalx_v2::sniff(&std::fs::read(&path).unwrap()),
+            stalx_v2::Format::V2
+        );
+        for suffix in ["-wal", "-journal", "-shm"] {
+            assert!(
+                !crate::persistence::legacy_settle::sidecar_of(&path, suffix).exists(),
+                "SQLite sidecar {suffix} must not survive beside JSON"
+            );
+        }
+
+        let backup_dir = super::project_io::upgrade_backup_dir().unwrap();
+        let backups = super::project_restore::kept_originals_in(&backup_dir, &path);
+        assert_eq!(backups.len(), 1, "expected settled SQLite backup");
+        let backup_conn = rusqlite::Connection::open_with_flags(
+            &backups[0],
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        let backed_up_name: String = backup_conn
+            .query_row("SELECT name FROM project LIMIT 1", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(
+            backed_up_name, "CommittedInWal",
+            "backup must contain the settled WAL commit"
+        );
+        super::legacy_upgrade_tests::forget_backups(&stem);
+    });
+}

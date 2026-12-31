@@ -342,3 +342,45 @@ fn long_destinations_have_distinct_stable_sweep_prefixes() {
     assert!(!stale.exists());
     assert!(unrelated.exists());
 }
+
+#[cfg(unix)]
+#[test]
+fn commit_lock_degrades_on_enolck_and_serializes_staged_before_commit() {
+    use super::atomic::is_unsupported_lock_error;
+    use super::write_atomic_staged;
+
+    assert!(is_unsupported_lock_error(
+        &std::io::Error::from_raw_os_error(libc::ENOLCK)
+    ));
+    assert!(is_unsupported_lock_error(
+        &std::io::Error::from_raw_os_error(libc::ENOTSUP)
+    ));
+    assert!(!is_unsupported_lock_error(
+        &std::io::Error::from_raw_os_error(libc::ENOENT)
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("survey.stalx");
+    let sibling = dir.path().join("survey.plnx");
+    write_atomic_staged::<(), WriteError>(
+        &dest,
+        b"survey",
+        Guard::Absent,
+        false,
+        || {
+            // Another handle in the same directory must observe the held commit lock.
+            let other = std::fs::File::open(dir.path()).unwrap();
+            assert!(matches!(
+                other.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+            // Same-thread sibling write in the same directory must not deadlock.
+            write_atomic(&sibling, b"plans", Guard::Absent)?;
+            Ok(())
+        },
+        |(), err| err,
+    )
+    .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"survey");
+    assert_eq!(std::fs::read(&sibling).unwrap(), b"plans");
+}

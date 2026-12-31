@@ -1777,3 +1777,134 @@ fn saving_open_cache_project_tightens_file_and_dir_permissions_and_refuses_symli
     std::os::unix::fs::symlink(&real_target, &link_dir).unwrap();
     assert!(super::project_io::create_private_dir(&link_dir).is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn cache_path_traversal_returns_false_and_create_private_dir_leaves_outside_untouched() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _config = isolated_config();
+    let root_temp = TempDir::new().unwrap();
+    let cache_root = root_temp.path().join("cache");
+    std::fs::create_dir(&cache_root).unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(&cache_root);
+
+    let traversal_file = cache_root.join("missing/../../outside/a.stalx");
+    let traversal_dir = cache_root.join("missing/../../outside");
+    let outside = root_temp.path().join("outside");
+
+    assert!(!super::project_io::is_under_cache_root(&traversal_file));
+    assert!(super::project_io::create_private_dir(&traversal_file).is_err());
+    assert!(super::project_io::create_private_dir(&traversal_dir).is_err());
+    assert!(!outside.exists(), "traversal must not create outside dir");
+    assert!(
+        !cache_root.join("missing").exists(),
+        "traversal must not create intermediate missing dir"
+    );
+
+    // Even when `outside` already exists, traversal must not tighten its mode.
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!super::project_io::is_under_cache_root(&traversal_file));
+    assert!(super::project_io::create_private_dir(&traversal_dir).is_err());
+    assert_eq!(
+        std::fs::symlink_metadata(&outside)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn save_as_onto_outside_symlink_into_cache_preserves_outside_dir_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _config = isolated_config();
+    let root_temp = TempDir::new().unwrap();
+    let cache_root = root_temp.path().join("cache");
+    let project_dir = cache_root.join("11111111-1111-1111-1111-111111111111");
+    let outside_dir = root_temp.path().join("outside");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    std::fs::set_permissions(&outside_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let cached_file = project_dir.join("project.stalx");
+    let link = super::stalx_fixtures::fixture_link("https://sdb.example/", false);
+    super::stalx_fixtures::write_v2(&cached_file, "Cached", Some(&link));
+    let cached_before = std::fs::read(&cached_file).unwrap();
+
+    let source_file = outside_dir.join("source.stalx");
+    super::stalx_fixtures::write_v2(&source_file, "Source", None);
+    let outside_symlink = outside_dir.join("alias.stalx");
+    std::os::unix::fs::symlink(&cached_file, &outside_symlink).unwrap();
+
+    assert!(
+        !super::project_io::is_under_cache_root(&outside_symlink),
+        "destination symlink outside cache must be classified by its parent"
+    );
+
+    let state = AppState::new().unwrap();
+    assert!(state.open_project(source_file).success);
+    let saved = state.save_project(Some(outside_symlink.clone()));
+    assert!(saved.success, "{:?}", saved.error);
+    assert_eq!(
+        std::fs::symlink_metadata(&outside_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o755,
+        "Save As onto outside symlink must not chmod 0o700 the outside parent"
+    );
+    assert!(
+        !std::fs::symlink_metadata(&outside_symlink)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "Save As replaces the symlink itself"
+    );
+    assert_eq!(
+        std::fs::read(&cached_file).unwrap(),
+        cached_before,
+        "cached target must remain untouched"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn upgrade_v2_overwrite_refuses_symlink_without_copying_target_into_backups() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("v2-symlink-overwrite");
+    let secret = dir.path().join("secret.stalx");
+    std::fs::write(&secret, b"sensitive-content").unwrap();
+    let alias = dir.path().join(format!("{stem}.stalx"));
+    std::os::unix::fs::symlink(&secret, &alias).unwrap();
+
+    let result = super::legacy_upgrade::upgrade_v2(
+        &alias,
+        b"{\"format\":\"stalx\",\"version\":2}",
+        stalx_v2::Guard::Overwrite,
+        false,
+        || Ok(None),
+    );
+    assert!(
+        result.is_err(),
+        "upgrade_v2 with Guard::Overwrite must refuse a symlink"
+    );
+    assert!(
+        std::fs::symlink_metadata(&alias)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "symlink must remain untouched"
+    );
+    assert_eq!(std::fs::read(&secret).unwrap(), b"sensitive-content");
+    assert!(
+        kept_originals(&stem).is_empty(),
+        "target bytes must not be copied into backups/"
+    );
+}

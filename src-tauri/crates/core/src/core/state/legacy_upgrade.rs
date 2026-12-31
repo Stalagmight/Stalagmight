@@ -151,7 +151,7 @@ pub(super) fn upgrade_v2(
     upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
 ) -> Result<Fingerprint, UpgradeFailure> {
     let before = UpgradeFailure::before_any_write;
-    let metadata = std::fs::metadata(original);
+    let metadata = std::fs::symlink_metadata(original);
     let len = metadata.as_ref().ok().map(std::fs::Metadata::len);
     let changed = || {
         UpgradeError::Write(WriteError::ExternallyModified {
@@ -165,7 +165,7 @@ pub(super) fn upgrade_v2(
         {
             return Err(before(changed()));
         }
-        Guard::Absent if std::fs::symlink_metadata(original).is_ok() => {
+        Guard::Absent if metadata.is_ok() => {
             return Err(before(UpgradeError::Write(WriteError::Exists {
                 path: original.to_owned(),
             })));
@@ -183,17 +183,18 @@ pub(super) fn upgrade_v2(
             error,
         })));
     }
-    let whole = stalx_v2::read_capped(original, MAX_PROJECT_FILE_BYTES).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::InvalidData {
-            before(changed())
-        } else {
-            before(UpgradeError::Write(WriteError::Io {
-                stage: Stage::Guard,
-                path: original.to_owned(),
-                error,
-            }))
-        }
-    })?;
+    let whole =
+        stalx_v2::read_capped_nofollow(original, MAX_PROJECT_FILE_BYTES).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidData {
+                before(changed())
+            } else {
+                before(UpgradeError::Write(WriteError::Io {
+                    stage: Stage::Guard,
+                    path: original.to_owned(),
+                    error,
+                }))
+            }
+        })?;
     let held = Fingerprint::of(&whole, None);
     if let Guard::Expect(expected) | Guard::Settled(expected) = guard {
         if !held.same_content(expected) {

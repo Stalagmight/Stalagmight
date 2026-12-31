@@ -7,6 +7,8 @@ use std::io::{BufReader, Read as _, Seek as _, SeekFrom};
 use std::time::{Duration, Instant};
 
 const MAGIC: &[u8; 8] = b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7";
+const WAL_MAGIC_LE: u32 = 0x377f_0682;
+const WAL_MAGIC_BE: u32 = 0x377f_0683;
 
 fn valid_size(size: u32, minimum: u32) -> bool {
     size.is_power_of_two() && (minimum..=65_536).contains(&size)
@@ -69,7 +71,7 @@ pub fn check_bounds(
                 page_size = database_page_size(database()?)?;
             }
             anyhow::ensure!(
-                valid_size(sector, 32) && valid_size(page_size, 512),
+                valid_size(sector, 512) && valid_size(page_size, 512),
                 "Invalid rollback journal geometry"
             );
         }
@@ -106,6 +108,63 @@ pub fn check_bounds(
         let next = offset.next_multiple_of(u64::from(sector));
         journal.seek_relative(i64::try_from(next - offset)?)?;
         offset = next;
+    }
+    Ok(())
+}
+
+/// Refuse a WAL whose committed or uncommitted frames target a page past
+/// `max_bytes`, before SQLite replays or checkpoints them.
+pub fn check_wal_bounds(
+    file: File,
+    max_bytes: u64,
+    started: Instant,
+    deadline: Duration,
+) -> Result<()> {
+    let len = file.metadata()?.len();
+    if len < 32 {
+        return Ok(());
+    }
+    let mut wal = BufReader::with_capacity(64 * 1024, file);
+    let mut header = [0u8; 32];
+    wal.read_exact(&mut header)?;
+    let word =
+        |buf: &[u8], i: usize| u32::from_be_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+    let magic = word(&header, 0);
+    if magic != WAL_MAGIC_LE && magic != WAL_MAGIC_BE {
+        return Ok(());
+    }
+    let page_size = word(&header, 8);
+    anyhow::ensure!(valid_size(page_size, 512), "Invalid WAL page size");
+    let header_salt = &header[16..24];
+    let max_pages = max_bytes / u64::from(page_size);
+    let stride = u64::from(page_size) + 24;
+    let mut offset = 32_u64;
+    let check_time = || -> Result<()> {
+        anyhow::ensure!(
+            started.elapsed() < deadline,
+            "Checking the WAL took too long"
+        );
+        Ok(())
+    };
+    while offset + stride <= len {
+        check_time()?;
+        let mut frame = [0u8; 24];
+        wal.read_exact(&mut frame)?;
+        if &frame[8..16] != header_salt {
+            break;
+        }
+        let pgno = word(&frame, 0);
+        let db_size = word(&frame, 4);
+        anyhow::ensure!(
+            u64::from(pgno) <= max_pages,
+            "The WAL page number is too large"
+        );
+        anyhow::ensure!(
+            u64::from(db_size) <= max_pages,
+            "The WAL database is too large"
+        );
+        wal.seek_relative(i64::from(page_size))?;
+        offset += stride;
     }
     Ok(())
 }

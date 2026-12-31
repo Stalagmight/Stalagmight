@@ -37,16 +37,32 @@ use rusqlite::{Connection, OpenFlags};
 use super::legacy_copy::PrivateCopy;
 use crate::models::{SpeleoLink, UndoMode};
 
+/// Default per-value SQLite cap for legacy link and display-settings probes.
+const DEFAULT_MAX_VALUE_BYTES: i32 = super::stalx_v2::MAX_DISPLAY_FILE_BYTES as i32;
+
+/// Maximum `display_settings` rows read from a legacy cache copy.
+const MAX_DISPLAY_ROWS: usize = 10_000;
+
 /// How [`read_link`] opens the file.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadOptions {
     /// Allow SQLite to roll back a hot journal on the private copy.
     pub recover: bool,
-    /// The longest string or blob SQLite may produce (`SQLITE_LIMIT_LENGTH`),
-    /// for a file from outside the app. `None` keeps SQLite's default.
+    /// The longest string or blob SQLite may produce (`SQLITE_LIMIT_LENGTH`).
+    /// `None` uses the default metadata cap.
     pub max_value_bytes: Option<i32>,
     /// Interrupt any statement still running this long after the open.
     pub deadline: Option<Duration>,
+}
+
+impl Default for ReadOptions {
+    fn default() -> Self {
+        Self {
+            recover: false,
+            max_value_bytes: Some(DEFAULT_MAX_VALUE_BYTES),
+            deadline: None,
+        }
+    }
 }
 
 /// The `speleo_link` row of the legacy `.stalx` at `path`: `Ok(None)` when the
@@ -95,7 +111,7 @@ pub fn read_cached_copy(path: &Path, options: &ReadOptions) -> Result<CachedCopy
     let copy = CachedCopy {
         project_id,
         link: load_link(&conn)?,
-        display: load_display(&conn)?,
+        display: load_display(&conn, started, options)?,
     };
     within_deadline(started, options)?;
     Ok(copy)
@@ -148,9 +164,8 @@ fn within_deadline(started: Instant, options: &ReadOptions) -> Result<()> {
 fn harden(conn: &mut Connection, started: Instant, options: &ReadOptions) -> Result<()> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-    if let Some(max) = options.max_value_bytes {
-        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max)?;
-    }
+    let max = options.max_value_bytes.unwrap_or(DEFAULT_MAX_VALUE_BYTES);
+    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max)?;
     let deadline = deadline(options);
     conn.progress_handler(1_000, Some(move || started.elapsed() >= deadline))?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
@@ -162,7 +177,11 @@ fn harden(conn: &mut Connection, started: Instant, options: &ReadOptions) -> Res
 
 /// The `display_settings` rows, as 0.6.0's `load_display_settings` reads them;
 /// none when the table is absent.
-fn load_display(conn: &Connection) -> Result<BTreeMap<String, String>> {
+fn load_display(
+    conn: &Connection,
+    started: Instant,
+    options: &ReadOptions,
+) -> Result<BTreeMap<String, String>> {
     let table_exists = conn.query_row(
         "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'display_settings'",
         [],
@@ -171,13 +190,27 @@ fn load_display(conn: &Connection) -> Result<BTreeMap<String, String>> {
     if !table_exists {
         return Ok(BTreeMap::new());
     }
-    let mut statement = conn.prepare("SELECT key, value FROM display_settings")?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
-    Ok(rows)
+    let mut statement = conn.prepare("SELECT key, value FROM display_settings LIMIT ?1")?;
+    let mut rows = statement.query([i64::try_from(MAX_DISPLAY_ROWS + 1)?])?;
+    let mut remaining = usize::try_from(super::stalx_v2::MAX_DISPLAY_FILE_BYTES)?;
+    let mut out = BTreeMap::new();
+    let mut count = 0_usize;
+    while let Some(row) = rows.next()? {
+        within_deadline(started, options)?;
+        anyhow::ensure!(
+            count < MAX_DISPLAY_ROWS,
+            "Too many display settings (limit {MAX_DISPLAY_ROWS})"
+        );
+        count += 1;
+        let key = row.get_ref(0)?.as_str()?;
+        let value = row.get_ref(1)?.as_str()?;
+        remaining = remaining
+            .checked_sub(key.len())
+            .and_then(|left| left.checked_sub(value.len()))
+            .context("Display settings exceed the size limit")?;
+        out.insert(key.to_owned(), value.to_owned());
+    }
+    Ok(out)
 }
 
 /// The row itself. The table can be narrower than 0.6.0's (a file last written

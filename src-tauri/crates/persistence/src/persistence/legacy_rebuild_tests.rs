@@ -979,3 +979,61 @@ fn sole_line_missing_first_shot_keeps_both_surviving_endpoints_and_reports_chang
     assert_eq!(migrated.project.datums[1].station, end.id);
     assert!((migrated.project.datums[1].gps.latitude - 20.5002).abs() < 1e-9);
 }
+
+#[test]
+fn large_gap_split_with_many_merges_is_fast_and_respects_deadline() {
+    let build_db = || {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sections(id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE shots(section_id INTEGER, sequence_order INTEGER, uuid TEXT);
+             CREATE TABLE station_merges(
+                 station_a_section INTEGER, station_a_index INTEGER,
+                 station_b_section INTEGER, station_b_index INTEGER
+             );
+             INSERT INTO sections VALUES (1, 'Sparse'), (2, 'Anchor');
+             INSERT INTO shots VALUES (2, 0, 'anchor-0');
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4999)
+             INSERT INTO shots SELECT 1, i * 2, 'u-' || i FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 4999)
+             INSERT INTO station_merges SELECT 1, i * 2 + 1, 2, 0 FROM n;",
+        )
+        .unwrap();
+        conn
+    };
+
+    let expired_conn = build_db();
+    let err = stalagmight_legacy::persistence::legacy_gaps::split_for_open_before(
+        &expired_conn,
+        Some(std::time::Instant::now()),
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("interrupted"),
+        "expected deadline interrupt, got: {err}"
+    );
+
+    let conn = build_db();
+    let started = std::time::Instant::now();
+    let repair = stalagmight_legacy::persistence::legacy_gaps::split_for_open_before(
+        &conn,
+        Some(started + std::time::Duration::from_secs(10)),
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(5),
+        "5000 pieces + 5000 merges took too long: {elapsed:?}"
+    );
+    assert_eq!(repair.split_lines, 1);
+    assert_eq!(repair.dropped_station_rows, 0);
+    assert_eq!(repair.split_line_parents.len(), 4999);
+    let surviving: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM station_merges WHERE station_a_index = 1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(surviving, 5000);
+}

@@ -372,3 +372,79 @@ fn link_probe_reads_wal_commit_through_a_symlink_in_another_directory() {
     assert_eq!(link.project_id, ID);
     assert_eq!(link.project_name, "WAL Only");
 }
+
+#[test]
+fn default_options_cap_oversized_speleo_link_and_display_settings() {
+    let dir = tempfile::tempdir().expect("temp");
+
+    let big_link = write_legacy(
+        dir.path(),
+        "big-link.stalx",
+        Some(old_link(Some(OldMode::Full), false)),
+    );
+    rusqlite::Connection::open(&big_link)
+        .expect("open")
+        .execute(
+            "UPDATE speleo_link SET project_name = ?1",
+            ["X".repeat(super::stalx_v2::MAX_DISPLAY_FILE_BYTES as usize + 64)],
+        )
+        .expect("oversized link value");
+    assert!(
+        read_link(&big_link, &ReadOptions::default()).is_err(),
+        "ReadOptions::default() must cap oversized speleo_link values"
+    );
+
+    let big_display = write_legacy(
+        dir.path(),
+        "big-display.stalx",
+        Some(old_link(Some(OldMode::Full), false)),
+    );
+    rusqlite::Connection::open(&big_display)
+        .expect("open")
+        .execute(
+            "INSERT OR REPLACE INTO display_settings (key, value) VALUES ('huge', ?1)",
+            ["Y".repeat(super::stalx_v2::MAX_DISPLAY_FILE_BYTES as usize + 64)],
+        )
+        .expect("oversized display value");
+    assert!(
+        read_cached_copy(&big_display, &ReadOptions::default()).is_err(),
+        "ReadOptions::default() must cap oversized display_settings values"
+    );
+
+    let cumulative = write_legacy(
+        dir.path(),
+        "cumulative-display.stalx",
+        Some(old_link(Some(OldMode::Full), false)),
+    );
+    {
+        let conn = rusqlite::Connection::open(&cumulative).expect("open");
+        let chunk = "Z".repeat(64 * 1024);
+        for idx in 0..20 {
+            conn.execute(
+                "INSERT OR REPLACE INTO display_settings (key, value) VALUES (?1, ?2)",
+                rusqlite::params![format!("k{idx}"), chunk],
+            )
+            .expect("insert chunk");
+        }
+    }
+    let err = read_cached_copy(&cumulative, &ReadOptions::default()).expect_err("cumulative cap");
+    assert!(err.to_string().contains("size limit"), "{err}");
+
+    let many_rows = write_legacy(
+        dir.path(),
+        "many-display.stalx",
+        Some(old_link(Some(OldMode::Full), false)),
+    );
+    rusqlite::Connection::open(&many_rows)
+        .expect("open")
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 10000)
+             INSERT OR REPLACE INTO display_settings (key, value) SELECT 'k' || i, 'v' FROM n;",
+        )
+        .expect("insert 10001 rows");
+    let err = read_cached_copy(&many_rows, &ReadOptions::default()).expect_err("row count cap");
+    assert!(
+        err.to_string().contains("Too many display settings"),
+        "{err}"
+    );
+}

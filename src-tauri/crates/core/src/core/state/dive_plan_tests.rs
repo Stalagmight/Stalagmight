@@ -259,6 +259,7 @@ fn ctx(path: std::path::PathBuf, created_at: &str) -> PlnxContext {
         },
         session_id: None,
         project_name: "P".to_string(),
+        is_legacy: false,
     }
 }
 
@@ -3596,5 +3597,404 @@ fn duplicate_shot_uuid_legacy_after_shot_pins_stay_on_their_own_lines_after_save
         assert_eq!(loaded.stale_ref_count, 0);
         assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_a, 1)));
         assert_eq!(loaded.snapshot.endpoint, Some(StationRef::new(line_b, 1)));
+    });
+}
+
+#[test]
+fn duplicate_uuids_across_a_split_line_keep_pins_on_the_split_piece() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let legacy_path = dir.path().join("split-dup.stalx");
+        let shared = "11111111-1111-4111-8111-111111111111";
+        let mut legacy = stalagmight_legacy::LegacyProject::new("SplitDup".to_string(), None);
+        let line_1 = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line 1".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    uuid: Some(shared.to_string()),
+                    azimuth_in: 90.0,
+                    azimuth_out: 90.0,
+                    length: 10.0,
+                    depth_in: 5.0,
+                    depth_out: 5.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        let line_2 = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line 2".to_string()),
+                color: "#993366".to_string(),
+                shots: vec![
+                    stalagmight_legacy::models::ShotData {
+                        uuid: Some("22222222-2222-4222-8222-222222222222".to_string()),
+                        azimuth_in: 180.0,
+                        azimuth_out: 180.0,
+                        length: 8.0,
+                        depth_in: 6.0,
+                        depth_out: 6.0,
+                        ..Default::default()
+                    },
+                    stalagmight_legacy::models::ShotData {
+                        uuid: Some("33333333-3333-4333-8333-333333333333".to_string()),
+                        azimuth_in: 180.0,
+                        azimuth_out: 180.0,
+                        length: 9.0,
+                        depth_in: 6.0,
+                        depth_out: 6.0,
+                        ..Default::default()
+                    },
+                    stalagmight_legacy::models::ShotData {
+                        uuid: Some(shared.to_string()),
+                        azimuth_in: 180.0,
+                        azimuth_out: 180.0,
+                        length: 12.0,
+                        depth_in: 6.0,
+                        depth_out: 6.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+            .id;
+        let created_at = legacy.created_at.to_rfc3339();
+        let bytes =
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap();
+        std::fs::write(&legacy_path, bytes).unwrap();
+        // Delete shot 1 on line_2 so shot 2 splits onto a new line while sharing `shared` with line_1.
+        let conn = rusqlite::Connection::open(&legacy_path).unwrap();
+        conn.execute(
+            "DELETE FROM shots WHERE section_id = ?1 AND sequence_order = 1",
+            [line_2],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE shots SET uuid = ?1 WHERE section_id = ?2 OR (section_id = ?3 AND sequence_order = 2)",
+            rusqlite::params![shared, line_1, line_2],
+        )
+        .unwrap();
+        drop(conn);
+
+        let legacy_plnx = dir.path().join("split-dup.plnx");
+        let plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: line_1,
+                anchor: StationAnchor::AfterShot(shared.to_string()),
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: line_2,
+                anchor: StationAnchor::AfterShot(shared.to_string()),
+            })),
+            waypoints: Vec::new(),
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let plan_id = {
+            let store = PlnxStore::open(&legacy_plnx).unwrap();
+            store.ensure_identity(&created_at, "SplitDup").unwrap();
+            store
+                .insert(
+                    "Split dup pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+
+        let state = open_file(&legacy_path);
+        let project = project_of(&state);
+        let split_line_id = project
+            .lines()
+            .iter()
+            .find(|l| l.id != line_1 && l.id != line_2)
+            .expect("split line must exist")
+            .id;
+
+        let before_save = state.load_dive_plan(plan_id).unwrap();
+        assert_eq!(
+            before_save.snapshot.origin,
+            Some(StationRef::new(line_1, 1))
+        );
+        assert_eq!(
+            before_save.snapshot.endpoint,
+            Some(StationRef::new(split_line_id, 1)),
+            "pin for pre-split line_2 must resolve onto the split piece, not line_1"
+        );
+
+        let copied_path = dir.path().join("copied-split.stalx");
+        let saved_as = state.execute(Command::SaveProject {
+            path: Some(copied_path.clone()),
+        });
+        assert!(saved_as.success, "{:?}", saved_as.error);
+        let reopened_copy = open_file(&copied_path);
+        let copy_plans = reopened_copy.list_dive_plans().unwrap();
+        assert_eq!(copy_plans.len(), 1);
+        let copy_loaded = reopened_copy.load_dive_plan(copy_plans[0].id).unwrap();
+        assert_eq!(copy_loaded.stale_ref_count, 0);
+        assert_eq!(
+            copy_loaded.snapshot.origin,
+            Some(StationRef::new(line_1, 1))
+        );
+        assert_eq!(
+            copy_loaded.snapshot.endpoint,
+            Some(StationRef::new(split_line_id, 1))
+        );
+
+        // In-place migration save on the original legacy file preserves the split pin too.
+        let orig_state = open_file(&legacy_path);
+        let migrated = orig_state.execute(Command::SaveProject { path: None });
+        assert!(migrated.success, "{:?}", migrated.error);
+        let reopened = open_file(&legacy_path);
+        let loaded = reopened.load_dive_plan(plan_id).unwrap();
+        assert_eq!(loaded.stale_ref_count, 0);
+        assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_1, 1)));
+        assert_eq!(
+            loaded.snapshot.endpoint,
+            Some(StationRef::new(split_line_id, 1))
+        );
+    });
+}
+
+#[test]
+fn unreadable_plnx_does_not_block_discard_pull_or_open_legacy_delete() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::stalx_fixtures::{fixture_link, write_legacy_link_only};
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        // 1. Garbage `.plnx` does not block a SpeleoDB Discard pull.
+        let pull_dir = TempDir::new().unwrap();
+        let dest = pull_dir.path().join("project.stalx");
+        let source = pull_dir.path().join("download.stalx");
+        let mut legacy_proj = stalagmight_legacy::LegacyProject::new("Remote".to_string(), None);
+        legacy_proj.ensure_shot_uuids();
+        let legacy_bytes = stalagmight_legacy::write_v18(
+            &legacy_proj,
+            &stalagmight_legacy::LegacyExtras::default(),
+        )
+        .unwrap();
+        std::fs::write(&dest, &legacy_bytes).unwrap();
+        std::fs::write(&source, &legacy_bytes).unwrap();
+        let link = fixture_link("https://example.org", false);
+        write_legacy_link_only(&dest, &link);
+        let garbage_plnx = pull_dir.path().join("project.plnx");
+        std::fs::write(&garbage_plnx, b"not a sqlite database").unwrap();
+
+        let state = AppState::new().unwrap();
+        let prepared = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &crate::persistence::stalx_v2::DecodeOptions::default(),
+            )
+            .unwrap();
+        state
+            .replace_cache_for_session(
+                prepared,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .expect("Discard pull must succeed despite garbage project.plnx");
+        assert_eq!(
+            std::fs::read(&garbage_plnx).unwrap(),
+            b"not a sqlite database"
+        );
+
+        // 2. Garbage `.plnx` does not block deleting an open legacy project.
+        let del_dir = TempDir::new().unwrap();
+        let legacy_file = del_dir.path().join("cave.stalx");
+        std::fs::write(&legacy_file, &legacy_bytes).unwrap();
+        let del_plnx = del_dir.path().join("cave.plnx");
+        std::fs::write(&del_plnx, b"corrupt plnx bytes").unwrap();
+
+        let open_state = open_file(&legacy_file);
+        let deleted = open_state.delete_project(legacy_file.clone());
+        assert!(deleted.success, "{:?}", deleted.error);
+        assert!(!legacy_file.exists());
+        assert_eq!(std::fs::read(&del_plnx).unwrap(), b"corrupt plnx bytes");
+    });
+}
+
+#[test]
+fn paused_dive_plan_load_across_first_legacy_save_fails_for_retry() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let legacy_path = dir.path().join("paused.stalx");
+        let mut p = stalagmight_legacy::LegacyProject::new("Paused".to_string(), None);
+        let line_id = p
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Main".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![
+                    stalagmight_legacy::models::ShotData {
+                        uuid: Some("aaaa1111-1111-4111-8111-111111111111".to_string()),
+                        azimuth_in: 0.0,
+                        azimuth_out: 0.0,
+                        length: 10.0,
+                        depth_in: 5.0,
+                        depth_out: 5.0,
+                        ..Default::default()
+                    },
+                    stalagmight_legacy::models::ShotData {
+                        uuid: Some("bbbb2222-2222-4222-8222-222222222222".to_string()),
+                        azimuth_in: 90.0,
+                        azimuth_out: 90.0,
+                        length: 10.0,
+                        depth_in: 5.0,
+                        depth_out: 5.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+            .id;
+        p.lines[0].reverse_parity = true;
+        let created_at = p.created_at.to_rfc3339();
+        let bytes = stalagmight_legacy::write_v18(&p, &stalagmight_legacy::LegacyExtras::default())
+            .unwrap();
+        std::fs::write(&legacy_path, bytes).unwrap();
+        let plnx_path = legacy_path.with_extension("plnx");
+        let pre_migration = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Pair(PlanAnchor {
+                line_id,
+                a: None,
+                b: Some("aaaa1111-1111-4111-8111-111111111111".to_string()),
+                after_a: true,
+                parity: false,
+                parity_b: None,
+                terminal_shot_length_bits: Some(10.0_f64.to_bits()),
+                station: None,
+            })),
+            endpoint: None,
+            waypoints: Vec::new(),
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let plan_id = {
+            let store = PlnxStore::open(&plnx_path).unwrap();
+            store.ensure_identity(&created_at, "Paused").unwrap();
+            store
+                .insert(
+                    "Pin",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&pre_migration).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+
+        let state = open_file(&legacy_path);
+        // Simulate load_dive_plan reading context and pre-migration snapshot before first save.
+        let paused_ctx = state.plnx_context().unwrap();
+        assert!(state.with_file(|f| f.legacy_parity.is_some()));
+        assert_eq!(
+            state.load_dive_plan(plan_id).unwrap().snapshot.origin,
+            Some(StationRef::new(line_id, 1))
+        );
+
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(saved.success, "{:?}", saved.error);
+        assert!(state.with_file(|f| f.legacy_parity.is_none()));
+
+        let paused_result = state.resolve_in_session(paused_ctx.session_id, pre_migration);
+        assert!(
+            paused_result.is_err(),
+            "paused load across in-place migration must fail instead of resolving without parity"
+        );
+        let retried = state.load_dive_plan(plan_id).unwrap();
+        assert_eq!(retried.stale_ref_count, 0);
+        assert_eq!(retried.snapshot.origin, Some(StationRef::new(line_id, 1)));
+    });
+}
+
+#[test]
+fn saving_plan_on_unconverted_legacy_project_survives_external_rename() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let legacy_path = dir.path().join("unconverted.stalx");
+        let mut legacy = stalagmight_legacy::LegacyProject::new("OldName".to_string(), None);
+        let line_id = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line 1".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    azimuth_in: 0.0,
+                    azimuth_out: 0.0,
+                    length: 10.0,
+                    depth_in: 5.0,
+                    depth_out: 5.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        legacy.ensure_shot_uuids();
+        let bytes =
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap();
+        std::fs::write(&legacy_path, bytes).unwrap();
+        let plnx_path = legacy_path.with_extension("plnx");
+
+        let state = open_file(&legacy_path);
+        let mut snap = empty_snapshot();
+        snap.origin = Some(StationRef::new(line_id, 0));
+        let saved_meta = state
+            .save_dive_plan(None, "Before Rename".to_string(), snap)
+            .unwrap();
+        assert_eq!(
+            PlnxStore::probe_owner(&plnx_path)
+                .unwrap()
+                .unwrap()
+                .project_id,
+            None,
+            "unconverted legacy project must not stamp name-derived project_id into .plnx"
+        );
+        assert!(state.close_project().success);
+
+        // Simulate an older 0.6.0 build renaming the unconverted SQLite file.
+        rusqlite::Connection::open(&legacy_path)
+            .unwrap()
+            .execute("UPDATE project SET name = 'RenamedExternally'", [])
+            .unwrap();
+
+        let reopened = open_file(&legacy_path);
+        let listed = reopened.list_dive_plans().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, saved_meta.id);
+        assert_eq!(listed[0].name, "Before Rename");
+        let loaded = reopened.load_dive_plan(saved_meta.id).unwrap();
+        assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_id, 0)));
+
+        // Converting to v2 stamps the now-stable project_id into .plnx.
+        let converted = reopened.execute(Command::SaveProject { path: None });
+        assert!(converted.success, "{:?}", converted.error);
+        let stable_id = project_of(&reopened).id;
+        assert!(stable_id.is_some());
+        assert_eq!(
+            PlnxStore::probe_owner(&plnx_path)
+                .unwrap()
+                .unwrap()
+                .project_id,
+            stable_id
+        );
     });
 }

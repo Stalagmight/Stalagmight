@@ -259,6 +259,8 @@ fn check_row_counts(conn: &rusqlite::Connection, limits: CountLimits) -> Result<
         ),
         ("loop_closures", Limit::LoopClosures, limits.loop_closures),
         ("station_names", Limit::StationNames, limits.station_names),
+        ("station_comments", Limit::StationIds, limits.station_ids),
+        ("station_offsets", Limit::HandMoves, limits.hand_moves),
         ("shot_credits", Limit::ShotCredits, limits.shot_credits),
         ("credit_people", Limit::CreditPeople, limits.credit_people),
         (
