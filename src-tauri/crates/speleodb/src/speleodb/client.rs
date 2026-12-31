@@ -136,11 +136,71 @@ tokio::task_local! {
     static CALL_ENDPOINT: String;
 }
 
-/// Note the formats a reply lists (`formats`) for the server of the running
-/// call. Only replies the SDK hands back whole carry their headers here:
-/// speleodb-api 0.9 drops the headers of a reply it decodes.
-fn note_reply_headers(headers: &reqwest::header::HeaderMap) {
-    let _ = CALL_ENDPOINT.try_with(|endpoint| super::formats::note_reply(endpoint, headers));
+/// Note the formats a successful reply lists (`formats`) for the server of
+/// the running call; an error reply is ignored. Only replies the SDK hands
+/// back whole carry their headers here: speleodb-api 0.9 drops the headers of
+/// a reply it decodes, so [`probe_accepted_formats`] asks on its own.
+fn note_reply_headers(status: u16, headers: &reqwest::header::HeaderMap) {
+    if (200..300).contains(&status) {
+        let _ = CALL_ENDPOINT.try_with(|endpoint| super::formats::note_reply(endpoint, headers));
+    }
+}
+
+/// The transport every call to `base` uses: no redirects, no retries of its
+/// own, the TLS policy enforced, and the connect and read timeouts.
+fn transport(
+    base: &str,
+    insecure: bool,
+    timeout: Duration,
+    settings: &Settings,
+) -> Result<reqwest::Client, SpeleoDbError> {
+    super::tls::enforce(base, insecure)?;
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never())
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(if timeout.is_zero() {
+            settings.timeout.unwrap_or(TRANSFER_TIMEOUT)
+        } else {
+            TRANSFER_TIMEOUT
+        });
+    if !timeout.is_zero() {
+        builder = builder.timeout(settings.timeout.unwrap_or(timeout));
+    }
+    builder
+        .build()
+        .map_err(|_| SpeleoDbError::Io("could not initialize the SpeleoDB transport".into()))
+}
+
+/// Ask `base` which `.stalx` formats it accepts: one authenticated GET of the
+/// signed-in user's profile, whose successful reply carries
+/// `X-Stalagmight-Accepts-Formats` (`formats`). Only a successful reply is
+/// recorded and returned; an error reply leaves what is known as it was. The
+/// body is not read, and the token is sent only as the bearer credential.
+pub fn probe_accepted_formats(
+    base: &str,
+    token: &str,
+    insecure: bool,
+) -> Result<std::collections::BTreeSet<u16>, SpeleoDbError> {
+    let http = transport(base, insecure, READ_TIMEOUT, &settings())?;
+    let url = format!("{}/api/v2/user/", base.trim_end_matches('/'));
+    let reply = runtime()?.block_on(async {
+        http.get(url)
+            .bearer_auth(token)
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+    });
+    let reply = reply.map_err(network_error)?;
+    let status = reply.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(SpeleoDbError::Status {
+            status,
+            message: format!("the server answered {status}"),
+        });
+    }
+    super::formats::note_reply(base, reply.headers());
+    Ok(super::formats::accepted_formats_of(reply.headers()))
 }
 
 struct SdkClient {
@@ -156,22 +216,7 @@ impl SdkClient {
         timeout: Duration,
         settings: Settings,
     ) -> Result<Self, SpeleoDbError> {
-        super::tls::enforce(base, insecure)?;
-        let mut builder = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(CONNECT_TIMEOUT)
-            .read_timeout(if timeout.is_zero() {
-                settings.timeout.unwrap_or(TRANSFER_TIMEOUT)
-            } else {
-                TRANSFER_TIMEOUT
-            });
-        if !timeout.is_zero() {
-            builder = builder.timeout(settings.timeout.unwrap_or(timeout));
-        }
-        let transport = builder
-            .build()
-            .map_err(|_| SpeleoDbError::Io("could not initialize the SpeleoDB transport".into()))?;
+        let transport = transport(base, insecure, timeout, &settings)?;
         let mut http = HttpClient::with_client(transport)
             .with_base_url(base.trim_end_matches('/'))
             .with_max_response_body_bytes(JSON_LIMIT);
@@ -577,7 +622,7 @@ fn bounded(text: &str) -> String {
 }
 fn api_error<E: std::fmt::Debug>(error: ApiOpError<E>) -> SpeleoDbError {
     if let ApiOpError::Api(reply) = &error {
-        note_reply_headers(&reply.headers);
+        note_reply_headers(reply.status, &reply.headers);
     }
     match error {
         ApiOpError::Api(error) if (200..300).contains(&error.status) => {
@@ -656,7 +701,7 @@ fn sdk_reply<T: serde::de::DeserializeOwned, E: std::fmt::Debug>(
                     .as_deref()
                     .is_some_and(|e| e.starts_with("failed to deserialize 2xx response body")) =>
         {
-            note_reply_headers(&error.headers);
+            note_reply_headers(error.status, &error.headers);
             let reply = match commit_dates::decode_reply(&error.raw_body) {
                 Some(Ok(reply)) => reply,
                 Some(Err(detail)) => {

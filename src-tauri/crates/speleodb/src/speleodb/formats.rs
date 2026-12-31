@@ -2,13 +2,16 @@
 //! say in `X-Stalagmight-Accepts-Formats`: a comma-separated list of format
 //! numbers (`1` the older SQLite format, `2` version 2), e.g. `1,2`.
 //!
-//! The last value each server sent is kept in memory for this session only,
-//! so it is never stale across restarts. No header, a header without the
-//! format, a value that does not parse, or no reply yet all mean "not
-//! listed": an older-format project linked to that server keeps waiting.
+//! The last value each server sent in a successful reply is kept in memory
+//! for this session only, so it is never stale across restarts. No header, a
+//! header without the format, a value that does not parse, or no reply yet
+//! all mean "not listed": an older-format project linked to that server keeps
+//! waiting. An error reply changes nothing: a failing server says nothing
+//! about the formats it accepts.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 /// The reply header, lower-cased as `http` stores names.
 pub const ACCEPTS_FORMATS_HEADER: &str = "x-stalagmight-accepts-formats";
@@ -75,8 +78,9 @@ fn last_seen() -> &'static Mutex<HashMap<String, BTreeSet<u16>>> {
     LAST.get_or_init(Mutex::default)
 }
 
-/// Record a reply from `endpoint`: what it lists replaces what that server's
-/// previous reply listed, a reply without the header included.
+/// Record a successful reply from `endpoint`: what it lists replaces what
+/// that server's previous reply listed, a reply without the header included.
+/// Never called with an error reply.
 pub fn note_reply(endpoint: &str, headers: &reqwest::header::HeaderMap) {
     note_formats(endpoint, accepted_formats_of(headers));
 }
@@ -100,12 +104,49 @@ pub fn server_accepts(endpoint: &str, format: u16) -> bool {
         .is_some_and(|formats| formats.contains(&format))
 }
 
+/// How often one server is asked again whether it accepts a format.
+pub const PROBE_INTERVAL: Duration = Duration::from_secs(30);
+
+fn last_probed() -> &'static Mutex<HashMap<String, Instant>> {
+    static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    LAST.get_or_init(Mutex::default)
+}
+
+/// Whether `endpoint` may be probed at `now`, at most once per
+/// [`PROBE_INTERVAL`]; a `true` answer counts as the probe.
+pub fn probe_due(endpoint: &str, now: Instant) -> bool {
+    let key = super::auth::normalize_endpoint(endpoint);
+    let mut probed = last_probed().lock().unwrap_or_else(PoisonError::into_inner);
+    if probed
+        .get(&key)
+        .is_some_and(|last| now.saturating_duration_since(*last) < PROBE_INTERVAL)
+    {
+        return false;
+    }
+    probed.insert(key, now);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn listed(value: &[u8]) -> Vec<u16> {
         parse_accepted_formats(value).into_iter().collect()
+    }
+
+    /// One probe per server per interval, whatever spelling names it.
+    /// Injection: answer `true` always and the second probe is let through.
+    #[test]
+    fn a_server_is_probed_at_most_once_per_interval() {
+        let start = Instant::now();
+        assert!(probe_due("https://probe-a.test/", start));
+        assert!(!probe_due(
+            "HTTPS://probe-a.test",
+            start + Duration::from_secs(29)
+        ));
+        assert!(probe_due("https://probe-b.test", start));
+        assert!(probe_due("https://probe-a.test", start + PROBE_INTERVAL));
     }
 
     #[test]
