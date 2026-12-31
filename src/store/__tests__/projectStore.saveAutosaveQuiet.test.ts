@@ -66,6 +66,18 @@ describe('saveProject autosave quieting', () => {
     });
   };
 
+  it.each([true, false])('reflects whether a failed install lost the handle (%s)', async (lost) => {
+    useProjectStore.setState({ databaseOpen: true });
+    invokeIpcMock.mockResolvedValueOnce({
+      success: false,
+      error: 'Could not save',
+      warnings: lost ? [{ code: 'DATABASE_NOT_REOPENED' }] : [],
+    });
+    await useProjectStore.getState().saveProject();
+    expect(useProjectStore.getState().databaseOpen).toBe(!lost);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+  });
+
   it('does not reopen the save-permission dialog on an autosave', async () => {
     denyPermission();
 

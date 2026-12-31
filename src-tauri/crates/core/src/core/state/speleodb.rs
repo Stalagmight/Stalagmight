@@ -1277,17 +1277,29 @@ impl AppState {
         Ok(link)
     }
 
-    /// Read the open project's persisted SpeleoDB hand-off link, or
-    /// [`SpeleoDbError::NoRemoteProject`] when no remote project is open.
+    /// Pending edits belong to the bound project even when the database
+    /// closed or a reconnect has yet to commit those edits.
     pub(super) fn speleodb_open_link(&self) -> Result<crate::models::SpeleoLink, SpeleoDbError> {
         let db_guard = self
             .database
             .lock()
             .map_err(|_| SpeleoDbError::Io("database lock poisoned".to_owned()))?;
-        let db = db_guard.as_ref().ok_or(SpeleoDbError::NoRemoteProject)?;
-        db.load_speleo_link()
-            .map_err(|e| SpeleoDbError::Io(e.to_string()))?
-            .ok_or(SpeleoDbError::NoRemoteProject)
+        let current = match db_guard.as_ref() {
+            Some(db) => db
+                .load_speleo_link()
+                .map_err(|e| SpeleoDbError::Io(e.to_string())),
+            None => Ok(None),
+        };
+        let Some(edited_at) = self.disconnected_edit_at() else {
+            return current?.ok_or(SpeleoDbError::NoRemoteProject);
+        };
+        let mut link =
+            match self.unmatched_bound_link(current.as_ref().ok().and_then(Option::as_ref)) {
+                Some(bound) => bound,
+                None => current?.ok_or(SpeleoDbError::NoRemoteProject)?,
+            };
+        super::speleodb_session::apply_pending_edit(&mut link, &edited_at);
+        Ok(link)
     }
 
     /// Convert the open managed project into a plain, unmanaged `.stalx` (T2/#204):

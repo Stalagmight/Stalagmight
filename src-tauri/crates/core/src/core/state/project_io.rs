@@ -449,13 +449,14 @@ impl AppState {
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
-        self.save_project_at_generation(path, None)
+        self.save_project_at_generation(path, None, false)
     }
 
     pub(super) fn save_project_at_generation(
         &self,
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
+        allow_cache_slot: bool,
     ) -> CommandResult {
         let Ok(mut proj_guard) = self.project.lock() else {
             return CommandResult::failure("Failed to lock project".to_string());
@@ -568,6 +569,23 @@ impl AppState {
             }
         }
 
+        let cache_slot = is_cache_slot(&save_path);
+        if cache_slot
+            && is_implicit_save
+            && matches!(save_path.try_exists(), Ok(false))
+            && self
+                .database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+        {
+            return would_lose_data(
+                &save_path,
+                "the managed SpeleoDB file is missing",
+                SAVE_AS_REMEDY,
+            );
+        }
+
         // The destination folder has to be there before anything is opened.
         // SQLite answers a deleted folder or an unmapped drive with the same
         // errno-free "unable to open database file" as a genuine denial, so
@@ -620,22 +638,36 @@ impl AppState {
         }
         // A live handle may still point at an inode another program replaced.
         if replaces_own_file {
-            if let Err(reason) = verify_overwrite(project, &save_path, deferred) {
-                return would_lose_data(&save_path, &reason, SAVE_AS_REMEDY);
+            if let Err(error) = verify_overwrite(project, &save_path, deferred) {
+                return overwrite_failure(&save_path, &error);
             }
         }
-        let can_rescue = !replaces_own_file && !is_cache_slot(&save_path);
+        if cache_slot && !allow_cache_slot && !replaces_own_file {
+            return would_lose_data(
+                &save_path,
+                "this destination is reserved for a project linked to SpeleoDB",
+                SAVE_AS_REMEDY,
+            );
+        }
+        if allow_cache_slot && !matches!(save_path.try_exists(), Ok(false)) {
+            return would_lose_data(
+                &save_path,
+                "the new SpeleoDB cache destination is already occupied",
+                "",
+            );
+        }
+        let can_rescue = !replaces_own_file && !cache_slot;
         let mut rescue_reason = None;
         if let Err(reason) = self.reconnect_to_own_file(project) {
             if !can_rescue {
-                return would_lose_data(&save_path, &reason, SAVE_AS_REMEDY);
+                return overwrite_failure(&save_path, &reason);
             }
-            rescue_reason = Some(reason);
+            rescue_reason = Some(reason.to_string());
         }
 
         tracing::info!(final_path = ?save_path, "Starting safe save operation");
 
-        let (mut speleo_link, unknown_tables) = match self.link_and_unknown_tables() {
+        let (source_link, unknown_tables) = match self.link_and_unknown_tables() {
             Ok(read) => read,
             Err(reason) if can_rescue => {
                 rescue_reason = Some(reason);
@@ -658,17 +690,9 @@ impl AppState {
                 .clone()
         });
 
-        // Resolved (ignored) warnings live in their own table, not in the Project
-        // model, so save_project() won't carry them. Snapshot them from the
-        // current database and re-apply to the fresh save file below, otherwise
-        // every save would drop the user's "Ignore" acknowledgements (issue #57).
-        //
-        // [#517] The read is `load_resolved_warnings_verbatim`, not the load
-        // path's `load_resolved_warnings`: it takes the table in whatever shape
-        // the file has (a pre-v8 file with no `shot_uuid`, e.g. one whose
-        // migration chain a forged `PRAGMA user_version` skipped) instead of
-        // failing on the one missing column. What it still cannot read is
-        // refused below rather than guessed at.
+        // The project model has no ignored warnings. Read the file's rows
+        // with legacy column support and retain them through the final check.
+        let fallback = chrono::Utc::now();
         let carried_ignores = {
             // Recover a poisoned lock rather than silently dropping every ignore.
             let db_guard = self
@@ -679,19 +703,15 @@ impl AppState {
                 Some(db) if rescue_reason.is_some() => {
                     Ok(db.load_resolved_warnings_verbatim().unwrap_or_default())
                 }
-                Some(db) => db.load_resolved_warnings_verbatim(),
+                Some(db) => db.load_resolved_warnings_for_save(fallback),
                 None => Ok(Vec::new()),
             }
-        }
-        // ...plus the ignores an "Add .stalx" carried in for sections this file
-        // has never held (#674): THIS save is the first that can write them.
-        // They ride the same remap and section filter as every other row.
-        .map(|mut rows| {
-            rows.extend(self.pending_ignores());
-            rows
-        });
+        };
+        let source_warnings;
         let resolved_warnings: Vec<_> = match carried_ignores {
             Ok(rows) => {
+                // Compare the source before remapping shots or adding pending ignores.
+                source_warnings = rows;
                 // Drop rows whose section no longer exists. resolved_warnings has
                 // a FOREIGN KEY on section_id and the carry-over re-inserts in a
                 // single transaction - one orphaned row (e.g. a section deleted
@@ -776,7 +796,10 @@ impl AppState {
                 // rows here also stops them accumulating across saves. NULL-uuid
                 // (legacy, position-keyed) rows are kept and matched by position
                 // (the load-time backfill upgrades the ones that map to a shot).
-                rows.into_iter()
+                source_warnings
+                    .iter()
+                    .cloned()
+                    .chain(self.pending_ignores())
                     .filter_map(|mut r| {
                         match r.shot_uuid.as_deref() {
                             Some(uuid) => {
@@ -850,22 +873,13 @@ impl AppState {
         // Keep this pending until the session's own save commits. A failed
         // stage or a detached copy must not consume the edit.
         let disconnected_edit = self.disconnected_edit_at();
+        let mut speleo_link = source_link.clone();
         if let (Some(edited_at), Some(link)) = (&disconnected_edit, &mut speleo_link) {
-            link.has_unpushed_edits = true;
-            link.last_edit_at = link.last_edit_at.take().max(Some(edited_at.clone()));
+            super::speleodb_session::apply_pending_edit(link, edited_at);
         }
 
-        // Save a Copy: an EXPLICIT destination on a SpeleoDB-managed project does
-        // not relocate the session - it writes a detached copy WITHOUT the
-        // `speleo_link` row and leaves the session on the managed file. A managed
-        // project is usable at exactly one path (its cache slot - see
-        // `speleodb_foreign`), so carrying the link to an arbitrary destination
-        // would mint the second linked copy that module exists to refuse. The
-        // predicate is safe for every in-tree caller: `speleodb_publish` and the
-        // Ariane adopt both save to the cache path while the project is STILL
-        // UNLINKED (the link is stamped after - pinned by
-        // `publish_relocates_into_the_cache_before_it_stamps_the_link`), and
-        // `speleodb_upload`'s pre-push flush is an implicit save.
+        // Explicit saves of a managed project write a detached copy. Only
+        // publish may relocate a local file into a newly created cache slot.
         let copy_only = rescue_reason.is_some() || (speleo_link.is_some() && !is_implicit_save);
         if copy_only {
             // Refuse the managed file itself as the copy's destination: writing an
@@ -888,7 +902,7 @@ impl AppState {
                             )
                         })
                 });
-            if names_the_managed_file || is_cache_slot(&save_path) {
+            if names_the_managed_file || cache_slot {
                 return CommandResult::failure(format!(
                     "\"{}\" is the managed copy of \"{}\" - Save a Copy needs a \
                      different destination. Use Save to save the project itself.",
@@ -1025,6 +1039,34 @@ impl AppState {
             return result;
         }
 
+        // Keep the live connection available for Save As if the file changed.
+        if replaces_own_file {
+            if let Err(error) = verify_before_replace(
+                project,
+                &save_path,
+                deferred,
+                &source_warnings,
+                source_link.as_ref(),
+                fallback,
+            ) {
+                return overwrite_failure(&save_path, &error);
+            }
+        }
+
+        // Retain the latest BASE and edit timestamp across a failed reopen.
+        if let Some(link) = &speleo_link {
+            let mut bound = self
+                .bound_speleo_link
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if bound
+                .as_ref()
+                .is_some_and(|old| old.project_id == link.project_id)
+            {
+                *bound = Some(link.clone());
+            }
+        }
+
         // Close our own persistent connection to the destination BEFORE the
         // rename. Windows refuses to rename a file over a destination that
         // still has an open handle: SQLite's Connection opens the file without
@@ -1040,13 +1082,6 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
             .is_some();
-
-        // Staging may take long enough for an external upgrade or replacement.
-        if replaces_own_file {
-            if let Err(reason) = verify_before_replace(project, &save_path, deferred) {
-                return would_lose_data(&save_path, &reason, SAVE_AS_REMEDY);
-            }
-        }
 
         // Atomically rename temp file to final destination
         // This is safe: if rename fails, original file is untouched
@@ -1065,7 +1100,22 @@ impl AppState {
                 purpose = "persist edits safely",
                 "Failed to rename temp file to final destination"
             );
-            return save_failure("Failed to finalize save", &save_path, &e);
+            let mut result = save_failure("Failed to finalize save", &save_path, &e);
+            if closed_open_db
+                && self
+                    .database
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_none()
+            {
+                result.warnings.push(crate::core::ValidationWarning {
+                    code: "DATABASE_NOT_REOPENED".to_owned(),
+                    message: "The project database could not be reopened after the failed save."
+                        .to_owned(),
+                    severity: crate::core::WarningSeverity::Warning,
+                });
+            }
+            return result;
         }
 
         // The `.stalx` is now written, so the initial save is no longer deferred.
@@ -1180,7 +1230,7 @@ impl AppState {
 
     /// A disconnected session must verify ownership before a writable open
     /// can run any migration on the file now occupying its path.
-    fn reconnect_to_own_file(&self, project: &Project) -> Result<(), String> {
+    fn reconnect_to_own_file(&self, project: &Project) -> anyhow::Result<()> {
         let mut database = self
             .database
             .lock()
@@ -1191,14 +1241,37 @@ impl AppState {
         let Some(own) = project.file_path.as_deref() else {
             return Ok(());
         };
-        if probe_own_file(project, own)?.is_none() {
+        let Some(probe) = probe_own_file(project, own)? else {
+            anyhow::ensure!(!is_cache_slot(own), "the managed SpeleoDB file is missing");
             return Ok(());
+        };
+        if self.disconnected_edit_at().is_some() {
+            self.verify_pending_link(
+                probe
+                    .load_speleo_link()
+                    .map_err(unreadable_project)?
+                    .as_ref(),
+            )?;
         }
+        drop(probe);
         let db = Database::open_existing(own).map_err(unreadable_project)?;
         if db.load_project_created_at().map_err(unreadable_project)? != project.created_at {
-            return Err("a different project is stored there now".to_owned());
+            anyhow::bail!("a different project is stored there now");
         }
         *database = Some(db);
+        Ok(())
+    }
+
+    // A reconnect can leave a handle open across a failed staging attempt.
+    // Recheck the binding on retries before committing the pending edit.
+    fn verify_pending_link(
+        &self,
+        current: Option<&crate::models::SpeleoLink>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.unmatched_bound_link(current).is_none(),
+            "the managed SpeleoDB link changed while disconnected"
+        );
         Ok(())
     }
 
@@ -1213,6 +1286,10 @@ impl AppState {
             return Ok((None, Vec::new()));
         };
         let link = db.load_speleo_link().map_err(unreadable_link)?;
+        if self.disconnected_edit_at().is_some() {
+            self.verify_pending_link(link.as_ref())
+                .map_err(|error| error.to_string())?;
+        }
         Ok((link, read_unknown_tables(db)?))
     }
 
@@ -1528,9 +1605,7 @@ fn would_lose_data(save_path: &Path, reason: &str, remedy: &str) -> CommandResul
         purpose = "never replace a file with one that holds less",
         "Refused to save"
     );
-    let file = save_path
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let file = crate::persistence::display_file_name(save_path);
     CommandResult::failure(format!(
         "{}: Can't save \"{file}\": {reason}. Nothing was written.{remedy}",
         crate::core::loading::SAVE_WOULD_LOSE_DATA_CODE,
@@ -1579,6 +1654,8 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 /// No connection may still be open on the destination. A journal belongs
 /// to the outgoing file, even though SQLite locates it solely by name.
 pub(super) fn install_save(staged: tempfile::TempPath, dest: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    Database::apply_save_permissions(&staged, dest)?;
     let sidecars = super::speleodb_sidecars::SetAsideSidecars::take(dest)?;
     if let Err(error) = staged.persist(dest) {
         sidecars.restore();
@@ -1589,9 +1666,20 @@ pub(super) fn install_save(staged: tempfile::TempPath, dest: &Path) -> anyhow::R
     Ok(())
 }
 
-fn unreadable_project(error: anyhow::Error) -> String {
-    format!("the project's file could not be opened again to keep its ignored warnings and SpeleoDB link ({})",
-        crate::core::loading::clamp_quoted_error(&format!("{error:#}")))
+fn overwrite_failure(path: &Path, error: &anyhow::Error) -> CommandResult {
+    if error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+    {
+        return save_failure("Failed to access save destination", path, error);
+    }
+    would_lose_data(path, &error.to_string(), SAVE_AS_REMEDY)
+}
+
+fn unreadable_project(error: anyhow::Error) -> anyhow::Error {
+    let reason = format!("the project's file could not be opened again to keep its ignored warnings and SpeleoDB link ({})",
+        crate::core::loading::clamp_quoted_error(&format!("{error:#}")));
+    error.context(reason)
 }
 
 pub(super) fn unreadable_link(error: anyhow::Error) -> String {
@@ -1611,38 +1699,49 @@ fn read_unknown_tables(db: &Database) -> Result<Vec<String>, String> {
 }
 
 /// Only a missing file is safe to recreate without verifying its identity.
-pub(super) fn probe_own_file(project: &Project, path: &Path) -> Result<Option<Database>, String> {
+pub(super) fn probe_own_file(project: &Project, path: &Path) -> anyhow::Result<Option<Database>> {
     match std::fs::metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(unreadable_project(e.into())),
         Ok(meta) if !meta.is_file() => {
-            return Err("the destination is not a regular file".to_owned())
+            anyhow::bail!("the destination is not a regular file")
         }
         Ok(_) => {}
     }
-    let db = Database::open_for_save_check(path).map_err(unreadable_project)?;
+    let db = Database::open_for_save_check(path).map_err(|error| {
+        // SQLite can report a read denial as a generic open failure.
+        if let Err(access) = std::fs::File::open(path) {
+            if access.kind() == std::io::ErrorKind::PermissionDenied {
+                return unreadable_project(access.into());
+            }
+        }
+        unreadable_project(error)
+    })?;
     if db.load_project_created_at().map_err(unreadable_project)? != project.created_at {
-        return Err("a different project is stored there now".to_owned());
+        anyhow::bail!("a different project is stored there now");
     }
     Ok(Some(db))
 }
 
-fn verify_overwrite(project: &Project, path: &Path, deferred: bool) -> Result<(), String> {
+fn verify_overwrite(
+    project: &Project,
+    path: &Path,
+    deferred: bool,
+) -> anyhow::Result<Option<Database>> {
     // The Android file picker reserves a new document with an empty file.
     if deferred
         && path
             .metadata()
             .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
     {
-        return Ok(());
+        return Ok(None);
     }
-    if let Some(db) = probe_own_file(project, path)? {
-        let unknown = read_unknown_tables(&db)?;
-        if !unknown.is_empty() {
-            return Err(describe_unknown_tables(&unknown));
-        }
+    let db = probe_own_file(project, path)?;
+    if let Some(db) = &db {
+        let unknown = read_unknown_tables(db).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(unknown.is_empty(), "{}", describe_unknown_tables(&unknown));
     }
-    Ok(())
+    Ok(db)
 }
 
 /// A rescue copy cannot be placed in a managed slot, even when the source
@@ -1675,10 +1774,31 @@ fn is_cache_slot(path: &Path) -> bool {
             })
 }
 
-fn verify_before_replace(project: &Project, path: &Path, deferred: bool) -> Result<(), String> {
+fn verify_before_replace(
+    project: &Project,
+    path: &Path,
+    deferred: bool,
+    warnings: &[crate::persistence::ResolvedWarning],
+    link: Option<&crate::models::SpeleoLink>,
+    fallback: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<()> {
     #[cfg(test)]
     before_replace::run(path);
-    verify_overwrite(project, path, deferred)
+    if let Some(db) = verify_overwrite(project, path, deferred)? {
+        let current = db
+            .load_resolved_warnings_for_save(fallback)
+            .map_err(unreadable_project)?;
+        anyhow::ensure!(
+            current == warnings,
+            "the ignored warnings changed while saving"
+        );
+        let current = db.load_speleo_link().map_err(unreadable_project)?;
+        anyhow::ensure!(
+            current.as_ref() == link,
+            "the SpeleoDB link changed while saving"
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -214,6 +214,25 @@ impl LockClaim {
     }
 }
 
+/// RFC 3339 permits offsets and variable fractional precision. Preserve
+/// the original spelling of the later instant for the push fence.
+pub(super) fn latest_edit(stored: Option<String>, pending: Option<String>) -> Option<String> {
+    let parse = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    match (
+        stored.as_deref().and_then(parse),
+        pending.as_deref().and_then(parse),
+    ) {
+        (Some(old), Some(new)) if old > new => stored,
+        (Some(_), None) => stored,
+        _ => pending.or(stored),
+    }
+}
+
+pub(super) fn apply_pending_edit(link: &mut crate::models::SpeleoLink, edited_at: &str) {
+    link.has_unpushed_edits = true;
+    link.last_edit_at = latest_edit(link.last_edit_at.take(), Some(edited_at.to_owned()));
+}
+
 impl AppState {
     /// Record a session boundary. Call ONLY while holding the `project` mutex
     /// (rule 1 above); every call site takes a `_proj_guard`-shaped local or

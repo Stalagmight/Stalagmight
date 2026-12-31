@@ -270,6 +270,9 @@ impl AppState {
 
     /// [#303] The revision the working copy has been unwound to, if any.
     pub(super) fn speleodb_unwound_from(&self) -> Option<String> {
+        if self.disconnected_edit_at().is_some() {
+            return None;
+        }
         self.database
             .lock()
             .ok()

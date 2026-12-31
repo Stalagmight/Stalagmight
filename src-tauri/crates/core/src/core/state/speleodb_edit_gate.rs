@@ -117,12 +117,29 @@ impl AppState {
         session.edit_gate_open(&open, self.speleodb_session_generation())
     }
 
-    /// What is open now, as the gate sees it.
-    pub(super) fn speleodb_open_gate(&self) -> OpenProjectGate {
-        self.speleodb_open_gate
+    /// Pending edits still belong to this session's project if its file
+    /// disappears or another writer removes or replaces its link.
+    pub(super) fn unmatched_bound_link(&self, current: Option<&SpeleoLink>) -> Option<SpeleoLink> {
+        self.bound_speleo_link
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+            .as_ref()
+            .filter(|bound| {
+                current.is_none_or(|link| {
+                    link.project_id != bound.project_id
+                        || normalize_endpoint(&link.endpoint) != normalize_endpoint(&bound.endpoint)
+                })
+            })
+            .cloned()
+    }
+
+    /// What is open now, as the gate sees it.
+    pub(super) fn speleodb_open_gate(&self) -> OpenProjectGate {
+        let bound = self
+            .bound_speleo_link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        OpenProjectGate::for_link(bound.as_ref())
     }
 
     /// Record the project just committed into the slot, with `session` - the
@@ -151,9 +168,9 @@ impl AppState {
             claim.bind_editing(carried.then_some(now));
         }
         *self
-            .speleodb_open_gate
+            .bound_speleo_link
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = open;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = link.cloned();
     }
 
     /// [`Self::speleodb_commit_open_gate`] for a change that carries no session: a

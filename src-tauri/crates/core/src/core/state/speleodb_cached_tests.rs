@@ -48,7 +48,7 @@ fn seed(root: &Path, id: &str, endpoint: &str, dirty: bool) -> PathBuf {
     path
 }
 
-fn sign_in(state: &AppState, endpoint: &str, email: &str) {
+pub(super) fn sign_in(state: &AppState, endpoint: &str, email: &str) {
     let mut session = state.speleodb_session_lock().expect("session lock");
     session.endpoint = Some(endpoint.to_owned());
     session.email = Some(email.to_owned());
@@ -484,7 +484,7 @@ fn signed_out_discard_never_falls_back_to_the_copy() {
 
 /// A loopback SpeleoDB answering every request with `reply(request_line)`, and
 /// recording the request lines.
-fn loopback(reply: fn(&str) -> (u16, String)) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(super) fn loopback(reply: fn(&str) -> (u16, String)) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let seen = Arc::new(Mutex::new(Vec::new()));

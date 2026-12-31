@@ -106,6 +106,9 @@ export function createSaveProjectAction(set: StoreApi<ProjectStore>['setState'],
         void get().checkProjectIntegrity();
       }
     } else {
+      if (result.warnings?.some((warning) => warning.code === 'DATABASE_NOT_REOPENED')) {
+        set({ databaseOpen: false });
+      }
       const permission = isPermissionError(result.error);
       // An autosave failure is an ongoing condition, not a modal moment: feed
       // the banner (docs/notifications.md). `autosaveFailureMessage` keeps the

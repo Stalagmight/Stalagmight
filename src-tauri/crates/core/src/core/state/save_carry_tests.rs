@@ -420,6 +420,8 @@ fn a_merge_that_cannot_be_written_leaves_nothing_behind() {
         .load_project()
         .unwrap();
     assert_eq!(project.sections.len(), 2);
+    #[cfg(unix)]
+    assert_eq!(mode(&output), fresh_mode(&dir));
 }
 
 #[cfg(unix)]
@@ -449,7 +451,19 @@ fn a_live_connection_cannot_authorize_overwriting_an_atomic_replacement() {
             br#"{"format":"stalx","version":2}"#
         );
         assert_eq!(names_in(&dir), ["cave.stalx"]);
+        assert_can_save_copy_with_ignores(&state, &dir);
     }
+}
+
+fn assert_can_save_copy_with_ignores(state: &AppState, dir: &TempDir) {
+    assert!(state.database.lock().unwrap().is_some());
+    let copy = dir.path().join("rescue.stalx");
+    let result = state.save_project(Some(copy.clone()));
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(result.unlinked_copy_path.as_deref(), copy.to_str());
+    let db = Database::open_existing(&copy).unwrap();
+    assert_eq!(db.load_resolved_warnings().unwrap().len(), 1);
+    assert!(db.load_speleo_link().unwrap().is_none());
 }
 
 #[test]
@@ -483,12 +497,13 @@ fn live_saves_recheck_version_identity_and_tables_after_staging() {
             let before = std::fs::read(&path).unwrap();
             assert_refused(&state.save_project(None), reason);
             if during_save {
-                assert!(state.database.lock().unwrap().is_none());
+                assert!(state.database.lock().unwrap().is_some());
                 assert_refused(&state.save_project(None), reason);
             } else {
                 assert_eq!(std::fs::read(&path).unwrap(), before);
             }
             assert_eq!(names_in(&dir), ["cave.stalx"]);
+            assert_can_save_copy_with_ignores(&state, &dir);
         }
     }
 }
@@ -562,6 +577,7 @@ fn disconnected_edits_rearm_protection_and_restore_settings_even_after_a_failed_
     *state.database.lock().unwrap() = None;
     assert!(rename_section(&state, "Edited offline").success);
     let edited_at = state.disconnected_edit_at().unwrap();
+    assert_pending_edit(&state, &edited_at);
     state.save_display_setting("showGrid", "false").unwrap();
     assert!(state.guard_local_edits(&link().project_id, &path).is_err());
     assert!(
@@ -574,6 +590,8 @@ fn disconnected_edits_rearm_protection_and_restore_settings_even_after_a_failed_
         "CREATE TRIGGER fault BEFORE INSERT ON shots BEGIN SELECT RAISE(FAIL, 'injected'); END;",
     );
     assert!(!state.save_project(None).success);
+    assert!(state.database.lock().unwrap().is_some());
+    assert_pending_edit(&state, &edited_at);
     assert_eq!(
         state.get_display_setting("showGrid").unwrap().as_deref(),
         Some("false")
@@ -856,4 +874,354 @@ fn only_a_deferred_save_can_fill_an_empty_placeholder() {
             .name,
         "First"
     );
+}
+
+#[cfg(unix)]
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    path.metadata().unwrap().permissions().mode() & 0o777
+}
+
+#[cfg(unix)]
+fn fresh_mode(dir: &TempDir) -> u32 {
+    let path = dir.path().join("reference");
+    std::fs::File::create(&path).unwrap();
+    mode(&path)
+}
+
+#[cfg(unix)]
+#[test]
+fn save_preserves_sharing_and_save_as_uses_the_directory_defaults() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    alter(&path, "DELETE FROM speleo_link");
+    let state = open(&path);
+    for expected in [0o640, 0o664, 0o600] {
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(expected)).unwrap();
+        let result = state.save_project(None);
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(mode(&path), expected);
+    }
+    let copy = dir.path().join("new.stalx");
+    assert!(state.save_project(Some(copy.clone())).success);
+    assert_eq!(mode(&copy), fresh_mode(&dir));
+}
+
+#[cfg(unix)]
+#[test]
+fn implicit_save_reports_denied_parent_access_as_a_permission_error() {
+    use std::os::unix::fs::PermissionsExt as _;
+    struct Restore<'a>(&'a Path, std::fs::Permissions);
+    impl Drop for Restore<'_> {
+        fn drop(&mut self) {
+            std::fs::set_permissions(self.0, self.1.clone()).unwrap();
+        }
+    }
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    let state = open(&path);
+    let _restore = Restore(dir.path(), dir.path().metadata().unwrap().permissions());
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+    if path.metadata().is_ok() {
+        // Privileged users can traverse a directory despite its mode.
+        return;
+    }
+    assert_eq!(
+        path.metadata().unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    let error = state.save_project(None).error.unwrap();
+    assert!(error.starts_with("FS_PERMISSION_DENIED:"), "{error}");
+    assert!(state.database.lock().unwrap().is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn save_refusals_do_not_quote_control_characters_or_quotes_from_the_file_name() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("evil\n\"\u{202e}.stalx");
+    std::fs::rename(linked_file(&dir), &path).unwrap();
+    let state = open(&path);
+    replace_with_json(&path);
+    let error = state.save_project(None).error.unwrap();
+    assert!(error.contains("\"evil.stalx\""), "{error}");
+    assert!(!error.contains(['\n', '\u{202e}']), "{error}");
+}
+
+#[test]
+fn late_warning_and_link_updates_survive_a_refused_save() {
+    let _config = crate::test_helpers::isolated_config();
+    for comment in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let path = linked_file(&dir);
+        let state = open(&path);
+        super::project_io::before_replace::inject(if comment {
+            |p| {
+                alter(
+                    p,
+                    "UPDATE resolved_warnings SET resolved_comment='concurrent'",
+                );
+            }
+        } else {
+            |p| alter(p, "UPDATE speleo_link SET project_name='concurrent'")
+        });
+        assert_refused(&state.save_project(None), "changed while saving");
+        assert!(state.database.lock().unwrap().is_some());
+        let db = Database::open_for_metadata(&path).unwrap();
+        if comment {
+            let rows = db.load_resolved_warnings_verbatim().unwrap();
+            assert_eq!(rows[0].resolved_comment.as_deref(), Some("concurrent"));
+        } else {
+            assert_eq!(
+                db.load_speleo_link().unwrap().unwrap().project_name,
+                "concurrent"
+            );
+        }
+    }
+}
+
+fn assert_pending_edit(state: &AppState, at: &str) {
+    let effective = state.speleodb_open_link().unwrap();
+    assert!(effective.has_unpushed_edits);
+    assert_eq!(effective.last_edit_at.as_deref(), Some(at));
+    assert!(state.speleodb_unwound_from().is_none());
+    assert!(
+        state
+            .speleodb_session_snapshot()
+            .unwrap()
+            .1
+            .has_unpushed_edits
+    );
+    for ids in [None, Some(vec![effective.project_id.clone()])] {
+        let listing = state.speleodb_local_project_states(ids);
+        let row = &listing[&effective.project_id];
+        assert!(row.is_open && row.has_unpushed_edits);
+        assert_eq!(row.last_edit_at.as_deref(), Some(at));
+    }
+}
+
+fn managed_file(dir: &TempDir) -> PathBuf {
+    let path = super::speleodb_local_state::cache_path_in(dir.path(), &link().project_id);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::rename(linked_file(dir), &path).unwrap();
+    path
+}
+
+#[test]
+fn missing_disconnected_cache_slot_only_allows_detached_rescue() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    let state = open(&path);
+    *state.database.lock().unwrap() = None;
+    std::fs::remove_file(&path).unwrap();
+    assert!(rename_section(&state, "Offline").success);
+    let at = state.disconnected_edit_at().unwrap();
+    assert_refused(&state.save_project(None), "missing");
+    assert!(!path.exists());
+    let rescue = dir.path().join("detached.stalx");
+    assert_detached(&state.save_project(Some(rescue.clone())), &rescue);
+    assert_eq!(
+        Database::open_existing(&rescue)
+            .unwrap()
+            .load_project()
+            .unwrap()
+            .sections[0]
+            .name
+            .as_deref(),
+        Some("Offline")
+    );
+    assert_eq!(state.disconnected_edit_at().unwrap(), at);
+    assert_pending_edit(&state, &at);
+    assert!(state.guard_local_edits(&link().project_id, &path).is_err());
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_unlinked_save_as_cannot_take_another_projects_cache_slot() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let dest = managed_file(&dir);
+    let before = std::fs::read(&dest).unwrap();
+    let source = linked_file(&dir);
+    alter(&source, "DELETE FROM speleo_link");
+    let state = open(&source);
+    assert_refused(&state.save_project(Some(dest.clone())), "reserved");
+    assert_eq!(std::fs::read(&dest).unwrap(), before);
+    assert_eq!(state.open_project_path().as_ref(), Some(&source));
+}
+
+#[test]
+fn pending_edit_times_are_ordered_by_instant() {
+    let whole = "2026-01-01T00:00:00Z";
+    let half = "2026-01-01T00:00:00.500+00:00";
+    for (stored, pending, expected) in [
+        (whole, half, half),
+        (half, whole, half),
+        ("2026-01-01T01:00:00+02:00", whole, whole),
+        ("invalid", half, half),
+    ] {
+        let mut current = link();
+        current.last_edit_at = Some(stored.to_owned());
+        super::speleodb_session::apply_pending_edit(&mut current, pending);
+        assert_eq!(current.last_edit_at.as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn full_upload_refuses_incomplete_history_and_keeps_live_undo() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    let full = SpeleoLink {
+        undo_mode: Some(crate::models::UndoMode::Full),
+        ..link()
+    };
+    Database::open_existing(&path)
+        .unwrap()
+        .save_speleo_link(Some(&full))
+        .unwrap();
+    let state = open(&path);
+    assert!(rename_section(&state, "Pending").success);
+    let count = state.undo_stack.lock().unwrap().len();
+    assert!(count > 0);
+    inject_into_next_staging(
+        "CREATE TRIGGER fault BEFORE INSERT ON undo_stack BEGIN SELECT RAISE(FAIL, 'injected'); END;"
+    );
+    let (url, seen) = super::tests_support::lock_server(&full.project_id, None);
+    let error = state
+        .speleodb_upload(
+            &url,
+            "tok",
+            true,
+            &full,
+            None,
+            false,
+            state.speleodb_session_generation(),
+        )
+        .unwrap_err();
+    assert!(error.message.contains("undo history"), "{}", error.message);
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(state.undo_stack.lock().unwrap().len(), count);
+    assert!(state.speleodb_open_link().unwrap().has_unpushed_edits);
+    assert!(state.save_project(None).success);
+    assert_eq!(
+        Database::open_existing(&path)
+            .unwrap()
+            .load_undo_stack_with_timestamps()
+            .unwrap()
+            .len(),
+        count
+    );
+}
+
+#[test]
+fn done_checks_for_a_push_after_reconnecting_but_failing_to_save() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    let (url, seen) = super::speleodb_cached_tests::loopback(|line| {
+        if line.contains("/revisions") {
+            return (403, r#"{"detail":"unavailable"}"#.to_owned());
+        }
+        (
+            200,
+            super::tests_support::sdk_fixture(
+                r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Remote","permission":"READ_AND_WRITE","active_mutex":{"user":"editor@example.com"}}"#,
+            ),
+        )
+    });
+    let clean = SpeleoLink {
+        endpoint: url.clone(),
+        has_unpushed_edits: false,
+        ..link()
+    };
+    Database::open_existing(&path)
+        .unwrap()
+        .save_speleo_link(Some(&clean))
+        .unwrap();
+    let state = AppState::new().unwrap();
+    super::speleodb_cached_tests::sign_in(&state, &url, "editor@example.com");
+    state.config.lock().unwrap().speleodb.insecure_http = true;
+    assert!(state.open_project(path.clone()).success);
+    state.set_edit_enabled(true);
+    *state.database.lock().unwrap() = None;
+    assert!(rename_section(&state, "Offline").success);
+    let at = state.disconnected_edit_at().unwrap();
+    assert_pending_edit(&state, &at);
+    inject_into_next_staging(
+        "CREATE TRIGGER fault BEFORE INSERT ON shots BEGIN SELECT RAISE(FAIL, 'injected'); END;",
+    );
+    assert!(!state.save_project(None).success);
+    assert_pending_edit(&state, &at);
+    assert!(
+        !Database::open_for_metadata(&path)
+            .unwrap()
+            .load_speleo_link()
+            .unwrap()
+            .unwrap()
+            .has_unpushed_edits
+    );
+    let result = state.speleodb_done(None);
+    let requests = seen.lock().unwrap();
+    assert!(
+        requests.iter().any(|r| r.contains("/revisions")),
+        "{requests:?} {result:?}"
+    );
+    assert!(!requests.iter().any(|r| r.contains("/release")));
+    assert!(state.edit_enabled());
+}
+
+#[test]
+fn retry_after_failed_reconnection_cannot_detach_pending_edits_in_place() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    let state = open(&path);
+    *state.database.lock().unwrap() = None;
+    assert!(rename_section(&state, "Offline").success);
+    let at = state.disconnected_edit_at().unwrap();
+    inject_into_next_staging(
+        "CREATE TRIGGER fault BEFORE INSERT ON shots BEGIN SELECT RAISE(FAIL, 'injected'); END;",
+    );
+    assert!(!state.save_project(None).success);
+    assert!(state.database.lock().unwrap().is_some());
+    alter(&path, "DELETE FROM speleo_link");
+    let before = std::fs::read(&path).unwrap();
+    assert_refused(&state.save_project(None), "link changed");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_pending_edit(&state, &at);
+    assert!(state.guard_local_edits(&link().project_id, &path).is_err());
+    let rescue = dir.path().join("detached.stalx");
+    assert_detached(&state.save_project(Some(rescue.clone())), &rescue);
+    assert_pending_edit(&state, &at);
+}
+
+#[cfg(unix)]
+#[test]
+fn failed_install_reports_a_genuinely_lost_database_handle() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let source = linked_file(&dir);
+    alter(&source, "DELETE FROM speleo_link");
+    let state = open(&source);
+    replace_with_json(&source);
+    let dest = dir.path().join("directory.stalx");
+    std::fs::create_dir(&dest).unwrap();
+    let failed = state.save_project(Some(dest));
+    assert!(!failed.success);
+    assert!(state.database.lock().unwrap().is_none());
+    assert!(failed
+        .warnings
+        .iter()
+        .any(|w| w.code == "DATABASE_NOT_REOPENED"));
 }

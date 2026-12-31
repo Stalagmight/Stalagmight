@@ -121,13 +121,10 @@ pub struct AppState {
     /// SpeleoDB per-session connection state (endpoint, email, token store).
     /// Read-only spike (#183); the token never crosses into the webview.
     pub(super) speleodb: Mutex<super::speleodb::SpeleoDbSession>,
-    /// What the open project is as far as the edit gate is concerned: unmanaged
-    /// (always editable) or a SpeleoDB-managed project (editable only through a
-    /// bound lock claim). TRANSIENT, never persisted. There is deliberately NO
-    /// edit-gate boolean: `edit_enabled()` is derived from this, the claims and
-    /// the session generation - see `speleodb_edit_gate`. A leaf lock: nothing
-    /// else is ever taken while it is held.
-    pub(super) speleodb_open_gate: Mutex<super::speleodb_edit_gate::OpenProjectGate>,
+    /// The edit gate derives managed identity from this link. Keep it
+    /// available to identify pending edits while the database is closed.
+    /// This is a leaf lock. Take no other locks while holding it.
+    pub(super) bound_speleo_link: Mutex<Option<crate::models::SpeleoLink>>,
     /// In-memory display settings cache (used when no DB is open, e.g., new unsaved project)
     pub(super) display_settings_cache: Mutex<HashMap<String, String>>,
     /// The SpeleoDB collaborator listings already fetched, per (endpoint,
@@ -284,7 +281,7 @@ impl AppState {
             recent_projects: Mutex::new(recent),
             speleodb: Mutex::new(super::speleodb::SpeleoDbSession::default()),
             // Nothing open: unmanaged, so editing never waits on a lock (#191).
-            speleodb_open_gate: Mutex::default(),
+            bound_speleo_link: Mutex::default(),
             display_settings_cache: Mutex::new(HashMap::new()),
             speleodb_collaborators: Mutex::new(HashMap::new()),
             command_lock: Mutex::new(()),

@@ -154,7 +154,8 @@ impl AppState {
         }
         if !self.initial_save_deferred() {
             if let Some(path) = project.file_path.as_deref() {
-                let db = probe_own_file(project, path)?
+                let db = probe_own_file(project, path)
+                    .map_err(|error| error.to_string())?
                     .ok_or("cannot verify the missing project file")?;
                 if db.load_speleo_link().map_err(unreadable_link)?.is_some() {
                     return Err(linked.to_owned());
@@ -242,7 +243,7 @@ impl AppState {
             std::fs::create_dir_all(parent)
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         }
-        let save = self.save_project_at_generation(Some(dest.clone()), Some(generation));
+        let save = self.save_project_at_generation(Some(dest.clone()), Some(generation), true);
         if !save.success {
             return Err(local_dto(SpeleoDbError::Io(format!(
                 "failed to write project into the SpeleoDB cache: {}",
@@ -538,36 +539,60 @@ mod tests {
     }
 
     #[test]
-    fn publish_relocates_into_the_cache_before_it_stamps_the_link() {
-        // save_project treats "linked + explicit destination" as Save a Copy (the
-        // copy is written WITHOUT the link and the session stays put). Publish's
-        // relocate-into-cache is an explicit-destination save, so it is only a
-        // real relocate because the project is STILL UNLINKED when it runs - the
-        // link is stamped after. Reorder those two steps and publish silently
-        // stops relocating (the cache gets an unlinked copy while the session
-        // stays on the user's original file). Guarded by ORDER in the source, the
-        // same idiom the pull-guard test uses: a behavioural version needs the
-        // process-global app dirs.
-        let src = include_str!("speleodb_project.rs");
-        let start = src
-            .find("fn speleodb_publish")
-            .expect("the publish body is present");
-        let body = &src[start..];
-        let body = &body[..body.find("\n    }\n").expect("fn body terminates")];
-        let relocate = body
-            .find("self.save_project_at_generation(Some(")
-            .expect("publish relocates via an explicit-destination save");
-        let stamp = body
-            .find(".save_speleo_link(Some(")
-            .expect("publish stamps the fresh link");
-        assert!(
-            body.find("verify_publish_source(")
-                .expect("ownership check")
-                < body.find("client::create_project_with(").expect("create")
-                && relocate < body.find("verify_relocation(").expect("relocation check")
-                && body.find("verify_relocation(").expect("relocation check") < stamp,
-            "publish must relocate into the cache BEFORE the link exists - a linked \
-             explicit-destination save is a copy save and would not relocate"
+    fn refused_publish_relocation_leaves_the_source_unlinked() {
+        use crate::core::state::{
+            speleodb_cached_tests, speleodb_local_state::TestCacheRoot, tests_support::sdk_fixture,
+            AppState,
+        };
+        use crate::persistence::{inject_into_next_staging, Database};
+        let _config = crate::test_helpers::isolated_config();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _root = TestCacheRoot::set(dir.path());
+        let source = dir.path().join("source.stalx");
+        Database::open(&source)
+            .expect("database")
+            .save_project(&crate::models::Project::new("Local".to_owned(), None))
+            .expect("save");
+        let state = AppState::new().expect("state");
+        assert!(state.open_project(source.clone()).success);
+        let before = std::fs::read(&source).expect("source");
+        let (endpoint, seen) = speleodb_cached_tests::loopback(|_| {
+            (
+                201,
+                sdk_fixture(
+                    r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Published","permission":"ADMIN"}"#,
+                ),
+            )
+        });
+        speleodb_cached_tests::sign_in(&state, &endpoint, "editor@example.com");
+        state.config.lock().expect("config").speleodb.insecure_http = true;
+        inject_into_next_staging(
+            "CREATE TRIGGER fault BEFORE INSERT ON project BEGIN SELECT RAISE(FAIL, 'relocation refused'); END;"
         );
+        let error = state
+            .speleodb_publish(SpeleoPublishParams {
+                message: None,
+                name: "Published".to_owned(),
+                description: "Synthetic".to_owned(),
+                country: "US".to_owned(),
+                visibility: Visibility::Private,
+                latitude: None,
+                longitude: None,
+            })
+            .expect_err("relocation must fail");
+        assert!(
+            error.message.contains("relocation refused"),
+            "{}",
+            error.message
+        );
+        assert_eq!(seen.lock().expect("requests").len(), 1);
+        assert_eq!(state.open_project_path().as_ref(), Some(&source));
+        assert!(state.speleodb_open_link().is_err());
+        assert!(Database::open_for_metadata(&source)
+            .expect("read source")
+            .load_speleo_link()
+            .expect("link")
+            .is_none());
+        assert_eq!(std::fs::read(&source).expect("unchanged source"), before);
     }
 }

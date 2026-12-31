@@ -865,13 +865,18 @@ impl AppState {
         // Flush in-memory state before taking the native SQLite snapshot.
         // save_project also heals duplicate shot UUIDs and non-finite geometry,
         // so the upload carries the same normalized data as the local file.
-        let save = self.save_project_at_generation(None, Some(generation));
+        let save = self.save_project_at_generation(None, Some(generation), false);
         if !save.success {
             let reason = crate::core::loading::save_error_message(save.error.as_deref());
             return Err(local_dto(SpeleoDbError::Io(format!(
                 "failed to flush project before push: {reason}"
             ))));
         }
+
+        let history_dropped = save
+            .warnings
+            .iter()
+            .any(|w| w.code == "UNDO_HISTORY_DROPPED");
 
         // Self-contained snapshot of the live `.stalx` (#195), dirty bit cleared in
         // the COPY so it never rides to the server.
@@ -893,6 +898,13 @@ impl AppState {
             .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         let (keep_undo, inherited_through) =
             snapshot_undo_metadata(self, &snapshot_db).map_err(local_dto)?;
+        // A fallback save can succeed with partial history. A Full push
+        // would then prune live entries no uploaded revision could restore.
+        if history_dropped && keep_undo {
+            return Err(local_dto(SpeleoDbError::Io(
+                "The project was saved without complete undo history. Retry the save before uploading with Full undo history.".to_owned()
+            )));
+        }
         let snapshot_newest = snapshot_db
             .newest_undo_timestamp()
             .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;

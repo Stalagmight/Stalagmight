@@ -301,25 +301,6 @@ impl AppState {
         project_id: &str,
         dest: &Path,
     ) -> Option<SpeleoLocalProjectState> {
-        if let Some(last_edit_at) = self.disconnected_edit_at() {
-            let same_project = matches!(
-                self.speleodb_open_gate(),
-                super::speleodb_edit_gate::OpenProjectGate::Managed { project_id: open } if open == project_id
-            );
-            if same_project
-                && self
-                    .open_project_path()
-                    .is_some_and(|path| super::project_io::same_file(&path, dest))
-            {
-                return Some(SpeleoLocalProjectState {
-                    has_local_copy: true,
-                    has_unpushed_edits: true,
-                    last_edit_at: Some(last_edit_at),
-                    is_open: true,
-                    state_unknown: false,
-                });
-            }
-        }
         let read = read_local_state_at(dest);
         // Both halves - this project AND this very file - or the live link does not
         // speak here at all.
@@ -352,7 +333,10 @@ impl AppState {
         Some(SpeleoLocalProjectState {
             has_local_copy: true,
             has_unpushed_edits: live.has_unpushed_edits || on_disk.has_unpushed_edits,
-            last_edit_at: live.last_edit_at.or(on_disk.last_edit_at),
+            last_edit_at: super::speleodb_session::latest_edit(
+                on_disk.last_edit_at,
+                live.last_edit_at,
+            ),
             is_open: true,
             state_unknown: false,
         })
@@ -366,10 +350,8 @@ impl AppState {
         cache_root: Option<&Path>,
         project_ids: Option<Vec<String>>,
     ) -> HashMap<String, SpeleoLocalProjectState> {
-        // The OPEN project's live link, read from the open database. It is FOLDED IN
-        // below rather than read from disk, because its dirty bit is stamped into the
-        // open database on every accepted edit - so it is at least as fresh as, and
-        // often fresher than, that project's file on disk.
+        // Include pending edits by the bound project's identity even when
+        // there is no database handle or the cache file has disappeared.
         let open = self.speleodb_open_link().ok().map(|link| {
             (
                 link.project_id,
@@ -432,7 +414,10 @@ impl AppState {
                     Some(cached) => SpeleoLocalProjectState {
                         has_local_copy: true,
                         has_unpushed_edits: live.has_unpushed_edits || cached.has_unpushed_edits,
-                        last_edit_at: live.last_edit_at.or(cached.last_edit_at),
+                        last_edit_at: super::speleodb_session::latest_edit(
+                            cached.last_edit_at,
+                            live.last_edit_at,
+                        ),
                         is_open: true,
                         state_unknown: cached.state_unknown
                             && !self.open_project_is_the_cached_copy(cache_root, &id),
@@ -481,6 +466,14 @@ impl AppState {
         email: &str,
         tip: Option<&str>,
     ) -> Option<crate::speleodb::SpeleoOpenResult> {
+        // Reopening the disk copy cannot recover edits still held in memory.
+        if self.disconnected_edit_at().is_some()
+            && self
+                .open_project_path()
+                .is_some_and(|open| super::project_io::same_file(&open, dest))
+        {
+            return None;
+        }
         let tip = tip?;
         let live = self
             .speleodb_open_link()
