@@ -86,9 +86,9 @@ pub fn check_schema(conn: &Connection) -> anyhow::Result<()> {
 fn check_with_pragmas(conn: &Connection, untrusted: bool) -> anyhow::Result<()> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    conn.pragma_update(None, "cell_size_check", true)?;
     if untrusted {
         conn.pragma_update(None, "mmap_size", 0i64)?;
-        conn.pragma_update(None, "cell_size_check", true)?;
     }
     match refused_schema_object(conn)? {
         Some(refused) => Err(anyhow::Error::new(refused)),

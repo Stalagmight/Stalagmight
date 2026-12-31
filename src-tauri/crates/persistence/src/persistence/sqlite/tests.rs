@@ -6383,7 +6383,7 @@ fn touch_speleo_link_dirty_is_targeted_and_locality_aware() {
 #[test]
 fn touch_speleo_link_dirty_on_missing_table_is_a_silent_no_op() {
     let conn = Connection::open_in_memory().unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn, None).unwrap();
 
     let result = db.touch_speleo_link_dirty("2026-08-10T00:00:00+00:00");
     assert!(
@@ -6414,7 +6414,7 @@ fn touch_speleo_link_dirty_on_a_real_error_still_propagates() {
 
     let conn =
         Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
-    let db = Database { conn };
+    let db = Database::from_connection(conn, Some(&path)).unwrap();
     let result = db.touch_speleo_link_dirty("2026-08-10T00:00:00+00:00");
     assert!(
         result.is_err(),
@@ -9058,4 +9058,24 @@ fn uppercase_unstamped_version_keeps_current_pitches_and_undo_and_refuses_newer(
     assert_eq!(err.downcast_ref::<NewerSchema>().unwrap().found, 19);
     assert_eq!(db.get_user_version().unwrap(), 0);
     assert_eq!(db.load_undo_stack_with_timestamps().unwrap().len(), 1);
+}
+
+#[test]
+fn updating_display_settings_preserves_unknown_dependent_rows() {
+    let db = Database::in_memory().unwrap();
+    db.save_display_setting("gridSpacing", "5").unwrap();
+    db.conn.execute_batch(
+        "CREATE TABLE future_grid (setting TEXT REFERENCES display_settings(key) ON DELETE CASCADE);
+         INSERT INTO future_grid VALUES ('gridSpacing');"
+    ).unwrap();
+    db.save_display_setting("gridSpacing", "10").unwrap();
+    assert_eq!(
+        db.get_display_setting("gridSpacing").unwrap().as_deref(),
+        Some("10")
+    );
+    let setting: String = db
+        .conn
+        .query_row("SELECT setting FROM future_grid", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(setting, "gridSpacing");
 }

@@ -59,12 +59,10 @@ impl PlnxStore {
     /// (which project this file belongs to) is stamped separately via
     /// [`ensure_identity`](Self::ensure_identity).
     pub fn open(path: &Path) -> Result<Self> {
-        check_writable_header(path)?;
-        vet_sidecars(path)?;
-        let conn = connect_vetted(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        )?;
+        let (path, flags) = probe::writable_path(path)?;
+        check_writable_header(&path)?;
+        vet_sidecars(&path)?;
+        let conn = connect_vetted(&path, flags)?;
         check_file_not_newer(&conn)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
@@ -332,7 +330,7 @@ fn check_writable_header(path: &Path) -> Result<()> {
     if !probe::regular_file_exists(path)? {
         return Ok(());
     }
-    let mut file = probe::open_regular(path, false)?;
+    let mut file = probe::open_regular(path, true)?;
     let mut bytes = [0; 64];
     if let Err(e) = file.read_exact(&mut bytes) {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -378,6 +376,8 @@ fn vet_sidecars(path: &Path) -> Result<()> {
 /// the file. That one reopens writable, so SQLite finishes the rollback any
 /// later open would make, and writes nothing else.
 fn open_for_reading(path: &Path) -> Result<Connection> {
+    let path = probe::existing_path(path)?;
+    let path = path.as_path();
     vet_sidecars(path)?;
     let read_only = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
     match read_only {
@@ -390,8 +390,11 @@ fn open_for_reading(path: &Path) -> Result<Connection> {
 }
 
 fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
-    let mut conn = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
-        .context("Failed to open dive-plan file")?;
+    let mut conn = Connection::open_with_flags(
+        path,
+        access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .context("Failed to open dive-plan file")?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     probe::Limits::default().run(&mut conn, check_plan_schema)?;
     Ok(conn)
@@ -925,6 +928,24 @@ mod tests {
             drop(conn);
             std::fs::write(&path, &before).unwrap();
             std::fs::write(&sidecar, &log).unwrap();
+            #[cfg(unix)]
+            {
+                let alias = dir.path().join("alias.plnx");
+                std::os::unix::fs::symlink(&path, &alias).unwrap();
+                for result in [
+                    PlnxStore::open_readonly(&alias).map(drop),
+                    PlnxStore::probe_stored_project_created_at(&alias).map(drop),
+                ] {
+                    let err = result.unwrap_err();
+                    assert!(
+                        err.is::<RefusedSchemaObject>() || err.is::<NewerSchema>(),
+                        "{err:#}"
+                    );
+                    assert_eq!(std::fs::read(&path).unwrap(), before);
+                    assert_eq!(std::fs::read(&sidecar).unwrap(), log);
+                }
+                std::fs::remove_file(alias).unwrap();
+            }
             for result in [
                 PlnxStore::open(&path).map(drop),
                 open_for_reading(&path).map(drop),
@@ -941,6 +962,18 @@ mod tests {
                 assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plan_creation_does_not_follow_dangling_symlinks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let alias = dir.path().join("alias.plnx");
+        let target = dir.path().join("target.plnx");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        assert!(PlnxStore::open(&alias).is_err());
+        assert!(!target.exists());
+        assert!(alias.is_symlink());
     }
 
     #[cfg(unix)]

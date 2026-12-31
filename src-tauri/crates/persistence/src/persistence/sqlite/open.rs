@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 
 use super::{probe, Database, SCHEMA_VERSION};
@@ -7,9 +7,7 @@ use super::{probe, Database, SCHEMA_VERSION};
 pub(super) fn vet_readonly(path: &Path) -> Result<()> {
     // Even a read-only connection can create a WAL index before its first
     // query. Refuse an incompatible WAL on a private copy first.
-    if probe::sidecar_exists(&probe::sidecar(path, "-wal"))?
-        && !probe::sidecar_exists(&probe::sidecar(path, "-shm"))?
-    {
+    if probe::sidecar_exists(&probe::sidecar(path, "-wal"))? {
         vet_writable_project(path, probe::Limits::default())?;
     }
     Ok(())
@@ -24,7 +22,59 @@ fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result<()> {
     })
 }
 
+fn check_project_schema(conn: &Connection) -> Result<()> {
+    super::check_schema(conn)?;
+    super::newer_schema::check_not_newer(conn)?;
+    Ok(())
+}
+
 impl Database {
+    pub(super) fn from_connection(conn: Connection, path: Option<&Path>) -> Result<Self> {
+        #[cfg(not(unix))]
+        let _ = path;
+        // SQLite's string path can be absent for non-UTF-8 Unix filenames.
+        #[cfg(unix)]
+        let file_identity = if let Some(path) = path {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(path)?;
+            // Confirm the name still identifies the file SQLite opened.
+            let mut moved = 0;
+            conn.file_control(
+                rusqlite::DEFAULT_NAME,
+                rusqlite::FileControl::HasMoved(&mut moved),
+            )?;
+            anyhow::ensure!(moved == 0, "database was replaced while opening");
+            Some((meta.dev(), meta.ino()))
+        } else {
+            None
+        };
+        Ok(Self {
+            conn,
+            #[cfg(unix)]
+            file_identity,
+        })
+    }
+
+    /// Closing even an unrelated descriptor for the live inode releases
+    /// SQLite's process-wide POSIX locks. Compare using stat alone.
+    pub fn is_open_file(&self, path: &Path) -> std::io::Result<bool> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = path.metadata()?;
+            Ok(self.file_identity == Some((meta.dev(), meta.ino())))
+        }
+        #[cfg(not(unix))]
+        Ok(self
+            .conn
+            .path()
+            .is_some_and(|open| super::same_file_on_disk(Path::new(open), path)))
+    }
+
+    pub fn check_live_for_save(&mut self) -> Result<()> {
+        probe::Limits::default().run(&mut self.conn, check_project_schema)
+    }
+
     /// Open or create a database at the given path
     pub fn open(path: &Path) -> Result<Self> {
         // Per-open chatter is debug-only - `open` is called for every
@@ -36,40 +86,15 @@ impl Database {
         // more robust discriminator than user_version/row-count: an existing file
         // that predates the user_version pragma (stamped 0) or that has no project
         // row yet must still be MIGRATED, not treated as fresh.
-        let file_existed = match path.symlink_metadata() {
-            Ok(meta) => {
-                anyhow::ensure!(meta.is_file(), "expected a regular file");
-                vet_writable_project(path, probe::Limits::default())?;
-                true
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-            Err(error) => return Err(error.into()),
-        };
-        use rusqlite::OpenFlags;
-        let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        if !file_existed {
-            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        let (path, flags) = probe::writable_path(path)?;
+        let file_existed = !flags.contains(OpenFlags::SQLITE_OPEN_CREATE);
+        if file_existed {
+            vet_writable_project(&path, probe::Limits::default())?;
         }
-        // SQLite checks parent components for symlinks too.
-        #[cfg(unix)]
-        let path = path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| {
-                dir.canonicalize()
-                    .map(|dir| dir.join(path.file_name().unwrap_or_default()))
-            })
-            .transpose()?
-            .unwrap_or_else(|| path.to_owned());
         let mut conn =
-            Connection::open_with_flags(path, flags).context("Failed to open database")?;
-        probe::Limits::default().run(&mut conn, |conn| {
-            super::check_schema(conn)?;
-            super::newer_schema::check_not_newer(conn)?;
-            Ok(())
-        })?;
-
-        let db = Self { conn };
+            Connection::open_with_flags(&path, flags).context("Failed to open database")?;
+        probe::Limits::default().run(&mut conn, check_project_schema)?;
+        let db = Self::from_connection(conn, Some(&path))?;
         db.enable_foreign_keys()?;
 
         let prior_version = db.get_user_version().unwrap_or(0);
@@ -109,11 +134,15 @@ impl Database {
             tracing::error!("File does not exist: {:?}", path);
             anyhow::bail!("File does not exist");
         }
-        vet_writable_project(path, probe::Limits::default())?;
+        let path = probe::existing_path(path)?;
+        vet_writable_project(&path, probe::Limits::default())?;
 
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-            .context("Failed to open database - file may not be a valid SQLite database")?;
-        Self::finish_open_existing(conn, false)
+        let conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Failed to open database - file may not be a valid SQLite database")?;
+        Self::finish_open_existing(conn, &path, false)
     }
 
     /// [`Self::open_existing`] for a file from an untrusted source, e.g. a server
@@ -139,10 +168,13 @@ impl Database {
             anyhow::bail!("File does not exist");
         }
         let expires = std::time::Instant::now() + deadline;
-        vet_writable_project(path, probe::Limits::untrusted(max_value_bytes, expires))?;
-        let mut conn =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-                .context("Failed to open database - file may not be a valid SQLite database")?;
+        let path = probe::existing_path(path)?;
+        vet_writable_project(&path, probe::Limits::untrusted(max_value_bytes, expires))?;
+        let mut conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Failed to open database - file may not be a valid SQLite database")?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)?;
@@ -153,7 +185,7 @@ impl Database {
         conn.pragma_update(None, "mmap_size", 0i64)?;
         conn.pragma_update(None, "cell_size_check", true)?;
         conn.pragma_update(None, "temp_store", "FILE")?;
-        let db = Self::finish_open_existing(conn, true)?;
+        let db = Self::finish_open_existing(conn, &path, true)?;
         // Quick-check validates page structure without materializing stored values.
         // Walk every permitted table while the connection limits are active so a
         // large dormant blob cannot enter the cache and be read later without them.
@@ -181,12 +213,14 @@ impl Database {
     /// The checks and migrations every existing-file open runs on `conn`.
     /// `untrusted` keeps the caller's hardened pragmas instead of the app's
     /// performance ones.
-    fn finish_open_existing(conn: Connection, untrusted: bool) -> Result<Self> {
-        // Before the integrity check, which would connect any virtual table (#608).
-        super::check_schema(&conn)?;
-        // Before the migrations, whose history cleanup writes into the file (#649).
-        super::newer_schema::check_not_newer(&conn)?;
-        let db = Self { conn };
+    fn finish_open_existing(mut conn: Connection, path: &Path, untrusted: bool) -> Result<Self> {
+        // Keep the download's stricter progress handler and value limit intact.
+        if untrusted {
+            check_project_schema(&conn)?;
+        } else {
+            probe::Limits::default().run(&mut conn, check_project_schema)?;
+        }
+        let db = Self::from_connection(conn, Some(path))?;
         db.enable_foreign_keys()?;
         if !untrusted {
             db.apply_load_performance_pragmas();
@@ -276,13 +310,16 @@ impl Database {
     }
 
     pub(super) fn open_schema_probe(path: &Path) -> Result<Self> {
-        anyhow::ensure!(probe::regular_file_exists(path)?, "missing SQLite file");
-        vet_readonly(path)?;
-        let mut conn =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .context("Failed to open database read-only for metadata")?;
+        let path = probe::existing_path(path)?;
+        anyhow::ensure!(probe::regular_file_exists(&path)?, "missing SQLite file");
+        vet_readonly(&path)?;
+        let mut conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Failed to open database read-only for metadata")?;
         probe::Limits::default().run(&mut conn, super::check_untrusted_schema)?;
-        Ok(Self { conn })
+        Self::from_connection(conn, Some(&path))
     }
 
     /// Refuse the file at `path` with [`super::NewerSchema`] if a newer schema
@@ -313,7 +350,18 @@ impl Database {
     /// for the recent projects list, including versions stored in the row.
     pub fn open_for_save_check(path: &Path) -> Result<Self> {
         super::newer_schema::check_header_not_newer(path)?;
-        let db = Self::open_for_metadata(path)?;
+        let db = Self::open_schema_probe(path).map_err(|error| {
+            // SQLite can report a read denial as a generic open failure.
+            if let Err(access) = probe::open_regular(path, false) {
+                if access
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied)
+                {
+                    return access;
+                }
+            }
+            error
+        })?;
         super::newer_schema::check_not_newer(&db.conn)?;
         Ok(db)
     }
@@ -348,13 +396,16 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
-        vet_writable_project(path, probe::Limits::default())?;
-        let mut conn =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
-                .context("Failed to open database read-write for metadata")?;
+        let path = probe::existing_path(path)?;
+        vet_writable_project(&path, probe::Limits::default())?;
+        let mut conn = Connection::open_with_flags(
+            &path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Failed to open database read-write for metadata")?;
         probe::Limits::default().run(&mut conn, super::check_untrusted_schema)?;
         super::newer_schema::check_not_newer(&conn)?;
-        Ok(Self { conn })
+        Self::from_connection(conn, Some(&path))
     }
 
     /// Open an existing database in read-only mode.
@@ -363,7 +414,7 @@ impl Database {
     pub fn open_readonly(path: &Path) -> Result<Self> {
         tracing::debug!("Opening database read-only at: {:?}", path);
 
-        if !probe::regular_file_exists(path)? {
+        if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
 
@@ -416,7 +467,7 @@ impl Database {
     /// Create an in-memory database (for testing)
     pub fn in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory().context("Failed to create in-memory database")?;
-        let db = Self { conn };
+        let db = Self::from_connection(conn, None)?;
         db.enable_foreign_keys()?;
         db.init_schema()?;
         db.set_user_version(SCHEMA_VERSION)?;

@@ -274,7 +274,8 @@ impl Database {
     /// Save a display setting to database
     pub fn save_display_setting(&self, key: &str, value: &str) -> Result<()> {
         self.conn.execute(
-            "INSERT OR REPLACE INTO display_settings (key, value) VALUES (?1, ?2)",
+            "INSERT INTO display_settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             params![key, value],
         )?;
         Ok(())

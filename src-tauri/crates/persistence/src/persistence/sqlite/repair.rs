@@ -409,14 +409,18 @@ impl Database {
     pub fn open_for_recovery(path: &Path) -> Result<Self> {
         tracing::info!("Opening database for recovery at: {:?}", path);
 
+        let path = probe::existing_path(path)?;
+        let path = path.as_path();
         if !probe::regular_file_exists(path)? {
             anyhow::bail!("File does not exist");
         }
         super::newer_schema::check_header_not_newer(path)?;
         super::open::vet_readonly(path)?;
-        let mut conn =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .context("Failed to open database for recovery")?;
+        let mut conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Failed to open database for recovery")?;
         // An unreadable schema is let through: SQLite reads the schema before it
         // runs any statement, so each read below fails and reports itself, and
         // nothing the file defines can run.
@@ -424,7 +428,7 @@ impl Database {
             super::newer_schema::check_not_newer(&conn)?;
         }
 
-        let db = Self { conn };
+        let db = Self::from_connection(conn, Some(path))?;
         // Skip integrity check intentionally - we know the file may be corrupt
         Ok(db)
     }
@@ -442,10 +446,13 @@ impl Database {
     pub fn attempt_repair(path: &Path) -> Result<(std::path::PathBuf, bool)> {
         tracing::info!("Attempting repair of: {:?}", path);
 
+        let (resolved, _) = probe::writable_path(path)?;
+        let path = resolved.as_path();
         super::newer_schema::check_header_not_newer(path)?;
         let original = repair_inputs(path)?;
-        let copy = PrivateCopy::new(path, probe::Limits::repair())?;
-        let (backup, ok) = copy.run(|conn| {
+        let mut copy = PrivateCopy::new(path, probe::Limits::repair())?;
+        let compacted = Self::vacuum_temp_path(&copy.path);
+        let backup = copy.run(|conn| {
             anyhow::ensure!(
                 schema_is_readable(conn)?,
                 "the file's schema cannot be read, so it is too damaged to repair"
@@ -459,10 +466,19 @@ impl Database {
             if let Err(e) = conn.execute_batch("REINDEX;") {
                 tracing::warn!(error = %e, "REINDEX failed, continuing with VACUUM");
             }
-            conn.execute_batch("VACUUM;")
-                .context("VACUUM failed - database may be too damaged to repair")?;
+            // Keep the entire rebuild on the project's filesystem.
+            conn.execute(
+                "VACUUM INTO ?1",
+                [compacted.to_str().context("invalid repair path")?],
+            )
+            .context("VACUUM failed - database may be too damaged to repair")?;
+            Ok(backup)
+        })?;
+        copy.path = compacted;
+        let ok = copy.run(|conn| {
+            super::check_untrusted_schema(conn)?;
             let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
-            Ok((backup, check == "ok"))
+            Ok(check == "ok")
         })?;
         if ok {
             anyhow::ensure!(
@@ -617,16 +633,7 @@ impl Database {
                     "the backup destination already has SQLite sidecars"
                 );
             }
-            let mut input = probe::open_regular(settled, true)?;
-            let mut options = std::fs::File::options();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                options.mode(0o600);
-            }
-            let mut output = options.write(true).create_new(true).open(&backup)?;
-            std::io::copy(&mut input, &mut output)?;
-            output.sync_all()?;
+            stage_backup(&backup, probe::open_regular(settled, true)?)?;
             return Ok(backup);
         }
         anyhow::bail!("Too many existing backups (max 100)")
@@ -692,6 +699,24 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM station_merges", [], |row| row.get(0))?;
         Ok(count as usize)
     }
+}
+
+// A partial SQLite header is enough to qualify for the recovery list.
+// Give the backup its public name only once all its pages are on disk.
+fn stage_backup(backup: &Path, mut input: impl std::io::Read) -> Result<()> {
+    let parent = backup
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut staged = tempfile::Builder::new()
+        .prefix(".stalagmight-backup-")
+        .tempfile_in(parent)?;
+    std::io::copy(&mut input, staged.as_file_mut())?;
+    staged.as_file().sync_all()?;
+    staged
+        .persist_noclobber(backup)
+        .map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Harden `conn` and refuse a schema that could run SQL the file chose
@@ -850,6 +875,25 @@ mod tests {
             std::fs::write(dir.join(name), b"SQLite format 3\0 and the rest")
                 .expect("write a test file");
         }
+    }
+
+    #[test]
+    fn interrupted_backup_never_appears_in_recovery() {
+        use std::io::Read as _;
+        struct InterruptedCopy;
+        impl std::io::Read for InterruptedCopy {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("copy failed"))
+            }
+        }
+        let dir = tempfile::tempdir().expect("directory");
+        let project = dir.path().join("synthetic.stalx");
+        let backup = project.with_extension("stalx.backup");
+        let input = super::SQLITE_HEADER.as_slice().chain(InterruptedCopy);
+        assert!(super::stage_backup(&backup, input).is_err());
+        assert!(!backup.exists());
+        assert!(Database::list_backups(&project).is_empty());
+        assert_eq!(dir.path().read_dir().expect("directory").count(), 0);
     }
 
     /// [#720] An empty file, or one that is not a SQLite database, is never

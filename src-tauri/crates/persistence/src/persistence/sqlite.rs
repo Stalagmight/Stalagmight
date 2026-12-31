@@ -544,6 +544,8 @@ fn decompress_json_capped(data: &[u8], max_bytes: u64) -> Result<String> {
 /// Database operations for projects
 pub struct Database {
     conn: Connection,
+    #[cfg(unix)]
+    file_identity: Option<(u64, u64)>,
 }
 
 mod datum_extras;

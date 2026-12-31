@@ -70,6 +70,42 @@ impl Limits {
     }
 }
 
+/// Resolve an existing alias before looking for journals. SQLite locates
+/// them beside the target, even when the caller supplied a symlink.
+pub(crate) fn existing_path(path: &Path) -> Result<PathBuf> {
+    #[cfg(unix)]
+    let path = path.canonicalize()?;
+    #[cfg(not(unix))]
+    let path = path.to_owned();
+    Ok(path)
+}
+
+/// Creation must never follow the last component, including a dangling link.
+pub(crate) fn writable_path(path: &Path) -> Result<(PathBuf, OpenFlags)> {
+    let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    match path.symlink_metadata() {
+        Ok(meta) => ensure!(meta.is_file(), "expected a regular file"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            flags |= OpenFlags::SQLITE_OPEN_CREATE;
+        }
+        Err(error) => return Err(error.into()),
+    }
+    // SQLite checks parent components for symlinks too.
+    #[cfg(unix)]
+    let path = path
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .map(|dir| {
+            dir.canonicalize()
+                .map(|dir| dir.join(path.file_name().unwrap_or_default()))
+        })
+        .transpose()?
+        .unwrap_or_else(|| path.to_owned());
+    #[cfg(not(unix))]
+    let path = path.to_owned();
+    Ok((path, flags))
+}
+
 enum DatabaseFiles {
     Missing,
     Standalone,
@@ -77,7 +113,7 @@ enum DatabaseFiles {
 }
 
 fn inspect_files(path: &Path) -> Result<DatabaseFiles> {
-    match fs::metadata(path) {
+    match fs::symlink_metadata(path) {
         Ok(meta) => ensure!(meta.is_file(), "expected a regular file"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Ok(DatabaseFiles::Missing)
@@ -139,9 +175,9 @@ pub(crate) fn open_regular(path: &Path, no_follow: bool) -> Result<File> {
     Ok(file)
 }
 
-fn copy_file(path: &Path, dest: &Path, is_sidecar: bool, limits: &mut Limits) -> Result<()> {
+fn copy_file(path: &Path, dest: &Path, limits: &mut Limits) -> Result<()> {
     limits.check_deadline()?;
-    let file = open_regular(path, is_sidecar)?;
+    let file = open_regular(path, true)?;
     // Reject sparse files before copying. Bound the read too in case the file grows.
     ensure!(
         file.metadata()?.len() <= limits.remaining,
@@ -194,7 +230,10 @@ pub(super) struct PrivateCopy {
 
 impl PrivateCopy {
     pub(super) fn run<T>(&self, check: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
-        let mut conn = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let mut conn = Connection::open_with_flags(
+            &self.path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
         let result = self.limits.run(&mut conn, check)?;
         conn.close().map_err(|(_, error)| error)?;
         Ok(result)
@@ -216,12 +255,12 @@ impl PrivateCopy {
         let copy = dir
             .path()
             .join(path.file_name().context("missing database filename")?);
-        copy_file(path, &copy, false, &mut limits)?;
+        copy_file(path, &copy, &mut limits)?;
         // The WAL index is transient. SQLite rebuilds it from the copied WAL.
         for suffix in ["-journal", "-wal"] {
             let source = sidecar(path, suffix);
             if sidecar_exists(&source)? {
-                copy_file(&source, &sidecar(&copy, suffix), true, &mut limits)?;
+                copy_file(&source, &sidecar(&copy, suffix), &mut limits)?;
             }
         }
         Ok(Self {

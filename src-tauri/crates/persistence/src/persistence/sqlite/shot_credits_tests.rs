@@ -951,9 +951,7 @@ fn a_credit_table_that_is_a_view_is_refused_at_open_and_never_fatal_to_read() {
                 .any(|c| c.downcast_ref::<RefusedSchemaObject>().is_some()),
             "{table}: {refused:#}"
         );
-        let db = Database {
-            conn: Connection::open(&path).unwrap(),
-        };
+        let db = Database::from_connection(Connection::open(&path).unwrap(), Some(&path)).unwrap();
         let loaded = db.load_project().unwrap();
         assert_eq!(
             credits_of(&loaded, id),
@@ -1097,9 +1095,7 @@ fn a_schema_expression_failing_part_way_through_the_read_degrades() {
             .any(|c| c.downcast_ref::<RefusedSchemaObject>().is_some()),
         "{refused:#}"
     );
-    let db = Database {
-        conn: Connection::open(&path).unwrap(),
-    };
+    let db = Database::from_connection(Connection::open(&path).unwrap(), Some(&path)).unwrap();
     let unreadable = shot_credits::read_credit_rows(&db.conn).unwrap_err();
     assert_eq!(
         (unreadable.table, unreadable.step),
@@ -1238,9 +1234,7 @@ fn a_trigger_named_like_a_credit_table_does_not_hide_it() {
                 .any(|c| c.downcast_ref::<RefusedSchemaObject>().is_some()),
             "{table}: {refused:#}"
         );
-        let db = Database {
-            conn: Connection::open(&path).unwrap(),
-        };
+        let db = Database::from_connection(Connection::open(&path).unwrap(), Some(&path)).unwrap();
         assert_eq!(
             credits_of(&db.load_project().unwrap(), id),
             vec![

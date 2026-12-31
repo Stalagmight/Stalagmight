@@ -176,9 +176,8 @@ fn the_migration_chain_refuses_a_newer_file_on_its_own() {
         let dir = TempDir::new().unwrap();
         let path = newer_file(&dir, "chain.stalx", claim);
         let before = bytes(&path);
-        let db = Database {
-            conn: rusqlite::Connection::open(&path).unwrap(),
-        };
+        let db = Database::from_connection(rusqlite::Connection::open(&path).unwrap(), Some(&path))
+            .unwrap();
 
         let err = db.ensure_schema_version().unwrap_err();
 

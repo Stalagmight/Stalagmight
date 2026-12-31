@@ -207,6 +207,24 @@ fn assert_rejected_without_recovery(
     log: &[u8],
     hostile: bool,
 ) {
+    #[cfg(unix)]
+    {
+        let alias = path.with_file_name("alias.stalx");
+        std::os::unix::fs::symlink(path, &alias).unwrap();
+        for open in [
+            Database::open_existing,
+            Database::open_for_metadata_recovering,
+        ] {
+            let err = open(&alias).err().unwrap();
+            assert!(
+                err.is::<RefusedSchemaObject>() || err.is::<super::NewerSchema>(),
+                "{err:#}"
+            );
+            assert_eq!(std::fs::read(path).unwrap(), before);
+            assert_eq!(std::fs::read(sidecar).unwrap(), log);
+        }
+        std::fs::remove_file(alias).unwrap();
+    }
     for result in [
         Database::open(path).map(drop),
         Database::open_existing(path).map(drop),
@@ -463,4 +481,56 @@ fn schema_limits_apply_only_during_the_probe() {
         })
         .unwrap();
     assert_eq!(conn.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap(), old);
+}
+
+#[test]
+fn an_empty_wal_index_does_not_exempt_the_wal_from_probe_limits() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let wal = path.with_extension("stalx-wal");
+    let shm = path.with_extension("stalx-shm");
+    std::fs::File::create(&wal)
+        .unwrap()
+        .set_len(2 << 30)
+        .unwrap();
+    std::fs::write(&shm, []).unwrap();
+    for open in [
+        Database::open_readonly,
+        Database::open_for_metadata,
+        Database::open_for_recovery,
+    ] {
+        let error = open(&path).err().unwrap();
+        assert!(error.to_string().contains("size limit"), "{error:#}");
+        assert_eq!(shm.metadata().unwrap().len(), 0);
+        assert_eq!(wal.metadata().unwrap().len(), 2 << 30);
+    }
+}
+
+#[test]
+fn standalone_open_limits_the_size_of_schema_sql() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    run(&path, "CREATE TABLE padding (value TEXT);
+        PRAGMA writable_schema=ON;
+        UPDATE sqlite_master SET sql='CREATE TABLE padding (' || printf('%*s', 16777216, '') || 'value TEXT)'
+          WHERE name='padding';");
+    let error = Database::open_existing(&path).err().unwrap();
+    assert!(format!("{error:#}").contains("too big"), "{error:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn live_identity_handles_non_utf8_names_and_replacement() {
+    use std::os::unix::ffi::OsStrExt as _;
+    let dir = TempDir::new().unwrap();
+    let path = dir
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"project-\xff.stalx"));
+    let db = Database::open(&path).unwrap();
+    assert!(db.is_open_file(&path).unwrap());
+    let original = dir.path().join("original.stalx");
+    std::fs::rename(&path, &original).unwrap();
+    std::fs::write(&path, []).unwrap();
+    assert!(!db.is_open_file(&path).unwrap());
+    assert!(db.is_open_file(&original).unwrap());
 }

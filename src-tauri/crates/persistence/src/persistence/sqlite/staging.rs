@@ -87,7 +87,7 @@ impl Database {
         )
         .context("Failed to open staging database")?;
         conn.execute_batch(STAGING_PRAGMAS)?;
-        let db = Self { conn };
+        let db = Self::from_connection(conn, Some(&path))?;
         db.enable_foreign_keys()?;
         db.conn.execute_batch("BEGIN")?;
         db.init_schema()?;
