@@ -36,6 +36,7 @@ vi.mock('../../utils/exitConfirm', () => ({ askExitConfirm: confirmMock }));
 const invokeIpcMock = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({ invokeIpc: invokeIpcMock, getErrorMessage: String }));
 
+import { autosaveFailureMessage } from '../../utils/saveFeedback';
 import { useBeforeUnload } from '../useBeforeUnload';
 import QuitWaitDialog from '../../components/Dialogs/QuitWaitDialog';
 import { resetQuitConfirmationForTests, requestUpdateRestart, resetUpdateRestartForTests } from '../../utils/quit';
@@ -227,17 +228,23 @@ describe('quit after in-flight work', () => {
     expect(guard).not.toHaveBeenCalled();
   });
 
-  it('Quit now does not quit when the local save fails, and says why', async () => {
+  it.each([
+    'Synthetic disk failure',
+    'SAVE_WOULD_LOSE_DATA: Unknown project tables',
+    'FS_PERMISSION_DENIED: denied',
+  ])('Quit now stays open and explains the failed local save for %s', async (error) => {
     useProjectStore.setState({
       project: { file_path: '/synthetic/cache/project.stalx' } as never,
       isDirty: true,
-      saveProject: vi.fn(async () => ({ success: false, error: 'Synthetic disk failure' })) as never,
+      saveProject: vi.fn(async () => ({ success: false, error })) as never,
     });
     useSpeleoNetworkStore.getState().begin('exclusive');
     await act(closeRequested);
     await userEvent.click(screen.getByTestId('quit-wait-force'));
     await userEvent.click(screen.getByTestId('quit-wait-force-confirm'));
-    expect(await screen.findByTestId('quit-wait-error')).toHaveTextContent('Synthetic disk failure');
+    const message = await screen.findByTestId('quit-wait-error');
+    expect(message).toHaveTextContent(autosaveFailureMessage(error));
+    expect(message).not.toHaveTextContent(/SAVE_WOULD_LOSE_DATA:|FS_/);
     expect(destroyMock).not.toHaveBeenCalled();
     expect(invokeIpcMock).not.toHaveBeenCalledWith('arm_forced_exit', undefined, expect.anything());
   });

@@ -135,6 +135,8 @@ pub struct AppState {
     /// available to identify pending edits while the database is closed.
     /// This is a leaf lock. Take no other locks while holding it.
     pub(super) bound_speleo_link: Mutex<Option<crate::models::SpeleoLink>>,
+    /// Keep older-revision confirmation available while the database is closed.
+    pub(super) bound_unwound_from: Mutex<Option<String>>,
     /// In-memory display settings cache (used when no DB is open, e.g., new unsaved project)
     pub(super) display_settings_cache: Mutex<HashMap<String, String>>,
     pub(super) display_settings_gen: AtomicU64,
@@ -293,6 +295,7 @@ impl AppState {
             speleodb: Mutex::new(super::speleodb::SpeleoDbSession::default()),
             // Nothing open: unmanaged, so editing never waits on a lock (#191).
             bound_speleo_link: Mutex::default(),
+            bound_unwound_from: Mutex::default(),
             disk_modified_at: Mutex::default(),
             pending_publish: Mutex::default(),
             display_settings_cache: Mutex::new(HashMap::new()),

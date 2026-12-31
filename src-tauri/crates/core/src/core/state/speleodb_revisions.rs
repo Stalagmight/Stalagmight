@@ -273,16 +273,27 @@ impl AppState {
         if self.disconnected_forward_edit() {
             return None;
         }
-        self.database
+        let guard = self
+            .database
             .lock()
-            .ok()
-            .and_then(|guard| {
-                guard
-                    .as_ref()
-                    .map(crate::persistence::Database::load_speleo_undo_chain)
-            })?
-            .ok()
-            .flatten()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(db) = guard.as_ref() {
+            if let Ok(sha) = db.load_speleo_undo_chain() {
+                self.cache_unwound_from(sha.clone());
+                return sha;
+            }
+        }
+        self.bound_unwound_from
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn cache_unwound_from(&self, sha: Option<String>) {
+        *self
+            .bound_unwound_from
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = sha;
     }
 
     /// [#303] Record (or clear) that watermark.
@@ -377,8 +388,10 @@ impl AppState {
                     purpose = "record the Unwind chain position (#303)",
                     "could not persist the undo chain pointer; the next Unwind will restart from BASE"
                 );
+                return;
             }
         }
+        self.cache_unwound_from(sha.map(str::to_owned));
     }
 
     /// [#303] Which revision the next Unwind would load: the commit the working copy already

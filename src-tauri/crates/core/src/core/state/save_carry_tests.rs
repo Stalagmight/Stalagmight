@@ -1420,7 +1420,7 @@ fn publish_and_merge_never_replace_a_competing_file_or_touch_its_journals() {
             state.save_project_at_generation(
                 Some(output.clone()),
                 Some(state.speleodb_session_generation()),
-                true,
+                Some(&link()),
             )
         } else {
             let second = dir.path().join("second.stalx");
@@ -1702,4 +1702,97 @@ fn protected_install_checks_the_current_disk_file_even_when_a_clean_handle_is_op
             assert_eq!(std::fs::read(&dest).unwrap(), before);
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn save_probes_leave_sqlite_process_locks_intact() {
+    const CHILD_PATH: &str = "STALAGMIGHT_TEST_RESERVED_LOCK_PATH";
+    if let Some(path) = std::env::var_os(CHILD_PATH) {
+        let other = rusqlite::Connection::open(path).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let err = other.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+        assert_eq!(
+            err.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        return;
+    }
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    let state = open(&path);
+    // Keep the original inode addressable after the staged replacement.
+    let original = dir.path().join("original.stalx");
+    std::fs::hard_link(&path, &original).unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("--exact")
+        .arg(std::thread::current().name().unwrap())
+        .env(CHILD_PATH, original)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}"
+    );
+    writer.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn a_concurrent_link_refresh_suggests_retrying_the_managed_save() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let state = open(&linked_file(&dir));
+    super::project_io::before_replace::inject(|path| {
+        alter(
+            path,
+            "UPDATE speleo_link SET last_verify_at='2026-01-01T00:00:00Z'",
+        );
+    });
+    let result = state.save_project(None);
+    assert_refused(&result, "Try saving again");
+    assert!(!result.error.unwrap().contains("Save As"));
+    assert!(state.save_project(None).success);
+}
+
+#[test]
+fn failed_reopen_keeps_unwind_visible_and_guards_push_and_done() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    let state = open(&path);
+    assert!(rename_section(&state, "History").success);
+    state.speleodb_set_unwound_from(Some("older"));
+    state.database.lock().unwrap().take();
+    assert!(state.undo().success);
+    assert!(state.disconnected_edit_at().is_some());
+    super::project_io::FAIL_NEXT_REOPEN.set(true);
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    assert!(state.disconnected_edit_at().is_none());
+    assert!(state.database.lock().unwrap().is_none());
+    let status = state.speleodb_link_status().unwrap();
+    assert!(status.unwound && status.has_unpushed_edits);
+    for error in [
+        state.speleodb_push_only(None).unwrap_err(),
+        state.speleodb_done(None).unwrap_err(),
+    ] {
+        assert!(
+            error
+                .message
+                .contains("older unwound revision must be confirmed"),
+            "{error:?}"
+        );
+    }
+    assert!(state.database.lock().unwrap().is_none());
+    assert!(rename_section(&state, "Forward edit").success);
+    assert!(!state.speleodb_link_status().unwrap().unwound);
+    assert!(state.close_project().success);
+    assert!(state.speleodb_unwound_from().is_none());
 }

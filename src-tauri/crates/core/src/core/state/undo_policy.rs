@@ -91,6 +91,7 @@ impl AppState {
         let now = chrono::Utc::now().to_rfc3339();
         db.set_speleo_undo_mode_and_mark_forward_edit(mode, &now)
             .map_err(|e| super::speleodb::local_dto(SpeleoDbError::Io(e.to_string())))?;
+        self.cache_unwound_from(None);
         drop(db_guard);
         drop(project_guard);
         self.sync_undo_depth_limit();

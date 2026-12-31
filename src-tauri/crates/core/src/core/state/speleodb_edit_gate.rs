@@ -188,6 +188,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.speleodb_commit_open_gate(&mut session, link, None);
+        self.cache_unwound_from(None);
     }
 
     /// OPEN the edit gate: bind the signed-in account's claim on `project_id` to the

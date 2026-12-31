@@ -1322,18 +1322,29 @@ impl AppState {
         // they veto the silent close/quit/switch one, because unlink deletes the link
         // row - a lock kept back here could never be released from this project
         // again, and the user has said outright that the managed copy is abandoned.
+        let _lock_ops = self.speleodb_lock_ops_guard();
+        let generation = self.speleodb_session_generation();
         self.speleodb_release_held_lock_abandoning();
+        let _project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.speleodb_session_generation() != generation {
+            return Err(local_dto(SpeleoDbError::SessionMoved));
+        }
         {
             let db_guard = self
                 .database
                 .lock()
                 .map_err(|_| local_dto(SpeleoDbError::Io("database lock poisoned".to_owned())))?;
-            let db = db_guard
-                .as_ref()
-                .ok_or_else(|| local_dto(SpeleoDbError::NoRemoteProject))?;
-            db.save_speleo_link(None)
-                .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
+            if let Some(db) = db_guard.as_ref() {
+                db.save_speleo_link(None)
+                    .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
+            } else if self.unmatched_bound_link(None).is_none() {
+                return Err(local_dto(SpeleoDbError::NoRemoteProject));
+            }
         }
+        self.clear_disconnected_edits();
         // No link, no lock to edit under: the project is unmanaged now, and an
         // unmanaged project is always editable (`speleodb_edit_gate`).
         self.speleodb_set_open_gate(None);

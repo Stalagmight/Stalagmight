@@ -908,7 +908,7 @@ impl AppState {
         // Flush in-memory state before taking the native SQLite snapshot.
         // save_project also heals duplicate shot UUIDs and non-finite geometry,
         // so the upload carries the same normalized data as the local file.
-        let save = self.save_project_at_generation(None, Some(generation), false);
+        let save = self.save_project_at_generation(None, Some(generation), None);
         if !save.success {
             let reason = crate::core::loading::save_error_message(save.error.as_deref());
             return Err(local_dto(SpeleoDbError::Io(format!(

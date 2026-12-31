@@ -455,15 +455,16 @@ impl AppState {
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
-        self.save_project_at_generation(path, None, false)
+        self.save_project_at_generation(path, None, None)
     }
 
     pub(super) fn save_project_at_generation(
         &self,
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
-        allow_cache_slot: bool,
+        publish_link: Option<&crate::models::SpeleoLink>,
     ) -> CommandResult {
+        let allow_cache_slot = publish_link.is_some();
         let Ok(mut proj_guard) = self.project.lock() else {
             return CommandResult::failure("Failed to lock project".to_string());
         };
@@ -644,7 +645,13 @@ impl AppState {
         }
         // A live handle may still point at an inode another program replaced.
         if replaces_own_file {
-            if let Err(error) = verify_overwrite(project, &save_path, deferred) {
+            let mut database = self
+                .database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) =
+                verify_overwrite(project, &save_path, deferred, database.as_mut(), |_| Ok(()))
+            {
                 return overwrite_failure(&save_path, &error);
             }
         }
@@ -681,6 +688,13 @@ impl AppState {
             }
             Err(reason) => return would_lose_data(&save_path, &reason, SAVE_AS_REMEDY),
         };
+        if allow_cache_slot
+            && (source_link.is_some() || rescue_reason.is_some() || replaces_own_file)
+        {
+            return CommandResult::failure(
+                "The publish source is no longer a local project".to_owned(),
+            );
+        }
         if replaces_own_file && !unknown_tables.is_empty() {
             return would_lose_data(
                 &save_path,
@@ -956,6 +970,7 @@ impl AppState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match db_guard.as_ref() {
                 Some(db) => db.load_speleo_undo_chain().and_then(|chain| {
+                    self.cache_unwound_from(chain.clone());
                     db.load_speleo_undo_watermark()
                         .map(|watermark| (chain, watermark))
                 }),
@@ -983,7 +998,7 @@ impl AppState {
         let mut carried = CarriedRows {
             display_settings: &display_settings,
             resolved_warnings: &resolved_warnings,
-            speleo_link: speleo_link.as_ref().filter(|_| !copy_only),
+            speleo_link: publish_link.or(speleo_link.as_ref().filter(|_| !copy_only)),
             speleo_undo_chain: speleo_undo_chain
                 .as_deref()
                 .filter(|_| !self.disconnected_forward_edit()),
@@ -1032,7 +1047,7 @@ impl AppState {
             // place, list the copy, and report it via `unlinked_copy_path` -
             // deliberately NOT `saved_path`, which the frontend treats as "the
             // open project now lives here".
-            if let Err(e) = install_save(temp_path, &save_path, allow_cache_slot) {
+            if let Err(e) = install_save(temp_path, &save_path, false) {
                 tracing::error!(
                     error = %e,
                     purpose = "write a detached unlinked copy",
@@ -1068,7 +1083,7 @@ impl AppState {
         }
         // Keep database-backed edits out of the interval between checking
         // the staged snapshot and retiring the live handle for the rename.
-        let closed_open_db = {
+        let reopened = {
             let mut database = self
                 .database
                 .lock()
@@ -1082,15 +1097,17 @@ impl AppState {
                 );
             }
             if replaces_own_file {
-                if let Err(error) = verify_before_replace(
-                    project,
-                    &save_path,
-                    deferred,
-                    &source_warnings,
-                    source_link.as_ref(),
-                    fallback,
-                    self.disk_modified_at(),
-                ) {
+                if let Err(error) =
+                    verify_overwrite(project, &save_path, deferred, database.as_mut(), |db| {
+                        verify_before_replace(
+                            db,
+                            &source_warnings,
+                            source_link.as_ref(),
+                            fallback,
+                            self.disk_modified_at(),
+                        )
+                    })
+                {
                     return overwrite_failure(&save_path, &error);
                 }
             }
@@ -1108,44 +1125,28 @@ impl AppState {
                     *bound = Some(link.clone());
                 }
             }
-            // Windows requires closing the destination handle before rename.
-            database.take().is_some()
-        };
-
-        // Atomically rename temp file to final destination
-        // This is safe: if rename fails, original file is untouched
-        if let Err(e) = install_save(temp_path, &save_path, allow_cache_slot) {
-            // The destination is untouched. If we just closed our live
-            // connection, reopen the previously-open project so undo
-            // persistence and the other DB-backed actions keep working. If that
-            // fails too, the next save reconnects before it reads anything.
-            if closed_open_db {
-                if let Err(reason) = self.reconnect_to_own_file(project) {
-                    tracing::warn!(%reason, "Could not reconnect after a failed save");
+            if let Some(link) = publish_link {
+                // Keep the source handle and session intact until the linked
+                // cache is open. Display writes wait for this decision too.
+                let db = match install_publish(temp_path, &save_path, link) {
+                    Ok(db) => db,
+                    Err(error) => {
+                        return save_failure("Failed to relocate project", &save_path, &error)
+                    }
+                };
+                self.speleodb_set_open_gate(Some(link));
+                database.take();
+                Some(db)
+            } else {
+                // Windows requires closing the destination handle before rename.
+                let closed = database.take().is_some();
+                drop(database);
+                if let Err(error) = install_save(temp_path, &save_path, false) {
+                    return self.failed_install(project, &save_path, closed, &error);
                 }
+                None
             }
-            tracing::error!(
-                error = %e,
-                purpose = "persist edits safely",
-                "Failed to rename temp file to final destination"
-            );
-            let mut result = save_failure("Failed to finalize save", &save_path, &e);
-            if closed_open_db
-                && self
-                    .database
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_none()
-            {
-                result.warnings.push(crate::core::ValidationWarning {
-                    code: "DATABASE_NOT_REOPENED".to_owned(),
-                    message: "The project database could not be reopened after the failed save."
-                        .to_owned(),
-                    severity: crate::core::WarningSeverity::Warning,
-                });
-            }
-            return result;
-        }
+        };
 
         // The `.stalx` is now written, so the initial save is no longer deferred.
         // Set this BEFORE the reopen below: that path returns early on failure, and
@@ -1157,6 +1158,7 @@ impl AppState {
         // between. The detached-copy branch above returns before this: the
         // session's own file did not receive them.
         self.clear_pending_ignores();
+        self.cache_unwound_from(carried.speleo_undo_chain.map(str::to_owned));
         self.clear_disconnected_edits();
         self.record_disk_modified_at(Some(project.modified_at));
         project.file_path = Some(save_path.clone());
@@ -1178,7 +1180,7 @@ impl AppState {
         Self::warn_history_dropped(&mut result, history_dropped);
         Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
         warn_if_tables_dropped(&mut result);
-        match reopen_saved_file(&save_path) {
+        match reopened.map_or_else(|| reopen_saved_file(&save_path, Database::open), Ok) {
             Ok(db) => self.reopen_after_save(db, &display_settings),
             Err(error) => {
                 tracing::error!(%error, "Could not reopen the saved project");
@@ -1193,6 +1195,37 @@ impl AppState {
         self.invalidate_adjusted_cache();
         self.note_recent_project(&save_path);
         tracing::info!(path = ?save_path, "Project saved successfully");
+        result
+    }
+
+    fn failed_install(
+        &self,
+        project: &Project,
+        path: &Path,
+        closed: bool,
+        error: &anyhow::Error,
+    ) -> CommandResult {
+        let mut result = save_failure("Failed to finalize save", path, error);
+        // An unsuccessful rename leaves the original in place. Restore the
+        // live handle so undo persistence and display writes can continue.
+        if closed {
+            if let Err(reason) = self.reconnect_to_own_file(project) {
+                tracing::warn!(%reason, "Could not reconnect after a failed save");
+            }
+            if self
+                .database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none()
+            {
+                result.warnings.push(crate::core::ValidationWarning {
+                    code: "DATABASE_NOT_REOPENED".to_owned(),
+                    message: "The project database could not be reopened after the failed save."
+                        .to_owned(),
+                    severity: crate::core::WarningSeverity::Warning,
+                });
+            }
+        }
         result
     }
 
@@ -1235,23 +1268,27 @@ impl AppState {
         let Some(own) = project.file_path.as_deref() else {
             return Ok(());
         };
-        let Some(probe) = probe_own_file(project, own)? else {
+        let found = probe_own_file(project, own, None, |probe| {
+            self.verify_bound_link(
+                probe
+                    .load_speleo_link()
+                    .map_err(unreadable_project)?
+                    .as_ref(),
+            )
+        })?;
+        if !found {
             anyhow::ensure!(
                 self.unmatched_bound_link(None).is_none() && !is_cache_slot(own),
                 "the managed SpeleoDB file is missing"
             );
             return Ok(());
-        };
-        self.verify_bound_link(
-            probe
-                .load_speleo_link()
-                .map_err(unreadable_project)?
-                .as_ref(),
-        )?;
-        drop(probe);
+        }
         let db = Database::open_existing(own).map_err(unreadable_project)?;
         if db.load_project_created_at().map_err(unreadable_project)? != project.created_at {
             anyhow::bail!("a different project is stored there now");
+        }
+        if let Ok(chain) = db.load_speleo_undo_chain() {
+            self.cache_unwound_from(chain);
         }
         *database = Some(db);
         Ok(())
@@ -1692,7 +1729,12 @@ fn overwrite_failure(path: &Path, error: &anyhow::Error) -> CommandResult {
     {
         return save_failure("Failed to access save destination", path, error);
     }
-    would_lose_data(path, &error.to_string(), SAVE_AS_REMEDY)
+    let remedy = if error.is::<LinkRefreshed>() {
+        ""
+    } else {
+        SAVE_AS_REMEDY
+    };
+    would_lose_data(path, &error.to_string(), remedy)
 }
 
 fn unreadable_project(error: anyhow::Error) -> anyhow::Error {
@@ -1717,50 +1759,61 @@ fn read_unknown_tables(db: &Database) -> Result<Vec<String>, String> {
     })
 }
 
-/// Only a missing file is safe to recreate without verifying its identity.
-pub(super) fn probe_own_file(project: &Project, path: &Path) -> anyhow::Result<Option<Database>> {
+/// Run the check on the live connection if it owns this inode. Only a
+/// missing file is safe to recreate without verifying its identity.
+pub(super) fn probe_own_file(
+    project: &Project,
+    path: &Path,
+    live: Option<&mut Database>,
+    verify: impl FnOnce(&Database) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
     match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(unreadable_project(e.into())),
         Ok(meta) if !meta.is_file() => {
             anyhow::bail!("the destination is not a regular file")
         }
         Ok(_) => {}
     }
-    let db = Database::open_for_save_check(path).map_err(|error| {
-        // SQLite can report a read denial as a generic open failure.
-        if let Err(access) = std::fs::File::open(path) {
-            if access.kind() == std::io::ErrorKind::PermissionDenied {
-                return unreadable_project(access.into());
-            }
+    let probe;
+    let db = match live {
+        Some(db) if db.is_open_file(path)? => {
+            db.check_live_for_save().map_err(unreadable_project)?;
+            db
         }
-        unreadable_project(error)
-    })?;
+        _ => {
+            probe = Database::open_for_save_check(path).map_err(unreadable_project)?;
+            &probe
+        }
+    };
     if db.load_project_created_at().map_err(unreadable_project)? != project.created_at {
         anyhow::bail!("a different project is stored there now");
     }
-    Ok(Some(db))
+    verify(db)?;
+    Ok(true)
 }
 
 fn verify_overwrite(
     project: &Project,
     path: &Path,
     deferred: bool,
-) -> anyhow::Result<Option<Database>> {
+    live: Option<&mut Database>,
+    verify: impl FnOnce(&Database) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     // The Android file picker reserves a new document with an empty file.
     if deferred
         && path
             .metadata()
             .is_ok_and(|meta| meta.is_file() && meta.len() == 0)
     {
-        return Ok(None);
+        return Ok(());
     }
-    let db = probe_own_file(project, path)?;
-    if let Some(db) = &db {
+    probe_own_file(project, path, live, |db| {
         let unknown = read_unknown_tables(db).map_err(anyhow::Error::msg)?;
         anyhow::ensure!(unknown.is_empty(), "{}", describe_unknown_tables(&unknown));
-    }
-    Ok(db)
+        verify(db)
+    })?;
+    Ok(())
 }
 
 /// A rescue copy cannot be placed in a managed slot, even when the source
@@ -1793,44 +1846,108 @@ fn is_cache_slot(path: &Path) -> bool {
             })
 }
 
+#[derive(Debug)]
+struct LinkRefreshed;
+
+impl std::fmt::Display for LinkRefreshed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the SpeleoDB link changed while saving. Try saving again")
+    }
+}
+
+impl std::error::Error for LinkRefreshed {}
+
 fn verify_before_replace(
-    project: &Project,
-    path: &Path,
-    deferred: bool,
+    db: &Database,
     warnings: &[crate::persistence::ResolvedWarning],
     link: Option<&crate::models::SpeleoLink>,
     fallback: chrono::DateTime<chrono::Utc>,
     disk_modified_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> anyhow::Result<()> {
-    if let Some(db) = verify_overwrite(project, path, deferred)? {
-        if let Some(stamp) = disk_modified_at {
-            anyhow::ensure!(
-                db.load_project_modified_at().map_err(unreadable_project)? == stamp,
-                "another save changed the project on disk since it was opened"
-            );
+    if let Some(stamp) = disk_modified_at {
+        anyhow::ensure!(
+            db.load_project_modified_at().map_err(unreadable_project)? == stamp,
+            "another save changed the project on disk since it was opened"
+        );
+    }
+    let current = db
+        .load_resolved_warnings_for_save(fallback)
+        .map_err(unreadable_project)?;
+    anyhow::ensure!(
+        current == warnings,
+        "the ignored warnings changed while saving. Try saving again"
+    );
+    let current = db.load_speleo_link().map_err(unreadable_project)?;
+    if current.as_ref() != link {
+        if current.as_ref().zip(link).is_some_and(|(new, old)| {
+            new.endpoint == old.endpoint
+                && new.project_id == old.project_id
+                && new.base_commit_sha == old.base_commit_sha
+        }) {
+            return Err(LinkRefreshed.into());
         }
-        let current = db
-            .load_resolved_warnings_for_save(fallback)
-            .map_err(unreadable_project)?;
-        anyhow::ensure!(
-            current == warnings,
-            "the ignored warnings changed while saving. Try saving again"
-        );
-        let current = db.load_speleo_link().map_err(unreadable_project)?;
-        anyhow::ensure!(
-            current.as_ref() == link,
-            "the SpeleoDB link changed while saving"
-        );
+        anyhow::bail!("the SpeleoDB link changed while saving");
     }
     Ok(())
 }
 
-fn reopen_saved_file(path: &Path) -> anyhow::Result<Database> {
+fn install_publish(
+    staged: tempfile::TempPath,
+    dest: &Path,
+    link: &crate::models::SpeleoLink,
+) -> anyhow::Result<Database> {
+    let original = staged.metadata()?;
+    install_save(staged, dest, true)?;
+    let db = match reopen_saved_file(dest, Database::open_existing) {
+        Ok(db) => db,
+        Err(error) => {
+            // Leave a competing file alone. Only our own unchanged install
+            // can be removed to free the new slot for another attempt.
+            if dest
+                .symlink_metadata()
+                .is_ok_and(|current| same_install(&original, &current))
+            {
+                std::fs::remove_file(dest)?;
+                super::speleodb_cache_install::sync_cache_directory(dest);
+            }
+            return Err(error.context("could not reopen the published cache"));
+        }
+    };
+    anyhow::ensure!(
+        db.load_speleo_link()?.as_ref() == Some(link),
+        "the published cache link changed"
+    );
+    Ok(db)
+}
+
+fn same_install(staged: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if staged.dev() != current.dev() || staged.ino() != current.ino() {
+            return false;
+        }
+    }
+    #[cfg(not(unix))]
+    if staged.created().ok() != current.created().ok() {
+        return false;
+    }
+    current.is_file()
+        && staged.len() == current.len()
+        && staged
+            .modified()
+            .is_ok_and(|time| current.modified().ok() == Some(time))
+}
+
+fn reopen_saved_file(
+    path: &Path,
+    open: fn(&Path) -> anyhow::Result<Database>,
+) -> anyhow::Result<Database> {
     #[cfg(test)]
     if FAIL_NEXT_REOPEN.take() {
         anyhow::bail!("injected reopen failure");
     }
-    Database::open(path)
+    open(path)
 }
 
 #[cfg(test)]

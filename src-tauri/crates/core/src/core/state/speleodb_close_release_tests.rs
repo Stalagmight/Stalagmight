@@ -510,3 +510,33 @@ fn an_unreadable_session_refuses_the_close_but_still_lets_the_user_keep_the_lock
         "Close and keep the lock closes"
     );
 }
+
+#[test]
+fn unlink_after_a_disconnected_rescue_releases_the_bound_project() {
+    let _config = crate::test_helpers::isolated_config();
+    let temp = tempfile::TempDir::new().expect("temp");
+    let (server, seen, _) = scripted(|line, _| {
+        if is_release(line) {
+            project(None)
+        } else {
+            project(Some(ME))
+        }
+    });
+    let (state, path) = editing(temp.path(), &server, true);
+    state.speleodb_set_unwound_from(Some("older"));
+    state.database.lock().expect("database").take();
+    std::fs::remove_file(&path).expect("missing managed file");
+    let copy = temp.path().join("rescue.stalx");
+    let saved = state.save_project(Some(copy.clone()));
+    assert_eq!(saved.unlinked_copy_path.as_deref(), copy.to_str());
+    assert!(state.speleodb_holds_claim(ID));
+    state.speleodb_unlink().expect("detach after rescue");
+    assert_eq!(seen.lock().expect("requests").releases(), 1);
+    assert!(!state.speleodb_holds_claim(ID));
+    assert!(state.speleodb_open_link().is_err());
+    assert!(state.speleodb_unwound_from().is_none());
+    assert!(state.edit_enabled());
+    assert!(!path.exists());
+    assert!(state.open_project(copy).success);
+    assert!(!state.speleodb_link_status().expect("status").is_remote);
+}

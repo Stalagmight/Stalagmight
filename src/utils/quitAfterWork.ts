@@ -37,6 +37,7 @@ import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
 import { invokeIpc } from './ipc';
 import { abandonUpdateRestart, performQuit, quitApp } from './quit';
+import { autosaveFailureMessage } from './saveFeedback';
 import { saveOpenProjectLocally } from './saveOpenProjectLocally';
 import { useSpeleoExitPrompt } from './speleoExit';
 import { useReleaseFailurePrompt } from './speleoReleaseFailure';
@@ -217,7 +218,10 @@ export async function forceQuitNow(): Promise<void> {
   if (useProjectStore.getState().isDirty) {
     const saved = await saveOpenProjectLocally();
     if (!saved?.success) {
-      useQuitWait.setState({ step: 'force', error: saved?.error ?? i18n.t('quitWait.saveFailed') });
+      useQuitWait.setState({
+        step: 'force',
+        error: saved?.error ? autosaveFailureMessage(saved.error) : i18n.t('quitWait.saveFailed'),
+      });
       watchUntilDrained();
       return;
     }

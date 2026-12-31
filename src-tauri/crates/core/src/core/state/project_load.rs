@@ -391,10 +391,14 @@ impl AppState {
         // only ever describe the project in the slot. Unconditional, so a clean load
         // clears the previous project's verdict.
         self.set_history_discarded(history_discarded);
-        *self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(db);
+        {
+            let mut database = self
+                .database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.cache_unwound_from(db.load_speleo_undo_chain().ok().flatten());
+            *database = Some(db);
+        }
         // Opened an existing project from disk - its initial save is not deferred.
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1073,10 +1077,14 @@ impl AppState {
         self.set_history_discarded(history_discarded);
 
         // Commit 2: Database handle mutation
-        *self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(db);
+        {
+            let mut database = self
+                .database
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.cache_unwound_from(db.load_speleo_undo_chain().ok().flatten());
+            *database = Some(db);
+        }
         // Loaded an existing project from disk - its initial save is not deferred.
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
