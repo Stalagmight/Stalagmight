@@ -22,7 +22,7 @@ use super::legacy_copy::{is_absent, PrivateCopy};
 use super::legacy_settle::{self, sidecars_absent, ALL_SIDECARS};
 use super::recovery::RefusedSchemaObject;
 use super::schema_verdict::{bound, SchemaVerdict};
-use super::stalx_v2::{read_capped, write_atomic, Guard};
+use super::stalx_v2::{read_capped, sync_parent, write_atomic, Fingerprint, Guard};
 
 /// `.plnx` file/table schema version (distinct from the payload schema version).
 const PLNX_SCHEMA_VERSION: i32 = 1;
@@ -74,6 +74,33 @@ pub struct PlnxRow {
 
 pub struct PlnxStore {
     conn: Connection,
+}
+
+/// A committed plan migration whose matching survey is still being saved.
+/// The synced original is on the same volume so rollback needs no new space.
+#[must_use = "roll back the plans if the survey save fails"]
+pub struct PlanUpgrade {
+    path: PathBuf,
+    original: tempfile::TempPath,
+    installed: Fingerprint,
+    pub rewritten: usize,
+}
+
+impl PlanUpgrade {
+    pub fn rollback(self) -> Result<()> {
+        let original = self.original.keep()?;
+        let restore = || -> Result<()> {
+            anyhow::ensure!(
+                Fingerprint::matches_path_nofollow(&self.path, &self.installed)?
+                    && sidecars_absent(&self.path),
+                "The dive-plan file changed during save"
+            );
+            std::fs::rename(&original, &self.path)?;
+            sync_parent(&self.path);
+            Ok(())
+        };
+        restore().with_context(|| format!("The original dive plans are in {}", original.display()))
+    }
 }
 
 impl PlnxStore {
@@ -219,6 +246,17 @@ impl PlnxStore {
             })
     }
 
+    /// Only plans verified to belong to the restored project may be moved.
+    /// A foreign or unidentifiable file stays in place.
+    pub fn check_live_plans(
+        path: &Path,
+        owner: &str,
+        check_plan: impl Fn(&str) -> Result<()>,
+    ) -> Option<Result<()>> {
+        let vetted = Vetted::open(path).ok()?;
+        (vetted.owner().ok()?.as_deref() == Some(owner)).then(|| vetted.check_plans(check_plan))
+    }
+
     /// Restore a standalone plan backup without consuming it. Check ownership
     /// on the exact bytes being installed and never inherit a stray sidecar.
     pub fn restore_backup(
@@ -237,18 +275,7 @@ impl PlnxStore {
                     && vetted.owner()?.as_deref() == Some(owner),
                 "The dive-plan backup changed during restore"
             );
-            let started = Instant::now();
-            let mut query = vetted
-                .conn
-                .prepare("SELECT snapshot_json FROM dive_plans")?;
-            let mut rows = query.query([])?;
-            while let Some(row) = rows.next()? {
-                check_plan(row.get_ref(0)?.as_str()?)?;
-                anyhow::ensure!(
-                    started.elapsed() < DEADLINE,
-                    "Checking dive plans took too long"
-                );
-            }
+            vetted.check_plans(check_plan)?;
         }
         let bytes = read_capped(&copy.path(), MAX_PLNX_FILE_BYTES)?;
         anyhow::ensure!(
@@ -357,6 +384,51 @@ impl PlnxStore {
             "Listing dive plans took too long"
         );
         Ok(plans)
+    }
+
+    /// Reanchor a private copy and keep the original until the survey write succeeds.
+    /// Ownership is checked again on the exact bytes being migrated.
+    pub fn upgrade_for_save(
+        path: &Path,
+        owner: &str,
+        schema_version: i32,
+        upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
+    ) -> Result<Option<PlanUpgrade>> {
+        // Let SQLite recover any committed work under its own locks before
+        // replacing the database. Never replace a file with active sidecars.
+        if !stands_alone(path)? {
+            drop(Self::open(path)?);
+        }
+        let copy = PrivateCopy::of_plans(path, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
+        let staged = copy.path();
+        anyhow::ensure!(
+            copy.snapshot_sidecars().next().is_none()
+                && Vetted::open(&staged)?.owner()?.as_deref() == Some(owner),
+            "The dive-plan file changed before the upgrade"
+        );
+        let original = super::recovery::stage_backup(path, std::fs::File::open(&staged)?, true)?;
+        let rewritten = Self::open_live(&staged)?.upgrade_each_plan(schema_version, upgrade)?;
+        if rewritten == 0 {
+            return Ok(None);
+        }
+        anyhow::ensure!(
+            stands_alone(&staged)?,
+            "The dive-plan upgrade is incomplete"
+        );
+        let installed = Fingerprint::hash_file(&staged, MAX_PLNX_FILE_BYTES)?;
+        let replacement = super::recovery::stage_backup(path, std::fs::File::open(&staged)?, true)?;
+        anyhow::ensure!(
+            copy.source_unchanged(),
+            "The dive-plan file changed during save"
+        );
+        replacement.persist(path)?;
+        sync_parent(path);
+        Ok(Some(PlanUpgrade {
+            path: path.to_path_buf(),
+            original,
+            installed,
+            rewritten,
+        }))
     }
 
     /// Migrate snapshots in one transaction, independent of the UI listing budget.
@@ -560,6 +632,26 @@ impl Vetted {
             return Ok(None);
         }
         read_owner(&self.conn)
+    }
+
+    fn check_plans(&self, check_plan: impl Fn(&str) -> Result<()>) -> Result<()> {
+        let started = Instant::now();
+        let mut query = self.conn.prepare("SELECT snapshot_json FROM dive_plans")?;
+        let mut rows = query.query([])?;
+        let mut count = 0;
+        while let Some(row) = rows.next()? {
+            anyhow::ensure!(
+                count < MAX_LIST_ROWS,
+                "Too many dive plans (limit {MAX_LIST_ROWS})"
+            );
+            count += 1;
+            check_plan(row.get_ref(0)?.as_str()?)?;
+            anyhow::ensure!(
+                started.elapsed() < DEADLINE,
+                "Checking dive plans took too long"
+            );
+        }
+        Ok(())
     }
 
     fn can_move(&self, owner: &str) -> Result<bool> {
@@ -892,6 +984,35 @@ mod tests {
             .unwrap();
         let error = store.list().err().unwrap();
         assert!(error.to_string().contains("Too many dive plans"), "{error}");
+    }
+
+    #[test]
+    fn restoring_a_backup_refuses_the_first_row_beyond_the_listing_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cave.plnx");
+        let backup = dir.path().join("cave.plnx.backup");
+        let store = PlnxStore::open(&backup).unwrap();
+        store.ensure_identity("owner", "Cave").unwrap();
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO dive_plans SELECT i, 'Plan', 'a', 'b', 1, '{}' FROM n",
+                [i64::try_from(MAX_LIST_ROWS + 1).unwrap()],
+            )
+            .unwrap();
+        drop(store);
+        let before = std::fs::read(&backup).unwrap();
+        let checked = std::cell::Cell::new(0);
+        let error = PlnxStore::restore_backup(&path, &backup, "owner", |_| {
+            checked.set(checked.get() + 1);
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("Too many dive plans"), "{error}");
+        assert_eq!(checked.get(), MAX_LIST_ROWS);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), before);
     }
 
     #[test]

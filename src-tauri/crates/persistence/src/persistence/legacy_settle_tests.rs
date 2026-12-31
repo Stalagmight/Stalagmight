@@ -271,6 +271,54 @@ fn a_super_journal_pointer_is_refused_before_rollback() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn a_short_super_journal_is_refused_without_touching_its_target() {
+    // Keep the absolute name within eleven bytes without changing the process directory.
+    let dir = tempfile::Builder::new()
+        .prefix("")
+        .rand_bytes(4)
+        .tempdir_in("/tmp")
+        .expect("short temp path");
+    let target = dir.path().join("t");
+    std::fs::write(&target, b"keep").expect("target");
+    let modified = target
+        .metadata()
+        .expect("metadata")
+        .modified()
+        .expect("time");
+    let name = target.as_os_str().as_encoded_bytes();
+    let checksum: u32 = name.iter().copied().map(u32::from).sum();
+    let mut journal = name.to_vec();
+    journal.extend(u32::try_from(name.len()).expect("length").to_be_bytes());
+    journal.extend(checksum.to_be_bytes());
+    journal.extend(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
+    assert!((17..=27).contains(&journal.len()));
+    let copy = dir.path().join("copy.db");
+    committed_db(&copy);
+    std::fs::write(sidecar_of(&copy, "-journal"), &journal).expect("journal");
+    let error = settle_with_deadline(
+        &copy,
+        std::time::Duration::from_secs(30),
+        super::stalx_v2::MAX_PROJECT_FILE_BYTES,
+    )
+    .expect_err("short super-journal pointer");
+    assert!(error.to_string().contains("super-journal"), "{error}");
+    assert_eq!(std::fs::read(&target).expect("unchanged"), b"keep");
+    assert_eq!(
+        target
+            .metadata()
+            .expect("metadata")
+            .modified()
+            .expect("time"),
+        modified
+    );
+    assert_eq!(
+        std::fs::read(sidecar_of(&copy, "-journal")).expect("journal"),
+        journal
+    );
+}
+
 #[test]
 fn rollback_refuses_oversized_database_and_page_numbers_before_writing() {
     let dir = tempfile::tempdir().expect("temp");

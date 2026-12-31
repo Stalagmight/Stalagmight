@@ -2576,6 +2576,7 @@ mod legacy {
             let w = write_legacy(&dir);
             let original = std::fs::read(&w.path).unwrap();
             let (plnx, id) = plan_on_line_ends(&w, &dir);
+            let original_plans = std::fs::read(&plnx).unwrap();
             let state = open(&w.path);
             let obstacle = crate::persistence::stalx_v2::temp_path(&w.path);
             if expire {
@@ -2586,18 +2587,23 @@ mod legacy {
             let saved = state.execute(Command::SaveProject { path: None });
             assert!(!saved.success);
             if expire {
-                assert!(saved
-                    .error
-                    .unwrap()
-                    .contains("Upgrading dive plans took too long"));
+                let message = saved.error.unwrap();
+                assert!(
+                    message.contains("Upgrading dive plans took too long"),
+                    "{message}"
+                );
+                assert!(message.contains("survey edits were not saved"), "{message}");
+                assert!(message.contains("cave.plnx") && message.contains("retry Save"));
+                assert!(!message.contains("Your survey is not affected"));
             } else {
                 std::fs::remove_dir(&obstacle).unwrap();
             }
             assert!(state.with_file(|f| f.legacy_parity.is_some()));
             assert_eq!(std::fs::read(&w.path).unwrap(), original);
+            assert_eq!(std::fs::read(&plnx).unwrap(), original_plans);
             let row = PlnxStore::open(&plnx).unwrap().get(id).unwrap().unwrap();
             let snapshot: PersistedDivePlanSnapshot = from_disk_str(&row.snapshot_json).unwrap();
-            assert!(snapshot.anchors().all(|a| written_by_legacy(a) == expire));
+            assert!(snapshot.anchors().all(written_by_legacy));
             let reopened = open(&w.path);
             let loaded = reopened.load_dive_plan(id).unwrap();
             assert_eq!(loaded.stale_ref_count, 0);
@@ -2614,6 +2620,130 @@ mod legacy {
             assert!(retry.success, "{:?}", retry.error);
             assert_line_end_pins_land(&w, &plnx, id);
         }
+    }
+
+    #[test]
+    fn a_failed_survey_write_keeps_the_legacy_line_start_on_the_original_station() {
+        crate::app_dirs::init_for_test();
+        for legacy in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("ab.stalx");
+            let mut p = Legacy::new("AB".into(), None);
+            let line = legacy_line(&mut p, turning(1));
+            p.ensure_shot_uuids();
+            let bytes =
+                stalagmight_legacy::write_v18(&p, &stalagmight_legacy::LegacyExtras::default())
+                    .unwrap();
+            std::fs::write(&path, bytes).unwrap();
+            let state = open(&path);
+            if !legacy {
+                // A migrated download may carry parity beside an existing v2 file.
+                let parity = state.with_file(|file| file.legacy_parity.clone());
+                assert!(state.execute(Command::SaveProject { path: None }).success);
+                state.with_file(|file| file.legacy_parity = parity);
+            }
+            let plnx = path.with_extension("plnx");
+            let id = {
+                let store = PlnxStore::open(&plnx).unwrap();
+                store
+                    .ensure_identity(&p.created_at.to_rfc3339(), "AB")
+                    .unwrap();
+                let pin = super::key(line, super::StationAnchor::LineStart);
+                let json = to_disk_string(&serde_json::json!({"origin": pin})).unwrap();
+                store.insert("A", "now", 1, &json).unwrap().id
+            };
+            let original = std::fs::read(&path).unwrap();
+            let plans = std::fs::read(&plnx).unwrap();
+            let a = project_of(&state).line(line).unwrap().start;
+            let edit = state.execute(Command::ReverseLine {
+                line_id: line,
+                swap_left_right: false,
+            });
+            assert!(edit.success, "{:?}", edit.error);
+            assert_ne!(project_of(&state).line(line).unwrap().start, a);
+            let obstacle = crate::persistence::stalx_v2::temp_path(&path);
+            std::fs::create_dir(&obstacle).unwrap();
+            let saved = state.execute(Command::SaveProject { path: None });
+            assert!(!saved.success);
+            std::fs::remove_dir(&obstacle).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert_eq!(std::fs::read(&plnx).unwrap(), plans);
+            let reopened = open(&path);
+            assert_eq!(project_of(&reopened).line(line).unwrap().start, a);
+            let loaded = reopened.load_dive_plan(id).unwrap();
+            assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line, 0)));
+        }
+    }
+
+    #[test]
+    fn converting_saves_leave_unstamped_populated_plan_files_untouched() {
+        crate::app_dirs::init_for_test();
+        for save_as in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let w = write_legacy(&dir);
+            let state = open(&w.path);
+            let target = save_as.then(|| dir.path().join("new.stalx"));
+            let plnx = target.as_ref().unwrap_or(&w.path).with_extension("plnx");
+            let store = PlnxStore::open(&plnx).unwrap();
+            let json = to_disk_string(&serde_json::json!({"origin": w.before[0].0})).unwrap();
+            store.insert("Unstamped", "now", 2, &json).unwrap();
+            drop(store);
+            let before = std::fs::read(&plnx).unwrap();
+            let saved = state.execute(Command::SaveProject { path: target });
+            assert!(saved.success, "{:?}", saved.error);
+            assert_eq!(std::fs::read(&plnx).unwrap(), before);
+            assert!(PlnxStore::probe_stored_project_created_at(&plnx)
+                .unwrap()
+                .is_none());
+        }
+    }
+
+    #[test]
+    fn a_detached_copy_never_upgrades_the_destinations_plans() {
+        crate::app_dirs::init_for_test();
+        for over_legacy in [true, false] {
+            let dir = TempDir::new().unwrap();
+            let w = write_legacy(&dir);
+            let state = open(&w.path);
+            let link =
+                super::super::super::stalx_fixtures::fixture_link("https://example.org", false);
+            state.with_file(|file| file.set_speleo_link(Some(&link)));
+            let target = dir.path().join("copy.stalx");
+            if over_legacy {
+                std::fs::copy(&w.path, &target).unwrap();
+            }
+            let (plans, _) = plan_on_line_ends(&w, &dir);
+            let sibling = target.with_extension("plnx");
+            std::fs::rename(plans, &sibling).unwrap();
+            let before = std::fs::read(&sibling).unwrap();
+            let saved = state.execute(Command::SaveProject { path: Some(target) });
+            assert!(
+                saved.success && saved.unlinked_copy_path.is_some(),
+                "{:?}",
+                saved.error
+            );
+            assert_eq!(std::fs::read(&sibling).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn a_guard_refusal_precedes_any_plan_migration_on_a_v2_save() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let state = open(&w.path);
+        let parity = state.with_file(|file| file.legacy_parity.clone());
+        assert!(state.execute(Command::SaveProject { path: None }).success);
+        state.with_file(|file| file.legacy_parity = parity);
+        let (plnx, _) = plan_on_line_ends(&w, &dir);
+        let before = std::fs::read(&plnx).unwrap();
+        std::fs::write(&w.path, b"external edit").unwrap();
+        crate::persistence::plnx::EXPIRE_UPGRADE_AT_COMMIT.set(true);
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(crate::persistence::plnx::EXPIRE_UPGRADE_AT_COMMIT.take());
+        assert!(!saved.success && saved.error.unwrap().contains("EXTERNALLY_MODIFIED"));
+        assert_eq!(std::fs::read(&plnx).unwrap(), before);
+        assert_eq!(std::fs::read(&w.path).unwrap(), b"external edit");
     }
 
     #[test]
@@ -2684,12 +2814,22 @@ mod legacy {
     #[cfg(unix)]
     #[test]
     fn a_broken_plan_symlink_keeps_parity_for_an_upgrade_retry() {
+        crate::app_dirs::init_for_test();
         let dir = TempDir::new().unwrap();
         let w = write_legacy(&dir);
         let state = open(&w.path);
         std::os::unix::fs::symlink("missing.plnx", w.path.with_extension("plnx")).unwrap();
         let error = state.upgrade_dive_plan_anchors().unwrap_err();
         assert!(error.contains("symbolic link"), "{error}");
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(!saved.success);
+        let message = saved.error.unwrap();
+        assert!(message.contains("survey edits were not saved"), "{message}");
+        assert!(
+            message.contains("Move \"cave.plnx\" aside and retry Save"),
+            "{message}"
+        );
+        assert!(!message.contains("Your survey is not affected"));
         assert!(state.with_file(|f| f.legacy_parity.is_some()));
     }
 

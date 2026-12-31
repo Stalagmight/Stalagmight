@@ -541,18 +541,20 @@ impl AppState {
         };
         let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
         let upgrade_plans = || {
+            if detached {
+                return Ok(None);
+            }
             super::dive_plan::upgrade_dive_plan_anchors_beside(&target, project, parity.as_ref())
         };
         let written = if upgrade || over_legacy {
             legacy_upgrade::upgrade(&target, &bytes, guard, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
-        } else {
+        } else if !detached && parity.is_some() {
             // Save As and a migrated download can also write their first v2 file.
-            upgrade_plans()
-                .map_err(|e| (UpgradeError::Plans(e), None))
-                .and_then(|_| {
-                    write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
-                })
+            legacy_upgrade::write_with_plans(&target, &bytes, guard, upgrade_plans)
+                .map_err(|error| (error, None))
+        } else {
+            write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
         };
         let new_display_keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
         let mask_path_fallback =

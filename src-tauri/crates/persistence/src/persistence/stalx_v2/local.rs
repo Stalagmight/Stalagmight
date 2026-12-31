@@ -15,7 +15,7 @@ use super::error::{DecodeError, EncodeError};
 use super::scan::{members, Member, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
 use super::types::Extras;
-use super::write::{quoted, string, Output};
+use super::write::{quoted, Output};
 use super::{KNOWN_FEATURES, VERSION};
 
 /// Rewrite the `speleodb`, `local` and `history` members of `original` (the
@@ -109,15 +109,18 @@ pub(super) fn rewrite_local_with_cap(
     let top = top_members(text)?;
     check_rewrite_counts(extras, keep_history)?;
     let mut out = Vec::with_capacity((original.len() + 1024).min(byte_cap));
-    write_header(&mut out, &top, |key, raw, out| {
-        if key == "summary" {
-            let id = extras.speleodb.as_ref().map(|l| l.project_id.as_str());
-            replace_keys(out, raw, Some(&SUMMARY_KEYS), &[("speleodb", id)])
-        } else {
-            out.extend_from_slice(raw.get().as_bytes());
-            Ok(())
-        }
-    })?;
+    write_header(
+        &mut Output::new(&mut out, byte_cap),
+        &top,
+        |key, raw, out| {
+            if key == "summary" {
+                let id = extras.speleodb.as_ref().map(|l| l.project_id.as_str());
+                write_replaced_keys(out, raw, Some(&SUMMARY_KEYS), &[("speleodb", id)])
+            } else {
+                out.extend_from_slice(raw.get().as_bytes())
+            }
+        },
+    )?;
     let mut body = Output::counting(usize::MAX);
     write_body(&mut body, &top, keep_history)?;
     let fixed_len = body.len() + END.len();
@@ -188,24 +191,21 @@ pub(super) fn rename_project_with_cap(
             field: "project".to_string(),
         }));
     }
-    let mut out = Vec::with_capacity(original.len() + 256);
-    write_header(&mut out, &top, |key, raw, out| match key {
-        "summary" => replace_keys(out, raw, Some(&SUMMARY_KEYS), &[("name", Some(name))]),
-        "project" => replace_keys(out, raw, None, &[("name", Some(name))]),
-        _ => {
-            out.extend_from_slice(raw.get().as_bytes());
-            Ok(())
-        }
+    let mut out = Vec::with_capacity((original.len() + 256).min(byte_cap));
+    let mut writer = Output::new(&mut out, byte_cap);
+    write_header(&mut writer, &top, |key, raw, out| match key {
+        "summary" => write_replaced_keys(out, raw, Some(&SUMMARY_KEYS), &[("name", Some(name))]),
+        "project" => write_replaced_keys(out, raw, None, &[("name", Some(name))]),
+        _ => out.extend_from_slice(raw.get().as_bytes()),
     })?;
     for key in ["speleodb", "local"] {
-        copy(&mut out, &top, key);
+        copy(&mut writer, &top, key)?;
     }
     let mut body = Output::counting(usize::MAX);
     write_body(&mut body, &top, true)?;
-    check_file_size(out.len() + body.len() + END.len(), byte_cap)?;
-    write_body(&mut Output::new(&mut out, byte_cap), &top, true)?;
-    out.extend_from_slice(END);
-    check_file_size(out.len(), byte_cap)?;
+    check_file_size(writer.len() + body.len() + END.len(), byte_cap)?;
+    write_body(&mut writer, &top, true)?;
+    writer.extend_from_slice(END)?;
     Ok(out)
 }
 
@@ -288,20 +288,21 @@ fn find<'a>(top: &[Member<'a>], key: &str) -> Option<&'a RawValue> {
 }
 
 /// `"key":<raw>,\n` when the original has the member.
-fn copy(out: &mut Vec<u8>, top: &[Member<'_>], key: &str) {
+fn copy(out: &mut Output<'_>, top: &[Member<'_>], key: &str) -> Result<(), EncodeError> {
     if let Some(raw) = find(top, key) {
-        string(out, key);
-        out.push(b':');
-        out.extend_from_slice(raw.get().as_bytes());
-        out.extend_from_slice(b",\n");
+        quoted(out, key)?;
+        out.push(b':')?;
+        out.extend_from_slice(raw.get().as_bytes())?;
+        out.extend_from_slice(b",\n")?;
     }
+    Ok(())
 }
 
 /// The first line through `counters`, each member through `edit`.
 fn write_header(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     top: &[Member<'_>],
-    mut edit: impl FnMut(&str, &RawValue, &mut Vec<u8>) -> Result<(), EncodeError>,
+    mut edit: impl FnMut(&str, &RawValue, &mut Output<'_>) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     let solver = find(top, "solver").ok_or_else(|| {
         EncodeError::Original(DecodeError::Missing {
@@ -309,16 +310,16 @@ fn write_header(
             field: "solver".to_string(),
         })
     })?;
-    out.extend_from_slice(super::PREFIX.as_bytes());
-    super::write::small(&mut Output::new(out, usize::MAX), VERSION)?;
-    out.extend_from_slice(b",\"solver\":");
-    out.extend_from_slice(solver.get().as_bytes());
-    out.extend_from_slice(b",\"requires\":");
+    out.extend_from_slice(super::PREFIX.as_bytes())?;
+    super::write::small(out, VERSION)?;
+    out.extend_from_slice(b",\"solver\":")?;
+    out.extend_from_slice(solver.get().as_bytes())?;
+    out.extend_from_slice(b",\"requires\":")?;
     match find(top, "requires") {
         Some(raw) => out.extend_from_slice(raw.get().as_bytes()),
         None => out.extend_from_slice(b"[]"),
-    }
-    out.extend_from_slice(b",\n");
+    }?;
+    out.extend_from_slice(b",\n")?;
     for key in [
         "conventions",
         "generator",
@@ -335,10 +336,10 @@ fn write_header(
                 // (review finding C-file-format-5).
                 continue;
             }
-            string(out, key);
-            out.push(b':');
+            quoted(out, key)?;
+            out.push(b':')?;
             edit(key, raw, out)?;
-            out.extend_from_slice(b",\n");
+            out.extend_from_slice(b",\n")?;
         }
     }
     Ok(())
@@ -462,6 +463,15 @@ pub(super) fn replace_keys(
     order: Option<&[&str]>,
     replace: &[(&str, Option<&str>)],
 ) -> Result<(), EncodeError> {
+    write_replaced_keys(&mut Output::new(out, usize::MAX), raw, order, replace)
+}
+
+fn write_replaced_keys(
+    out: &mut Output<'_>,
+    raw: &RawValue,
+    order: Option<&[&str]>,
+    replace: &[(&str, Option<&str>)],
+) -> Result<(), EncodeError> {
     let pairs = members(raw.get(), MAX_SMALL_MEMBERS).map_err(|e| {
         EncodeError::Original(e.into_decode("a header member", raw.get(), raw.get()))
     })?;
@@ -485,32 +495,32 @@ pub(super) fn replace_keys(
             }
         }
     }
-    out.push(b'{');
+    out.push(b'{')?;
     let mut first = true;
     for (key, value) in ordered {
         let replacement = replace.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
         match (replacement, value) {
             (Some(Some(new)), _) => {
                 if !first {
-                    out.push(b',');
+                    out.push(b',')?;
                 }
                 first = false;
-                string(out, key);
-                out.push(b':');
-                string(out, new);
+                quoted(out, key)?;
+                out.push(b':')?;
+                quoted(out, new)?;
             }
             (Some(None), _) | (None, None) => {}
             (None, Some(v)) => {
                 if !first {
-                    out.push(b',');
+                    out.push(b',')?;
                 }
                 first = false;
-                string(out, key);
-                out.push(b':');
-                out.extend_from_slice(v.get().as_bytes());
+                quoted(out, key)?;
+                out.push(b':')?;
+                out.extend_from_slice(v.get().as_bytes())?;
             }
         }
     }
-    out.push(b'}');
+    out.push(b'}')?;
     Ok(())
 }

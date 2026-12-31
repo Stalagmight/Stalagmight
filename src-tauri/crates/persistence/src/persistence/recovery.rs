@@ -580,48 +580,61 @@ pub(super) fn numbered_backup_paths(path: &Path) -> impl DoubleEndedIterator<Ite
     })
 }
 
-fn numbered_backup(path: &Path, source: impl Read, nofollow: bool) -> Result<PathBuf> {
-    let metadata = if nofollow {
+/// Keep the copy out of backup discovery until all its bytes are durable.
+pub(super) fn stage_backup(
+    path: &Path,
+    source: impl Read,
+    plans: bool,
+) -> Result<tempfile::TempPath> {
+    let metadata = if plans {
         std::fs::symlink_metadata(path)?
     } else {
         std::fs::metadata(path)?
     };
     anyhow::ensure!(metadata.is_file(), "Expected a regular file to back up");
-    let mut source = source.take(MAX_PROJECT_FILE_BYTES + 1);
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".backup-");
     #[cfg(unix)]
-    let mode = {
+    {
         use std::os::unix::fs::PermissionsExt as _;
-        metadata.permissions().mode() & 0o777
+        builder.permissions(std::fs::Permissions::from_mode(
+            metadata.permissions().mode() & 0o777,
+        ));
+    }
+    let mut staged = builder.tempfile_in(dir)?;
+    let cap = if plans {
+        super::plnx::MAX_PLNX_FILE_BYTES
+    } else {
+        MAX_PROJECT_FILE_BYTES
     };
+    let copied = std::io::copy(&mut source.take(cap + 1), &mut staged)?;
+    anyhow::ensure!(copied <= cap, "The backup source is too large");
+    staged.as_file().sync_all()?;
+    Ok(staged.into_temp_path())
+}
+
+fn numbered_backup(path: &Path, source: impl Read, plans: bool) -> Result<PathBuf> {
+    let mut staged = stage_backup(path, source, plans)?;
     for candidate in numbered_backup_paths(path).filter(|p| legacy_settle::sidecars_absent(p)) {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(mode);
-        }
-        match options.open(&candidate) {
-            Ok(mut out) => {
-                let copied = std::io::copy(&mut source, &mut out).and_then(|size| {
-                    if size > MAX_PROJECT_FILE_BYTES {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::InvalidData,
-                            "The backup source is too large",
-                        ));
-                    }
-                    out.sync_all()
-                });
-                if let Err(err) = copied {
-                    drop(out);
-                    let _ = std::fs::remove_file(&candidate);
-                    return Err(err.into());
+        match std::fs::hard_link(&staged, &candidate) {
+            Ok(()) => drop(staged),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            // Volumes without hard links may support an exclusive rename.
+            Err(_) => match staged.persist_noclobber(&candidate) {
+                Ok(()) => {}
+                Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    staged = e.path;
+                    continue;
                 }
-                return Ok(candidate);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+                Err(e) => return Err(e.error.into()),
+            },
         }
+        super::stalx_v2::sync_parent(&candidate);
+        return Ok(candidate);
     }
     anyhow::bail!("Too many existing backups (max 100)")
 }
@@ -925,6 +938,24 @@ mod tests {
         conn.execute("UPDATE sections SET id = NULL", []).unwrap();
         let error = summary(&path).unwrap_err();
         assert!(error.to_string().contains("Too many lines"), "{error}");
+    }
+
+    #[test]
+    fn incomplete_copies_are_never_visible_as_numbered_backups() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cave.stalx");
+        let candidate = dir.path().join("cave.stalx.backup");
+        std::fs::write(&path, "original").unwrap();
+        struct Interrupted<'a>(&'a Path);
+        impl Read for Interrupted<'_> {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                assert!(!self.0.exists());
+                Err(std::io::Error::other("interrupted"))
+            }
+        }
+        let source = b"partial".as_slice().chain(Interrupted(&candidate));
+        assert!(numbered_backup(&path, source, false).is_err());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     /// Appending `.backup` / `.backup.N` directly to the actual filename

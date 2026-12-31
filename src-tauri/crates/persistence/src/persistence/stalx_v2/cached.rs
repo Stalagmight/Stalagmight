@@ -663,6 +663,12 @@ mod tests {
             assert!(!super::super::temp_path(&path).exists());
         }
 
+        // A control character expands to six bytes. Stop in the first name.
+        let oversized = "\0".repeat(cap);
+        let error = rename_project_with_cap(&original, &oversized, cap).unwrap_err();
+        assert!(matches!(error, EncodeError::TooLarge { size, cap: limit }
+            if limit == cap && size > cap && size <= cap + 6));
+
         let local_size = rewrite_local_keeping_history(&original, &extras)
             .unwrap()
             .len();

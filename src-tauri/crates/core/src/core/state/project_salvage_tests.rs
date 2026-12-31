@@ -853,6 +853,15 @@ fn restoring_again_keeps_live_plans_without_a_failure_message() {
 
 #[test]
 fn restoring_an_older_survey_leaves_future_pins_in_the_backup() {
+    check_future_pins(false);
+}
+
+#[test]
+fn restoring_an_older_survey_sets_aside_live_pins_before_ids_are_reused() {
+    check_future_pins(true);
+}
+
+fn check_future_pins(live: bool) {
     for (line, station) in [(1, 1), (0, 1), (1, 0)] {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("cave.stalx");
@@ -871,10 +880,14 @@ fn restoring_an_older_survey_leaves_future_pins_in_the_backup() {
         );
         save_pin(&path, &owner, &future);
         let plans = path.with_extension("plnx");
-        let saved = PlnxStore::move_owned_to_backup(&plans, &owner)
-            .unwrap()
-            .unwrap();
-        let before = std::fs::read(&saved).unwrap();
+        let before = std::fs::read(&plans).unwrap();
+        let saved = dir.path().join("cave.plnx.backup");
+        if !live {
+            assert_eq!(
+                PlnxStore::move_owned_to_backup(&plans, &owner).unwrap(),
+                Some(saved.clone())
+            );
+        }
         let state = state();
         let message = state.restore_project_from_backup(&path, &backup).unwrap();
         assert!(

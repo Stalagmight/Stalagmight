@@ -188,6 +188,7 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
     const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
     let (mut file, metadata) = crate::persistence::open_regular(path)?;
     let file_len = metadata.len();
+    let oversized = file_len > super::MAX_V2_FILE_BYTES;
     let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(FIRST).min(FIRST));
     let mut skipped = 0;
     let mut want = FIRST;
@@ -196,9 +197,7 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
         let read = (&mut file)
             .take((want - have) as u64)
             .read_to_end(&mut bytes)?;
-        let at_end = read < want - have
-            || skipped + bytes.len() >= MOST
-            || file_len > super::MAX_V2_FILE_BYTES;
+        let at_end = read < want - have || skipped + bytes.len() >= MOST;
         if have == 0 && (skipped != 0 || !bytes.starts_with(super::SQLITE_MAGIC)) {
             let leading = bytes
                 .iter()
@@ -218,13 +217,15 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
             skipped += leading;
         }
         let (mut header, status) = probe_bytes_status(&bytes);
-        if status == ProbeStatus::NeedMore && file_len > super::MAX_V2_FILE_BYTES {
-            header.keep_declarations_only();
-        }
-        if status != ProbeStatus::NeedMore || at_end {
+        // Oversized files get one header chunk after leading whitespace.
+        let limit = if oversized { FIRST } else { MOST - skipped };
+        if status != ProbeStatus::NeedMore || at_end || bytes.len() >= limit {
+            if oversized && status == ProbeStatus::NeedMore {
+                header.keep_declarations_only();
+            }
             return Ok((header, skipped + bytes.len()));
         }
-        want = want.saturating_mul(2).min(MOST - skipped);
+        want = want.saturating_mul(2).min(limit);
     }
 }
 

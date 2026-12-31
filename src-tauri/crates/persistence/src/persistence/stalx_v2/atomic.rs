@@ -1032,7 +1032,9 @@ fn fill_slices(file: File, parts: &[&[u8]], temp: &Path) -> Result<(u64, [u8; 32
     Ok((len, hasher.finalize().into()))
 }
 
-fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
+/// Check the destination before preparing related files. The atomic writer
+/// repeats the check immediately before publishing the save.
+pub fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
     failpoint(Stage::Guard).map_err(|error| WriteError::Io {
         stage: Stage::Guard,
         path: dest.to_path_buf(),
@@ -1059,7 +1061,7 @@ fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
 /// already in place. A folder that never syncs (some network or removable
 /// volumes) warns once per run and is a debug line after that (release/0.6.0's
 /// one-sync save, #823), so every save does not repeat it.
-fn sync_parent(dest: &Path) {
+pub(in crate::persistence) fn sync_parent(dest: &Path) {
     #[cfg(unix)]
     {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

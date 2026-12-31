@@ -166,11 +166,10 @@ impl AppState {
         // changed, while the backup was being copied.
         files.refuse_busy(open_path(project_slot.as_ref()), loading.is_some())?;
         files.check()?;
-        let mut message = files.replace(staged)?;
-        if let Some(plans) = super::dive_plan::restore_dive_plans(project, &created, counters) {
-            message.push(' ');
-            message.push_str(&plans);
-        }
+        let message =
+            super::dive_plan::restore_with_dive_plans(project, &created, counters, || {
+                files.replace(staged)
+            })?;
         drop(loading);
         drop(project_slot);
         Ok(message)

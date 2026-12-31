@@ -41,7 +41,7 @@
 //!
 //! A version 2 survey has no record parity. Before replacing a migrated survey,
 //! [`upgrade_dive_plan_anchors_beside`] commits its pins in station-graph form.
-//! Those pins also resolve on the legacy survey if the survey write fails.
+//! The original pins stay available for rollback until the survey write succeeds.
 //!
 //! Design: `git show de8eef91:docs/plans/2026-07-06_dive-plan-persistence.md` (doc removed from master in #229).
 
@@ -62,7 +62,7 @@ use crate::models::{
     PlanSegment, StationAnchor, StationId, StationKey, StationRef, DIVE_PLAN_SCHEMA_VERSION,
 };
 use crate::persistence::migrate::LegacyParity;
-use crate::persistence::plnx::{PlnxMeta, PlnxStore};
+use crate::persistence::plnx::{PlanUpgrade, PlnxMeta, PlnxStore};
 use crate::persistence::schema_verdict::describe_refused;
 use crate::persistence::RefusedSchemaObject;
 
@@ -176,8 +176,12 @@ fn classify_ownership(stored: Option<String>, ctx: &PlnxContext) -> Ownership {
 /// mutated (#244 Copilot finding). A non-existent file is `Fresh` (nothing to protect;
 /// the write paths create it via `PlnxStore::open`).
 fn probe_ownership(ctx: &PlnxContext) -> Result<Ownership, String> {
-    let stored = PlnxStore::probe_stored_project_created_at(&ctx.path)
-        .map_err(|e| plans_not_opened(&ctx.path, "Could not read the dive-plan file", &e))?;
+    read_ownership(ctx)
+        .map_err(|e| plans_not_opened(&ctx.path, "Could not read the dive-plan file", &e))
+}
+
+fn read_ownership(ctx: &PlnxContext) -> anyhow::Result<Ownership> {
+    let stored = PlnxStore::probe_stored_project_created_at(&ctx.path)?;
     Ok(classify_ownership(stored, ctx))
 }
 
@@ -854,20 +858,15 @@ pub(super) fn previous_dive_plan_backup(stalx: &Path, old_created: &str) -> Opti
     PlnxStore::previous_backup(&PlnxContext::path_beside(stalx), old_created)
 }
 
-/// A successful survey restore stands even when a plan file cannot be installed.
-pub(super) fn restore_dive_plans(
+/// Set aside incompatible live plans before the restored survey can reuse ids.
+/// If the survey install fails, put the live plans back.
+pub(super) fn restore_with_dive_plans(
     stalx: &Path,
     created: &str,
     counters: Counters,
-) -> Option<String> {
+    restore: impl FnOnce() -> Result<String, String>,
+) -> Result<String, String> {
     let path = PlnxContext::path_beside(stalx);
-    if PlnxStore::probe_stored_project_created_at(&path)
-        .is_ok_and(|owner| owner.as_deref() == Some(created))
-    {
-        return None;
-    }
-    let saved = previous_dive_plan_backup(stalx, created)?;
-    let name = file_name(&saved);
     let check = |json: &str| {
         let plan: PersistedDivePlanSnapshot = crate::models::disk_names::from_disk_str(json)?;
         // A newer snapshot can name ids the restored survey has yet to issue.
@@ -882,16 +881,47 @@ pub(super) fn restore_dive_plans(
         );
         Ok(())
     };
-    Some(
-        match PlnxStore::restore_backup(&path, &saved, created, check) {
-            Ok(()) => format!("Restored the matching dive plans from {name}."),
-            Err(error) => format!(
-                "The matching dive plans are still in {name}. Could not restore them to {} ({}).",
-                file_name(&path),
-                crate::core::loading::clamp_quoted_error(&error.to_string())
-            ),
-        },
-    )
+    if let Some(result) = PlnxStore::check_live_plans(&path, created, check) {
+        let Err(reason) = result else {
+            return restore();
+        };
+        let saved = PlnxStore::move_owned_to_backup(&path, created)
+            .map_err(|error| {
+                format!(
+                    "Not restored. Could not set aside {} ({}). Move it aside and retry Restore.",
+                    file_name(&path),
+                    crate::core::loading::clamp_quoted_error(&error.to_string())
+                )
+            })?
+            .ok_or_else(|| {
+                "Not restored. The dive-plan file changed during restore.".to_string()
+            })?;
+        let name = file_name(&saved);
+        return match restore() {
+            Ok(message) => Ok(format!(
+                "{message} The dive plans were kept in {name} ({}).",
+                crate::core::loading::clamp_quoted_error(&reason.to_string())
+            )),
+            Err(error) => match PlnxStore::rollback_backup(&path, &saved) {
+                Ok(()) => Err(error),
+                Err(_) => Err(format!("{error} The dive plans are in {name}.")),
+            },
+        };
+    }
+
+    let message = restore()?;
+    let Some(saved) = previous_dive_plan_backup(stalx, created) else {
+        return Ok(message);
+    };
+    let name = file_name(&saved);
+    Ok(match PlnxStore::restore_backup(&path, &saved, created, check) {
+        Ok(()) => format!("{message} Restored the matching dive plans from {name}."),
+        Err(error) => format!(
+            "{message} The matching dive plans are still in {name}. Could not restore them to {} ({}).",
+            file_name(&path),
+            crate::core::loading::clamp_quoted_error(&error.to_string())
+        ),
+    })
 }
 
 /// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.
@@ -924,15 +954,32 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
     stalx: &Path,
     project: &Project,
     parity: Option<&LegacyParity>,
-) -> Result<usize, String> {
+) -> Result<Option<PlanUpgrade>, String> {
     let Some(parity) = parity else {
-        return Ok(0);
+        return Ok(None);
     };
     let ctx = PlnxContext::beside(stalx, project);
-    if probe_ownership(&ctx)? == Ownership::Foreign
-        || !ctx.path.try_exists().map_err(|e| e.to_string())?
-    {
-        return Ok(0);
+    upgrade_owned_plans(&ctx, project, parity).map_err(|error| {
+        let detail = if ctx.path.is_symlink() {
+            "The dive-plan file is a symbolic link".to_string()
+        } else {
+            crate::core::loading::clamp_quoted_error(&error.to_string())
+        };
+        format!(
+            "Your survey edits were not saved. Could not upgrade the dive plans ({detail}). \
+             Move \"{}\" aside and retry Save.",
+            file_name(&ctx.path)
+        )
+    })
+}
+
+fn upgrade_owned_plans(
+    ctx: &PlnxContext,
+    project: &Project,
+    parity: &LegacyParity,
+) -> anyhow::Result<Option<PlanUpgrade>> {
+    if read_ownership(ctx)? != Ownership::Owned {
+        return Ok(None);
     }
     let resolver = Resolver::new(project, Some(parity));
     let upgrade = |id: i64, json: &str| {
@@ -952,9 +999,12 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
         let upgraded = reanchor_legacy(&resolver, persisted);
         Ok(Some(crate::models::disk_names::to_disk_string(&upgraded)?))
     };
-    open_store(&ctx.path)?
-        .upgrade_each_plan(DIVE_PLAN_SCHEMA_VERSION as i32, upgrade)
-        .map_err(|e| format!("Could not upgrade dive plans: {e}"))
+    PlnxStore::upgrade_for_save(
+        &ctx.path,
+        &ctx.project_created_at,
+        DIVE_PLAN_SCHEMA_VERSION as i32,
+        upgrade,
+    )
 }
 
 /// `p` with every 0.6.0 anchor that places (through `r`) replaced by the anchor of its
@@ -1190,10 +1240,14 @@ impl AppState {
             else {
                 return Ok(0);
             };
-            let parity = self.with_file(|file| file.legacy_parity.clone());
-            let rewritten = upgrade_dive_plan_anchors_beside(path, project, parity.as_ref())?;
+            let Some(parity) = self.with_file(|file| file.legacy_parity.clone()) else {
+                return Ok(0);
+            };
+            let ctx = PlnxContext::beside(path, project);
+            let plans = upgrade_owned_plans(&ctx, project, &parity)
+                .map_err(|e| plans_not_opened(&ctx.path, "Could not upgrade dive plans", &e))?;
             self.with_file(|file| file.legacy_parity = None);
-            Ok(rewritten)
+            Ok(plans.map_or(0, |p| p.rewritten))
         })
     }
 

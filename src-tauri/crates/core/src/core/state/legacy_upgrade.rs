@@ -59,6 +59,7 @@ use std::path::{Path, PathBuf};
 
 use crate::persistence::legacy_copy::PrivateCopy;
 use crate::persistence::legacy_settle;
+use crate::persistence::plnx::PlanUpgrade;
 use crate::persistence::stalx_v2::{
     self, check_unchanged, write_atomic, write_atomic_keeping_temps, Fingerprint, Format, Guard,
     Stage, WriteError, MAX_PROJECT_FILE_BYTES,
@@ -131,6 +132,28 @@ impl UpgradeFailure {
     }
 }
 
+/// Check the survey guard before changing its plans and again in the
+/// atomic writer. A failed survey write must leave the original pins usable.
+pub(super) fn write_with_plans(
+    target: &Path,
+    bytes: &[u8],
+    guard: Guard<'_>,
+    upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
+) -> Result<Fingerprint, UpgradeError> {
+    stalx_v2::check_guard(target, guard).map_err(UpgradeError::Write)?;
+    let plans = upgrade_plans().map_err(UpgradeError::Plans)?;
+    write_atomic(target, bytes, guard).map_err(|error| {
+        if let Some(plans) = plans {
+            if let Err(rollback) = plans.rollback() {
+                return UpgradeError::Plans(format!(
+                    "Your survey edits were not saved ({error}). Could not restore the dive plans. {rollback:#}"
+                ));
+            }
+        }
+        UpgradeError::Write(error)
+    })
+}
+
 /// Write `bytes` (a version 2 file) over the legacy original at `original`,
 /// keeping the original in the backups folder first; see the module docs for
 /// the steps. `guard` is the write's: `Expect` the bytes the open read,
@@ -139,7 +162,7 @@ pub(super) fn upgrade(
     original: &Path,
     bytes: &[u8],
     guard: Guard<'_>,
-    upgrade_plans: impl FnOnce() -> Result<usize, String>,
+    upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
 ) -> Result<Fingerprint, UpgradeFailure> {
     // 1. What is there, checked against the guard before anything is written.
     // Fast-fail on size mismatch and cap reads under `Guard::Expect` to
@@ -227,9 +250,6 @@ pub(super) fn upgrade(
             refused,
         )));
     }
-    // A failed plan transaction must leave the legacy survey and its
-    // record parity available. Check the survey guard before touching plans.
-    upgrade_plans().map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Plans(e)))?;
     remove_leftovers(original);
 
     // 2. Make the original whole.
@@ -272,7 +292,7 @@ pub(super) fn upgrade(
         (_, Some(fp)) => Guard::Expect(fp),
         (_, None) => Guard::Absent,
     };
-    match write_atomic(original, bytes, write_guard) {
+    match write_with_plans(original, bytes, write_guard, upgrade_plans) {
         Ok(written) => {
             tracing::info!(
                 path = ?original,
@@ -287,7 +307,7 @@ pub(super) fn upgrade(
             if let (Some(Kept::New(kept)), Some(expected)) = (kept, expected) {
                 discard_backup(&kept, original, expected);
             }
-            Err(failed(UpgradeError::Write(e)))
+            Err(failed(e))
         }
     }
 }

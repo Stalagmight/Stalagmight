@@ -881,6 +881,40 @@ fn a_failed_first_restore_leaves_no_safety_copy_behind() {
     assert!(!pre_restore_path(&project).exists());
 }
 
+#[test]
+fn a_failed_restore_puts_back_live_plans_with_future_ids() {
+    let dir = TempDir::new().unwrap();
+    let project = project_file(dir.path(), "cave.stalx", "Current");
+    let backup = dir.path().join("cave.stalx.backup");
+    let older = survey("Older");
+    std::fs::write(
+        &backup,
+        stalx_v2::encode(&older, &Extras::default(), Mode::Normal).unwrap(),
+    )
+    .unwrap();
+    let plans = project.with_extension("plnx");
+    let store = crate::persistence::plnx::PlnxStore::open(&plans).unwrap();
+    store
+        .ensure_identity(&older.created_at.to_rfc3339(), "Current")
+        .unwrap();
+    store
+        .insert(
+            "Future pin",
+            "now",
+            2,
+            r#"{"origin":{"line_id":99,"station":99}}"#,
+        )
+        .unwrap();
+    drop(store);
+    block_the_rename_onto(&project);
+    let before = snapshot(dir.path());
+    let error = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(error.contains("could not replace cave.stalx"), "{error}");
+    assert_eq!(snapshot(dir.path()), before);
+}
+
 /// A SQLite backup in WAL mode (as a file from elsewhere may be) restores, and
 /// checking it leaves no `-wal`/`-shm` behind under the staged copy's name.
 #[test]
@@ -1919,6 +1953,36 @@ fn newer_project_without_v2_timestamps_keeps_its_file_and_backup() {
             .unwrap_err();
         assert!(refused.contains("newer"), "{refused}");
         assert_eq!(snapshot(dir.path()), before);
+    }
+}
+
+#[test]
+fn oversized_future_projects_are_protected_even_after_whitespace_chunks() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    let original = std::fs::read(&backup).unwrap();
+    let size = stalx_v2::MAX_V2_FILE_BYTES + 1024 * 1024;
+    for count in [65_536, 65_537, 2 * 65_536 - 1] {
+        let header = format!(
+            r#"{}{{"format":"stalx","version":3,"end":true}}"#,
+            " ".repeat(count)
+        );
+        std::fs::write(&project, header).unwrap();
+        // A sparse tail exercises the real size cap without allocating a large input.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&project)
+            .unwrap()
+            .set_len(size)
+            .unwrap();
+        assert_eq!(stalx_v2::probe_path(&project).unwrap().version, Some(3));
+        let error = state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err();
+        assert!(error.contains("newer"), "{error}");
+        assert_eq!(project.metadata().unwrap().len(), size);
+        assert_eq!(std::fs::read(&backup).unwrap(), original);
+        assert!(!pre_restore_path(&project).exists());
     }
 }
 

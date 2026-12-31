@@ -43,7 +43,7 @@ pub(in crate::persistence) fn check_bounds(
     let len = metadata.len();
     // A super-journal can direct SQLite to another file. Stalagmight only
     // writes single-database transactions, so even a suspect footer is refused.
-    if len >= 28 {
+    if len >= 16 {
         file.seek(SeekFrom::End(-8))?;
         let mut tail = [0; 8];
         file.read_exact(&mut tail)?;
