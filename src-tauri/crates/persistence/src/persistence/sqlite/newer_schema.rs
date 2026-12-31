@@ -88,8 +88,8 @@ fn refusal(path: &Path, found: i32) -> NewerSchema {
 fn read_header(path: &Path) -> Vec<u8> {
     let mut header = Vec::new();
     if std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
-        let read = std::fs::File::open(path)
-            .and_then(|file| file.take(HEADER_BYTES).read_to_end(&mut header));
+        let read = super::probe::open_regular(path, false)
+            .and_then(|file| Ok(file.take(HEADER_BYTES).read_to_end(&mut header)?));
         if let Err(error) = read {
             tracing::debug!(%error, path = %path.display(), "could not read the file's header");
         }

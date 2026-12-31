@@ -270,6 +270,8 @@ fn repair_and_writable_opens_refuse_pipes_before_copying() {
         for result in [
             Database::attempt_repair(&path).map(drop),
             Database::open_existing(&path).map(drop),
+            Database::open_readonly(&path).map(drop),
+            Database::open_for_recovery(&path).map(drop),
         ] {
             let error = result.unwrap_err();
             assert!(error.to_string().contains("regular file"), "{error:#}");
@@ -281,7 +283,7 @@ fn repair_and_writable_opens_refuse_pipes_before_copying() {
 fn private_schema_checks_are_bounded_and_stay_beside_the_database() {
     let dir = TempDir::new().unwrap();
     let path = project_file(&dir);
-    super::probe::vet_copy(&path, |conn| {
+    super::probe::vet_copy(&path, super::probe::Limits::default(), |conn| {
         let copy = Path::new(conn.path().unwrap_or_default());
         let parent = copy
             .parent()
@@ -303,4 +305,83 @@ fn private_schema_checks_are_bounded_and_stay_beside_the_database() {
     })
     .unwrap();
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn probes_reject_sparse_sidecars_before_copying_them() {
+    for suffix in ["-wal", "-journal"] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        let sidecar = path.with_extension(format!("stalx{suffix}"));
+        std::fs::File::create(&sidecar)
+            .unwrap()
+            .set_len(2 << 30)
+            .unwrap();
+        for result in [
+            Database::attempt_repair(&path).map(drop),
+            Database::open_existing(&path).map(drop),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("size limit"), "{error:#}");
+        }
+        assert_eq!(sidecar.metadata().unwrap().len(), 2 << 30);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn untrusted_probes_share_the_callers_copy_budget_and_deadline() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let size = i32::try_from(path.metadata().unwrap().len()).unwrap();
+    std::fs::write(path.with_extension("stalx-wal"), b"abcd").unwrap();
+    for (limit, deadline, reason) in [
+        (size + 3, std::time::Duration::from_secs(10), "size limit"),
+        (size + 4, std::time::Duration::ZERO, "timed out"),
+    ] {
+        let error = Database::open_existing_untrusted(&path, limit, deadline)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains(reason), "{error:#}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn probes_refuse_symlinked_sidecars_even_when_dangling() {
+    for suffix in ["-wal", "-journal"] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        let sidecar = path.with_extension(format!("stalx{suffix}"));
+        let target = dir.path().join("unrelated");
+        std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+        for exists in [false, true] {
+            if exists {
+                std::fs::write(&target, b"unchanged").unwrap();
+            }
+            for result in [
+                Database::attempt_repair(&path).map(drop),
+                Database::open_existing(&path).map(drop),
+            ] {
+                assert!(result.unwrap_err().to_string().contains("regular file"));
+            }
+            assert!(sidecar.is_symlink());
+            assert_eq!(target.exists(), exists);
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+    }
+}
+
+#[test]
+fn readonly_geometry_uses_hardened_pragmas() {
+    let dir = TempDir::new().unwrap();
+    let db = Database::open_readonly(&project_file(&dir)).unwrap();
+    for (pragma, expected) in [("cell_size_check", 1), ("mmap_size", 0)] {
+        let actual: i64 = db
+            .conn
+            .pragma_query_value(None, pragma, |row| row.get(0))
+            .unwrap();
+        assert_eq!(actual, expected, "{pragma}");
+    }
 }

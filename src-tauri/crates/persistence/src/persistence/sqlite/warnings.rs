@@ -165,7 +165,7 @@ impl Database {
                 .prepare("SELECT name FROM pragma_table_info('resolved_warnings')")?;
             let names = stmt.query_map([], |row| row.get::<_, String>(0))?;
             for name in names {
-                columns.insert(name?);
+                columns.insert(name?.to_ascii_lowercase());
             }
         }
 

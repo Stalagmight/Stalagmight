@@ -4,9 +4,9 @@ use std::path::Path;
 
 use super::{Database, SCHEMA_VERSION};
 
-fn vet_writable_project(path: &Path) -> Result<()> {
+fn vet_writable_project(path: &Path, limits: super::probe::Limits) -> Result<()> {
     super::newer_schema::check_header_not_newer(path)?;
-    super::probe::vet_before_open(path, |conn| {
+    super::probe::vet_before_open(path, limits, |conn| {
         super::check_untrusted_schema(conn)?;
         super::newer_schema::check_not_newer(conn)?;
         Ok(())
@@ -27,7 +27,7 @@ impl Database {
         // row yet must still be MIGRATED, not treated as fresh.
         let file_existed = path.try_exists()?;
         if file_existed {
-            vet_writable_project(path)?;
+            vet_writable_project(path, super::probe::Limits::default())?;
         }
 
         let conn = Connection::open(path).context("Failed to open database")?;
@@ -79,7 +79,7 @@ impl Database {
             tracing::error!("File does not exist: {:?}", path);
             anyhow::bail!("File does not exist");
         }
-        vet_writable_project(path)?;
+        vet_writable_project(path, super::probe::Limits::default())?;
 
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database - file may not be a valid SQLite database")?;
@@ -108,14 +108,17 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist");
         }
-        vet_writable_project(path)?;
+        let expires = std::time::Instant::now() + deadline;
+        vet_writable_project(
+            path,
+            super::probe::Limits::untrusted(max_value_bytes, expires),
+        )?;
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .context("Failed to open database - file may not be a valid SQLite database")?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)?;
-        let expires = std::time::Instant::now() + deadline;
         conn.progress_handler(1_000, Some(move || std::time::Instant::now() > expires))?;
         // SQLite's guidance for untrusted files: no memory-mapping (a crafted
         // page is read through the checked path), validate cell sizes as pages
@@ -316,7 +319,7 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
-        vet_writable_project(path)?;
+        vet_writable_project(path, super::probe::Limits::default())?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database read-write for metadata")?;
         super::check_untrusted_schema(&conn)?;
@@ -330,7 +333,7 @@ impl Database {
     pub fn open_readonly(path: &Path) -> Result<Self> {
         tracing::debug!("Opening database read-only at: {:?}", path);
 
-        if !path.exists() {
+        if !super::probe::regular_file_exists(path)? {
             anyhow::bail!("File does not exist: {}", path.display());
         }
 
@@ -344,7 +347,7 @@ impl Database {
         // Open in read-only mode - no writes possible
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .context("Failed to open database read-only")?;
-        super::check_schema(&conn)?;
+        super::check_untrusted_schema(&conn)?;
         // This build would read a newer file with only the columns it knows (#649).
         super::newer_schema::check_not_newer(&conn)?;
 

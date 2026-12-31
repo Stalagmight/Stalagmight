@@ -344,14 +344,14 @@ fn read_rows(conn: &Connection, sections: &[Section]) -> rusqlite::Result<Read> 
     // A table written before `start_shot_uuid` existed has no such column;
     // its rows read as having none.
     let has_start: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info('zero_datum_extras') WHERE name = 'start_shot_uuid'",
+        "SELECT count(*) FROM pragma_table_info('zero_datum_extras') WHERE name = 'start_shot_uuid' COLLATE NOCASE",
         [],
         |row| row.get(0),
     )?;
     // Nor does one written before `entrance` existed: its rows read as having
     // no answer (the default rule).
     let has_entrance: i64 = conn.query_row(
-        "SELECT count(*) FROM pragma_table_info('zero_datum_extras') WHERE name = 'entrance'",
+        "SELECT count(*) FROM pragma_table_info('zero_datum_extras') WHERE name = 'entrance' COLLATE NOCASE",
         [],
         |row| row.get(0),
     )?;

@@ -9029,3 +9029,33 @@ fn held_gauges_round_trip_and_a_stale_or_malformed_setting_reads_as_none() {
         .unwrap();
     assert!(db.load_project().unwrap().held_gauges.is_empty());
 }
+
+#[test]
+fn uppercase_unstamped_version_keeps_current_pitches_and_undo_and_refuses_newer() {
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("uppercase.stalx");
+    let mut project = Project::new("Current".to_owned(), None);
+    project.add_section(descending_section("Slope", -1.0, 4));
+    let mut db = Database::open(&path).unwrap();
+    db.save_project(&project).unwrap();
+    db.save_undo_stack(vec![("{}".to_owned(), "{}".to_owned())])
+        .unwrap();
+    db.conn
+        .execute_batch(
+            "ALTER TABLE project RENAME COLUMN schema_version TO SCHEMA_VERSION;
+        ALTER TABLE sections RENAME COLUMN quality TO QUALITY;
+        UPDATE project SET SCHEMA_VERSION=18; PRAGMA user_version=0;",
+        )
+        .unwrap();
+    drop(db);
+    let db = Database::open_existing(&path).unwrap();
+    assert_eq!(section_pitches(&db, "Slope"), vec![Some(-30.0); 4]);
+    assert_eq!(db.load_undo_stack_with_timestamps().unwrap().len(), 1);
+    db.conn
+        .execute_batch("UPDATE project SET SCHEMA_VERSION=19; PRAGMA user_version=0;")
+        .unwrap();
+    let err = db.ensure_schema_version().unwrap_err();
+    assert_eq!(err.downcast_ref::<NewerSchema>().unwrap().found, 19);
+    assert_eq!(db.get_user_version().unwrap(), 0);
+    assert_eq!(db.load_undo_stack_with_timestamps().unwrap().len(), 1);
+}

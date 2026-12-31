@@ -332,7 +332,7 @@ fn check_writable_header(path: &Path) -> Result<()> {
     if !probe::regular_file_exists(path)? {
         return Ok(());
     }
-    let mut file = std::fs::File::open(path)?;
+    let mut file = probe::open_regular(path, false)?;
     let mut bytes = [0; 64];
     if let Err(e) = file.read_exact(&mut bytes) {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -365,7 +365,7 @@ fn check_file_not_newer(conn: &Connection) -> Result<()> {
 }
 
 fn vet_sidecars(path: &Path) -> Result<()> {
-    probe::vet_before_open(path, |conn| {
+    probe::vet_before_open(path, probe::Limits::default(), |conn| {
         check_plan_schema(conn)?;
         check_file_not_newer(conn)
     })

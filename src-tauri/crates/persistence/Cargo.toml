@@ -38,6 +38,9 @@ flate2 = { workspace = true }
 ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 uuid = { workspace = true, features = ["v4"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # Test-only and acyclic: the sqlite round-trip tests import a real `.dmp`
 # through the parser to exercise a realistic project shape.

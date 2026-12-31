@@ -229,7 +229,7 @@ impl Database {
         let has_next_closure_id_col: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name='next_closure_id'",
+                "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name='next_closure_id' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -278,7 +278,7 @@ impl Database {
             let has_quality_column: bool = self
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='quality'",
+                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='quality' COLLATE NOCASE",
                     [],
                     |row| row.get::<_, i64>(0),
                 )
@@ -291,7 +291,7 @@ impl Database {
             let has_reverse_parity_column: bool = self
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='reverse_parity'",
+                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='reverse_parity' COLLATE NOCASE",
                     [],
                     |row| row.get::<_, i64>(0),
                 )
@@ -301,7 +301,7 @@ impl Database {
             let has_gauge_columns: bool = self
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='gauge_shot_uuid'",
+                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='gauge_shot_uuid' COLLATE NOCASE",
                     [],
                     |row| row.get::<_, i64>(0),
                 )
@@ -313,7 +313,7 @@ impl Database {
             let has_azimuth_columns: bool = self
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='azimuth_north'",
+                    "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='azimuth_north' COLLATE NOCASE",
                     [],
                     |row| row.get::<_, i64>(0),
                 )
@@ -876,7 +876,7 @@ impl Database {
         let has_closure_id: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='closure_id'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='closure_id' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -885,7 +885,7 @@ impl Database {
         let has_strategy: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='strategy'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='strategy' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -894,7 +894,7 @@ impl Database {
         let has_is_aligned: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='is_aligned'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='is_aligned' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -1101,7 +1101,7 @@ impl Database {
             .conn
             .prepare("SELECT name FROM pragma_table_info('speleo_link')")?;
         let columns: HashSet<String> = columns
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([], |row| Ok(row.get::<_, String>(0)?.to_ascii_lowercase()))?
             .collect::<std::result::Result<_, _>>()?;
         // Named as expressions rather than as a dynamic column list so the SELECT
         // keeps a fixed arity and the indices below stay literal.

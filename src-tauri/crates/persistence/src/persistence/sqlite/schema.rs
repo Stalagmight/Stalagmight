@@ -68,7 +68,7 @@ impl Database {
         let has_direction_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='direction'",
+                "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='direction' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -91,7 +91,7 @@ impl Database {
                 .conn
                 .query_row(
                     &format!(
-                        "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='{column}'"
+                        "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='{column}' COLLATE NOCASE"
                     ),
                     [],
                     |row| row.get::<_, i64>(0),
@@ -121,7 +121,7 @@ impl Database {
                 .conn
                 .query_row(
                     &format!(
-                        "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='{column}'"
+                        "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='{column}' COLLATE NOCASE"
                     ),
                     [],
                     |row| row.get::<_, i64>(0),
@@ -144,7 +144,7 @@ impl Database {
         let has_reverse_parity_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='reverse_parity'",
+                "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='reverse_parity' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -163,7 +163,7 @@ impl Database {
         let has_quality_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='quality'",
+                "SELECT COUNT(*) FROM pragma_table_info('sections') WHERE name='quality' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -230,7 +230,7 @@ impl Database {
         let has_closure_id: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='closure_id'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='closure_id' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -258,7 +258,7 @@ impl Database {
         let has_strategy: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='strategy'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='strategy' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -285,7 +285,7 @@ impl Database {
         let has_is_aligned: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='is_aligned'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='is_aligned' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -312,7 +312,7 @@ impl Database {
         let has_next_closure_id: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name='next_closure_id'",
+                "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name='next_closure_id' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -373,7 +373,7 @@ impl Database {
         let has_last_edit_at_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('speleo_link') WHERE name='last_edit_at'",
+                "SELECT COUNT(*) FROM pragma_table_info('speleo_link') WHERE name='last_edit_at' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -408,7 +408,7 @@ impl Database {
         let has_last_verify_at_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('speleo_link') WHERE name='last_verify_at'",
+                "SELECT COUNT(*) FROM pragma_table_info('speleo_link') WHERE name='last_verify_at' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -427,7 +427,7 @@ impl Database {
         let has_undo_mode_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('speleo_link') WHERE name='undo_mode'",
+                "SELECT COUNT(*) FROM pragma_table_info('speleo_link') WHERE name='undo_mode' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -477,7 +477,7 @@ impl Database {
         let has_shot_uuid_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('shots') WHERE name='uuid'",
+                "SELECT COUNT(*) FROM pragma_table_info('shots') WHERE name='uuid' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -498,7 +498,7 @@ impl Database {
         let has_resolved_warnings_uuid_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('resolved_warnings') WHERE name='shot_uuid'",
+                "SELECT COUNT(*) FROM pragma_table_info('resolved_warnings') WHERE name='shot_uuid' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -833,7 +833,7 @@ impl Database {
             let col_type: String = tx
                 .query_row(
                     &format!(
-                        "SELECT type FROM pragma_table_info('{table}') WHERE name='command_json'"
+                        "SELECT type FROM pragma_table_info('{table}') WHERE name='command_json' COLLATE NOCASE"
                     ),
                     [],
                     |row| row.get(0),
@@ -1143,7 +1143,7 @@ impl Database {
         let has_column: bool = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name='schema_version'",
+                "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name='schema_version' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )

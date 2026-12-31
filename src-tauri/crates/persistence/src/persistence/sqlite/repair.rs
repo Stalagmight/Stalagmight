@@ -408,7 +408,7 @@ impl Database {
     pub fn open_for_recovery(path: &Path) -> Result<Self> {
         tracing::info!("Opening database for recovery at: {:?}", path);
 
-        if !path.exists() {
+        if !super::probe::regular_file_exists(path)? {
             anyhow::bail!("File does not exist");
         }
         Self::check_not_newer_at(path)?;
@@ -703,7 +703,7 @@ fn schema_is_readable(conn: &Connection) -> Result<bool> {
 /// Roll any interrupted write back on a private copy. Even a schema probe
 /// can otherwise change the original and consume its journal before refusal.
 fn refuse_hostile_schema_at(path: &Path) -> Result<()> {
-    super::probe::vet_copy(path, |conn| {
+    super::probe::vet_copy(path, super::probe::Limits::default(), |conn| {
         anyhow::ensure!(
             schema_is_readable(conn)?,
             "the file's schema cannot be read, so it is too damaged to repair"

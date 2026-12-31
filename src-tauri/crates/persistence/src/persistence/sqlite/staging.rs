@@ -24,6 +24,47 @@ const STAGING_PRAGMAS: &str = "PRAGMA journal_mode = OFF;
      PRAGMA cache_size = -64000;
      PRAGMA temp_store = MEMORY;";
 
+fn unsupported_sync(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    if matches!(error.raw_os_error(), Some(libc::ENOTSUP | libc::EINVAL)) {
+        return true;
+    }
+    false
+}
+
+fn sync_staging(
+    full: std::io::Result<()>,
+    data: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    match full {
+        Err(error) if unsupported_sync(&error) => match data() {
+            Err(error) if unsupported_sync(&error) => {
+                tracing::warn!(%error, "The filesystem does not support syncing the staged project");
+                Ok(())
+            }
+            result => result,
+        },
+        result => result,
+    }
+}
+
+#[cfg(unix)]
+fn apply_sharing_mode(
+    current: u32,
+    desired: u32,
+    set_mode: impl FnOnce(u32) -> std::io::Result<()>,
+) {
+    let desired = desired & 0o777;
+    if current & 0o777 != desired {
+        if let Err(error) = set_mode(desired) {
+            tracing::warn!(%error, "Could not apply the project's sharing permissions");
+        }
+    }
+}
+
 impl Database {
     /// Reserve a private staging file beside the destination. Keep the path
     /// alive until the database has been closed and the save installed.
@@ -65,11 +106,11 @@ impl Database {
             .execute_batch("COMMIT; PRAGMA journal_mode = DELETE;")?;
         self.conn.close().map_err(|(_, error)| error)?;
         // Windows syncs a file only through a handle that may write to it.
-        std::fs::OpenOptions::new()
+        let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
-            .open(path)?
-            .sync_all()?;
+            .open(path)?;
+        sync_staging(file.sync_all(), || file.sync_data())?;
         Ok(())
     }
 
@@ -80,7 +121,7 @@ impl Database {
     pub fn apply_save_permissions(staged: &Path, destination: &Path) -> Result<()> {
         use std::fs::{self, Permissions};
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = match fs::symlink_metadata(destination) {
+        let mode = match fs::metadata(destination) {
             Ok(meta) if meta.is_file() => meta.permissions().mode(),
             Ok(_) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -93,7 +134,11 @@ impl Database {
             }
             Err(error) => return Err(error.into()),
         };
-        fs::set_permissions(staged, Permissions::from_mode(mode & 0o777))?;
+        apply_sharing_mode(
+            fs::metadata(staged)?.permissions().mode(),
+            mode,
+            |desired| fs::set_permissions(staged, Permissions::from_mode(desired)),
+        );
         Ok(())
     }
 
@@ -134,5 +179,50 @@ pub(super) mod faults {
             conn.execute_batch(&sql)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_staging;
+    use std::io::{Error, ErrorKind};
+
+    #[cfg(unix)]
+    #[test]
+    fn sharing_changes_are_optional_and_skip_matching_permissions() {
+        let calls = std::cell::Cell::new(0);
+        let denied = |mode| {
+            assert_eq!(mode, 0o664);
+            calls.set(calls.get() + 1);
+            Err(Error::from_raw_os_error(libc::EPERM))
+        };
+        super::apply_sharing_mode(0o600, 0o100_600, denied);
+        assert_eq!(calls.get(), 0);
+        super::apply_sharing_mode(0o600, 0o104_664, denied);
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
+    fn only_unsupported_sync_can_fall_back_or_be_skipped() {
+        let unsupported = || Err(Error::from(ErrorKind::Unsupported));
+        let full = || Err(Error::from(ErrorKind::StorageFull));
+        assert!(sync_staging(unsupported(), unsupported).is_ok());
+        assert!(sync_staging(unsupported(), full).is_err());
+        assert!(sync_staging(full(), || Ok(())).is_err());
+        assert!(sync_staging(Ok(()), full).is_ok());
+        #[cfg(unix)]
+        for code in [libc::ENOTSUP, libc::EINVAL] {
+            let called = std::cell::Cell::new(false);
+            assert!(sync_staging(Err(Error::from_raw_os_error(code)), || {
+                called.set(true);
+                Ok(())
+            })
+            .is_ok());
+            assert!(called.get());
+            assert!(sync_staging(Err(Error::from_raw_os_error(code)), || {
+                Err(Error::from_raw_os_error(libc::EIO))
+            })
+            .is_err());
+        }
     }
 }

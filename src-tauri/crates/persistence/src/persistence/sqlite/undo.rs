@@ -118,6 +118,35 @@ pub(super) fn decompress_history_rows_within(
     Ok(entries)
 }
 
+fn replace_history(
+    tx: &rusqlite::Connection,
+    table: &'static str,
+    entries: &[(String, String, Option<String>)],
+) -> Result<()> {
+    tx.execute(&format!("DELETE FROM {table}"), [])?;
+    let mut insert = tx.prepare(&format!(
+        "INSERT INTO {table} (sequence, command_json, undo_data_json, executed_at) \
+         VALUES (?1, ?2, ?3, ?4)"
+    ))?;
+    // Legacy rows predate the first stamped edit. The current schema requires
+    // a timestamp and Undo relies on those stamps being non-decreasing.
+    let mut stamp = entries
+        .iter()
+        .find_map(|row| row.2.as_deref())
+        .filter(|s| DateTime::parse_from_rfc3339(s).is_ok_and(|t| t < DateTime::UNIX_EPOCH))
+        .unwrap_or("1970-01-01T00:00:00Z");
+    for (seq, (command, undo, timestamp)) in entries.iter().enumerate() {
+        stamp = timestamp.as_deref().unwrap_or(stamp);
+        insert.execute(params![
+            seq as i64,
+            compress_json(command),
+            compress_json(undo),
+            stamp
+        ])?;
+    }
+    Ok(())
+}
+
 impl Database {
     pub fn replace_history_stacks_with_timestamps(
         &self,
@@ -126,19 +155,7 @@ impl Database {
     ) -> Result<()> {
         self.in_transaction(|tx| {
             for (table, entries) in [("undo_stack", &undo_entries), ("redo_stack", &redo_entries)] {
-                tx.execute(&format!("DELETE FROM {table}"), [])?;
-                let mut insert = tx.prepare(&format!(
-                    "INSERT INTO {table} (sequence, command_json, undo_data_json, executed_at) \
-                     VALUES (?1, ?2, ?3, ?4)"
-                ))?;
-                for (seq, (command_json, undo_data_json, timestamp)) in entries.iter().enumerate() {
-                    insert.execute(params![
-                        seq as i64,
-                        compress_json(command_json),
-                        compress_json(undo_data_json),
-                        timestamp.clone().unwrap_or_else(|| Utc::now().to_rfc3339()),
-                    ])?;
-                }
+                replace_history(tx, table, entries)?;
             }
             Ok(())
         })
@@ -458,28 +475,7 @@ impl Database {
         &self,
         entries: Vec<(String, String, Option<String>)>,
     ) -> Result<()> {
-        // Clear existing
-        self.conn.execute("DELETE FROM undo_stack", [])?;
-
-        // Save new entries
-        for (seq, (command_json, undo_data_json, timestamp_str)) in entries.iter().enumerate() {
-            // Use provided timestamp or fall back to current time
-            let executed_at = timestamp_str
-                .clone()
-                .unwrap_or_else(|| Utc::now().to_rfc3339());
-            let cmd_compressed = compress_json(command_json);
-            let undo_compressed = compress_json(undo_data_json);
-            self.conn.execute(
-                "INSERT INTO undo_stack (sequence, command_json, undo_data_json, executed_at) VALUES (?1, ?2, ?3, ?4)",
-                params![seq as i64, cmd_compressed, undo_compressed, executed_at],
-            )?;
-        }
-
-        tracing::debug!(
-            count = entries.len(),
-            "Saved undo stack with timestamps to database"
-        );
-        Ok(())
+        self.in_transaction(|tx| replace_history(tx, "undo_stack", &entries))
     }
 
     /// Load redo stack from database with timestamps
@@ -530,21 +526,7 @@ impl Database {
         &self,
         entries: Vec<(String, String, Option<String>)>,
     ) -> Result<()> {
-        self.conn.execute("DELETE FROM redo_stack", [])?;
-
-        for (seq, (command_json, undo_data_json, timestamp_str)) in entries.iter().enumerate() {
-            let executed_at = timestamp_str
-                .clone()
-                .unwrap_or_else(|| Utc::now().to_rfc3339());
-            let cmd_compressed = compress_json(command_json);
-            let undo_compressed = compress_json(undo_data_json);
-            self.conn.execute(
-                "INSERT INTO redo_stack (sequence, command_json, undo_data_json, executed_at) VALUES (?1, ?2, ?3, ?4)",
-                params![seq as i64, cmd_compressed, undo_compressed, executed_at],
-            )?;
-        }
-
-        Ok(())
+        self.in_transaction(|tx| replace_history(tx, "redo_stack", &entries))
     }
 }
 
