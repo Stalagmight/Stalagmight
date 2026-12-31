@@ -150,6 +150,7 @@ impl AppState {
             self.bump_speleodb_session();
             // An add's pending ignores (#674) belong to the project that just left.
             self.clear_pending_ignores();
+            self.clear_disconnected_edits();
             // So does the record of renamed shot ids.
             self.load_renamed_shots
                 .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -516,6 +517,7 @@ impl AppState {
         self.bump_speleodb_session();
         // An add's pending ignores (#674) belong to the project that just left.
         self.clear_pending_ignores();
+        self.clear_disconnected_edits();
 
         // Commit 2: Database handle mutation
         *self

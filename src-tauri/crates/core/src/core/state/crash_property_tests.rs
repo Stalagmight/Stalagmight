@@ -22,14 +22,12 @@
 //! TOUCH THE DISK are listed; the heals and snapshots before them are in-memory:
 //!
 //! ```text
-//!  name    temp_path = save_path.with_extension("stalx.tmp")   <- the name, exactly
-//!  clear   remove a leftover <stem>.stalx.tmp from a previous failed save
-//!  stage   Database::open_staging(&temp_path), then the survey, the display
+//!  stage   Database::open_staging(&save_path), then the survey, the display
 //!          settings, the resolved warnings, the speleo_link, the undo-chain
 //!          markers and both history stacks, in ONE transaction
 //!  finish  Database::finish_staging: commit, close, sync the file to disk
 //!  close   close the LIVE handle on the destination (Windows rename hazard)
-//!  rename  std::fs::rename(&temp_path, &save_path)   <- the atomic moment
+//!  rename  park sidecars, persist the private temp, sync the directory
 //!  reopen  Database::open(&save_path), for continued editing
 //!  recents note_recent_project(&save_path)
 //! ```
@@ -37,7 +35,7 @@
 //! Two facts fall out of it and shape everything below.
 //!
 //! **The destination is only ever touched by the rename.** Every write before it
-//! goes into `<stem>.stalx.tmp`. So for every pre-rename boundary the
+//! goes into a private file. So for every pre-rename boundary the
 //! destination still holds the OLD file, BYTE for byte - which is why the
 //! expectation for those is not "old or new" but the strictly stronger "exactly
 //! old".
@@ -77,22 +75,8 @@
 //! | new destination + an orphaned `<stem>.stalx.tmp-journal` | see below |
 //! | destination mid-transaction + its hot journal | inside a write through the handle `reopen` left |
 //!
-//! The orphaned-journal row is the one that is not obvious, and it is the reason
-//! the journal cases are here at all. `clear` removes a leftover
-//! `<stem>.stalx.tmp` before the next save starts - but NOT that temp's
-//! `-journal`. So when an older version's save was killed mid-transaction, the
-//! next save deletes one of the two files it left, creates a fresh temp database
-//! at that same name, and SQLite meets a hot journal belonging to a file that no
-//! longer exists. That is the classic orphaned-journal hazard, an upgrade after
-//! an ordinary crash reaches it, and the recovery half of this engine (below)
-//! walks straight through it.
-//!
-//! Measured outcome: benign. The next save succeeds every time, and the stale
-//! journal does not survive it - SQLite discards it when the fresh temp database
-//! is created at that name, so it does not accumulate. Both facts are counted
-//! rather than assumed (`orphaned-journal-cleared-by-the-next-save` in the
-//! summary line), and the engine fails if anything disarms the hazard before the
-//! recovery save reaches it.
+//! A rollback journal left under the legacy temp name belongs to a different
+//! file. The next save must neither reuse that name nor disturb the pair.
 //!
 //! # The oracle
 //!
@@ -113,9 +97,7 @@
 //!    or recoverable by SQLite's own journal replay, so a clean refusal is NOT
 //!    an acceptable answer: it would mean a crash cost the user their file.
 //! 4. **Recovery forward.** The reopened project is saved again. That save must
-//!    succeed, and it must leave NO `.stalx.tmp` behind - `clear` promises the
-//!    leftover is removed, and this is what walks the fresh temp into the
-//!    orphaned journal described above.
+//!    succeed without touching legacy temps or leaving new ones.
 //! 5. **The leftover staging file.** A temp cannot BE the project by accident -
 //!    the loader takes an explicit path - but something opens one on purpose:
 //!    the recovery UI lists `.tmp` files as restore candidates
@@ -236,10 +218,7 @@ struct Reference {
     new_view: Loaded,
 }
 
-/// Where the pipeline stages its write: `save_path.with_extension("stalx.tmp")`
-/// (`project_io.rs`). Spelled the same way here on purpose, and pinned by
-/// `the_engine_injects_at_the_temp_path_the_pipeline_uses` - an engine that
-/// injected at a name the pipeline does not use would pass vacuously forever.
+/// Older builds can leave a recovery candidate beside the project.
 fn temp_path_of(save_path: &Path) -> PathBuf {
     save_path.with_extension("stalx.tmp")
 }
@@ -378,8 +357,7 @@ enum Shape {
     StagedTemp,
     /// The new destination, alone.
     Renamed,
-    /// The new destination, plus the `-journal` of a temp two saves ago that
-    /// the `clear` step does not remove.
+    /// The new destination and a rollback journal at the legacy temp name.
     RenamedWithOrphanedJournal,
     /// The destination caught mid-transaction with its own hot journal - a kill
     /// during a write through the handle the save reopened.
@@ -580,7 +558,7 @@ fn probe_copy_of(dir: &Path, temp: &Path) -> Option<PathBuf> {
     Some(copy)
 }
 
-/// Every `.stalx.tmp` left in `dir`.
+/// Every private staging file left in the project directory.
 fn stray_temps(dir: &Path) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
@@ -588,7 +566,7 @@ fn stray_temps(dir: &Path) -> Vec<String> {
     let mut out: Vec<String> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".stalx.tmp"))
+        .filter(|name| name.starts_with(".stalagmight-"))
         .collect();
     out.sort();
     out
@@ -759,15 +737,20 @@ fn inspect(seed: u32, dir: &Path, reference: &Reference, crash: &Crash) -> Outco
         ));
     }
 
-    // ORACLE 4: recovery forward. Saving again must work, and must clear the
-    // leftover temp the next save promises to remove.
+    // A recovery save may only install or clean up its own private file.
+    let old_temp = std::fs::read(&temp).ok();
+    let old_log = std::fs::read(&staged_journal).ok();
     let saved = state.save_project(None);
     if saved.success {
+        if old_temp != std::fs::read(&temp).ok() || old_log != std::fs::read(&staged_journal).ok() {
+            problems.push(label(
+                "the recovery save changed an unrelated temp file or journal",
+            ));
+        }
         let strays = stray_temps(dir);
         if !strays.is_empty() {
             problems.push(label(&format!(
-                "the recovery save succeeded but left a staging file behind: {strays:?} \
-                 (a save removes a leftover temp before starting, and renames its own away)"
+                "the recovery save left a staging file behind: {strays:?}"
             )));
         }
         if open_fresh(&destination).is_none() {
@@ -775,20 +758,6 @@ fn inspect(seed: u32, dir: &Path, reference: &Reference, crash: &Crash) -> Outco
                 "the file the recovery save wrote would not open, so the crash state poisoned the \
                  NEXT save rather than the current one",
             ));
-        }
-        // Measured, not asserted: what became of the orphaned journal. Nothing
-        // promises it is cleaned up - the save removes the temp and says nothing
-        // about its journal - so a survivor would be a leak rather than a broken
-        // promise. Both outcomes are counted, so the summary distinguishes
-        // "measured, and it is cleaned up" from "never looked".
-        if armed {
-            *notes
-                .entry(if staged_journal.exists() {
-                    "orphaned-journal-survives-the-next-save"
-                } else {
-                    "orphaned-journal-cleared-by-the-next-save"
-                })
-                .or_insert(0) += 1;
         }
     } else {
         problems.push(format!(
@@ -913,16 +882,9 @@ fn crash_properties_gate() {
     );
 }
 
-/// The engine injects at the path the PIPELINE stages into, not at one that
-/// merely looks like it.
-///
-/// Squats a directory at `<stem>.stalx.tmp` and asserts the save fails: a
-/// `Database::open` on a path held by a directory cannot succeed, so a save that
-/// still succeeds is a save staging somewhere else - and every injected state in
-/// this module would be placing files the pipeline never looks at, passing
-/// forever while testing nothing.
+/// A directory at the legacy temp name cannot obstruct a private save.
 #[test]
-fn the_engine_injects_at_the_temp_path_the_pipeline_uses() {
+fn the_pipeline_leaves_the_legacy_temp_name_alone() {
     let _config = isolated_config();
     let Some(state) = build_state(1, false, 6) else {
         panic!("the builder produced no project");
@@ -931,21 +893,9 @@ fn the_engine_injects_at_the_temp_path_the_pipeline_uses() {
     let destination = temp.path().join("cave.stalx");
     std::fs::create_dir_all(temp_path_of(&destination)).expect("could not squat the temp path");
 
-    let blocked = state.save_project(Some(destination.clone()));
-    assert!(
-        !blocked.success,
-        "a save with a DIRECTORY squatting {} succeeded, so the pipeline no longer stages at the \
-         path this engine injects into",
-        temp_path_of(&destination).display()
-    );
-
-    // ...and with the squatter gone the same save works and leaves no temp
-    // behind, which is the other half of the contract the oracle leans on.
-    std::fs::remove_dir(temp_path_of(&destination)).expect("could not clear the squatter");
-    assert!(
-        state.save_project(Some(destination.clone())).success,
-        "the save failed for a reason other than the squatted temp path"
-    );
+    let saved = state.save_project(Some(destination.clone()));
+    assert!(saved.success, "{:?}", saved.error);
+    assert!(temp_path_of(&destination).is_dir());
     assert!(
         stray_temps(temp.path()).is_empty(),
         "a successful save left a staging file behind: {:?}",

@@ -390,6 +390,7 @@ impl AppState {
         }
         // An add's pending ignores (#674) belong to the project that just left.
         self.clear_pending_ignores();
+        self.clear_disconnected_edits();
         // [#473] Under the SAME acquisition that commits the project, so the flag can
         // only ever describe the project in the slot. Unconditional, so a clean load
         // clears the previous project's verdict.
@@ -1074,6 +1075,7 @@ impl AppState {
         }
         // An add's pending ignores (#674) belong to the project that just left.
         self.clear_pending_ignores();
+        self.clear_disconnected_edits();
         // [#473] Under the SAME acquisition that commits the project - a cancelled load
         // never reaches this finalize section, so it cannot leave its verdict on the
         // project the user actually opened.

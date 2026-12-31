@@ -30,6 +30,7 @@ import i18n from '../i18n';
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore, type SpeleoLinkState } from '../store/speleoStore';
 import { getErrorMessage } from './ipc';
+import { autosaveFailureMessage } from './saveFeedback';
 import { RELEASE_CANCELLED } from './speleoReleaseFailure';
 
 /** What the user is trying to do. Picks the wording only - the choices are the same. */
@@ -142,7 +143,7 @@ export async function closeKeepingLock(): Promise<ExitCloseOutcome> {
       return { ok: false, error: getErrorMessage(error, i18n.t('speleoExitPrompt.errors.saveFailed')) };
     }
     if (!saved?.success) {
-      return { ok: false, error: saved?.error || i18n.t('speleoExitPrompt.errors.saveFailed') };
+      return { ok: false, error: saved?.error ? autosaveFailureMessage(saved.error) : i18n.t('speleoExitPrompt.errors.saveFailed') };
     }
   }
   return closeWith({ releaseLock: false });

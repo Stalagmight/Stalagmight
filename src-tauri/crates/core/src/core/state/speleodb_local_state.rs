@@ -301,6 +301,25 @@ impl AppState {
         project_id: &str,
         dest: &Path,
     ) -> Option<SpeleoLocalProjectState> {
+        if let Some(last_edit_at) = self.disconnected_edit_at() {
+            let same_project = matches!(
+                self.speleodb_open_gate(),
+                super::speleodb_edit_gate::OpenProjectGate::Managed { project_id: open } if open == project_id
+            );
+            if same_project
+                && self
+                    .open_project_path()
+                    .is_some_and(|path| super::project_io::same_file(&path, dest))
+            {
+                return Some(SpeleoLocalProjectState {
+                    has_local_copy: true,
+                    has_unpushed_edits: true,
+                    last_edit_at: Some(last_edit_at),
+                    is_open: true,
+                    state_unknown: false,
+                });
+            }
+        }
         let read = read_local_state_at(dest);
         // Both halves - this project AND this very file - or the live link does not
         // speak here at all.

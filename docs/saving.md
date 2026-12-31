@@ -196,34 +196,35 @@ back into a loop closure before the offset re-solve (see
 ```
 1. Lock project, resolve save path, ensure .stalx extension, refuse early if the
    destination folder is not reachable (see Failure classification below)
-2. Read from the open file what only it holds: display settings, ignored warnings,
-   the SpeleoDB link, the undo-chain markers (see What a save carries over below)
-3. Write project data to temp file (file.stalx.tmp), opened with
-   `Database::open_staging`
-4. Copy what step 2 read into it
-5. Persist undo/redo stacks synchronously into the temp database
-6. Commit, close and sync the temp database (`finish_staging`), atomically rename to
-   final path
-7. Reopen database at final path
+2. Before overwriting the project's own file, verify its version, identity and tables
+   through a fresh read-only connection
+3. Gather the display settings, ignored warnings, SpeleoDB link and undo markers
+4. Use `Database::open_staging` to write the project and carried rows to a private file
+5. Persist undo/redo stacks synchronously into that database
+6. Commit, close and sync it (`finish_staging`), close the old connection, repeat
+   the overwrite checks and atomically install the file
+7. Reopen the database at the final path
 8. Update project.file_path
 9. Swap in the new database handle
 10. Update recent projects list in config
 11. Return CommandResult with saved_path
 ```
 
-Steps 1-6 are the critical path for data safety. Step 5 writes the undo/redo stacks while the file is still staged, so a partial rewrite is never renamed into place. If the history or its markers cannot be written, the save deletes the staged file and builds a new one without them, and reports `UNDO_HISTORY_DROPPED`.
-
 ### What a save carries over
 
-The ignored warnings and the SpeleoDB link are not part of the `Project` model, so the
-file being replaced is their only copy. A save that cannot read them, or cannot write
-them into the new file, fails and leaves the old file as it is.
+The ignored warnings and the SpeleoDB link live outside the `Project` model.
+An overwrite fails if the save cannot read or preserve them. A live connection
+can still point at an old file after an external replacement, so both overwrite
+checks read the destination by name and compare its `created_at` with the project.
 
-They are read through the session's connection to the file. After a save whose reopen
-failed there is none, so the next save reconnects to the project's own file first
-(`reconnect_to_own_file`). It is refused when that file cannot be opened, or holds a
-different project by then (its `created_at` differs). Save As to another path still
-works, without the carried rows, so the edits are never trapped.
+If a reopen failed, `reconnect_to_own_file` verifies the file read-only before
+opening it for writes. Cached display settings take precedence over stored values.
+A disconnected edit marks the carried link dirty and invalidates the Unwind
+position. These changes remain pending until the session's own save commits.
+
+If reconnecting or reading the link or table list fails, Save As to a separate
+path outside the managed cache writes an unlinked copy and reports
+`DETACHED_COPY`. The original session stays open.
 
 Only a new project whose first save is still pending (`initial_save_deferred`) is given
 another name when its reserved path is taken. Any other implicit save goes to the
@@ -275,22 +276,21 @@ The frontend calls `refreshProjectState()` after a save ONLY when the project en
 
 ## Atomic Save (Temp File + Rename)
 
-All saves use a temp file with atomic rename to prevent data loss on crash or power failure:
+Each save exclusively creates a hidden `.stalagmight-*.tmp` beside its destination.
+Overlapping writes have separate staging files. The backup list matches the project
+name, so it excludes unfinished staging files. Saves leave legacy `.stalx.tmp` files
+and their journals alone.
 
-1. Write to `file.stalx.tmp` (new SQLite database)
-2. Commit it, close it, and sync it to disk
-3. On success: `rename(file.stalx.tmp, file.stalx)` - atomic on POSIX, nearly atomic on Windows
-4. On failure: delete `file.stalx.tmp`, original file untouched
+The staging connection uses `journal_mode = OFF` and `synchronous = OFF` in a single
+transaction. Any write failure discards that file. A successful write commits,
+closes and syncs the file before the rename. A failed sync aborts the save.
 
-Nothing reads the temp file as the project before the rename, so it is written with `journal_mode = OFF` and `synchronous = OFF`, in one transaction from the first `CREATE TABLE` to the last history row, and synced once at the end. SQLite's defaults would sync the disk several times for each of the roughly 40 commits it takes to build a file. The sync comes before the rename, so the project's name never points at data that is not on disk; a sync that fails fails the save.
+Before replacing the destination, the save sets aside its SQLite `-journal`,
+`-wal` and `-shm` files. A failed rename restores them. After a successful
+rename, the save discards the old sidecars and syncs the parent directory on Unix.
 
-Without a journal a failed write cannot be rolled back. Any error on a staging connection therefore condemns the file: it is deleted, never finished. The project file's own connection keeps SQLite's defaults, because its writes happen in place.
-
-If a leftover `.stalx.tmp` file exists from a previous failed save, it is removed before starting. A save killed by a version that journaled its temp file can also leave a `.stalx.tmp-journal`, which SQLite discards when the next temp database is created at that name - a state the crash-timing gate injects deliberately.
-
-The recovery dialog lists a leftover `.stalx.tmp` as a backup. One left by a killed save is an unfinished file, and the check a restore runs first usually refuses it.
-
-That gate (`src-tauri/crates/core/src/core/state/crash_property_tests.rs`, see [Testing Recipes](testing-recipes.md)) is what holds this promise up: it constructs the exact files a kill at each pipeline boundary would leave and asserts the destination comes back as EXACTLY the old project or EXACTLY the new one, never a blend, and that the next save recovers cleanly.
+The [crash tests](testing-recipes.md) exercise interruption at the pipeline
+boundaries and check that another save can follow.
 
 ## Failure classification
 
@@ -385,7 +385,10 @@ Undo and redo stacks are persisted to the SQLite database synchronously on each 
 
 1. While the undo stack lock is held, entries are collected and serialized
 2. Entries are written to the database synchronously (no background thread)
-3. A failed write is logged via `tracing::warn`, both stacks are cleared, and the save result carries an `UNDO_HISTORY_DROPPED` warning; if clearing also fails, the save is aborted with `save_failure` and the temp file is removed
+3. If serialization fails, only the contiguous usable entries nearest the top of
+   that stack survive. If a database write of history or its markers fails, the
+   save builds a fresh staging file without history. Both cases report
+   `UNDO_HISTORY_DROPPED`.
 
 ### Details
 

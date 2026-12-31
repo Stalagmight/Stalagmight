@@ -31,13 +31,18 @@ export function createSaveProjectAction(set: StoreApi<ProjectStore>['setState'],
     );
     if (!current()) return result;
     if (result.success) {
+      const dropped = result.warnings?.find((warning) => warning.code === 'UNDO_HISTORY_DROPPED');
+      if (dropped) {
+        useUIStore.getState().showToast(dropped.message, TOAST_KEYS.UNDO_HISTORY_DROPPED, 'warning');
+      }
       // A detached copy was written; the OPEN project was not saved. Do not
       // re-point file_path and do not clear isDirty (see CommandResult).
       if (result.unlinked_copy_path) {
+        const rescue = result.warnings?.find((warning) => warning.code === 'DETACHED_COPY');
         useUIStore
           .getState()
           .showToast(
-            i18n.t('speleodb.managedFile.copySaved', { path: result.unlinked_copy_path }),
+            rescue?.message ?? i18n.t('speleodb.managedFile.copySaved', { path: result.unlinked_copy_path }),
             TOAST_KEYS.SPELEODB_UNLINKED_COPY,
             'warning'
           );

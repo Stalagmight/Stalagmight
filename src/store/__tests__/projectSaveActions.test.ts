@@ -79,3 +79,29 @@ it('tells once per project that older versions drop its GPS fixes (#741)', async
   expect(showToast).toHaveBeenCalledTimes(1);
   expect(showToast.mock.calls[0]?.[2]).toBe('warning');
 });
+
+it('reports a truncated undo history even when the save succeeds', async () => {
+  const showToast = vi.fn();
+  useUIStore.setState({ showToast });
+  ipc.mockResolvedValue({
+    success: true,
+    warnings: [{ code: 'UNDO_HISTORY_DROPPED', message: 'History was shortened', severity: 'warning' }],
+  });
+  await save();
+  expect(showToast).toHaveBeenCalledWith('History was shortened', 'undo-history-dropped', 'warning');
+  expect(useProjectStore.getState().isDirty).toBe(false);
+});
+
+it('explains a rescue copy without assuming the unreadable file was managed', async () => {
+  const showToast = vi.fn();
+  useUIStore.setState({ showToast });
+  ipc.mockResolvedValue({
+    success: true,
+    unlinked_copy_path: '/copy.stalx',
+    warnings: [{ code: 'DETACHED_COPY', message: 'Saved /copy.stalx without a link', severity: 'warning' }],
+  });
+  await save('/copy.stalx');
+  expect(showToast).toHaveBeenCalledWith('Saved /copy.stalx without a link', 'speleodb-unlinked-copy', 'warning');
+  expect(useProjectStore.getState().isDirty).toBe(true);
+  expect(useProjectStore.getState().project?.file_path).toBe('/a.stalx');
+});

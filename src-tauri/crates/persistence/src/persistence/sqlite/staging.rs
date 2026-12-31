@@ -25,19 +25,26 @@ const STAGING_PRAGMAS: &str = "PRAGMA journal_mode = OFF;
      PRAGMA temp_store = MEMORY;";
 
 impl Database {
-    /// Create the staging file `path`, an empty project of the current schema,
-    /// with one transaction open on it that every write joins
-    /// ([`Self::in_transaction`]). Refuses a path that exists.
-    ///
-    /// Never use it for a project's own file: an interrupted write would leave
-    /// that file corrupt, with nothing to repair it from.
-    pub fn open_staging(path: &Path) -> Result<Self> {
-        anyhow::ensure!(
-            std::fs::symlink_metadata(path).is_err(),
-            "{} is in the way of the save",
-            path.display()
-        );
-        let conn = Connection::open(path).context("Failed to open database")?;
+    /// Reserve a private staging file beside the destination. Keep the path
+    /// alive until the database has been closed and the save installed.
+    pub fn open_staging(destination: &Path) -> Result<(tempfile::TempPath, Self)> {
+        let directory = destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        // SQLite's NOFOLLOW rejects symlinks in parent components too.
+        #[cfg(unix)]
+        let directory = directory.canonicalize()?;
+        let path = tempfile::Builder::new()
+            .prefix(".stalagmight-")
+            .suffix(".tmp")
+            .tempfile_in(directory)?
+            .into_temp_path();
+        let conn = Connection::open_with_flags(
+            &path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("Failed to open staging database")?;
         conn.execute_batch(STAGING_PRAGMAS)?;
         let db = Self { conn };
         db.enable_foreign_keys()?;
@@ -46,11 +53,11 @@ impl Database {
         db.set_user_version(SCHEMA_VERSION)?;
         #[cfg(any(test, feature = "test-support"))]
         faults::inject(&db.conn)?;
-        Ok(db)
+        Ok((path, db))
     }
 
     /// Commit the staging file, close it, and sync it to disk. `path` is the one
-    /// [`Self::open_staging`] got. Only after this may it be renamed over the
+    /// [`Self::open_staging`] returned. Only after this may it be renamed over the
     /// project: a rename that reaches the disk before the data would leave the
     /// project's name on a file that is not all there.
     pub fn finish_staging(self, path: &Path) -> Result<()> {

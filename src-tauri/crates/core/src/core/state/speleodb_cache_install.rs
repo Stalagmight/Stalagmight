@@ -32,9 +32,13 @@ pub(super) fn sync_staged_file(path: &Path) -> Result<(), SpeleoDbError> {
 
 pub(super) fn sync_cache_directory(dest: &Path) {
     #[cfg(unix)]
-    if let Some(parent) = dest.parent() {
+    {
+        let parent = dest
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
         if let Err(error) = std::fs::File::open(parent).and_then(|dir| dir.sync_all()) {
-            tracing::warn!(%error, "could not synchronize the installed cache directory");
+            tracing::warn!(%error, "could not synchronize the project directory");
         }
     }
     #[cfg(not(unix))]

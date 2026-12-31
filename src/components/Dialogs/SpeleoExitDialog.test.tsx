@@ -195,11 +195,12 @@ describe('SpeleoExitDialog', () => {
 
   it('a failed save keeps the project open and says why', async () => {
     useProjectStore.setState({ isDirty: true });
-    saveProject.mockResolvedValue({ ...ok, success: false, error: 'Synthetic disk full' });
+    saveProject.mockResolvedValue({ ...ok, success: false, error: 'SAVE_WOULD_LOSE_DATA: Synthetic disk full' });
     let settled = false;
     void raise().then(() => { settled = true; });
     await userEvent.click(screen.getByTestId('speleodb-exit-keep'));
     expect(await screen.findByTestId('speleodb-exit-error')).toHaveTextContent('Synthetic disk full');
+    expect(screen.getByTestId('speleodb-exit-error')).not.toHaveTextContent('SAVE_WOULD_LOSE_DATA');
     expect(closeProject).not.toHaveBeenCalled();
     expect(settled).toBe(false);
   });

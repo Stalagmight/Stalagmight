@@ -164,26 +164,12 @@ impl AppState {
         // Set the output file path (already normalized to `.stalx` at the top).
         merged_project.file_path = Some(output_path.clone());
 
-        // Save the merged project using safe save pattern (temp file + atomic rename)
-        let temp_path = output_path.with_extension("stalx.tmp");
-
-        // Remove any leftover temp file
-        if temp_path.exists() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-
-        // Save to temporary file
-        let mut db = match Database::open_staging(&temp_path) {
-            Ok(db) => db,
-            Err(e) => {
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to create output file", &output_path, &e);
-            }
+        let (temp_path, mut db) = match Database::open_staging(&output_path) {
+            Ok(staging) => staging,
+            Err(e) => return save_failure("Failed to create output file", &output_path, &e),
         };
 
         if let Err(e) = db.save_project(&merged_project) {
-            drop(db);
-            let _ = std::fs::remove_file(&temp_path);
             return save_failure("Failed to save merged project", &output_path, &e);
         }
 
@@ -193,7 +179,6 @@ impl AppState {
 
         // Close the database, its data on disk, before the rename
         if let Err(e) = db.finish_staging(&temp_path) {
-            let _ = std::fs::remove_file(&temp_path);
             return save_failure(
                 "Failed to write the merged project to disk",
                 &output_path,
@@ -202,9 +187,7 @@ impl AppState {
         }
 
         // Atomically rename temp file to final destination
-        if let Err(e) = std::fs::rename(&temp_path, &output_path) {
-            let _ = std::fs::remove_file(&temp_path);
-            let e = anyhow::Error::from(e);
+        if let Err(e) = super::project_io::install_save(temp_path, &output_path) {
             return save_failure("Failed to finalize save", &output_path, &e);
         }
 

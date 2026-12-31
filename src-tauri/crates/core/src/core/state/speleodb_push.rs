@@ -763,6 +763,7 @@ impl AppState {
                     l.last_edit_at = None;
                 })
                 .map_err(local_dto)?;
+                self.clear_disconnected_edits();
                 return Ok(landed);
             }
             // A stranger's commit, OR a server inconsistency (non-linear / multi-root
@@ -864,13 +865,12 @@ impl AppState {
         // Flush in-memory state before taking the native SQLite snapshot.
         // save_project also heals duplicate shot UUIDs and non-finite geometry,
         // so the upload carries the same normalized data as the local file.
-        if !self
-            .save_project_at_generation(None, Some(generation))
-            .success
-        {
-            return Err(local_dto(SpeleoDbError::Io(
-                "failed to flush project before push".to_owned(),
-            )));
+        let save = self.save_project_at_generation(None, Some(generation));
+        if !save.success {
+            let reason = crate::core::loading::save_error_message(save.error.as_deref());
+            return Err(local_dto(SpeleoDbError::Io(format!(
+                "failed to flush project before push: {reason}"
+            ))));
         }
 
         // Self-contained snapshot of the live `.stalx` (#195), dirty bit cleared in
@@ -988,6 +988,7 @@ impl AppState {
                         );
                     }
                     if sync::edits_captured_by_push(l.last_edit_at.as_deref(), Some(&push_start)) {
+                        self.clear_disconnected_edits();
                         l.has_unpushed_edits = false;
                         l.last_edit_at = None;
                     }
@@ -1022,6 +1023,7 @@ impl AppState {
                             l.last_edit_at.as_deref(),
                             Some(&push_start),
                         ) {
+                            self.clear_disconnected_edits();
                             l.has_unpushed_edits = false;
                             l.last_edit_at = None;
                         }

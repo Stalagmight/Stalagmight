@@ -58,13 +58,7 @@ fn from_json<T: serde::de::DeserializeOwned>(json: &str, what: &'static str) -> 
 }
 
 impl UndoStack {
-    /// [#303] Every row a save must write for one stack, in stack order and in the
-    /// tuple shape `Database::save_undo_stack_with_timestamps` takes.
-    ///
-    /// EVERY save writes the whole (windowed) stack. That is forced by the save
-    /// pipeline: `save_project` builds a fresh `.stalx.tmp`, renames it over the
-    /// target, and only then writes the undo tables into the reopened file.
-    ///
+    /// Every row a save must write for one stack, in stack order.
     /// `count_limit` is the persisted window: `Some(n)` keeps the last n entries,
     /// while `None` keeps all byte-budgeted Full-mode entries. An entry that does
     /// not serialize ends the history there: it and everything older is left out.
@@ -74,6 +68,15 @@ impl UndoStack {
         stack: PersistStack,
         count_limit: Option<usize>,
     ) -> Vec<(String, String, Option<String>)> {
+        self.rows_with_status(stack, count_limit).0
+    }
+
+    /// The flag distinguishes a serialization failure from the configured window.
+    pub(crate) fn rows_with_status(
+        &self,
+        stack: PersistStack,
+        count_limit: Option<usize>,
+    ) -> (Vec<(String, String, Option<String>)>, bool) {
         let entries = match stack {
             PersistStack::Undo => &self.undo_stack,
             PersistStack::Redo => &self.redo_stack,
@@ -97,7 +100,7 @@ impl UndoStack {
                 "Saving only the history newer than an entry that could not be serialized"
             );
         }
-        rows
+        (rows, outcome == HistoryRestore::Truncated)
     }
 
     /// Serialize an entry to JSON.

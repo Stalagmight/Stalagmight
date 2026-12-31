@@ -1,16 +1,16 @@
 import { usePreviewSize } from './usePreviewSize';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { autosaveFailureMessage } from '../../utils/saveFeedback';
 import { invokeIpc } from '../../utils/ipc';
 import { Button } from '../common/Button';
 import { CheckCircleIcon } from '../common/icons';
-import type { DmpFile, CrossSectionSuggestion, ImportSectionForSuggestion, CommandResult, SegmentGeometry } from '../../types/commands';
+import type { DmpFile, CrossSectionSuggestion, ImportSectionForSuggestion, CommandResult, SegmentGeometry, DmpSection } from '../../types/commands';
 import type { DmpSelectionConfig } from './DmpSelectionDialog';
 import type { DistanceField, Project, Station, ShotData } from '../../types/project';
 import type { Person } from '../../types/ipc.generated';
 import type { ImportSectionConfig as BackendImportSectionConfig, ImportPlacement } from '../../types/commands';
 import type { ZeroDatumConfigResult } from './ZeroDatumConfigDialog';
-import type { DmpSection } from '../../types/commands';
 import type { OverlapMode } from '../../types/config';
 import { WizardMapPanel } from './WizardMapPanel';
 // The preview-square cap comes straight from layoutConstants rather than
@@ -3626,7 +3626,7 @@ export default function DmpNewImportDialog({
       if (withdrawalNeedsSaveRef.current) {
         const saved = await useProjectStore.getState().saveProject();
         if (!saved.success) {
-          setError(saved.error ?? t('dialogs.dmpNewImport.removeImportedSaveFailed'));
+          setError(saved.error ? autosaveFailureMessage(saved.error) : t('dialogs.dmpNewImport.removeImportedSaveFailed'));
           return false;
         }
         withdrawalNeedsSaveRef.current = false;

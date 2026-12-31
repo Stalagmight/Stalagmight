@@ -2518,22 +2518,17 @@ fn test_import_sections_deferred_save_permission_denied_humanizes_no_marker_leak
     });
 }
 
-// #429: the scenario the test above used to run on - a DIRECTORY squatting the
-// atomic-save temp path (`<stem>.stalx.tmp`), which makes `Database::open`
-// report SQLite's generic "unable to open database file" while the destination
-// folder exists and is perfectly writable. That is not a denial, and calling it
-// one is what put Windows users in front of macOS folder-access instructions.
-// The deferred-import warning must therefore carry the plain failure, with no
-// marker of any kind in it.
+// A generic SQLite staging error in a writable folder must reach the
+// deferred-import warning without suggesting a folder permission change.
 #[test]
 fn test_import_sections_deferred_save_generic_open_failure_is_not_a_denial() {
     with_config_lock(|| {
         let app = app_with_state();
         let dir = TempDir::new().unwrap();
         let project_path = dir.path().join("new-import.stalx");
-        // The reserved `.stalx` path itself stays absent (so no collision
-        // auto-rename); only the temp path is occupied.
-        fs::create_dir_all(dir.path().join("new-import.stalx.tmp")).unwrap();
+        crate::persistence::inject_into_next_staging(
+            "CREATE TRIGGER fault BEFORE INSERT ON shots BEGIN SELECT RAISE(FAIL, 'unable to open database file'); END;",
+        );
 
         let mut project = Project::new("New Import".to_string(), None);
         project.file_path = Some(project_path.clone());
@@ -2574,8 +2569,12 @@ fn test_import_sections_deferred_save_generic_open_failure_is_not_a_denial() {
 
         assert_success(&result);
         assert!(
-            !result.warnings.is_empty(),
-            "the deferred save failed, so the import must say it is unsaved"
+            result
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("unable to open database file")),
+            "the deferred save failure must be explained: {:?}",
+            result.warnings
         );
         assert!(
             result

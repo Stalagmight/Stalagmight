@@ -6446,7 +6446,7 @@ fn test_display_settings_cache() {
 }
 
 #[test]
-fn test_save_project_prefers_database_display_settings_over_cache() {
+fn test_save_project_overlays_pending_display_settings_on_database() {
     let temp_dir = TempDir::new().unwrap();
     let db_path = temp_dir.path().join("source.stalx");
     let mut project = Project::new("Display Settings".to_string(), None);
@@ -6477,7 +6477,7 @@ fn test_save_project_prefers_database_display_settings_over_cache() {
     let saved_path = save_path.with_extension("stalx");
     let saved_db = Database::open_readonly(&saved_path).unwrap();
     let settings = saved_db.load_display_settings().unwrap();
-    assert_eq!(settings.get("showStations"), Some(&"false".to_string()));
+    assert_eq!(settings.get("showStations"), Some(&"true".to_string()));
 }
 
 #[test]

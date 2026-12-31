@@ -41,8 +41,7 @@ fn text_pragma(db: &Database, name: &str) -> String {
 #[test]
 fn a_staging_file_is_one_unsynced_unjournaled_transaction() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("cave.stalx.tmp");
-    let mut staging = Database::open_staging(&path).unwrap();
+    let (_temp, mut staging) = Database::open_staging(&dir.path().join("cave.stalx")).unwrap();
     let live = Database::open(&dir.path().join("cave.stalx")).unwrap();
 
     assert_eq!(text_pragma(&staging, "synchronous"), "0");
@@ -72,9 +71,8 @@ fn a_staging_file_is_one_unsynced_unjournaled_transaction() {
 #[test]
 fn a_finished_staging_file_is_an_ordinary_project_file() {
     let dir = TempDir::new().unwrap();
-    let path = dir.path().join("cave.stalx.tmp");
     let project = sample_project();
-    let mut staging = Database::open_staging(&path).unwrap();
+    let (path, mut staging) = Database::open_staging(&dir.path().join("cave.stalx")).unwrap();
     staging.save_project(&project).unwrap();
     staging.save_display_setting("showGrid", "true").unwrap();
     staging.finish_staging(&path).unwrap();
@@ -102,7 +100,7 @@ fn a_finished_staging_file_is_an_ordinary_project_file() {
 /// Without a journal, a staging connection on an existing project would corrupt
 /// it if anything went wrong.
 #[test]
-fn staging_refuses_a_path_that_is_taken() {
+fn overlapping_saves_stage_independently_and_never_appear_as_backups() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("cave.stalx");
     Database::open(&path)
@@ -111,7 +109,39 @@ fn staging_refuses_a_path_that_is_taken() {
         .unwrap();
     let before = std::fs::read(&path).unwrap();
 
-    assert!(Database::open_staging(&path).is_err());
+    let (a, mut first) = Database::open_staging(&path).unwrap();
+    let (b, mut second) = Database::open_staging(&path).unwrap();
+    assert_ne!(&*a, &*b);
+    assert_eq!(
+        a.parent().unwrap().canonicalize().unwrap(),
+        dir.path().canonicalize().unwrap()
+    );
+    assert!(a.file_name().unwrap().to_string_lossy().starts_with('.'));
+    first
+        .save_project(&Project::new("One".to_owned(), None))
+        .unwrap();
+    second
+        .save_project(&Project::new("Two".to_owned(), None))
+        .unwrap();
+    second.finish_staging(&b).unwrap();
+    first.finish_staging(&a).unwrap();
+    assert_eq!(
+        Database::open_existing(&a)
+            .unwrap()
+            .load_project()
+            .unwrap()
+            .name,
+        "One"
+    );
+    assert_eq!(
+        Database::open_existing(&b)
+            .unwrap()
+            .load_project()
+            .unwrap()
+            .name,
+        "Two"
+    );
+    assert!(Database::list_backups(&path).is_empty());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -121,9 +151,9 @@ fn an_injected_fault_hits_one_staging_file_only() {
     inject_into_next_staging(
         "CREATE TRIGGER fault BEFORE INSERT ON shots BEGIN SELECT RAISE(FAIL, 'injected'); END;",
     );
-    let mut first = Database::open_staging(&dir.path().join("first.tmp")).unwrap();
+    let (_first, mut first) = Database::open_staging(&dir.path().join("first.tmp")).unwrap();
     assert!(first.save_project(&sample_project()).is_err());
-    let mut second = Database::open_staging(&dir.path().join("second.tmp")).unwrap();
+    let (_second, mut second) = Database::open_staging(&dir.path().join("second.tmp")).unwrap();
     second.save_project(&sample_project()).unwrap();
 }
 
@@ -152,4 +182,16 @@ fn a_failed_write_to_a_project_file_still_rolls_back() {
     let kept = db.load_project().unwrap();
     assert_eq!(kept.name, "Staged");
     assert_eq!(kept.sections.len(), 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_destination_directory_is_supported() {
+    let dir = TempDir::new().unwrap();
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(dir.path(), &alias).unwrap();
+    let (path, mut db) = Database::open_staging(&alias.join("output.stalx")).unwrap();
+    db.save_project(&sample_project()).unwrap();
+    db.finish_staging(&path).unwrap();
+    assert_eq!(path.parent().unwrap(), dir.path().canonicalize().unwrap());
 }

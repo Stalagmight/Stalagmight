@@ -14,6 +14,7 @@ export const TOAST_KEYS = {
   /** Catch-all for a command failure no specific handler claims (docs/notifications.md). */
   COMMAND_FAILED: 'command-failed',
   UNDO_FAILED: 'undo-failed',
+  UNDO_HISTORY_DROPPED: 'undo-history-dropped',
   REDO_FAILED: 'redo-failed',
 
   // Map

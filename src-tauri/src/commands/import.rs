@@ -216,7 +216,7 @@ fn merge_deferred_save_outcome(
     } else if raw.starts_with(crate::core::loading::PATH_TOO_LONG_CODE) {
         "the path is too long for the system to open".to_string()
     } else {
-        raw
+        crate::core::loading::save_error_message(Some(&raw)).to_owned()
     };
     import_result.with_warning(&format!(
         "Imported, but could not save the new project to disk: {detail}. \
@@ -1129,6 +1129,13 @@ mod receipt_tests {
         assert_eq!(merged.warnings.len(), 1);
         assert_eq!(merged.warnings[0].code, "SYSTEM");
         assert!(merged.warnings[0].message.contains("disk on fire"));
+
+        let refused = merge_deferred_save_outcome(
+            CommandResult::success(),
+            CommandResult::failure("SAVE_WOULD_LOSE_DATA: file changed".to_owned()),
+        );
+        assert!(refused.warnings[0].message.contains("file changed"));
+        assert!(!refused.warnings[0].message.contains("SAVE_WOULD_LOSE_DATA"));
     }
 
     /// The no-receipt case now means one thing only: the import FAILED. It used

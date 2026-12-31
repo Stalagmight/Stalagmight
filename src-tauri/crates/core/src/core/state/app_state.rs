@@ -85,6 +85,8 @@ pub struct AppState {
     /// (ambiguous for reserved-path collisions), so the first import can durably
     /// persist it exactly once (#92 / PR #104).
     pub(super) initial_save_deferred: AtomicBool,
+    /// Edits made without a database cannot stamp the link until the next save.
+    disconnected_remote_edit_at: Mutex<Option<String>>,
     /// Whether the open project's shot UUIDs a file held in more than one
     /// section were renamed (`Project::make_shot_uuids_project_unique`), by its
     /// load or by a Repair. Until a save re-keys them, ignored warnings can be
@@ -274,6 +276,7 @@ impl AppState {
             project: Mutex::new(None),
             database: Mutex::new(None),
             initial_save_deferred: AtomicBool::new(false),
+            disconnected_remote_edit_at: Mutex::new(None),
             load_renamed_shots: AtomicBool::new(false),
             undo_stack: Mutex::new(UndoStack::new_with_limit(undo_limit)),
             config: Mutex::new(config),
@@ -433,7 +436,12 @@ impl AppState {
             return;
         };
         let Some(db) = db_guard.as_ref() else {
-            return; // no open database (e.g. unsaved project) - nothing to stamp
+            *self
+                .disconnected_remote_edit_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some(chrono::Utc::now().to_rfc3339());
+            return;
         };
         // One targeted UPDATE: set the dirty bit + refresh last_edit_at (the g7
         // push-start comparison needs the LATEST edit time, so this runs every edit,
@@ -447,6 +455,22 @@ impl AppState {
                 "mark_remote_dirty: failed to persist has_unpushed_edits"
             );
         }
+    }
+
+    /// Keep the edit time so a pre-upload save cannot make an earlier edit
+    /// appear to have happened after the upload started.
+    pub(super) fn disconnected_edit_at(&self) -> Option<String> {
+        self.disconnected_remote_edit_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    pub(super) fn clear_disconnected_edits(&self) {
+        *self
+            .disconnected_remote_edit_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
     /// Record a successful forward mutation of the open project.

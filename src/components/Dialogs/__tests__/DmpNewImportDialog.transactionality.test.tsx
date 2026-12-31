@@ -584,7 +584,7 @@ describe('DMP wizard: what Back and Cancel do with sections already imported (#3
    */
   it('stays open when the write-through save fails, and a retry re-attempts it', async () => {
     useUIStore.setState({ importContext: 'new-project' });
-    saveResult = { success: false, error: 'FS_PERMISSION: folder is read-only' };
+    saveResult = { success: false, error: 'SAVE_WOULD_LOSE_DATA: Unknown project tables' };
     projectSectionIds = [7];
     const onCancel = vi.fn();
     renderWizard(
@@ -600,8 +600,9 @@ describe('DMP wizard: what Back and Cancel do with sections already imported (#3
     fireEvent.click(screen.getByTestId('cancel-remove-button'));
 
     await waitFor(() =>
-      expect(screen.getByTestId('wizard-error')).toHaveTextContent('FS_PERMISSION'),
+      expect(screen.getByTestId('wizard-error')).toHaveTextContent('Unknown project tables'),
     );
+    expect(screen.getByTestId('wizard-error')).not.toHaveTextContent('SAVE_WOULD_LOSE_DATA');
     expect(onCancel).not.toHaveBeenCalled();
     // The delete DID land - this is a disk failure, not a backend refusal.
     expect(projectSectionIds).toEqual([]);

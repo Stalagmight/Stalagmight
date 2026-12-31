@@ -20,7 +20,8 @@ Update this file every time a new version is tagged.
 - **Upgrading a very old project file keeps everything in it** - the upgrade could drop north references, shot identities, the aligned state of loop closures and which shot an ignored warning belongs to, if the file held them
 - **A dive plan saved by a newer version is not loaded with parts missing** - it is refused with a message to update, and cannot be overwritten. Listing and opening plans also works on read-only media now
 - **Repair, salvage and dive plan files refuse a file that carries its own database code** - as opening a project already did
- - 2026-11-21
+
+## [0.5.6] - 2026-11-21
 
 ### Added
 

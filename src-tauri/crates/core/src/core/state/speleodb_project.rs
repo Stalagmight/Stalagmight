@@ -87,8 +87,8 @@ fn build_create_body(params: &SpeleoPublishParams) -> serde_json::Value {
 impl AppState {
     /// Fold an SDB-authoritative project name into the OPEN local `.stalx` WITHOUT
     /// setting the dirty bit ([#206]/[#216]): update the in-memory project, persist it
-    /// directly (`db.save_project` bypasses the command/undo/dirty path and never
-    /// touches the `speleo_link` table), and refresh the link's cached `project_name`.
+    /// with a targeted update that leaves the sections and their ignored
+    /// warnings intact, and refresh the link's cached project name.
     /// Best-effort - a failure is logged, never surfaced (the server write already
     /// landed). Locks project → database in that order (mirrors `speleodb_render_tml`).
     pub(super) fn speleodb_fold_local_name(
@@ -122,7 +122,7 @@ impl AppState {
         }
         if open.name != name {
             open.name = name.to_owned();
-            if let Err(error) = db.save_project(open) {
+            if let Err(error) = db.save_project_name(name) {
                 tracing::warn!(%error, "could not persist the SpeleoDB project name");
             }
         }
@@ -130,6 +130,38 @@ impl AppState {
         if let Err(error) = db.save_speleo_link(Some(&link)) {
             tracing::warn!(%error, "could not persist the SpeleoDB link name");
         }
+    }
+
+    /// Called under the project guard before creating a server record. A
+    /// disconnected file must prove it belongs to this project and is local.
+    pub(super) fn verify_publish_source(
+        &self,
+        project: &crate::models::Project,
+    ) -> Result<(), String> {
+        use super::project_io::{probe_own_file, unreadable_link};
+        let linked = "this project is already linked to SpeleoDB";
+        if self.speleodb_open_gate() != super::speleodb_edit_gate::OpenProjectGate::Unmanaged {
+            return Err(linked.to_owned());
+        }
+        let guard = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(db) = guard.as_ref() {
+            if db.load_speleo_link().map_err(unreadable_link)?.is_some() {
+                return Err(linked.to_owned());
+            }
+        }
+        if !self.initial_save_deferred() {
+            if let Some(path) = project.file_path.as_deref() {
+                let db = probe_own_file(project, path)?
+                    .ok_or("cannot verify the missing project file")?;
+                if db.load_speleo_link().map_err(unreadable_link)?.is_some() {
+                    return Err(linked.to_owned());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// [#207] Create the OPEN local project on SpeleoDB and push its first revision.
@@ -162,11 +194,6 @@ impl AppState {
                 "a project name is required to publish".to_owned(),
             )));
         }
-        if self.speleodb_open_link().is_ok() {
-            return Err(local_dto(SpeleoDbError::Io(
-                "this project is already linked to SpeleoDB".to_owned(),
-            )));
-        }
         let generation = {
             let proj_guard = self
                 .project
@@ -177,6 +204,8 @@ impl AppState {
                     "no project is open to publish".to_owned(),
                 ))
             })?;
+            self.verify_publish_source(project)
+                .map_err(|why| local_dto(SpeleoDbError::Io(why)))?;
             if project.has_unresolvable_cross_references() {
                 return Err(local_dto(SpeleoDbError::Io(
                     "can't publish: the project has unresolved cross-references (use Repair first)"
@@ -217,9 +246,11 @@ impl AppState {
         if !save.success {
             return Err(local_dto(SpeleoDbError::Io(format!(
                 "failed to write project into the SpeleoDB cache: {}",
-                save.error.unwrap_or_else(|| "unknown error".to_owned())
+                crate::core::loading::save_error_message(save.error.as_deref())
             ))));
         }
+
+        verify_relocation(&save, &dest).map_err(local_dto)?;
 
         // 3. Stamp a fresh hand-off link onto the cached file. BASE = the create
         //    response's latest_commit (None for a brand-new empty repo); dirty = true
@@ -247,11 +278,13 @@ impl AppState {
             }),
         };
         {
-            let _project = self
+            let project = self
                 .project
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.speleodb_session_generation() != generation {
+            if self.speleodb_session_generation() != generation
+                || project.as_ref().and_then(|p| p.file_path.as_ref()) != Some(&dest)
+            {
                 return Err(local_dto(SpeleoDbError::SessionMoved));
             }
             let db_guard = self
@@ -263,6 +296,13 @@ impl AppState {
                     "no open database after writing the cache file".to_owned(),
                 ))
             })?;
+            if db
+                .load_speleo_link()
+                .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?
+                .is_some()
+            {
+                return Err(local_dto(SpeleoDbError::SessionMoved));
+            }
             db.save_speleo_link(Some(&link))
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
             // Conversion has crossed into a managed project. Initial upload is
@@ -380,6 +420,18 @@ impl AppState {
     }
 }
 
+fn verify_relocation(
+    save: &crate::core::CommandResult,
+    dest: &std::path::Path,
+) -> Result<(), SpeleoDbError> {
+    if save.saved_path.as_deref().map(std::path::Path::new) != Some(dest) {
+        return Err(SpeleoDbError::Io(
+            "the open project did not move to the SpeleoDB cache".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 #[expect(clippy::expect_used, reason = "unit test fixtures")]
 mod tests {
@@ -474,6 +526,18 @@ mod tests {
     }
 
     #[test]
+    fn publish_requires_a_real_relocation_to_the_requested_slot() {
+        use crate::core::CommandResult;
+        let dest = std::path::Path::new("cache/project.stalx");
+        let path = dest.display().to_string();
+        let copy = CommandResult::success().with_unlinked_copy_path(path.clone());
+        let elsewhere = CommandResult::success().with_path("elsewhere.stalx".to_owned());
+        assert!(super::verify_relocation(&copy, dest).is_err());
+        assert!(super::verify_relocation(&elsewhere, dest).is_err());
+        assert!(super::verify_relocation(&CommandResult::success().with_path(path), dest).is_ok());
+    }
+
+    #[test]
     fn publish_relocates_into_the_cache_before_it_stamps_the_link() {
         // save_project treats "linked + explicit destination" as Save a Copy (the
         // copy is written WITHOUT the link and the session stays put). Publish's
@@ -497,7 +561,11 @@ mod tests {
             .find(".save_speleo_link(Some(")
             .expect("publish stamps the fresh link");
         assert!(
-            relocate < stamp,
+            body.find("verify_publish_source(")
+                .expect("ownership check")
+                < body.find("client::create_project_with(").expect("create")
+                && relocate < body.find("verify_relocation(").expect("relocation check")
+                && body.find("verify_relocation(").expect("relocation check") < stamp,
             "publish must relocate into the cache BEFORE the link exists - a linked \
              explicit-destination save is a copy save and would not relocate"
         );

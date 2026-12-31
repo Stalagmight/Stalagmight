@@ -554,8 +554,9 @@ fn a_save_refuses_while_the_ignore_list_cannot_be_reached() {
     );
     let error = saved.error.unwrap_or_default();
     assert!(
-        error.starts_with(IGNORES_UNREADABLE_CODE),
-        "the refusal must carry its routing marker, got: {error}"
+        error.starts_with(crate::core::loading::SAVE_WOULD_LOSE_DATA_CODE)
+            && error.contains("locked"),
+        "the file is locked at the read-only identity check, got: {error}"
     );
     assert_eq!(
         raw_row_count(&path),

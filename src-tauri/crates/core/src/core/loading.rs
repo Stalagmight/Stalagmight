@@ -204,6 +204,23 @@ pub const IGNORES_UNREADABLE_CODE: &str = "IGNORES_UNREADABLE";
 /// message behind it is complete, and Review & Repair cannot fix any of these.
 pub const SAVE_WOULD_LOSE_DATA_CODE: &str = "SAVE_WOULD_LOSE_DATA";
 
+/// Save routing codes are meaningful to the editor, but the SpeleoDB
+/// dialogs display the backend explanation directly.
+pub fn save_error_message(error: Option<&str>) -> &str {
+    let message = error.unwrap_or("unknown error");
+    match message.split_once(':') {
+        Some((
+            IGNORES_UNREADABLE_CODE
+            | PATH_NOT_FOUND_CODE
+            | PATH_TOO_LONG_CODE
+            | PERMISSION_DENIED_CODE
+            | SAVE_WOULD_LOSE_DATA_CODE,
+            detail,
+        )) => detail.trim_start(),
+        _ => message,
+    }
+}
+
 /// How much of an underlying error may be quoted into a user-facing message.
 ///
 /// SQLite error text embeds the offending SQL and identifiers, which on a file
