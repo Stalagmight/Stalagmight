@@ -1779,6 +1779,38 @@ fn unavailable_app_data_does_not_acknowledge_a_seed_or_a_toggle() {
 }
 
 #[test]
+fn display_key_limit_applies_before_publication_and_only_known_keys_reach_the_file() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(
+        dir.path(),
+        "keys.stalx",
+        &simple_survey("Keys"),
+        &Extras::default(),
+    );
+    super::stalx_fixtures::set_display(&path, "showGrid", "true");
+    let state = open_with_store(&path, Path::new("."));
+    let max = stalx_v2::CountLimits::default().display_settings;
+    state.with_file(|file| {
+        file.display_settings
+            .extend((2..max).map(|i| (format!("key{i}"), "true".into())));
+    });
+    state.save_display_setting("gridSpacing", "30").unwrap();
+    let seq = state.with_file(|f| f.display_seq);
+    assert!(state.save_display_setting("extra", "true").is_err());
+    assert!(state
+        .save_display_setting_coalesced("extra", "true")
+        .is_err());
+    assert_eq!(state.with_file(|f| f.display_seq), seq);
+    assert_eq!(state.load_display_settings().unwrap().len(), max);
+    assert!(state.save_project(None).success);
+    let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        saved["local"]["display"],
+        serde_json::json!({"showGrid":true,"gridSpacing":"30"})
+    );
+}
+
+#[test]
 fn unknown_legacy_display_padding_cannot_block_a_real_toggle() {
     use super::stalx_fixtures::set_display;
     for spare in [8, 48] {

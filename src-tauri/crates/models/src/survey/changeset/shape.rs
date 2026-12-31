@@ -11,7 +11,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{LineId, MAX_LINE_ID, MAX_PEOPLE_PER_CREDIT};
+use crate::{
+    CreditBudget, LineId, MAX_CREDIT_BYTES, MAX_CREDIT_PEOPLE, MAX_LINE_ID, MAX_PEOPLE_PER_CREDIT,
+};
 
 use super::super::{MAX_SHOTS_PER_LINE, MAX_SHOT_UUID_CHARS};
 use super::lines::LineChange;
@@ -73,6 +75,11 @@ pub(crate) fn check(cs: &Changeset) -> Result<(), String> {
             }
         }
     }
+    // Date-only and unused rows also consume space in a decoded entry.
+    if cs.credits.len() > MAX_CREDIT_PEOPLE {
+        return Err("the credit table has too many entries".to_string());
+    }
+    let mut budget = CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES);
     for credit in &cs.credits {
         if credit.people_count() > MAX_PEOPLE_PER_CREDIT {
             return Err("a credit has too many people".to_string());
@@ -85,6 +92,9 @@ pub(crate) fn check(cs: &Changeset) -> Result<(), String> {
         {
             return Err("a credit name or email is too long".to_string());
         }
+        budget
+            .charge(credit)
+            .map_err(|_| "the credit table exceeds its people or text limit".to_string())?;
     }
     stations(&cs.stations)?;
     lines(cs)?;

@@ -72,6 +72,47 @@ fn the_writer_counts_only_metadata_the_mode_will_keep() {
 }
 
 #[test]
+fn local_rewrites_enforce_the_same_metadata_limits_as_normal_saves() {
+    let (project, mut extras) = linked(1);
+    let original = encode(&project, &extras, Mode::Normal).unwrap();
+    let cached = super::CachedV2::parse(original.clone().into()).unwrap();
+    let limits = super::CountLimits::default();
+    let check = |extras: &Extras| {
+        let expected = encode(&project, extras, Mode::Normal).unwrap_err();
+        assert_eq!(rewrite_local(&original, extras).unwrap_err(), expected);
+        assert_eq!(cached.with_local(extras, false).unwrap_err(), expected);
+        assert_eq!(
+            super::rewrite_download(&original, extras, false).unwrap_err(),
+            expected
+        );
+    };
+    let row = RawJson::parse("{}").unwrap();
+    extras.history.undo = vec![row.clone(); limits.history_entries];
+    extras.history.redo = vec![row.clone()];
+    check(&extras);
+    assert!(cached.with_local(&extras, true).is_ok());
+    assert!(super::rewrite_local_keeping_history(&original, &extras).is_ok());
+    extras.history = super::History::default();
+    extras.local.keep_legacy_display = true;
+    extras.local.display = (0..=limits.display_settings)
+        .map(|i| (format!("setting{i}"), "true".into()))
+        .collect();
+    check(&extras);
+    extras.local.display.clear();
+    extras.local.preserved = (0..limits.preserved)
+        .map(|i| (format!("key{i}"), row.clone()))
+        .collect();
+    extras.local.speleodb.preserved.push(("extra".into(), row));
+    check(&extras);
+    extras.preserved.speleodb = std::mem::take(&mut extras.local.preserved);
+    extras
+        .preserved
+        .speleodb
+        .append(&mut extras.local.speleodb.preserved);
+    check(&extras);
+}
+
+#[test]
 fn a_push_has_no_local_state_and_no_redo() {
     let (p, extras) = linked(1);
     let options = PushOptions {

@@ -404,7 +404,7 @@ impl FileState {
     pub(super) fn preserve_display_for_save(&self, extras: &mut Extras) {
         extras.local.keep_legacy_display = self.display_needs_seed;
         if self.display_needs_seed {
-            extras.local.display.clone_from(&self.display_settings);
+            extras.local.display = super::display_settings::legacy_display(&self.display_settings);
         }
     }
 

@@ -33,6 +33,62 @@ fn check_count(limit: Limit, count: usize) -> Result<(), EncodeError> {
     Ok(())
 }
 
+fn checked_requires<'a>(
+    extras: &'a Extras,
+    link: Option<&super::SpeleoDbLink>,
+) -> Result<Vec<&'a str>, EncodeError> {
+    let mut requires: Vec<&str> = extras.requires.iter().map(String::as_str).collect();
+    requires.sort_unstable();
+    requires.dedup();
+    let preserved = &extras.preserved;
+    let count = requires.len()
+        + preserved.top_header.len()
+        + preserved.top_body.len()
+        + preserved.summary.len()
+        + preserved.project.len()
+        + preserved.settings.len()
+        + preserved.validation.len()
+        + link.map_or(0, |_| preserved.speleodb.len());
+    check_count(Limit::Preserved, count)?;
+    Ok(requires)
+}
+
+fn check_local_counts(local: &LocalState) -> Result<(), EncodeError> {
+    check_count(
+        Limit::Preserved,
+        local.preserved.len() + local.speleodb.preserved.len(),
+    )?;
+    let max = CountLimits::default().display_settings;
+    if local.keep_legacy_display && local.display.len() > max {
+        return Err(EncodeError::MetadataLimit {
+            what: "display settings",
+            max,
+        });
+    }
+    Ok(())
+}
+
+fn check_history_count(undo: &[RawJson], redo: &[RawJson]) -> Result<(), EncodeError> {
+    let max = CountLimits::default().history_entries;
+    if undo.len() + redo.len() > max {
+        return Err(EncodeError::MetadataLimit {
+            what: "history entries",
+            max,
+        });
+    }
+    Ok(())
+}
+
+/// A verbatim history may be unreadable by this build. Only count replacement rows.
+pub(super) fn check_rewrite_counts(extras: &Extras, keep_history: bool) -> Result<(), EncodeError> {
+    checked_requires(extras, extras.speleodb.as_ref())?;
+    check_local_counts(&extras.local)?;
+    if !keep_history {
+        check_history_count(&extras.history.undo, &extras.history.redo)?;
+    }
+    Ok(())
+}
+
 /// Both import lists draw from the same limit when the file is opened.
 pub fn check_import_hashes(project: &Project) -> Result<(), EncodeError> {
     check_count(
@@ -231,17 +287,7 @@ pub fn encode_validated_with_cap(
     let legacy_display = match mode {
         Mode::Normal => {
             let local = &extras.local;
-            check_count(
-                Limit::Preserved,
-                local.preserved.len() + local.speleodb.preserved.len(),
-            )?;
-            let max = CountLimits::default().display_settings;
-            if local.keep_legacy_display && local.display.len() > max {
-                return Err(EncodeError::MetadataLimit {
-                    what: "display settings",
-                    max,
-                });
-            }
+            check_local_counts(local)?;
             let display = local.keep_legacy_display.then(|| display_bytes(local));
             write_local(&mut out, local, display.as_deref())
         }
@@ -301,13 +347,7 @@ pub fn encode_validated_with_cap(
     report.history.undo_kept = undo.len();
 
     // Count only the entries this mode will emit, including any push trimming.
-    let max = CountLimits::default().history_entries;
-    if undo.len() + redo.len() > max {
-        return Err(EncodeError::MetadataLimit {
-            what: "history entries",
-            max,
-        });
-    }
+    check_history_count(undo, redo)?;
     let history_start = out.len();
     write_history(&mut out, undo, redo);
     let history_end = out.len();
@@ -384,20 +424,7 @@ fn write_head(
     out.extend_from_slice(b",\"solver\":");
     small(out, SOLVER);
     out.extend_from_slice(b",\"requires\":");
-    let mut requires: Vec<&str> = extras.requires.iter().map(String::as_str).collect();
-    requires.sort_unstable();
-    requires.dedup();
-    let preserved = &extras.preserved;
-    let count = requires.len()
-        + preserved.top_header.len()
-        + preserved.top_body.len()
-        + preserved.summary.len()
-        + preserved.project.len()
-        + preserved.settings.len()
-        + preserved.validation.len()
-        + link.map_or(0, |_| preserved.speleodb.len());
-    check_count(Limit::Preserved, count)?;
-    strings(out, requires);
+    strings(out, checked_requires(extras, link)?);
     out.extend_from_slice(b",\n");
 
     string(out, "conventions");

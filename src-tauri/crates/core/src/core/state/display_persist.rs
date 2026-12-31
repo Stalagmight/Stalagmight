@@ -284,7 +284,7 @@ impl DisplayPersistHandle {
                 self.store.retire_path(keys);
             }
         } else if let DisplayWrite::Created(fingerprint) = written {
-            self.store.rollback_created_id(keys, fingerprint);
+            self.store.rollback_created(keys, fingerprint);
         }
     }
 

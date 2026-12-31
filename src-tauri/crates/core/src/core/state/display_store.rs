@@ -8,14 +8,17 @@
 //! dirties Git working trees.
 
 use std::collections::BTreeMap;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
+use super::display_settings::legacy_display;
 use crate::persistence::stalx_v2::{
-    write_atomic, Fingerprint, Guard, LocalState, MAX_DISPLAY_FILE_BYTES,
+    write_atomic, CountLimits, Fingerprint, Guard, MAX_DISPLAY_FILE_BYTES,
 };
 
 /// Current payload version written to per-project display-settings files.
@@ -73,14 +76,30 @@ fn display_dir(base: &Path) -> Option<PathBuf> {
 #[derive(Serialize)]
 struct StoredFileOut<'a> {
     v: u32,
-    display: BTreeMap<&'a str, serde_json::Value>,
+    display: BTreeMap<&'a str, Value>,
 }
 
-#[derive(Deserialize)]
-struct StoredFileIn {
-    v: Option<u32>,
-    #[serde(default)]
-    display: BTreeMap<String, serde_json::Value>,
+enum StoreFile {
+    Missing,
+    Supported(Map<String, Value>, Fingerprint),
+    Corrupt(Fingerprint),
+    Oversized,
+}
+
+/// A future layout can exceed the current size or nesting limits. Skip its
+/// payload when checking whether recovery would discard a newer version.
+fn check_recovery_version(reader: impl Read) -> Result<(), String> {
+    #[derive(Deserialize)]
+    struct Version {
+        v: Option<u64>,
+    }
+    match serde_json::from_reader::<_, Version>(reader) {
+        Ok(version) if version.v != Some(u64::from(STORE_VERSION)) => {
+            Err("unsupported display settings version".to_string())
+        }
+        Err(err) if err.is_io() => Err(format!("could not read display settings: {err}")),
+        _ => Ok(()),
+    }
 }
 
 /// A failed cache install may undo only a file it created itself.
@@ -162,11 +181,7 @@ impl DisplayStore {
                 return (found, keys.by_id.is_some());
             }
         }
-        let legacy: BTreeMap<_, _> = legacy_fallback
-            .iter()
-            .filter(|(k, _)| LocalState::is_display_key(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let legacy = legacy_display(legacy_fallback);
         if !legacy.is_empty() && Self::encode(&legacy).is_ok() {
             return (legacy, true);
         }
@@ -268,55 +283,98 @@ impl DisplayStore {
         if let (Some(_), Some(key)) = (&keys.by_id, &keys.by_path) {
             if let Some(dir) = self.resolve_dir() {
                 let path = dir.join(format!("{key}.json"));
-                if matches!(Self::read_supported(&path), Ok(Some(_))) {
-                    let _ = std::fs::remove_file(path);
+                if let Ok(Some(previous)) = Self::replaceable_fingerprint(&path) {
+                    Self::remove_if_unchanged(&path, &previous);
                 }
             }
         }
     }
 
-    pub(super) fn rollback_created_id(&self, keys: &DisplayKeys, written: &Fingerprint) {
-        let (Some(key), Some(dir)) = (&keys.by_id, self.resolve_dir()) else {
+    pub(super) fn rollback_created(&self, keys: &DisplayKeys, written: &Fingerprint) {
+        let (Some(key), Some(dir)) = (keys.primary(), self.resolve_dir()) else {
             return;
         };
-        let path = dir.join(format!("{key}.json"));
+        Self::remove_if_unchanged(&dir.join(format!("{key}.json")), written);
+    }
+
+    fn remove_if_unchanged(path: &Path, written: &Fingerprint) {
         // A later toggle can have replaced the seed while the cache was written.
-        if Fingerprint::matches_path(&path, written).unwrap_or(false) {
-            if let Err(error) = std::fs::remove_file(&path) {
-                tracing::warn!(?path, %error, "Could not remove uncommitted display settings");
+        if Fingerprint::matches_path(path, written).unwrap_or(false) {
+            if let Err(error) = std::fs::remove_file(path) {
+                tracing::warn!(?path, %error, "Could not remove display settings");
             }
         }
     }
 
-    fn read_supported(path: &Path) -> Result<Option<(StoredFileIn, Fingerprint)>, String> {
+    fn read_supported(path: &Path) -> Result<StoreFile, String> {
         let (bytes, fingerprint) = match Fingerprint::read(path, MAX_DISPLAY_FILE_BYTES) {
             Ok(found) => found,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(StoreFile::Missing)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                tracing::warn!(?path, "Ignoring oversized display settings");
+                return Ok(StoreFile::Oversized);
+            }
             Err(err) => return Err(format!("could not read display settings: {err}")),
         };
-        let parsed: StoredFileIn = serde_json::from_slice(&bytes)
-            .map_err(|err| format!("invalid display settings: {err}"))?;
-        if parsed.v != Some(STORE_VERSION) {
-            return Err("unsupported display settings version".to_string());
+        if let Ok(Value::Object(mut file)) = serde_json::from_slice(&bytes) {
+            // Check the version before interpreting a possibly different layout.
+            if file.get("v").and_then(Value::as_u64) != Some(u64::from(STORE_VERSION)) {
+                return Err("unsupported display settings version".to_string());
+            }
+            match file.remove("display") {
+                Some(Value::Object(display))
+                    if display.len() <= CountLimits::default().display_settings =>
+                {
+                    return Ok(StoreFile::Supported(display, fingerprint));
+                }
+                None => return Ok(StoreFile::Supported(Map::new(), fingerprint)),
+                _ => {}
+            }
         }
-        Ok(Some((parsed, fingerprint)))
+        check_recovery_version(bytes.as_slice())?;
+        tracing::warn!(?path, "Ignoring corrupt display settings");
+        Ok(StoreFile::Corrupt(fingerprint))
+    }
+
+    fn replaceable_fingerprint(path: &Path) -> Result<Option<Fingerprint>, String> {
+        match Self::read_supported(path)? {
+            StoreFile::Missing => Ok(None),
+            StoreFile::Supported(_, fp) | StoreFile::Corrupt(fp) => Ok(Some(fp)),
+            StoreFile::Oversized => {
+                // Stream only on replacement. A smaller file could be a newer version.
+                let fp = Fingerprint::hash_file(path, u64::MAX)
+                    .map_err(|err| format!("could not fingerprint display settings: {err}"))?;
+                if fp.len <= MAX_DISPLAY_FILE_BYTES {
+                    return Err("display settings changed during recovery".to_string());
+                }
+                let file = std::fs::File::open(path)
+                    .map_err(|err| format!("could not read display settings: {err}"))?;
+                check_recovery_version(BufReader::new(file.take(fp.len)))?;
+                Ok(Some(fp))
+            }
+        }
     }
 
     fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {
         let dir = self.resolve_dir()?;
         let path = dir.join(format!("{key}.json"));
-        let (parsed, _) = Self::read_supported(&path)
+        let StoreFile::Supported(display, _) = Self::read_supported(&path)
             .inspect_err(
                 |error| tracing::warn!(?path, %error, "Ignoring unreadable display settings"),
             )
-            .ok()??;
+            .ok()?
+        else {
+            return None;
+        };
         let mut out = BTreeMap::new();
-        for (k, v) in parsed.display {
+        for (k, v) in display {
             match v {
-                serde_json::Value::String(s) => {
+                Value::String(s) => {
                     out.insert(k, s);
                 }
-                serde_json::Value::Bool(b) => {
+                Value::Bool(b) => {
                     out.insert(k, b.to_string());
                 }
                 _ => {}
@@ -326,13 +384,17 @@ impl DisplayStore {
     }
 
     pub(super) fn encode(display: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
-        let mapped: BTreeMap<&str, serde_json::Value> = display
+        let max = CountLimits::default().display_settings;
+        if display.len() > max {
+            return Err(format!("display settings exceed {max} keys"));
+        }
+        let mapped: BTreeMap<&str, Value> = display
             .iter()
             .map(|(k, v)| {
                 let val = match v.as_str() {
-                    "true" => serde_json::Value::Bool(true),
-                    "false" => serde_json::Value::Bool(false),
-                    _ => serde_json::Value::String(v.clone()),
+                    "true" => Value::Bool(true),
+                    "false" => Value::Bool(false),
+                    _ => Value::String(v.clone()),
                 };
                 (k.as_str(), val)
             })
@@ -365,11 +427,8 @@ impl DisplayStore {
         let bytes = Self::encode(display)?;
         let path = dir.join(format!("{key}.json"));
         // A future layout must survive both a toggle and a fallback migration.
-        let previous = Self::read_supported(&path)?;
-        let guard = match &previous {
-            Some((_, fingerprint)) => Guard::Expect(fingerprint),
-            None => Guard::Absent,
-        };
+        let previous = Self::replaceable_fingerprint(&path)?;
+        let guard = previous.as_ref().map_or(Guard::Absent, Guard::Expect);
         write_atomic(&path, &bytes, guard)
             .map(|written| {
                 if previous.is_none() {
@@ -493,6 +552,8 @@ mod tests {
             store.load_with_legacy_fallback(&keys, &escaped),
             (BTreeMap::new(), false)
         );
+        assert!(store.save(&keys, &previous).unwrap());
+        assert_eq!(store.load(&keys).as_ref(), Some(&previous));
         assert!(!store.save(&DisplayKeys::default(), &previous).unwrap());
     }
 
@@ -508,12 +569,18 @@ mod tests {
             r#"{"display":{"showGrid":false}}"#,
             r#"{"v":0,"display":{"showGrid":false}}"#,
             r#"{"v":2,"display":{"showGrid":false},"future":42}"#,
+            r#"{"v":2,"display":["future format"]}"#,
         ] {
             std::fs::write(&file, bytes).unwrap();
             assert!(store.load(&keys).is_none());
             assert!(store.save(&keys, &toggle).is_err());
             assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
         }
+        let future = serde_json::json!({"v":2,"view":"x".repeat(MAX_DISPLAY_FILE_BYTES as usize)})
+            .to_string();
+        std::fs::write(&file, &future).unwrap();
+        assert!(store.save(&keys, &toggle).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), future);
     }
 
     #[test]
@@ -525,5 +592,41 @@ mod tests {
         let file = dir.path().join(format!("{}.json", keys.primary().unwrap()));
         std::fs::write(&file, b"{not valid json").unwrap();
         assert!(store.load(&keys).is_none());
+        let toggle = BTreeMap::from([("showGrid".into(), "true".into())]);
+        assert!(store.save(&keys, &toggle).unwrap());
+        assert_eq!(store.load(&keys), Some(toggle));
+    }
+
+    #[test]
+    fn migration_retires_corrupt_but_preserves_future_path_files() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(Some("id"), Some(&dir.path().join("view.stalx")));
+        let path = dir
+            .path()
+            .join(format!("{}.json", keys.by_path.as_ref().unwrap()));
+        std::fs::write(&path, r#"{"v":2}"#).unwrap();
+        store.save(&keys, &BTreeMap::new()).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), r#"{"v":2}"#);
+        std::fs::write(&path, b"{").unwrap();
+        store.save(&keys, &BTreeMap::new()).unwrap();
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn rolling_back_a_path_seed_keeps_a_newer_toggle() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(None, Some(&dir.path().join("view.stalx")));
+        let DisplayWrite::Created(seed) = store.save_primary(&keys, &BTreeMap::new()).unwrap()
+        else {
+            unreachable!("an empty directory must give a new path seed");
+        };
+        let changed = BTreeMap::from([("showGrid".into(), "true".into())]);
+        store.save(&keys, &changed).unwrap();
+        store.rollback_created(&keys, &seed);
+        assert_eq!(store.load(&keys), Some(changed));
     }
 }

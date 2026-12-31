@@ -323,11 +323,9 @@ impl AppState {
         self.save_with(path, None, OnDisk::Overwrite, MAX_V2_FILE_BYTES as usize)
     }
 
-    /// The history a write of the open file carries (0.6.0's
-    /// `history_rows_to_persist`): the newest `general.undo_persist_limit`
-    /// entries of each stack, or both stacks whole when the project's history
-    /// rides to SpeleoDB (Full mode, bounded by bytes instead). Takes the
-    /// `undo_stack` and `config` locks; the caller holds `file`.
+    /// Both stacks share the file's history limit. Full mode skips the
+    /// per-stack preference so as much history as possible rides to SpeleoDB.
+    /// Takes the `undo_stack` and `config` locks while the caller holds `file`.
     pub(super) fn history_to_persist(&self, file: &FileState) -> History {
         let window = (!self
             .undo_policy_for(file.speleo_link().as_ref())

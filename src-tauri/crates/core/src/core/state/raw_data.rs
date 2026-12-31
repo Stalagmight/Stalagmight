@@ -44,7 +44,7 @@ const FILE_KEYS: [&str; 6] = [
 ];
 
 /// Table names in file order; `shots` follows `lines`, whose rows hold them.
-const MEMBER_ORDER: [&str; 16] = [
+const MEMBER_ORDER: [&str; 17] = [
     "summary",
     "project",
     "settings",
@@ -53,6 +53,7 @@ const MEMBER_ORDER: [&str; 16] = [
     "local",
     "sections",
     "stations",
+    "credits",
     "lines",
     "shots",
     "datums",
@@ -70,19 +71,20 @@ fn preferred_columns(table: &str) -> &'static [&'static str] {
         "summary" => &[
             "name", "lines", "stations", "shots", "length", "center", "bounds", "speleodb",
         ],
-        "project" => &["name", "location", "created", "modified"],
+        "project" => &["id", "name", "location", "created", "modified"],
         "settings" => &["validation", "surface_elevation", "azimuth"],
-        "counters" => &["station", "closure", "section"],
+        "counters" => &["station", "line", "closure", "section"],
         "speleodb" => &["endpoint", "project", "name", "undo_mode"],
         "local" => &["display", "speleodb"],
         "sections" => &["id", "name", "color"],
-        "stations" => &["id", "name", "comment", "aliases", "external"],
+        "stations" => &["id", "name", "comment", "external", "archived"],
+        "credits" => &["index", "surveyors", "explorers", "date"],
         "lines" => &[
             "id",
             "name",
             "color",
             "direction",
-            "quality",
+            "sigma_scale",
             "section",
             "azimuth",
             "surveyor",
@@ -125,7 +127,7 @@ fn preferred_columns(table: &str) -> &'static [&'static str] {
             "correction",
         ],
         "placements" => &["station", "x", "y"],
-        "closures" => &["id", "a", "a_via", "b", "b_via", "strategy"],
+        "closures" => &["id", "a", "a_via", "b", "b_via", "strategy", "archived"],
         "ignored_warnings" => &["shot", "code", "at", "comment"],
         "imports" => &["list", "position", "value"],
         "history" => &[
@@ -305,6 +307,15 @@ fn table_rows<'a>(file: &'a Map<String, Value>, table: &str) -> Result<Vec<Row<'
             .filter_map(|k| file.get(*k).map(|v| borrowed(k, v)))
             .collect()],
         "stations" => array_of(file, table)?.iter().map(station_row).collect(),
+        "credits" => array_of(file, table)?
+            .iter()
+            .enumerate()
+            .map(|(index, credit)| {
+                let mut row = vec![owned("index", index)];
+                row.extend(record_row(credit));
+                row
+            })
+            .collect(),
         "lines" => line_rows(array_of(file, "lines")?),
         "shots" => shot_rows(array_of(file, "lines")?),
         "imports" | "history" => grouped_rows(file.get(table).ok_or_else(missing)?),

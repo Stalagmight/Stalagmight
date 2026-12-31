@@ -464,11 +464,11 @@ impl ConversionNotice {
             })
     }
 
-    /// Whether the survey itself is not the one the file held: a connection
-    /// changed, or a line or a station is somewhere else or nowhere. A name,
-    /// a letter or a hidden comment is only shown differently.
+    /// Survey changes include lost credit text, changed connections and
+    /// moved or missing stations. Display-only differences stay informational.
     pub(crate) fn changes_survey(&self) -> bool {
         !self.load.is_empty()
+            || self.credit_fields_truncated > 0
             || self.slots_moved > 0
             || self.depth_changed > 0
             || self.unplaced > 0

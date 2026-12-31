@@ -10,7 +10,10 @@ use std::sync::Arc;
 use serde_json::value::RawValue;
 
 use super::atomic::{write_atomic_slices, Fingerprint, Guard, WriteError};
-use super::encode::{check_file_size, write_history, write_local, write_speleodb, EncodedLayout};
+use super::encode::{
+    check_file_size, check_rewrite_counts, write_history, write_local, write_speleodb,
+    EncodedLayout,
+};
 use super::error::{DecodeError, EncodeError};
 use super::local::{body_members, complete_v2, replace_keys, top_members};
 use super::scan::Member;
@@ -214,6 +217,7 @@ impl CachedV2 {
         keep_history: bool,
         byte_cap: usize,
     ) -> Result<Self, EncodeError> {
+        check_rewrite_counts(extras, keep_history)?;
         let (header, summary_value, project_value) =
             self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
 

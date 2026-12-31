@@ -8,7 +8,10 @@
 use serde_json::value::RawValue;
 
 use super::decode::{sniff_detail, Sniffed, INCOMPLETE_IS_TRUNCATED};
-use super::encode::{check_file_size, display_bytes, write_history, write_local, write_speleodb};
+use super::encode::{
+    check_file_size, check_rewrite_counts, display_bytes, write_history, write_local,
+    write_speleodb,
+};
 use super::error::{DecodeError, EncodeError};
 use super::scan::{members, Member, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
@@ -85,6 +88,7 @@ pub(super) fn rewrite_local_with_cap(
 ) -> Result<Vec<u8>, EncodeError> {
     let text = complete_v2(original)?;
     let top = top_members(text)?;
+    check_rewrite_counts(extras, keep_history)?;
     let mut out = Vec::with_capacity(original.len() + 1024);
     write_header(&mut out, &top, |key, raw, out| {
         if key == "summary" {

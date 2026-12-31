@@ -656,14 +656,27 @@ mod tests {
 
     #[test]
     fn a_cache_install_retires_path_preferences_only_after_success() {
+        check_cache_display_install(true);
+    }
+
+    #[test]
+    fn a_failed_idless_install_rolls_back_its_new_path_preferences() {
+        check_cache_display_install(false);
+    }
+
+    fn check_cache_display_install(incoming_has_id: bool) {
         let dir = tempfile::tempdir().expect("temp");
         let source = dir.path().join("source.stalx");
         let dest = dir.path().join("working.stalx");
         let link = fixture_link("https://x", false);
-        let incoming = line_survey("Synthetic");
-        write_file(&source, &incoming, &extras_for(Some(&link)));
+        let mut incoming = line_survey("Synthetic");
         let mut outgoing = line_survey("Working");
-        outgoing.id = None;
+        if incoming_has_id {
+            outgoing.id = None;
+        } else {
+            incoming.id = None;
+        }
+        write_file(&source, &incoming, &extras_for(Some(&link)));
         write_file(&dest, &outgoing, &extras_for(Some(&link)));
         let before = std::fs::read(&dest).expect("old bytes");
         // A directory where the install writes its temp: the write fails before the
@@ -672,11 +685,13 @@ mod tests {
         std::fs::write(temp_path(&dest).join("keep"), b"x").expect("non-empty");
         let state = AppState::new().expect("state");
         state.set_display_dir_for_tests(dir.path().join("store"));
-        let path_only = DisplayKeys::for_project(None, Some(&dest));
+        let old_keys = DisplayKeys::for_project(outgoing.id.as_deref(), Some(&dest));
+        let new_keys = DisplayKeys::for_project(incoming.id.as_deref(), Some(&dest));
+        assert_ne!(old_keys.primary(), new_keys.primary());
         let view = BTreeMap::from([("gridSpacing".into(), "25".into())]);
         state
             .display_store
-            .save(&path_only, &view)
+            .save(&old_keys, &view)
             .expect("store view");
         let install = || {
             let prepared = state
@@ -697,19 +712,23 @@ mod tests {
         };
         assert!(matches!(install(), Err(SpeleoDbError::Io(_))));
         assert_eq!(std::fs::read(&dest).expect("unchanged"), before);
-        assert_eq!(state.display_store.load(&path_only).as_ref(), Some(&view));
-
-        let id_only = DisplayKeys::for_project(incoming.id.as_deref(), None);
-        assert_eq!(state.display_store.load(&id_only), None);
+        assert_eq!(state.display_store.load_primary(&old_keys), Some(view));
+        assert_eq!(state.display_store.load_primary(&new_keys), None);
         let view = BTreeMap::from([("gridSpacing".into(), "50".into())]);
         state
             .display_store
-            .save(&path_only, &view)
+            .save(&old_keys, &view)
             .expect("update view");
         std::fs::remove_dir_all(temp_path(&dest)).expect("unblock the temp");
         install().expect("retry");
-        assert_eq!(state.display_store.load(&id_only), Some(view));
-        assert_eq!(state.display_store.load(&path_only), None);
+        assert_eq!(
+            state.display_store.load_primary(&new_keys),
+            Some(view.clone())
+        );
+        assert_eq!(
+            state.display_store.load_primary(&old_keys),
+            outgoing.id.map(|_| view)
+        );
     }
 
     #[test]

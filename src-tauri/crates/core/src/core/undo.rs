@@ -29,7 +29,7 @@ use chrono::{DateTime, Utc};
 
 use crate::models::survey::changeset::{decode_entry, EntryError, EntryLimits};
 use crate::models::survey::HistoryEntry;
-use crate::persistence::stalx_v2::{History, RawJson};
+use crate::persistence::stalx_v2::{CountLimits, History, RawJson};
 
 pub mod history_item;
 
@@ -500,28 +500,28 @@ impl UndoStack {
         }
     }
 
-    /// The file's `history` member: both stacks in file order (each list's
-    /// last element is the next step).
+    /// Both stacks in file order, before a push applies its watermark and byte budget.
     pub fn persisted(&self) -> History {
-        self.persisted_window(None)
+        self.persisted_from(0, 0)
     }
 
-    /// [`Self::persisted`] keeping at most the newest `count` entries of
-    /// each stack (`None`: all of them) - the persisted window
-    /// (`general.undo_persist_limit`). When `count` is `Some(_)`, also enforces
-    /// a single combined [`COUNT_MODE_PERSIST_BYTE_CAP`] (8 MiB) budget across
-    /// `undo + redo`, always keeping at least the newest 1 entry of each
-    /// eligible non-empty stack (soft-cap exception, prioritizing `undo` over
-    /// deep `redo`, SIZE-03 / H11).
+    /// Keep the newest entries that fit the file's combined row limit.
+    /// A configured window also limits each stack and applies the combined
+    /// [`COUNT_MODE_PERSIST_BYTE_CAP`] budget, reserving each next step.
     pub fn persisted_window(&self, count: Option<usize>) -> History {
-        let Some(limit) = count else {
-            return History {
-                undo: self.undo.iter().map(|e| e.raw.clone()).collect(),
-                redo: self.redo.iter().map(|e| e.raw.clone()).collect(),
-            };
-        };
+        let (undo_start, redo_start) = count.map_or((0, 0), |limit| self.window_starts(limit));
+        let undo = self.undo.len() - undo_start;
+        let redo = self.redo.len() - redo_start;
+        let excess = (undo + redo).saturating_sub(CountLimits::default().history_entries);
+        // Match byte eviction: drop oldest undo first, then distant redo.
+        // Keep both next steps and leave the in-memory stacks untouched.
+        let drop_undo = excess.min(undo.saturating_sub(1));
+        self.persisted_from(undo_start + drop_undo, redo_start + (excess - drop_undo))
+    }
+
+    fn window_starts(&self, limit: usize) -> (usize, usize) {
         if limit == 0 {
-            return History::default();
+            return (self.undo.len(), self.redo.len());
         }
         let undo_skip = self.undo.len().saturating_sub(limit);
         let redo_skip = self.redo.len().saturating_sub(limit);
@@ -560,6 +560,10 @@ impl UndoStack {
             used = used.saturating_add(cost);
             redo_start = i;
         }
+        (undo_start, redo_start)
+    }
+
+    fn persisted_from(&self, undo_start: usize, redo_start: usize) -> History {
         History {
             undo: self
                 .undo
@@ -634,6 +638,34 @@ mod persisted_window_tests {
             origin: EntryOrigin::Session,
             preview_cache: OnceLock::new(),
         }
+    }
+
+    #[test]
+    fn full_mode_saves_only_the_newest_rows_without_trimming_the_live_stacks() {
+        let max = CountLimits::default().history_entries;
+        let mut stack = UndoStack::new();
+        stack.set_byte_budget(UNDO_BYTE_BUDGET_BYTES);
+        let oldest = make_entry(1);
+        let newer = make_entry(0);
+        stack.push_undo(oldest.clone());
+        for _ in 1..max {
+            stack.push_undo(newer.clone());
+        }
+        stack.push_redo(newer.clone());
+        let saved = stack.persisted_window(None);
+        assert_eq!(saved.undo.len(), max - 1);
+        assert_eq!(saved.redo, std::slice::from_ref(&newer.raw));
+        assert_eq!(saved.undo.first(), Some(&newer.raw));
+        assert_eq!(stack.undo.front().unwrap().raw, oldest.raw);
+        assert_eq!(stack.len() + stack.redo_len(), max + 1);
+
+        while let Some(entry) = stack.pop_undo() {
+            stack.push_redo(entry);
+        }
+        let saved = stack.persisted_window(None);
+        assert!(saved.undo.is_empty());
+        assert_eq!(saved.redo.len(), max);
+        assert_eq!(saved.redo.last(), Some(&oldest.raw));
     }
 
     /// H11 / SIZE-03: `persisted_window(Some(limit))` enforces a single

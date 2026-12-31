@@ -64,7 +64,7 @@ impl AppState {
         written: &DisplayWrite,
     ) -> Result<Fingerprint, SpeleoDbError> {
         if !written.persisted() {
-            prepared.extras.local.display.clone_from(display);
+            prepared.extras.local.display = super::display_settings::legacy_display(display);
             prepared.extras.local.keep_legacy_display = true;
         }
         let installed = prepared

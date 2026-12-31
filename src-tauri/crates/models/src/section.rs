@@ -28,6 +28,9 @@ pub type SectionId = u32;
 /// twice.
 pub const MAX_SECTION_ID: SectionId = 1 << 31;
 
+/// Maximum number of live sections in a project, independent of deleted ids.
+pub const MAX_SECTIONS: usize = 100_000;
+
 /// The longest Section name a user may type, in characters. Automatic paths
 /// (an importer naming a Section after a file's survey) truncate instead.
 pub const MAX_SECTION_NAME_CHARS: usize = 200;

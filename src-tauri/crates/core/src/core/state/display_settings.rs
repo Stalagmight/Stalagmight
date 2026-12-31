@@ -5,10 +5,20 @@
 //! and legacy projects.
 
 use anyhow::Result;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::display_store::DisplayStore;
 use super::AppState;
+use crate::persistence::stalx_v2::LocalState;
+
+/// Only settings understood by the project reader belong in a migration fallback.
+pub(super) fn legacy_display(display: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    display
+        .iter()
+        .filter(|(key, _)| LocalState::is_display_key(key))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect()
+}
 
 impl AppState {
     /// The open project's display settings.

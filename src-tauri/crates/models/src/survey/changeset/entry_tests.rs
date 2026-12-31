@@ -240,6 +240,32 @@ fn every_credit_entry_must_fit_the_storage_limits() {
 }
 
 #[test]
+fn hostile_credit_tables_are_bounded_even_when_no_shot_references_them() {
+    use crate::{SurveyCredit, MAX_CREDIT_PEOPLE, MAX_PEOPLE_PER_CREDIT};
+    use std::sync::Arc;
+
+    let empty = Arc::new(SurveyCredit::default());
+    let changes = super::Changeset {
+        credits: vec![empty; MAX_CREDIT_PEOPLE + 1],
+        ..Default::default()
+    };
+    assert!(super::shape::check(&changes)
+        .unwrap_err()
+        .contains("too many entries"));
+    drop(changes);
+
+    // Each team fits on its own. Together they exceed the dictionary budget.
+    let people = r#"{"name":""},"#.repeat(MAX_PEOPLE_PER_CREDIT);
+    let team = format!(r#"{{"surveyors":[{}]}},"#, people.trim_end_matches(','));
+    let teams = team.repeat(MAX_CREDIT_PEOPLE / MAX_PEOPLE_PER_CREDIT + 1);
+    let ops = format!(r#"{{"credits":[{}]}}"#, teams.trim_end_matches(','));
+    assert!(matches!(
+        decode_entry(&wrap(&ops), &EntryLimits::default()),
+        Err(EntryError::Shape(why)) if why.contains("credit table")
+    ));
+}
+
+#[test]
 fn a_structurally_broken_changeset_is_refused_by_the_shape_rules() {
     let side = |n: u32, segs: &str| format!("{{\"n\":{n},\"h\":1,\"s\":[{segs}]}}");
     let line = |id: u32, before: &str, after: &str| {

@@ -56,10 +56,14 @@ fn survey() -> Project {
 }
 
 fn saved(dir: &Path) -> (PathBuf, AppState) {
+    save_survey(dir, &survey())
+}
+
+fn save_survey(dir: &Path, project: &Project) -> (PathBuf, AppState) {
     let path = dir.join("raw.stalx");
     std::fs::write(
         &path,
-        stalx_v2::encode(&survey(), &Extras::default(), Mode::Normal).unwrap(),
+        stalx_v2::encode(project, &Extras::default(), Mode::Normal).unwrap(),
     )
     .unwrap();
     let state = AppState::new().unwrap();
@@ -98,6 +102,44 @@ fn the_tables_are_the_files_members_in_file_order() {
             "shots",
             "placements"
         ]
+    );
+}
+
+#[test]
+fn credit_indices_match_line_defaults_and_shot_overrides_in_file_order() {
+    use crate::models::SurveyCredit;
+
+    let dir = TempDir::new().unwrap();
+    let mut project = survey();
+    for (index, name) in ["Ada", "Ren"].into_iter().enumerate() {
+        let team = SurveyCredit::from_team(Some(name), None);
+        assert!(project.edit_shot_credit_at(0, index, Some(team.into())));
+    }
+    let (_, state) = save_survey(dir.path(), &project);
+    let names = state.list_raw_table_names().unwrap();
+    assert!(names
+        .windows(3)
+        .any(|w| w == ["stations", "credits", "lines"]));
+    let read = |name| state.read_raw_table(name, 10, 0).unwrap();
+    let credits = read("credits");
+    assert_eq!(credits.columns, ["index", "surveyors"]);
+    assert_eq!(column(&credits, "index"), ["0", "1"]);
+    assert_eq!(
+        column(&credits, "surveyors"),
+        [r#"[{"name":"Ada"}]"#, r#"[{"name":"Ren"}]"#]
+    );
+    assert_eq!(
+        column(&state.read_raw_table("credits", 1, 1).unwrap(), "index"),
+        ["1"]
+    );
+    let lines = read("lines");
+    assert_eq!(lines.columns[4], "sigma_scale");
+    assert_eq!(column(&lines, "credit"), ["0", ""]);
+    assert_eq!(column(&read("shots"), "credit"), ["", "1", ""]);
+    assert_eq!(read("project").columns[0], "id");
+    assert_eq!(
+        read("counters").columns,
+        ["station", "line", "closure", "section"]
     );
 }
 

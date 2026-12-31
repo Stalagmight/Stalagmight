@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use super::commands::{Applied, Record};
 use crate::core::Command;
-use crate::models::survey::Project;
+use crate::models::survey::{Project, Violation};
 use crate::models::{
-    CreditEdit, CreditTargets, LineId, ShotId, SurveyCredit, LINE_GONE, SHOT_GONE,
+    CreditBudget, CreditEdit, CreditTargets, LineId, ShotId, SurveyCredit, LINE_GONE,
+    MAX_CREDIT_BYTES, MAX_CREDIT_PEOPLE, SHOT_GONE,
 };
 
 /// The most shots one explicit-target edit may name. A whole line is
@@ -78,26 +79,32 @@ enum Outcome {
 /// Share that value before a later edit expands it with more people.
 fn intern_outcome(
     interned: &mut HashSet<Arc<SurveyCredit>>,
+    budget: &mut CreditBudget,
     before: Option<&Arc<SurveyCredit>>,
     after: SurveyCredit,
-) -> Outcome {
+) -> Result<Outcome, String> {
     let Some(after) = after.stored() else {
-        return if before.is_none_or(|team| team.is_empty()) {
+        return Ok(if before.is_none_or(|team| team.is_empty()) {
             Outcome::Unchanged
         } else {
             Outcome::Store(None)
-        };
+        });
     };
     if let Some(shared) = interned.get(&after) {
-        return Outcome::Store(Some(Arc::clone(shared)));
+        return Ok(Outcome::Store(Some(Arc::clone(shared))));
     }
+    // Bound the distinct results held until commit. Validation also counts
+    // each line that uses a result and the credits outside the selection.
+    budget
+        .charge(&after)
+        .map_err(|limit| Violation::ExpandedCreditLimit(limit).to_string())?;
     if let Some(original) = before.filter(|team| team.as_ref() == &after) {
         interned.insert(Arc::clone(original));
-        return Outcome::Unchanged;
+        return Ok(Outcome::Unchanged);
     }
     let shared = Arc::new(after);
     interned.insert(Arc::clone(&shared));
-    Outcome::Store(Some(shared))
+    Ok(Outcome::Store(Some(shared)))
 }
 
 /// Compute each shared team's result once. Check every team before changing
@@ -106,6 +113,7 @@ fn edit_credits(
     project: &mut Project,
     targets: &[(LineId, usize)],
     edit: &CreditEdit,
+    mut budget: CreditBudget,
 ) -> Result<(Vec<LineId>, usize), String> {
     let mut lines: Vec<LineId> = Vec::new();
     if targets.is_empty() {
@@ -138,7 +146,12 @@ fn edit_credits(
             Entry::Vacant(entry) => {
                 let before = shot.credit.as_deref().unwrap_or(&empty);
                 let after = edit.apply(before)?;
-                entry.insert(intern_outcome(&mut interned, shot.credit.as_ref(), after))
+                entry.insert(intern_outcome(
+                    &mut interned,
+                    &mut budget,
+                    shot.credit.as_ref(),
+                    after,
+                )?)
             }
         };
         if let Outcome::Store(stored) = outcome {
@@ -164,7 +177,8 @@ pub(super) fn apply(
     match cmd {
         Command::EditShotCredit { targets, edit } => {
             let resolved = resolve_targets(project, targets)?;
-            let (lines, changed) = edit_credits(project, &resolved, edit)?;
+            let budget = CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES);
+            let (lines, changed) = edit_credits(project, &resolved, edit, budget)?;
             tracing::debug!(
                 shots = resolved.len(),
                 changed,
@@ -180,5 +194,45 @@ pub(super) fn apply(
             "{} is not a credit command",
             crate::core::command_kind(cmd)
         )),
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test teams and synthetic shots must exist"
+)]
+mod tests {
+    use super::*;
+    use crate::core::state::stalx_fixtures::line_survey;
+    use crate::models::Person;
+
+    #[test]
+    fn a_bulk_edit_charges_only_distinct_teams_before_changing_any_shots() {
+        let mut project = line_survey("Teams");
+        let id = project.lines()[0].id;
+        for (index, name) in ["Ada", "Ren", "Sam"].into_iter().enumerate() {
+            let team = SurveyCredit::from_team(Some(name), None);
+            assert!(project.edit_shot_credit_at(0, index, Some(team.into())));
+        }
+        let before = project.lines()[0].shots.clone();
+        let targets = [(id, 0), (id, 1), (id, 2)];
+        let mut edit = CreditEdit {
+            add_explorers: Some(vec![Person::named("Lee").unwrap()]),
+            ..CreditEdit::default()
+        };
+        let budget = || CreditBudget::new(2, MAX_CREDIT_BYTES);
+        let err = edit_credits(&mut project, &targets, &edit, budget()).unwrap_err();
+        assert!(err.contains("2 credited people"), "{err}");
+        assert_eq!(project.lines()[0].shots, before);
+
+        edit.set_surveyors = Some(vec![Person::named("Ada").unwrap()]);
+        let (_, changed) = edit_credits(&mut project, &targets, &edit, budget()).unwrap();
+        assert_eq!(changed, targets.len());
+        let shots = &project.lines()[0].shots;
+        let first = shots[0].credit.as_ref().unwrap();
+        assert!(shots
+            .iter()
+            .all(|s| Arc::ptr_eq(first, s.credit.as_ref().unwrap())));
     }
 }

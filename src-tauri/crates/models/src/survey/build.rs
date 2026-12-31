@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 use crate::station_naming::name_with_free_letter;
 use crate::{
     AzimuthReference, LineId, SectionId, ShotData, StationId, StationRef, MAX_LINE_ID,
-    MAX_SECTION_ID, MAX_STATION_ID,
+    MAX_SECTIONS, MAX_SECTION_ID, MAX_STATION_ID,
 };
 
 use super::{
@@ -61,6 +61,8 @@ pub enum BuildError {
     StationIdsExhausted,
     /// No Section id is left below [`MAX_SECTION_ID`].
     SectionIdsExhausted,
+    /// Adding another Section would exceed the file format's capacity.
+    TooManySections,
     /// The next line id would exceed [`MAX_LINE_ID`].
     LineIdsExhausted,
     /// A line with this id already exists.
@@ -84,6 +86,9 @@ impl fmt::Display for BuildError {
             }
             Self::StationIdsExhausted => write!(f, "no station id is left"),
             Self::SectionIdsExhausted => write!(f, "no Section id is left"),
+            Self::TooManySections => {
+                write!(f, "A project can have at most {MAX_SECTIONS} sections")
+            }
             Self::LineIdsExhausted => write!(f, "no line id is left (limit {MAX_LINE_ID})"),
             Self::LineIdTaken(id) => write!(f, "line id {id} is already in use"),
             Self::ShotUuidTaken(uuid) => write!(f, "shot uuid {uuid:?} is already in use"),
@@ -221,6 +226,9 @@ impl Project {
 
     /// Hand out a fresh Section id.
     pub fn mint_section_id(&mut self) -> Result<SectionId, BuildError> {
+        if self.sections.len() >= MAX_SECTIONS {
+            return Err(BuildError::TooManySections);
+        }
         let id = self.counters.next_section_id;
         if id >= MAX_SECTION_ID {
             return Err(BuildError::SectionIdsExhausted);

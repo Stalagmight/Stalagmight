@@ -308,22 +308,40 @@ fn an_added_file_warns_about_the_survey_it_changed() {
             added.import_receipt.expect("a receipt")
         };
 
-        let torn = receipt(torn_file(dir, &format!("{stem}-add"), &["A", "B"]));
-        let [warning] = &torn.warnings[..] else {
-            panic!("one warning: {torn:?}");
+        let torn_receipt = receipt(torn_file(dir, &format!("{stem}-add"), &["A", "B"]));
+        let [warning] = &torn_receipt.warnings[..] else {
+            panic!("one warning: {torn_receipt:?}");
         };
         assert!(
             warning.contains("2 merges of stations up to")
                 && warning.contains(" m apart are now loop closures"),
             "{warning}"
         );
-        assert!(torn.info.is_empty(), "said once: {torn:?}");
+        assert!(torn_receipt.info.is_empty(), "said once: {torn_receipt:?}");
 
         let renames = dir.join(format!("{stem}-names.stalx"));
         write_legacy_drift(&renames, false);
         let names = receipt(renames);
         assert!(names.warnings.is_empty(), "{names:?}");
         assert_eq!(names.info.len(), 1);
+
+        let path = dir.join(format!("{stem}-credit.stalx"));
+        let mut source = torn(&[]);
+        source.lines[0].shots[0].credit = Some(Arc::new(old::SurveyCredit {
+            surveyors: vec![old::Person {
+                // Fits the legacy character limit but exceeds the UTF-8 byte limit.
+                name: "洞".repeat(171),
+                email: None,
+            }],
+            ..Default::default()
+        }));
+        write_legacy_file(&path, &source);
+        let credit = receipt(path);
+        assert!(
+            credit.warnings.iter().any(|w| w.contains("shortened")),
+            "{credit:?}"
+        );
+        assert!(credit.info.is_empty());
     });
 }
 
@@ -522,6 +540,7 @@ fn shortened_credit_text_alone_raises_a_conversion_notice() {
             ..Default::default()
         };
         let notice = ConversionNotice::of_migration(&report, &MigratedExtras::default()).unwrap();
+        assert!(notice.changes_survey());
         let changes = notice.view(false).changes;
         assert_eq!(changes.len(), 1);
         assert!(changes[0].starts_with(&format!("{n} name")));

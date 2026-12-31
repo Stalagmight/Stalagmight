@@ -190,3 +190,40 @@ pub(super) fn apply(
         )),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::persistence::stalx_v2::CountLimits;
+
+    #[test]
+    fn section_creation_uses_the_live_count_and_refusal_spends_no_id() {
+        let max = CountLimits::default().sections;
+        let mut project = Project::new("Sections", None);
+        project.sections = (0..)
+            .take(max - 1)
+            .map(|id| Section {
+                id,
+                name: id.to_string(),
+                color: "#abc".into(),
+            })
+            .collect();
+        project.counters.next_section_id = 200_000;
+        let create = |project: &mut Project, name: &str| {
+            apply(
+                project,
+                &mut Record::default(),
+                &Command::CreateCaveSection {
+                    name: name.into(),
+                    color: "#abc".into(),
+                    line_ids: Vec::new(),
+                },
+            )
+        };
+        assert!(create(&mut project, "Last").is_ok());
+        assert_eq!(project.sections.len(), max);
+        assert!(create(&mut project, "Overflow").is_err());
+        assert_eq!(project.sections.len(), max);
+        assert_eq!(project.counters.next_section_id, 200_001);
+    }
+}

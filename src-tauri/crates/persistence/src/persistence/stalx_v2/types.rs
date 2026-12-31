@@ -379,7 +379,7 @@ impl Default for CountLimits {
             datums: 2_100_000,
             placements: 100_000,
             closures: 50_000,
-            sections: 100_000,
+            sections: crate::models::MAX_SECTIONS,
             ignored_warnings: 2_000_000,
             import_hashes: 2_000_000,
             credit_people: crate::models::MAX_CREDIT_PEOPLE,
