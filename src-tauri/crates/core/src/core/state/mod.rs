@@ -18,6 +18,7 @@ mod config;
 mod conversion_notice;
 mod display_persist;
 mod display_settings;
+mod display_store;
 pub mod dive_plan;
 mod edit_admission;
 pub mod export_views;

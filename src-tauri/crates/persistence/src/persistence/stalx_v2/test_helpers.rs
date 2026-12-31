@@ -8,7 +8,6 @@
 //! overridden, absent and empty), aliases, external ids, unicode and escape-
 //! heavy text, `-0.0`, subnormals and extreme magnitudes.
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
@@ -22,7 +21,7 @@ use crate::models::{
     ShotKind, StationId, SurveyCredit, SurveyDirection, UndoMode,
 };
 
-use super::types::{Extras, History, IgnoredWarning, LocalState, LocalSync, RawJson, SpeleoDbLink};
+use super::types::{Extras, History, IgnoredWarning, LocalSync, RawJson, SpeleoDbLink};
 use super::{decode, encode, DecodeOptions, Mode};
 
 /// xorshift64*, so every run builds the same survey.
@@ -533,15 +532,6 @@ fn extras_for(p: &Project, rng: &mut Rng, rich: bool) -> Extras {
         // No draw either: the digest's vouched edit time, where there is both.
         let sync = &mut extras.local.speleodb;
         sync.base_survey_edit = sync.base_survey.as_ref().and(sync.last_edit_at);
-    }
-    if rng.chance(0.7) {
-        let mut display = BTreeMap::new();
-        display.insert("grid".to_string(), "true".to_string());
-        display.insert("hiddenSections".to_string(), "[1,2]".to_string());
-        extras.local = LocalState {
-            display,
-            ..extras.local
-        };
     }
     let uuids: Vec<String> = p
         .lines()

@@ -2331,24 +2331,34 @@ mod tests {
         seed_linked_stalx(&dest, GUARD_ID, false);
         let state = AppState::new().expect("state");
         assert!(state.open_project(dest.clone()).success, "open the cache");
-        state.with_file(|file| {
-            file.extras
-                .local
-                .display
-                .insert("grid".to_owned(), "off".to_owned());
-        });
+        state
+            .save_display_setting("grid", "off")
+            .expect("save display setting");
         let native = server_stalx();
         install_over(&state, native.path(), &dest, LocalEditsPolicy::Protect)
             .expect("replace the open copy");
+        assert!(display_at(&dest).is_empty());
+        assert!(state.open_project(dest.clone()).success, "reopen cache");
         assert_eq!(
-            display_at(&dest).get("grid").map(String::as_str),
+            state.get_display_setting("grid").expect("get").as_deref(),
             Some("off"),
             "the in-memory view is kept"
         );
         let fresh = temp.path().join("fresh.stalx");
-        install_over(&state, native.path(), &fresh, LocalEditsPolicy::Protect)
-            .expect("a first install");
-        assert!(display_at(&fresh).is_empty(), "a first open has defaults");
+        let fresh_native = server_stalx();
+        install_over(
+            &state,
+            fresh_native.path(),
+            &fresh,
+            LocalEditsPolicy::Protect,
+        )
+        .expect("a first install");
+        assert!(display_at(&fresh).is_empty());
+        assert!(state.open_project(fresh.clone()).success, "open fresh");
+        assert!(
+            state.load_display_settings().expect("load").is_empty(),
+            "a first open has defaults"
+        );
     }
 
     // --- closing the open project around a cache download-replace ---
@@ -2538,11 +2548,7 @@ mod tests {
         install_over(&state, native.path(), &dest, LocalEditsPolicy::Protect)
             .expect("replace the cache file");
 
-        assert_eq!(
-            display_at(&dest).get("grid").map(String::as_str),
-            Some("off"),
-            "local view toggles ride into the replaced copy"
-        );
+        assert!(display_at(&dest).is_empty());
         assert!(
             !project_is_open(&state),
             "the open copy is closed when its file is replaced"
@@ -2551,6 +2557,12 @@ mod tests {
             project_name_at(&dest),
             "Server Copy",
             "the destination now holds the downloaded copy"
+        );
+        assert!(state.open_project(dest.clone()).success, "reopen cache");
+        assert_eq!(
+            state.get_display_setting("grid").expect("get").as_deref(),
+            Some("off"),
+            "local view toggles survive across the replaced copy"
         );
         let leftovers: Vec<_> = std::fs::read_dir(temp.path())
             .expect("readdir")

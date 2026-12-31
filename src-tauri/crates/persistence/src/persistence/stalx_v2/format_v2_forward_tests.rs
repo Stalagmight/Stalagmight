@@ -138,17 +138,14 @@ fn unknown_local_keys_survive_every_rewrite_of_this_machine() {
         vec![("zz_sync".to_string(), RawJson::parse("true").unwrap())]
     );
 
-    // A display toggle: a local-only rewrite.
+    // A SpeleoDB sync-state change: a local-only rewrite.
     let mut toggled = decoded.extras.clone();
-    toggled
-        .local
-        .display
-        .insert("grid".to_string(), "false".to_string());
+    toggled.local.speleodb.unpushed_edits = false;
     let rewritten = text_of(&rewrite_local(newer.as_bytes(), &toggled).unwrap()).to_string();
     assert!(
         rewritten.contains(
-            "\"local\":{\"display\":{\"grid\":false},\"speleodb\":{\"base\":\
-             \"3a7bd3e2360a3d29eea436fcfb7e44c735d117c4\",\"unpushed\":true,\
+            "\"local\":{\"speleodb\":{\"base\":\
+             \"3a7bd3e2360a3d29eea436fcfb7e44c735d117c4\",\
              \"last_edit\":\"2025-11-20T13:00:00.000000000Z\",\"zz_sync\":true},\
              \"zz_machine\":{\"keep\":[1,2.50]}},\n"
         ),
@@ -174,38 +171,40 @@ fn unknown_local_keys_survive_every_rewrite_of_this_machine() {
     }
 }
 
-/// Demo finding I-16: a display toggle is written as a JSON boolean, not the
-/// `"false"` string 0.6.0's key/value table held; any other setting stays
-/// its text. A file an earlier version 2 writer made (toggles as strings)
-/// reads the same settings, and saving it writes the booleans. Injection:
-/// writing every value with `string` in `write_local` fails the first
-/// check; reading only strings in `read_local` drops the toggles of every
-/// file this build writes.
+/// Legacy `local.display` entries (both JSON booleans and earlier string
+/// spellings) still decode leniently so the app can seed its per-project
+/// app-data display store on first open, while re-encoding omits `local.display`
+/// from `.stalx` so view toggles never touch the survey file.
 #[test]
 fn display_toggles_are_json_booleans_and_strings_still_read() {
-    let (p, mut extras) = example();
-    for (key, value) in [
-        ("showSatellite", "false"),
-        ("showGrid", "true"),
-        ("gridSpacing", "10"),
-        ("geometryMode", "measured"),
-        ("hiddenSections", "[1,2]"),
-    ] {
-        extras
-            .local
-            .display
-            .insert(key.to_string(), value.to_string());
-    }
+    let (p, extras) = example();
     let written = encode(&p, &extras, Mode::Normal).unwrap();
     let text = text_of(&written);
     assert!(
-        text.contains(
-            "\"display\":{\"geometryMode\":\"measured\",\"grid\":true,\"gridSpacing\":\"10\",\
-             \"hiddenSections\":\"[1,2]\",\"showGrid\":true,\"showSatellite\":false}"
-        ),
-        "{text}"
+        !text.contains("\"display\""),
+        "new encodes must not write local.display into .stalx: {text}"
     );
-    let decoded = open(text);
+
+    let with_bools = text.replacen(
+        "\"local\":{",
+        "\"local\":{\"display\":{\"geometryMode\":\"measured\",\"grid\":true,\
+         \"gridSpacing\":\"10\",\"hiddenSections\":\"[1,2]\",\"showGrid\":true,\
+         \"showSatellite\":false},",
+        1,
+    );
+    let expected: std::collections::BTreeMap<String, String> = [
+        ("geometryMode", "measured"),
+        ("grid", "true"),
+        ("gridSpacing", "10"),
+        ("hiddenSections", "[1,2]"),
+        ("showGrid", "true"),
+        ("showSatellite", "false"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect();
+
+    let decoded = open(&with_bools);
     assert!(
         !decoded
             .notes
@@ -214,23 +213,24 @@ fn display_toggles_are_json_booleans_and_strings_still_read() {
         "{:?}",
         decoded.notes
     );
-    assert_eq!(decoded.extras.local.display, extras.local.display);
+    assert_eq!(decoded.extras.local.display, expected);
 
     // An earlier version 2 file: every setting a string.
-    let earlier = text
+    let earlier = with_bools
         .replace("\"grid\":true", "\"grid\":\"true\"")
         .replace("\"showGrid\":true", "\"showGrid\":\"true\"")
         .replace("\"showSatellite\":false", "\"showSatellite\":\"false\"");
-    assert_ne!(earlier, text);
+    assert_ne!(earlier, with_bools);
     let decoded = open(&earlier);
-    assert_eq!(decoded.extras.local.display, extras.local.display);
+    assert_eq!(decoded.extras.local.display, expected);
+    // Re-encoding strips legacy local.display cleanly back to canonical bytes.
     assert_eq!(
         encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap(),
         written
     );
 
     // A value that is neither is dropped with a note, as before.
-    let odd = text.replace("\"showGrid\":true", "\"showGrid\":1");
+    let odd = with_bools.replace("\"showGrid\":true", "\"showGrid\":1");
     let decoded = open(&odd);
     assert!(!decoded.extras.local.display.contains_key("showGrid"));
     assert!(decoded

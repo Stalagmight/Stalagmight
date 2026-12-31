@@ -41,6 +41,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use super::display_store::DisplayKeys;
 use super::open_file::FileState;
 use super::speleodb_cache::OpenProjectToken;
 use super::speleodb_cache_install::PreparedDownload;
@@ -307,8 +308,17 @@ impl AppState {
                 let mut project = decoded.project;
                 project.file_path = Some(path.to_path_buf());
                 let bytes: Arc<[u8]> = Arc::from(bytes);
+                let legacy_display = std::mem::take(&mut decoded.extras.local.display);
                 let mut file =
                     FileState::from_v2(decoded.extras, fingerprint, Some(Arc::clone(&bytes)));
+                let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
+                let (display_settings, display_needs_seed) = self
+                    .display_store
+                    .load_with_legacy_fallback(&keys, &legacy_display);
+                file.display_keys = keys;
+                file.display_settings = display_settings;
+                file.persisted_display = file.display_settings.clone();
+                file.display_needs_seed = display_needs_seed;
                 // A mark over exactly BASE's survey is stale (S2): the copy opens
                 // clean, and the open's local-only save writes that. It judges
                 // the bytes on disk, so an earlier version 2 file upgraded below
@@ -378,8 +388,18 @@ impl AppState {
                 }
                 project.file_path = Some(path.to_path_buf());
                 let mut extras = migrated.extras;
+                let legacy_display = std::mem::take(&mut extras.display_settings);
                 let unrecognised_shot_kinds = std::mem::take(&mut extras.unrecognised_shot_kinds);
-                let file = FileState::from_migrated(extras, Some(fingerprint), &migrated.report);
+                let mut file =
+                    FileState::from_migrated(extras, Some(fingerprint), &migrated.report);
+                let keys = DisplayKeys::for_project(project.id.as_deref(), Some(path));
+                let (display_settings, display_needs_seed) = self
+                    .display_store
+                    .load_with_legacy_fallback(&keys, &legacy_display);
+                file.display_keys = keys;
+                file.display_settings = display_settings;
+                file.persisted_display = file.display_settings.clone();
+                file.display_needs_seed = display_needs_seed;
                 Ok(Opened {
                     project,
                     file,
@@ -539,18 +559,31 @@ impl AppState {
         let history_unreadable = history_dropped.is_some();
         file.path = project.file_path.clone();
         file.session_id = super::open_file::next_file_session_id();
-        file.persisted_display = file.extras.local.display.clone();
+        file.persisted_display = file.display_settings.clone();
+        if file.display_needs_seed && !file.display_settings.is_empty() {
+            if let Err(error) = self
+                .display_store
+                .save(&file.display_keys, &file.display_settings)
+            {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "seed display settings store on project open",
+                    "Could not seed display settings into app-data store"
+                );
+            }
+            file.display_needs_seed = false;
+        }
         let mut follow_up_display = false;
         {
-            let owned_io;
-            let io_ref = match io.held_io {
+            let _owned_io;
+            let _io_ref = match io.held_io {
                 Some(guard) => guard,
                 None => {
-                    owned_io = self
+                    _owned_io = self
                         .file_io_lock
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    &owned_io
+                    &_owned_io
                 }
             };
             let same_as_outgoing = {
@@ -565,7 +598,7 @@ impl AppState {
                     .is_some_and(|(a, b)| super::project_io::same_file(a, b))
             };
             if io.flush_outgoing_display && replacing.is_none() && !same_as_outgoing {
-                if let Err(error) = self.display_persist.flush_under_io_lock(io_ref) {
+                if let Err(error) = self.display_persist.flush_now() {
                     tracing::warn!(
                         error = %error,
                         purpose = "flush pending display settings before switching projects",
@@ -581,9 +614,8 @@ impl AppState {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if current.display_seq > since_seq {
-                    file.extras.local.display = current.extras.local.display.clone();
+                    file.display_settings = current.display_settings.clone();
                     file.display_seq = 1;
-                    file.local_pending = true;
                     follow_up_display = true;
                 }
             }
@@ -746,8 +778,18 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let snapshotted_display_seq = self.with_file(|file| file.display_seq);
         let display = self.outgoing_display(proj_guard.as_ref(), &dest);
-        let fingerprint = self.install_prepared(&mut prepared, &dest, display)?;
-        let opened = prepared.into_opened(dest.clone(), fingerprint);
+        let fingerprint = self.install_prepared(&mut prepared, &dest)?;
+        let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(&dest));
+        if !display.is_empty() {
+            if let Err(error) = self.display_store.save(&incoming_keys, &display) {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "preserve display settings across SpeleoDB reload",
+                    "Could not save display settings to app-data store"
+                );
+            }
+        }
+        let opened = prepared.into_opened(dest.clone(), fingerprint, incoming_keys, display);
         let carry_from = editing.then_some(consent.generation);
         let io = CommitOpenIo::in_place_replacement(&io_guard, snapshotted_display_seq);
         self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);
@@ -817,6 +859,7 @@ impl AppState {
     /// `Project` and its raw layout without building intermediate
     /// `ProjectWire` / `Vec<Station>` copies.
     pub fn do_reload_project_full_binary(&self) -> Result<Vec<u8>, LoadError> {
+        self.flush_display_settings_best_effort();
         let (sink, path, session) = self.prepare_reload()?;
         let cancel_token = self.start_new_load();
         let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));

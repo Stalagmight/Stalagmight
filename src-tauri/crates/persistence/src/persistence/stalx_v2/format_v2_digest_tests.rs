@@ -62,6 +62,7 @@ fn what_is_not_survey_content_leaves_the_digest_as_it_is() {
             link.project_name = "Renamed on the server".to_string();
         }
         let mut touched = p.clone();
+        touched.id = Some("ffffffff-ffff-4fff-8fff-ffffffffffff".to_string());
         touched.modified_at += chrono::Duration::seconds(90);
         // The next ids to hand out are allocation state: an add and its Undo
         // leave them advanced over a body that is BASE's again (pre-PR review

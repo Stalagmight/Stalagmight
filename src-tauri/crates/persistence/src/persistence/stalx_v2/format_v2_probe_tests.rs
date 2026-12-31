@@ -311,7 +311,10 @@ fn reordered_header_stays_readable_and_post_body_header_is_refused() {
     let unlinked_extras = Extras {
         speleodb: None,
         local: LocalState {
-            display: [("showGrid".to_string(), "true".to_string())].into(),
+            preserved: vec![(
+                "zz_local".to_string(),
+                super::RawJson::parse("true").unwrap(),
+            )],
             ..LocalState::default()
         },
         ..extras

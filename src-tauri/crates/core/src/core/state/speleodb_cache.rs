@@ -39,6 +39,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::display_store::DisplayKeys;
 use super::open_file::FileState;
 use super::speleodb_local_state::{read_cached_link, CachedLink};
 use super::AppState;
@@ -189,9 +190,8 @@ impl AppState {
     /// The view toggles of the copy about to be replaced at `dest`, for the
     /// new copy to keep (#197). `open` is the project in the slot (the caller
     /// holds the `project` guard): when `dest` is its file, the toggles in
-    /// memory are the authority (they are durable at once, but a legacy or a
-    /// never-saved copy holds them in memory only). Otherwise the file is read;
-    /// an absent or unreadable one has none, which is a first open's defaults.
+    /// memory are the authority. Otherwise check the app-data display store
+    /// first, then fall back to any legacy in-file display settings.
     pub(super) fn outgoing_display(
         &self,
         open: Option<&Project>,
@@ -202,6 +202,21 @@ impl AppState {
             .is_some_and(|path| super::project_io::same_file(path, dest));
         if is_open {
             return self.with_file(|file| file.display_settings().clone());
+        }
+        self.outgoing_display_for_path(dest)
+    }
+
+    /// Look up view toggles for a closed file at `dest`: consults the app-data
+    /// display store using the file's `project.id` (when available from the v2
+    /// header probe) or canonical path, falling back to legacy in-file settings.
+    pub(super) fn outgoing_display_for_path(&self, dest: &Path) -> BTreeMap<String, String> {
+        let probed_id = super::speleodb_base_survey::probe_settled(dest)
+            .ok()
+            .filter(|h| h.format == Format::V2 && h.complete)
+            .and_then(|h| h.project.and_then(|p| p.id));
+        let keys = DisplayKeys::for_project(probed_id.as_deref(), Some(dest));
+        if let Some(stored) = self.display_store.load(&keys) {
+            return stored;
         }
         file_display(dest)
     }
@@ -618,8 +633,9 @@ mod tests {
         assert_eq!(name_at(&dest), "Server Copy", "the server copy landed");
     }
 
-    /// The per-machine view toggles of the replaced copy survive the replace; the
-    /// server copy never carries any of its own (#197).
+    /// The per-machine view toggles of the replaced copy survive the replace in
+    /// the app-data display store (never written back into `.stalx`); the server
+    /// copy never carries any of its own (#197).
     #[test]
     fn local_view_toggles_survive_a_download_replace() {
         let temp = tempfile::TempDir::new().expect("temp");
@@ -644,7 +660,12 @@ mod tests {
             InheritedUndo::Drop,
         )
         .expect("install");
-        let display = display_at(&dest);
+        assert!(
+            display_at(&dest).is_empty(),
+            "installed .stalx must not embed local.display"
+        );
+        assert!(state.open_project(dest.clone()).success, "open installed");
+        let display = state.load_display_settings().expect("display");
         assert_eq!(
             display.get("show_station_names").map(String::as_str),
             Some("true")
@@ -654,16 +675,25 @@ mod tests {
             "the downloaded file's own view state is not adopted"
         );
         let fresh = temp.path().join("fresh.stalx");
+        let fresh_native = temp.path().join("download-fresh.stalx");
+        write_v2(
+            &fresh_native,
+            "Fresh Server Copy",
+            Some(&fixture_link("http://x/", false)),
+        );
+        set_display(&fresh_native, "pushers_view", "1");
         install(
             &state,
-            &native,
+            &fresh_native,
             &fresh,
             LocalEditsPolicy::Protect,
             InheritedUndo::Drop,
         )
         .expect("install");
+        assert!(display_at(&fresh).is_empty());
+        assert!(state.open_project(fresh.clone()).success, "open fresh");
         assert!(
-            display_at(&fresh).is_empty(),
+            state.load_display_settings().expect("display").is_empty(),
             "a first install has defaults"
         );
     }

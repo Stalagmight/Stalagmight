@@ -151,12 +151,13 @@ fn a_detached_copy_sheds_the_link() {
     let (bytes, report) = encode_with_report(&p, &extras, Mode::DetachedCopy).unwrap();
     let text = text_of(&bytes);
     assert!(!text.contains("\n\"speleodb\":"));
+    assert!(!text.contains("\n\"local\":"));
     assert!(!text.contains("\"base\""));
     assert_eq!(report.history.inherited_cut, 3);
     let decoded = decode(&bytes, &DecodeOptions::default()).unwrap();
     assert!(decoded.extras.speleodb.is_none());
-    assert!(decoded.extras.local.speleodb.is_empty());
-    assert_eq!(decoded.extras.local.display, extras.local.display);
+    assert!(decoded.extras.local.is_empty());
+    assert!(decoded.extras.local.display.is_empty());
     assert_eq!(
         decoded.extras.history.undo,
         extras.history.undo[3..].to_vec()

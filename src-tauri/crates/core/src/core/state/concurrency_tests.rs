@@ -1077,17 +1077,14 @@ fn a_commit_refuses_a_read_our_own_write_made_stale() {
     let path = &files.loads[0];
     let opened = state.read_project_file(path).unwrap();
     let (_, read) = Fingerprint::read(path, u64::MAX).unwrap();
-    let shown = state.get_display_setting("showGrid").unwrap();
-    let flipped = if shown.as_deref() == Some("true") {
-        "false"
-    } else {
-        "true"
-    };
-    state.save_display_setting("showGrid", flipped).unwrap();
+    state.with_file(|f| {
+        f.extras.local.speleodb.unpushed_edits = !f.extras.local.speleodb.unpushed_edits;
+    });
+    state.persist_local_state().unwrap();
     let (_, toggled) = Fingerprint::read(path, u64::MAX).unwrap();
     assert!(
         !toggled.same_content(&read),
-        "the toggle must rewrite the file for this test to mean anything"
+        "the local-only write must rewrite the file for this test to mean anything"
     );
     let revision = state.current_revision();
     assert!(

@@ -138,9 +138,7 @@ fn a_discarding_install_never_leaves_a_stale_journal_on_any_path() {
                         &DecodeOptions::default(),
                     )
                     .expect("prepare");
-                let bytes = prepared
-                    .cache_bytes(std::collections::BTreeMap::new())
-                    .expect("bytes");
+                let bytes = prepared.cache_bytes().expect("bytes");
                 install_cache_bytes(&dest, &bytes).expect("prepared install");
             }
             assert_installed_exactly(&dest, path);
