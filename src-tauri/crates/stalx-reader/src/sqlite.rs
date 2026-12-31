@@ -372,8 +372,10 @@ fn inspect(
     let expires = Instant::now() + deadline;
     conn.progress_handler(1_000, Some(move || Instant::now() > expires))
         .map_err(sql_err)?;
-    conn.execute_batch("PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON;")
-        .map_err(sql_err)?;
+    conn.execute_batch(
+        "PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON; PRAGMA temp_store = FILE;",
+    )
+    .map_err(sql_err)?;
 
     // The frozen app's hostile-schema check (`refused_schema_object`):
     // pragma-shadowing names, unexpected types, virtual tables, and any schema

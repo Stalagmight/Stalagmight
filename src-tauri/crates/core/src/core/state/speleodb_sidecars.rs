@@ -281,9 +281,14 @@ fn move_to_free_name(from: &Path, to: &Path) -> std::io::Result<()> {
         Err(e)
             if matches!(
                 e.kind(),
-                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-            ) => {}
-        Err(e) => return Err(e),
+                std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            return Err(e);
+        }
+        // Volumes without hard links (FAT, exFAT, SMB, macOS ENOTSUP): fall back
+        // to the absent-guarded rename below.
+        Err(_) => {}
     }
     match std::fs::symlink_metadata(to) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

@@ -833,7 +833,11 @@ impl AppState {
                         .as_deref()
                         .is_some_and(|path| super::project_io::same_file(path, &dest))
                 })
-                .map(|p| (p, self.with_file(|file| file.legacy_parity.clone()))),
+                .map(|p| super::speleodb_reload::OutgoingCache {
+                    project: p,
+                    link: self.with_file(|file| file.speleo_link()),
+                    parity: self.with_file(|file| file.legacy_parity.clone()),
+                }),
         )?;
         let io = if existing.is_some() {
             // Late toggles belong to the outgoing project only.
@@ -1057,6 +1061,23 @@ impl AppState {
         };
         progress.start_phase(LoadingPhase::LoadingProjectData);
         let mut opened = self.read_project_file(path)?;
+        // Defense-in-depth: re-validate any SpeleoDB link read during the full
+        // open (including legacy WAL migration) before committing it into state.
+        if let Some(link) = opened.file.speleo_link() {
+            match super::speleodb_foreign::check_link_in(
+                super::speleodb_local_state::cache_root().as_deref(),
+                path,
+                &link,
+            ) {
+                super::speleodb_foreign::LinkedSpelling::AsSpelled => {}
+                super::speleodb_foreign::LinkedSpelling::Canonical(canonical) => {
+                    opened.project.file_path = Some(canonical);
+                }
+                super::speleodb_foreign::LinkedSpelling::Foreign(managed) => {
+                    return Err(LoadError::speleodb_managed(managed));
+                }
+            }
+        }
         opened.replacing = replacing;
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::LoadingProjectData);

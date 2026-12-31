@@ -388,14 +388,32 @@ impl<'p> Resolver<'p> {
         placed
     }
 
-    /// Where the shot a stored uuid names is now, in whichever line holds it: the stored id,
-    /// else the id a uniqueness heal gave that shot in `line_id` (0.6.0's one rule for keys
-    /// stored outside the project, `live_shot_uuid_for_stored`).
+    /// Where the shot a stored uuid names is now, in whichever line holds it:
+    /// a line-specific remap from legacy migration first, else the stored id
+    /// (preferring a derived replacement on `line_id` before another line's
+    /// shot), else the derived replacement a uniqueness heal gave that shot.
     fn locate(&self, line_id: LineId, uuid: &str) -> Option<ShotLocation> {
         let index = self.project.shot_uuids();
-        let live =
-            crate::models::live_shot_uuid_for_stored(line_id, uuid, |id| index.contains(id))?;
-        index.get(&live)
+        if let Some(remapped) = self
+            .legacy
+            .and_then(|legacy| legacy.renamed_shot_uuids.get(&(line_id, uuid.to_owned())))
+        {
+            if let Some(loc) = index.get(remapped) {
+                return Some(loc);
+            }
+        }
+        if let Some(loc) = index.get(uuid) {
+            if loc.line == line_id {
+                return Some(loc);
+            }
+            let renamed = crate::models::reminted_shot_uuid(line_id, uuid);
+            if let Some(reminted_loc) = index.get(&renamed) {
+                return Some(reminted_loc);
+            }
+            return Some(loc);
+        }
+        let renamed = crate::models::reminted_shot_uuid(line_id, uuid);
+        index.get(&renamed)
     }
 
     /// The live station `id` names: itself, or the survivor it was merged into.
@@ -932,6 +950,10 @@ pub(super) fn restore_with_dive_plans(
     })
 }
 
+pub(super) fn plan_path_beside(stalx: &Path) -> PathBuf {
+    PlnxContext::path_beside(stalx)
+}
+
 /// Copy only owned plans, upgrading legacy pins on the private copy.
 pub(super) fn copy_dive_plans(
     from: &Path,
@@ -940,7 +962,24 @@ pub(super) fn copy_dive_plans(
     new_id: &str,
     parity: Option<&LegacyParity>,
 ) -> Result<Option<PlanUpgrade>, String> {
-    let source = PlnxContext::beside(from, project);
+    copy_dive_plans_from_file(&PlnxContext::path_beside(from), to, project, new_id, parity)
+}
+
+/// Copy only owned plans from an explicit `.plnx` file path (for Save As onto
+/// the same `.plnx` path after backing up the live file).
+pub(super) fn copy_dive_plans_from_file(
+    source_plans: &Path,
+    to: &Path,
+    project: &Project,
+    new_id: &str,
+    parity: Option<&LegacyParity>,
+) -> Result<Option<PlanUpgrade>, String> {
+    let source = PlnxContext {
+        path: source_plans.to_path_buf(),
+        owner: PlanOwner::of(project),
+        session_id: None,
+        project_name: project.name.clone(),
+    };
     if probe_ownership(&source)? != Ownership::Owned {
         return Ok(None);
     }
@@ -974,6 +1013,15 @@ pub(super) fn check_copied_plans(from: &Path, to: &Path, project: &Project) -> R
         .project
         .and_then(|p| p.id);
     if probe_ownership(&source)? == Ownership::Owned {
+        let store = PlnxStore::open_read_only(&source.path)
+            .map_err(|e| plans_not_opened(&source.path, "Could not read dive plans", &e))?;
+        if store
+            .list()
+            .map_err(|e| format!("Could not read dive plans: {e}"))?
+            .is_empty()
+        {
+            return Ok(());
+        }
         // A pre-existing timestamp-only file can belong to a different copy.
         // Save As always stamps the new id on a successful copy.
         let copied_id = PlnxStore::probe_owner(&PlnxContext::path_beside(to))

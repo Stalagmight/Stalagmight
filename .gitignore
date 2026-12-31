@@ -35,6 +35,12 @@ src-tauri/target/
 # User must commit and push/PR all fixtures manually.
 *.stalx
 *.stalx.*.tmp
+*.stalx-journal
+*.stalx-wal
+*.stalx-shm
+*.stalx-journal.set-aside*
+*.stalx-wal.set-aside*
+*.stalx-shm.set-aside*
 *.stalx.backup
 *.stalx.backup.*
 .backup-*

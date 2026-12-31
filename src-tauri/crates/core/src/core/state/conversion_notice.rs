@@ -587,14 +587,30 @@ impl ConversionNotice {
         out
     }
 
-    fn split_clause(&self) -> Option<String> {
-        (self.load.split_lines > 0).then(|| {
-            count(
+    fn split_clause(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.load.split_lines > 0 {
+            out.push(count(
                 self.load.split_lines,
                 "line was split where shots were missing",
                 "lines were split where shots were missing",
-            )
-        })
+            ));
+        }
+        if self.load.trimmed_lines > 0 {
+            out.push(count(
+                self.load.trimmed_lines,
+                "line is missing its first shots",
+                "lines are missing their first shots",
+            ));
+        }
+        if self.load.dropped_station_rows > 0 {
+            out.push(count(
+                self.load.dropped_station_rows,
+                "station record was dropped because its shot was missing",
+                "station records were dropped because their shots were missing",
+            ));
+        }
+        out
     }
 
     fn datum_clause(&self) -> Option<String> {

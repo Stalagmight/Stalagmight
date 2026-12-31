@@ -367,3 +367,25 @@ fn a_read_only_earlier_revision_opens_without_its_history_or_a_save_promise() {
         assert_eq!(notice.file, ConversionFile::ReadOnly);
     });
 }
+
+#[test]
+fn stray_sqlite_sidecars_beside_upgrade_pending_v2_do_not_block_save() {
+    crate::test_helpers::with_isolated_config(|| {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let path = write_earlier(dir.path(), "stray-sidecar");
+        let wal = crate::persistence::legacy_settle::sidecar_of(&path, "-wal");
+        let journal = crate::persistence::legacy_settle::sidecar_of(&path, "-journal");
+        std::fs::write(&wal, b"stray wal").unwrap();
+        std::fs::write(&journal, b"stray journal").unwrap();
+
+        let state = open(&path);
+        assert!(state.file_is_legacy());
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(saved.success, "{:?}", saved.error);
+        assert!(!state.file_is_legacy());
+        assert!(has_archived_records(&path));
+        assert_eq!(std::fs::read(&wal).unwrap(), b"stray wal");
+        assert_eq!(std::fs::read(&journal).unwrap(), b"stray journal");
+    });
+}

@@ -699,12 +699,27 @@ impl AppState {
             None => CachedV2::parse(Arc::from(read_unchanged(&path, &expected)?))
                 .map_err(|e| LocalSaveError::Encode(e.to_string()))?,
         };
-        let (fingerprint, next_cached) = cached
-            .write_local_atomic(&path, &extras, keep_file_history, Guard::Expect(&expected))
-            .map_err(|e| match e {
-                CachedWriteError::Encode(err) => LocalSaveError::Encode(err.to_string()),
-                CachedWriteError::Write(err) => write_error(&err),
-            })?;
+        let private = super::project_io::is_under_cache_root(&path);
+        if private {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                super::project_io::create_private_dir(parent)
+                    .map_err(|e| LocalSaveError::Io(e.to_string()))?;
+            }
+        }
+        let written = if private {
+            cached.write_local_atomic_private(
+                &path,
+                &extras,
+                keep_file_history,
+                Guard::Expect(&expected),
+            )
+        } else {
+            cached.write_local_atomic(&path, &extras, keep_file_history, Guard::Expect(&expected))
+        };
+        let (fingerprint, next_cached) = written.map_err(|e| match e {
+            CachedWriteError::Encode(err) => LocalSaveError::Encode(err.to_string()),
+            CachedWriteError::Write(err) => write_error(&err),
+        })?;
         let mut file = self
             .file
             .lock()
@@ -923,11 +938,13 @@ impl AppState {
             crate::persistence::stalx_v2::Mode::Normal,
         )
         .map_err(|e| LocalSaveError::Encode(e.to_string()))?;
+        let private = super::project_io::is_under_cache_root(path);
         let upgraded = super::legacy_upgrade::upgrade(
             path,
             &bytes,
             Guard::Expect(expected),
             &sidecars,
+            private,
             || super::dive_plan::upgrade_dive_plan_anchors_beside(path, &project, Some(&parity)),
         );
         {

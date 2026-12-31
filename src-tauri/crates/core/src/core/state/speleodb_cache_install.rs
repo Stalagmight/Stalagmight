@@ -501,8 +501,12 @@ impl AppState {
         let _lock_ops = self.speleodb_lock_ops_guard();
         let expected = self.guard_replace(project_id, dest, policy)?;
         // Recover the outgoing identity and record parity before parking a
-        // legacy WAL. Keep the migration outside the project lock.
-        let on_disk = if dest.with_extension("plnx").exists() && dest.is_file() {
+        // legacy WAL. Keep the migration outside the project lock and never
+        // follow a symlink planted at the destination or its plan file.
+        let plans_path = super::dive_plan::plan_path_beside(dest);
+        let on_disk = if std::fs::symlink_metadata(&plans_path).is_ok_and(|m| m.is_file())
+            && std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file())
+        {
             match self.read_project_file(dest) {
                 Ok(opened) => Some(opened),
                 Err(_) if !policy.protects() => None,
@@ -584,11 +588,19 @@ impl AppState {
         let outgoing = if replaces_open {
             project
                 .as_ref()
-                .map(|p| (p, self.with_file(|file| file.legacy_parity.clone())))
+                .map(|p| super::speleodb_reload::OutgoingCache {
+                    project: p,
+                    link: self.with_file(|file| file.speleo_link()),
+                    parity: self.with_file(|file| file.legacy_parity.clone()),
+                })
         } else {
             on_disk
                 .as_ref()
-                .map(|opened| (&opened.project, opened.file.legacy_parity.clone()))
+                .map(|opened| super::speleodb_reload::OutgoingCache {
+                    project: &opened.project,
+                    link: opened.file.speleo_link(),
+                    parity: opened.file.legacy_parity.clone(),
+                })
         };
         let installed = self.install_prepared(
             &mut prepared,

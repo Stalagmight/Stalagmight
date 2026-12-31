@@ -106,7 +106,10 @@ pub fn read_cached_copy(path: &Path, options: &ReadOptions) -> Result<CachedCopy
 fn open_guarded(path: &Path, options: &ReadOptions) -> Result<(PrivateCopy, Connection, Instant)> {
     let started = Instant::now();
     within_deadline(started, options)?;
-    let copy = PrivateCopy::of(path).map_err(anyhow::Error::msg)?;
+    let resolved = path
+        .canonicalize()
+        .context("Failed to resolve the legacy project path")?;
+    let copy = PrivateCopy::of(&resolved).map_err(anyhow::Error::msg)?;
     within_deadline(started, options)?;
     super::legacy_settle::journal::check_bounds(
         &copy.path(),

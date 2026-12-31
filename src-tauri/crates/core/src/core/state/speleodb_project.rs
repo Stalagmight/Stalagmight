@@ -476,12 +476,16 @@ fn rename_on_disk(
             stalx_v2::CachedV2::parse(std::sync::Arc::from(original)).map_err(|e| e.to_string())?
         }
     };
-    cached
-        .rename_atomic(path, name, stalx_v2::Guard::Expect(expected))
-        .map_err(|e| match e {
-            stalx_v2::CachedWriteError::Encode(err) => err.to_string(),
-            stalx_v2::CachedWriteError::Write(err) => String::from(write_error(&err)),
-        })
+    let private = super::project_io::is_under_cache_root(path);
+    let written = if private {
+        cached.rename_atomic_private(path, name, stalx_v2::Guard::Expect(expected))
+    } else {
+        cached.rename_atomic(path, name, stalx_v2::Guard::Expect(expected))
+    };
+    written.map_err(|e| match e {
+        stalx_v2::CachedWriteError::Encode(err) => err.to_string(),
+        stalx_v2::CachedWriteError::Write(err) => String::from(write_error(&err)),
+    })
 }
 
 #[cfg(test)]

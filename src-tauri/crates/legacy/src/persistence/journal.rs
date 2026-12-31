@@ -68,9 +68,10 @@ pub fn check_bounds(
             if page_size == 0 {
                 page_size = database_page_size(database()?)?;
             }
-            if !valid_size(sector, 32) || !valid_size(page_size, 512) {
-                break;
-            }
+            anyhow::ensure!(
+                valid_size(sector, 32) && valid_size(page_size, 512),
+                "Invalid rollback journal geometry"
+            );
         }
         let max_pages = max_bytes / u64::from(page_size);
         anyhow::ensure!(
@@ -81,8 +82,13 @@ pub fn check_bounds(
         let stride = u64::from(page_size) + 8;
         offset += u64::from(sector);
         journal.seek_relative(i64::from(sector) - 28)?;
-        // A count of 0xffffffff runs to EOF. A torn last record cannot play back.
-        for _ in 0..count {
+        // A count of 0 or 0xffffffff runs to EOF. A torn last record cannot play back.
+        let mut remaining = if count == 0 {
+            u64::MAX
+        } else {
+            u64::from(count)
+        };
+        while remaining > 0 {
             if offset + stride > len {
                 return Ok(());
             }
@@ -95,6 +101,7 @@ pub fn check_bounds(
             );
             journal.seek_relative(i64::from(page_size) + 4)?;
             offset += stride;
+            remaining -= 1;
         }
         let next = offset.next_multiple_of(u64::from(sector));
         journal.seek_relative(i64::try_from(next - offset)?)?;

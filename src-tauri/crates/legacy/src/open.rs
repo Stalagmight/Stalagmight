@@ -157,7 +157,7 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
     }
 
     let remaining = remaining_budget(expires, opts.sqlite_deadline)?;
-    let (db, split_lines) = Database::open_existing_untrusted(copy, max_value_bytes, remaining)
+    let (db, gaps) = Database::open_existing_untrusted(copy, max_value_bytes, remaining)
         .map_err(|e| LegacyError::from_load(&e))?;
     let mut project = db.load_project().map_err(|e| LegacyError::from_load(&e))?;
     let loaded_modified_at = project.modified_at;
@@ -287,7 +287,9 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
         history,
         schema_version,
         load: LoadReport {
-            split_lines,
+            split_lines: gaps.split_lines,
+            trimmed_lines: gaps.trimmed_lines,
+            dropped_station_rows: gaps.dropped_station_rows,
             validation_stored,
             derived_shot_uuids,
             renamed_shot_uuids: redriven
@@ -592,5 +594,55 @@ mod tests {
             Some(rusqlite::ErrorCode::OperationInterrupted),
             "expected progress_handler to interrupt long query, got: {err}"
         );
+    }
+
+    fn synthetic_journal(
+        count: u32,
+        db_pages: u32,
+        sector: u32,
+        page_size: u32,
+        pgno: u32,
+    ) -> Vec<u8> {
+        let layout_sector = if sector == 0 { 512 } else { sector as usize };
+        let mut bytes = vec![0u8; layout_sector + 4 + page_size as usize + 4];
+        bytes[0..8].copy_from_slice(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
+        bytes[8..12].copy_from_slice(&count.to_be_bytes());
+        bytes[16..20].copy_from_slice(&db_pages.to_be_bytes());
+        bytes[20..24].copy_from_slice(&sector.to_be_bytes());
+        bytes[24..28].copy_from_slice(&page_size.to_be_bytes());
+        bytes[layout_sector..layout_sector + 4].copy_from_slice(&pgno.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn open_path_refuses_zero_count_and_invalid_sector_journals_with_high_pgno() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hostile.stalx");
+        let project = LegacyProject::new("JournalBounds".to_string(), None);
+        std::fs::write(
+            &path,
+            write_v18(&project, &LegacyExtras::default()).unwrap(),
+        )
+        .unwrap();
+        let journal = super::sidecar_of(&path, "-journal");
+        let opts = super::OpenOptions {
+            max_file_bytes: 1024 * 1024,
+            ..Default::default()
+        };
+        for (label, bytes) in [
+            ("zero count", synthetic_journal(0, 0, 512, 4096, 1_000_000)),
+            ("zero sector", synthetic_journal(0, 0, 0, 4096, 1_000_000)),
+            (
+                "zero sector with count",
+                synthetic_journal(1, 0, 0, 4096, 1_000_000),
+            ),
+        ] {
+            std::fs::write(&journal, &bytes).unwrap();
+            let err = super::open_path(&path, &opts).unwrap_err();
+            assert!(
+                matches!(err, LegacyError::Corrupt(_)),
+                "{label}: expected refusal, got {err:?}"
+            );
+        }
     }
 }

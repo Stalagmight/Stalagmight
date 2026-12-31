@@ -350,6 +350,15 @@ impl CachedV2 {
     /// Write this cached file atomically via [`write_atomic_slices`] in a single
     /// streaming pass without concatenating the body in memory.
     pub fn write_atomic(&self, dest: &Path, guard: Guard<'_>) -> Result<Fingerprint, WriteError> {
+        self.write_atomic_with_mode(dest, guard, false)
+    }
+
+    fn write_atomic_with_mode(
+        &self,
+        dest: &Path,
+        guard: Guard<'_>,
+        private: bool,
+    ) -> Result<Fingerprint, WriteError> {
         let mut parts: Vec<&[u8]> = Vec::with_capacity(self.body.len() + 4);
         if !self.header.is_empty() {
             parts.push(self.header.as_slice());
@@ -368,7 +377,11 @@ impl CachedV2 {
             }
         }
         parts.push(END);
-        write_atomic_slices(dest, &parts, guard)
+        if private {
+            super::write_atomic_slices_private(dest, &parts, guard)
+        } else {
+            write_atomic_slices(dest, &parts, guard)
+        }
     }
 
     /// Rewrite `speleodb`, `local`, and (optionally) `history` and write
@@ -381,7 +394,18 @@ impl CachedV2 {
         keep_history: bool,
         guard: Guard<'_>,
     ) -> Result<(Fingerprint, Self), CachedWriteError> {
-        Self::write_update(self.with_local(extras, keep_history), dest, guard)
+        Self::write_update(self.with_local(extras, keep_history), dest, guard, false)
+    }
+
+    /// [`Self::write_local_atomic`] keeping the written file private (`0o600` on Unix).
+    pub fn write_local_atomic_private(
+        &self,
+        dest: &Path,
+        extras: &Extras,
+        keep_history: bool,
+        guard: Guard<'_>,
+    ) -> Result<(Fingerprint, Self), CachedWriteError> {
+        Self::write_update(self.with_local(extras, keep_history), dest, guard, true)
     }
 
     /// Rename `project.name` and `summary.name` and write atomically to `dest`,
@@ -393,17 +417,28 @@ impl CachedV2 {
         name: &str,
         guard: Guard<'_>,
     ) -> Result<(Fingerprint, Self), CachedWriteError> {
-        Self::write_update(self.with_renamed_project(name), dest, guard)
+        Self::write_update(self.with_renamed_project(name), dest, guard, false)
+    }
+
+    /// [`Self::rename_atomic`] keeping the written file private (`0o600` on Unix).
+    pub fn rename_atomic_private(
+        &self,
+        dest: &Path,
+        name: &str,
+        guard: Guard<'_>,
+    ) -> Result<(Fingerprint, Self), CachedWriteError> {
+        Self::write_update(self.with_renamed_project(name), dest, guard, true)
     }
 
     fn write_update(
         updated: Result<Self, EncodeError>,
         dest: &Path,
         guard: Guard<'_>,
+        private: bool,
     ) -> Result<(Fingerprint, Self), CachedWriteError> {
         let next = updated.map_err(CachedWriteError::Encode)?;
         let fp = next
-            .write_atomic(dest, guard)
+            .write_atomic_with_mode(dest, guard, private)
             .map_err(CachedWriteError::Write)?;
         Ok((fp, next))
     }
@@ -685,7 +720,8 @@ mod tests {
             (local(cap), cached_local(cap)),
             (rename(cap), cached_rename(cap)),
         ] {
-            let error = CachedV2::write_update(indexed, &path, Guard::Overwrite).unwrap_err();
+            let error =
+                CachedV2::write_update(indexed, &path, Guard::Overwrite, false).unwrap_err();
             assert!(matches!(
                 (raw, error),
                 (Err(EncodeError::TooLarge { size, cap: a }),

@@ -87,6 +87,10 @@ impl HistoryPresence {
 pub struct LoadReport {
     /// Lines split into separate pieces because shots are missing.
     pub split_lines: usize,
+    /// Lines whose leading shots were missing (single surviving piece shifted to 0).
+    pub trimmed_lines: usize,
+    /// Station-indexed records dropped because their shot was missing.
+    pub dropped_station_rows: usize,
     /// Whether the file stores its own validation thresholds. When it does not,
     /// `project.validation` holds the 0.6.0 hardcoded default, and the app
     /// would have used the user's global thresholds instead.

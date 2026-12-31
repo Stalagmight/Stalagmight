@@ -24,10 +24,18 @@ use super::speleodb_cache_install::PreparedDownload;
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
 use crate::models::survey::Project;
+use crate::models::SpeleoLink;
 use crate::persistence::legacy_copy::SidecarSnapshot;
+use crate::persistence::migrate::LegacyParity;
 use crate::persistence::plnx::PlanUpgrade;
 use crate::persistence::stalx_v2::{Fingerprint, Guard};
 use crate::speleodb::SpeleoDbError;
+
+pub(super) struct OutgoingCache<'a> {
+    pub(super) project: &'a Project,
+    pub(super) link: Option<SpeleoLink>,
+    pub(super) parity: Option<LegacyParity>,
+}
 
 #[cfg(test)]
 thread_local! {
@@ -68,9 +76,7 @@ pub(super) fn install_cache_bytes(
             main.as_ref().map_or(Guard::Absent, Guard::Settled)
         }
     };
-    match super::legacy_upgrade::write_with_plans(dest, guard, upgrade, || {
-        crate::persistence::stalx_v2::write_atomic_private(dest, bytes, guard)
-    }) {
+    match super::legacy_upgrade::write_with_plans(dest, bytes, guard, true, upgrade) {
         Ok(fingerprint) => {
             #[cfg(test)]
             INSTALLED_CACHE.set(Some(fingerprint.clone()));
@@ -97,7 +103,7 @@ impl AppState {
         display: &BTreeMap<String, String>,
         written: &DisplayWrite,
         expected: ReplaceGuard,
-        outgoing: Option<(&Project, Option<crate::persistence::migrate::LegacyParity>)>,
+        outgoing: Option<OutgoingCache<'_>>,
     ) -> Result<Fingerprint, SpeleoDbError> {
         if !written.persisted() {
             prepared.extras.local.display = super::display_settings::legacy_display(display);
@@ -105,13 +111,22 @@ impl AppState {
         }
         let installed = prepared.cache_bytes().and_then(|bytes| {
             install_cache_bytes(dest, &bytes, expected, || {
-                // Outgoing pins describe the local migration, even when the
-                // incoming revision already uses station ids.
-                if let Some((project, parity)) = outgoing {
+                // Only transfer existing cache plans when replacing the same
+                // managed SpeleoDB project lineage, never an unrelated or
+                // unlinked file being discarded.
+                if let Some(outgoing) = outgoing.filter(|o| {
+                    o.link.as_ref().is_some_and(|link| {
+                        link.project_id == prepared.link.project_id
+                            && crate::speleodb::auth::same_server(
+                                &link.endpoint,
+                                &prepared.link.endpoint,
+                            )
+                    })
+                }) {
                     if let Some(plans) = super::dive_plan::transfer_cache_plans(
                         dest,
-                        project,
-                        parity.as_ref(),
+                        outgoing.project,
+                        outgoing.parity.as_ref(),
                         prepared.project.id.as_deref(),
                     )? {
                         return Ok(Some(plans));

@@ -49,7 +49,7 @@ use crate::persistence::legacy_copy::{PrivateCopy, SidecarSnapshot};
 use crate::persistence::legacy_settle;
 use crate::persistence::plnx::PlanUpgrade;
 use crate::persistence::stalx_v2::{
-    self, write_atomic, write_atomic_keeping_temps, Fingerprint, Format, Guard, Stage, WriteError,
+    self, write_atomic_keeping_temps, Fingerprint, Format, Guard, Stage, WriteError,
     MAX_PROJECT_FILE_BYTES,
 };
 
@@ -88,6 +88,12 @@ impl fmt::Display for UpgradeError {
     }
 }
 
+impl From<WriteError> for UpgradeError {
+    fn from(error: WriteError) -> Self {
+        Self::Write(error)
+    }
+}
+
 /// A failed [`upgrade`].
 #[derive(Debug)]
 pub(super) struct UpgradeFailure {
@@ -106,26 +112,120 @@ impl UpgradeFailure {
     }
 }
 
-/// Check the survey guard before changing its plans and again in the
-/// atomic writer. A failed survey write must leave the original pins usable.
+/// Stage and verify the survey write before updating or backing up its plans.
+/// A failed survey commit rolls back any plan changes made before the rename.
 pub(super) fn write_with_plans(
     target: &Path,
+    bytes: &[u8],
     guard: Guard<'_>,
+    private: bool,
     upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
-    write: impl FnOnce() -> Result<Fingerprint, WriteError>,
 ) -> Result<Fingerprint, UpgradeError> {
-    stalx_v2::check_guard(target, guard).map_err(UpgradeError::Write)?;
-    let plans = upgrade_plans().map_err(UpgradeError::Plans)?;
-    write().map_err(|error| {
-        if let Some(plans) = plans {
-            if let Err(rollback) = plans.rollback() {
-                return UpgradeError::Plans(format!(
-                    "Your survey edits were not saved ({error}). Could not restore the dive plans. {rollback:#}"
-                ));
+    stalx_v2::write_atomic_staged(
+        target,
+        bytes,
+        guard,
+        private,
+        || upgrade_plans().map_err(UpgradeError::Plans),
+        |plans, error| {
+            if let Some(plans) = plans {
+                if let Err(rollback) = plans.rollback() {
+                    return UpgradeError::Plans(format!(
+                        "Your survey edits were not saved ({error}). Could not restore the dive plans. {rollback:#}"
+                    ));
+                }
             }
+            UpgradeError::Write(error)
+        },
+    )
+}
+
+/// Write `bytes` over an earlier version 2 file at `original`, keeping the
+/// original in the backups folder first without comparing or removing stray
+/// SQLite sidecars.
+pub(super) fn upgrade_v2(
+    original: &Path,
+    bytes: &[u8],
+    guard: Guard<'_>,
+    private: bool,
+    upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
+) -> Result<Fingerprint, UpgradeFailure> {
+    let before = UpgradeFailure::before_any_write;
+    let metadata = std::fs::metadata(original);
+    let len = metadata.as_ref().ok().map(std::fs::Metadata::len);
+    let changed = || {
+        UpgradeError::Write(WriteError::ExternallyModified {
+            path: original.to_owned(),
+            found_len: len,
+        })
+    };
+    match guard {
+        Guard::Expect(expected) | Guard::Settled(expected)
+            if len != Some(expected.len) || metadata.as_ref().is_ok_and(|m| !m.is_file()) =>
+        {
+            return Err(before(changed()));
         }
-        UpgradeError::Write(error)
-    })
+        Guard::Absent if std::fs::symlink_metadata(original).is_ok() => {
+            return Err(before(UpgradeError::Write(WriteError::Exists {
+                path: original.to_owned(),
+            })));
+        }
+        _ => {}
+    }
+    if let Err(error) = metadata {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return write_with_plans(original, bytes, guard, private, upgrade_plans)
+                .map_err(before);
+        }
+        return Err(before(UpgradeError::Write(WriteError::Io {
+            stage: Stage::Guard,
+            path: original.to_owned(),
+            error,
+        })));
+    }
+    let whole = stalx_v2::read_capped(original, MAX_PROJECT_FILE_BYTES).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::InvalidData {
+            before(changed())
+        } else {
+            before(UpgradeError::Write(WriteError::Io {
+                stage: Stage::Guard,
+                path: original.to_owned(),
+                error,
+            }))
+        }
+    })?;
+    let held = Fingerprint::of(&whole, None);
+    if let Guard::Expect(expected) | Guard::Settled(expected) = guard {
+        if !held.same_content(expected) {
+            return Err(before(changed()));
+        }
+    }
+    remove_leftovers(original);
+    let backup = stage_backup(original, &whole).map_err(|e| before(UpgradeError::Backup(e)))?;
+    let kept = backup
+        .publish()
+        .map_err(|e| before(UpgradeError::Backup(e)))?;
+    let write_guard = match guard {
+        Guard::Expect(_) | Guard::Settled(_) => Guard::Expect(&held),
+        other => other,
+    };
+    match write_with_plans(original, bytes, write_guard, private, upgrade_plans) {
+        Ok(written) => {
+            tracing::info!(
+                path = ?original,
+                backup = ?kept.path(),
+                purpose = "upgrade an earlier version 2 file, keeping the original",
+                "Upgraded an earlier version 2 project file"
+            );
+            Ok(written)
+        }
+        Err(e) => {
+            if let Kept::New(kept) = kept {
+                discard_backup_with_guard(&kept, original, Guard::Expect(&held));
+            }
+            Err(before(e))
+        }
+    }
 }
 
 /// Write `bytes` (a version 2 file) over the legacy original at `original`,
@@ -137,6 +237,7 @@ pub(super) fn upgrade(
     bytes: &[u8],
     guard: Guard<'_>,
     sidecars_at_open: &SidecarSnapshot,
+    private: bool,
     upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
 ) -> Result<Fingerprint, UpgradeFailure> {
     let before = UpgradeFailure::before_any_write;
@@ -170,10 +271,8 @@ pub(super) fn upgrade(
             if !legacy_settle::sidecars_absent(original) {
                 return Err(before(changed()));
             }
-            return write_with_plans(original, Guard::Absent, upgrade_plans, || {
-                write_atomic(original, bytes, Guard::Absent)
-            })
-            .map_err(before);
+            return write_with_plans(original, bytes, Guard::Absent, private, upgrade_plans)
+                .map_err(before);
         }
         return Err(before(UpgradeError::Write(WriteError::Io {
             stage: Stage::Guard,
@@ -210,7 +309,7 @@ pub(super) fn upgrade(
     let before_install = |error| before(UpgradeError::Write(error));
     let mut held = copy.main().clone();
     if settle {
-        held = replace_original(original, &whole, &held, || copy.source_unchanged())
+        held = replace_original(original, &whole, &held, private, || copy.source_unchanged())
             .map_err(before_install)?;
     }
     kill_point(Step::BeforeSetAside);
@@ -240,9 +339,7 @@ pub(super) fn upgrade(
         settled: settled.clone(),
     })?;
     let write_guard = Guard::Settled(&held);
-    match write_with_plans(original, write_guard, upgrade_plans, || {
-        write_atomic(original, bytes, write_guard)
-    }) {
+    match write_with_plans(original, bytes, write_guard, private, upgrade_plans) {
         Ok(written) => {
             tracing::info!(
                 path = ?original,
@@ -320,7 +417,7 @@ pub(super) fn replace_legacy(
     let mut held = copy.main().clone();
     let mut settled = None;
     if unfinished(original).is_some() {
-        held = replace_original(original, whole, &held, || copy.source_unchanged())
+        held = replace_original(original, whole, &held, false, || copy.source_unchanged())
             .map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Write(e)))?;
         settled = Some(Box::new((held.clone(), copy.sidecar_snapshot())));
     }
@@ -364,6 +461,7 @@ fn replace_original(
     original: &Path,
     whole: &[u8],
     expected: &Fingerprint,
+    private: bool,
     unchanged: impl Fn() -> bool,
 ) -> Result<Fingerprint, WriteError> {
     let staged = hidden_sibling(original, "settled");
@@ -376,7 +474,9 @@ fn replace_original(
         .write_all(whole)
         .map_err(io(Stage::WriteTemp, &staged))
         .and_then(|()| {
-            inherit_mode(&file, original);
+            if !private {
+                inherit_mode(&file, original);
+            }
             file.sync_all().map_err(io(Stage::SyncTemp, &staged))
         })
         .and_then(|()| {
@@ -574,7 +674,11 @@ fn already_kept(dir: &Path, original: &Path, bytes: &[u8]) -> Option<PathBuf> {
 /// still holds the same bytes (a failed write leaves it untouched). Kept when
 /// the original changed meanwhile: then it is the only copy of what was there.
 fn discard_backup(kept: &Path, original: &Path, expected: &Fingerprint) {
-    if stalx_v2::check_guard(original, Guard::Settled(expected)).is_err() {
+    discard_backup_with_guard(kept, original, Guard::Settled(expected));
+}
+
+fn discard_backup_with_guard(kept: &Path, original: &Path, guard: Guard<'_>) {
+    if stalx_v2::check_guard(original, guard).is_err() {
         tracing::warn!(backup = ?kept, "The upgrade failed and the original changed meanwhile; its backup is kept");
         return;
     }

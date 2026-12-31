@@ -252,7 +252,7 @@ pub(super) enum ReplaceGuard {
 
 impl ReplaceGuard {
     pub(super) fn capture(project_id: &str, dest: &Path) -> Result<Self, SpeleoDbError> {
-        let main = match Fingerprint::hash_file(dest, MAX_PROJECT_FILE_BYTES) {
+        let main = match Fingerprint::hash_file_nofollow(dest, MAX_PROJECT_FILE_BYTES) {
             Ok(fp) => Some(fp),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err(changed_copy(project_id, dest)),
@@ -1039,5 +1039,19 @@ mod tests {
         assert_eq!(link.expect("linked").project_id, ID);
         assert_eq!(display.get("gridSpacing").map(String::as_str), Some("25"));
         assert_eq!(display.get("showJumps").map(String::as_str), Some("false"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_guard_capture_refuses_a_symlink_without_following_it() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let outside = temp.path().join("outside.stalx");
+        write_v2(&outside, "Outside", Some(&fixture_link("https://x", false)));
+        let dest = temp.path().join("project.stalx");
+        std::os::unix::fs::symlink(&outside, &dest).expect("symlink");
+        assert!(matches!(
+            ReplaceGuard::capture(ID, &dest),
+            Err(SpeleoDbError::WouldDiscardLocalEdits { .. })
+        ));
     }
 }

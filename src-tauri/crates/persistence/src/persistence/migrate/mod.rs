@@ -190,6 +190,8 @@ pub struct LegacyParity {
     pub reversed_lines: BTreeSet<LineId>,
     /// Shots (by migrated uuid) whose record parity runs against their line's.
     pub counter_parity_shots: BTreeSet<String>,
+    /// Shot uuids renamed during legacy load or migration, keyed by `(line_id, old_uuid)`.
+    pub renamed_shot_uuids: BTreeMap<(LineId, String), String>,
 }
 
 /// Why a legacy project could not be migrated.
@@ -361,6 +363,22 @@ pub fn migrate(
 
     let ignored_warnings = ignores::rekey(legacy, &built.final_uuid, &mut report);
     let lp = &legacy.project;
+    let mut renamed_shot_uuids = BTreeMap::new();
+    for (line_id, old, load_new) in &legacy.load.renamed_shot_uuids {
+        let final_id = built
+            .final_uuid
+            .get(&(*line_id, load_new.clone()))
+            .cloned()
+            .unwrap_or_else(|| load_new.clone());
+        renamed_shot_uuids.insert((*line_id, old.clone()), final_id);
+    }
+    for ((line_id, old), final_id) in &built.final_uuid {
+        if old != final_id {
+            renamed_shot_uuids
+                .entry((*line_id, old.clone()))
+                .or_insert_with(|| final_id.clone());
+        }
+    }
     let extras = MigratedExtras {
         speleo_link: legacy.extras.speleo_link.as_ref().map(convert::speleo_link),
         speleo_undo_chain: legacy.extras.speleo_undo_chain.clone(),
@@ -390,6 +408,7 @@ pub fn migrate(
                         .flatten()
                 })
                 .collect(),
+            renamed_shot_uuids,
         },
     };
 

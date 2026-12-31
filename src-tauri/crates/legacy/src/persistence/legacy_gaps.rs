@@ -67,22 +67,31 @@ struct Line {
     broken: bool,
 }
 
+/// Summary of missing-shot repairs applied during an ordinary open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GapRepair {
+    pub split_lines: usize,
+    pub trimmed_lines: usize,
+    pub dropped_station_rows: usize,
+}
+
 /// Cut every line of the rebuilt survey where shots are missing, and move or
 /// drop what names a station there. `shots_lost` says some were seen to be
 /// unreadable. Returns what changed, in words for a person.
-pub fn cut_at_missing_shots(conn: &Connection, shots_lost: bool) -> rusqlite::Result<Vec<String>> {
-    let mut lines = pieces_by_line(conn, shots_lost)?;
+pub fn cut_at_missing_shots(conn: &Connection, _shots_lost: bool) -> rusqlite::Result<Vec<String>> {
+    let mut lines = pieces_by_line(conn)?;
     // Only explicit salvage may drop pieces that have no representable id.
     for line in lines.values_mut() {
         line.pieces
             .retain(|piece| piece.line <= i64::from(MAX_LINE_ID));
     }
-    cut(conn, &lines)
+    let (notes, _) = cut(conn, &lines)?;
+    Ok(notes)
 }
 
 /// Ordinary opens must account for every piece before changing any rows.
-pub fn split_for_open(conn: &Connection) -> anyhow::Result<usize> {
-    let lines = pieces_by_line(conn, false)?;
+pub fn split_for_open(conn: &Connection) -> anyhow::Result<GapRepair> {
+    let lines = pieces_by_line(conn)?;
     let pieces: usize = lines.values().map(|line| line.pieces.len().max(1)).sum();
     anyhow::ensure!(
         pieces <= MAX_LINES_IN_ID_SPACE
@@ -92,11 +101,18 @@ pub fn split_for_open(conn: &Connection) -> anyhow::Result<usize> {
                 .all(|piece| piece.line <= i64::from(MAX_LINE_ID)),
         "Not enough line IDs to split the survey at missing shots"
     );
-    cut(conn, &lines)?;
-    Ok(lines.values().filter(|line| line.pieces.len() > 1).count())
+    let (_, dropped_station_rows) = cut(conn, &lines)?;
+    Ok(GapRepair {
+        split_lines: lines.values().filter(|line| line.pieces.len() > 1).count(),
+        trimmed_lines: lines
+            .values()
+            .filter(|line| line.broken && line.pieces.len() <= 1)
+            .count(),
+        dropped_station_rows,
+    })
 }
 
-fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<Vec<String>> {
+fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<(Vec<String>, usize)> {
     let mut notes = Vec::new();
     let mut named = 0_usize;
     let mut unnamed = 0_usize;
@@ -122,11 +138,13 @@ fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<Vec<S
     if unnamed > 0 {
         notes.push(format!("Shots are missing from {unnamed} more line(s)."));
     }
+    let mut dropped_total = 0_usize;
     for (table, stations, rows) in STATIONS {
         if columns(conn, table)?.is_empty() {
             continue;
         }
         let dropped = follow(conn, table, stations, lines)?;
+        dropped_total = dropped_total.saturating_add(dropped);
         if dropped > 0 {
             notes.push(format!(
                 "Left out because their station could not be read: {rows} ({dropped})."
@@ -136,11 +154,11 @@ fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<Vec<S
     if has_column(conn, "zero_datum_extras", "in_zero_datums")? {
         anchor_datums(conn)?;
     }
-    Ok(notes)
+    Ok((notes, dropped_total))
 }
 
 /// The shots of every line, as stretches of consecutive numbers.
-fn pieces_by_line(conn: &Connection, shots_lost: bool) -> rusqlite::Result<BTreeMap<i64, Line>> {
+fn pieces_by_line(conn: &Connection) -> rusqlite::Result<BTreeMap<i64, Line>> {
     let mut lines: BTreeMap<i64, Vec<Piece>> = conn
         .prepare("SELECT id FROM sections")?
         .query_map([], |row| Ok((row.get(0)?, Vec::new())))?
@@ -162,7 +180,7 @@ fn pieces_by_line(conn: &Connection, shots_lost: bool) -> rusqlite::Result<BTree
     };
     let mut stmt = conn.prepare(&format!(
         "SELECT section_id, sequence_order, rowid, {uuid} FROM shots
-         ORDER BY section_id, sequence_order"
+         ORDER BY section_id, sequence_order, rowid"
     ))?;
     let mut rows = stmt.query([])?;
     let mut last: Option<(i64, i64)> = None;
@@ -183,17 +201,12 @@ fn pieces_by_line(conn: &Connection, shots_lost: bool) -> rusqlite::Result<BTree
         }
         last = Some((line, number));
     }
-    // Lines that all count from the same other number lost nothing.
-    let mut starts = lines.values().filter_map(|p| p.first()).map(|p| p.first);
-    let base = match starts.next() {
-        Some(first) if !shots_lost && starts.all(|other| other == first) => first,
-        _ => 0,
-    };
+    // Legacy Stalagmight sequence_order is strictly zero-based: never rebase a
+    // leading gap, so surviving stations keep their exact endpoints.
     let mut next = 1;
     let mut out = BTreeMap::new();
     for (line, mut pieces) in lines {
         for (i, piece) in pieces.iter_mut().enumerate() {
-            piece.first = piece.first.saturating_sub(base);
             if i > 0 {
                 while used.contains(&next) {
                     next += 1;
@@ -206,7 +219,7 @@ fn pieces_by_line(conn: &Connection, shots_lost: bool) -> rusqlite::Result<BTree
                 };
             }
         }
-        let broken = pieces.len() > 1 || pieces.first().is_some_and(|p| p.first != 0) || base < 0;
+        let broken = pieces.len() > 1 || pieces.first().is_some_and(|p| p.first != 0);
         out.insert(line, Line { pieces, broken });
     }
     Ok(out)

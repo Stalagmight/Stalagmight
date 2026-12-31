@@ -441,9 +441,21 @@ impl PlnxStore {
         let cap = MAX_PLNX_FILE_BYTES;
         check_file_size(path, cap)?;
         let copy = PrivateCopy::of_plans(path, cap).map_err(anyhow::Error::msg)?;
-        if copy.snapshot_sidecars().next().is_some() {
-            legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
-        }
+        let has_sidecars = copy.snapshot_sidecars().next().is_some();
+        let copy_sidecars_raw = if has_sidecars {
+            if has_sqlite_header(&copy.path())? {
+                legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
+                false
+            } else {
+                anyhow::ensure!(
+                    owner.is_none(),
+                    "The dive-plan file is not a valid SQLite database"
+                );
+                true
+            }
+        } else {
+            false
+        };
         if let Some(owner) = owner {
             anyhow::ensure!(
                 Self::probe_owner(&copy.path())?.is_some_and(|id| id.matches(owner)),
@@ -451,6 +463,18 @@ impl PlnxStore {
             );
         }
         let backup = super::recovery::create_plan_backup(path, &copy.path())?;
+        let mut backed_up_sidecars = Vec::new();
+        if copy_sidecars_raw {
+            if let Err(error) =
+                backup_non_sqlite_sidecars(path, &copy, &backup, &mut backed_up_sidecars)
+            {
+                let _ = std::fs::remove_file(&backup);
+                for saved in backed_up_sidecars {
+                    let _ = std::fs::remove_file(saved);
+                }
+                return Err(error);
+            }
+        }
         let remove = || -> Result<()> {
             check_file_size(path, cap)?;
             anyhow::ensure!(
@@ -463,6 +487,9 @@ impl PlnxStore {
         };
         if let Err(error) = remove() {
             let _ = std::fs::remove_file(&backup);
+            for saved in backed_up_sidecars {
+                let _ = std::fs::remove_file(saved);
+            }
             return Err(error);
         }
         remove_sidecars_or_restore(path, &backup, copy.snapshot_sidecars())?;
@@ -471,7 +498,20 @@ impl PlnxStore {
 
     /// Undo a move during a failed repair, consuming the backup on success.
     pub fn rollback_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
-        restore_name(path, backup, std::fs::hard_link(backup, path))
+        restore_name(path, backup, std::fs::hard_link(backup, path))?;
+        for suffix in ALL_SIDECARS {
+            let saved = legacy_settle::sidecar_of(backup, suffix);
+            if is_absent(&saved) {
+                continue;
+            }
+            let original = legacy_settle::sidecar_of(path, suffix);
+            if is_absent(&original) {
+                restore_name(&original, &saved, std::fs::hard_link(&saved, &original))?;
+            } else {
+                let _ = std::fs::remove_file(&saved);
+            }
+        }
+        Ok(())
     }
 
     /// Stamp the file's project identity if it is not stamped yet (a no-op once set,
@@ -942,6 +982,57 @@ fn check_sidecars(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn has_sqlite_header(path: &Path) -> Result<bool> {
+    let mut header = Vec::with_capacity(16);
+    super::open_regular_nofollow(path)
+        .and_then(|(file, _)| file.take(16).read_to_end(&mut header))
+        .context("Failed to read dive-plan file")?;
+    Ok(header.as_slice() == super::stalx_v2::SQLITE_MAGIC)
+}
+
+fn backup_non_sqlite_sidecars(
+    path: &Path,
+    copy: &PrivateCopy,
+    backup: &Path,
+    backed_up: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for suffix in copy.snapshot_sidecar_suffixes() {
+        let original = legacy_settle::sidecar_of(path, suffix);
+        let source_path = if suffix == "-shm" {
+            original.clone()
+        } else {
+            legacy_settle::sidecar_of(&copy.path(), suffix)
+        };
+        let (file, _) = super::open_regular_nofollow(&source_path)?;
+        let staged = super::recovery::stage_backup(&original, file, true)?;
+        let target = legacy_settle::sidecar_of(backup, suffix);
+        match std::fs::hard_link(&staged, &target) {
+            Ok(()) => drop(staged),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                anyhow::bail!("A backup sidecar already exists at {}", target.display());
+            }
+            Err(_) => staged.persist_noclobber(&target).map_err(|e| e.error)?,
+        }
+        sync_parent(&target);
+        backed_up.push(target);
+    }
+    Ok(())
+}
+
+fn is_unsupported_link_error(error: &std::io::Error) -> bool {
+    if error.kind() == std::io::ErrorKind::Unsupported {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::ENOTSUP)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 fn restore_name(path: &Path, backup: &Path, linked: std::io::Result<()>) -> std::io::Result<()> {
     match linked {
         Ok(()) => {
@@ -950,7 +1041,7 @@ fn restore_name(path: &Path, backup: &Path, linked: std::io::Result<()>) -> std:
         }
         // Some volumes do not support hard links. Recheck the destination
         // without following links before falling back to a same-directory move.
-        Err(error) if error.kind() == std::io::ErrorKind::Unsupported && is_absent(path) => {
+        Err(error) if is_unsupported_link_error(&error) && is_absent(path) => {
             std::fs::rename(backup, path)
         }
         Err(error) => Err(error),
@@ -2266,5 +2357,65 @@ mod tests {
             )
             .unwrap();
         assert_eq!(PlnxStore::open(&path).unwrap().list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn open_live_refuses_zero_count_and_zero_sector_journals_with_high_pgno() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cave.plnx");
+        drop(PlnxStore::open(&path).unwrap());
+        let before_len = std::fs::metadata(&path).unwrap().len();
+        let journal = legacy_settle::sidecar_of(&path, "-journal");
+        let build = |count: u32, db_pages: u32, sector: u32, page_size: u32, pgno: u32| {
+            let layout_sector = if sector == 0 { 512 } else { sector as usize };
+            let mut bytes = vec![0u8; layout_sector + 4 + page_size as usize + 4];
+            bytes[0..8].copy_from_slice(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
+            bytes[8..12].copy_from_slice(&count.to_be_bytes());
+            bytes[16..20].copy_from_slice(&db_pages.to_be_bytes());
+            bytes[20..24].copy_from_slice(&sector.to_be_bytes());
+            bytes[24..28].copy_from_slice(&page_size.to_be_bytes());
+            bytes[layout_sector..layout_sector + 4].copy_from_slice(&pgno.to_be_bytes());
+            bytes
+        };
+        for (label, bytes) in [
+            ("zero count", build(0, 0, 512, 4096, 1_000_000)),
+            ("zero sector", build(0, 0, 0, 4096, 1_000_000)),
+        ] {
+            std::fs::write(&journal, &bytes).unwrap();
+            assert!(
+                PlnxStore::open_live(&path, None).is_err(),
+                "{label}: open_live must refuse hostile journal"
+            );
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), before_len);
+        }
+    }
+
+    #[test]
+    fn backup_for_save_as_preserves_non_sqlite_file_and_sidecars_without_settling() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("foreign.plnx");
+        let wal = legacy_settle::sidecar_of(&path, "-wal");
+        let shm = legacy_settle::sidecar_of(&path, "-shm");
+        std::fs::write(&path, b"not a sqlite database").unwrap();
+        std::fs::write(&wal, b"opaque wal bytes").unwrap();
+        std::fs::write(&shm, b"opaque shm bytes").unwrap();
+
+        let backup = PlnxStore::backup_for_save_as(&path).unwrap().unwrap();
+        assert!(!path.exists() && !wal.exists() && !shm.exists());
+        assert_eq!(std::fs::read(&backup).unwrap(), b"not a sqlite database");
+        assert_eq!(
+            std::fs::read(legacy_settle::sidecar_of(&backup, "-wal")).unwrap(),
+            b"opaque wal bytes"
+        );
+        assert_eq!(
+            std::fs::read(legacy_settle::sidecar_of(&backup, "-shm")).unwrap(),
+            b"opaque shm bytes"
+        );
+
+        PlnxStore::rollback_backup(&path, &backup).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"not a sqlite database");
+        assert_eq!(std::fs::read(&wal).unwrap(), b"opaque wal bytes");
+        assert_eq!(std::fs::read(&shm).unwrap(), b"opaque shm bytes");
+        assert!(!backup.exists());
     }
 }

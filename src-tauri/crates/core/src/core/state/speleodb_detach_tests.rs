@@ -643,3 +643,85 @@ fn a_consent_about_something_else_discards_nothing() {
         assert_eq!(open.settings.surface_elevation, Some(20.0));
     });
 }
+
+#[test]
+fn deleting_the_last_dive_plan_does_not_block_detach_cleanup() {
+    crate::test_helpers::with_isolated_config(|| {
+        let bench = Bench::new();
+        let state = open_for_editing(&bench.endpoint, &bench.dest);
+        let plan = serde_json::from_str::<DivePlanSnapshot>("{}").expect("empty plan");
+        let meta = state
+            .save_dive_plan(None, "Temporary plan".to_owned(), plan)
+            .expect("save plan");
+        state.delete_dive_plan(meta.id).expect("delete plan");
+        assert!(bench.plans_beside(&bench.dest).exists());
+        assert!(state.list_dive_plans().expect("list").is_empty());
+
+        assert!(
+            bench.convert(&state),
+            "empty owned .plnx must not block removing detached cache copy"
+        );
+        assert!(!bench.dest.exists());
+    });
+}
+
+#[test]
+fn discarding_unlinked_project_does_not_adopt_its_dive_plans_for_unrelated_remote_project() {
+    crate::test_helpers::with_isolated_config(|| {
+        let bench = Bench::new();
+        // Build closed unlinked project A at the cache path with a shotless line (station 0).
+        let mut proj_a = crate::models::survey::Project::new("Local A".to_owned(), None);
+        proj_a.ensure_id();
+        let line_a = proj_a
+            .add_line(
+                crate::models::survey::LineMeta {
+                    name: Some("Shotless".to_owned()),
+                    color: "#336699".to_owned(),
+                    ..Default::default()
+                },
+                crate::models::survey::StartAt::New,
+                Vec::new(),
+            )
+            .expect("shotless line");
+        let start_a = proj_a.line(line_a).expect("line").start;
+        proj_a.placements.push(crate::models::survey::Placement {
+            station: start_a,
+            x: 0.0,
+            y: 0.0,
+        });
+        let owner_a = crate::persistence::plnx::PlanOwner::of(&proj_a);
+        std::fs::create_dir_all(bench.dest.parent().expect("dir")).expect("mkdir");
+        let bytes_a = crate::persistence::stalx_v2::encode(
+            &proj_a,
+            &crate::persistence::stalx_v2::Extras::default(),
+            crate::persistence::stalx_v2::Mode::Normal,
+        )
+        .expect("encode A");
+        std::fs::write(&bench.dest, bytes_a).expect("write A");
+
+        let state = signed_in(&bench.endpoint);
+        assert!(state.open_project(bench.dest.clone()).success);
+        let mut snap: DivePlanSnapshot = serde_json::from_str("{}").expect("empty plan");
+        snap.origin = Some(crate::models::StationRef::new(line_a, 0));
+        state
+            .save_dive_plan(None, "Project A plan".to_owned(), snap)
+            .expect("save A plan");
+        assert!(state.close_project().success);
+
+        // Unrelated SpeleoDB project B also starts at station ID 0; discard A and download B.
+        let shown = refused_as_unlinked(bench.open(&state, None));
+        assert!(shown.is_some());
+        bench.replace(&state, shown).expect("replace A with B");
+
+        assert!(state.open_project(bench.dest.clone()).success);
+        assert!(
+            state.list_dive_plans().expect("list B plans").is_empty(),
+            "unrelated remote project B must not adopt discarded unlinked project A's plans"
+        );
+        let stored_owner =
+            crate::persistence::plnx::PlnxStore::probe_owner(&bench.plans_beside(&bench.dest))
+                .expect("probe")
+                .expect("owner");
+        assert_eq!(stored_owner.project_id, owner_a.project_id);
+    });
+}

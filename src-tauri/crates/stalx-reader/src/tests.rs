@@ -1740,3 +1740,33 @@ fn inspection_never_checkpoints_a_wal_with_pages_beyond_the_budget() {
     )
     .is_err());
 }
+
+#[test]
+fn hostile_rollback_journal_with_zero_count_or_zero_sector_is_refused() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    let journal = dir.path().join("synthetic.stalx-journal");
+    let build = |count: u32, db_pages: u32, sector: u32, page_size: u32, pgno: u32| {
+        let layout_sector = if sector == 0 { 512 } else { sector as usize };
+        let mut bytes = vec![0u8; layout_sector + 4 + page_size as usize + 4];
+        bytes[0..8].copy_from_slice(b"\xd9\xd5\x05\xf9\x20\xa1\x63\xd7");
+        bytes[8..12].copy_from_slice(&count.to_be_bytes());
+        bytes[16..20].copy_from_slice(&db_pages.to_be_bytes());
+        bytes[20..24].copy_from_slice(&sector.to_be_bytes());
+        bytes[24..28].copy_from_slice(&page_size.to_be_bytes());
+        bytes[layout_sector..layout_sector + 4].copy_from_slice(&pgno.to_be_bytes());
+        bytes
+    };
+    for (label, bytes) in [
+        ("zero count", build(0, 0, 512, 4096, 1_000_000)),
+        ("zero sector", build(0, 0, 0, 4096, 1_000_000)),
+    ] {
+        std::fs::write(&journal, &bytes).unwrap();
+        let err = read_file(&path).unwrap_err();
+        assert_eq!(
+            invalid_kind(&err),
+            Some(InvalidKind::Corrupt),
+            "{label}: {err:?}"
+        );
+    }
+}

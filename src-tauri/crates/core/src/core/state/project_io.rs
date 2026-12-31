@@ -16,14 +16,85 @@ use crate::persistence::stalx_v2::{
     ValidatedProject, WriteError, MAX_V2_FILE_BYTES,
 };
 
-pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
+fn ensure_single_private_dir(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if !meta.is_dir() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("{} is not a private directory", path.display()),
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            builder.recursive(true).create(path)?;
+        }
+        Err(e) => return Err(e),
+    }
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a private directory", path.display()),
+        ));
+    }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::DirBuilderExt as _;
-        builder.mode(0o700);
+        use std::os::unix::fs::PermissionsExt as _;
+        if meta.permissions().mode() & 0o777 != 0o700 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        }
     }
-    builder.recursive(true).create(path)
+    Ok(())
+}
+
+pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    if let Some(root) = super::speleodb_local_state::cache_root() {
+        if let Ok(rel) = path.strip_prefix(&root) {
+            ensure_single_private_dir(&root)?;
+            let mut cur = root;
+            for component in rel.components() {
+                cur.push(component);
+                ensure_single_private_dir(&cur)?;
+            }
+            return Ok(());
+        }
+    }
+    ensure_single_private_dir(path)
+}
+
+/// Whether `path` resides inside the SpeleoDB pull cache directory.
+pub(super) fn is_under_cache_root(path: &Path) -> bool {
+    let Some(root) = super::speleodb_local_state::cache_root() else {
+        return false;
+    };
+    let normalize = |p: &Path| -> PathBuf {
+        if let Ok(resolved) = p.canonicalize() {
+            return resolved;
+        }
+        let mut tail = Vec::new();
+        let mut current = p;
+        while let Some(parent) = current.parent() {
+            if let Some(name) = current.file_name() {
+                tail.push(name.to_os_string());
+            }
+            if let Ok(mut base) = parent.canonicalize() {
+                for component in tail.into_iter().rev() {
+                    base.push(component);
+                }
+                return base;
+            }
+            current = parent;
+        }
+        p.to_path_buf()
+    };
+    normalize(path).starts_with(normalize(&root))
 }
 
 /// What a failed save actually was, once the error chain and the destination
@@ -479,7 +550,9 @@ impl AppState {
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();
         let sidecars = file.legacy_sidecars.clone();
-        let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
+        let is_legacy_origin = file.origin == FileOrigin::Legacy;
+        let upgrade_pending = file.upgrade_pending;
+        let older = is_legacy_origin || upgrade_pending;
         let parity = file.legacy_parity.clone();
         // Release `file` before validation, encoding, and disk I/O (while still
         // holding `file_io_lock`) so mid-save display toggles never block.
@@ -567,45 +640,60 @@ impl AppState {
         };
         let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
         let save_as = path.is_some() && !to_open_file;
-        let target_plans = target.with_extension("plnx");
-        let backup = if save_as {
-            match PlnxStore::backup_for_save_as(&target_plans) {
-                Ok(saved) => saved,
-                Err(error) => {
+        let in_cache = is_under_cache_root(&target);
+        if in_cache {
+            if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+                if let Err(error) = create_private_dir(parent) {
                     return save_failure(
-                        "Could not back up the previous dive plans",
-                        &target_plans,
-                        &error,
-                    )
+                        "Failed to prepare cache folder",
+                        parent,
+                        &anyhow::Error::from(error),
+                    );
                 }
             }
-        } else {
-            None
-        };
-        let mut warning = backup.as_deref().map_or_else(String::new, |saved| {
-            format!(
-                "The previous dive-plan file was backed up as {}.",
-                super::project_load::file_name(saved)
-            )
-        });
+        }
+        let private = in_cache || (expected_generation.is_some() && save_as);
+        let target_plans = super::dive_plan::plan_path_beside(&target);
+        let same_plans = save_as
+            && open_path.as_deref().is_some_and(|source| {
+                let source_plans = super::dive_plan::plan_path_beside(source);
+                same_file(&source_plans, &target_plans)
+                    || crate::persistence::recovery::same_file_on_disk(&source_plans, &target_plans)
+            });
+        let mut backup: Option<PathBuf> = None;
+        let mut backup_error: Option<anyhow::Error> = None;
+        let mut copy_failed = false;
         let upgrade_plans = || {
             if save_as {
+                match PlnxStore::backup_for_save_as(&target_plans) {
+                    Ok(saved) => backup = saved,
+                    Err(error) => {
+                        let detail = error.to_string();
+                        backup_error = Some(error);
+                        return Err(detail);
+                    }
+                }
                 let (Some(source), Some(id)) = (open_path.as_deref(), saved_id.as_deref()) else {
                     return Ok(None);
                 };
-                return match super::dive_plan::copy_dive_plans(
-                    source,
-                    &target,
-                    project,
-                    id,
-                    parity.as_ref(),
-                ) {
+                let copied = if same_plans {
+                    match backup.as_deref() {
+                        Some(saved) => super::dive_plan::copy_dive_plans_from_file(
+                            saved,
+                            &target,
+                            project,
+                            id,
+                            parity.as_ref(),
+                        ),
+                        None => Ok(None),
+                    }
+                } else {
+                    super::dive_plan::copy_dive_plans(source, &target, project, id, parity.as_ref())
+                };
+                return match copied {
                     Err(error) => {
                         tracing::warn!(%error, "The survey copy could not include dive plans");
-                        if !warning.is_empty() {
-                            warning.push(' ');
-                        }
-                        warning.push_str("Dive plans could not be copied. The original dive-plan file is unchanged.");
+                        copy_failed = true;
                         Ok(None)
                     }
                     plans => plans,
@@ -615,27 +703,44 @@ impl AppState {
                 .map_err(|cause| {
                     format!(
                         "Your survey edits were not saved. {cause} Move \"{}\" aside and retry Save.",
-                        super::project_load::file_name(&target.with_extension("plnx"))
+                        super::project_load::file_name(&target_plans)
                     )
                 })
         };
-        let written = if upgrade || over_legacy {
-            legacy_upgrade::upgrade(&target, &bytes, guard, &sidecars, upgrade_plans)
+        let is_legacy_upgrade = (upgrade && is_legacy_origin) || over_legacy;
+        let is_v2_upgrade = upgrade && !is_legacy_origin && upgrade_pending;
+        let written = if is_legacy_upgrade {
+            legacy_upgrade::upgrade(&target, &bytes, guard, &sidecars, private, upgrade_plans)
+                .map_err(|failure| (failure.error, failure.settled))
+        } else if is_v2_upgrade {
+            legacy_upgrade::upgrade_v2(&target, &bytes, guard, private, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
         } else if save_as || (!detached && parity.is_some()) {
             // Save As and a migrated download can also write their first v2 file.
-            let write = if expected_generation.is_some() && save_as {
+            legacy_upgrade::write_with_plans(&target, &bytes, guard, private, upgrade_plans)
+                .map_err(|error| (error, None))
+        } else {
+            let write = if private {
                 crate::persistence::stalx_v2::write_atomic_private
             } else {
                 write_atomic
             };
-            legacy_upgrade::write_with_plans(&target, guard, upgrade_plans, || {
-                write(&target, &bytes, guard)
-            })
-            .map_err(|error| (error, None))
-        } else {
-            write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
+            write(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
         };
+        let mut warning = backup.as_deref().map_or_else(String::new, |saved| {
+            format!(
+                "The previous dive-plan file was backed up as {}.",
+                super::project_load::file_name(saved)
+            )
+        });
+        if copy_failed {
+            if !warning.is_empty() {
+                warning.push(' ');
+            }
+            warning.push_str(
+                "Dive plans could not be copied. The original dive-plan file is unchanged.",
+            );
+        }
         let new_display_keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
         let mask_path_fallback =
             !to_open_file && self.display_store.has_path_fallback(&new_display_keys);
@@ -653,6 +758,13 @@ impl AppState {
                     if let Err(rollback) = PlnxStore::rollback_backup(&target_plans, &saved) {
                         return CommandResult::failure(format!("Can't save: {error}. Could not restore the previous dive plans ({rollback}). The backup is at {}.", saved.display()));
                     }
+                }
+                if let Some(backup_err) = backup_error {
+                    return save_failure(
+                        "Could not back up the previous dive plans",
+                        &target_plans,
+                        &backup_err,
+                    );
                 }
                 if let (Some(settled), true) = (settled, to_open_file) {
                     // The original was settled in place (same survey, other

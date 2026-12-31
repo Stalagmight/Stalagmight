@@ -75,7 +75,7 @@ impl Database {
         path: &Path,
         max_value_bytes: i32,
         deadline: std::time::Duration,
-    ) -> Result<(Self, usize)> {
+    ) -> Result<(Self, crate::persistence::legacy_gaps::GapRepair)> {
         use rusqlite::config::DbConfig;
         use rusqlite::limits::Limit;
 
@@ -129,17 +129,18 @@ impl Database {
         // private copy before load_project compacts shot rows into vectors.
         let sparse: bool = db.conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM shots GROUP BY section_id
-             HAVING min(sequence_order) != 0 OR max(sequence_order) != count(*) - 1)",
+             HAVING min(sequence_order) != 0 OR max(sequence_order) != count(*) - 1
+                OR count(DISTINCT sequence_order) != count(*))",
             [],
             |row| row.get(0),
         )?;
-        let mut split_lines = 0;
+        let mut gaps = crate::persistence::legacy_gaps::GapRepair::default();
         if sparse {
             let tx = db.conn.unchecked_transaction()?;
-            split_lines = crate::persistence::legacy_gaps::split_for_open(&tx)?;
+            gaps = crate::persistence::legacy_gaps::split_for_open(&tx)?;
             tx.commit()?;
         }
-        Ok((db, split_lines))
+        Ok((db, gaps))
     }
 
     /// The checks and migrations every existing-file open runs on `conn`,

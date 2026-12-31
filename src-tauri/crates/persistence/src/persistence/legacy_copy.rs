@@ -184,10 +184,16 @@ impl PrivateCopy {
     /// Sidecars included in this snapshot. Never remove an unrelated file
     /// that appeared after the source was checked.
     pub(super) fn snapshot_sidecars(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.snapshot_sidecar_suffixes()
+            .map(|suffix| sidecar_of(&self.source, suffix))
+    }
+
+    /// Suffixes of sidecars included in this snapshot.
+    pub(super) fn snapshot_sidecar_suffixes(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.sidecars
             .iter()
             .filter(|(_, held)| held.is_some())
-            .map(|(suffix, _)| sidecar_of(&self.source, suffix))
+            .map(|(suffix, _)| *suffix)
     }
 
     /// Whether the sidecars, looked for where `at` says each one is, hold what

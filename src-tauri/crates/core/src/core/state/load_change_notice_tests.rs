@@ -432,10 +432,10 @@ fn each_load_change_reads_in_the_right_number() {
     let merged = |n: usize| vec![(station("Main", "1"), station("Side", "2")); n];
     let of = |n: usize| {
         let load = LoadChanges {
-            split_lines: 0,
             merges_opened: opened(n),
             closures_merged: merged(n),
             lines_moved: moved(n),
+            ..Default::default()
         };
         notice(load, IdentityChanges::default())
     };
@@ -567,5 +567,75 @@ fn missing_shots_surface_in_the_conversion_notice() {
             .changes
             .iter()
             .any(|text| text.contains("1 line was split")));
+    });
+}
+
+#[test]
+fn sole_line_missing_first_shot_surfaces_notice_and_preserves_endpoint_positions() {
+    in_isolation(|dir, stem| {
+        let mut legacy = Legacy::new("SoleLine".to_owned(), None);
+        let line_id = legacy
+            .add_line(old::LineData {
+                name: Some("Main".to_owned()),
+                color: "#336699".to_owned(),
+                shots: vec![
+                    old::ShotData {
+                        azimuth_in: 90.0,
+                        azimuth_out: 90.0,
+                        length: 10.0,
+                        depth_in: 5.0,
+                        depth_out: 5.0,
+                        ..Default::default()
+                    },
+                    old::ShotData {
+                        azimuth_in: 90.0,
+                        azimuth_out: 90.0,
+                        length: 15.0,
+                        depth_in: 5.0,
+                        depth_out: 5.0,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            })
+            .id;
+        let path = dir.join(format!("{stem}.stalx"));
+        write_legacy_file(&path, &legacy);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "DELETE FROM shots WHERE section_id = {line_id} AND sequence_order = 0;
+                 INSERT INTO station_comments VALUES
+                     ({line_id}, 1, 'start comment'),
+                     ({line_id}, 2, 'end comment');
+                 INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+                     VALUES ({line_id}, 1, 20.5, -87.25, 0.0),
+                            ({line_id}, 2, 20.5002, -87.2498, 0.0);"
+            ))
+            .unwrap();
+        let state = AppState::new().unwrap();
+        let notice = open(&state, &path).expect("missing leading shot notice");
+        assert!(notice.unsaved);
+        assert!(
+            notice
+                .changes
+                .iter()
+                .any(|text| text.contains("missing its first shots")),
+            "{:?}",
+            notice.changes
+        );
+        let project = state.get_project_state().unwrap();
+        let line = &project.lines()[0];
+        let start = project.station(line.start).unwrap();
+        let end = project.station(line.shots[0].to).unwrap();
+        assert_eq!(start.comment.as_deref(), Some("start comment"));
+        assert_eq!(end.comment.as_deref(), Some("end comment"));
+        assert_eq!(project.datums.len(), 2);
+        assert_eq!(project.datums[0].station, start.id);
+        assert_eq!(project.datums[1].station, end.id);
+        let positions = project.raw_positions();
+        let p0 = positions.xy(start.id).unwrap();
+        let p1 = positions.xy(end.id).unwrap();
+        assert!(((p1[0] - p0[0]).hypot(p1[1] - p0[1]) - 15.0).abs() < 1e-6);
     });
 }

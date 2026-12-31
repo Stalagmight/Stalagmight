@@ -71,7 +71,18 @@ impl Fingerprint {
     /// refused before it is read, and a file growing past `max_bytes` mid-read
     /// is refused with `InvalidData`.
     pub fn hash_file(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
-        let (file, metadata) = open_regular(path)?;
+        Self::hash_opened(open_regular(path)?, max_bytes)
+    }
+
+    /// Like [`Self::hash_file`], refusing a symbolic link at the final component.
+    pub fn hash_file_nofollow(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
+        Self::hash_opened(crate::persistence::open_regular_nofollow(path)?, max_bytes)
+    }
+
+    fn hash_opened(
+        (file, metadata): (File, std::fs::Metadata),
+        max_bytes: u64,
+    ) -> std::io::Result<Self> {
         if metadata.len() > max_bytes {
             return Err(too_large_error(max_bytes));
         }
@@ -875,13 +886,196 @@ pub fn write_atomic_slices(
     write_slices(dest, parts, guard, WriteMode::Save)
 }
 
+/// [`write_atomic_slices`] keeping the written file private (`0o600` on Unix).
+pub fn write_atomic_slices_private(
+    dest: &Path,
+    parts: &[&[u8]],
+    guard: Guard<'_>,
+) -> Result<Fingerprint, WriteError> {
+    write_slices(dest, parts, guard, WriteMode::Private)
+}
+
+fn is_unsupported_lock_error(error: &std::io::Error) -> bool {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+    ) {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        error.raw_os_error() == Some(libc::ENOTSUP)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+fn acquire_commit_lock(dest: &Path) -> Result<Option<File>, WriteError> {
+    match lock_for_commit(dest) {
+        Ok(lock) => Ok(Some(lock)),
+        Err(error) if is_unsupported_lock_error(&error) => {
+            tracing::warn!(
+                %error,
+                "Cannot lock the save directory. Only writes in this process are serialized"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(WriteError::Io {
+            stage: Stage::Guard,
+            path: dest.to_path_buf(),
+            error,
+        }),
+    }
+}
+
+fn create_unique_temp(dest: &Path, mode: WriteMode) -> Result<(PathBuf, String, File), WriteError> {
+    static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let mut attempt = 0u32;
+    loop {
+        let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (candidate, prefix) = unique_temp_path(dest, seq);
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            if mode == WriteMode::Private
+                || dest
+                    .extension()
+                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("stalx"))
+                || std::fs::symlink_metadata(dest).is_ok()
+            {
+                opts.mode(0o600);
+            }
+        }
+        match opts.open(&candidate) {
+            Ok(file) => return Ok((candidate, prefix, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                attempt += 1;
+            }
+            Err(error) => {
+                return Err(WriteError::Io {
+                    stage: Stage::CreateTemp,
+                    path: candidate,
+                    error,
+                })
+            }
+        }
+    }
+}
+
+/// Stage and sync `bytes` beside `dest` and check `guard`, then run
+/// `before_commit` without holding the directory commit lock so sibling files
+/// can commit atomically before `dest` is renamed into place.
+pub fn write_atomic_staged<T, E>(
+    dest: &Path,
+    bytes: &[u8],
+    guard: Guard<'_>,
+    private: bool,
+    before_commit: impl FnOnce() -> Result<T, E>,
+    on_commit_error: impl FnOnce(T, WriteError) -> E,
+) -> Result<Fingerprint, E>
+where
+    E: From<WriteError>,
+{
+    let mode = if private {
+        WriteMode::Private
+    } else {
+        WriteMode::Save
+    };
+    let path_lock = acquire_path_write_lock(dest);
+    let _path_guard = path_lock
+        .lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    precheck_guard_metadata(dest, guard)?;
+    if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_dir()) {
+        return Err(WriteError::Io {
+            stage: Stage::Rename,
+            path: dest.to_path_buf(),
+            error: std::io::Error::new(
+                std::io::ErrorKind::IsADirectory,
+                "destination is a directory",
+            ),
+        }
+        .into());
+    }
+    let legacy_temp = temp_path(dest);
+    if std::fs::symlink_metadata(&legacy_temp).is_ok_and(|m| m.is_dir()) {
+        return Err(WriteError::Io {
+            stage: Stage::CreateTemp,
+            path: legacy_temp,
+            error: std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "temporary path is blocked by a directory",
+            ),
+        }
+        .into());
+    }
+    failpoint(Stage::CreateTemp).map_err(|error| WriteError::Io {
+        stage: Stage::CreateTemp,
+        path: legacy_temp.clone(),
+        error,
+    })?;
+    let (temp, prefix, file) = create_unique_temp(dest, mode)?;
+    #[cfg(unix)]
+    if mode != WriteMode::Private {
+        inherit_mode(&file, dest);
+    }
+    let staged = fill_slices(file, &[bytes], &temp).and_then(|(len, sha256)| {
+        check_guard(dest, guard)?;
+        Ok((len, sha256))
+    });
+    let (len, sha256) = match staged {
+        Ok(digest) => digest,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error.into());
+        }
+    };
+    let prepared = match before_commit() {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp);
+            return Err(error);
+        }
+    };
+    let placed = acquire_commit_lock(dest).and_then(|_commit_lock| {
+        check_guard(dest, guard)?;
+        #[cfg(test)]
+        after_guard(dest);
+        failpoint(Stage::Rename).map_err(|error| WriteError::Io {
+            stage: Stage::Rename,
+            path: dest.to_path_buf(),
+            error,
+        })?;
+        place(&temp, dest, guard)?;
+        sweep_stale_temps(dest, &legacy_temp, &prefix);
+        Ok(())
+    });
+    if let Err(error) = placed {
+        let _ = std::fs::remove_file(&temp);
+        return Err(on_commit_error(prepared, error));
+    }
+    sync_parent(dest);
+    let modified = std::fs::symlink_metadata(dest)
+        .and_then(|m| m.modified())
+        .ok();
+    Ok(Fingerprint {
+        len,
+        modified,
+        sha256,
+    })
+}
+
 fn write_slices(
     dest: &Path,
     parts: &[&[u8]],
     guard: Guard<'_>,
     mode: WriteMode,
 ) -> Result<Fingerprint, WriteError> {
-    static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path_lock = acquire_path_write_lock(dest);
     let _path_guard = path_lock
         .lock
@@ -908,47 +1102,8 @@ fn write_slices(
     failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
     // A shared directory may contain a writer with our PID on another host.
     // Serialize temp creation with sweeping as well as the final guard.
-    let _commit_lock = match lock_for_commit(dest) {
-        Ok(lock) => Some(lock),
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
-            ) =>
-        {
-            tracing::warn!(%error, "Cannot lock the save directory. Only writes in this process are serialized");
-            None
-        }
-        Err(error) => return Err(io(Stage::Guard, dest)(error)),
-    };
-    let (temp, prefix, file) = {
-        let mut attempt = 0u32;
-        loop {
-            let seq = NEXT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let (candidate, prefix) = unique_temp_path(dest, seq);
-            let mut opts = OpenOptions::new();
-            opts.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt as _;
-                if mode == WriteMode::Private
-                    || dest
-                        .extension()
-                        .is_none_or(|ext| !ext.eq_ignore_ascii_case("stalx"))
-                    || std::fs::symlink_metadata(dest).is_ok()
-                {
-                    opts.mode(0o600);
-                }
-            }
-            match opts.open(&candidate) {
-                Ok(file) => break (candidate, prefix, file),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
-                    attempt += 1;
-                }
-                Err(e) => return Err(io(Stage::CreateTemp, &candidate)(e)),
-            }
-        }
-    };
+    let _commit_lock = acquire_commit_lock(dest)?;
+    let (temp, prefix, file) = create_unique_temp(dest, mode)?;
     #[cfg(unix)]
     if mode != WriteMode::Private {
         inherit_mode(&file, dest);

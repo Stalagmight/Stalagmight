@@ -587,8 +587,6 @@ fn label_alone(path: &Path) -> String {
 /// SQLite would never act on is no change.
 #[test]
 fn a_sqlite_backup_restores_with_its_unfinished_changes() {
-    let mut armed = JOURNAL_MAGIC.to_vec();
-    armed.resize(512, 0);
     for case in [
         "hot journal",
         "wal",
@@ -609,7 +607,18 @@ fn a_sqlite_backup_restores_with_its_unfinished_changes() {
                 "Newer in the WAL"
             }
             "unsynced journal header" => {
-                std::fs::write(dir.path().join("cave.stalx.backup-journal"), &armed).unwrap();
+                let page_size = 4096u32;
+                let pages =
+                    u32::try_from(std::fs::metadata(&backup).unwrap().len() / u64::from(page_size))
+                        .unwrap();
+                let mut unsynced = JOURNAL_MAGIC.to_vec();
+                unsynced.extend_from_slice(&0u32.to_be_bytes());
+                unsynced.extend_from_slice(&0u32.to_be_bytes());
+                unsynced.extend_from_slice(&pages.to_be_bytes());
+                unsynced.extend_from_slice(&512u32.to_be_bytes());
+                unsynced.extend_from_slice(&page_size.to_be_bytes());
+                unsynced.resize(512, 0);
+                std::fs::write(dir.path().join("cave.stalx.backup-journal"), &unsynced).unwrap();
                 "Older"
             }
             _ => {

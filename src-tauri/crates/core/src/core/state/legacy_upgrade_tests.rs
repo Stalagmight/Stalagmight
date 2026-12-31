@@ -1732,3 +1732,48 @@ fn saving_a_legacy_alias_upgrades_its_target() {
     assert!(std::fs::read(path).unwrap().starts_with(b"{"));
     forget_backups(&stem);
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_open_cache_project_tightens_file_and_dir_permissions_and_refuses_symlink_dir() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let _config = isolated_config();
+    let temp = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(temp.path());
+    let project_dir = temp.path().join("11111111-1111-1111-1111-111111111111");
+    std::fs::create_dir_all(&project_dir).unwrap();
+    std::fs::set_permissions(&project_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let dest = project_dir.join("project.stalx");
+    let link = super::stalx_fixtures::fixture_link("https://sdb.example/", false);
+    super::stalx_fixtures::write_v2(&dest, "Cached", Some(&link));
+    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let state = AppState::new().unwrap();
+    assert!(state.open_project(dest.clone()).success);
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    assert_eq!(
+        std::fs::symlink_metadata(&dest)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&project_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    let real_target = temp.path().join("real-dir");
+    std::fs::create_dir(&real_target).unwrap();
+    let link_dir = temp.path().join("symlink-dir");
+    std::os::unix::fs::symlink(&real_target, &link_dir).unwrap();
+    assert!(super::project_io::create_private_dir(&link_dir).is_err());
+}

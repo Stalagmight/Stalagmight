@@ -331,3 +331,44 @@ fn link_probe_reads_wal_commits_without_checkpointing_the_source() {
     assert_eq!(link.project_name, "WAL project");
     assert_eq!(snapshot(), before);
 }
+
+#[cfg(unix)]
+#[test]
+fn link_probe_reads_wal_commit_through_a_symlink_in_another_directory() {
+    let dir = tempfile::tempdir().expect("temp");
+    let real_dir = dir.path().join("real");
+    let link_dir = dir.path().join("alias");
+    std::fs::create_dir_all(&real_dir).expect("real dir");
+    std::fs::create_dir_all(&link_dir).expect("link dir");
+    let real = write_legacy(&real_dir, "cave.stalx", None);
+    let writer = rusqlite::Connection::open(&real).expect("open");
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             INSERT INTO speleo_link (id, endpoint, project_id, project_name, base_commit_sha, has_unpushed_edits)
+             VALUES (1, 'https://sdb.example/', '11111111-1111-1111-1111-111111111111', 'WAL Only', 'abc1234', 0);",
+        )
+        .expect("wal commit");
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .expect("keep link only in wal");
+    drop(writer);
+
+    let alias = link_dir.join("alias.stalx");
+    std::os::unix::fs::symlink(&real, &alias).expect("symlink");
+    let link = read_link(
+        &alias,
+        &ReadOptions {
+            recover: true,
+            ..ReadOptions::default()
+        },
+    )
+    .expect("read through symlink")
+    .expect("wal link must be visible through symlink");
+    assert_eq!(link.project_id, ID);
+    assert_eq!(link.project_name, "WAL Only");
+}

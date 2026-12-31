@@ -2938,7 +2938,9 @@ mod legacy {
     #[test]
     fn replacing_a_closed_legacy_cache_retains_pins_and_updates_renamed_owners() {
         use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
-        use crate::core::state::stalx_fixtures::{fixture_link, write_v2_project};
+        use crate::core::state::stalx_fixtures::{
+            fixture_link, write_legacy_link_only, write_v2_project,
+        };
         use crate::persistence::plnx::PlanOwner;
         crate::app_dirs::init_for_test();
         for rename in [false, true] {
@@ -2961,6 +2963,7 @@ mod legacy {
             } else {
                 write_v2_project(&source, &outgoing, Some(&link));
             }
+            write_legacy_link_only(&w.path, &link);
             let state = AppState::new().unwrap();
             let install = || {
                 let prepared = state
@@ -3359,4 +3362,239 @@ fn symlink_refusal_explains_how_to_resume_using_dive_plans() {
     assert!(message.contains("Your survey is not affected"));
     assert!(message.contains("Move") && message.contains("replace"));
     assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+}
+
+fn open_file(path: &std::path::Path) -> AppState {
+    let state = AppState::new().unwrap();
+    let res = state.execute(Command::OpenProject {
+        path: path.to_path_buf(),
+    });
+    assert!(res.success, "{:?}", res.error);
+    state
+}
+
+#[cfg(unix)]
+#[test]
+fn save_as_onto_open_symlink_preserves_dive_plans() {
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let real_dir = dir.path().join("real");
+        let link_dir = dir.path().join("link");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&link_dir).unwrap();
+        let real = real_dir.join("cave.stalx");
+        let (project, _) = one_line(3);
+        let bytes = crate::persistence::stalx_v2::encode(
+            &project,
+            &crate::persistence::stalx_v2::Extras::default(),
+            crate::persistence::stalx_v2::Mode::Normal,
+        )
+        .unwrap();
+        std::fs::write(&real, bytes).unwrap();
+        let alias = link_dir.join("alias.stalx");
+        std::os::unix::fs::symlink(&real, &alias).unwrap();
+
+        let state = open_file(&alias);
+        state
+            .save_dive_plan(None, "Via symlink".to_string(), empty_snapshot())
+            .unwrap();
+        assert_eq!(state.list_dive_plans().unwrap().len(), 1);
+
+        let saved = state.execute(Command::SaveProject {
+            path: Some(alias.clone()),
+        });
+        assert!(saved.success, "{:?}", saved.error);
+        assert!(!alias.is_symlink());
+        let plans = state.list_dive_plans().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].name, "Via symlink");
+    });
+}
+
+#[test]
+fn save_as_onto_case_variant_extension_preserves_dive_plans() {
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let upper = dir.path().join("cave.STALX");
+        let (project, _) = one_line(3);
+        let bytes = crate::persistence::stalx_v2::encode(
+            &project,
+            &crate::persistence::stalx_v2::Extras::default(),
+            crate::persistence::stalx_v2::Mode::Normal,
+        )
+        .unwrap();
+        std::fs::write(&upper, bytes).unwrap();
+
+        let state = open_file(&upper);
+        state
+            .save_dive_plan(None, "Upper ext".to_string(), empty_snapshot())
+            .unwrap();
+        assert_eq!(state.list_dive_plans().unwrap().len(), 1);
+
+        let lower = dir.path().join("cave.stalx");
+        let saved = state.execute(Command::SaveProject { path: Some(lower) });
+        assert!(saved.success, "{:?}", saved.error);
+        let plans = state.list_dive_plans().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].name, "Upper ext");
+    });
+}
+
+#[test]
+fn refused_save_as_leaves_target_plnx_and_active_sidecars_untouched() {
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let (project, _) = one_line(3);
+        let state = saved_state(&dir, project);
+
+        let target = dir.path().join("blocked.stalx");
+        let target_plnx = dir.path().join("blocked.plnx");
+        let store = PlnxStore::open(&target_plnx).unwrap();
+        store
+            .ensure_identity("2025-01-01T00:00:00Z", "Other")
+            .unwrap();
+        store
+            .insert("Other plan", "2025-01-01T00:00:00Z", 2, "{}")
+            .unwrap();
+        drop(store);
+        let conn = rusqlite::Connection::open(&target_plnx).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             UPDATE dive_plans SET name = 'WAL edited';",
+        )
+        .unwrap();
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+        drop(conn);
+
+        let wal = crate::persistence::legacy_settle::sidecar_of(&target_plnx, "-wal");
+        let shm = crate::persistence::legacy_settle::sidecar_of(&target_plnx, "-shm");
+        let before_main = std::fs::read(&target_plnx).unwrap();
+        let before_wal = std::fs::read(&wal).unwrap();
+        let before_shm = std::fs::read(&shm).unwrap();
+
+        // Block writing the survey target by planting a directory at `<target>.tmp`.
+        std::fs::create_dir(crate::persistence::stalx_v2::temp_path(&target)).unwrap();
+        let saved = state.execute(Command::SaveProject { path: Some(target) });
+        assert!(!saved.success, "blocked target write must fail");
+        assert_eq!(std::fs::read(&target_plnx).unwrap(), before_main);
+        assert_eq!(std::fs::read(&wal).unwrap(), before_wal);
+        assert_eq!(std::fs::read(&shm).unwrap(), before_shm);
+        assert!(!dir.path().join("blocked.plnx.backup").exists());
+    });
+}
+
+#[test]
+fn duplicate_shot_uuid_legacy_after_shot_pins_stay_on_their_own_lines_after_save_as() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let legacy_path = dir.path().join("dup.stalx");
+        let mut legacy = stalagmight_legacy::LegacyProject::new("DupUuid".to_string(), None);
+        let shared = "11111111-2222-4333-8444-555555555555";
+        let line_a = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line A".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    uuid: Some(shared.to_string()),
+                    azimuth_in: 90.0,
+                    azimuth_out: 90.0,
+                    length: 10.0,
+                    depth_in: 5.0,
+                    depth_out: 5.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        let line_b = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Line B".to_string()),
+                color: "#993366".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    uuid: Some(shared.to_string()),
+                    azimuth_in: 180.0,
+                    azimuth_out: 180.0,
+                    length: 12.0,
+                    depth_in: 6.0,
+                    depth_out: 6.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        let created_at = legacy.created_at.to_rfc3339();
+        let bytes =
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap();
+        std::fs::write(&legacy_path, bytes).unwrap();
+        // Ensure both rows in the legacy SQLite file genuinely share the same UUID.
+        rusqlite::Connection::open(&legacy_path)
+            .unwrap()
+            .execute("UPDATE shots SET uuid = ?1", [shared])
+            .unwrap();
+
+        let legacy_plnx = dir.path().join("dup.plnx");
+        let plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: line_a,
+                anchor: StationAnchor::AfterShot(shared.to_string()),
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: line_b,
+                anchor: StationAnchor::AfterShot(shared.to_string()),
+            })),
+            waypoints: Vec::new(),
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let plan_id = {
+            let store = PlnxStore::open(&legacy_plnx).unwrap();
+            store.ensure_identity(&created_at, "DupUuid").unwrap();
+            store
+                .insert(
+                    "Dup pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+
+        let state = open_file(&legacy_path);
+        let before_save = state.load_dive_plan(plan_id).unwrap();
+        assert_eq!(
+            before_save.snapshot.origin,
+            Some(StationRef::new(line_a, 1))
+        );
+        assert_eq!(
+            before_save.snapshot.endpoint,
+            Some(StationRef::new(line_b, 1))
+        );
+
+        let copied_path = dir.path().join("copied.stalx");
+        let saved = state.execute(Command::SaveProject {
+            path: Some(copied_path.clone()),
+        });
+        assert!(saved.success, "{:?}", saved.error);
+
+        let reopened = open_file(&copied_path);
+        assert!(reopened.with_file(|f| f.legacy_parity.is_none()));
+        let plans = reopened.list_dive_plans().unwrap();
+        assert_eq!(plans.len(), 1);
+        let loaded = reopened.load_dive_plan(plans[0].id).unwrap();
+        assert_eq!(loaded.stale_ref_count, 0);
+        assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_a, 1)));
+        assert_eq!(loaded.snapshot.endpoint, Some(StationRef::new(line_b, 1)));
+    });
 }

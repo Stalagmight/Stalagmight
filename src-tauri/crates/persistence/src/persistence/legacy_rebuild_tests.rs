@@ -911,3 +911,71 @@ fn a_uuid_ignore_follows_its_piece_even_when_another_line_keeps_that_uuid() {
         .unwrap();
     assert_eq!(migrated.extras.ignored_warnings[0].shot, part.shots[0].uuid);
 }
+
+#[test]
+fn duplicate_sequence_order_cannot_bypass_sparse_split() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 11., 12.]]);
+    let main: u32 = query(&path, "SELECT MIN(id) FROM sections")[0];
+    sql(
+        &path,
+        &format!(
+            "PRAGMA foreign_keys = OFF;
+             CREATE TABLE shots_dup AS SELECT * FROM shots;
+             DROP TABLE shots;
+             ALTER TABLE shots_dup RENAME TO shots;
+             UPDATE shots SET sequence_order = 0 WHERE section_id = {main} AND sequence_order = 1;
+             INSERT INTO station_comments VALUES ({main}, 2, 'after gap'), ({main}, 3, 'terminal');"
+        ),
+    );
+    let migrated = migrate_path(&path).unwrap();
+    assert_eq!(migrated.extras.load_changes.split_lines, 1);
+    assert_eq!(migrated.project.lines().len(), 3);
+    let third = migrated
+        .project
+        .lines()
+        .iter()
+        .find(|line| line.shots.len() == 1 && (line.shots[0].length - 12.0).abs() < 1e-9)
+        .expect("shot at sequence_order 2 becomes its own piece");
+    let start = migrated.project.station(third.start).unwrap();
+    let end = migrated.project.station(third.shots[0].to).unwrap();
+    assert_eq!(start.name, "S2");
+    assert_eq!(start.comment.as_deref(), Some("after gap"));
+    assert_eq!(end.name, "S3");
+    assert_eq!(end.comment.as_deref(), Some("terminal"));
+}
+
+#[test]
+fn sole_line_missing_first_shot_keeps_both_surviving_endpoints_and_reports_change() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 15.]]);
+    let main: u32 = query(&path, "SELECT MIN(id) FROM sections")[0];
+    sql(
+        &path,
+        &format!(
+            "DELETE FROM shots WHERE section_id = {main} AND sequence_order = 0;
+             INSERT INTO station_comments VALUES ({main}, 0, 'lost start'),
+                 ({main}, 1, 'surviving start'), ({main}, 2, 'surviving end');
+             INSERT INTO zero_datums (section_id, station_index, latitude, longitude, depth_reference)
+                 VALUES ({main}, 1, 20.5, -87.25, 0.0), ({main}, 2, 20.5002, -87.2498, 0.0);"
+        ),
+    );
+    let migrated = migrate_path(&path).unwrap();
+    assert_eq!(migrated.extras.load_changes.trimmed_lines, 1);
+    assert!(migrated.extras.load_changes.dropped_station_rows > 0);
+    assert_eq!(migrated.project.lines().len(), 1);
+    let line = &migrated.project.lines()[0];
+    assert_eq!(line.shots.len(), 1);
+    assert!((line.shots[0].length - 15.0).abs() < 1e-9);
+    let start = migrated.project.station(line.start).unwrap();
+    let end = migrated.project.station(line.shots[0].to).unwrap();
+    assert_eq!(start.name, "S1");
+    assert_eq!(start.comment.as_deref(), Some("surviving start"));
+    assert_eq!(end.name, "S2");
+    assert_eq!(end.comment.as_deref(), Some("surviving end"));
+    assert_eq!(migrated.project.datums.len(), 2);
+    assert_eq!(migrated.project.datums[0].station, start.id);
+    assert!((migrated.project.datums[0].gps.latitude - 20.5).abs() < 1e-9);
+    assert_eq!(migrated.project.datums[1].station, end.id);
+    assert!((migrated.project.datums[1].gps.latitude - 20.5002).abs() < 1e-9);
+}

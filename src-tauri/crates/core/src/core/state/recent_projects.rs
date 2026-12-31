@@ -790,7 +790,12 @@ impl AppState {
                         }
                     }
                 };
-                match cached.rename_atomic(&open_path, name, Guard::Expect(&expected)) {
+                let renamed = if super::project_io::is_under_cache_root(&open_path) {
+                    cached.rename_atomic_private(&open_path, name, Guard::Expect(&expected))
+                } else {
+                    cached.rename_atomic(&open_path, name, Guard::Expect(&expected))
+                };
+                match renamed {
                     Ok((fingerprint, next_cached)) => {
                         let mut file = self
                             .file
@@ -855,7 +860,12 @@ impl AppState {
                     }
                 };
                 self.while_closed(path, || {
-                    match write_atomic(path, &renamed, Guard::Expect(&fingerprint)) {
+                    let write = if super::project_io::is_under_cache_root(path) {
+                        stalx_v2::write_atomic_private
+                    } else {
+                        write_atomic
+                    };
+                    match write(path, &renamed, Guard::Expect(&fingerprint)) {
                         Ok(_) => CommandResult::success().with_no_change(),
                         Err(e) => rename_write_failure(&e),
                     }
@@ -919,12 +929,14 @@ impl AppState {
             Ok(bytes) => bytes,
             Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
         };
+        let private = super::project_io::is_under_cache_root(path);
         self.while_closed(path, || {
             match legacy_upgrade::upgrade(
                 path,
                 &bytes,
                 Guard::Expect(&expected),
                 &opened.file.legacy_sidecars,
+                private,
                 || {
                     super::dive_plan::upgrade_dive_plan_anchors_beside(
                         path,

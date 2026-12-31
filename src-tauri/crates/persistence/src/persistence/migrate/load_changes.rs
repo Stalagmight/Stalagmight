@@ -53,6 +53,8 @@ pub struct MovedLine {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadChanges {
     pub split_lines: usize,
+    pub trimmed_lines: usize,
+    pub dropped_station_rows: usize,
     /// Merges that are loop closures now.
     pub merges_opened: Vec<OpenedMerge>,
     /// Loop closures that were the only connection between their two stations
@@ -70,6 +72,8 @@ impl LoadChanges {
     /// How many changes there are, of every kind.
     pub fn len(&self) -> usize {
         self.split_lines
+            + self.trimmed_lines
+            + self.dropped_station_rows
             + self.merges_opened.len()
             + self.closures_merged.len()
             + self.lines_moved.len()
@@ -165,6 +169,8 @@ impl LoadChanges {
             .collect();
         Self {
             split_lines: load.split_lines,
+            trimmed_lines: load.trimmed_lines,
+            dropped_station_rows: load.dropped_station_rows,
             merges_opened,
             closures_merged,
             lines_moved,

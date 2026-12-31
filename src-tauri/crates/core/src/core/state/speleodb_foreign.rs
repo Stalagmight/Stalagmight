@@ -117,6 +117,10 @@ pub(super) fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpellin
     let Some(link) = link_row_of(path) else {
         return LinkedSpelling::AsSpelled;
     };
+    check_link_in(root, path, &link)
+}
+
+pub(super) fn check_link_in(root: Option<&Path>, path: &Path, link: &SpeleoLink) -> LinkedSpelling {
     let valid_id = super::speleodb::validate_project_id(&link.project_id).is_ok();
     let Some(root) = root else {
         return LinkedSpelling::AsSpelled;
@@ -133,9 +137,9 @@ pub(super) fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpellin
     }
     LinkedSpelling::Foreign(SpeleoManagedFile {
         path: path.display().to_string(),
-        project_id: link.project_id,
-        project_name: link.project_name,
-        endpoint: link.endpoint,
+        project_id: link.project_id.clone(),
+        project_name: link.project_name.clone(),
+        endpoint: link.endpoint.clone(),
         can_open_remote: valid_id,
     })
 }
@@ -263,6 +267,7 @@ fn write_strip(
     strip: Strip,
     fingerprint: &Fingerprint,
 ) -> Result<(), String> {
+    let private = super::project_io::is_under_cache_root(path);
     match strip {
         Strip::V2 {
             original,
@@ -276,7 +281,12 @@ fn write_strip(
                 stalx_v2::rewrite_local(&original, &file.extras)
             }
             .map_err(|e| e.to_string())?;
-            write_atomic(path, &bytes, Guard::Expect(fingerprint)).map_err(|e| e.to_string())?;
+            if private {
+                stalx_v2::write_atomic_private(path, &bytes, Guard::Expect(fingerprint))
+            } else {
+                write_atomic(path, &bytes, Guard::Expect(fingerprint))
+            }
+            .map_err(|e| e.to_string())?;
             state.display_persist.seed_if_needed(&mut file);
         }
         Strip::Legacy { project, mut file } => {
@@ -289,6 +299,7 @@ fn write_strip(
                 &bytes,
                 Guard::Expect(fingerprint),
                 &file.legacy_sidecars,
+                private,
                 || {
                     super::dive_plan::upgrade_dive_plan_anchors_beside(
                         path,
@@ -1123,5 +1134,56 @@ mod tests {
             probe < open,
             "the canonical-storage refusal must run BEFORE the project is read, not after it"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wal_committed_speleo_link_opened_via_symlink_outside_cache_is_refused() {
+        struct NullSink;
+        impl crate::core::events::EventSink for NullSink {
+            fn emit(&self, _event: &str, _payload: serde_json::Value) {}
+            fn with_app_state(&self, _f: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+                false
+            }
+        }
+
+        let temp = tempfile::TempDir::new().expect("temp");
+        let cache = temp.path().join("cache");
+        let real_dir = temp.path().join("real");
+        let alias_dir = temp.path().join("alias");
+        std::fs::create_dir_all(&cache).expect("cache dir");
+        std::fs::create_dir_all(&real_dir).expect("real dir");
+        std::fs::create_dir_all(&alias_dir).expect("alias dir");
+        let _root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+
+        let real = real_dir.join("cave.stalx");
+        legacy_linked_project(&real, None);
+        let conn = rusqlite::Connection::open(&real).expect("open legacy");
+        conn.execute_batch(&format!(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             INSERT INTO speleo_link (id, endpoint, project_id, project_name, base_commit_sha, has_unpushed_edits)
+             VALUES (1, 'https://sdb.example/', '{ID}', 'WAL Managed', 'abc123', 0);"
+        ))
+        .expect("commit link in wal");
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .expect("leave link only in wal");
+        drop(conn);
+
+        let alias = alias_dir.join("outside.stalx");
+        std::os::unix::fs::symlink(&real, &alias).expect("symlink");
+
+        let state = AppState::new().expect("state");
+        state.set_event_sink(std::sync::Arc::new(NullSink));
+        let err = state
+            .do_load_project_full(alias)
+            .err()
+            .expect("foreign wal link via symlink must be refused");
+        assert_eq!(err.code, "SPELEODB_MANAGED");
+        assert_eq!(err.speleodb_managed.expect("managed").project_id, ID);
+        assert!(!state.has_open_project());
     }
 }
