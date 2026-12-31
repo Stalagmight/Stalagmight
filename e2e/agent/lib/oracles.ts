@@ -60,69 +60,21 @@ export function newOracleState(): OracleState {
 }
 
 /**
- * Suffixes of the write-staging files that a crashed/aborted write can strand
- * beside the project. Every producer of one belongs here:
- *
- *  - `.stalx.tmp`        - the atomic save (`core/save.rs`), `<file>.tmp`.
- *  - `.download.tmp`     - the SpeleoDB dump extract
- *    (`speleodb/dump.rs::download_temp_path`), which appends to the WHOLE file
- *    name, so an open remote project stages at `project.stalx.download.tmp`.
- *    That does not end in `.stalx.tmp`, so matching only the save suffix let a
- *    leaked download temp pass `check_problems` in silence - and the directory
- *    it lands in is exactly the one this oracle scans (an open SpeleoDB
- *    project's path IS `<cache>/speleodb/<uuid>/project.stalx`).
- *  - `.vacuum.tmp`       - the push snapshot's SQLite compaction
- *    (`persistence/sqlite/repair.rs::vacuum_temp_path`), which likewise appends to
- *    the whole file name, so the push stages at `snapshot.stalx.vacuum.tmp` in
- *    that same directory. Cleaned on every in-process exit from `VACUUM INTO`
- *    (success renames it away, both failure arms unlink it) and self-healed by the
- *    next push, so it only survives a crash or kill mid-compaction - which is
- *    precisely what the adversarial runs provoke, and what this oracle is for.
- *
- * Note the app's own recovery scanner (`commands/recovery.rs`) treats ANY trailing
- * `.tmp` as leftover, so it needs no such list; this narrower allowlist is the
- * harness's alone, and is the only one that can silently fall behind a producer.
- *
- * ## EXPORTS ADD NOTHING HERE, because no export stages
- *
- * Audited for `export-roundtrip-fuzz` (wave 4), since a leaked staging file is
- * exactly what a fuzzer that aims exports at hostile paths would produce. Every
- * export writer opens the DESTINATION and writes into it, so a failure mid-write
- * leaves a TRUNCATED artifact at the real path rather than a `.tmp` beside it -
- * which is why `exportOracles.ts`'s X1 checks the destination's own size and
- * shape and does not look for a staging suffix that cannot exist:
- *
- *   export/csv.rs:9        `std::fs::File::create(path)`, unbuffered `writeln!`
- *                          per row, no flush, no rename
- *   export/json.rs:14      `std::fs::write(path, json)`
- *   export/tml.rs:275,276  `std::fs::write(path, xml)` (TMLU, and the
- *                          any-other-extension fallback)
- *   export/tml.rs:460      `std::fs::File::create(path)` -> `ZipWriter` (TML)
- *   export/image.rs:400    `std::fs::write(path, svg)`
- *   export/image.rs:443    `pixmap.save_png(path)`
- *   export/image.rs:469    `std::fs::write(path, pdf)`
- *   commands/export.rs:441 `std::fs::write(&path, rendered)` (dive profile,
- *                          both wire formats)
- *
- * Functions read and confirmed staging-free: `export::csv::export_csv`,
- * `export::json::export_json`, `export::tml::{export_tml, export_with_profile,
- * write_output, write_zip}`, `export::image::{export_image,
- * export_image_with_stations, export_svg, export_png, export_pdf}`,
- * `commands::export::export_dive_profile`. `commands::export::preview_svg_export`
- * writes no file at all.
- *
- * So a `.tmp` seen during an export run belongs to a SAVE, not to the export -
- * `project_io.rs:535` (`.stalx.tmp`), `project_merge.rs:311`, `speleodb/dump.rs:194`
- * (`.download.tmp`), `sqlite/repair.rs:387` (`.vacuum.tmp`) - and the three
- * suffixes below already cover all of them. This paragraph is the record that
- * the question was asked; if an export ever grows a staging write, its suffix
- * goes in the list and this note comes out.
+ * A crash can strand a staged save, a private SQLite probe directory or
+ * a parked sidecar beside the project. Downloads and snapshot compaction
+ * also stage beside the destination. Exports write directly to their target,
+ * which exportOracles checks separately.
  */
 const LEFTOVER_TEMP_SUFFIXES = ['.stalx.tmp', '.download.tmp', '.vacuum.tmp'] as const;
 
 /** Whether a directory entry is a leftover write-staging file. */
 export function isLeftoverTempName(name: string): boolean {
-  return LEFTOVER_TEMP_SUFFIXES.some((suffix) => name.endsWith(suffix));
+  return (
+    LEFTOVER_TEMP_SUFFIXES.some((suffix) => name.endsWith(suffix)) ||
+    (name.startsWith('.stalagmight-') && name.endsWith('.tmp')) ||
+    name.startsWith('.stalagmight-probe-') ||
+    (name.includes('.stalx-') && name.endsWith('.set-aside'))
+  );
 }
 
 /** Warn lines that are known-benign dev noise; kept tiny and explicit. */

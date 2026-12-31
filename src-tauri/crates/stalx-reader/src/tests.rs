@@ -1351,3 +1351,66 @@ fn newer_formats_are_refused_as_newer() {
         "{err}"
     );
 }
+
+#[test]
+fn uppercase_version_column_cannot_hide_a_newer_project() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA user_version=0;
+         ALTER TABLE project RENAME COLUMN schema_version TO SCHEMA_VERSION;
+         UPDATE project SET SCHEMA_VERSION={};",
+            SUPPORTED_SCHEMA_VERSION + 1
+        ))
+        .unwrap();
+    assert!(matches!(
+        read_file(&path),
+        Err(ReadError::NewerSchema { .. })
+    ));
+}
+
+#[test]
+fn uppercase_optional_tables_are_subject_to_the_same_row_limits() {
+    let dir = TempDir::new().unwrap();
+    let mut project = project_with_a_fix().0;
+    project.sections[0].shots[0].set_credit(stalagmight_models::SurveyCredit {
+        explorers: vec![stalagmight_models::Person::new("Ex", Some("ex@example.org")).unwrap()],
+        ..Default::default()
+    });
+    let path = save(&dir, &project);
+    let limits = CountLimits::default();
+    for (name, what, cap) in [
+        (
+            "STATION_NAMES",
+            Limit::StationNames,
+            limits.station_names(0),
+        ),
+        ("SHOT_CREDITS", Limit::ShotCredits, limits.shot_credits(0)),
+        (
+            "CREDIT_PEOPLE",
+            Limit::CreditPeople,
+            limits.credit_people(0),
+        ),
+        (
+            "ZERO_DATUM_EXTRAS",
+            Limit::ZeroDatumExtras,
+            limits.zero_datum_extras(0),
+        ),
+    ] {
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "ALTER TABLE {name} RENAME TO transitional;
+             ALTER TABLE transitional RENAME TO {name};"
+            ))
+            .unwrap();
+        let err = read_file_with(&path, &ReadOptions::default().count_limits(cap)).unwrap_err();
+        assert!(
+            matches!(err, ReadError::TooComplex { what: actual, count, max: 0 }
+            if actual == what && count > 0),
+            "{name}: {err}"
+        );
+    }
+}

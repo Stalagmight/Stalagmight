@@ -107,7 +107,7 @@ impl Database {
             return Ok(Vec::new());
         }
 
-        self.read_resolved_warnings("resolved_comment", "shot_uuid")
+        self.read_resolved_warnings("resolved_comment", "shot_uuid", Utc::now())
     }
 
     /// [#517] Read `resolved_warnings` taking whatever shape the file actually
@@ -132,6 +132,15 @@ impl Database {
     /// exist at all is not an error either: it is a file from before the
     /// feature, and it truly has no ignores.
     pub fn load_resolved_warnings_verbatim(&self) -> Result<Vec<ResolvedWarning>> {
+        self.load_resolved_warnings_for_save(Utc::now())
+    }
+
+    /// Use one fallback instant across a save and its final comparison so a
+    /// malformed timestamp cannot make an unchanged row look like a new edit.
+    pub fn load_resolved_warnings_for_save(
+        &self,
+        fallback: chrono::DateTime<Utc>,
+    ) -> Result<Vec<ResolvedWarning>> {
         // Probe and read under ONE deferred transaction so the shape cannot
         // change between "which columns exist" and "SELECT them" - a race that
         // would surface as a spurious refusal on the save path. Best-effort on
@@ -179,7 +188,7 @@ impl Database {
         } else {
             "NULL"
         };
-        self.read_resolved_warnings(comment, uuid)
+        self.read_resolved_warnings(comment, uuid, fallback)
     }
 
     /// Shared row reader for the two loads above. `comment_expr` / `uuid_expr` are
@@ -196,6 +205,7 @@ impl Database {
         &self,
         comment_expr: &str,
         uuid_expr: &str,
+        fallback: chrono::DateTime<Utc>,
     ) -> Result<Vec<ResolvedWarning>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT section_id, shot_id, warning_code, resolved_at, {comment_expr}, {uuid_expr} \
@@ -216,7 +226,7 @@ impl Database {
             // one now joins it rather than failing the read.
             let resolved_at = coerce_text(row.get_ref(3)?, MAX_RESOLVED_KEY_CHARS)
                 .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                .map_or_else(Utc::now, |dt| dt.with_timezone(&Utc));
+                .map_or(fallback, |dt| dt.with_timezone(&Utc));
             Ok(Some(ResolvedWarning {
                 section_id,
                 shot_id,

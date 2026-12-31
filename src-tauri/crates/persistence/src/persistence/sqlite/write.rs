@@ -299,7 +299,7 @@ impl Database {
         // Ensure closure_id column exists
         let has_closure_id: bool = tx
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='closure_id'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='closure_id' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -315,7 +315,7 @@ impl Database {
         // Ensure strategy column exists
         let has_strategy: bool = tx
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='strategy'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='strategy' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -331,7 +331,7 @@ impl Database {
         // Ensure is_aligned column exists
         let has_is_aligned: bool = tx
             .query_row(
-                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='is_aligned'",
+                "SELECT COUNT(*) FROM pragma_table_info('loop_closures') WHERE name='is_aligned' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )

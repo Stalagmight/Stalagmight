@@ -195,3 +195,17 @@ fn a_symlinked_destination_directory_is_supported() {
     db.finish_staging(&path).unwrap();
     assert_eq!(path.parent().unwrap(), dir.path().canonicalize().unwrap());
 }
+
+#[test]
+fn save_recognizes_uppercase_loop_closure_columns() {
+    let mut db = Database::in_memory().unwrap();
+    for column in ["closure_id", "strategy", "is_aligned"] {
+        db.conn
+            .execute_batch(&format!(
+                "ALTER TABLE loop_closures RENAME COLUMN {column} TO {};",
+                column.to_ascii_uppercase()
+            ))
+            .unwrap();
+    }
+    db.save_project(&sample_project()).unwrap();
+}

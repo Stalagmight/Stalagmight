@@ -73,6 +73,30 @@ impl Database {
         Ok(())
     }
 
+    /// Keep staging private until installation. An empty sibling lets the
+    /// filesystem apply the directory defaults and umask without changing
+    /// process-wide state.
+    #[cfg(unix)]
+    pub fn apply_save_permissions(staged: &Path, destination: &Path) -> Result<()> {
+        use std::fs::{self, Permissions};
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = match fs::symlink_metadata(destination) {
+            Ok(meta) if meta.is_file() => meta.permissions().mode(),
+            Ok(_) => return Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let probe = tempfile::Builder::new()
+                    .prefix(".stalagmight-")
+                    .suffix(".tmp")
+                    .permissions(Permissions::from_mode(0o666))
+                    .tempfile_in(staged.parent().context("missing staging directory")?)?;
+                probe.as_file().metadata()?.permissions().mode()
+            }
+            Err(error) => return Err(error.into()),
+        };
+        fs::set_permissions(staged, Permissions::from_mode(mode & 0o777))?;
+        Ok(())
+    }
+
     /// Run `write` in a transaction: the one already open on this connection (a
     /// staging file is one transaction from end to end), or else its own.
     pub(super) fn in_transaction<T>(

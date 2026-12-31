@@ -505,7 +505,7 @@ fn check_row_counts(conn: &rusqlite::Connection, limits: CountLimits) -> Result<
     ] {
         let exists: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1 COLLATE NOCASE",
                 [table],
                 |row| row.get(0),
             )
@@ -642,7 +642,7 @@ fn inspect(
     }
     let has_column: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name = 'schema_version'",
+            "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name = 'schema_version' COLLATE NOCASE",
             [],
             |row| row.get(0),
         )

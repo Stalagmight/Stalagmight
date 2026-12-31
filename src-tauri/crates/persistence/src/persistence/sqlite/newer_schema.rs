@@ -77,10 +77,7 @@ pub(super) fn check_not_json(path: &Path) -> Result<(), NewerSchema> {
 
 fn refusal(path: &Path, found: i32) -> NewerSchema {
     NewerSchema {
-        file: path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
+        file: display_file_name(path),
         found,
         supported: SCHEMA_VERSION,
     }
@@ -150,9 +147,13 @@ fn is_json_stalx(header: &[u8]) -> bool {
 /// a connection with no file behind it.
 pub(crate) fn file_name_of(conn: &Connection) -> String {
     conn.path()
-        .and_then(|p| Path::new(p).file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .map_or_else(String::new, |path| display_file_name(Path::new(path)))
+}
+
+/// Bound file-controlled text before quoting a name in an error.
+pub fn display_file_name(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    crate::models::sanitize_display_text(&name, 120).replace(['\'', '"'], "")
 }
 
 /// The schema version `conn`'s file was written at, by the rule
@@ -172,7 +173,7 @@ pub(super) fn file_schema_version(conn: &Connection) -> i32 {
     }
     let has_column = conn
         .query_row(
-            "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name = 'schema_version'",
+            "SELECT COUNT(*) FROM pragma_table_info('project') WHERE name = 'schema_version' COLLATE NOCASE",
             [],
             |row| row.get::<_, i64>(0),
         )

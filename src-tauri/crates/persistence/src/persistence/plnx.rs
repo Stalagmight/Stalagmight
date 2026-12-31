@@ -21,7 +21,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use std::path::Path;
 use std::time::Duration;
 
-use super::sqlite::{check_untrusted_schema, file_name_of, RefusedSchemaObject};
+use super::sqlite::{check_untrusted_schema, file_name_of, probe, RefusedSchemaObject};
 use crate::models::{NewerSchema, DIVE_PLAN_SCHEMA_VERSION};
 
 /// `.plnx` file/table schema version (distinct from the payload schema version).
@@ -60,6 +60,7 @@ impl PlnxStore {
     /// [`ensure_identity`](Self::ensure_identity).
     pub fn open(path: &Path) -> Result<Self> {
         check_writable_header(path)?;
+        vet_sidecars(path)?;
         let conn = connect_vetted(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -328,11 +329,10 @@ impl PlnxStore {
 /// The first SQLite read on a writable handle can consume a hot journal.
 fn check_writable_header(path: &Path) -> Result<()> {
     use std::io::Read as _;
-    let mut file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e.into()),
-    };
+    if !probe::regular_file_exists(path)? {
+        return Ok(());
+    }
+    let mut file = std::fs::File::open(path)?;
     let mut bytes = [0; 64];
     if let Err(e) = file.read_exact(&mut bytes) {
         if e.kind() == std::io::ErrorKind::UnexpectedEof {
@@ -342,11 +342,7 @@ fn check_writable_header(path: &Path) -> Result<()> {
     }
     if let Some(found) = super::sqlite::sqlite_stamp(&bytes).filter(|v| *v > PLNX_SCHEMA_VERSION) {
         return Err(NewerSchema {
-            file: path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .into_owned(),
+            file: super::sqlite::display_file_name(path),
             found,
             supported: PLNX_SCHEMA_VERSION,
         }
@@ -368,6 +364,13 @@ fn check_file_not_newer(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn vet_sidecars(path: &Path) -> Result<()> {
+    probe::vet_before_open(path, |conn| {
+        check_plan_schema(conn)?;
+        check_file_not_newer(conn)
+    })
+}
+
 /// A connection for reading the existing `.plnx` at `path`, its schema vetted.
 ///
 /// Read-only, with one exception: a save that was cut short leaves a journal
@@ -375,6 +378,7 @@ fn check_file_not_newer(conn: &Connection) -> Result<()> {
 /// the file. That one reopens writable, so SQLite finishes the rollback any
 /// later open would make, and writes nothing else.
 fn open_for_reading(path: &Path) -> Result<Connection> {
+    vet_sidecars(path)?;
     let read_only = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
     match read_only {
         Err(error) if needs_a_rollback(&error) => {
@@ -389,12 +393,17 @@ fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .context("Failed to open dive-plan file")?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    match check_untrusted_schema(&conn) {
-        Ok(()) => Ok(conn),
+    check_plan_schema(&conn)?;
+    Ok(conn)
+}
+
+fn check_plan_schema(conn: &Connection) -> Result<()> {
+    match check_untrusted_schema(conn) {
+        Ok(()) => Ok(()),
         // An object this build does not know, in a newer file: the remedy is the
         // update, so say that instead.
         Err(error) if error.is::<RefusedSchemaObject>() => {
-            check_file_not_newer(&conn)?;
+            check_file_not_newer(conn)?;
             Err(error)
         }
         Err(error) => Err(error),
@@ -883,6 +892,65 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), before);
             assert_eq!(std::fs::read(&journal).unwrap(), log);
         }
+    }
+
+    #[test]
+    fn refusing_a_plan_never_recovers_the_source_journal_or_wal() {
+        for (wal, hostile) in [(false, true), (true, true), (true, false)] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (path, _) = plan_file(&dir, 1);
+            let conn = Connection::open(&path).unwrap();
+            if wal {
+                conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+                    .unwrap();
+            }
+            conn.execute_batch(if hostile {
+                "CREATE VIEW hostile AS SELECT 1;"
+            } else {
+                "PRAGMA user_version=2;"
+            })
+            .unwrap();
+            let sidecar = if wal {
+                path.with_extension("plnx-wal")
+            } else {
+                interrupt_save(&path);
+                path.with_extension("plnx-journal")
+            };
+            let before = std::fs::read(&path).unwrap();
+            let log = std::fs::read(&sidecar).unwrap();
+            drop(conn);
+            std::fs::write(&path, &before).unwrap();
+            std::fs::write(&sidecar, &log).unwrap();
+            for result in [
+                PlnxStore::open(&path).map(drop),
+                open_for_reading(&path).map(drop),
+                PlnxStore::open_readonly(&path).map(drop),
+            ] {
+                let err = result.unwrap_err();
+                if hostile {
+                    assert!(err.is::<RefusedSchemaObject>(), "{err:#}");
+                } else {
+                    assert!(err.is::<NewerSchema>(), "{err:#}");
+                }
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+                assert_eq!(std::fs::read(&sidecar).unwrap(), log);
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn plan_header_refuses_pipes_without_opening_them() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let pipe = dir.path().join("pipe.plnx");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        assert!(check_writable_header(&pipe).is_err());
+        assert!(open_for_reading(&pipe).is_err());
     }
 
     #[test]

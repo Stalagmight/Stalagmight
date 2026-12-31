@@ -444,6 +444,7 @@ fn metadata_probes_apply_defensive_settings_before_reading_tables() {
     let path = dir.path().join("current.stalx");
     drop(Database::open(&path).unwrap());
     for db in [
+        Database::open_schema_probe(&path),
         Database::open_for_metadata(&path),
         Database::open_for_metadata_recovering(&path),
     ] {
@@ -463,5 +464,27 @@ fn metadata_probes_apply_defensive_settings_before_reading_tables() {
         };
         assert_eq!(pragma("mmap_size"), 0);
         assert_eq!(pragma("cell_size_check"), 1);
+    }
+}
+
+#[test]
+fn uppercase_project_version_is_still_a_version_claim() {
+    let dir = TempDir::new().unwrap();
+    let path = newer_file(&dir, "case.stalx", Claim::ProjectRow);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch("ALTER TABLE project RENAME COLUMN schema_version TO SCHEMA_VERSION;")
+        .unwrap();
+    assert_refused_as_newer(Database::open_existing(&path), "case.stalx", "uppercase");
+    assert!(Database::check_not_newer_at(&path).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn newer_file_names_are_safe_in_both_header_and_row_errors() {
+    for claim in [Claim::Stamp, Claim::ProjectRow] {
+        let dir = TempDir::new().unwrap();
+        let path = newer_file(&dir, "cave\n\"\u{202e}.stalx", claim);
+        assert_refused_as_newer(Database::open_existing(&path), "cave.stalx", "unsafe name");
     }
 }

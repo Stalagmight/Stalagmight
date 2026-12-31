@@ -553,6 +553,7 @@ mod integrity;
 mod live_scan;
 mod newer_schema;
 mod open;
+pub(crate) mod probe;
 mod read;
 mod repair;
 mod schema;
@@ -569,6 +570,7 @@ mod write;
 pub use datum_extras::holds_datum_extras;
 #[cfg(any(test, feature = "test-support"))]
 pub use live_scan::LiveScan;
+pub use newer_schema::display_file_name;
 pub use newer_schema::{check_header_not_newer, NewerSchema};
 pub(crate) use newer_schema::{file_name_of, sqlite_stamp};
 pub use repair::same_file_on_disk;
@@ -641,7 +643,7 @@ struct SalvagedSection {
 }
 
 /// Resolved warning record
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedWarning {
     pub section_id: u32,
     pub shot_id: u32,

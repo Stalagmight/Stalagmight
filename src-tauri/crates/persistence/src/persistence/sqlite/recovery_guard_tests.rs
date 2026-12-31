@@ -195,7 +195,25 @@ fn repair_checks_the_committed_schema_without_consuming_the_journal() {
         std::fs::write(&journal, &log).unwrap();
         assert!(Database::open_for_metadata(&path).is_err());
 
-        let err = Database::attempt_repair(&path).unwrap_err();
+        assert_rejected_without_recovery(&path, &journal, &before, &log, hostile);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+fn assert_rejected_without_recovery(
+    path: &Path,
+    sidecar: &Path,
+    before: &[u8],
+    log: &[u8],
+    hostile: bool,
+) {
+    for result in [
+        Database::open(path).map(drop),
+        Database::open_existing(path).map(drop),
+        Database::open_for_metadata_recovering(path).map(drop),
+        Database::attempt_repair(path).map(drop),
+    ] {
+        let err = result.unwrap_err();
         if hostile {
             assert!(err.is::<RefusedSchemaObject>(), "{err:#}");
         } else {
@@ -204,31 +222,85 @@ fn repair_checks_the_committed_schema_without_consuming_the_journal() {
                 "cave.stalx"
             );
         }
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-        assert_eq!(std::fs::read(&journal).unwrap(), log);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(std::fs::read(path).unwrap(), before);
+        assert_eq!(std::fs::read(sidecar).unwrap(), log);
     }
 }
 
 #[test]
-fn repair_checks_schema_changes_committed_only_to_the_wal() {
+fn writable_opens_check_changes_committed_only_to_the_wal() {
+    for hostile in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+            .unwrap();
+        conn.execute_batch(if hostile {
+            "CREATE VIEW hostile AS SELECT 1;"
+        } else {
+            "PRAGMA user_version=19;"
+        })
+        .unwrap();
+        let wal = path.with_extension("stalx-wal");
+        let before = std::fs::read(&path).unwrap();
+        let log = std::fs::read(&wal).unwrap();
+        drop(conn);
+        std::fs::write(&path, &before).unwrap();
+        std::fs::write(&wal, &log).unwrap();
+        assert_rejected_without_recovery(&path, &wal, &before, &log, hostile);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn repair_and_writable_opens_refuse_pipes_before_copying() {
+    for suffix in ["", "-journal", "-wal"] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        if suffix.is_empty() {
+            std::fs::remove_file(&path).unwrap();
+        }
+        let pipe = path.with_extension(format!("stalx{suffix}"));
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success());
+        for result in [
+            Database::attempt_repair(&path).map(drop),
+            Database::open_existing(&path).map(drop),
+        ] {
+            let error = result.unwrap_err();
+            assert!(error.to_string().contains("regular file"), "{error:#}");
+        }
+    }
+}
+
+#[test]
+fn private_schema_checks_are_bounded_and_stay_beside_the_database() {
     let dir = TempDir::new().unwrap();
     let path = project_file(&dir);
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute_batch(
-        "PRAGMA journal_mode=WAL;
-         PRAGMA wal_autocheckpoint=0;
-         CREATE VIEW hostile AS SELECT 1;",
-    )
+    super::probe::vet_copy(&path, |conn| {
+        let copy = Path::new(conn.path().unwrap_or_default());
+        let parent = copy
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("no probe directory"))?;
+        assert_eq!(
+            parent.parent().map(Path::canonicalize).transpose()?,
+            Some(dir.path().canonicalize()?)
+        );
+        assert!(parent
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .starts_with(".stalagmight-probe-"));
+        assert_eq!(
+            conn.limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)?,
+            16 * 1024 * 1024
+        );
+        super::check_untrusted_schema(conn)
+    })
     .unwrap();
-    let wal = path.with_extension("stalx-wal");
-    let before = std::fs::read(&path).unwrap();
-    let log = std::fs::read(&wal).unwrap();
-
-    let err = Database::attempt_repair(&path).unwrap_err();
-    assert!(err.is::<RefusedSchemaObject>(), "{err:#}");
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    assert_eq!(std::fs::read(&wal).unwrap(), log);
-    assert!(!path.with_extension("stalx.backup").exists());
-    drop(conn);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }

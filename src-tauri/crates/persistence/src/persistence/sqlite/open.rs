@@ -4,6 +4,15 @@ use std::path::Path;
 
 use super::{Database, SCHEMA_VERSION};
 
+fn vet_writable_project(path: &Path) -> Result<()> {
+    super::newer_schema::check_header_not_newer(path)?;
+    super::probe::vet_before_open(path, |conn| {
+        super::check_untrusted_schema(conn)?;
+        super::newer_schema::check_not_newer(conn)?;
+        Ok(())
+    })
+}
+
 impl Database {
     /// Open or create a database at the given path
     pub fn open(path: &Path) -> Result<Self> {
@@ -16,9 +25,9 @@ impl Database {
         // more robust discriminator than user_version/row-count: an existing file
         // that predates the user_version pragma (stamped 0) or that has no project
         // row yet must still be MIGRATED, not treated as fresh.
-        let file_existed = path.exists();
+        let file_existed = path.try_exists()?;
         if file_existed {
-            super::newer_schema::check_header_not_newer(path)?;
+            vet_writable_project(path)?;
         }
 
         let conn = Connection::open(path).context("Failed to open database")?;
@@ -70,9 +79,8 @@ impl Database {
             tracing::error!("File does not exist: {:?}", path);
             anyhow::bail!("File does not exist");
         }
-        super::newer_schema::check_header_not_newer(path)?;
+        vet_writable_project(path)?;
 
-        // Open in read-only mode first to check if it's valid
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database - file may not be a valid SQLite database")?;
         Self::finish_open_existing(conn, false)
@@ -100,7 +108,7 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist");
         }
-        super::newer_schema::check_header_not_newer(path)?;
+        vet_writable_project(path)?;
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .context("Failed to open database - file may not be a valid SQLite database")?;
@@ -234,9 +242,18 @@ impl Database {
     /// that arrive from elsewhere before anything else touches them, e.g. a
     /// SpeleoDB download about to replace the local cache.
     pub fn check_schema_at(path: &Path) -> Result<()> {
+        Self::open_schema_probe(path).map(drop)
+    }
+
+    pub(super) fn open_schema_probe(path: &Path) -> Result<Self> {
+        anyhow::ensure!(
+            super::probe::regular_file_exists(path)?,
+            "missing SQLite file"
+        );
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .with_context(|| format!("open {} to check its schema", path.display()))?;
-        super::check_schema(&conn)
+            .context("Failed to open database read-only for metadata")?;
+        super::check_untrusted_schema(&conn)?;
+        Ok(Self { conn })
     }
 
     /// Refuse the file at `path` with [`super::NewerSchema`] if a newer schema
@@ -253,15 +270,10 @@ impl Database {
     /// reports what is wrong with it.
     pub fn check_not_newer_at(path: &Path) -> std::result::Result<(), super::NewerSchema> {
         super::newer_schema::check_header_not_newer(path)?;
-        let Ok(conn) =
-            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        else {
+        let Ok(db) = Self::open_schema_probe(path) else {
             return Ok(());
         };
-        if super::check_schema(&conn).is_err() {
-            return Ok(());
-        }
-        super::newer_schema::check_not_newer(&conn)
+        super::newer_schema::check_not_newer(&db.conn)
     }
 
     /// Check the current file at the save destination, independently of any
@@ -290,43 +302,25 @@ impl Database {
             anyhow::bail!("File does not exist: {}", path.display());
         }
         super::newer_schema::check_not_json(path)?;
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .context("Failed to open database read-only for metadata")?;
-        super::check_untrusted_schema(&conn)?;
-        Ok(Self { conn })
+        Self::open_schema_probe(path)
     }
 
     /// [`Self::open_for_metadata`] with WRITE access, for the one question a
     /// read-only connection cannot answer: what is in a file whose last write
     /// was interrupted.
     ///
-    /// A hot rollback journal (a kill, a power loss) fails a read-only open with
-    /// `SQLITE_READONLY_ROLLBACK` because rolling it back is a write. This opens
-    /// read-write so SQLite performs that recovery on the first read - and does
-    /// nothing else: no integrity check, no project-data check, no foreign-key
-    /// validation and, above all, NO `ensure_schema_version`. That last one is
-    /// the point. The caller (`core::state::speleodb_foreign`, in the root
-    /// crate) uses this to decide whether a file may be opened AT ALL, and may well
-    /// refuse it; running the load path's migrations there would rewrite - and
-    /// in the v15 case discard undo/redo history from - a file the user is
-    /// about to be told they cannot open, before they have answered the prompt.
-    ///
-    /// Rolling the journal back is itself a write, and an unavoidable one: it is
-    /// the only way to see the committed contents, and it is exactly what the
-    /// next ordinary open would do anyway. Everything beyond it is avoidable,
-    /// so this does none of it.
-    ///
-    /// Do NOT reach for this to load project data. It is `open_for_metadata`'s
-    /// sibling, with `open_for_metadata`'s caveats: the schema is whatever the
-    /// file has, and a missing table surfaces as a failed SELECT.
+    /// A read-only connection cannot roll back an interrupted write.
+    /// Check the committed schema on a private copy first, then let SQLite
+    /// recover the original. Never migrate it during this identity check.
     pub fn open_for_metadata_recovering(path: &Path) -> Result<Self> {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
-        super::newer_schema::check_header_not_newer(path)?;
+        vet_writable_project(path)?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database read-write for metadata")?;
         super::check_untrusted_schema(&conn)?;
+        super::newer_schema::check_not_newer(&conn)?;
         Ok(Self { conn })
     }
 

@@ -703,32 +703,14 @@ fn schema_is_readable(conn: &Connection) -> Result<bool> {
 /// Roll any interrupted write back on a private copy. Even a schema probe
 /// can otherwise change the original and consume its journal before refusal.
 fn refuse_hostile_schema_at(path: &Path) -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    let copy = dir
-        .path()
-        .join(path.file_name().context("missing project filename")?);
-    std::fs::copy(path, &copy)?;
-    for suffix in ["-journal", "-wal"] {
-        let sidecar = |file: &Path| {
-            let mut name = file.as_os_str().to_owned();
-            name.push(suffix);
-            std::path::PathBuf::from(name)
-        };
-        match std::fs::File::open(sidecar(path)) {
-            Ok(mut src) => {
-                std::io::copy(&mut src, &mut std::fs::File::create(sidecar(&copy))?)?;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    let conn = Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    anyhow::ensure!(
-        schema_is_readable(&conn)?,
-        "the file's schema cannot be read, so it is too damaged to repair"
-    );
-    super::newer_schema::check_not_newer(&conn)?;
-    Ok(())
+    super::probe::vet_copy(path, |conn| {
+        anyhow::ensure!(
+            schema_is_readable(conn)?,
+            "the file's schema cannot be read, so it is too damaged to repair"
+        );
+        super::newer_schema::check_not_newer(conn)?;
+        Ok(())
+    })
 }
 
 /// Whether the file at `path` starts with SQLite's header. A cheap filter for

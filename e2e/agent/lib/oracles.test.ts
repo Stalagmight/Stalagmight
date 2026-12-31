@@ -19,11 +19,25 @@ describe('isLeftoverTempName', () => {
     expect(isLeftoverTempName('project.stalx.download.tmp')).toBe(true);
   });
 
+  it.each([
+    '.stalagmight-wY50en.tmp',
+    '.stalagmight-probe-FW6vC2',
+    'cave.stalx-journal.set-aside',
+    'cave.stalx-wal.set-aside',
+    'cave.stalx-shm.set-aside',
+    'snapshot.stalx.vacuum.tmp',
+  ])('detects an interrupted operation at %s', (name) => {
+    expect(isLeftoverTempName(name)).toBe(true);
+  });
+
   it('ignores the project itself and unrelated neighbours', () => {
     expect(isLeftoverTempName('project.stalx')).toBe(false);
     expect(isLeftoverTempName('project.tml')).toBe(false);
     expect(isLeftoverTempName('notes.txt')).toBe(false);
     // A bare `.tmp` from something else is not ours to report.
     expect(isLeftoverTempName('scratch.tmp')).toBe(false);
+    expect(isLeftoverTempName('.stalagmight-notes')).toBe(false);
+    expect(isLeftoverTempName('other.set-aside')).toBe(false);
+    expect(isLeftoverTempName('project.stalx-wal')).toBe(false);
   });
 });
