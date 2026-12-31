@@ -24,7 +24,7 @@ describe('uiStore measure reset funnels (#26)', () => {
     s.setMeasureStart(station(1, 0));
     s.setMeasureEnd(station(1, 1));
     s.setMeasureDirect({ distance: 5, depthDiff: 0 });
-    s.setMeasureAlongLine({ alongLine: 5, pathShots: [{ line_id: 1, shot_id: 0 }], pathStations: [{ line_id: 1, station_index: 0 }] });
+    s.setMeasureAlongLine({ alongLine: 5, pathShots: [{ line_id: 1, shot_id: 0, t_start: 0, t_end: 1, from_a_start: 0, from_a_end: 5 }], pathStations: [{ line_id: 1, station_index: 0 }] });
     s.setMeasureAlongLinePending(true);
     s.setMeasureSnapShot({ line_id: 1, shot_id: 0, t: 0.5 });
 

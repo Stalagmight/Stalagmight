@@ -8,7 +8,7 @@ const EARTH_RADIUS = 6371000;
 
 // Meters per degree (approximately at equator)
 // Used to transform local meter coordinates to pseudo-lat/lng for MapLibre
-const METERS_PER_DEGREE = 111320;
+export const METERS_PER_DEGREE = 111320;
 
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;

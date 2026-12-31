@@ -58,8 +58,8 @@ interface HookWindow {
  * - `__stalagmight_geometry__()` - every drawn station center + shot segment in
  *   MAP coords with identities, honoring the reference-shots toggle. Tests project
  *   these via `__stalagmight_map__.project(...)` for screen positions.
- * - `__stalagmight_measured__()` - measured-path (ruler) tint counts
- *   `{shots, stations}`; the tint is a custom GL layer with no feature-state.
+ * - `__stalagmight_measured__()` - how much of the ruler path is drawn
+ *   `{shots, stations}` (stretches, rings), which MapLibre cannot see.
  * - `__stalagmight_drag_ghost__()` - the live drag-preview offset `{mode, dx, dy}`,
  *   so a drag test never reaches into the ghost layer's private fields.
  * - `__stalagmight_focus_halo__()` - the outlined shots and stations per group, and

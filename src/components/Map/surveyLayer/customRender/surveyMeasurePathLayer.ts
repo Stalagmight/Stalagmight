@@ -1,21 +1,19 @@
 /**
- * MapLibre `CustomLayerInterface` for the dedicated MEASURE-PATH tint (#26,
- * #customRender stock deletion). A small sibling of `surveyCustomLayer.ts` /
- * `surveyGhostLayer.ts` that draws the measured along-cave-line path directly
- * from typed-array buffers: the measured shots as round-cap tint lines, the
- * measured stations as filled tint discs, both in ONE tint carried as a
- * `u_color` uniform.
+ * MapLibre `CustomLayerInterface` that draws the ruler's path as a scale bar:
+ * solid and hollow bands of equal cave length, with a ring at each end and a
+ * thin gap around it all, so it reads as a pattern on any depth palette.
+ *
+ * The band length follows the zoom. It is chosen here, per frame, and reported
+ * through `onBand`, so the readout names the band that is on screen.
  *
  * Same GL discipline as its siblings (WebGL2 / GLSL ES 3.00, premultiplied
- * blend, first-frames `getError()` self-disable). It fails on its own: a
- * compile/link failure at add, or a GL error mid-render, self-disables JUST this
- * layer via `onSelfDisable`. There is no stock `survey-measure-path` fallback
- * anymore, so the controller drops the dead layer and surfaces the failure
- * (`onFatal`) rather than degrading silently.
+ * blend, first-frames `getError()` self-disable). Nothing draws the path if
+ * this layer fails, so the controller surfaces the failure (`onFatal`).
  */
 import type { CustomLayerInterface, CustomRenderMethodInput, Map as MaplibreMap } from 'maplibre-gl';
 import type { MeasureLineBuffers, MeasureCircleBuffers } from './measurePathTessellate';
-import { composeAnchorMatrix } from './mercator';
+import { rulerBandMeters } from '../../../../utils/rulerBands';
+import { composeAnchorMatrix, pixelsPerMeter } from './mercator';
 import {
   MEASURE_LINE_VERTEX_SRC,
   MEASURE_LINE_FRAGMENT_SRC,
@@ -37,25 +35,39 @@ export type MeasureSelfDisableCallback = (reason: string) => void;
  *  layer (a `getError()` is a pipeline stall). */
 const MAX_CHECKED_FRAMES = 5;
 
+/** RGB, each channel 0..1. */
+export type RulerRgb = readonly [number, number, number];
+
 /** Everything the measure-path layer draws; swapped wholesale by `setData`. */
 export interface MeasurePathRenderData {
   anchorX: number;
   anchorY: number;
   line: MeasureLineBuffers;
   circle: MeasureCircleBuffers;
-  /** DEVICE-pixel style sizes (css * dpr). */
-  lineHalfWidthPx: number;
-  circleRadiusPx: number;
-  aaPx: number;
-  /** Tint RGBA, each channel 0..1 (straight alpha; premultiplied in the frag). */
-  color: readonly [number, number, number, number];
+  /** Per-vertex along-line distance from the start of the measurement, at
+   *  either end of the segment, parallel to `line`. */
+  lineFromA: Float32Array;
+  /** CSS-pixel sizes: half the bar's width, a ring's outer radius. */
+  halfWidth: number;
+  ringRadius: number;
+  dpr: number;
+  /** The solid bands, outline and rings; and the hollow bands and the gap. */
+  solid: RulerRgb;
+  hollow: RulerRgb;
 }
+
+/** CSS px: the outline of a hollow band, the wall of a ring, and the gap that
+ *  parts the ruler from what it crosses. */
+const EDGE = 1.25;
+const RING_WALL = 2.75;
+const GAP = 1.5;
 
 interface LineGpu {
   posA: WebGLBuffer;
   posB: WebGLBuffer;
   endpoint: WebGLBuffer;
   side: WebGLBuffer;
+  fromA: WebGLBuffer;
   index: WebGLBuffer;
   count: number;
 }
@@ -76,9 +88,16 @@ export const MEASURE_LINE_UNIFORMS = [
   'u_half_width',
   'u_aa',
   'u_color',
+  'u_band',
 ] as const;
 
-export const MEASURE_LINE_ATTRIBS = ['a_pos_a', 'a_pos_b', 'a_endpoint', 'a_side'] as const;
+export const MEASURE_LINE_ATTRIBS = [
+  'a_pos_a',
+  'a_pos_b',
+  'a_endpoint',
+  'a_side',
+  'a_from_a',
+] as const;
 
 export const MEASURE_CIRCLE_UNIFORMS = [
   'u_matrix',
@@ -121,6 +140,8 @@ export class SurveyMeasurePathLayer implements CustomLayerInterface {
     id: string,
     initial: MeasurePathRenderData | null,
     onSelfDisable: MeasureSelfDisableCallback | null = null,
+    /** Told the band length in meters on every frame drawn. */
+    private readonly onBand: ((meters: number) => void) | null = null,
   ) {
     this.id = id;
     this.data = initial;
@@ -179,6 +200,7 @@ export class SurveyMeasurePathLayer implements CustomLayerInterface {
       posB: makeBuffer(gl, gl.ARRAY_BUFFER, l.posB),
       endpoint: makeBuffer(gl, gl.ARRAY_BUFFER, l.endpoint),
       side: makeBuffer(gl, gl.ARRAY_BUFFER, l.side),
+      fromA: makeBuffer(gl, gl.ARRAY_BUFFER, data.lineFromA),
       index: makeBuffer(gl, gl.ELEMENT_ARRAY_BUFFER, l.indices),
       count: l.indices.length,
     };
@@ -205,11 +227,17 @@ export class SurveyMeasurePathLayer implements CustomLayerInterface {
     gl.disable(gl.DEPTH_TEST);
     gl.disable(gl.CULL_FACE);
 
-    // Shots (capsules) first, stations (discs) on top - the discs cover the path
-    // junctions so a measured joint reads as a clean dot, mirroring the bulk
-    // station-over-shot stacking.
-    this.drawLines(gl, matrix, viewport, data);
-    this.drawCircles(gl, matrix, viewport, data);
+    const band = rulerBandMeters(pixelsPerMeter(matrix, viewport, data.anchorY) / data.dpr);
+    const { halfWidth, ringRadius, solid, hollow } = data;
+    this.useLines(gl, matrix, viewport, data.dpr);
+    this.drawLines(gl, halfWidth + GAP, hollow, 0);
+    this.drawLines(gl, halfWidth, solid, 0);
+    this.drawLines(gl, halfWidth - EDGE, hollow, band);
+    this.useCircles(gl, matrix, viewport, data.dpr);
+    this.drawCircles(gl, ringRadius + GAP, hollow);
+    this.drawCircles(gl, ringRadius, solid);
+    this.drawCircles(gl, ringRadius - RING_WALL, hollow);
+    if (data.line.segmentCount > 0) this.onBand?.(band);
     this.checkFrameError(gl);
   }
 
@@ -227,11 +255,12 @@ export class SurveyMeasurePathLayer implements CustomLayerInterface {
     this.checkedFrames += 1;
   }
 
-  private drawLines(
+  /** Bind the line program and buffers; `drawLines` then draws one pass. */
+  private useLines(
     gl: WebGL2RenderingContext,
     matrix: Float32Array,
     viewport: [number, number],
-    data: MeasurePathRenderData,
+    dpr: number,
   ): void {
     const { program, uniforms: u, attribs: a } = this.lineBundle!;
     const g = this.lineGpu!;
@@ -239,22 +268,33 @@ export class SurveyMeasurePathLayer implements CustomLayerInterface {
     gl.useProgram(program);
     gl.uniformMatrix4fv(u.u_matrix, false, matrix);
     gl.uniform2f(u.u_viewport, viewport[0], viewport[1]);
-    gl.uniform1f(u.u_half_width, data.lineHalfWidthPx);
-    gl.uniform1f(u.u_aa, data.aaPx);
-    gl.uniform4f(u.u_color, data.color[0], data.color[1], data.color[2], data.color[3]);
+    gl.uniform1f(u.u_aa, dpr);
     bindVec2(gl, a.a_pos_a, g.posA);
     bindVec2(gl, a.a_pos_b, g.posB);
     bindFloat(gl, a.a_endpoint, g.endpoint);
     bindFloat(gl, a.a_side, g.side);
+    bindVec2(gl, a.a_from_a, g.fromA);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.index);
-    gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
   }
 
-  private drawCircles(
+  /** One pass over the whole path, `halfWidth` in CSS px; `band` > 0 limits it
+   *  to the hollow bands of that many meters. */
+  private drawLines(gl: WebGL2RenderingContext, halfWidth: number, color: RulerRgb, band: number): void {
+    const u = this.lineBundle!.uniforms;
+    const count = this.lineGpu!.count;
+    if (count === 0) return;
+    gl.uniform1f(u.u_half_width, halfWidth * this.data!.dpr);
+    gl.uniform4f(u.u_color, color[0], color[1], color[2], 1);
+    gl.uniform1f(u.u_band, band);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
+  }
+
+  /** Bind the disc program and buffers; `drawCircles` then draws one pass. */
+  private useCircles(
     gl: WebGL2RenderingContext,
     matrix: Float32Array,
     viewport: [number, number],
-    data: MeasurePathRenderData,
+    dpr: number,
   ): void {
     const { program, uniforms: u, attribs: a } = this.circleBundle!;
     const g = this.circleGpu!;
@@ -262,13 +302,20 @@ export class SurveyMeasurePathLayer implements CustomLayerInterface {
     gl.useProgram(program);
     gl.uniformMatrix4fv(u.u_matrix, false, matrix);
     gl.uniform2f(u.u_viewport, viewport[0], viewport[1]);
-    gl.uniform1f(u.u_radius, data.circleRadiusPx);
-    gl.uniform1f(u.u_aa, data.aaPx);
-    gl.uniform4f(u.u_color, data.color[0], data.color[1], data.color[2], data.color[3]);
+    gl.uniform1f(u.u_aa, dpr);
     bindVec2(gl, a.a_center, g.center);
     bindVec2(gl, a.a_corner, g.corner);
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, g.index);
-    gl.drawElements(gl.TRIANGLES, g.count, gl.UNSIGNED_INT, 0);
+  }
+
+  /** One pass over every disc, `radius` in CSS px. */
+  private drawCircles(gl: WebGL2RenderingContext, radius: number, color: RulerRgb): void {
+    const u = this.circleBundle!.uniforms;
+    const count = this.circleGpu!.count;
+    if (count === 0) return;
+    gl.uniform1f(u.u_radius, radius * this.data!.dpr);
+    gl.uniform4f(u.u_color, color[0], color[1], color[2], 1);
+    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0);
   }
 
   private freeGpu(): void {

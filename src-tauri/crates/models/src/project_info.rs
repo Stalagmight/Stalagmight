@@ -85,18 +85,25 @@ pub struct RulerEndpoint {
     pub t: Option<f64>,
 }
 
-/// A shot on the along-line path, identified for tinting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+/// The part of a shot the along-line path covers, in the direction of travel
+/// from A toward B.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 pub struct PathShot {
     pub line_id: LineId,
     pub shot_id: ShotId,
+    /// Where the path enters and leaves the shot, as fractions from its
+    /// from-station: 0 -> 1 with the shot, 1 -> 0 against it.
+    pub t_start: f64,
+    pub t_end: f64,
+    /// Along-line distance from A at `t_start` and at `t_end`.
+    pub from_a_start: f64,
+    pub from_a_end: f64,
 }
 
 /// Result of an along-cave-line ruler query (#26). `along_line` is `None` when the
 /// two endpoints lie in different connected components (no path). `path_shots`
-/// are the shots traversed from A toward B - whole shots, even when an endpoint
-/// only partially crosses one - with zero-cost merge/closure ties skipped (they
-/// aren't shots and must not be tinted). Uses the same shots+merges+closures
+/// are the stretches of shot traversed from A toward B, with zero-cost
+/// merge/closure ties skipped (they aren't shots and must not be drawn). Uses the same shots+merges+closures
 /// graph as the distance-gradient overlay (#34), so it matches the Display
 /// "line distance" view.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -105,7 +112,7 @@ pub struct AlongLineResult {
     pub path_shots: Vec<PathShot>,
     /// Stations traversed along the path (the chain nodes), in order from A toward
     /// B. Shot-point endpoints contribute their adjacent stations but not a
-    /// station of their own. Tinted alongside `path_shots`.
+    /// station of their own.
     pub path_stations: Vec<StationRef>,
 }
 

@@ -1,23 +1,13 @@
 /**
- * GLSL ES 3.00 shader sources for the dedicated MEASURE-PATH custom layer (#26,
- * stage 2a of #customRender stock deletion). A small sibling of `shaders.ts` /
- * `ghostShaders.ts`: it draws the measured along-cave-line path - the ruler's
- * result - as round-cap tint lines (the measured shots) and filled tint discs
- * (the measured stations), so the tint no longer depends on the stock
- * `survey-measure-path` layer reading the stock `-shots` vector-tile source.
+ * GLSL ES 3.00 shader sources for the ruler's measured path: capsules for the
+ * shots and discs for the ends, each pass in one flat color. `u_band` limits a
+ * line pass to the hollow bands of the scale bar, counted in meters of cave
+ * line from the start of the measurement (`a_from_a`).
  *
- * Trimmed to exactly what a single-color overlay needs: ONE tint carried as a
- * uniform (`u_color`, premultiplied in the fragment) rather than a per-vertex
- * color attribute, and none of the ghost's per-frame screen-offset / move flags
- * or the bulk layer's reference / dim / highlight / depth-gradient machinery.
- * Positions are anchor-relative mercator (the `mercator.ts` precision trick), so
- * a mid-measurement ZOOM re-projects correctly with no rebuild.
- *
- * The round-cap capsule extrusion + edge-feather math is the same as `shaders.ts`
- * (adapted from MapLibre GL JS line shaders, BSD-3-Clause; see that file), which
- * is why the tint's round caps line up exactly with the stock layer's
- * `line-cap: round`. All px are DEVICE pixels; `u_viewport` is
- * `[drawingBufferWidth, drawingBufferHeight]`.
+ * Positions are anchor-relative mercator (see `mercator.ts`), so a zoom needs
+ * no rebuild. The capsule extrusion and edge feather match `shaders.ts`
+ * (adapted from MapLibre GL JS line shaders, BSD-3-Clause; see that file). All
+ * px are DEVICE pixels; `u_viewport` is `[drawingBufferWidth, drawingBufferHeight]`.
  */
 
 export const MEASURE_LINE_VERTEX_SRC = `#version 300 es
@@ -30,6 +20,8 @@ in vec2 a_pos_a;
 in vec2 a_pos_b;
 in float a_endpoint;
 in float a_side;
+in vec2 a_from_a;
+out vec2 v_from_a;
 out float v_perp;
 out float v_along;
 out float v_len;
@@ -56,6 +48,7 @@ void main() {
   v_perp = a_side * outset;
   v_along = ((a_endpoint < 0.5) ? 0.0 : segLen) + capSign * outset;
   v_len = segLen;
+  v_from_a = a_from_a;
 }`;
 
 export const MEASURE_LINE_FRAGMENT_SRC = `#version 300 es
@@ -63,6 +56,9 @@ precision highp float;
 uniform float u_half_width;
 uniform float u_aa;
 uniform vec4 u_color;
+// Band length in meters; 0 draws the whole path.
+uniform float u_band;
+in vec2 v_from_a;
 in float v_perp;
 in float v_along;
 in float v_len;
@@ -74,6 +70,18 @@ void main() {
   float alongClamp = clamp(v_along, 0.0, v_len);
   float dist = length(vec2(v_along - alongClamp, v_perp));
   float alpha = clamp(min(dist + u_aa, outset - dist) / u_aa, 0.0, 1.0);
+  if (u_band > 0.0) {
+    // Keep only the hollow bands: every second one, the first being solid.
+    float len = max(v_len, 0.0001);
+    float metersPerPx = max((v_from_a.y - v_from_a.x) / len, 0.000001);
+    // Count on through the round cap, so it matches the shot it overlaps.
+    float fromA = v_from_a.x + v_along * metersPerPx;
+    float toCenter = abs(mod(fromA - 0.5 * u_band, 2.0 * u_band) - u_band);
+    float insidePx = (0.5 * u_band - toCenter) / metersPerPx;
+    alpha *= clamp(insidePx / u_aa + 0.5, 0.0, 1.0);
+    // A steep shot is short on the plan: once its bands would blur, stay solid.
+    alpha *= smoothstep(1.5, 3.0, u_band / metersPerPx / u_aa);
+  }
   float a = u_color.a * alpha;
   fragColor = vec4(u_color.rgb * a, a);
 }`;

@@ -178,9 +178,9 @@ export type MeasureEndpoint =
 export interface MeasureAlongLine {
   /** Shortest along-cave-line distance, or null when the endpoints are disconnected. */
   alongLine: number | null;
-  /** Shots traversed on the path (for tinting). */
+  /** Stretches of shot on the path, in order from the first point. */
   pathShots: PathShot[];
-  /** Stations traversed on the path (tinted alongside the shots). */
+  /** Stations traversed on the path. */
   pathStations: StationRef[];
 }
 

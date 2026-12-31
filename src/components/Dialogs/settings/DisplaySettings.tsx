@@ -22,7 +22,7 @@ import {
 /**
  * Display settings category content.
  * Maps to config.display + config.line_colors: grid settings, font
- * settings, measure-path colour, palette. The depth / distance colour palette
+ * settings, palette. The depth / distance colour palette
  * is not here: it lives on the map legend's cog (`[map_palette]`).
  */
 export function DisplaySettings({
@@ -96,10 +96,6 @@ export function DisplaySettings({
     (n) => ({ display: { ...config.display, font_size: n } }), parseIntRadix10);
   const handleFontColorChange = createSelectHandler(onChange,
     (v) => ({ display: { ...config.display, font_color: v } }));
-
-  // --- Measure tool (#26) ---
-  const handleMeasurePathColorChange = createSelectHandler(onChange,
-    (v) => ({ display: { ...config.display, measure_path_color: v } }));
 
   return (
     <div
@@ -215,26 +211,6 @@ export function DisplaySettings({
             className="w-12 h-8 rounded border border-border cursor-pointer"
             aria-label={t('settings.display.font.color.aria')}
             data-testid="input-font-color"
-          />
-        </SettingRow>
-      </SettingsSection>
-
-      <SettingsSection title={t('settings.display.sections.measure')} data-testid="section-measure">
-        <SettingRow
-          label={t('settings.display.measurePathColor.label')}
-          helpText={t('settings.display.measurePathColor.help')}
-          isChanged={isFieldChanged(changedFields, 'display.measure_path_color')}
-          data-testid="setting-measure-path-color"
-          onReset={() => onChange({ display: { ...config.display, measure_path_color: displayDefaults.measure_path_color } })}
-          isDefault={config.display.measure_path_color === displayDefaults.measure_path_color}
-        >
-          <input
-            type="color"
-            value={config.display.measure_path_color}
-            onChange={(e) => handleMeasurePathColorChange(e.target.value)}
-            className="w-12 h-8 rounded border border-border cursor-pointer"
-            aria-label={t('settings.display.measurePathColor.aria')}
-            data-testid="input-measure-path-color"
           />
         </SettingRow>
       </SettingsSection>

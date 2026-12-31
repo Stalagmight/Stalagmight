@@ -110,7 +110,6 @@ grid_color = "#333366"              # Grid overlay line color
 grid_spacing = 10.0                 # Grid spacing in meters
 font_size = 12                      # Map label font size
 font_color = "#f5f5f5"              # Map label color
-measure_path_color = "#22d3ee"      # Along-line tint for the measure tool's path
 
 [section_colors]
 # Colors handed to new lines, in order; wraps around when all are used.

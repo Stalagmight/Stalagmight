@@ -96,7 +96,6 @@ impl Default for DisplayConfig {
             grid_spacing: 10.0,
             font_size: 12,
             font_color: "#f5f5f5".to_string(),
-            measure_path_color: "#22d3ee".to_string(),
         }
     }
 }

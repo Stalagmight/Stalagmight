@@ -75,9 +75,6 @@ function baseDeps(data: ReturnType<typeof fixture>, idleActive: boolean): Intera
     cachedSurveyData: data,
     visibleKinds: { jump: true, reference: true },
     parseFeatureId: () => null,
-    measuredPathIds: null,
-    measuredPathStationIds: null,
-    measureTintColor: '#ffffff',
     isLineAnchored: () => false,
     isPlanIdleActive: idleActive,
     displayColorContext: {

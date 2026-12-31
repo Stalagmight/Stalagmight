@@ -23,9 +23,6 @@ export interface InteractOverlayDeps {
   cachedSurveyData: SurveyData | null;
   visibleKinds: VisibleKinds;
   parseFeatureId: (id: string | null) => number | null;
-  measuredPathIds: Set<number> | null;
-  measuredPathStationIds: Set<number> | null;
-  measureTintColor: string;
   isLineAnchored: (lineId: number) => boolean;
   isPlanIdleActive: boolean;
   displayColorContext: DisplayColorContext;
@@ -42,10 +39,8 @@ export interface InteractOverlayDeps {
 
 /**
  * One interact-overlay feature for a shot ("lineId:shotId"), drawn at
- * `width`. Kind `shotMeasured` (measure tint, round caps, above the tint
- * layer) when the shot is on the measured path, else `shot` (its exact bulk
- * color; the ramp expressions take over in distance/gas modes via the
- * carried dist/gasReach values).
+ * `width` in its exact bulk color; the ramp expressions take over in
+ * distance/gas modes via the carried dist/gasReach values.
  */
 export function shotOverlayFeature(
   deps: InteractOverlayDeps,
@@ -63,27 +58,24 @@ export function shotOverlayFeature(
   if (geo.isReference && !isKindVisible(geo.kindFlags, deps.visibleKinds)) return null;
 
   const fid = deps.parseFeatureId(idStr);
-  const measured = fid !== null && deps.measuredPathIds?.has(fid);
   const line = deps.geoIndex.line(lineId);
   // Plan-mode idle tint (#395 revision): a hovered/selected shot must not flash
   // its line color while there is no gas field yet - it paints the SAME flat
   // far color + dim alpha the bulk geometry does.
   const idleActive = deps.isPlanIdleActive;
   const overlayOwnsColor = deps.distanceMode || deps.gasReachMode;
-  const color = measured
-    ? deps.measureTintColor
-    : idleActive
-      ? GAS_FAR
-      : !overlayOwnsColor &&
-          deps.displayColorContext.commentTint &&
-          deps.cachedSurveyData.shotComments.get(geo.globalIdx)
-        ? commentColorForKey(`${lineId}:s${shotId}`)
-        : resolveShotDisplayColor(
-            deps.cachedSurveyData,
-            line?.color ?? deps.themeColors.stationDefault,
-            geo.globalIdx,
-            deps.displayColorContext,
-          );
+  const color = idleActive
+    ? GAS_FAR
+    : !overlayOwnsColor &&
+        deps.displayColorContext.commentTint &&
+        deps.cachedSurveyData.shotComments.get(geo.globalIdx)
+      ? commentColorForKey(`${lineId}:s${shotId}`)
+      : resolveShotDisplayColor(
+          deps.cachedSurveyData,
+          line?.color ?? deps.themeColors.stationDefault,
+          geo.globalIdx,
+          deps.displayColorContext,
+        );
   // Per-kind, from the same table the shader is generated from (#27):
   // `geo.isReference` is "any virtual kind", so a flat 0.5 here drew a
   // hovered/selected reference tie brighter than its own base geometry.
@@ -98,7 +90,7 @@ export function shotOverlayFeature(
       ? Math.min(GAS_DIM_ALPHA, SHOT_ALPHA_BY_KIND[overlayKind])
       : SHOT_ALPHA_BY_KIND[overlayKind];
   const properties: Record<string, unknown> = {
-    kind: measured ? 'shotMeasured' : 'shot',
+    kind: 'shot',
     color,
     width,
     opacity,
@@ -150,29 +142,26 @@ export function stationOverlayFeature(
   const fid = deps.parseFeatureId(idStr);
   const line = deps.geoIndex.line(ref.line_id);
   const ctx = deps.displayColorContext;
-  const measured = fid !== null && deps.measuredPathStationIds?.has(fid);
   // Plan-mode idle tint (#395 revision): see shotOverlayFeature - same flat far
   // color + dim alpha instead of line color while there is no gas field yet.
   const idleActive = deps.isPlanIdleActive;
   const overlayOwnsColor = deps.distanceMode || deps.gasReachMode;
-  const color = measured
-    ? deps.measureTintColor
-    : idleActive
-      ? GAS_FAR
-      : !overlayOwnsColor && ctx.commentTint && deps.cachedSurveyData.stationComments.get(g)
-        ? commentColorForKey(
-            commentOwnerKeyForStation(
-              deps.cachedSurveyData,
-              g,
-              canonicalStationCommentReps(deps.cachedSurveyData),
-            ),
-          )
-        : resolveStationDisplayColor(
+  const color = idleActive
+    ? GAS_FAR
+    : !overlayOwnsColor && ctx.commentTint && deps.cachedSurveyData.stationComments.get(g)
+      ? commentColorForKey(
+          commentOwnerKeyForStation(
             deps.cachedSurveyData,
-            line?.color ?? deps.themeColors.stationDefault,
             g,
-            ctx,
-          );
+            canonicalStationCommentReps(deps.cachedSurveyData),
+          ),
+        )
+      : resolveStationDisplayColor(
+          deps.cachedSurveyData,
+          line?.color ?? deps.themeColors.stationDefault,
+          g,
+          ctx,
+        );
   const properties: Record<string, unknown> = {
     kind: 'station',
     color,

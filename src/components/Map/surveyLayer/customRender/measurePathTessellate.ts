@@ -1,33 +1,38 @@
 /**
- * Measured-path -> WebGL vertex buffers for the dedicated MEASURE-PATH custom
- * layer (#26, stage 2a). Pure (no GL, no DOM): unit-testable in the `node`
- * vitest env, a small sibling of `tessellate.ts` / `ghostTessellate.ts`.
+ * Path -> WebGL vertex buffers for the ruler and the focus halo. Pure (no GL,
+ * no DOM), so it is unit-testable in the `node` vitest env.
  *
- * The measured along-cave-line path (the ruler result) is a set of measured
- * shots (2-point lines) and measured stations (points). Both are tessellated
- * ONCE here into round-cap capsule + disc buffers, reusing `tessellate.ts`'s
- * exact vertex-layout templates (`LINE_EP` / `LINE_SIDE` / `CIRCLE_CX` /
- * `CIRCLE_CY`) so the measure-path shaders (`measurePathShaders.ts`) draw with
- * the same extrusion the bulk layer and stock `line-cap: round` use.
- *
- * Unlike the ghost, there is no color attribute and no move flag: the whole path
- * is one tint, carried as a shader UNIFORM, so these buffers hold ONLY geometry
- * (anchor-relative mercator positions + the extrusion templates). Positions are
- * anchor-relative (the `mercator.ts` precision trick): the caller folds the
- * anchor back into the per-frame matrix, so a mid-measurement zoom stays exact.
+ * Segments and points become round-cap capsules and discs with the vertex
+ * layout of `tessellate.ts`. The buffers hold only geometry; colors and sizes
+ * are uniforms. Positions are anchor-relative (see `mercator.ts`): the caller
+ * folds the anchor into the per-frame matrix, so a zoom stays exact.
  */
 import { lngLatToMercator } from '../mercatorCoords';
 import { LINE_EP, LINE_SIDE, CIRCLE_CX, CIRCLE_CY } from './tessellate';
 
-/** A measured shot: its two map-coord endpoints. */
+/** A stretch of shot: its two map-coord endpoints. */
 export interface MeasureSegment {
   a: [number, number];
   b: [number, number];
 }
 
-/** A measured station: its map-coord center. */
+/** A disc: its map-coord center. */
 export interface MeasurePoint {
   center: [number, number];
+}
+
+/** `size` floats per item, repeated for each of its four vertices. */
+export function perVertex<T>(
+  items: readonly T[],
+  size: number,
+  read: (item: T) => readonly number[],
+): Float32Array {
+  const out = new Float32Array(items.length * 4 * size);
+  items.forEach((item, i) => {
+    const values = read(item);
+    for (let v = 0; v < 4; v++) out.set(values, (i * 4 + v) * size);
+  });
+  return out;
 }
 
 /** GPU-ready capsule buffers for the measured shots. */

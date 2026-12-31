@@ -20,7 +20,7 @@
  */
 import type { GpsOrigin } from '../../../../types/config';
 import type { SurveyData } from '../../../../types/survey-data';
-import { metersToMapCoords } from '../../../../utils/coordinates';
+import { METERS_PER_DEGREE, metersToMapCoords } from '../../../../utils/coordinates';
 import { lngLatToMercator } from '../mercatorCoords';
 
 /** A 4x4 matrix in OpenGL column-major order (16 elements). */
@@ -63,6 +63,22 @@ export function composeAnchorMatrix(mvp: Mat4, anchorX: number, anchorY: number)
   ]);
   const composed = mat4Multiply(mvp, translate);
   return Float32Array.from(composed);
+}
+
+/**
+ * Drawing-buffer pixels per meter on the ground at the anchor, for a matrix
+ * from {@link composeAnchorMatrix}. Mercator stretches with latitude, which
+ * `anchorY` gives.
+ */
+export function pixelsPerMeter(
+  matrix: Mat4,
+  viewport: readonly [number, number],
+  anchorY: number,
+): number {
+  const pxPerMercator =
+    Math.hypot(matrix[0]! * viewport[0], matrix[1]! * viewport[1]) / 2 / matrix[15]!;
+  const mercatorPerMeter = Math.cosh(Math.PI * (1 - 2 * anchorY)) / (360 * METERS_PER_DEGREE);
+  return pxPerMercator * mercatorPerMeter;
 }
 
 /**

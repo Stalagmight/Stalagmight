@@ -122,12 +122,12 @@ const clickEvent = { originalEvent: new MouseEvent('click') } as unknown as MapM
 
 const RESULT_A: AlongLineResult = {
   along_line: 111,
-  path_shots: [{ line_id: 1, shot_id: 1 }],
+  path_shots: [{ line_id: 1, shot_id: 1, t_start: 0, t_end: 1, from_a_start: 0, from_a_end: 5 }],
   path_stations: [{ line_id: 1, station_index: 1 }],
 };
 const RESULT_B: AlongLineResult = {
   along_line: 222,
-  path_shots: [{ line_id: 1, shot_id: 2 }],
+  path_shots: [{ line_id: 1, shot_id: 2, t_start: 0, t_end: 1, from_a_start: 0, from_a_end: 5 }],
   path_stations: [{ line_id: 1, station_index: 2 }],
 };
 

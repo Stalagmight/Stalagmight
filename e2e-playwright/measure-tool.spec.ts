@@ -10,8 +10,8 @@ import {
 
 /**
  * E2E for the dual-distance ruler/measure tool (#26): direct + along-cave-line
- * distance, shot tinting, and reset behavior. The mock returns a deterministic
- * along-line distance (12.34) and tints the first shots of the line.
+ * distance, the drawn path and its band length, and reset behavior. The mock returns a deterministic
+ * along-line distance (12.34) and a path over the first shots of the line.
  */
 
 async function createProject(page: Page, name: string): Promise<void> {
@@ -46,8 +46,8 @@ async function activeTool(page: Page): Promise<string | undefined> {
   });
 }
 
-// The measured-path tint is drawn by a custom WebGL layer (no MapLibre
-// feature-state and no vector-tile source to query), so "is the path tinted" is
+// The ruler path is drawn by a custom WebGL layer (no MapLibre
+// feature-state and no vector-tile source to query), so "is the path drawn" is
 // answered by how many segments/discs the layer was given.
 async function countMeasuredShots(page: Page): Promise<number> {
   return (await getMeasuredPathCounts(page)).shots;
@@ -67,7 +67,7 @@ async function clickStation(page: Page, index: number): Promise<void> {
   await page.mouse.click(box.x + target.x, box.y + target.y);
 }
 
-test.describe('Measure tool - dual distance + tint (#26)', () => {
+test.describe('Measure tool - dual distance + path (#26)', () => {
   test.beforeEach(async ({ page }) => {
     await setupTauriMocks(page);
     await page.goto('/');
@@ -90,20 +90,47 @@ test.describe('Measure tool - dual distance + tint (#26)', () => {
     await expect(page.locator('[data-testid="measure-depth-diff"]')).toContainText('m');
   });
 
-  test('tints the path shots and stations, and clears them on Escape', async ({ page }) => {
+  test('draws the path with a ring at each end, and clears them on Escape', async ({ page }) => {
     await clickStation(page, 0);
     await clickStation(page, 1);
     await expect(page.locator('[data-testid="measure-along-line"]')).toContainText('12.3');
 
-    // Both at least one shot AND at least one station are tinted (#26) - the
-    // shots side regressed once (only stations tinted), so assert both.
+    // Assert both: the shots side regressed once while the ends still drew.
     await expect.poll(() => countMeasuredShots(page)).toBeGreaterThan(0);
-    await expect.poll(() => countMeasuredStations(page)).toBeGreaterThan(0);
+    await expect.poll(() => countMeasuredStations(page)).toBe(2);
+
+    // Plan mode draws its route on the same shots; it must not hide the bands.
+    const order = await page.evaluate(() =>
+      (window as unknown as { __stalagmight_map__: { getLayersOrder(): string[] } }).__stalagmight_map__.getLayersOrder(),
+    );
+    expect(order).toContain('survey-gas-route');
+    expect(order.indexOf('survey-measure-path-custom')).toBeGreaterThan(order.indexOf('survey-gas-route'));
 
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-testid="measure-readout"]')).toHaveCount(0);
     await expect.poll(() => countMeasuredShots(page)).toBe(0);
     await expect.poll(() => countMeasuredStations(page)).toBe(0);
+  });
+
+  test('names the band length on screen and follows the zoom', async ({ page }) => {
+    await clickStation(page, 0);
+    await clickStation(page, 1);
+    const band = page.locator('[data-testid="measure-band"]');
+    await expect(band).toHaveText(/^\d+m$/);
+    const before = parseInt((await band.textContent())!, 10);
+
+    // Zoomed out four levels a meter is 16 times shorter, so the band must grow.
+    await page.evaluate(() => {
+      const map = (window as unknown as { __stalagmight_map__: { getZoom(): number; jumpTo(o: { zoom: number }): void } })
+        .__stalagmight_map__;
+      map.jumpTo({ zoom: map.getZoom() - 4 });
+    });
+    await expect
+      .poll(async () => parseInt((await band.textContent())!, 10))
+      .toBeGreaterThanOrEqual(before * 5);
+
+    await page.keyboard.press('Escape');
+    await expect(band).toHaveCount(0);
   });
 
   test('readout persists past the old 5-second auto-clear', async ({ page }) => {
@@ -114,7 +141,7 @@ test.describe('Measure tool - dual distance + tint (#26)', () => {
     await expect(page.locator('[data-testid="measure-readout"]')).toBeVisible();
   });
 
-  test('switching to another tool resets the measurement + tint', async ({ page }) => {
+  test('switching to another tool resets the measurement + path', async ({ page }) => {
     await clickStation(page, 0);
     await clickStation(page, 1);
     await expect(page.locator('[data-testid="measure-readout"]')).toBeVisible();

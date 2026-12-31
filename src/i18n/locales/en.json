@@ -458,8 +458,7 @@
         "interface": "Interface",
         "grid": "Grid",
         "font": "Font",
-        "sectionColors": "Line Colors",
-        "measure": "Measure tool"
+        "sectionColors": "Line Colors"
       },
       "uiScale": {
         "label": "UI scale",
@@ -496,11 +495,6 @@
         "label": "Color palette",
         "help": "Colors assigned to new lines (click to change)",
         "aria": "Line color {{index}}"
-      },
-      "measurePathColor": {
-        "label": "Path highlight color",
-        "help": "Color used to tint the shots and stations on the ruler's chosen path",
-        "aria": "Measure path highlight color"
       },
       "validation": {
         "fontSize": "Font size must be between 8 and 32"
@@ -3954,6 +3948,7 @@
       "distance": "Distance",
       "direct": "Direct",
       "alongLine": "Along line",
+      "band": "Band",
       "noPath": "No connected path",
       "depthDiff": "Depth diff"
     },

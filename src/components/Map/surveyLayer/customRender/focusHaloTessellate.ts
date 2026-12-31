@@ -6,6 +6,7 @@
  */
 import {
   buildMeasurePathBuffers,
+  perVertex,
   type MeasureCircleBuffers,
   type MeasureLineBuffers,
   type MeasurePoint,
@@ -81,18 +82,7 @@ export interface FocusHaloBuffers {
   ranges: HaloRange[];
 }
 
-const VERTS = 4;
 const INDICES = 6;
-
-/** `size` floats per item, repeated for each of its vertices. */
-function perVertex<T>(items: readonly T[], size: number, read: (item: T) => readonly number[]): Float32Array {
-  const out = new Float32Array(items.length * VERTS * size);
-  items.forEach((item, i) => {
-    const values = read(item);
-    for (let v = 0; v < VERTS; v++) out.set(values, (i * VERTS + v) * size);
-  });
-  return out;
-}
 
 export function buildFocusHaloBuffers(groups: readonly HaloGroup[]): FocusHaloBuffers {
   const segments = groups.flatMap((g) => g.segments);

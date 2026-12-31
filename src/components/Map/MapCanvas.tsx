@@ -47,7 +47,6 @@ import { getErrorMessage, invokeIpc } from '../../utils/ipc';
 import { buildDistanceFeatureState, overlayApplyAction } from '../../utils/distanceGradient';
 import { buildGasReachFeatureState } from '../../utils/gasReach';
 import { segmentColor, routeLegSegmentIndices } from '../../utils/segmentColors';
-import { buildMeasuredPathIds, buildMeasuredStationIds, MEASURE_TINT } from '../../utils/measurePath';
 import { computeImmovableStationKeys } from '../../utils/immovableStations';
 import { installMapE2eHooks } from '../../dev/mapE2eHooks';
 import { getBounds, getBoundsFromStationCoords, metersToMapCoords, mapCoordsToMeters } from '../../utils/coordinates';
@@ -351,6 +350,8 @@ function MapCanvas() {
   const [placementCursor, setPlacementCursor] = useState<{ x: number; y: number } | null>(null);
   // Current map scale in pixels per meter (for to-scale placement preview)
   const [pixelsPerMeter, setPixelsPerMeter] = useState(1);
+  // Meters per band of the ruler's scale bar, as drawn; null while no path is.
+  const [rulerBand, setRulerBand] = useState<number | null>(null);
   // RAF batching for snap-to-station checks (prevents event queue buildup on mousemove)
   const snapRafId = useRef<number | null>(null);
   const pendingSnapPosition = useRef<{ x: number; y: number } | null>(null);
@@ -1766,6 +1767,7 @@ function MapCanvas() {
     map.current.on('load', () => {
       if (!map.current) return;
       surveyLayerRef.current = new SurveyLayer(map.current, toolCallbacks);
+      surveyLayerRef.current.onRulerBand = setRulerBand;
       // Set initial tool immediately after creating SurveyLayer
       surveyLayerRef.current.setActiveTool(useUIStore.getState().activeTool);
       setMapLoaded(true);
@@ -1869,7 +1871,7 @@ function MapCanvas() {
     };
   }, [mapLoaded]);
 
-  // Map E2E hooks (drawn geometry, measured-path tint, drag-ghost offset, the
+  // Map E2E hooks (drawn geometry, ruler path, drag-ghost offset, the
   // active meters transform). The custom renderer makes MapLibre's feature/paint
   // queries useless to tests, so these expose what is actually drawn - see
   // src/dev/mapE2eHooks.ts for the full rationale.
@@ -2138,24 +2140,17 @@ function MapCanvas() {
     }
   }, [showGasPlan, gasReachField, project, mapLoaded, surveyLayerRef]);
 
-  // Tint the measured along-line path's shots AND stations (#26) in the
-  // user-configured color. Keyed on the along-line result so it applies when the
-  // IPC resolves and clears on reset (clearMeasure nulls measureAlongLine).
-  const measurePathColor = config?.display.measure_path_color ?? MEASURE_TINT;
+  // Draw the ruler's along-line path. Keyed on the along-line result so it appears
+  // when the IPC resolves and clears on reset (clearMeasure nulls measureAlongLine).
   useEffect(() => {
     if (!surveyLayerRef.current || !mapLoaded) return;
-    // Only tint while a completed measurement exists. Gating on measureEnd (not
-    // measureAlongLine alone) means a late along-line response that lands after a
-    // reset can't repaint a stale path with no active measurement (#26).
+    // Gating on measureEnd (not measureAlongLine alone) means a late response that
+    // lands after a reset can't draw a stale path with no active measurement.
     const alongLine = measureEnd ? measureAlongLine : null;
-    const shotIds = alongLine ? buildMeasuredPathIds(alongLine.pathShots) : null;
-    const stationIds = alongLine ? buildMeasuredStationIds(alongLine.pathStations) : null;
     surveyLayerRef.current.setMeasuredPath(
-      shotIds && shotIds.size > 0 ? shotIds : null,
-      stationIds && stationIds.size > 0 ? stationIds : null,
-      measurePathColor,
+      alongLine ? { shots: alongLine.pathShots, stations: alongLine.pathStations } : null,
     );
-  }, [measureAlongLine, measureEnd, mapLoaded, measurePathColor]);
+  }, [measureAlongLine, measureEnd, mapLoaded]);
 
   // Distance-gradient origin marker (#34): a ring on the chosen origin station.
   // A MapLibre Marker so it auto-tracks the camera and shows even when the
@@ -3977,7 +3972,7 @@ function MapCanvas() {
           until a reset action (next click, Escape, tool switch, …). */}
       {measureEnd && measureDirect && !placementMode && (
         <div
-          className="absolute top-2 left-1/2 -translate-x-1/2 bg-panel border border-border rounded px-3 py-2 text-sm"
+          className="absolute top-2 left-1/2 -translate-x-1/2 w-max max-w-[calc(100%-7rem)] bg-panel border border-border rounded px-3 py-2 text-sm"
           data-testid="measure-readout"
         >
           <span className="font-medium">{t('map.measure.direct')}:</span>{' '}
@@ -3995,6 +3990,15 @@ function MapCanvas() {
                   ? `${formatFixed(measureAlongLine.alongLine, undefined, precision.length)}${t('common.units.meters')}`
                   : t('map.measure.noPath')}
           </span>
+          {rulerBand !== null && (
+            <>
+              <span className="mx-2">|</span>
+              <span className="font-medium">{t('map.measure.band')}:</span>{' '}
+              <span data-testid="measure-band">
+                {rulerBand}{t('common.units.meters')}
+              </span>
+            </>
+          )}
           <span className="mx-2">|</span>
           <span className="font-medium">{t('map.measure.depthDiff')}:</span>{' '}
           <span data-testid="measure-depth-diff">

@@ -226,7 +226,7 @@ engine's *input tuple*, never the derived field, so a loaded plan cannot show a 
 overlay. A plan pins a station by its neighbour shots plus its Station ID
 (`core/state/dive_plan.rs`). -> [gas-planning.md](gas-planning.md)
 
-**Survey rendering.** Shots, stations, labels, gradients and the measured-path tint are
+**Survey rendering.** Shots, stations, labels, gradients and the ruler path are
 drawn by a custom WebGL layer (`src/components/Map/surveyLayer/customRender/`), which is
 the *sole* survey renderer: the stock bulk layers were deleted, so there is no fallback -
 an unrecoverable GL failure removes the dead layer and surfaces an error. Hit-testing does
