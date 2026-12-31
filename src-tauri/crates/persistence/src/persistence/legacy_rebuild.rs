@@ -19,10 +19,7 @@ use stalagmight_legacy::models::MAX_LINE_ID;
 
 use super::legacy_gaps::cut_at_missing_shots;
 use super::recovery::RefusedSchemaObject;
-use super::schema_verdict::{bound, SchemaVerdict};
-
-/// No survey value comes near this; the undo history, which does, is not read.
-const MAX_VALUE_BYTES: i32 = 16 * 1024 * 1024;
+use super::schema_verdict::{bound, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
 
 /// How long the whole read may take.
 const DEADLINE: Duration = Duration::from_mins(5);
@@ -595,7 +592,7 @@ fn open_damaged(path: &Path, whole_schema: bool) -> Result<Connection, RebuildEr
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    bound(&mut conn, MAX_VALUE_BYTES, DEADLINE)?;
+    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, DEADLINE)?;
     if whole_schema {
         return match SchemaVerdict::of(&conn) {
             SchemaVerdict::Clean => Ok(conn),

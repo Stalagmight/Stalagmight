@@ -96,3 +96,57 @@ describe('loadProject NEWER_SCHEMA (#649)', () => {
     expect(useUIStore.getState().activeDialog).toBeNull();
   });
 });
+
+describe('project load refusals', () => {
+  const cases = [
+    { code: 'TOO_LARGE', title: 'Project file is too large', message: 'The file exceeds 256 MiB.' },
+    { code: 'TOO_COMPLEX', title: "Project exceeds this version's limits", message: 'The file holds more than 100000 lines.' },
+    { code: 'UNSUPPORTED_CONVENTIONS', title: 'Unsupported survey conventions', message: 'Length in feet is unsupported.' },
+  ];
+
+  it.each(cases)('explains $code without offering repair or a bug report', async ({ code, title, message }) => {
+    loadBinaryMock.mockRejectedValue(JSON.stringify({ code, message, details: REFUSAL.details }));
+    const open = vi.spyOn(useUIStore.getState(), 'openDialog');
+    try {
+      const result = await useProjectStore.getState().loadProject(REFUSAL.details);
+
+      expect(result.success).toBe(false);
+      expect(open).toHaveBeenCalledExactlyOnceWith('error', {
+        title,
+        message: expect.stringContaining(message),
+        hideReportHint: true,
+      });
+      expect(useUIStore.getState().activeDialog).toBe('error');
+      expect(useProjectStore.getState().loading.isLoading).toBe(false);
+      expect(useProjectStore.getState().loading.error).toBeUndefined();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it.each(cases)('ignores a superseded $code refusal', async ({ code, message }) => {
+    loadBinaryMock.mockImplementation(async () => {
+      useProjectStore.setState(s => ({ loading: { ...s.loading, clientOpId: s.loading.clientOpId + 1 } }));
+      throw { code, message, details: REFUSAL.details };
+    });
+
+    await useProjectStore.getState().loadProject(REFUSAL.details);
+    expect(useUIStore.getState().activeDialog).toBeNull();
+    expect(useProjectStore.getState().loading.isLoading).toBe(true);
+  });
+
+  it.each(['CANNOT_CONVERT', 'UNSAFE_FILE', 'TIMEOUT', 'IO'])('keeps %s in the loading panel', async code => {
+    const error = { message: 'Could not open this file.', details: REFUSAL.details };
+    loadBinaryMock.mockRejectedValue({ code, ...error });
+    await useProjectStore.getState().loadProject(REFUSAL.details);
+    expect(useUIStore.getState().activeDialog).toBeNull();
+    expect(useProjectStore.getState().loading.error).toEqual(error);
+  });
+
+  it('still offers recovery for a corrupt file', async () => {
+    loadBinaryMock.mockRejectedValue({ code: 'CORRUPT', message: 'Truncated JSON', details: REFUSAL.details });
+    await useProjectStore.getState().loadProject(REFUSAL.details);
+    expect(useUIStore.getState().activeDialog).toBe('corruption-recovery');
+    expect(useUIStore.getState().dialogData.corruptPath).toBe(REFUSAL.details);
+  });
+});

@@ -25,6 +25,11 @@ pub struct PrivateCopy {
 impl PrivateCopy {
     /// Copy the file at `source`. The error says why in words.
     pub fn of(source: &Path) -> Result<Self, String> {
+        Self::of_bounded(source, MAX_PROJECT_FILE_BYTES)
+    }
+
+    /// The main file and its sidecars share the caller's byte budget.
+    pub(super) fn of_bounded(source: &Path, max_bytes: u64) -> Result<Self, String> {
         let dir = tempfile::Builder::new()
             .prefix("stalx-recovery-")
             .tempdir()
@@ -33,18 +38,18 @@ impl PrivateCopy {
         let copied = std::fs::File::open(source)
             .and_then(|from| {
                 let mut to = std::fs::File::create(&copy)?;
-                std::io::copy(&mut from.take(MAX_PROJECT_FILE_BYTES + 1), &mut to)
+                std::io::copy(&mut from.take(max_bytes.saturating_add(1)), &mut to)
             })
             .map_err(|e| format!("could not copy the file: {e}"))?;
-        if copied > MAX_PROJECT_FILE_BYTES {
+        if copied > max_bytes {
             return Err(format!(
                 "it is larger than {} MiB, the most Stalagmight reads",
-                MAX_PROJECT_FILE_BYTES / (1024 * 1024)
+                max_bytes / (1024 * 1024)
             ));
         }
-        copy_sidecars(source, &copy, copied, MAX_PROJECT_FILE_BYTES)?;
+        copy_sidecars(source, &copy, copied, max_bytes)?;
         let print = |path: &Path| {
-            Fingerprint::hash_file(path, MAX_PROJECT_FILE_BYTES)
+            Fingerprint::hash_file(path, max_bytes)
                 .map_err(|e| format!("could not read the copy: {e}"))
         };
         let main = print(&copy)?;

@@ -13,19 +13,26 @@
 //! the state layer that owns the domain (`core::state::dive_plan`).
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use std::io::Read as _;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::legacy_copy::{is_absent, PrivateCopy};
 use super::legacy_settle;
 use super::recovery::RefusedSchemaObject;
 use super::schema_verdict::{bound, SchemaVerdict};
-use super::stalx_v2::{write_atomic, Guard};
+use super::stalx_v2::{read_capped, write_atomic, Guard};
 
 /// `.plnx` file/table schema version (distinct from the payload schema version).
 const PLNX_SCHEMA_VERSION: i32 = 1;
+
+/// A snapshot is typically a few KiB. Leave room for thousands of plans and
+/// their journal, while keeping even a full Save As copy bounded.
+pub const MAX_PLNX_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_LIST_ROWS: usize = 10_000;
+/// Enough for every plan's 200-character name in UTF-8 and two timestamps.
+const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 
 /// The store's two tables, each with the only definition any build has written.
 const PLNX_TABLES: [(&str, &str); 2] = [
@@ -82,11 +89,20 @@ impl PlnxStore {
             let vetted = Vetted::open(path)?;
             check_version(&vetted.conn, path)?;
             check_table_definitions(&vetted.conn)?;
+            check_file_size(path)?;
         }
         let mut conn = Connection::open(path).context("Failed to open dive-plan file")?;
         check_schema(&mut conn)?;
         check_version(&conn, path)?;
         check_table_definitions(&conn)?;
+        // A successful save must leave a file that can be opened again.
+        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        let pages = i64::try_from(MAX_PLNX_FILE_BYTES)?
+            .checked_div(page_size)
+            .context("Invalid dive-plan page size")?;
+        let actual: i64 =
+            conn.pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))?;
+        anyhow::ensure!(actual <= pages, "The dive-plan file is too large");
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
@@ -134,7 +150,8 @@ impl PlnxStore {
         self.conn
             .execute("VACUUM INTO ?1", [target])
             .context("Failed to copy the dive-plan file")?;
-        let bytes = std::fs::read(&staged).context("Failed to read the staged dive-plan copy")?;
+        let bytes = read_capped(&staged, MAX_PLNX_FILE_BYTES)
+            .context("Failed to read the staged dive-plan copy")?;
         write_atomic(path, &bytes, Guard::Absent).context("Failed to write the dive-plan copy")?;
         Ok(())
     }
@@ -170,6 +187,7 @@ impl PlnxStore {
             return Ok(None);
         }
         let vetted = Vetted::open(path)?;
+        check_table_definitions(&vetted.conn)?;
         match vetted.conn.query_row(
             "SELECT project_created_at FROM plnx_meta WHERE id = 1",
             [],
@@ -204,21 +222,52 @@ impl PlnxStore {
 
     /// All plans, newest activity first.
     pub fn list(&self) -> Result<Vec<PlnxMeta>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, name, created_at, updated_at
-               FROM dive_plans ORDER BY updated_at DESC, id DESC",
-        )?;
-        let rows = stmt
-            .query_map([], |r| {
-                Ok(PlnxMeta {
-                    id: r.get(0)?,
-                    name: r.get(1)?,
-                    created_at: r.get(2)?,
-                    updated_at: r.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        self.list_with_deadline(DEADLINE)
+    }
+
+    fn list_with_deadline(&self, deadline: Duration) -> Result<Vec<PlnxMeta>> {
+        let started = Instant::now();
+        // Sort only after bounding the result. ORDER BY here would have to
+        // read and sort untrusted metadata even for rows beyond the limit.
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, name, created_at, updated_at FROM dive_plans LIMIT ?1")?;
+        let mut rows = stmt.query([i64::try_from(MAX_LIST_ROWS + 1)?])?;
+        let mut remaining = MAX_LIST_BYTES;
+        let mut plans = Vec::new();
+        while let Some(row) = rows.next()? {
+            anyhow::ensure!(
+                started.elapsed() < deadline,
+                "Listing dive plans took too long"
+            );
+            anyhow::ensure!(
+                plans.len() < MAX_LIST_ROWS,
+                "Too many dive plans (limit {MAX_LIST_ROWS})"
+            );
+            let mut text = |index: usize| -> Result<String> {
+                let value = row.get_ref(index)?.as_str()?;
+                remaining = remaining
+                    .checked_sub(value.len())
+                    .context("Dive-plan metadata is too large")?;
+                Ok(value.to_owned())
+            };
+            plans.push(PlnxMeta {
+                id: row.get(0)?,
+                name: text(1)?,
+                created_at: text(2)?,
+                updated_at: text(3)?,
+            });
+        }
+        plans.sort_unstable_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| b.id.cmp(&a.id))
+        });
+        anyhow::ensure!(
+            started.elapsed() < deadline,
+            "Listing dive plans took too long"
+        );
+        Ok(plans)
     }
 
     /// One plan's full row (with snapshot), or `None` if `id` is unknown.
@@ -253,11 +302,19 @@ impl PlnxStore {
         schema_version: i32,
         snapshot_json: &str,
     ) -> Result<PlnxMeta> {
-        self.conn.execute(
+        let inserted = self.conn.execute(
             "INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
-             VALUES (?1, ?2, ?2, ?3, ?4)",
-            rusqlite::params![name, now, schema_version, snapshot_json],
+             SELECT ?1, ?2, ?2, ?3, ?4
+             WHERE NOT EXISTS (SELECT 1 FROM dive_plans LIMIT 1 OFFSET ?5)",
+            rusqlite::params![
+                name,
+                now,
+                schema_version,
+                snapshot_json,
+                i64::try_from(MAX_LIST_ROWS - 1)?
+            ],
         )?;
+        anyhow::ensure!(inserted == 1, "Too many dive plans (limit {MAX_LIST_ROWS})");
         let id = self.conn.last_insert_rowid();
         Ok(PlnxMeta {
             id,
@@ -314,13 +371,16 @@ struct Vetted {
 
 impl Vetted {
     fn open(path: &Path) -> Result<Self> {
+        check_file_size(path)?;
         // Reading a file with a journal or a WAL in place would fail, or make
         // SQLite write beside it. A copy can be settled.
         let copy = if stands_alone(path)? {
             None
         } else {
-            let copy = PrivateCopy::of(path).map_err(anyhow::Error::msg)?;
+            let copy =
+                PrivateCopy::of_bounded(path, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
             legacy_settle::settle(&copy.path())?;
+            check_file_size(&copy.path())?;
             Some(copy)
         };
         let read = copy
@@ -334,6 +394,20 @@ impl Vetted {
         check_schema(&mut conn)?;
         Ok(Self { conn, _copy: copy })
     }
+}
+
+fn check_file_size(path: &Path) -> Result<()> {
+    let metadata = std::fs::metadata(path).context("Failed to inspect dive-plan file")?;
+    anyhow::ensure!(
+        metadata.is_file(),
+        "The dive-plan file must be a regular file"
+    );
+    anyhow::ensure!(
+        metadata.len() <= MAX_PLNX_FILE_BYTES,
+        "The dive-plan file is too large (limit {} MiB)",
+        MAX_PLNX_FILE_BYTES / (1024 * 1024)
+    );
+    Ok(())
 }
 
 /// Bound what reading the file may cost, then refuse a schema that could run
@@ -392,6 +466,21 @@ fn check_table_definitions(conn: &Connection) -> Result<()> {
             }));
         }
     }
+    // Neither table needs a separate index. Even an ordinary UNIQUE index
+    // can change which plans the store accepts under an unchanged table SQL.
+    let index = conn
+        .query_row(
+            "SELECT name FROM sqlite_master WHERE type = 'index' AND sql IS NOT NULL LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?;
+    if let Some(name) = index {
+        return Err(anyhow::Error::new(RefusedSchemaObject {
+            what: "an unexpected index",
+            name,
+        }));
+    }
     Ok(())
 }
 
@@ -423,6 +512,96 @@ mod tests {
         reason = "tests build from known-valid literals; a failed unwrap should fail the test"
     )]
     use super::*;
+
+    #[test]
+    fn oversized_files_are_refused_before_sqlite_or_a_private_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.plnx");
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_PLNX_FILE_BYTES + 1)
+            .unwrap();
+        let journal = legacy_settle::sidecar_of(&path, "-journal");
+        for with_journal in [false, true] {
+            if with_journal {
+                std::fs::write(&journal, b"unchanged").unwrap();
+            }
+            for result in [
+                PlnxStore::open(&path).map(drop),
+                PlnxStore::probe_stored_project_created_at(&path).map(drop),
+            ] {
+                let error = result.unwrap_err();
+                assert!(error.to_string().contains("too large"), "{error}");
+            }
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().len(),
+                MAX_PLNX_FILE_BYTES + 1
+            );
+        }
+        assert_eq!(std::fs::read(&journal).unwrap(), b"unchanged");
+    }
+
+    #[test]
+    fn sidecars_share_the_dive_plan_file_limit() {
+        let (_dir, path) = tampered("");
+        let journal = legacy_settle::sidecar_of(&path, "-journal");
+        std::fs::File::create(&journal)
+            .unwrap()
+            .set_len(MAX_PLNX_FILE_BYTES)
+            .unwrap();
+        let error = PlnxStore::open(&path).err().unwrap();
+        assert!(error.to_string().contains("larger than"), "{error}");
+        assert_eq!(
+            std::fs::metadata(&journal).unwrap().len(),
+            MAX_PLNX_FILE_BYTES
+        );
+    }
+
+    #[test]
+    fn listing_and_saving_respect_the_row_limit() {
+        let store = PlnxStore::in_memory().unwrap();
+        store
+            .conn
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO dive_plans SELECT i, 'Plan', 'a', 'b', 1, '{}' FROM n",
+                [i64::try_from(MAX_LIST_ROWS).unwrap()],
+            )
+            .unwrap();
+        let plans = store.list().unwrap();
+        assert_eq!(plans.len(), MAX_LIST_ROWS);
+        assert_eq!(plans[0].id, i64::try_from(MAX_LIST_ROWS).unwrap());
+        assert!(store.insert("Extra", "today", 1, "{}").is_err());
+        assert_eq!(store.list().unwrap().len(), MAX_LIST_ROWS);
+        store
+            .conn
+            .execute(
+                "INSERT INTO dive_plans VALUES (NULL, 'Extra', 'a', 'b', 1, '{}')",
+                [],
+            )
+            .unwrap();
+        let error = store.list().err().unwrap();
+        assert!(error.to_string().contains("Too many dive plans"), "{error}");
+    }
+
+    #[test]
+    fn list_budget_counts_all_text_across_rows_and_stops_at_the_deadline() {
+        let store = PlnxStore::in_memory().unwrap();
+        let name = "n".repeat(MAX_LIST_BYTES / 2 - 2);
+        store.insert(&name, "a", 1, "{}").unwrap();
+        store.insert(&name, "b", 1, "{}").unwrap();
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert!(store.list_with_deadline(Duration::ZERO).is_err());
+        store
+            .conn
+            .execute("UPDATE dive_plans SET created_at = 'ab' WHERE id = 1", [])
+            .unwrap();
+        let error = store.list().err().unwrap();
+        assert!(
+            error.to_string().contains("metadata is too large"),
+            "{error}"
+        );
+    }
 
     #[test]
     fn insert_get_list_delete_round_trip() {
@@ -742,6 +921,18 @@ mod tests {
             (
                 "CREATE INDEX i ON dive_plans(length(snapshot_json));".to_owned(),
                 "an expression or partial index",
+            ),
+            (
+                "CREATE INDEX i ON dive_plans(name) WHERE schema_version = 1;".to_owned(),
+                "an expression or partial index",
+            ),
+            (
+                "CREATE UNIQUE INDEX only_one ON dive_plans(schema_version);".to_owned(),
+                "an unexpected index",
+            ),
+            (
+                "CREATE UNIQUE INDEX names ON plnx_meta(project_name);".to_owned(),
+                "an unexpected index",
             ),
         ] {
             let (dir, path) = tampered(&sql);

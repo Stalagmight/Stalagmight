@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use ts_rs::TS;
 
 use crate::core::events::EventSink;
-use crate::models::NewerSchema;
 use crate::models::SectionId;
+use crate::models::{sanitize_display_text, NewerSchema};
 use crate::persistence::RefusedSchemaObject;
 
 // ============================================================================
@@ -102,7 +102,63 @@ impl LoadError {
 
     /// Error when a file is not found.
     pub fn not_found(path: &str) -> Self {
-        Self::new("NOT_FOUND", format!("File not found: {path}"))
+        Self::new(
+            "NOT_FOUND",
+            format!("File not found: {}", clamp_quoted_error(path)),
+        )
+    }
+
+    pub fn too_large(reason: &str, path: &str) -> Self {
+        Self::with_details(
+            "TOO_LARGE",
+            format!(
+                "Stalagmight cannot open this project because {}.",
+                clamp_quoted_error(reason)
+            ),
+            path,
+        )
+    }
+
+    pub fn too_complex(reason: &str, path: &str) -> Self {
+        Self::with_details(
+            "TOO_COMPLEX",
+            format!(
+                "This project exceeds the limits of this version of Stalagmight. {}.",
+                clamp_quoted_error(reason)
+            ),
+            path,
+        )
+    }
+
+    pub fn unsupported_conventions(key: &str, found: &str, path: &str) -> Self {
+        Self::with_details(
+            "UNSUPPORTED_CONVENTIONS",
+            format!(
+                "Stalagmight cannot interpret the survey measurements safely. \
+                 This version does not support \"{}\" for \"{}\".",
+                clamp_quoted_error(found),
+                clamp_quoted_error(key)
+            ),
+            path,
+        )
+    }
+
+    pub fn timeout(path: &str) -> Self {
+        Self::with_details(
+            "TIMEOUT",
+            "Reading the project took too long. Try opening it again.",
+            path,
+        )
+    }
+
+    pub fn io(error: &std::io::Error, path: &str) -> Self {
+        use std::io::ErrorKind;
+        match error.kind() {
+            ErrorKind::NotFound => Self::not_found(path),
+            ErrorKind::PermissionDenied => Self::permission(error.to_string(), path),
+            ErrorKind::TimedOut => Self::timeout(path),
+            _ => Self::new("IO", clamp_quoted_error(&error.to_string())),
+        }
     }
 
     /// Internal error with a message.
@@ -159,8 +215,10 @@ impl LoadError {
     /// rest on the next save. `path` rides in `details`, the refusal itself in
     /// `newer_schema`, and `message` is its one English wording.
     pub fn newer_schema(newer: &NewerSchema, path: &str) -> Self {
+        let mut newer = newer.clone();
+        newer.file = clamp_quoted_error(&newer.file);
         let mut err = Self::with_details("NEWER_SCHEMA", newer.to_string(), path);
-        err.newer_schema = Some(newer.clone());
+        err.newer_schema = Some(newer);
         err
     }
 
@@ -172,12 +230,23 @@ impl LoadError {
     /// there are no format versions to name, so `newer_schema` is unset and
     /// the dialog shows `message`. `path` rides in `details`.
     pub fn newer_features(file: &str, features: &[String], path: &str) -> Self {
+        let file = clamp_quoted_error(file);
+        let mut names = String::new();
+        for feature in features {
+            if !names.is_empty() {
+                names.push_str(", ");
+            }
+            names.push_str(&clamp_quoted_error(feature));
+            if names.len() > MAX_QUOTED_ERROR_CHARS {
+                break;
+            }
+        }
         Self::with_details(
             "NEWER_SCHEMA",
             format!(
                 "\"{file}\" was saved by a newer version of Stalagmight: it uses features \
                  this version does not know ({}). Update Stalagmight to open it.",
-                features.join(", ")
+                clamp_quoted_error(&names)
             ),
             path,
         )
@@ -187,7 +256,7 @@ impl LoadError {
     /// forgot a previously-granted folder permission after an OS/app update.
     /// The `path` rides in `details` so the frontend can name the file.
     pub fn permission(message: impl Into<String>, path: &str) -> Self {
-        Self::with_details("PERMISSION", message, path)
+        Self::with_details("PERMISSION", clamp_quoted_error(&message.into()), path)
     }
 
     /// The open was refused: this file is a non-canonical copy of a SpeleoDB
@@ -198,7 +267,8 @@ impl LoadError {
             "SPELEODB_MANAGED",
             format!(
                 "\"{}\" is managed by SpeleoDB (project \"{}\")",
-                managed.path, managed.project_name
+                clamp_quoted_error(&managed.path),
+                clamp_quoted_error(&managed.project_name)
             ),
         );
         err.speleodb_managed = Some(managed);
@@ -246,8 +316,9 @@ pub const MAX_QUOTED_ERROR_CHARS: usize = 300;
 /// [`MAX_QUOTED_ERROR_CHARS`] worth of `detail`, on a char boundary, with an
 /// ellipsis when something was cut.
 pub fn clamp_quoted_error(detail: &str) -> String {
-    let mut clamped: String = detail.chars().take(MAX_QUOTED_ERROR_CHARS).collect();
-    if detail.chars().nth(MAX_QUOTED_ERROR_CHARS).is_some() {
+    let mut clamped = sanitize_display_text(detail, MAX_QUOTED_ERROR_CHARS + 1);
+    if clamped.chars().count() > MAX_QUOTED_ERROR_CHARS {
+        clamped.pop();
         clamped.push_str("...");
     }
     clamped

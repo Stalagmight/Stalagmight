@@ -47,7 +47,8 @@ use super::speleodb_cache::OpenProjectToken;
 use super::speleodb_cache_install::PreparedDownload;
 use super::AppState;
 use crate::core::loading::{
-    DisplaySettings, LoadError, LoadProjectFullResult, LoadingPhase, ProgressEmitter,
+    clamp_quoted_error, DisplaySettings, LoadError, LoadProjectFullResult, LoadingPhase,
+    ProgressEmitter,
 };
 use crate::core::{CommandResult, HistoryDropped};
 use crate::models::survey::changeset::EntryLimits;
@@ -175,33 +176,81 @@ fn path_text(path: &Path) -> String {
 }
 
 fn file_name(path: &Path) -> String {
-    path.file_name()
-        .map_or_else(|| path_text(path), |n| n.to_string_lossy().into_owned())
+    clamp_quoted_error(
+        &path
+            .file_name()
+            .unwrap_or(path.as_os_str())
+            .to_string_lossy(),
+    )
+}
+
+/// The capped readers reserve InvalidData for a size refusal, including a
+/// file that grew on the same handle. Other I/O errors retain their own code.
+pub(super) fn sniff_error(path: &Path, error: &std::io::Error) -> LoadError {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        LoadError::too_large(&error.to_string(), &path_text(path))
+    } else {
+        LoadError::io(error, &path_text(path))
+    }
 }
 
 /// The load error of a version 2 decode refusal.
-fn decode_error(path: &Path, error: &DecodeError) -> LoadError {
+pub(super) fn decode_error(path: &Path, error: &DecodeError) -> LoadError {
+    let details = path_text(path);
     match error {
+        DecodeError::TooLarge { .. } => LoadError::too_large(&error.to_string(), &details),
+        DecodeError::TooComplex { limit, max } => {
+            LoadError::too_complex(&format!("The file holds more than {max} {limit}"), &details)
+        }
+        DecodeError::TooDeep { .. } => {
+            LoadError::too_complex("The file contains too many levels of nested data", &details)
+        }
+        DecodeError::Conventions { key, found } => {
+            LoadError::unsupported_conventions(key, found, &details)
+        }
+        DecodeError::DeadlinePassed => LoadError::timeout(&details),
+        DecodeError::Legacy => LoadError::cannot_convert(&error.to_string(), &details),
         DecodeError::NewerVersion { found, supported } => LoadError::newer_schema(
             &crate::models::NewerSchema {
                 file: file_name(path),
                 found: i32::try_from(*found).unwrap_or(i32::MAX),
                 supported: i32::try_from(*supported).unwrap_or(i32::MAX),
             },
-            &path_text(path),
+            &details,
         ),
         DecodeError::Invalid { .. } => LoadError::corrupt(
-            format!("The project breaks an invariant and cannot be opened normally: {error}"),
-            &path_text(path),
+            format!(
+                "The project breaks an invariant and cannot be opened normally: {}",
+                clamp_quoted_error(&error.to_string())
+            ),
+            &details,
         ),
-        // Not damaged: a feature this build does not know may relax the rule
-        // it breaks here. The newer-version prompt, never the repair offer
-        // (review finding C-file-format-2).
+        // A feature this build does not know may relax the rule it breaks here.
         DecodeError::NewerFeatures { features, .. } => {
-            LoadError::newer_features(&file_name(path), features, &path_text(path))
+            LoadError::newer_features(&file_name(path), features, &details)
         }
-        other => LoadError::corrupt(other.to_string(), &path_text(path)),
+        DecodeError::NotStalx
+        | DecodeError::ByteOrderMark
+        | DecodeError::UnsupportedVersion { .. }
+        | DecodeError::Truncated { .. }
+        | DecodeError::Syntax { .. }
+        | DecodeError::BadValue { .. }
+        | DecodeError::Missing { .. }
+        | DecodeError::DuplicateKey { .. }
+        | DecodeError::MissingEnd
+        | DecodeError::DuplicateStation { .. } => {
+            LoadError::corrupt(clamp_quoted_error(&error.to_string()), &details)
+        }
     }
+}
+
+/// The frozen reader reports both SQLite's interrupt and its own clock
+/// checks as text. Match the terminal error, since context can quote the file.
+pub(super) fn legacy_timed_out(detail: &str) -> bool {
+    detail == "interrupted"
+        || detail.ends_with(": interrupted")
+        || detail.ends_with("interrupted: SQLite deadline exceeded")
+        || detail.ends_with("interrupted: Downloaded SQLite processing deadline exceeded")
 }
 
 /// The load error of a migration refusal.
@@ -220,35 +269,35 @@ pub(super) fn migrate_error(path: &Path, error: &MigrateError) -> LoadError {
         MigrateError::Legacy(LegacyError::RefusedSchema(refused)) => {
             LoadError::unsafe_file(refused, &path_text(path))
         }
-        MigrateError::Legacy(LegacyError::Io(e)) => {
-            if e.kind() == std::io::ErrorKind::PermissionDenied {
-                LoadError::permission(e.to_string(), &path_text(path))
-            } else {
-                LoadError::new("IO", e.to_string())
-            }
+        MigrateError::Legacy(LegacyError::Io(e)) => LoadError::io(e, &path_text(path)),
+        MigrateError::Legacy(LegacyError::Corrupt(detail)) if legacy_timed_out(detail) => {
+            LoadError::timeout(&path_text(path))
         }
-        refusal if refusal.is_conversion_refusal() => {
+        MigrateError::Legacy(LegacyError::TooLarge { .. })
+        | MigrateError::LineIdOutOfRange(_)
+        | MigrateError::DuplicateLineId(_)
+        | MigrateError::StationIdsExhausted
+        | MigrateError::Invalid(_) => {
             tracing::warn!(
-                class = refusal.class(),
+                class = error.class(),
                 purpose = "never call a healthy file corrupt",
                 "this build cannot convert a legacy project"
             );
-            LoadError::cannot_convert(&conversion_refusal_reason(refusal), &path_text(path))
+            LoadError::cannot_convert(&conversion_refusal_reason(error), &path_text(path))
         }
-        other => {
+        MigrateError::Legacy(LegacyError::Corrupt(_) | LegacyError::NotSqlite) => {
             tracing::warn!(
-                class = other.class(),
+                class = error.class(),
                 "a legacy project could not be migrated"
             );
-            let why = match other {
-                MigrateError::Legacy(LegacyError::Corrupt(why)) => why.clone(),
-                other => other.to_string(),
+            let why = match error {
+                MigrateError::Legacy(LegacyError::Corrupt(why)) => clamp_quoted_error(why),
+                _ => error.to_string(),
             };
             LoadError::corrupt(
                 format!(
-                    "\"{}\" is damaged and cannot be opened normally. Details: {}",
-                    file_name(path),
-                    crate::core::loading::clamp_quoted_error(&why)
+                    "\"{}\" is damaged and cannot be opened normally. Details: {why}",
+                    file_name(path)
                 ),
                 &path_text(path),
             )
@@ -272,13 +321,8 @@ impl AppState {
     /// Read the project file at `path` into memory (no state changes).
     pub(crate) fn read_project_file(&self, path: &Path) -> Result<Opened, LoadError> {
         let options = DecodeOptions::default();
-        let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => LoadError::not_found(&path_text(path)),
-            std::io::ErrorKind::PermissionDenied => {
-                LoadError::permission(e.to_string(), &path_text(path))
-            }
-            _ => LoadError::new("IO", e.to_string()),
-        })?;
+        let opened =
+            open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| sniff_error(path, &e))?;
         match opened {
             OpenedFile::V2 { bytes, fingerprint } => {
                 let mut decoded = decode(&bytes, &options).map_err(|e| decode_error(path, &e))?;
@@ -1118,5 +1162,161 @@ impl LoadedOutput {
             Self::Binary(result) => Ok(*result),
             Self::Wire(_) => Err(LoadError::internal("unexpected wire load output")),
         }
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "synthetic projects must encode and write successfully"
+)]
+mod tests {
+    use super::*;
+    use crate::persistence::stalx_v2::{encode, Extras, Mode};
+
+    fn project_text() -> String {
+        let project = Project::new("Survey", None);
+        String::from_utf8(encode(&project, &Extras::default(), Mode::Normal).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn decoder_size_refusals_never_offer_repair() {
+        let path = Path::new("large.stalx");
+        let text = project_text();
+        let options = DecodeOptions {
+            max_file_bytes: 10,
+            ..Default::default()
+        };
+        let error = decode(text.as_bytes(), &options).unwrap_err();
+        assert_eq!(decode_error(path, &error).code, "TOO_LARGE");
+    }
+
+    // Extending a sparse file need not allocate its full length on Unix.
+    #[cfg(unix)]
+    #[test]
+    fn oversized_files_are_refused_before_decode_or_repair() {
+        use crate::persistence::stalx_v2::MAX_V2_FILE_BYTES;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("large.stalx");
+        let state = AppState::new().unwrap();
+        std::fs::write(&path, project_text()).unwrap();
+        for cap in [MAX_V2_FILE_BYTES, MAX_PROJECT_FILE_BYTES] {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_len(cap + 1)
+                .unwrap();
+            let refusal = state.read_project_file(&path).err().unwrap();
+            assert_eq!(refusal.code, "TOO_LARGE");
+            let repair = state.repair_project_file(&path).unwrap_err();
+            assert!(repair.contains("larger than"), "{repair}");
+            assert_eq!(std::fs::metadata(&path).unwrap().len(), cap + 1);
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn count_and_convention_refusals_leave_the_file_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("survey.stalx");
+        let state = AppState::new().unwrap();
+        let text = project_text();
+        let features = (0..=DecodeOptions::default().limits.preserved)
+            .map(|i| format!("feature-{i}"))
+            .collect::<Vec<_>>();
+        let many = text.replacen(
+            "\"requires\":[]",
+            &format!("\"requires\":{}", serde_json::to_string(&features).unwrap()),
+            1,
+        );
+        let other_units = text.replacen("\"length\":\"m\"", "\"length\":\"ft\\n\\u202e\"", 1);
+        for (contents, code, detail) in [
+            (many, "TOO_COMPLEX", "more than"),
+            (other_units, "UNSUPPORTED_CONVENTIONS", "\"ft\""),
+        ] {
+            std::fs::write(&path, &contents).unwrap();
+            let refusal = state.read_project_file(&path).err().unwrap();
+            assert_eq!(refusal.code, code, "{}", refusal.message);
+            assert!(refusal.message.contains(detail), "{}", refusal.message);
+            let repair = state.repair_project_file(&path).unwrap_err();
+            assert!(repair.contains(&refusal.message), "{repair}");
+            assert!(!repair.contains("Restore from Backup"));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn malformed_json_still_offers_recovery_at_the_original_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("broken.stalx");
+        let broken = project_text().replacen("\"end\":true", "\"end\":!", 1);
+        std::fs::write(&path, broken).unwrap();
+        let error = AppState::new()
+            .unwrap()
+            .read_project_file(&path)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "CORRUPT");
+        assert_eq!(error.details.as_deref(), path.to_str());
+    }
+
+    #[test]
+    fn timeouts_and_io_errors_keep_their_own_codes() {
+        use std::io::ErrorKind;
+        let path = Path::new("survey.stalx");
+        assert_eq!(
+            decode_error(path, &DecodeError::DeadlinePassed).code,
+            "TIMEOUT"
+        );
+        for (kind, code) in [
+            (ErrorKind::PermissionDenied, "PERMISSION"),
+            (ErrorKind::NotFound, "NOT_FOUND"),
+            (ErrorKind::TimedOut, "TIMEOUT"),
+            (ErrorKind::Other, "IO"),
+        ] {
+            assert_eq!(sniff_error(path, &kind.into()).code, code);
+            let migration = MigrateError::Legacy(LegacyError::Io(kind.into()));
+            assert_eq!(migrate_error(path, &migration).code, code);
+        }
+        for detail in [
+            "interrupted",
+            "Reading the project: interrupted",
+            "interrupted: SQLite deadline exceeded",
+            "interrupted: Downloaded SQLite processing deadline exceeded",
+        ] {
+            let migration = MigrateError::Legacy(LegacyError::Corrupt(detail.into()));
+            assert_eq!(migrate_error(path, &migration).code, "TIMEOUT");
+            let refused =
+                super::super::project_salvage::legacy_without_repair(Err(&migration)).unwrap();
+            assert!(!refused.success);
+            assert!(refused.message.contains("too long"));
+        }
+    }
+
+    #[test]
+    fn file_controlled_text_is_safe_for_the_dialog() {
+        let path = Path::new("bad\n\u{202e}name.stalx");
+        let newer = decode_error(
+            path,
+            &DecodeError::NewerVersion {
+                found: 5,
+                supported: 2,
+            },
+        );
+        assert_eq!(newer.newer_schema.unwrap().file, "badname.stalx");
+        let refusal = decode_error(
+            path,
+            &DecodeError::Conventions {
+                key: "len\u{2066}gth".into(),
+                found: "ft\n".repeat(1_000),
+            },
+        );
+        assert!(refusal.message.contains("\"length\""));
+        assert!(refusal.message.contains("..."));
+        assert!(!refusal.message.contains('\n'));
+        assert!(refusal.message.len() < 500);
+        assert_eq!(refusal.details.as_deref(), path.to_str());
     }
 }

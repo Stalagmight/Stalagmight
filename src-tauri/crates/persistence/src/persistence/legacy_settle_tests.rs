@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, OpenFlags};
 
-use super::legacy_settle::{settle, sidecar_of};
+use super::legacy_settle::{settle, settle_with_deadline, sidecar_of};
 
 /// Rows with values large enough that a transaction touching them spans many
 /// pages.
@@ -215,4 +215,31 @@ fn a_file_that_is_not_a_database_is_refused() {
     let dir = tempfile::tempdir().expect("temp");
     let path = place(dir.path(), "text.db", b"{\"format\":\"stalx\"}\n", &[]);
     assert!(settle(&path).is_err());
+}
+
+#[test]
+fn settling_refuses_schema_code_and_preserves_the_typed_reason() {
+    let dir = tempfile::tempdir().expect("temp");
+    let path = dir.path().join("altered.db");
+    committed_db(&path);
+    Connection::open(&path)
+        .expect("open")
+        .execute_batch("CREATE VIEW unexpected AS SELECT label FROM t")
+        .expect("view");
+    let before = std::fs::read(&path).expect("before");
+    let error = settle(&path).expect_err("view must be refused");
+    let refused = error
+        .downcast_ref::<super::RefusedSchemaObject>()
+        .expect("typed refusal");
+    assert_eq!(refused.name, "unexpected");
+    assert_eq!(std::fs::read(&path).expect("after"), before);
+}
+
+#[test]
+fn settling_checks_the_deadline_even_for_short_statements() {
+    let dir = tempfile::tempdir().expect("temp");
+    let path = dir.path().join("short.db");
+    committed_db(&path);
+    assert!(settle_with_deadline(&path, std::time::Duration::ZERO).is_err());
+    settle(&path).expect("the same file settles within the normal budget");
 }

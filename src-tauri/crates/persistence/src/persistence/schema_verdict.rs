@@ -16,6 +16,9 @@ use rusqlite::{Connection, ErrorCode};
 
 use stalagmight_legacy::persistence::{refused_schema_object, RefusedSchemaObject};
 
+/// Reads of legacy schema and survey values exclude the larger undo blobs.
+pub(super) const MAX_SURVEY_VALUE_BYTES: i32 = 16 * 1024 * 1024;
+
 /// What the schema check of an untrusted file found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SchemaVerdict {
@@ -113,6 +116,7 @@ pub(super) fn bound(
     max_value_bytes: i32,
     deadline: Duration,
 ) -> rusqlite::Result<()> {
+    harden(conn)?;
     conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)?;
     if let Some(expires) = Instant::now().checked_add(deadline) {
         conn.progress_handler(1_000, Some(move || Instant::now() >= expires))?;

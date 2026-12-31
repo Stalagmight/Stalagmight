@@ -16,17 +16,17 @@
 //!   project itself".
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::types::ValueRef;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 
 use super::legacy_copy::PrivateCopy;
 use super::legacy_rebuild::{rebuild, tampering_behind_damage, RebuildError};
 use super::legacy_settle;
-use super::schema_verdict::{bound, describe_refused, SchemaVerdict};
+use super::schema_verdict::{bound, describe_refused, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
 use crate::models::NewerSchema;
 
 /// The newest legacy SQLite schema: what the frozen 0.6.0 reader opens. A
@@ -212,6 +212,9 @@ fn explain(verdict: SchemaVerdict, path: &Path) -> SchemaVerdict {
 
 /// The verdict a failed SQLite step stands for.
 fn verdict_of_failure(error: &anyhow::Error) -> SchemaVerdict {
+    if let Some(refused) = error.downcast_ref::<RefusedSchemaObject>() {
+        return SchemaVerdict::Hostile(refused.clone());
+    }
     error
         .chain()
         .find_map(|cause| cause.downcast_ref::<rusqlite::Error>())
@@ -249,7 +252,7 @@ pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
     }
     let whole_schema = {
         let mut conn = Connection::open_with_flags(copy.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        bound(&mut conn, i32::MAX, REPAIR_DEADLINE)?;
+        bound(&mut conn, MAX_SURVEY_VALUE_BYTES, REPAIR_DEADLINE)?;
         let whole = match SchemaVerdict::of(&conn) {
             SchemaVerdict::Clean => true,
             SchemaVerdict::Unreadable(why) => {
@@ -335,10 +338,17 @@ pub fn not_read(why: &str) -> String {
 /// reader accepted, or one [`rebuild`] made. Read loosely: a value that is not
 /// what it should be is left out, never a reason to give up the rest.
 fn summary(file: &Path) -> Result<SalvagedData> {
-    let conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    summary_with_deadline(file, Duration::from_mins(1))
+}
+
+fn summary_with_deadline(file: &Path, deadline: Duration) -> Result<SalvagedData> {
+    let started = Instant::now();
+    let mut conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
     SchemaVerdict::of(&conn).into_result()?;
     let count = |table: &str| -> usize {
-        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        // COUNT(1) steps through the VM so the progress handler can interrupt it.
+        conn.query_row(&format!("SELECT COUNT(1) FROM {table}"), [], |row| {
             row.get::<_, i64>(0)
         })
         .ok()
@@ -351,15 +361,21 @@ fn summary(file: &Path) -> Result<SalvagedData> {
         .query_row([], |row| {
             Ok((text_in(row, "name"), text_in(row, "location")))
         })
+        .optional()?
         .unwrap_or_default();
-    let lines = read_lines(&conn)?;
+    let (line_count, lines_json) = read_lines(&conn, started, deadline)?;
+    let shot_count = count("shots");
+    let merge_count = count("station_merges");
+    if started.elapsed() >= deadline {
+        anyhow::bail!("Reading the recovery summary took too long");
+    }
     Ok(SalvagedData {
         project_name: name,
         project_location: location,
-        line_count: lines.len(),
-        shot_count: count("shots"),
-        merge_count: count("station_merges"),
-        lines_json: serde_json::to_string(&lines).ok(),
+        line_count,
+        shot_count,
+        merge_count,
+        lines_json: Some(lines_json),
         full_project_json: None,
         errors: Vec::new(),
     })
@@ -489,20 +505,56 @@ pub fn create_numbered_backup_of(path: &Path, content: &Path) -> Result<PathBuf>
     anyhow::bail!("Too many existing backups (max 100)")
 }
 
-fn read_lines(conn: &Connection) -> Result<Vec<SalvagedLine>> {
+/// Check the combined size as escaped text is written. SQLite's individual
+/// value limit cannot bound the expansion of control characters in JSON.
+struct SummaryJson(Vec<u8>);
+
+impl std::io::Write for SummaryJson {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        const MAX_SUMMARY_BYTES: usize = 16 * 1024 * 1024;
+        if self.0.len().saturating_add(bytes.len()) > MAX_SUMMARY_BYTES {
+            return Err(std::io::Error::other("The recovery summary is too large"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn read_lines(conn: &Connection, started: Instant, deadline: Duration) -> Result<(usize, String)> {
+    use std::io::Write as _;
     let mut stmt = conn.prepare("SELECT * FROM sections ORDER BY rowid")?;
-    let lines = stmt
-        .query_map([], |row| {
-            Ok(row.get::<_, u32>("id").ok().map(|id| SalvagedLine {
-                id,
-                name: text_in(row, "name"),
-                surveyor: text_in(row, "surveyor"),
-                date: text_in(row, "date"),
-                color: text_in(row, "color").unwrap_or_default(),
-            }))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(lines.into_iter().flatten().collect())
+    let mut rows = stmt.query([])?;
+    let mut json = SummaryJson(vec![b'[']);
+    let mut count = 0;
+    while let Some(row) = rows.next()? {
+        if started.elapsed() >= deadline {
+            anyhow::bail!("Reading the recovery summary took too long");
+        }
+        let Ok(id) = row.get::<_, u32>("id") else {
+            continue;
+        };
+        if count >= stalagmight_legacy::models::MAX_LINES_IN_ID_SPACE {
+            anyhow::bail!("Too many lines in the recovery summary");
+        }
+        if count > 0 {
+            json.write_all(b",")?;
+        }
+        let line = SalvagedLine {
+            id,
+            name: text_in(row, "name"),
+            surveyor: text_in(row, "surveyor"),
+            date: text_in(row, "date"),
+            color: text_in(row, "color").unwrap_or_default(),
+        };
+        serde_json::to_writer(&mut json, &line)?;
+        count += 1;
+    }
+    json.write_all(b"]")?;
+    Ok((count, String::from_utf8(json.0)?))
 }
 
 #[cfg(test)]
@@ -510,6 +562,88 @@ fn read_lines(conn: &Connection) -> Result<Vec<SalvagedLine>> {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn summary_refuses_schema_code_before_querying_the_survey() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("summary.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE project (name);
+                 CREATE VIEW sections AS SELECT 1 AS id;",
+            )
+            .unwrap();
+        let error = summary(&path).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<RefusedSchemaObject>().unwrap().what,
+            "a view"
+        );
+    }
+
+    #[test]
+    fn summary_limits_sqlite_values_and_checks_its_deadline() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("summary.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE project (name);
+             CREATE TABLE sections (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO sections VALUES (1, 'Line');",
+        )
+        .unwrap();
+        assert_eq!(summary(&path).unwrap().line_count, 1);
+        assert!(summary_with_deadline(&path, Duration::ZERO).is_err());
+        conn.execute(
+            "INSERT INTO sections VALUES (2, zeroblob(?1))",
+            [MAX_SURVEY_VALUE_BYTES + 1],
+        )
+        .unwrap();
+        let error = summary(&path).unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .unwrap()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::TooBig)
+        );
+    }
+
+    #[test]
+    fn summary_limits_the_combined_escaped_json() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("summary.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE project (name);
+             CREATE TABLE sections (id INTEGER PRIMARY KEY, name TEXT);
+             INSERT INTO sections VALUES (1, CAST(zeroblob(1500000) AS TEXT));
+             INSERT INTO sections VALUES (2, CAST(zeroblob(1500000) AS TEXT));",
+        )
+        .unwrap();
+        let error = summary(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("summary is too large"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn summary_refuses_excess_rows_instead_of_collecting_them_all() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("many.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE project (name); CREATE TABLE sections (id INTEGER);")
+            .unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i < ?1)
+             INSERT INTO sections SELECT i FROM n",
+            [i64::try_from(stalagmight_legacy::models::MAX_LINES_IN_ID_SPACE).unwrap()],
+        )
+        .unwrap();
+        let error = summary(&path).unwrap_err();
+        assert!(error.to_string().contains("Too many lines"), "{error}");
+    }
 
     /// Appending `.backup` / `.backup.N` directly to the actual filename
     /// preserves uppercase extensions and extensionless names.

@@ -20,12 +20,13 @@
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
 use super::legacy_copy::is_absent;
+use super::schema_verdict::{bound, MAX_SURVEY_VALUE_BYTES};
 
 /// The sidecars that can hold part of a database's committed state, as the
 /// frozen reader copies them: a `-journal` (rolled back) and a `-wal` (read
@@ -98,18 +99,23 @@ pub fn copy_sidecars(
 /// (a rollback and a checkpoint are crash safe and can run again), but the
 /// caller should treat the copy as unusable.
 pub fn settle(copy: &Path) -> Result<()> {
-    let conn = Connection::open_with_flags(
+    settle_with_deadline(copy, Duration::from_mins(1))
+}
+
+pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration) -> Result<()> {
+    let started = Instant::now();
+    let mut conn = Connection::open_with_flags(
         copy,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .context("could not open the copy read-write")?;
-    // Nothing here runs SQL the file chose; the hardening is for good measure.
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
-    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
-    // The first read takes a shared lock, and SQLite rolls a hot journal back
-    // into the file before it lets the read see anything.
-    conn.query_row("PRAGMA schema_version", [], |row| row.get::<_, i64>(0))
-        .context("could not roll the unfinished write back")?;
+    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
+    // Reading the schema rolls back a hot journal first. Keep the typed
+    // SQLite error so recovery can still distinguish damage from a refusal.
+    stalagmight_legacy::persistence::check_schema(&conn)?;
+    if started.elapsed() >= deadline {
+        anyhow::bail!("Checking the database took too long");
+    }
     // A WAL's committed frames go into the file; TRUNCATE also empties the log.
     // On a file that is not in WAL mode this is a no-op that answers (0, -1, -1).
     let blocked: i64 = conn
@@ -117,6 +123,9 @@ pub fn settle(copy: &Path) -> Result<()> {
         .context("could not checkpoint the write-ahead log")?;
     if blocked != 0 {
         anyhow::bail!("the write-ahead log could not be checkpointed completely");
+    }
+    if started.elapsed() >= deadline {
+        anyhow::bail!("Checkpointing the database took too long");
     }
     conn.close()
         .map_err(|(_, e)| e)

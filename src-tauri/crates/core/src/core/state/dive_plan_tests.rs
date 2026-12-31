@@ -293,6 +293,10 @@ fn probe_ownership_matches_classify_ownership_against_a_real_file() {
 fn a_hostile_plan_file_is_refused_with_a_way_out() {
     for (sql, holds) in [
         (
+            "CREATE UNIQUE INDEX only_one ON dive_plans(schema_version);",
+            "an unexpected index named \"only_one\"",
+        ),
+        (
             "CREATE TRIGGER t AFTER INSERT ON dive_plans
              BEGIN UPDATE dive_plans SET snapshot_json = '{}'; END;",
             "a trigger named \"t\"",

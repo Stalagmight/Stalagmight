@@ -56,7 +56,7 @@ import type { ExistingShotUpdate } from '../types/ipc/ExistingShotUpdate';
 import type { ReversedLine } from '../types/ipc/ReversedLine';
 import type { SpeleoManagedFile } from '../types/ipc/SpeleoManagedFile';
 import type { NewerSchema } from '../types/ipc/NewerSchema';
-import { newerSchemaMessage } from '../utils/newerSchema';
+import { loadErrorDialog } from '../utils/loadErrorDialogs';
 import type { Config } from '../types/config';
 import type { AzimuthReference } from '../types/ipc/AzimuthReference';
 import type { StationRename } from '../types/ipc/StationRename';
@@ -1167,18 +1167,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
           return { success: false };
         }
 
-        // A project saved by a newer Stalagmight (#649). Nothing here can fix
-        // it - not Retry, not repair - so it gets the error dialog naming the
-        // one remedy instead of the loading panel. Superseded loads stay quiet,
-        // as below.
-        if (error.code === 'NEWER_SCHEMA') {
+        const dialog = loadErrorDialog(error);
+        if (dialog) {
           if (get().loading.clientOpId !== clientOpId) return { success: false };
           get().resetLoading();
-          useUIStore.getState().openDialog('error', {
-            title: i18n.t('newerSchema.open.title'),
-            message: newerSchemaMessage(error.newerSchema, error.message),
-            hideReportHint: true,
-          });
+          useUIStore.getState().openDialog('error', dialog);
           clearProjectActionSource();
           return { success: false };
         }

@@ -4181,6 +4181,13 @@
     "exportInProgress": "Wait for the export to finish before opening or importing a file.",
     "alreadyOpen": "{{fileName}} is already the open project."
   },
+  "loadRefusal": {
+    "tooLarge": "Project file is too large",
+    "tooComplex": "Project exceeds this version's limits",
+    "conventions": "Unsupported survey conventions",
+    "smallerCopy": "{{reason}} Try opening a smaller copy of the project. The original file is unchanged.",
+    "compatibleCopy": "{{reason}} Use the app that created the file to export a compatible copy. The original file is unchanged."
+  },
   "newerSchema": {
     "message": "\"{{file}}\" was saved by a newer version of Stalagmight (file format {{found}}; this version reads up to {{supported}}). Update Stalagmight to open it.",
     "open": {

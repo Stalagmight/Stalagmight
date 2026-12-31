@@ -239,9 +239,10 @@ test.describe('.stalx v2 file status', () => {
   });
 
   test('a file made with a newer Stalagmight opens read-only, with the reason', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.evaluate(() =>
       (window as unknown as MockWindow).__MOCK_SET_READ_ONLY_REASON__(
-        'made with a newer Stalagmight; it requires features this version does not know: lofts'
+        'made with a newer Stalagmight; it requires features this version does not know: future-feature-demo'
       )
     );
     await createProject(page, 'From The Future');
@@ -250,7 +251,9 @@ test.describe('.stalx v2 file status', () => {
     await expect(banner).toBeVisible();
     await expect(banner).toContainText('made with a newer version of Stalagmight');
     await expect(banner).toContainText('edits and saves are turned off');
-    await expect(page.getByTestId('read-only-file-reason')).toContainText('lofts');
+    const reason = page.getByTestId('read-only-file-reason');
+    await expect(reason).toHaveText('Why: it requires features this version does not know: future-feature-demo');
+    expect(await reason.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
     // An ongoing condition with nothing to do here: no button, no dismiss.
     await expect(banner.getByRole('button')).toHaveCount(0);
     // The editing controls are off (the shared gate, useEditingBlocked).

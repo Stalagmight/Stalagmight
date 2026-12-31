@@ -38,6 +38,7 @@ use std::sync::MutexGuard;
 
 use super::conversion_notice::ConversionNotice;
 use super::project_io::{generator, same_file};
+use super::project_load::{decode_error, legacy_timed_out, sniff_error};
 use super::project_restore::name;
 use super::AppState;
 use crate::core::loading::clamp_quoted_error;
@@ -71,7 +72,7 @@ impl AppState {
             ));
         }
         match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES)
-            .map_err(|e| format!("Repair failed: {e}"))?
+            .map_err(|e| format!("Repair failed: {}", sniff_error(path, &e).message))?
         {
             SniffedRead::V2 { bytes, modified } => {
                 let fingerprint = Fingerprint::of(&bytes, modified);
@@ -156,7 +157,7 @@ impl AppState {
         // before it is read into memory, and legacy/unknown files never buffer
         // the whole file.
         match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES)
-            .map_err(|e| format!("Salvage failed: {e}"))?
+            .map_err(|e| format!("Salvage failed: {}", sniff_error(path, &e).message))?
         {
             SniffedRead::V2 { bytes, .. } => Ok(salvage_v2(&bytes)),
             SniffedRead::Legacy => salvage_legacy(path),
@@ -220,7 +221,7 @@ fn upgrade_text(report: &SalvageReport) -> Option<String> {
 /// Why salvage could not rebuild the project.
 fn unrepairable(report: &SalvageReport) -> String {
     if let Some(error) = &report.error {
-        return error.to_string();
+        return clamp_quoted_error(&error.to_string());
     }
     let mut text = format!(
         "{} problem(s) could not be repaired",
@@ -235,17 +236,6 @@ fn unrepairable(report: &SalvageReport) -> String {
 
 fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<RepairResult, String> {
     let (project, report) = decode_salvage(bytes);
-    if let Some(stalx_v2::DecodeError::NewerVersion { found, supported }) = &report.error {
-        // A newer format is not this build's to rewrite (#649).
-        return Err(format!(
-            "Repair failed: {}",
-            crate::models::NewerSchema {
-                file: name(path),
-                found: i32::try_from(*found).unwrap_or(i32::MAX),
-                supported: i32::try_from(*supported).unwrap_or(i32::MAX),
-            }
-        ));
-    }
     if report
         .extras
         .as_ref()
@@ -256,6 +246,16 @@ fn repair_v2(path: &Path, bytes: &[u8], fingerprint: &Fingerprint) -> Result<Rep
              without losing what this version does not understand"
                 .to_string(),
         );
+    }
+    if let Some(error) = &report.error {
+        // A direct repair request must respect the same limits as an open.
+        let refusal = decode_error(path, error);
+        if refusal.code != "CORRUPT" {
+            return Err(format!(
+                "Repair failed: {} Nothing was changed.",
+                refusal.message
+            ));
+        }
     }
     let Some(mut project) = project else {
         tracing::warn!(
@@ -441,6 +441,9 @@ pub(super) fn legacy_without_repair(open: Result<&(), &MigrateError>) -> Option<
             Some(schema_refusal(&SchemaVerdict::Hostile(refused.clone())))
         }
         Err(MigrateError::Legacy(LegacyError::Io(e))) => Some(not_read(&e.to_string())),
+        Err(MigrateError::Legacy(LegacyError::Corrupt(detail))) if legacy_timed_out(detail) => {
+            Some(not_read("reading the project took too long"))
+        }
         Err(e) if e.is_conversion_refusal() => {
             tracing::warn!(
                 class = e.class(),
