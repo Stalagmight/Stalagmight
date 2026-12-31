@@ -30,7 +30,7 @@ impl Database {
             super::newer_schema::check_not_newer(&conn)?;
         }
 
-        let mut db = Self { conn };
+        let db = Self { conn };
         db.enable_foreign_keys()?;
 
         let prior_version = db.get_user_version().unwrap_or(0);
@@ -177,8 +177,8 @@ impl Database {
         let _ = self.conn.pragma_update(None, "temp_store", "MEMORY");
     }
 
-    fn run_existing_open_checks(mut self) -> Result<Self> {
-        let db = &mut self;
+    fn run_existing_open_checks(self) -> Result<Self> {
+        let db = &self;
         // Run quick integrity check before reading any data (SPEC 14.4)
         let t = std::time::Instant::now();
         db.validate_integrity()
@@ -215,6 +215,16 @@ impl Database {
             ms = t.elapsed().as_millis() as u64,
             "open_existing: validate_foreign_keys"
         );
+
+        // The file opens, but no save may rebuild it (`unknown_tables`).
+        let unknown = db.unknown_tables()?;
+        if !unknown.is_empty() {
+            tracing::warn!(
+                tables = ?unknown,
+                purpose = "keep data another build added to the file",
+                "The file holds tables this version does not know; saving over it is refused"
+            );
+        }
 
         Ok(self)
     }

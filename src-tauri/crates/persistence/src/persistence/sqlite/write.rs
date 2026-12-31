@@ -12,12 +12,21 @@ use super::station_texts::{StationTextTable, CREATE_STATION_NAMES};
 use super::{Database, SCHEMA_VERSION};
 
 impl Database {
-    /// Save a project to the database
+    /// Save a project to the database.
+    ///
+    /// Refused for a file that holds tables this build does not know: rewriting
+    /// the sections under them would cascade into rows it cannot restore.
     pub fn save_project(&mut self, project: &Project) -> Result<()> {
         tracing::debug!(
             "Saving project: name={}, sections={}",
             project.name,
             project.sections.len()
+        );
+        let unknown = self.unknown_tables()?;
+        anyhow::ensure!(
+            unknown.is_empty(),
+            "the file holds {} table(s) this version of Stalagmight does not know",
+            unknown.len()
         );
 
         let tx = match self.conn.transaction() {
