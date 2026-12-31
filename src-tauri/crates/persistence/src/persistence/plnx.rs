@@ -96,13 +96,7 @@ impl PlnxStore {
         check_version(&conn, path)?;
         check_table_definitions(&conn)?;
         // A successful save must leave a file that can be opened again.
-        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-        let pages = i64::try_from(MAX_PLNX_FILE_BYTES)?
-            .checked_div(page_size)
-            .context("Invalid dive-plan page size")?;
-        let actual: i64 =
-            conn.pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))?;
-        anyhow::ensure!(actual <= pages, "The dive-plan file is too large");
+        legacy_settle::limit_pages(&conn, MAX_PLNX_FILE_BYTES)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
@@ -210,27 +204,24 @@ impl PlnxStore {
     }
 
     /// Keep a standalone backup before a survey repair reuses deleted ids.
-    /// Check ownership before letting SQLite recover any interrupted save in place.
+    /// Recover interrupted saves only on a private copy and verify its owner.
     pub fn move_owned_to_backup(path: &Path, owner: &str) -> Result<Option<PathBuf>> {
         if Self::probe_stored_project_created_at(path)?.as_deref() != Some(owner) {
             return Ok(None);
         }
-        if !stands_alone(path)? {
-            drop(Self::open(path)?);
-        }
         let cap = MAX_PLNX_FILE_BYTES;
         check_file_size(path, cap)?;
         let copy = PrivateCopy::of_bounded(path, cap, Some(cap)).map_err(anyhow::Error::msg)?;
+        legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
         anyhow::ensure!(
-            stands_alone(path)?
-                && Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
+            Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
             "The dive-plan file changed during repair"
         );
         let backup = super::recovery::create_numbered_backup_of(path, &copy.path())?;
         let remove = || -> Result<()> {
             check_file_size(path, cap)?;
             anyhow::ensure!(
-                copy.source_unchanged() && stands_alone(path)?,
+                copy.source_unchanged(),
                 "The dive-plan file changed during repair"
             );
             std::fs::remove_file(path)?;
@@ -239,6 +230,15 @@ impl PlnxStore {
         if let Err(error) = remove() {
             let _ = std::fs::remove_file(&backup);
             return Err(error);
+        }
+        // Once the main file is gone the backup is the only complete copy.
+        for sidecar in copy.copied_sidecars() {
+            std::fs::remove_file(sidecar).with_context(|| {
+                format!(
+                    "Could not remove a recovery file. Dive plans are backed up as {}",
+                    backup.display()
+                )
+            })?;
         }
         Ok(Some(backup))
     }
@@ -417,7 +417,7 @@ impl Vetted {
             None
         } else {
             let copy = PrivateCopy::of_bounded(path, cap, Some(cap)).map_err(anyhow::Error::msg)?;
-            legacy_settle::settle(&copy.path())?;
+            legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
             check_file_size(&copy.path(), cap)?;
             Some(copy)
         };
@@ -1098,6 +1098,50 @@ mod tests {
         let plans = PlnxStore::open(&backup).unwrap().list().unwrap();
         assert_eq!(plans.len(), 1);
         assert_eq!(plans[0].name, "Kept");
+    }
+
+    #[test]
+    fn backup_checks_the_committed_wal_owner_and_leaves_the_source_alone_until_success() {
+        let (dir, path) = tampered("");
+        let wal = legacy_settle::sidecar_of(&path, "-wal");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             UPDATE plnx_meta SET project_created_at = 'wal-owner';
+             UPDATE dive_plans SET name = 'Committed in WAL';",
+        )
+        .unwrap();
+        let main = std::fs::read(&path).unwrap();
+        let frames = std::fs::read(&wal).unwrap();
+        drop(conn);
+        std::fs::write(&path, &main).unwrap();
+        std::fs::write(&wal, &frames).unwrap();
+        assert!(
+            PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z")
+                .unwrap()
+                .is_none()
+        );
+
+        // With no free backup name, even an owned database must stay untouched.
+        let first = dir.path().join("cave.plnx.backup");
+        std::fs::write(&first, []).unwrap();
+        for n in 1..100 {
+            std::fs::write(dir.path().join(format!("cave.plnx.backup.{n}")), []).unwrap();
+        }
+        assert!(PlnxStore::move_owned_to_backup(&path, "wal-owner").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), main);
+        assert_eq!(std::fs::read(&wal).unwrap(), frames);
+        assert!(!legacy_settle::sidecar_of(&path, "-shm").exists());
+
+        std::fs::remove_file(&first).unwrap();
+        let backup = PlnxStore::move_owned_to_backup(&path, "wal-owner")
+            .unwrap()
+            .unwrap();
+        assert_eq!(backup, first);
+        assert!(!path.exists() && !wal.exists());
+        let plans = PlnxStore::open(&backup).unwrap().list().unwrap();
+        assert_eq!(plans[0].name, "Committed in WAL");
     }
 
     /// Opening a database for writing is enough for SQLite to roll a journal

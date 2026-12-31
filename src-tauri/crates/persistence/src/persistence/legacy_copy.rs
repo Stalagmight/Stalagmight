@@ -40,8 +40,8 @@ impl PrivateCopy {
             .tempdir()
             .map_err(|e| format!("could not create a private folder: {e}"))?;
         let copy = dir.path().join("project.stalx");
-        let copied = std::fs::File::open(source)
-            .and_then(|from| {
+        let copied = super::open_regular(source)
+            .and_then(|(from, _)| {
                 let mut to = std::fs::File::create(&copy)?;
                 std::io::copy(&mut from.take(max_bytes.saturating_add(1)), &mut to)
             })
@@ -102,6 +102,16 @@ impl PrivateCopy {
     pub fn source_unchanged(&self) -> bool {
         holds(&self.source, Some(&self.main))
             && self.sidecars_match(|suffix| sidecar_of(&self.source, suffix))
+    }
+
+    /// Sidecars included in this snapshot. Never remove an unrelated file
+    /// that appeared after the source was checked.
+    pub(super) fn copied_sidecars(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.sidecars
+            .iter()
+            .zip(SIDECARS)
+            .filter(|(held, _)| held.is_some())
+            .map(|(_, suffix)| sidecar_of(&self.source, suffix))
     }
 
     /// Whether the sidecars, looked for where `at` says each one is, hold what

@@ -240,6 +240,35 @@ fn settling_checks_the_deadline_even_for_short_statements() {
     let dir = tempfile::tempdir().expect("temp");
     let path = dir.path().join("short.db");
     committed_db(&path);
-    assert!(settle_with_deadline(&path, std::time::Duration::ZERO).is_err());
+    assert!(settle_with_deadline(
+        &path,
+        std::time::Duration::ZERO,
+        super::stalx_v2::MAX_PROJECT_FILE_BYTES
+    )
+    .is_err());
     settle(&path).expect("the same file settles within the normal budget");
+}
+
+#[test]
+fn settling_refuses_wal_growth_before_writing_past_the_cap() {
+    let dir = tempfile::tempdir().expect("temp");
+    let live = dir.path().join("live.db");
+    committed_db(&live);
+    let conn = Connection::open(&live).expect("open");
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA wal_autocheckpoint = 0;
+         INSERT INTO t(label, pad) VALUES ('new', zeroblob(100000));",
+    )
+    .expect("commit into WAL");
+    let main = std::fs::read(&live).expect("main");
+    let wal = std::fs::read(sidecar_of(&live, "-wal")).expect("wal");
+    let copy = place(dir.path(), "bounded.db", &main, &[("-wal", &wal)]);
+    let cap = main.len() as u64;
+    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), cap)
+        .expect_err("the committed database would exceed the limit");
+    assert!(error.to_string().contains("too large"), "{error}");
+    assert_eq!(std::fs::metadata(&copy).expect("metadata").len(), cap);
+    settle(&copy).expect("larger budget");
+    assert!(std::fs::metadata(&copy).expect("metadata").len() > cap);
 }

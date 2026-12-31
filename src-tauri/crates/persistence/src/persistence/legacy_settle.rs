@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{config::DbConfig, Connection, OpenFlags};
 
 use super::legacy_copy::is_absent;
 use super::schema_verdict::{bound, MAX_SURVEY_VALUE_BYTES};
@@ -99,20 +99,40 @@ pub fn copy_sidecars(
 /// (a rollback and a checkpoint are crash safe and can run again), but the
 /// caller should treat the copy as unusable.
 pub fn settle(copy: &Path) -> Result<()> {
-    settle_with_deadline(copy, Duration::from_mins(1))
+    settle_with_deadline(
+        copy,
+        Duration::from_mins(1),
+        super::stalx_v2::MAX_PROJECT_FILE_BYTES,
+    )
 }
 
-pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration) -> Result<()> {
+/// SQLite may raise the requested limit to accommodate pages already
+/// committed in the WAL. Refuse that increase before checkpointing.
+pub(super) fn limit_pages(conn: &Connection, max_bytes: u64) -> Result<()> {
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    let pages = i64::try_from(max_bytes)?
+        .checked_div(page_size)
+        .context("Invalid database page size")?;
+    let actual: i64 =
+        conn.pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))?;
+    anyhow::ensure!(actual <= pages, "The database is too large");
+    Ok(())
+}
+
+pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration, max_bytes: u64) -> Result<()> {
     let started = Instant::now();
     let mut conn = Connection::open_with_flags(
         copy,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .context("could not open the copy read-write")?;
+    // A refusal must not checkpoint an oversized WAL when the connection drops.
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
     bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
     // Reading the schema rolls back a hot journal first. Keep the typed
     // SQLite error so recovery can still distinguish damage from a refusal.
     stalagmight_legacy::persistence::check_schema(&conn)?;
+    limit_pages(&conn, max_bytes)?;
     if started.elapsed() >= deadline {
         anyhow::bail!("Checking the database took too long");
     }
@@ -130,6 +150,10 @@ pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration) -> Result<()
     conn.close()
         .map_err(|(_, e)| e)
         .context("could not close the copy")?;
+    anyhow::ensure!(
+        std::fs::metadata(copy)?.len() <= max_bytes,
+        "The settled database is too large"
+    );
     for suffix in ["-journal", "-wal", "-shm"] {
         match std::fs::remove_file(sidecar_of(copy, suffix)) {
             Ok(()) => {}

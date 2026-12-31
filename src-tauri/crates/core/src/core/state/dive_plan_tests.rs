@@ -283,6 +283,19 @@ fn probe_ownership_matches_classify_ownership_against_a_real_file() {
     assert!(probe_ownership(&ctx(path, "B")).unwrap() == Ownership::Foreign);
 }
 
+#[test]
+fn plan_and_recovery_messages_sanitize_file_names() {
+    let path = std::path::Path::new("bad\n\u{202e}plans.plnx");
+    let error = anyhow::Error::new(super::RefusedSchemaObject {
+        what: "a view",
+        name: "v".to_string(),
+    });
+    let text = super::plans_not_opened(path, "Could not open dive plans", &error);
+    assert!(text.contains("\"badplans.plnx\""));
+    assert!(!text.contains(['\n', '\u{202e}']));
+    assert_eq!(super::super::project_restore::name(path), "badplans.plnx");
+}
+
 /// A plan file whose schema could run its own SQL stops every plan command with
 /// one message: what is wrong, that the survey is fine, and the way out. The
 /// file is left as it is, the survey stays open and saves, and once the user

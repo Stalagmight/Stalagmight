@@ -483,13 +483,44 @@ fn a_malformed_project_discards_the_whole_header() {
 
 #[test]
 fn malformed_version_tokens_are_never_recognized_as_valid_versions() {
-    for version in ["+3", "03", "02", "2abc", "3e0", "2.0", "3 x"] {
+    for version in [
+        "+3",
+        "03",
+        "02",
+        "2abc",
+        "3e0",
+        "2.0",
+        "3 x",
+        "-1",
+        "-0",
+        "99999999999999999999",
+    ] {
         let text = format!(r#"{{"format":"stalx","version":{version},"end":true}}"#);
         assert_eq!(sniff(text.as_bytes()), Format::Unknown);
+        assert!(!probe_bytes(text.as_bytes()).complete);
         assert!(matches!(
             super::decode(text.as_bytes(), &super::DecodeOptions::default()),
             Err(super::DecodeError::UnsupportedVersion { .. })
         ));
+    }
+}
+
+#[test]
+fn broken_headers_cannot_claim_a_newer_version_or_required_features() {
+    let duplicate = probe_bytes(br#"{"format":"stalx","version":999,"version":2,"end":true}"#);
+    assert!(!duplicate.complete && duplicate.version.is_none());
+
+    for fields in [
+        r#""project":null,"requires":["fake"],"other":1,"other":2"#,
+        r#""project":null,"requires":["fake"],!"#,
+        r#""requires":["fake"],"project":null,"version":2"#,
+        r#""requires":["fake"],"project":null,"extra":! "#,
+    ] {
+        let text = format!(r#"{{"format":"stalx","version":2,{fields}}}"#);
+        let header = probe_bytes(text.as_bytes());
+        assert!(!header.complete && header.version.is_none() && header.requires.is_empty());
+        let error = super::decode(text.as_bytes(), &super::DecodeOptions::default()).unwrap_err();
+        assert!(!matches!(error, super::DecodeError::NewerFeatures { .. }));
     }
 }
 
@@ -540,4 +571,24 @@ fn probe_skips_whitespace_chunks_and_stops_at_non_json() {
         assert_eq!(probe_path(&link).unwrap().format, Format::Unknown);
         assert!(probe_path(std::path::Path::new("/dev/null")).is_err());
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn project_reads_and_private_copies_refuse_a_fifo_before_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pipe.stalx");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let refused = super::open_sniffed(&path, 1024).is_err()
+            && super::read_capped(&path, 1024).is_err()
+            && crate::persistence::legacy_copy::PrivateCopy::of(&path).is_err();
+        let _ = tx.send(refused);
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
 }

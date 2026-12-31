@@ -278,7 +278,7 @@ pub struct SalvageReport {
     /// The first repairs, in order. Progress uses the full count.
     pub repairs: Vec<Repair>,
     pub omitted_repairs: usize,
-    /// Some new identity reused an id below its allocation counter.
+    /// An allocation filled a gap below the counter or an existing id.
     pub recycled_ids: bool,
     #[cfg(test)]
     pub(super) passes: usize,

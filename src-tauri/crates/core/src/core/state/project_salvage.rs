@@ -270,7 +270,7 @@ fn repair_v2(
             ));
         }
     }
-    let Some(mut project) = project else {
+    let Some(project) = project else {
         tracing::warn!(
             repairs = report.repair_count(),
             remaining = report.remaining.len(),
@@ -293,13 +293,33 @@ fn repair_v2(
             message: "The project opens normally: nothing needed repairing.".to_string(),
         });
     }
+    install_repaired_v2(
+        path,
+        fingerprint,
+        project,
+        &report,
+        options.deadline,
+        write_atomic_keeping_temps,
+    )
+}
+
+/// Install only a complete repair, checking the deadline after encoding and
+/// keeping the survey and its matching dive plans together on failure.
+fn install_repaired_v2(
+    path: &Path,
+    fingerprint: &Fingerprint,
+    mut project: Project,
+    report: &SalvageReport,
+    deadline: Option<Instant>,
+    write: impl FnOnce(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, stalx_v2::WriteError>,
+) -> Result<RepairResult, String> {
     project.file_path = None;
     if report.recycled_ids {
         project.id = Some(uuid::Uuid::new_v4().to_string());
     }
     project.touch();
-    let repaired = repaired_bytes(&project, &report).map_err(|e| format!("Repair failed: {e}"))?;
-    if options.deadline.is_some_and(|end| Instant::now() >= end) {
+    let repaired = repaired_bytes(&project, report).map_err(|e| format!("Repair failed: {e}"))?;
+    if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err("Repair took too long. Nothing was changed.".into());
     }
     let backup = recovery::create_numbered_backup(path).map_err(|e| {
@@ -322,7 +342,7 @@ fn repair_v2(
     } else {
         None
     };
-    if let Err(e) = write_atomic_keeping_temps(path, &repaired, Guard::Expect(fingerprint)) {
+    if let Err(e) = write(path, &repaired, Guard::Expect(fingerprint)) {
         if let Err(cleanup) = std::fs::remove_file(&backup) {
             tracing::warn!(error = %cleanup, path = ?backup, "could not remove the unused repair backup");
         }
@@ -347,7 +367,7 @@ fn repair_v2(
     let mut message = format!(
         "Repair succeeded: {} fix(es): {}. The damaged original is kept as {}.",
         report.repair_count(),
-        repairs_text(&report),
+        repairs_text(report),
         name(&backup)
     );
     if let Some((_, saved)) = plans {
@@ -359,7 +379,7 @@ fn repair_v2(
             name(&saved)
         );
     }
-    if let Some(upgraded) = upgrade_text(&report) {
+    if let Some(upgraded) = upgrade_text(report) {
         message.push(' ');
         message.push_str(&upgraded);
     }
@@ -593,7 +613,7 @@ fn conversion_notes(migrated: &crate::persistence::migrate::Migrated) -> Vec<Str
 fn salvage_v2(path: &Path, bytes: &[u8]) -> Result<SalvagedData, String> {
     let (project, report) = decode_salvage_with_options(bytes, &salvage_options());
     let mut salvaged = SalvagedData::default();
-    let Some(project) = project else {
+    let Some(mut project) = project else {
         // Nothing rebuilt: say why, and what the header still tells.
         salvaged.errors.push(format!(
             "The project could not be rebuilt: {}",
@@ -621,6 +641,21 @@ fn salvage_v2(path: &Path, bytes: &[u8]) -> Result<SalvagedData, String> {
         }
         return Ok(salvaged);
     };
+    if report.recycled_ids {
+        // The export may be opened beside the original plans, whose ownership
+        // is keyed by the creation instant alone.
+        project.id = Some(uuid::Uuid::new_v4().to_string());
+        let now = chrono::Utc::now();
+        project.created_at = if now == project.created_at {
+            now + chrono::TimeDelta::nanoseconds(1)
+        } else {
+            now
+        };
+        project.modified_at = project.created_at;
+        salvaged.errors.push(
+            "Station or line IDs were recycled. Old dive plans cannot be used with this exported copy.".into(),
+        );
+    }
     salvaged.project_name = Some(clamp_quoted_error(&project.name));
     salvaged.project_location = project.location.as_deref().map(clamp_quoted_error);
     salvaged.shot_count = project.lines().iter().map(|l| l.shots.len()).sum();
@@ -722,14 +757,58 @@ mod tests {
         let path = super::super::project_salvage_tests::damaged_file(dir.path());
         let bytes = std::fs::read(&path)?;
         let fingerprint = Fingerprint::of(&bytes, None);
-        let options = DecodeOptions {
-            deadline: Some(Instant::now()),
-            ..salvage_options()
-        };
-        let result = repair_v2(&path, &bytes, &fingerprint, &options);
-        assert!(result.is_err_and(|e| e.contains("Nothing was changed")));
+        let (project, report) = decode_salvage_with_options(&bytes, &salvage_options());
+        let project = project.ok_or("salvage should succeed before the deadline")?;
+        assert!(!report.repairs.is_empty());
+        let expired = Instant::now();
+        let result = install_repaired_v2(
+            &path,
+            &fingerprint,
+            project,
+            &report,
+            Some(expired),
+            write_atomic_keeping_temps,
+        );
+        assert!(result.is_err_and(|e| e == "Repair took too long. Nothing was changed."));
         assert_eq!(std::fs::read(&path)?, bytes);
         assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn concurrent_survey_change_restores_the_original_dive_plans(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("pins.stalx");
+        let plans = path.with_extension("plnx");
+        let saved = dir.path().join("pins.plnx.backup");
+        super::super::project_salvage_tests::recycled_with_plans(&path);
+        let before = std::fs::read(&plans)?;
+        let (bytes, fingerprint) = Fingerprint::read(&path, MAX_PROJECT_FILE_BYTES)?;
+        let (project, report) = decode_salvage_with_options(&bytes, &salvage_options());
+        assert!(report.recycled_ids);
+        let result = install_repaired_v2(
+            &path,
+            &fingerprint,
+            project.ok_or("salvage failed")?,
+            &report,
+            None,
+            |dest, contents, guard| {
+                assert!(saved.exists() && !plans.exists());
+                std::fs::write(dest, b"concurrent edit").map_err(|error| {
+                    stalx_v2::WriteError::Io {
+                        path: dest.to_path_buf(),
+                        stage: stalx_v2::Stage::WriteTemp,
+                        error,
+                    }
+                })?;
+                write_atomic_keeping_temps(dest, contents, guard)
+            },
+        );
+        assert!(result.is_err_and(|e| e.contains("changed by another program")));
+        assert_eq!(std::fs::read(&path)?, b"concurrent edit");
+        assert_eq!(std::fs::read(&plans)?, before);
+        assert!(!saved.exists() && !dir.path().join("pins.stalx.backup").exists());
         Ok(())
     }
 }

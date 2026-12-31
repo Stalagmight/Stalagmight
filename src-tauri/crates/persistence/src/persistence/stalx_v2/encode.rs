@@ -361,6 +361,16 @@ pub fn encode_validated_with_cap(
     Ok((bytes, report, layout))
 }
 
+/// Run the normal save checks and count the exact output without storing it.
+pub fn check_validated_with_cap(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    byte_cap: usize,
+) -> Result<EncodeReport, EncodeError> {
+    let (report, _) = write_validated(validated, extras, Mode::Normal, byte_cap, None)?;
+    Ok(report)
+}
+
 /// Salvage must prove the repaired survey fits without retaining a second
 /// copy of the file just to measure it.
 pub(super) fn check_salvage_output(
@@ -371,13 +381,7 @@ pub(super) fn check_salvage_output(
     if options.limits != CountLimits::default() {
         check_record_counts_with_limits(validated.project(), &options.limits)?;
     }
-    write_validated(
-        validated,
-        extras,
-        Mode::Normal,
-        options.max_file_bytes as usize,
-        None,
-    )?;
+    check_validated_with_cap(validated, extras, options.max_file_bytes as usize)?;
     Ok(())
 }
 

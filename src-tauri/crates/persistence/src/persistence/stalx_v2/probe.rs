@@ -127,15 +127,19 @@ fn scan_header(bytes: &[u8], features_only: bool) -> (Header, ProbeStatus) {
     };
     let mut de = serde_json::Deserializer::from_slice(bytes);
     let mut complete = false;
-    let mut fatal = false;
+    let mut invalid_shape = false;
     let result = de.deserialize_map(HeaderVisitor {
         header: &mut header,
         features_only,
         complete: &mut complete,
-        fatal: &mut fatal,
+        invalid_shape: &mut invalid_shape,
         seen_keys: std::collections::HashSet::new(),
     });
-    if fatal || (!complete && result.as_ref().is_err_and(|e| !e.is_eof())) {
+    let result = result.and_then(|()| de.end());
+    if !complete && result.as_ref().is_err_and(|e| !e.is_eof()) {
+        return (Header::empty(Format::V2), ProbeStatus::Fatal);
+    }
+    if invalid_shape {
         // Restore still needs the format declarations even if a future
         // writer changed the shape of the project metadata.
         return (
@@ -180,20 +184,8 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
     const FIRST: usize = 64 * 1024;
     // The decoder's own cap: a larger file opens nowhere.
     const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
-    // Follow links for read-only probes, but never block opening a FIFO.
-    let regular = |metadata: std::fs::Metadata| {
-        if metadata.is_file() {
-            Ok(metadata.len())
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Expected a regular project file",
-            ))
-        }
-    };
-    regular(std::fs::metadata(path)?)?;
-    let mut file = std::fs::File::open(path)?;
-    let file_len = regular(file.metadata()?)?;
+    let (mut file, metadata) = crate::persistence::open_regular(path)?;
+    let file_len = metadata.len();
     let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(FIRST).min(FIRST));
     let mut skipped = 0;
     let mut want = FIRST;
@@ -235,7 +227,7 @@ struct HeaderVisitor<'h, 'b> {
     header: &'h mut Header,
     features_only: bool,
     complete: &'h mut bool,
-    fatal: &'h mut bool,
+    invalid_shape: &'h mut bool,
     /// Every top-level key met so far, to fail closed on duplicate keys (SEC-01).
     seen_keys: std::collections::HashSet<std::borrow::Cow<'b, str>>,
 }
@@ -251,10 +243,6 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
             if self.seen_keys.len() >= MAX_SMALL_MEMBERS || !self.seen_keys.insert(key.clone()) {
-                *self.fatal = true;
-                if key == "requires" {
-                    self.header.requires.clear();
-                }
                 return Err(de::Error::custom("duplicate or excessive top-level keys"));
             }
             if super::local::is_body(&key) {
@@ -264,21 +252,24 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 *self.complete = true;
                 return Err(de::Error::custom("header complete"));
             }
-            if self.features_only && key != "requires" {
+            if self.features_only && !matches!(key.as_ref(), "requires" | "version") {
                 map.next_value::<IgnoredAny>()?;
                 continue;
             }
             match key.as_ref() {
                 "version" => {
                     let raw: &RawValue = map.next_value()?;
-                    self.header.version = serde_json::from_str(raw.get()).ok();
+                    self.header.version = Some(
+                        raw.get()
+                            .parse::<u64>()
+                            .map_err(|_| de::Error::custom("invalid version"))?,
+                    );
                 }
                 "requires" => {
                     let raw: &RawValue = map.next_value()?;
                     let Ok(list) =
                         capped_feature_names(raw.get(), CountLimits::default().preserved)
                     else {
-                        *self.fatal = true;
                         return Err(de::Error::custom("invalid or oversized requires"));
                     };
                     self.header.requires = list;
@@ -294,7 +285,7 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 "project" => {
                     let raw: &RawValue = map.next_value()?;
                     let Some(project) = project_info(raw.get()) else {
-                        *self.fatal = true;
+                        *self.invalid_shape = true;
                         self.features_only = true;
                         continue;
                     };
@@ -303,8 +294,9 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 "speleodb" => {
                     let raw: &RawValue = map.next_value()?;
                     let Some(link) = speleodb(raw.get()) else {
-                        *self.fatal = true;
-                        return Err(de::Error::custom("invalid speleodb member"));
+                        *self.invalid_shape = true;
+                        self.features_only = true;
+                        continue;
                     };
                     self.header.speleodb = Some(link);
                 }

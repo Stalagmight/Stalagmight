@@ -19,6 +19,7 @@ use super::AppState;
 use crate::core::events::EventSink;
 use crate::models::survey::{LineMeta, Project, StartAt};
 use crate::models::ShotData;
+use crate::persistence::plnx::PlnxStore;
 use crate::persistence::stalx_v2::{self, Extras, Mode, SpeleoDbLink};
 
 struct NullSink;
@@ -583,9 +584,7 @@ fn export_bounds_display_metadata_and_line_list_but_keeps_the_whole_project() {
     }
 }
 
-#[test]
-fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
-    use crate::persistence::plnx::PlnxStore;
+fn damaged_with_records(records: &str) -> (Project, String) {
     let mut original = survey();
     original.id = Some("old-id".to_owned());
     let bytes = stalx_v2::encode(&original, &Extras::default(), Mode::Normal).unwrap();
@@ -593,12 +592,35 @@ fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
         .unwrap()
         .split_once(r#""counters":"#)
         .unwrap();
-    let damaged = format!(
-        r##"{header}"counters":{{"line":42949,"station":2147483648}},
-        "stations":[[2147483648,"New"]],"lines":[{{"id":42949,"start":2147483648,"color":"#000"}}],
-        "placements":[{{"station":2147483648,"x":1,"y":1}}],"end":true}}"##
-    );
-    let pin = r#"{"origin":{"line_id":0,"station":0}}"#;
+    (original, format!(r#"{header}{records},"end":true}}"#))
+}
+
+fn recycled_survey() -> (Project, String) {
+    damaged_with_records(
+        r##""counters":{"line":42949,"station":2147483648},
+        "stations":[[2147483648,"New"]],"lines":[{"id":42949,"start":2147483648,"color":"#000"}],
+        "placements":[{"station":2147483648,"x":1,"y":1}]"##,
+    )
+}
+
+const PIN: &str = r#"{"origin":{"line_id":0,"station":0}}"#;
+
+fn save_pin(path: &Path, owner: &str, pin: &str) -> i64 {
+    let store = PlnxStore::open(&path.with_extension("plnx")).unwrap();
+    store.ensure_identity(owner, "Salvage").unwrap();
+    store.insert("Old pin", "now", 2, pin).unwrap().id
+}
+
+pub(super) fn recycled_with_plans(path: &Path) -> Project {
+    let (original, damaged) = recycled_survey();
+    std::fs::write(path, damaged).unwrap();
+    save_pin(path, &original.created_at.to_rfc3339(), PIN);
+    original
+}
+
+#[test]
+fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
+    let (original, damaged) = recycled_survey();
     for owned in [true, false] {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("pins.stalx");
@@ -612,10 +634,7 @@ fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
         } else {
             "another project".to_string()
         };
-        let store = PlnxStore::open(&plans).unwrap();
-        store.ensure_identity(&owner, &original.name).unwrap();
-        let id = store.insert("Old pin", "now", 2, pin).unwrap().id;
-        drop(store);
+        let id = save_pin(&path, &owner, PIN);
         let before = std::fs::read(&plans).unwrap();
         let state = state();
         let result = state.repair_project_file(&path).unwrap();
@@ -637,11 +656,85 @@ fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
                     .unwrap()
                     .unwrap()
                     .snapshot_json,
-                pin
+                PIN
             );
         } else {
             assert!(!next.exists());
             assert_eq!(std::fs::read(&plans).unwrap(), before);
         }
     }
+}
+
+#[test]
+fn stale_counters_do_not_rebind_deleted_dive_plan_pins() {
+    for (records, pin) in [
+        (
+            r##""counters":{"line":0},"stations":[[1,"A"]],
+            "lines":[{"id":7,"start":1,"color":"#000"},{"id":7,"start":1,"color":"#000"}]"##,
+            r#"{"origin":{"line_id":0,"station":1}}"#,
+        ),
+        (
+            r##""counters":{"station":5},"stations":[[100,"A"]],
+            "lines":[{"id":7,"start":100,"color":"#000"},["a",100,1,0,0,0,0]]"##,
+            r#"{"origin":{"line_id":7,"station":5}}"#,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("pins.stalx");
+        let (original, damaged) = damaged_with_records(records);
+        std::fs::write(&path, damaged).unwrap();
+        let id = save_pin(&path, &original.created_at.to_rfc3339(), pin);
+        let state = state();
+        assert!(state.repair_project_file(&path).unwrap().success);
+        state.do_load_project_full(path).unwrap();
+        let fixed = state.get_project_state().unwrap();
+        assert_eq!(fixed.id, original.id);
+        assert!(fixed.line(0).is_none() && !fixed.stations.contains_key(&5));
+        assert_eq!(state.list_dive_plans().unwrap()[0].id, id);
+    }
+}
+
+#[test]
+fn exported_recycled_ids_do_not_claim_the_original_plan_file() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pins.stalx");
+    let plans = path.with_extension("plnx");
+    let original = recycled_with_plans(&path);
+    let before = std::fs::read(&plans).unwrap();
+    let export = AppState::salvage_project_file(&path).unwrap();
+    assert!(export
+        .errors
+        .iter()
+        .any(|e| e.contains("IDs were recycled") && e.contains("Old dive plans")));
+    let json = path.with_extension("json");
+    std::fs::write(&json, export.full_project_json.unwrap()).unwrap();
+    std::fs::rename(&path, dir.path().join("original.stalx")).unwrap();
+    std::fs::rename(json, &path).unwrap();
+    let state = state();
+    state.do_load_project_full(path).unwrap();
+    let reopened = state.get_project_state().unwrap();
+    assert!(reopened.id.is_some() && reopened.id != original.id);
+    assert_ne!(reopened.created_at, original.created_at);
+    assert_eq!(reopened.line(0).unwrap().start, 0);
+    assert!(state.list_dive_plans().unwrap().is_empty());
+    assert_eq!(std::fs::read(plans).unwrap(), before);
+}
+
+#[test]
+fn unreadable_plans_stop_repair_with_a_way_to_retry() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pins.stalx");
+    let plans = path.with_extension("plnx");
+    let (_, damaged) = recycled_survey();
+    std::fs::write(&path, &damaged).unwrap();
+    std::fs::write(&plans, "garbage").unwrap();
+    let error = state().repair_project_file(&path).unwrap_err();
+    assert!(
+        error.contains("pins.plnx") && error.contains("Move that file aside"),
+        "{error}"
+    );
+    assert!(error.contains("retry repair") && !error.contains("Your survey is not affected"));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), damaged);
+    assert_eq!(std::fs::read(plans).unwrap(), b"garbage");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
 }

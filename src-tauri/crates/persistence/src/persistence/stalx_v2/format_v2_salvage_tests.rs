@@ -645,12 +645,47 @@ fn obsolete_via_cannot_displace_the_last_physical_line() {
 }
 
 #[test]
+fn stale_counters_allocate_past_live_ids_in_every_space() {
+    let text = damaged(
+        r##""counters":{"line":0,"station":5,"closure":1,"section":0},
+        "sections":[{"id":7,"name":"A","color":"#fff"},{"id":7,"name":"B","color":"#fff"}],
+        "stations":[[100,"A"],[1,"B"]],
+        "lines":[{"id":7,"start":100,"color":"#000"},["a",1,1,0,0,0,0],
+                 {"id":7,"start":100,"color":"#000"},["b",100,1,0,0,0,0]],
+        "closures":[{"id":7,"a":100,"b":1},{"id":7,"a":100,"b":1}]"##,
+    );
+    let (project, report) = decode_salvage(text.as_bytes());
+    let p = project.unwrap();
+    assert_eq!(p.lines()[1].id, 8);
+    assert_eq!(p.lines()[1].shots[0].to, 101);
+    assert_eq!(p.sections[1].id, 8);
+    assert_eq!(p.closures[1].id, 8);
+    assert!(!report.recycled_ids);
+}
+
+#[test]
+fn missing_archived_line_promotes_children_to_the_surviving_owner() {
+    let text = damaged(
+        r##""sections":[{"id":1,"name":"X","color":"#fff"},{"id":1,"name":"Y","color":"#fff"}],
+        "stations":[[0,"J",{"archived":[
+            {"id":1,"name":"A","into":2,"lines":[1]},
+            {"id":2,"name":"B","into":3,"lines":[99]},
+            {"id":3,"name":"C","lines":[2]}]}]],
+        "lines":[{"id":0,"start":0,"color":"#000"},{"id":1,"start":0,"color":"#000"},
+                 {"id":2,"start":0,"color":"#000"}]"##,
+    );
+    let (project, repairs) = salvaged(&text);
+    let records = &project.stations[&0].archived;
+    assert!(repairs.contains(&Repair::ArchivedBecameHistory {
+        station: 0,
+        archived: 2
+    }));
+    assert_eq!(records.iter().find(|r| r.id == 1).unwrap().into, Some(3));
+}
+
+#[test]
 fn only_allocations_below_the_high_water_mark_are_recycled() {
-    for (counter, id, recycled) in [
-        (42_947, 42_947, false),
-        (42_948, 0, true),
-        (42_949, 0, true),
-    ] {
+    for (counter, id, recycled) in [(42_947, 0, true), (42_948, 0, true), (42_949, 0, true)] {
         let text = damaged(&format!(
             r##""counters":{{"line":{counter}}},
             "stations":[[0,"A"]],"lines":[{{"id":1,"start":0,"color":"#000"}},

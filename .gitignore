@@ -34,6 +34,9 @@ src-tauri/target/
 # Commiting fixtures even with user consent is strictly prohibitted
 # User must commit and push/PR all fixtures manually.
 *.stalx
+*.plnx
+*.plnx.backup
+*.plnx.backup.*
 *.tml
 *.tmlu
 *.mak

@@ -45,3 +45,22 @@ mod legacy_rebuild_tests;
 mod legacy_settle_tests;
 
 pub use recovery::*;
+
+/// Follow links for reads. Reject FIFOs before opening and recheck the handle
+/// in case the file at the path was replaced.
+pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
+    let check = |metadata: std::fs::Metadata| {
+        if metadata.is_file() {
+            Ok(metadata)
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Expected a regular project file",
+            ))
+        }
+    };
+    check(std::fs::metadata(path)?)?;
+    let file = std::fs::File::open(path)?;
+    let metadata = check(file.metadata()?)?;
+    Ok((file, metadata))
+}

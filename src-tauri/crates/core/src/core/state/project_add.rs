@@ -37,13 +37,14 @@ use crate::models::{
     warning_is_ignorable, FEATURE_ID_STRIDE, MAX_LINES_IN_ID_SPACE, MAX_LINE_ID, MAX_STATION_ID,
 };
 use crate::persistence::stalx_v2::{
-    self, CountLimits, IgnoredWarning, Mode, ValidatedProject, MAX_V2_FILE_BYTES,
+    self, CountLimits, IgnoredWarning, ValidatedProject, MAX_V2_FILE_BYTES,
 };
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingAdd {
     ignores: Vec<IgnoredWarning>,
     byte_cap: usize,
+    ignore_cap: usize,
 }
 
 /// The import-dedup entry an add records for its source, in
@@ -171,23 +172,6 @@ fn carried_ignores(source: &SourceProject, summary: &AppendSummary) -> Vec<Ignor
         }
     }
     carried
-}
-
-/// Count both the appended survey and the ignores that will accompany it
-/// before allocating the changeset or preparing a save.
-fn check_record_counts(
-    project: &Project,
-    ignores: usize,
-    ignore_cap: usize,
-) -> Result<(), stalx_v2::EncodeError> {
-    stalx_v2::check_record_counts(project)?;
-    if ignores > ignore_cap {
-        return Err(stalx_v2::EncodeError::TooComplex {
-            limit: stalx_v2::Limit::IgnoredWarnings,
-            max: ignore_cap,
-        });
-    }
-    Ok(())
 }
 
 /// The note a converted source gets (RS 8.2, 8.3): which older file it was
@@ -339,21 +323,25 @@ impl AppState {
                     report.shot_count,
                 );
                 let mut ignores = carried_ignores(&source, &report.summary);
-                let combined = self.with_file(|file| {
-                    let list = &file.extras.ignored_warnings;
-                    if !ignores.is_empty() {
-                        let held: BTreeSet<_> = list
+                stalx_v2::check_record_counts(project)
+                    .map_err(|error| format!("Add refused: {error}"))?;
+                if !ignores.is_empty() {
+                    self.with_file(|file| {
+                        let held: BTreeSet<_> = file
+                            .extras
+                            .ignored_warnings
                             .iter()
                             .map(|i| (i.shot.as_str(), i.code.as_str()))
                             .collect();
                         ignores.retain(|i| !held.contains(&(i.shot.as_str(), i.code.as_str())));
-                    }
-                    list.len().saturating_add(ignores.len())
-                });
-                check_record_counts(project, combined, ignore_cap)
-                    .map_err(|error| format!("Add refused: {error}"))?;
+                    });
+                }
                 carried = ignores.len();
-                record.pending_add = Some(PendingAdd { ignores, byte_cap });
+                record.pending_add = Some(PendingAdd {
+                    ignores,
+                    byte_cap,
+                    ignore_cap,
+                });
                 Ok(report)
             },
         );
@@ -411,10 +399,19 @@ impl AppState {
         let result = ValidatedProject::validate(project)
             .map_err(|violations| stalx_v2::EncodeError::Invalid { violations })
             .and_then(|validated| {
-                stalx_v2::encode_validated_with_cap(validated, &extras, Mode::Normal, add.byte_cap)
+                stalx_v2::check_validated_with_cap(validated, &extras, add.byte_cap)
             });
         project.id = original_id;
-        result.map_err(|error| format!("Add refused: {error}"))?;
+        let report = result.map_err(|error| format!("Add refused: {error}"))?;
+        // A new edit discards redo. Only ignores the projected save keeps
+        // count towards the limit, including those reachable through undo.
+        if extras.ignored_warnings.len() - report.ignores_dropped > add.ignore_cap {
+            let error = stalx_v2::EncodeError::TooComplex {
+                limit: stalx_v2::Limit::IgnoredWarnings,
+                max: add.ignore_cap,
+            };
+            return Err(format!("Add refused: {error}"));
+        }
         self.with_file(|file| file.extras.ignored_warnings = extras.ignored_warnings);
         Ok(())
     }

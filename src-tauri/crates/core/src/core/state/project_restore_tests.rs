@@ -1900,15 +1900,35 @@ fn uppercase_extension_backups_and_pre_restore_agree_with_discovery() {
 fn newer_project_without_v2_timestamps_keeps_its_file_and_backup() {
     let dir = TempDir::new().unwrap();
     let (project, backup) = cave(&dir);
+    let future = r#"{"format":"stalx","version":3,"project":{"name":"Future"},"end":true}"#;
+    for spaces in [0, 4097] {
+        std::fs::write(&project, format!("{}{future}", " ".repeat(spaces))).unwrap();
+        let before = snapshot(dir.path());
+        let refused = state()
+            .restore_project_from_backup(&project, &backup)
+            .unwrap_err();
+        assert!(refused.contains("newer"), "{refused}");
+        assert_eq!(snapshot(dir.path()), before);
+    }
+}
+
+#[test]
+fn padded_backup_can_replace_a_file_with_conflicting_versions() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
     std::fs::write(
         &project,
-        br#"{"format":"stalx","version":3,"project":{"name":"Future"},"end":true}"#,
+        br#"{"format":"stalx","version":999,"version":2,"end":true}"#,
     )
     .unwrap();
-    let before = snapshot(dir.path());
-    let refused = state()
+    let mut padded = vec![b' '; 4097];
+    padded.extend(std::fs::read(&backup).unwrap());
+    std::fs::write(&backup, &padded).unwrap();
+    assert!(AppState::list_project_backups(&project)
+        .iter()
+        .any(|b| b.path == backup.to_string_lossy()));
+    state()
         .restore_project_from_backup(&project, &backup)
-        .unwrap_err();
-    assert!(refused.contains("newer"), "{refused}");
-    assert_eq!(snapshot(dir.path()), before);
+        .unwrap();
+    assert_eq!(std::fs::read(project).unwrap(), padded);
 }

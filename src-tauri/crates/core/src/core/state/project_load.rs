@@ -175,7 +175,7 @@ fn path_text(path: &Path) -> String {
     path.display().to_string()
 }
 
-fn file_name(path: &Path) -> String {
+pub(super) fn file_name(path: &Path) -> String {
     clamp_quoted_error(
         &path
             .file_name()

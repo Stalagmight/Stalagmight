@@ -861,3 +861,23 @@ fn leading_json_whitespace_can_span_multiple_probe_and_reader_buffers() {
     assert!(header.complete);
     assert_eq!(header.project.unwrap().name, project.name);
 }
+
+#[cfg(unix)]
+#[test]
+fn read_file_refuses_a_fifo_before_opening() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pipe.stalx");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .unwrap()
+        .success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = read_file_with(&path, &ReadOptions::default());
+        let _ = tx.send(
+            matches!(result, Err(ReadError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput),
+        );
+    });
+    assert!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap());
+}

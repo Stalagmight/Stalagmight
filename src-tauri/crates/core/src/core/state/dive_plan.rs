@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
+use super::project_load::file_name;
 use super::AppState;
 use crate::config::GasConfig;
 use crate::models::gas::{MAX_SEGMENT_SPEED_M_PER_MIN, MIN_SEGMENT_SPEED_M_PER_MIN};
@@ -195,22 +196,23 @@ fn plans_not_opened(path: &Path, context: &str, error: &anyhow::Error) -> String
         return format!(
             "The dive plans file \"{}\" is a symbolic link. Your survey is not affected. \
              Move the link to another folder or replace it with a regular .plnx file to use dive plans.",
-            path.file_name().unwrap_or_default().to_string_lossy()
+            file_name(path)
         );
     }
     let Some(refused) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<RefusedSchemaObject>())
     else {
-        return format!("{context}: {error}");
+        return format!(
+            "{context}: {}",
+            crate::core::loading::clamp_quoted_error(&error.to_string())
+        );
     };
     format!(
         "The dive plans file \"{}\" was not opened: it contains {}. Stalagmight never creates \
          these, so another program changed the file. Your survey is not affected. To save dive \
          plans for this project, move that file to another folder.",
-        path.file_name()
-            .map(|name| name.to_string_lossy())
-            .unwrap_or_default(),
+        file_name(path),
         describe_refused(refused)
     )
 }
@@ -838,7 +840,11 @@ pub(super) fn back_up_dive_plans(
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let ctx = PlnxContext::beside(stalx, project);
     let backup = PlnxStore::move_owned_to_backup(&ctx.path, &ctx.project_created_at)
-        .map_err(|error| plans_not_opened(&ctx.path, "Could not back up dive plans", &error))?;
+        .map_err(|error| format!(
+            "Could not back up the dive plans in \"{}\" ({}). Move that file aside and retry repair.",
+            file_name(&ctx.path),
+            crate::core::loading::clamp_quoted_error(&error.to_string())
+        ))?;
     Ok(backup.map(|saved| (ctx.path, saved)))
 }
 

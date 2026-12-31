@@ -1251,7 +1251,8 @@ For context; nothing here changes the format. The app's side is
   folder as for a legacy file, and the file's undo history is dropped.
 - **Repair** of a damaged version 2 file copies it to `<name>.stalx.backup` (or
   the next free `.backup.N`) first, then writes the salvaged survey in its
-  place, without history.
+  place, without history. If repair must reuse IDs, it assigns a new project
+  ID and moves any matching `.plnx` to a backup to protect dive-plan pins.
 - A symbolic link at the file's path is replaced by the saved file, not
   written through. On Unix the saved file keeps the old file's permissions.
 

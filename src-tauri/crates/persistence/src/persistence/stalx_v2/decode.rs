@@ -142,7 +142,7 @@ pub(super) enum Sniffed {
     Legacy,
     ByteOrderMark,
     /// The version 2 prefix, with the version token when the bytes reach it.
-    V2(Option<String>),
+    V2(Option<u64>),
     InvalidVersion(String),
     /// Too short to tell: a prefix of the version 2 prefix, with how many of
     /// its tokens are complete.
@@ -207,23 +207,24 @@ pub(super) fn sniff_detail(bytes: &[u8]) -> Sniffed {
         return Sniffed::V2(None);
     }
     let raw = &bytes[start..i];
-    let token = String::from_utf8_lossy(raw).into_owned();
-    let digits = raw.strip_prefix(b"-").unwrap_or(raw);
-    if digits.is_empty()
-        || !digits.iter().all(u8::is_ascii_digit)
-        || (digits.len() > 1 && digits[0] == b'0')
-        || raw.len() == 32
-    {
-        return Sniffed::InvalidVersion(token);
+    let invalid = || Sniffed::InvalidVersion(String::from_utf8_lossy(raw).into_owned());
+    if !raw.first().is_some_and(u8::is_ascii_digit) || (raw.len() > 1 && raw[0] == b'0') {
+        return invalid();
     }
+    let Some(version) = std::str::from_utf8(raw)
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+    else {
+        return invalid();
+    };
     if i == bytes.len() {
         return Sniffed::V2(None);
     }
     ws(&mut i);
     if bytes.get(i).is_some_and(|b| !matches!(b, b',' | b'}')) {
-        return Sniffed::InvalidVersion(token);
+        return invalid();
     }
-    Sniffed::V2(Some(token))
+    Sniffed::V2(Some(version))
 }
 
 /// How many prefix tokens (`{`, `"format"`, `:`, `"stalx"`) make a too-short
@@ -249,14 +250,14 @@ fn preflight(bytes: &[u8], options: &DecodeOptions) -> Result<(), DecodeError> {
         }
         Sniffed::NotStalx | Sniffed::Incomplete(_) => Err(DecodeError::NotStalx),
         Sniffed::V2(None) => Err(DecodeError::Truncated { line: 1, column: 1 }),
-        Sniffed::V2(Some(token)) => match token.parse::<u64>() {
-            Ok(VERSION) => Ok(()),
-            Ok(found) if found > VERSION => Err(DecodeError::NewerVersion {
-                found,
-                supported: VERSION,
-            }),
-            _ => Err(DecodeError::UnsupportedVersion { found: token }),
-        },
+        Sniffed::V2(Some(VERSION)) => Ok(()),
+        Sniffed::V2(Some(found)) if found > VERSION => Err(DecodeError::NewerVersion {
+            found,
+            supported: VERSION,
+        }),
+        Sniffed::V2(Some(found)) => Err(DecodeError::UnsupportedVersion {
+            found: found.to_string(),
+        }),
     }
 }
 
@@ -362,16 +363,15 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
             {
                 return err;
             }
-            if !self.early_unknown_features.is_empty() {
+            if self.seen_body && !self.early_unknown_features.is_empty() {
                 return DecodeError::NewerFeatures {
                     features: self.early_unknown_features.clone(),
                     violations: Vec::new(),
                 };
             }
-            // FC-4 / H3: if an error occurred before `"requires"` was visited
-            // (e.g. a non-canonical header placing `conventions` before
-            // `requires`), probe the header once on the cold error path.
-            if !self.seen_requires {
+            // A schema error can precede a duplicate or broken declaration.
+            // Trust the features only once the entire header has been seen.
+            if !self.seen_requires || !self.early_unknown_features.is_empty() {
                 let mut unknown = Vec::new();
                 let mut seen = HashSet::new();
                 for name in super::probe::required_features(self.whole.as_bytes()) {

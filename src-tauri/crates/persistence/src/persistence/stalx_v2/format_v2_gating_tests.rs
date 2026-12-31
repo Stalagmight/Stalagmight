@@ -103,6 +103,21 @@ fn an_unknown_required_feature_opens_read_only() {
 }
 
 #[test]
+fn convention_errors_bound_both_names_and_values_at_utf8_boundaries() {
+    let base = small_text(3);
+    let huge = "水".repeat(1024 * 1024 / 3 + 1);
+    for replacement in [
+        format!(r#""length":"{huge}""#),
+        format!(r#""length":"m","{huge}":"{huge}""#),
+    ] {
+        let text = base.replacen(r#""length":"m""#, &replacement, 1);
+        let error = open(&text).unwrap_err();
+        assert!(matches!(error, DecodeError::Conventions { .. }));
+        assert!(error.to_string().len() < 2048);
+    }
+}
+
+#[test]
 fn conventions_are_fixed() {
     let base = small_text(3);
     for (from, to) in [

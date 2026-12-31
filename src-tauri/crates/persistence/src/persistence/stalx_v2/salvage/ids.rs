@@ -2,31 +2,38 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
-use std::ops::Range;
+use std::ops::{Add, Range};
 
 use crate::models::survey::{ClosureId, Line, Project, MAX_CLOSURE_ID};
 use crate::models::{StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
 
 use super::{Repair, SalvageReport};
 
-/// Each candidate is visited at most once. A hole below the saved
-/// counter can still be named by a dive plan for a deleted station or line.
+/// A hole below the counter or a live id may still be named by a dive plan.
+/// Each candidate is visited at most once.
 pub(super) struct FreeIds<T> {
     used: HashSet<T>,
     fresh: Range<T>,
     holes: Range<T>,
 }
 
-impl<T: Eq + Hash + Ord + Copy> FreeIds<T>
+impl<T> FreeIds<T>
 where
+    T: Eq + Hash + Ord + Copy + From<u8> + Add<Output = T>,
     Range<T>: Iterator<Item = T>,
 {
-    fn new(used: HashSet<T>, first: T, preferred: T, end: T) -> Self {
-        let split = preferred.clamp(first, end);
+    fn new(used: HashSet<T>, first: T, counter: T, end: T) -> Self {
+        let next = used
+            .iter()
+            .copied()
+            .filter(|&id| id < end)
+            .max()
+            .map_or(first, |id| id + T::from(1));
+        let high = counter.max(next).clamp(first, end);
         Self {
             used,
-            fresh: split..end,
-            holes: first..split,
+            fresh: high..end,
+            holes: first..high,
         }
     }
 
@@ -143,13 +150,8 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
 fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
     let before = repairs.repair_count();
     let mut counts = HashMap::new();
-    let saved = p.counters.next_line_id;
-    let mut next = 0;
     for line in p.lines() {
         *counts.entry(line.id).or_insert(0usize) += 1;
-        if line.id <= MAX_LINE_ID {
-            next = next.max(line.id + 1);
-        }
     }
     // Only physical lines can own attachments. A stale hint must neither
     // reserve the last free id nor attach itself to its new owner.
@@ -165,16 +167,21 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         }
     }
     for (&station, s) in &mut p.stations {
+        let mut lost_owner = false;
         for record in &mut s.archived {
             let before = record.lines.len();
             record.lines.retain(|id| counts.contains_key(id));
             removed += before - record.lines.len();
             if before != 0 && record.lines.is_empty() {
+                lost_owner = true;
                 repairs.push(Repair::ArchivedBecameHistory {
                     station,
                     archived: record.id,
                 });
             }
+        }
+        if lost_owner {
+            s.settle_record_owners();
         }
     }
     if removed > 0 {
@@ -184,15 +191,12 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         });
     }
     let used = counts.keys().copied().collect();
-    // A counter outside the id space gives no usable starting point.
-    // Allocate above the physical lines, but still flag any reuse.
-    let split = if saved <= MAX_LINE_ID + 1 {
-        saved
-    } else {
-        next
-    };
-    next = next.max(split);
-    let mut ids = FreeIds::new(used, 0, split, MAX_LINE_ID + 1);
+    // An impossible counter gives no starting point. Prefer ids past the
+    // physical lines, but treat every allocation as a possible reuse.
+    let saved = p.counters.next_line_id;
+    let counter = if saved > MAX_LINE_ID + 1 { 0 } else { saved };
+    let mut ids = FreeIds::new(used, 0, counter, MAX_LINE_ID + 1);
+    let mut next = ids.fresh.start;
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     p.lines_mut().retain_mut(|line| {

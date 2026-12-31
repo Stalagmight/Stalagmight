@@ -180,21 +180,21 @@ pub(super) fn preserve(
 // ---------------------------------------------------------------------------
 
 pub(super) fn read_conventions(raw: &RawValue, whole: &str) -> Result<(), DecodeError> {
+    let bounded = |text: &str| text[..text.floor_char_boundary(512)].to_string();
     let mut fields = Fields::of(raw, "the conventions member", whole)?;
     for (key, expected) in CONVENTIONS {
         let found: String = fields.req(key)?;
         if found != expected {
             return Err(DecodeError::Conventions {
-                key: key.to_string(),
-                found,
+                key: bounded(key),
+                found: bounded(&found),
             });
         }
     }
     if let Some((key, value)) = fields.rest().into_iter().next() {
-        let token = value.get();
         return Err(DecodeError::Conventions {
-            key: key.into_owned(),
-            found: token[..token.floor_char_boundary(512)].to_string(),
+            key: bounded(&key),
+            found: bounded(value.get()),
         });
     }
     Ok(())

@@ -1638,6 +1638,36 @@ fn assert_add_budget_rollback(
 }
 
 #[test]
+fn replacing_a_redo_does_not_count_its_dead_ignore_against_the_add() {
+    let dir = TempDir::new().unwrap();
+    let (state, target) = open_target(dir.path(), false);
+    let source = source_with_ignores(dir.path());
+    let add_one = || {
+        let permit = state.begin_edit("Add").unwrap();
+        let result = state.add_with_limits(
+            &permit,
+            &Command::add_project_file(source.clone()),
+            usize::MAX,
+            1,
+        );
+        assert!(result.success, "{:?}", result.error);
+    };
+    add_one();
+    assert!(state.undo().success);
+    assert_eq!(ignores_of(&state)[0].shot, "i0-1");
+    let other = std::fs::read_to_string(&source)
+        .unwrap()
+        .replace("i0-1", "other-shot");
+    std::fs::write(&source, other).unwrap();
+    add_one();
+    save(&state);
+    let saved = read_v2(&target).extras;
+    assert!(saved.history.redo.is_empty());
+    assert_eq!(saved.ignored_warnings.len(), 1);
+    assert_eq!(saved.ignored_warnings[0].shot, "other-shot");
+}
+
+#[test]
 fn an_add_past_the_combined_ignore_limit_rolls_back() {
     let dir = TempDir::new().unwrap();
     let (state, _) = open_target(dir.path(), false);

@@ -66,6 +66,7 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+pub(super) use super::project_load::file_name as name;
 use super::speleodb_sidecars::{sidecar_path, SetAsideSidecars};
 use super::AppState;
 use crate::models::NewerSchema;
@@ -361,8 +362,9 @@ fn newer_refusal(file: &Path, found: u64, supported: u64) -> String {
 /// The first bytes of the file at `path` (at most `n`).
 fn head_of(path: &Path, n: u64) -> Option<Vec<u8>> {
     let mut head = Vec::new();
-    std::fs::File::open(path)
+    crate::persistence::open_regular(path)
         .ok()?
+        .0
         .take(n)
         .read_to_end(&mut head)
         .ok()?;
@@ -380,10 +382,10 @@ fn is_sqlite(path: &Path) -> bool {
 /// unreadable files included: it may be exactly the damaged file a restore is
 /// for.
 fn newer_on_disk(path: &Path) -> Option<NewerSchema> {
-    let head = head_of(path, 4096)?;
-    match stalx_v2::sniff(&head) {
+    let header = stalx_v2::probe_path(path).ok()?;
+    match header.format {
         Format::V2 => {
-            let found = stalx_v2::probe_bytes(&head).version?;
+            let found = header.version?;
             (found > stalx_v2::VERSION).then(|| NewerSchema {
                 file: name(path),
                 found: i32::try_from(found).unwrap_or(i32::MAX),
@@ -393,7 +395,7 @@ fn newer_on_disk(path: &Path) -> Option<NewerSchema> {
         Format::Legacy => {
             // The SQLite header's user version (offset 60, big-endian): what
             // `PRAGMA user_version` stamps.
-            let stamp: [u8; 4] = head.get(60..64)?.try_into().ok()?;
+            let stamp: [u8; 4] = head_of(path, 64)?.get(60..64)?.try_into().ok()?;
             let found = i32::from_be_bytes(stamp);
             (found > crate::persistence::SCHEMA_VERSION).then(|| NewerSchema {
                 file: name(path),
@@ -415,8 +417,7 @@ fn restorable(path: &Path, kind: BackupKind) -> Option<(std::time::SystemTime, B
     if meta.len() == 0 {
         return None;
     }
-    let head = head_of(path, 64)?;
-    let offered = match stalx_v2::sniff(&head) {
+    let offered = match stalx_v2::probe_path(path).ok()?.format {
         Format::Legacy => true,
         Format::V2 => ends_like_a_complete_file(path, meta.len()),
         Format::Unknown => false,
@@ -445,7 +446,7 @@ fn restorable(path: &Path, kind: BackupKind) -> Option<(std::time::SystemTime, B
 fn ends_like_a_complete_file(path: &Path, len: u64) -> bool {
     use std::io::{Seek as _, SeekFrom};
     const TAIL: u64 = 64;
-    let Ok(mut file) = std::fs::File::open(path) else {
+    let Ok((mut file, _)) = crate::persistence::open_regular(path) else {
         return false;
     };
     if file
@@ -1194,11 +1195,4 @@ pub(super) fn sync_dir(dest: &Path) {
     }
     #[cfg(not(unix))]
     let _ = dest;
-}
-
-pub(super) fn name(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
 }

@@ -188,20 +188,18 @@ pub(super) fn rename_project_with_cap(
 /// The text of `original` when it is a complete version 2 file.
 pub(super) fn complete_v2(original: &[u8]) -> Result<&str, EncodeError> {
     match sniff_detail(original) {
-        Sniffed::V2(Some(token)) => match token.parse::<u64>() {
-            Ok(VERSION) => {}
-            Ok(found) if found > VERSION => {
-                return Err(EncodeError::Original(DecodeError::NewerVersion {
-                    found,
-                    supported: VERSION,
-                }))
-            }
-            _ => {
-                return Err(EncodeError::Original(DecodeError::UnsupportedVersion {
-                    found: token,
-                }))
-            }
-        },
+        Sniffed::V2(Some(VERSION)) => {}
+        Sniffed::V2(Some(found)) if found > VERSION => {
+            return Err(EncodeError::Original(DecodeError::NewerVersion {
+                found,
+                supported: VERSION,
+            }))
+        }
+        Sniffed::V2(Some(found)) => {
+            return Err(EncodeError::Original(DecodeError::UnsupportedVersion {
+                found: found.to_string(),
+            }))
+        }
         Sniffed::InvalidVersion(found) => {
             return Err(EncodeError::Original(DecodeError::UnsupportedVersion {
                 found,

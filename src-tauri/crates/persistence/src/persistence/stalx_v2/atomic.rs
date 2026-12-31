@@ -28,6 +28,7 @@ use std::time::SystemTime;
 use sha2::{Digest as _, Sha256};
 
 use super::decode::{sniff_detail, Sniffed};
+use crate::persistence::open_regular;
 
 /// Stack buffer size for streaming SHA-256 fingerprint checks (fits in L1
 /// cache and stays within clippy's 16 KiB stack-array limit with zero heap
@@ -70,8 +71,7 @@ impl Fingerprint {
     /// refused before it is read, and a file growing past `max_bytes` mid-read
     /// is refused with `InvalidData`.
     pub fn hash_file(path: &Path, max_bytes: u64) -> std::io::Result<Self> {
-        let file = File::open(path)?;
-        let metadata = file.metadata()?;
+        let (file, metadata) = open_regular(path)?;
         if metadata.len() > max_bytes {
             return Err(too_large_error(max_bytes));
         }
@@ -84,8 +84,7 @@ impl Fingerprint {
     /// without reading when the file's length differs from `expected.len` or
     /// when the file grows past `expected.len` mid-read.
     pub fn matches_path(path: &Path, expected: &Self) -> std::io::Result<bool> {
-        let file = File::open(path)?;
-        let metadata = file.metadata()?;
+        let (file, metadata) = open_regular(path)?;
         if metadata.len() != expected.len {
             return Ok(false);
         }
@@ -254,8 +253,7 @@ fn sniff_open_file_with_cap(
     max_bytes: u64,
     incomplete_cap: u64,
 ) -> std::io::Result<(SniffedOpen, SniffStats)> {
-    let mut file = File::open(path)?;
-    let metadata = file.metadata()?;
+    let (mut file, metadata) = open_regular(path)?;
     let metadata_len = metadata.len();
     if metadata_len > max_bytes {
         return Err(too_large_error(max_bytes));
@@ -444,8 +442,7 @@ fn read_capped_with_modified(
     path: &Path,
     max_bytes: u64,
 ) -> std::io::Result<(Vec<u8>, Option<SystemTime>)> {
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
+    let (file, metadata) = open_regular(path)?;
     let metadata_len = metadata.len();
     if metadata_len > max_bytes {
         return Err(too_large_error(max_bytes));
@@ -657,8 +654,8 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
         path: path.to_path_buf(),
         error,
     };
-    let file = match File::open(path) {
-        Ok(file) => file,
+    let (file, metadata) = match open_regular(path) {
+        Ok(opened) => opened,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return Err(WriteError::ExternallyModified {
                 path: path.to_path_buf(),
@@ -667,7 +664,7 @@ pub fn check_unchanged(path: &Path, expected: &Fingerprint) -> Result<(), WriteE
         }
         Err(error) => return Err(guard_error(error)),
     };
-    let len = file.metadata().map_err(guard_error)?.len();
+    let len = metadata.len();
     let changed = || WriteError::ExternallyModified {
         path: path.to_path_buf(),
         found_len: Some(len),
