@@ -446,7 +446,11 @@ test.describe('.stalx v2 file status', () => {
 
     await page.keyboard.press('Control+s');
     await expect(page.getByTestId('save-status')).toHaveText('Saved');
-    await expect(page.getByTestId('conversion-notice-save')).toContainText('Saved in the new format');
+    // Earlier 0.6 builds read version 2 files, so the banner says they no
+    // longer open this one.
+    await expect(page.getByTestId('conversion-notice-save')).toContainText(
+      "Saved in the current format, which earlier 0.6 builds of Stalagmight can't open"
+    );
   });
 
   // A read-only earlier file (it also requires a feature this build does not
