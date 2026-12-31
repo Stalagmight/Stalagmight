@@ -1,3 +1,4 @@
+use super::display_store::DisplayKeys;
 use super::open_file::{FileOrigin, FileState, SavedV2};
 use super::AppState;
 use crate::core::loading::{
@@ -467,16 +468,15 @@ impl AppState {
     }
 
     /// Build the initial [`FileState`] for a new project (default display
-    /// settings, `FileOrigin::New`).
-    fn new_project_file_state() -> FileState {
+    /// settings in memory, `FileOrigin::New`).
+    fn new_project_file_state(project: &Project) -> FileState {
         let mut file_state = FileState::default();
+        file_state.display_keys =
+            DisplayKeys::for_project(project.id.as_deref(), project.file_path.as_deref());
         for (key, value) in Self::default_display_settings() {
-            file_state
-                .extras
-                .local
-                .display
-                .insert(key.to_string(), value);
+            file_state.display_settings.insert(key.to_string(), value);
         }
+        file_state.persisted_display = file_state.display_settings.clone();
         file_state
     }
 
@@ -496,14 +496,16 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         file_state.path = project.file_path.clone();
+        file_state.display_keys =
+            DisplayKeys::for_project(project.id.as_deref(), project.file_path.as_deref());
         file_state.session_id = super::open_file::next_file_session_id();
-        file_state.persisted_display = file_state.extras.local.display.clone();
+        file_state.persisted_display = file_state.display_settings.clone();
         {
-            let io_guard = self
+            let _io_guard = self
                 .file_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = self.display_persist.flush_under_io_lock(&io_guard) {
+            if let Err(error) = self.display_persist.flush_now() {
                 tracing::warn!(
                     error = %error,
                     purpose = "flush pending display settings before creating new project",
@@ -548,7 +550,8 @@ impl AppState {
             purpose = "start new project",
             "Project created in memory"
         );
-        self.commit_new_project(project, Self::new_project_file_state(), false);
+        let file_state = Self::new_project_file_state(&project);
+        self.commit_new_project(project, file_state, false);
         CommandResult::success()
     }
 
@@ -676,7 +679,7 @@ impl AppState {
         progress.start_phase(LoadingPhase::InitializingProject);
         let mut project = Project::new(name.clone(), project_location);
         project.settings.validation = self.get_config().validation;
-        let mut file_state = Self::new_project_file_state();
+        let mut file_state = Self::new_project_file_state(&project);
         let validated = match ValidatedProject::validate(&project) {
             Ok(validated) => validated,
             Err(violations) => {

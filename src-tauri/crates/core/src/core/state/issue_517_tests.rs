@@ -395,6 +395,7 @@ fn on_write_protected_media_saves_are_refused_and_nothing_is_lost() {
     }
 
     let saved = state.execute(Command::SaveProject { path: None });
+    let local_saved = state.persist_local_state();
     let toggled = state.save_display_setting("showGrid", "true");
     std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o755)).unwrap();
 
@@ -404,7 +405,14 @@ fn on_write_protected_media_saves_are_refused_and_nothing_is_lost() {
         error.starts_with(crate::core::loading::PERMISSION_DENIED_CODE),
         "the refusal routes to the permission remediation: {error}"
     );
-    assert!(toggled.is_err(), "the toggle could not be made durable");
+    assert!(
+        local_saved.is_err(),
+        "a local-only .stalx write on write-protected media must fail"
+    );
+    assert!(
+        toggled.is_ok(),
+        "display settings live in app data and still work on write-protected media: {toggled:?}"
+    );
     assert_eq!(
         std::fs::read(&path).unwrap(),
         before,
@@ -433,12 +441,11 @@ fn on_write_protected_media_saves_are_refused_and_nothing_is_lost() {
     )
     .unwrap();
     assert!((copy.project.lines()[0].shots[0].length - 3.5).abs() < 1e-12);
+    assert!(copy.extras.local.display.is_empty());
+    let reopened = AppState::new().unwrap();
+    assert!(reopened.open_project(dest).success);
     assert_eq!(
-        copy.extras
-            .local
-            .display
-            .get("showGrid")
-            .map(String::as_str),
+        reopened.get_display_setting("showGrid").unwrap().as_deref(),
         Some("true")
     );
 }

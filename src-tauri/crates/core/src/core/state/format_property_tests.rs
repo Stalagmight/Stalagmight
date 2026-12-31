@@ -537,17 +537,24 @@ fn check_guard(seed: u32, external: External) -> Vec<String> {
                 "the refused save changed the file another program left",
             ));
         }
-        let toggle = state
-            .save_display_setting("showGrid", "true")
-            .map_err(|e| e.to_string());
-        if !refused_as_modified(&toggle) {
+        let local = state.persist_local_state().map_err(|e| e.to_string());
+        if !refused_as_modified(&local) {
             problems.push(label(&format!(
-                "the local-only save over a changed file was not refused: {toggle:?}"
+                "the local-only save over a changed file was not refused: {local:?}"
             )));
         }
         if std::fs::read(&path).ok() != left {
             problems.push(label(
                 "the refused local-only save changed the file another program left",
+            ));
+        }
+        // Display settings persist in app data and never touch the modified file.
+        if let Err(e) = state.save_display_setting("showGrid", "true") {
+            problems.push(label(&format!("display setting save failed: {e}")));
+        }
+        if std::fs::read(&path).ok() != left {
+            problems.push(label(
+                "a display toggle touched the file another program left",
             ));
         }
         let overwrite = state.save_project_overwriting(None);
@@ -662,7 +669,19 @@ fn check_unknown_members(seed: u32) -> Vec<String> {
         .and_then(|t| inject_into(&t, "project", IN_PROJECT))
         .and_then(|t| inject_into(&t, "settings", IN_SETTINGS))
         .and_then(|t| inject_into(&t, "summary", IN_SUMMARY))
-        .and_then(|t| inject_into(&t, "local", IN_LOCAL));
+        .and_then(|t| {
+            inject_into(&t, "local", IN_LOCAL).or_else(|| {
+                let anchor = t
+                    .find("\n\"sections\":")
+                    .or_else(|| t.find("\n\"stations\":"))?;
+                Some(format!(
+                    "{}\n\"local\":{{{}}},{}",
+                    &t[..anchor],
+                    IN_LOCAL.trim_start_matches(','),
+                    &t[anchor..]
+                ))
+            })
+        });
     let Some(injected) = injected else {
         return vec![label("the injection points were not found")];
     };
@@ -692,8 +711,12 @@ fn check_unknown_members(seed: u32) -> Vec<String> {
             }
         }
     };
-    // A local-only save first: it copies every other member verbatim.
+    // A display toggle leaves .stalx untouched, and a local-only rewrite copies
+    // every other member verbatim while keeping unknown `local` keys.
     if let Err(e) = state.save_display_setting("showGrid", "true") {
+        problems.push(label(&format!("the display toggle failed: {e}")));
+    }
+    if let Err(e) = state.persist_local_state() {
         problems.push(label(&format!("the local-only save failed: {e}")));
     }
     let bytes = std::fs::read(&path).unwrap_or_default();

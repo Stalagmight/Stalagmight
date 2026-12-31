@@ -126,13 +126,16 @@ fn the_first_save_writes_the_upgrade_and_keeps_the_original() {
     let original = std::fs::read(&path).unwrap();
     let state = open(&path);
 
+    state.save_display_setting("showGrid", "false").unwrap();
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        original,
+        "a display toggle never touches the .stalx file"
+    );
     state.with_file(|file| {
-        file.extras
-            .local
-            .display
-            .insert("showGrid".to_string(), "false".to_string());
+        file.extras.local.speleodb.unpushed_edits = true;
     });
-    state.persist_display_state().unwrap();
+    state.persist_local_state().unwrap();
     assert!(
         !has_archived_records(&path),
         "a local-only rewrite keeps it earlier"
@@ -157,11 +160,15 @@ fn the_first_save_writes_the_upgrade_and_keeps_the_original() {
         "the upgraded survey must reopen normally"
     );
     assert_eq!(reopened.take_conversion_notice(), None);
+    assert_eq!(
+        reopened.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("false")
+    );
 
     let kept = kept_originals(&stem);
     assert_eq!(kept.len(), 1, "Recovery lists the original: {kept:?}");
     assert_eq!(std::fs::read(&kept[0]).unwrap(), before_save);
-    assert_ne!(before_save, original, "the display toggle was written");
+    assert_ne!(before_save, original, "the local-only rewrite was written");
     for copy in kept {
         let _ = std::fs::remove_file(copy);
     }
@@ -332,7 +339,12 @@ fn a_read_only_earlier_revision_opens_without_its_history_or_a_save_promise() {
             "the copy keeps the revision's history"
         );
         let (_, fingerprint) = stalx_v2::Fingerprint::read(&source, u64::MAX).unwrap();
-        let opened = prepared.into_opened(source, fingerprint);
+        let keys = super::display_store::DisplayKeys::for_project(
+            prepared.project.id.as_deref(),
+            Some(&source),
+        );
+        let opened =
+            prepared.into_opened(source, fingerprint, keys, std::collections::BTreeMap::new());
         assert!(opened.history.is_empty(), "{:?}", opened.history);
         assert_eq!(
             opened.history_dropped,

@@ -1262,8 +1262,16 @@ mod tests {
             assert_eq!(actual.endpoint, "https://example.com");
             assert_eq!(actual.base_commit_sha.as_deref(), Some("abc123"));
             assert_eq!(actual.undo_mode, Some(UndoMode::Disabled));
+            assert!(
+                display_at(&dest).is_empty(),
+                "display settings live in app data, not .stalx"
+            );
+            assert!(state.open_project(dest.clone()).success);
             assert_eq!(
-                display_at(&dest).get("test_view").map(String::as_str),
+                state
+                    .get_display_setting("test_view")
+                    .expect("display")
+                    .as_deref(),
                 Some("local")
             );
         });

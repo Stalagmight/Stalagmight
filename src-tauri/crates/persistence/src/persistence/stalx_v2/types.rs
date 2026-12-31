@@ -130,20 +130,22 @@ impl LocalSync {
 /// unreadable value of a known key is dropped, an unknown key is kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalState {
-    /// Display settings (view toggles), key to stored text.
+    /// Legacy display settings decoded from pre-0.6.0 v2 files for one-time
+    /// migration into per-project app data; never written back into `.stalx`.
     pub display: BTreeMap<String, String>,
     pub speleodb: LocalSync,
     /// Keys of `local` this build does not know (a newer build's per-machine
     /// state), kept verbatim in file order and written after the known keys,
-    /// so a local-only rewrite by this build never erases them (review
-    /// finding H-frontend-wire-2). Not in a detached copy, like
-    /// `local.speleodb`.
+    /// so a local-only rewrite by this build never erases them. Not in a
+    /// detached copy, like `local.speleodb`.
     pub preserved: Vec<(String, RawJson)>,
 }
 
 impl LocalState {
+    /// Whether no writable per-machine state is present (`display` is read-only
+    /// legacy migration input and is never emitted).
     pub fn is_empty(&self) -> bool {
-        self.display.is_empty() && self.speleodb.is_empty() && self.preserved.is_empty()
+        self.speleodb.is_empty() && self.preserved.is_empty()
     }
 }
 

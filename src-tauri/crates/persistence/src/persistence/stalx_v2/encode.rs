@@ -154,8 +154,7 @@ pub fn encode_validated_with_layout(
     }
     match mode {
         Mode::Normal => write_local(&mut out, &extras.local),
-        Mode::ForPush(_) => {}
-        Mode::DetachedCopy => write_local_display_only(&mut out, &extras.local.display),
+        Mode::ForPush(_) | Mode::DetachedCopy => {}
     }
     let body_start = out.len();
     write_preserved(&mut out, &extras.preserved.top_header);
@@ -412,33 +411,6 @@ pub(super) fn write_speleodb(
     out.extend_from_slice(b",\n");
 }
 
-fn write_local_display_only(
-    out: &mut Vec<u8>,
-    display: &std::collections::BTreeMap<String, String>,
-) {
-    if display.is_empty() {
-        return;
-    }
-    string(out, "local");
-    out.push(b':');
-    let mut o = Obj::open(out);
-    write_display_map(o.key("display"), display);
-    o.close();
-    out.extend_from_slice(b",\n");
-}
-
-fn write_display_map(out: &mut Vec<u8>, display: &std::collections::BTreeMap<String, String>) {
-    let mut d = Obj::open(out);
-    for (key, value) in display {
-        match value.as_str() {
-            "true" => boolean(d.key(key), true),
-            "false" => boolean(d.key(key), false),
-            _ => string(d.key(key), value),
-        }
-    }
-    d.close();
-}
-
 pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     if local.is_empty() {
         return;
@@ -446,9 +418,6 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
     string(out, "local");
     out.push(b':');
     let mut o = Obj::open(out);
-    if !local.display.is_empty() {
-        write_display_map(o.key("display"), &local.display);
-    }
     let sync = &local.speleodb;
     if !sync.is_empty() {
         let mut s = Obj::open(o.key("speleodb"));

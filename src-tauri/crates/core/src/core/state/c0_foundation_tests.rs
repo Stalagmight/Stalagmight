@@ -293,12 +293,13 @@ fn a_save_says_a_moved_or_deleted_file_is_missing() {
     assert!(error.starts_with(&missing), "{error}");
     assert!(error.contains("moved or deleted"), "{error}");
     assert!(!path.exists(), "nothing was written");
-    // The local-only save (a display toggle) reads the file first.
-    let error = state
-        .save_display_setting("showGrid", "true")
-        .unwrap_err()
-        .to_string();
+    // The local-only save (SpeleoDB state) reads the file first.
+    let error = state.persist_local_state().unwrap_err().to_string();
     assert!(error.starts_with(&missing), "{error}");
+    // Display settings live outside `.stalx`, so toggling them succeeds even
+    // when the survey file is missing and never creates a `.stalx`.
+    state.save_display_setting("showGrid", "true").unwrap();
+    assert!(!path.exists(), "display toggle must not touch .stalx");
 
     // Back, but changed: the plain code, no marker.
     std::fs::write(&path, b"someone else's").unwrap();
@@ -436,16 +437,17 @@ fn a_reload_whose_session_moved_before_its_commit_replaces_nothing() {
 fn a_display_setting_is_durable_at_once_and_leaves_the_survey_bytes_alone() {
     let dir = TempDir::new().unwrap();
     let path = write_v2(dir.path(), &survey(), &Extras::default());
+    let before = std::fs::read(&path).unwrap();
     let state = open(&path);
     state.save_display_setting("showGrid", "true").unwrap();
-    let decoded = stalx_v2::decode(&std::fs::read(&path).unwrap(), &Default::default()).unwrap();
     assert_eq!(
-        decoded
-            .extras
-            .local
-            .display
-            .get("showGrid")
-            .map(String::as_str),
+        std::fs::read(&path).unwrap(),
+        before,
+        "display toggles must never touch .stalx bytes"
+    );
+    let reopened = open(&path);
+    assert_eq!(
+        reopened.get_display_setting("showGrid").unwrap().as_deref(),
         Some("true")
     );
     // And the next normal save still passes the guard.
@@ -454,7 +456,7 @@ fn a_display_setting_is_durable_at_once_and_leaves_the_survey_bytes_alone() {
     assert!(r.success, "{:?}", r.error);
 }
 
-/// A display toggle reads the file once while it holds the project lock:
+/// A local-only rewrite reads the file once while it holds the project lock:
 /// it rewrites from the bytes the open (or its last write) kept, and only
 /// the guard reads the file, before the rename (review finding
 /// C-file-format-10). A marker planted in the kept copy (same length, same
@@ -478,8 +480,9 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
             fingerprint,
             super::open_file::SavedV2::Raw(std::sync::Arc::from(marked.as_slice())),
         ));
+        f.extras.local.speleodb.unpushed_edits = true;
     });
-    state.save_display_setting("showGrid", "true").unwrap();
+    state.persist_local_state().unwrap();
     let after = std::fs::read_to_string(&path).unwrap();
     assert_eq!(
         stalx_v2::probe_bytes(after.as_bytes())
@@ -498,23 +501,16 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
             other,
             super::open_file::SavedV2::Raw(std::sync::Arc::from(&b"other"[..])),
         ));
+        f.extras.local.speleodb.unpushed_edits = false;
     });
-    state.save_display_setting("showGrid", "false").unwrap();
+    state.persist_local_state().unwrap();
     let decoded = stalx_v2::decode(
         &std::fs::read(&path).unwrap(),
         &stalx_v2::DecodeOptions::default(),
     )
     .unwrap();
     assert_eq!(decoded.project.name, "K0");
-    assert_eq!(
-        decoded
-            .extras
-            .local
-            .display
-            .get("showGrid")
-            .map(String::as_str),
-        Some("false")
-    );
+    assert!(!decoded.extras.local.speleodb.unpushed_edits);
 }
 
 #[test]
@@ -686,15 +682,9 @@ fn a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup() 
     let upgraded = std::fs::read(&path).unwrap();
     assert_eq!(stalx_v2::sniff(&upgraded), Format::V2);
     let decoded = stalx_v2::decode(&upgraded, &Default::default()).unwrap();
-    assert_eq!(
-        decoded
-            .extras
-            .local
-            .display
-            .get("showGrid")
-            .map(String::as_str),
-        Some("true"),
-        "the in-memory display toggle rides the upgrading save"
+    assert!(
+        decoded.extras.local.display.is_empty(),
+        "display settings live in app data, never in .stalx"
     );
     let backups = super::project_io::upgrade_backup_dir().unwrap();
     let kept = std::fs::read_dir(&backups)
@@ -702,7 +692,11 @@ fn a_legacy_file_opens_in_memory_and_its_first_save_upgrades_it_with_a_backup() 
         .filter_map(Result::ok)
         .any(|e| std::fs::read(e.path()).ok().as_deref() == Some(original_bytes.as_slice()));
     assert!(kept, "the SQLite original is kept in {}", backups.display());
-    // The upgraded file reopens to the same survey.
+    // The upgraded file reopens to the same survey and keeps the display toggle.
     let reopened = open(&path);
     assert_eq!(canonical(&project_of(&reopened)), canonical(&opened));
+    assert_eq!(
+        reopened.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("true")
+    );
 }

@@ -727,7 +727,7 @@ fn test_save_project_twice_writes_the_latest_state() {
     assert!(!state.has_unsaved_changes());
 }
 
-/// The display settings ride the save in `local.display`, in key order.
+/// Display settings persist in app data (never in `.stalx`) and survive reopen.
 #[test]
 fn the_save_writes_the_display_settings_in_key_order() {
     let dir = TempDir::new().unwrap();
@@ -741,20 +741,25 @@ fn the_save_writes_the_display_settings_in_key_order() {
     assert!(set_length(&state, 6.0).success);
     assert!(state.execute(Command::SaveProject { path: None }).success);
 
-    let display = decoded(&path).extras.local.display;
-    let keys: Vec<&str> = display.keys().map(String::as_str).collect();
-    assert_eq!(keys, ["alpha", "showStations", "zeta"]);
-    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
-    let (a, s, z) = (
-        text.find("\"alpha\"").unwrap(),
-        text.find("\"showStations\"").unwrap(),
-        text.find("\"zeta\"").unwrap(),
+    assert!(
+        decoded(&path).extras.local.display.is_empty(),
+        "display settings must not be written into .stalx"
     );
-    assert!(a < s && s < z, "written in key order");
+    let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+    assert!(!text.contains("\"display\""), "{text}");
+
+    let reopened = open(&path);
+    let loaded = reopened.load_display_settings().unwrap();
+    assert_eq!(loaded.get("alpha").map(String::as_str), Some("2"));
+    assert_eq!(
+        loaded.get("showStations").map(String::as_str),
+        Some("false")
+    );
+    assert_eq!(loaded.get("zeta").map(String::as_str), Some("1"));
 }
 
-/// A project never saved keeps its display settings in memory; the first
-/// save writes them.
+/// A project never saved persists its display settings in app data under its
+/// project id and keeps them across its first save and reopen.
 #[test]
 fn a_new_projects_display_settings_ride_its_first_save() {
     let dir = TempDir::new().unwrap();
@@ -781,14 +786,11 @@ fn a_new_projects_display_settings_ride_its_first_save() {
 
     let path = dir.path().join("fresh.stalx");
     assert!(state.save_project(Some(path.clone())).success);
+    assert!(decoded(&path).extras.local.display.is_empty());
 
+    let reopened = open(&path);
     assert_eq!(
-        decoded(&path)
-            .extras
-            .local
-            .display
-            .get("test_key")
-            .map(String::as_str),
+        reopened.get_display_setting("test_key").unwrap().as_deref(),
         Some("test_value")
     );
 }
@@ -899,21 +901,23 @@ fn a_display_toggle_keeps_a_history_this_build_did_not_load() {
         assert_eq!(state.read_only_reason().is_some(), read_only);
         assert!(!state.can_undo(), "this build could not load the entries");
 
+        let before_bytes = std::fs::read(&path).unwrap();
         state.save_display_setting("showGrid", "true").unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            before_bytes,
+            "read_only={read_only}: display toggle never modifies .stalx"
+        );
         assert_eq!(
             history_member(&path),
             before,
             "read_only={read_only}: the toggle kept the file's history"
         );
+        let reopened = open(&path);
         assert_eq!(
-            decoded(&path)
-                .extras
-                .local
-                .display
-                .get("showGrid")
-                .map(String::as_str),
+            reopened.get_display_setting("showGrid").unwrap().as_deref(),
             Some("true"),
-            "and wrote the toggle"
+            "and persisted the toggle in app data"
         );
         if !read_only {
             // An edit and a real save make the stacks the file's history.
@@ -939,10 +943,6 @@ fn a_display_toggle_keeps_a_newer_builds_local_state() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("newer-local.stalx");
         let mut extras = Extras::default();
-        extras
-            .local
-            .display
-            .insert("showGrid".to_string(), "true".to_string());
         extras.local.speleodb.base_commit = Some("ab".repeat(20));
         write_v2(&path, &survey("Newer local"), &extras);
         let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
@@ -962,12 +962,22 @@ fn a_display_toggle_keeps_a_newer_builds_local_state() {
         assert_eq!(state.read_only_reason().is_some(), read_only);
 
         state.save_display_setting("showGrid", "false").unwrap();
+        assert_eq!(
+            String::from_utf8(std::fs::read(&path).unwrap()).unwrap(),
+            text,
+            "read_only={read_only}: display toggle leaves .stalx untouched"
+        );
+        state.with_file(|file| file.extras.local.speleodb.unpushed_edits = true);
+        state.persist_local_state().unwrap();
         let after = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
-        assert_ne!(after, text, "read_only={read_only}: the toggle was written");
+        assert_ne!(
+            after, text,
+            "read_only={read_only}: local state was written"
+        );
         assert!(
             after.contains("\"x-future-local\":{\"keep\":1}")
                 && after.contains("\"x-future-sync\":[2]"),
-            "read_only={read_only}: the newer build's keys survive the toggle:\n{after}"
+            "read_only={read_only}: the newer build's keys survive a local rewrite:\n{after}"
         );
         if !read_only {
             assert!(set_length(&state, 6.0).success);

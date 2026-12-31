@@ -95,14 +95,11 @@ fn an_unknown_required_feature_opens_read_only() {
     ));
     // A local-only rewrite works and keeps `requires`.
     let mut extras = decoded.extras.clone();
-    extras
-        .local
-        .display
-        .insert("grid".to_string(), "false".to_string());
+    extras.local.speleodb.unpushed_edits = true;
     let rewritten = rewrite_local(text.as_bytes(), &extras).unwrap();
     let again = open(text_of(&rewritten)).unwrap();
     assert_eq!(again.extras.requires, vec!["zz-future".to_string()]);
-    assert_eq!(again.extras.local.display["grid"], "false");
+    assert!(again.extras.local.speleodb.unpushed_edits);
 }
 
 #[test]
@@ -352,11 +349,11 @@ fn unknown_header_content_is_preserved_on_resave() {
 fn local_and_history_are_lenient() {
     let base = (0..50)
         .map(small_text)
-        .find(|t| t.contains("\"local\":{\"display\":{") && t.contains("\"history\":{\"undo\":["))
+        .find(|t| t.contains("\"local\":{") && t.contains("\"history\":{\"undo\":["))
         .unwrap();
     let text = base.replacen(
-        "\"local\":{\"display\":{",
-        "\"local\":{\"zz\":1,\"display\":{\"bad\":5,",
+        "\"local\":{",
+        "\"local\":{\"zz\":1,\"display\":{\"bad\":5,\"grid\":true},",
         1,
     );
     let decoded = open(&text).unwrap();
@@ -368,6 +365,10 @@ fn local_and_history_are_lenient() {
         .collect();
     assert_eq!(dropped.len(), 1, "{:?}", decoded.notes);
     assert!(!decoded.extras.local.display.contains_key("bad"));
+    assert_eq!(
+        decoded.extras.local.display.get("grid").map(String::as_str),
+        Some("true")
+    );
     assert_eq!(
         decoded.extras.local.preserved,
         vec![("zz".to_string(), super::RawJson::parse("1").unwrap())]

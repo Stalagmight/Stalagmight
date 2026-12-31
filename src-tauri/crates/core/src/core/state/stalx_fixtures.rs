@@ -243,16 +243,37 @@ pub(super) fn relink(path: &Path, link: Option<&SpeleoLink>) {
     std::fs::write(path, bytes).expect("write a fixture");
 }
 
-/// Set one view toggle in the file at `path`.
+/// Splice one legacy `local.display` toggle directly into the v2 JSON file at
+/// `path` (simulating a pre-lockin v2 file for migration / fallback tests).
 pub(super) fn set_display(path: &Path, key: &str, value: &str) {
-    let original = std::fs::read(path).expect("read a fixture");
-    let mut extras = decoded(path).extras;
-    extras
-        .local
-        .display
-        .insert(key.to_owned(), value.to_owned());
-    let bytes = stalx_v2::rewrite_local(&original, &extras).expect("rewrite a fixture");
-    std::fs::write(path, bytes).expect("write a fixture");
+    let text = std::fs::read_to_string(path).expect("read a fixture");
+    let k = serde_json::to_string(key).expect("encode key");
+    let v = match value {
+        "true" => "true".to_owned(),
+        "false" => "false".to_owned(),
+        _ => serde_json::to_string(value).expect("encode value"),
+    };
+    let entry = format!("{k}:{v}");
+    let updated = if let Some(at) = text.find("\"local\":{\"display\":{") {
+        let insert_at = at + "\"local\":{\"display\":{".len();
+        let mut out = text.clone();
+        out.insert_str(insert_at, &format!("{entry},"));
+        out
+    } else if let Some(at) = text.find("\"local\":{") {
+        let insert_at = at + "\"local\":{".len();
+        let mut out = text.clone();
+        out.insert_str(insert_at, &format!("\"display\":{{{entry}}},"));
+        out
+    } else {
+        let anchor = text
+            .find("\n\"sections\":")
+            .or_else(|| text.find("\n\"stations\":"))
+            .expect("header boundary");
+        let mut out = text.clone();
+        out.insert_str(anchor, &format!("\n\"local\":{{\"display\":{{{entry}}}}},"));
+        out
+    };
+    std::fs::write(path, updated).expect("write a fixture");
 }
 
 // ----- legacy (SQLite) files ---------------------------------------------------------

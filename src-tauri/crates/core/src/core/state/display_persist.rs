@@ -1,31 +1,28 @@
 //! Coalesced background persistence for per-project display settings.
 //!
-//! Display toggles update [`FileState::extras.local.display`] immediately in
+//! Display toggles update [`FileState::display_settings`] immediately in
 //! memory (guaranteeing last-toggle-wins and instant readback), then notify
-//! this worker instead of rewriting and fsyncing the entire `.stalx` file on
-//! the UI thread for every click.
+//! this worker to write the per-project preferences JSON under the app's local
+//! data directory ([`super::display_store::DisplayStore`]). The `.stalx`
+//! survey file is never touched or locked by display toggles.
 //!
 //! Lock-order guarantee (compile-time): the worker thread owns references ONLY
-//! to `file_io_lock`, `file`, and its own `coord` mutex/condvar - never to
-//! `AppState::project`, `command_lock`, or `undo_stack`. Deadlock against
-//! `command_lock -> project -> file_io_lock -> file -> undo_stack` is therefore
-//! impossible, and disk I/O runs while holding ONLY `file_io_lock` (leaving
-//! `project` and `file` completely unblocked for edits, undo/redo, queries,
-//! and further display toggles).
+//! to `store_io_lock`, `store`, `file`, and its own `coord` mutex/condvar -
+//! never to `AppState::project`, `command_lock`, `file_io_lock`, or
+//! `undo_stack`. Deadlock against
+//! `command_lock -> project -> file_io_lock -> store_io_lock -> file -> undo_stack`
+//! is therefore impossible, and disk I/O runs while holding ONLY
+//! `store_io_lock`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::persistence::stalx_v2::{CachedV2, CachedWriteError, Guard};
-
-use super::open_file::{read_unchanged, write_error, FileState, LocalSaveError, SavedV2};
+use super::display_store::DisplayStore;
+use super::open_file::FileState;
 
 /// Coalescing window after a display setting change before flushing to disk.
-/// Long enough to batch rapid bursts (such as the Station IDs/Names exclusive
-/// pair or clicking several view toggles in a row) into one atomic write, and
-/// short enough that a toggle is durable promptly after the user stops clicking.
 const DEFAULT_DEBOUNCE: Duration = Duration::from_millis(120);
 
 /// Maximum wait from the first un-flushed toggle in a continuous burst before
@@ -48,7 +45,7 @@ struct DisplayPersistCoord {
     /// Number of atomic disk writes completed by this coordinator.
     writes_completed: AtomicU64,
     /// Number of pending flushes skipped because display settings returned to
-    /// the exact values already on disk before the coalescing timer elapsed.
+    /// the exact values already stored before the coalescing timer elapsed.
     skipped_unchanged: AtomicU64,
 }
 
@@ -76,16 +73,18 @@ impl DisplayPersistCoord {
 /// and joins it on drop.
 pub(super) struct DisplayPersistHandle {
     coord: Arc<DisplayPersistCoord>,
-    file_io_lock: Arc<Mutex<()>>,
+    store_io_lock: Arc<Mutex<()>>,
+    store: Arc<DisplayStore>,
     file: Arc<Mutex<FileState>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl DisplayPersistHandle {
-    pub(super) fn new(file_io_lock: Arc<Mutex<()>>, file: Arc<Mutex<FileState>>) -> Self {
+    pub(super) fn new(store: Arc<DisplayStore>, file: Arc<Mutex<FileState>>) -> Self {
         Self {
             coord: Arc::new(DisplayPersistCoord::new(DEFAULT_DEBOUNCE, DEFAULT_MAX_WAIT)),
-            file_io_lock,
+            store_io_lock: Arc::new(Mutex::new(())),
+            store,
             file,
             worker: Mutex::new(None),
         }
@@ -111,19 +110,19 @@ impl DisplayPersistHandle {
         true
     }
 
-    /// Flush any pending coalesced display settings to disk immediately,
-    /// acquiring `file_io_lock` to serialize against any in-flight write.
-    /// Returns immediately without taking `file_io_lock` when no display
-    /// setting is unpersisted.
-    pub(super) fn flush_now(&self) -> Result<(), LocalSaveError> {
+    /// Flush any pending coalesced display settings to the app-data store
+    /// immediately. Returns immediately without taking `store_io_lock` when no
+    /// display setting is unpersisted.
+    pub(super) fn flush_now(&self) -> Result<(), String> {
         if !self.has_unpersisted_display() {
             return Ok(());
         }
-        let io_guard = self
-            .file_io_lock
+        let _io_guard = self
+            .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.flush_under_io_lock(&io_guard)
+        self.clear_scheduled_work();
+        flush_pending_display_locked(&self.file, &self.store, &self.coord, true)
     }
 
     /// Best-effort flush bounded by `timeout`, for app-exit and update-restart
@@ -134,13 +133,14 @@ impl DisplayPersistHandle {
             return;
         }
         let coord = Arc::clone(&self.coord);
-        let file_io_lock = Arc::clone(&self.file_io_lock);
+        let store_io_lock = Arc::clone(&self.store_io_lock);
+        let store = Arc::clone(&self.store);
         let file = Arc::clone(&self.file);
         let (tx, rx) = std::sync::mpsc::channel();
         let spawned = std::thread::Builder::new()
             .name("display-settings-exit-flush".to_string())
             .spawn(move || {
-                let io_guard = file_io_lock
+                let io_guard = store_io_lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 {
@@ -152,7 +152,7 @@ impl DisplayPersistHandle {
                     state.deadline = None;
                     state.first_pending_at = None;
                 }
-                let result = flush_pending_display_locked(&file, &coord, true);
+                let result = flush_pending_display_locked(&file, &store, &coord, true);
                 drop(io_guard);
                 let _ = tx.send(result);
             });
@@ -184,30 +184,15 @@ impl DisplayPersistHandle {
         }
     }
 
-    fn has_unpersisted_display(&self) -> bool {
+    pub(super) fn has_unpersisted_display(&self) -> bool {
         let file = self
             .file
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        file.can_save_locally()
-            && file.path.is_some()
-            && file.display_seq > file.display_persisted_seq
+        !file.display_keys.is_empty() && file.display_seq > file.display_persisted_seq
     }
 
-    /// Flush any pending coalesced display settings while the caller already
-    /// holds `file_io_lock`. Explicit flushes retry even if an earlier
-    /// background attempt hit a transient error or external modification.
-    pub(super) fn flush_under_io_lock(
-        &self,
-        _io_guard: &MutexGuard<'_, ()>,
-    ) -> Result<(), LocalSaveError> {
-        self.clear_scheduled_work();
-        flush_pending_display_locked(&self.file, &self.coord, true)
-    }
-
-    /// Clear any scheduled timer state without writing (used when an in-place
-    /// file replacement already folded in-memory display settings into the new
-    /// file bytes under `file_io_lock`).
+    /// Clear any scheduled timer state without writing.
     pub(super) fn clear_scheduled_work(&self) {
         let mut state = self
             .coord
@@ -251,14 +236,12 @@ impl DisplayPersistHandle {
                     .file
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                file.can_save_locally()
-                    && file.path.is_some()
-                    && file.display_seq > file.display_attempted_seq
+                !file.display_keys.is_empty() && file.display_seq > file.display_attempted_seq
             };
             if !pending {
-                // Also wait until any active disk write releases `file_io_lock`.
+                // Also wait until any active disk write releases `store_io_lock`.
                 let _io = self
-                    .file_io_lock
+                    .store_io_lock
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let still_pending = {
@@ -266,9 +249,7 @@ impl DisplayPersistHandle {
                         .file
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    file.can_save_locally()
-                        && file.path.is_some()
-                        && file.display_seq > file.display_attempted_seq
+                    !file.display_keys.is_empty() && file.display_seq > file.display_attempted_seq
                 };
                 if !still_pending {
                     return true;
@@ -304,11 +285,12 @@ impl DisplayPersistHandle {
             return false;
         }
         let coord = Arc::clone(&self.coord);
-        let file_io_lock = Arc::clone(&self.file_io_lock);
+        let store_io_lock = Arc::clone(&self.store_io_lock);
+        let store = Arc::clone(&self.store);
         let file = Arc::clone(&self.file);
         match std::thread::Builder::new()
             .name("display-settings-writer".to_string())
-            .spawn(move || worker_loop(&coord, &file_io_lock, &file))
+            .spawn(move || worker_loop(&coord, &store_io_lock, &store, &file))
         {
             Ok(handle) => {
                 *slot = Some(handle);
@@ -318,7 +300,7 @@ impl DisplayPersistHandle {
                 tracing::warn!(
                     error = %error,
                     purpose = "spawn background display-settings persistence worker",
-                    "Could not spawn display-settings writer thread; settings stay pending for next flush or save"
+                    "Could not spawn display-settings writer thread; settings stay pending for next flush"
                 );
                 false
             }
@@ -349,7 +331,12 @@ impl Drop for DisplayPersistHandle {
     }
 }
 
-fn worker_loop(coord: &DisplayPersistCoord, file_io_lock: &Mutex<()>, file: &Mutex<FileState>) {
+fn worker_loop(
+    coord: &DisplayPersistCoord,
+    store_io_lock: &Mutex<()>,
+    store: &DisplayStore,
+    file: &Mutex<FileState>,
+) {
     loop {
         let should_flush = {
             let mut state = coord
@@ -396,10 +383,10 @@ fn worker_loop(coord: &DisplayPersistCoord, file_io_lock: &Mutex<()>, file: &Mut
                 state.deadline = None;
                 state.first_pending_at = None;
             }
-            let io_guard = file_io_lock
+            let io_guard = store_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = flush_pending_display_locked(file, coord, false) {
+            if let Err(error) = flush_pending_display_locked(file, store, coord, false) {
                 tracing::warn!(
                     error = %error,
                     purpose = "persist coalesced display settings",
@@ -422,22 +409,16 @@ fn worker_loop(coord: &DisplayPersistCoord, file_io_lock: &Mutex<()>, file: &Mut
     }
 }
 
-/// Flush all pending display-setting updates to disk while the caller holds
-/// `file_io_lock`. Drops the `file` mutex across all disk I/O so edits and
-/// further toggles never wait on fsync, and loops if another toggle arrives
-/// while a write is in flight (last-toggle-wins).
-///
-/// When `retry_attempted` is `false` (background timer worker), toggles that
-/// were already attempted and failed are skipped to avoid spinning on a
-/// standing error (such as an external modification). When `retry_attempted`
-/// is `true` (explicit `flush_now` / close / switch / exit), any toggle not
-/// yet durably persisted (`display_seq > display_persisted_seq`) is retried
-/// so transient errors recover and persistent refusals surface to the caller.
+/// Flush all pending display-setting updates to [`DisplayStore`] while the
+/// caller holds `store_io_lock`. Drops the `file` mutex across all disk I/O so
+/// edits and further toggles never wait on fsync, and loops if another toggle
+/// arrives while a write is in flight (last-toggle-wins).
 fn flush_pending_display_locked(
     file_mutex: &Mutex<FileState>,
+    store: &DisplayStore,
     coord: &DisplayPersistCoord,
     retry_attempted: bool,
-) -> Result<(), LocalSaveError> {
+) -> Result<(), String> {
     loop {
         let snapshot = {
             let mut file = file_mutex
@@ -451,15 +432,10 @@ fn flush_pending_display_locked(
             if file.display_seq <= done_seq {
                 return Ok(());
             }
-            let (Some(path), true, Some(expected)) = (
-                file.path.clone(),
-                file.can_save_locally(),
-                file.fingerprint.clone(),
-            ) else {
-                file.local_pending = true;
+            if file.display_keys.is_empty() {
                 return Ok(());
-            };
-            if file.extras.local.display == file.persisted_display && !file.local_pending {
+            }
+            if file.display_settings == file.persisted_display {
                 file.display_persisted_seq = file.display_seq;
                 file.display_attempted_seq = file.display_seq;
                 coord.skipped_unchanged.fetch_add(1, Ordering::Release);
@@ -467,47 +443,25 @@ fn flush_pending_display_locked(
             }
             let target_seq = file.display_seq;
             let session_id = file.session_id;
-            let saved = file.saved_for(&expected);
-            let extras = file.extras.clone();
-            (session_id, path, expected, saved, extras, target_seq)
+            let keys = file.display_keys.clone();
+            let display = file.display_settings.clone();
+            (session_id, keys, display, target_seq)
         };
 
-        let (session_id, path, expected, saved, extras, target_seq) = snapshot;
-        let cached = match saved {
-            Some(saved) => saved
-                .into_indexed()
-                .map_err(|e| LocalSaveError::Encode(e.to_string())),
-            None => read_unchanged(&path, &expected).and_then(|bytes| {
-                CachedV2::parse(Arc::from(bytes)).map_err(|e| LocalSaveError::Encode(e.to_string()))
-            }),
-        };
-        let written = cached.and_then(|cached| {
-            cached
-                .write_local_atomic(&path, &extras, true, Guard::Expect(&expected))
-                .map_err(|e| match e {
-                    CachedWriteError::Encode(err) => LocalSaveError::Encode(err.to_string()),
-                    CachedWriteError::Write(err) => write_error(&err),
-                })
-        });
+        let (session_id, keys, display, target_seq) = snapshot;
+        let written = store.save(&keys, &display);
 
         let mut file = file_mutex
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if file.session_id != session_id || file.fingerprint.as_ref() != Some(&expected) {
-            // The session moved or another writer replaced the file while we
-            // were outside `file`; do not clobber the newer state.
+        if file.session_id != session_id || file.display_keys != keys {
             return Ok(());
         }
         match written {
-            Ok((fingerprint, next_cached)) => {
-                file.saved_bytes = Some((fingerprint.clone(), SavedV2::Indexed(next_cached)));
-                file.fingerprint = Some(fingerprint);
-                file.persisted_display = extras.local.display;
+            Ok(()) => {
+                file.persisted_display = display;
                 file.display_persisted_seq = file.display_persisted_seq.max(target_seq);
                 file.display_attempted_seq = file.display_attempted_seq.max(target_seq);
-                if file.display_seq <= file.display_persisted_seq && !file.local_pending_asks {
-                    file.local_pending = false;
-                }
                 coord.writes_completed.fetch_add(1, Ordering::Release);
                 if file.display_seq <= file.display_attempted_seq {
                     return Ok(());
@@ -515,7 +469,6 @@ fn flush_pending_display_locked(
             }
             Err(err) => {
                 file.display_attempted_seq = file.display_attempted_seq.max(target_seq);
-                file.local_pending = true;
                 return Err(err);
             }
         }

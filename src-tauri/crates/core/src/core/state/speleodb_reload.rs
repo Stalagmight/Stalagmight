@@ -15,7 +15,6 @@
 //! opened the file would roll it into the JSON. Unlike every other write over
 //! a legacy file (`legacy_upgrade`), this one keeps no backup of the 0.6.0
 //! copy: what it held is on the server.
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::speleodb_cache_install::PreparedDownload;
@@ -52,17 +51,15 @@ pub(super) fn install_cache_bytes(dest: &Path, bytes: &[u8]) -> Result<Fingerpri
 }
 
 impl AppState {
-    /// Install `prepared` at `dest` with `display` as its view toggles. The
-    /// caller holds `project` through the install and the commit of the opened
-    /// project (`open_project_download`), so no other open or save can land
-    /// between them.
+    /// Install `prepared` at `dest`. The caller holds `project` through the
+    /// install and the commit of the opened project (`open_project_download`),
+    /// so no other open or save can land between them.
     pub(super) fn install_prepared(
         &self,
         prepared: &mut PreparedDownload,
         dest: &Path,
-        display: BTreeMap<String, String>,
     ) -> Result<Fingerprint, SpeleoDbError> {
-        let bytes = prepared.cache_bytes(display)?;
+        let bytes = prepared.cache_bytes()?;
         install_cache_bytes(dest, &bytes)
     }
 }

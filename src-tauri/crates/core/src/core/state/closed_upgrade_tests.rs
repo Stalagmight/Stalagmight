@@ -275,10 +275,11 @@ fn a_display_toggle_on_a_legacy_project_waits_for_a_save_without_making_it_unsav
             "a display toggle alone must not arm autosave or the close prompt"
         );
         assert!(
-            state.with_file(|f| f.local_pending),
-            "it waits for the next save"
+            !state.with_file(|f| f.local_pending),
+            "display settings persist in app data without marking .stalx pending"
         );
-        // A close with nothing else pending leaves the 0.6.0 file untouched.
+        // A close leaves the 0.6.0 file untouched, while the display setting
+        // already persists across reopen!
         assert!(state.close_project().success);
         assert_eq!(
             std::fs::read(&path).unwrap(),
@@ -286,9 +287,12 @@ fn a_display_toggle_on_a_legacy_project_waits_for_a_save_without_making_it_unsav
             "never converted silently"
         );
 
-        // The next save the user asks for writes it with the conversion.
         let state = open_fresh(&path).unwrap();
-        state.save_display_setting("showGrid", "true").unwrap();
+        assert_eq!(
+            state.get_display_setting("showGrid").unwrap().as_deref(),
+            Some("true"),
+            "display toggle persisted in app data even without upgrading the legacy file"
+        );
         assert!(state.save_project(None).success);
         assert!(is_v2(&path));
         assert!(!state.has_unsaved_changes());

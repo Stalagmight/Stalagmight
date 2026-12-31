@@ -8,24 +8,23 @@
 //!   history);
 //! - a local-only durable save ([`AppState::persist_local_state`]) rewrites
 //!   `speleodb`, `local` and `history` and copies every other member of the
-//!   last saved file verbatim. SpeleoDB state changes and display toggles use
-//!   it, so they are durable at once, as the in-place writes were. It works
-//!   on read-only projects and unknown `requires`. It is never used on a
-//!   legacy (SQLite) file not yet upgraded, nor on a project never saved:
-//!   there the change waits in memory for the first real save
-//!   (`local_pending`). On a legacy file it counts as unsaved
-//!   ([`AppState::has_unsaved_changes`]) only when a close that drops it
-//!   changes what the user or the server sees (the rule on
-//!   `FileState::local_pending_asks`): not a display toggle
-//!   ([`AppState::persist_display_state`]: it never arms autosave, which
-//!   would convert the file), a materialized undo mode or a lock
-//!   re-verification time; only a SpeleoDB unlink upgrades a legacy file at
-//!   once ([`AppState::persist_local_state_upgrading`]).
+//!   last saved file verbatim. SpeleoDB state changes use it, so they are
+//!   durable at once, as the in-place writes were. Display toggles live outside
+//!   `.stalx` in [`super::display_store::DisplayStore`] so toggling view
+//!   options never touches the survey file. `persist_local_state` works on
+//!   read-only projects and unknown `requires`. It is never used on a legacy
+//!   (SQLite) file not yet upgraded, nor on a project never saved: there the
+//!   change waits in memory for the first real save (`local_pending`). On a
+//!   legacy file it counts as unsaved ([`AppState::has_unsaved_changes`]) only
+//!   when a close that drops it changes what the user or the server sees (the
+//!   rule on `FileState::local_pending_asks`): not a materialized undo mode or
+//!   a lock re-verification time; only a SpeleoDB unlink upgrades a legacy file
+//!   at once ([`AppState::persist_local_state_upgrading`]).
 //!
-//! Lock order: `project` -> `file_io_lock` -> `file` -> `undo_stack` (`file`
-//! takes the place `database` had). Nothing is taken while `file` is held
-//! except `undo_stack`, `config` (inside `history_to_persist`), and the leaf
-//! `display_persist` coordinator lock.
+//! Lock order: `project` -> `file_io_lock` -> `store_io_lock` -> `file` ->
+//! `undo_stack` (`file` takes the place `database` had). Nothing is taken while
+//! `file` is held except `undo_stack`, `config` (inside `history_to_persist`),
+//! and the leaf `display_persist` coordinator lock.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -44,6 +43,7 @@ use crate::persistence::stalx_v2::{
 };
 
 use super::conversion_notice::{ConversionFile, ConversionNotice, ConversionNoticeView};
+use super::display_store::DisplayKeys;
 use super::AppState;
 
 /// Coded-failure prefix of a save refused because the file on disk changed
@@ -159,14 +159,23 @@ pub(crate) struct FileState {
     /// Session identity for the open file, checked before committing a
     /// background display write.
     pub(crate) session_id: u64,
+    /// Lookup keys in [`super::display_store::DisplayStore`] for this project.
+    pub(crate) display_keys: DisplayKeys,
+    /// Per-machine view toggles for the open project, stored in app data
+    /// rather than `.stalx`.
+    pub(crate) display_settings: BTreeMap<String, String>,
+    /// Whether `display_settings` needs a one-time seed write into
+    /// `DisplayStore` when this open commits (e.g. migrated from legacy file
+    /// state or promoted from a path key to a project-id key).
+    pub(crate) display_needs_seed: bool,
     /// Monotonic sequence bumped on every in-memory display setting mutation.
     pub(crate) display_seq: u64,
-    /// Highest `display_seq` durably reflected on disk.
+    /// Highest `display_seq` durably reflected in `DisplayStore`.
     pub(crate) display_persisted_seq: u64,
     /// Highest `display_seq` attempted by the background display writer.
     pub(crate) display_attempted_seq: u64,
-    /// Display settings last known to be written on disk, so rapid toggles
-    /// that return to the on-disk state before flush perform zero disk I/O.
+    /// Display settings last known to be stored in `DisplayStore`, so rapid
+    /// toggles that return to the stored state before flush perform zero I/O.
     pub(crate) persisted_display: BTreeMap<String, String>,
     /// Every member of the file but the survey and the history: SpeleoDB
     /// link identity, per-machine state (display settings, sync state, unwind
@@ -265,10 +274,9 @@ impl FileState {
     ) -> Self {
         let mut extras = extras;
         let saved_history = std::mem::take(&mut extras.history);
-        let persisted_display = extras.local.display.clone();
+        extras.local.display.clear();
         Self {
             session_id: next_file_session_id(),
-            persisted_display,
             extras,
             saved_history,
             saved_bytes: bytes.map(|b| (fingerprint.clone(), SavedV2::Raw(b))),
@@ -321,8 +329,6 @@ impl FileState {
             legacy_parity: Some(migrated.legacy_parity),
             ..Self::default()
         };
-        state.extras.local.display = migrated.display_settings;
-        state.persisted_display = state.extras.local.display.clone();
         state.extras.ignored_warnings = migrated.ignored_warnings;
         state.set_speleo_link(migrated.speleo_link.as_ref());
         state.extras.local.speleodb.unwound_from = migrated.speleo_undo_chain;
@@ -395,7 +401,7 @@ impl FileState {
     }
 
     pub(crate) fn display_settings(&self) -> &BTreeMap<String, String> {
-        &self.extras.local.display
+        &self.display_settings
     }
 
     pub(crate) fn ignored_warnings(&self) -> &[IgnoredWarning] {
@@ -549,21 +555,10 @@ impl AppState {
         self.persist_local_state_guarded(false, true)
     }
 
-    /// [`Self::persist_local_state`] for a display toggle (per-machine view
-    /// state): on a legacy or never-saved project the change waits for the
-    /// next save as any local state does, but it alone does not make the
-    /// project unsaved ([`Self::has_unsaved_changes`], demo issue I-6).
-    /// Copies the on-disk `history` member verbatim so a display toggle never
-    /// touches or locks the undo stack (OPT-07).
-    pub(crate) fn persist_display_state(&self) -> Result<(), LocalSaveError> {
-        self.persist_local_state_guarded(true, false)
-    }
-
     /// Flush any pending coalesced display-setting writes synchronously to
-    /// disk. Returns an error if the underlying write was refused (for example
-    /// an external modification).
+    /// the app-data store.
     pub fn flush_display_settings(&self) -> Result<(), String> {
-        self.display_persist.flush_now().map_err(String::from)
+        self.display_persist.flush_now()
     }
 
     /// Best-effort flush of pending coalesced display-setting writes (for app
@@ -652,7 +647,7 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (path, expected, saved, mut extras, keep_file_history, written_display_seq) = {
+        let (path, expected, saved, mut extras, keep_file_history) = {
             let mut file = self
                 .file
                 .lock()
@@ -678,15 +673,7 @@ impl AppState {
                     self.history_to_persist(&file)
                 };
             }
-            let written_display_seq = file.display_seq;
-            (
-                path,
-                expected,
-                saved,
-                extras,
-                keep_file_history,
-                written_display_seq,
-            )
+            (path, expected, saved, extras, keep_file_history)
         };
         // Read once: the cached view this state last read or wrote, when it
         // kept it, else the file (checked against the guard). Either way the
@@ -714,10 +701,7 @@ impl AppState {
         if !keep_file_history {
             file.saved_history = std::mem::take(&mut extras.history);
         }
-        file.persisted_display = extras.local.display;
-        file.display_persisted_seq = file.display_persisted_seq.max(written_display_seq);
-        file.display_attempted_seq = file.display_attempted_seq.max(written_display_seq);
-        file.local_pending = file.display_seq > file.display_persisted_seq;
+        file.local_pending = false;
         file.local_pending_asks = false;
         Ok(())
     }
@@ -924,7 +908,7 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (extras, written_display_seq) = {
+        let extras = {
             let file = self
                 .file
                 .lock()
@@ -933,7 +917,7 @@ impl AppState {
             extras.speleodb.clone_from(&file.extras.speleodb);
             extras.local = file.extras.local.clone();
             extras.generator = super::project_io::generator();
-            (extras, file.display_seq)
+            extras
         };
         let validated = crate::persistence::stalx_v2::ValidatedProject::validate(&project)
             .map_err(|violations| {
@@ -948,7 +932,7 @@ impl AppState {
         )
         .map_err(|e| LocalSaveError::Encode(e.to_string()))?;
         let upgraded = super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected));
-        let follow_up_display = {
+        {
             let mut file = self
                 .file
                 .lock()
@@ -964,15 +948,8 @@ impl AppState {
                     file.origin = FileOrigin::V2;
                     file.saved_history = History::default();
                     file.history_unread = false;
-                    file.persisted_display = extras.local.display;
-                    file.display_persisted_seq =
-                        file.display_persisted_seq.max(written_display_seq);
-                    file.display_attempted_seq =
-                        file.display_attempted_seq.max(written_display_seq);
-                    let follow_up = file.display_seq > file.display_persisted_seq;
-                    file.local_pending = follow_up;
+                    file.local_pending = false;
                     file.local_pending_asks = false;
-                    follow_up
                 }
                 Err(failure) => {
                     if let Some(settled) = failure.settled {
@@ -984,11 +961,8 @@ impl AppState {
                     });
                 }
             }
-        };
-        drop(_io_guard);
-        if follow_up_display {
-            let _ = self.display_persist.schedule();
         }
+        drop(_io_guard);
         tracing::info!(
             path = ?path,
             purpose = "make a SpeleoDB unlink durable on a legacy file",

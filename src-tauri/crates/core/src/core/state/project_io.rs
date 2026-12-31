@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
 use super::conversion_notice::ConversionFile;
+use super::display_store::DisplayKeys;
 use super::legacy_upgrade::{self, UpgradeError};
 use super::open_file::{
     guard_refusal, next_file_session_id, FileOrigin, FileState, SavedV2, READ_ONLY_FILE_CODE,
@@ -370,18 +371,6 @@ impl AppState {
             return CommandResult::failure("The project has no file to save to".to_string());
         };
         let to_open_file = open_path.as_ref().is_some_and(|p| same_file(p, &target));
-        let validated = match ValidatedProject::validate(project) {
-            Ok(validated) => validated,
-            Err(violations) => {
-                let first = &violations[0];
-                tracing::error!(
-                    count = violations.len(),
-                    purpose = "never write an invalid survey",
-                    "Refused to save a project that breaks an invariant"
-                );
-                return CommandResult::failure(format!("Can't save: {first}"));
-            }
-        };
         let _io_guard = self
             .file_io_lock
             .lock()
@@ -443,17 +432,40 @@ impl AppState {
             }
         }
         let detached = file.extras.speleodb.is_some() && path.is_some() && !to_open_file;
-        let encoded_display_seq = file.display_seq;
+        let detached_display = if detached {
+            Some(file.display_settings.clone())
+        } else {
+            None
+        };
         let encoded_dirty_seq = file.dirty_seq;
         let mut extras = file.extras.clone();
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();
         let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
-        // Release `file` before encoding and disk I/O (while still holding
-        // `file_io_lock`) so mid-save display toggles never wait on CPU-bound
-        // serialization or fsync and follow up cleanly after the save.
+        // Release `file` before validation, encoding, and disk I/O (while still
+        // holding `file_io_lock`) so mid-save display toggles never block.
         drop(file);
+        let detached_project = if detached {
+            let mut copy = project.clone();
+            copy.id = Some(uuid::Uuid::new_v4().to_string());
+            Some(copy)
+        } else {
+            None
+        };
+        let project_to_encode = detached_project.as_ref().unwrap_or(project);
+        let validated = match ValidatedProject::validate(project_to_encode) {
+            Ok(validated) => validated,
+            Err(violations) => {
+                let first = &violations[0];
+                tracing::error!(
+                    count = violations.len(),
+                    purpose = "never write an invalid survey",
+                    "Refused to save a project that breaks an invariant"
+                );
+                return CommandResult::failure(format!("Can't save: {first}"));
+            }
+        };
         let mode = if detached {
             Mode::DetachedCopy
         } else {
@@ -554,6 +566,18 @@ impl AppState {
             drop(file);
             drop(_io_guard);
             drop(proj_guard);
+            if let (Some(copy), Some(display)) = (detached_project.as_ref(), detached_display) {
+                if !display.is_empty() {
+                    let keys = DisplayKeys::for_project(copy.id.as_deref(), Some(&target));
+                    if let Err(error) = self.display_store.save(&keys, &display) {
+                        tracing::warn!(
+                            error = %error,
+                            purpose = "seed display settings for detached copy",
+                            "Could not save display settings for detached copy"
+                        );
+                    }
+                }
+            }
             self.note_recent_project(&target);
             tracing::info!(path = ?target, "Saved an unlinked copy of a SpeleoDB-managed project");
             return CommandResult::success().with_unlinked_copy_path(target.display().to_string());
@@ -574,27 +598,33 @@ impl AppState {
             file.session_id = next_file_session_id();
         }
         file.path = Some(target.clone());
+        let new_display_keys = DisplayKeys::for_project(project.id.as_deref(), Some(&target));
+        let display_primary_changed = file.display_keys.primary() != new_display_keys.primary();
+        file.display_keys = new_display_keys;
+        if display_primary_changed && !file.display_settings.is_empty() {
+            file.persisted_display.clear();
+            file.display_seq = file.display_seq.saturating_add(1);
+        }
         file.saved_bytes = Some((fingerprint.clone(), saved_v2));
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
         file.dirty = mutated_mid_save;
-        file.persisted_display = extras.local.display;
-        file.display_persisted_seq = file.display_persisted_seq.max(encoded_display_seq);
-        file.display_attempted_seq = file.display_attempted_seq.max(encoded_display_seq);
-        let follow_up_display = file.display_seq > file.display_persisted_seq;
-        file.local_pending = follow_up_display;
+        file.local_pending = false;
         file.local_pending_asks = false;
         file.saved_history = extras.history;
         file.history_unread = false;
-        if !follow_up_display {
-            self.display_persist.clear_scheduled_work();
-        }
         drop(file);
         drop(_io_guard);
         drop(proj_guard);
-        if follow_up_display {
-            let _ = self.display_persist.schedule();
+        if self.display_persist.has_unpersisted_display() {
+            if let Err(error) = self.display_persist.flush_now() {
+                tracing::warn!(
+                    error = %error,
+                    purpose = "flush pending display settings after save",
+                    "Could not flush display settings to app-data store after save"
+                );
+            }
         }
         self.initial_save_deferred.store(false, Ordering::Relaxed);
         self.note_recent_project(&target);
@@ -687,11 +717,11 @@ impl AppState {
     pub(super) fn close_open_project_under_io_lock(
         &self,
         project: &mut Option<Project>,
-        io_guard: &std::sync::MutexGuard<'_, ()>,
+        _io_guard: &std::sync::MutexGuard<'_, ()>,
         flush_outgoing_display: bool,
     ) -> CommandResult {
         if flush_outgoing_display {
-            if let Err(error) = self.display_persist.flush_under_io_lock(io_guard) {
+            if let Err(error) = self.display_persist.flush_now() {
                 tracing::warn!(
                     error = %error,
                     purpose = "flush pending display settings before closing project",
