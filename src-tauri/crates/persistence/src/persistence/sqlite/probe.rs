@@ -36,6 +36,31 @@ impl Limits {
         }
     }
 
+    pub(super) fn repair() -> Self {
+        Self {
+            expires: Instant::now() + Duration::from_mins(1),
+            ..Self::default()
+        }
+    }
+
+    /// Keep long-lived project handles usable after the schema probe finishes.
+    pub(crate) fn run<T>(
+        &self,
+        conn: &mut Connection,
+        check: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        self.check_deadline()?;
+        let limit = Limit::SQLITE_LIMIT_LENGTH;
+        let old = conn.set_limit(limit, self.max_value_bytes)?;
+        let expires = self.expires;
+        conn.progress_handler(1_000, Some(move || Instant::now() >= expires))?;
+        let result = check(conn);
+        conn.progress_handler(0, None::<fn() -> bool>)?;
+        conn.set_limit(limit, old)?;
+        self.check_deadline()?;
+        result
+    }
+
     fn check_deadline(&self) -> Result<()> {
         ensure!(
             Instant::now() < self.expires,
@@ -60,7 +85,9 @@ fn inspect_files(path: &Path) -> Result<DatabaseFiles> {
         Err(error) => return Err(error.into()),
     }
     let wal = sidecar_exists(&sidecar(path, "-wal"))?;
-    let journal = sidecar_exists(&sidecar(path, "-journal"))?;
+    // A zero-length rollback journal has no pages to recover. Reading such
+    // a file must still work when the source directory is read-only.
+    let journal = sidecar_size(&sidecar(path, "-journal"))?.is_some_and(|len| len > 0);
     sidecar_exists(&sidecar(path, "-shm"))?;
     Ok(if wal || journal {
         DatabaseFiles::WithJournal
@@ -73,34 +100,38 @@ pub(crate) fn regular_file_exists(path: &Path) -> Result<bool> {
     Ok(!matches!(inspect_files(path)?, DatabaseFiles::Missing))
 }
 
-fn sidecar(path: &Path, suffix: &str) -> PathBuf {
+pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     name.into()
 }
 
-fn sidecar_exists(path: &Path) -> Result<bool> {
+pub(super) fn sidecar_exists(path: &Path) -> Result<bool> {
+    Ok(sidecar_size(path)?.is_some())
+}
+
+fn sidecar_size(path: &Path) -> Result<Option<u64>> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
             ensure!(meta.is_file(), "expected a regular file for SQLite sidecar");
-            Ok(true)
+            Ok(Some(meta.len()))
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(error.into()),
     }
 }
 
 // Recheck the opened file in case the directory entry changed after inspection.
-pub(crate) fn open_regular(path: &Path, is_sidecar: bool) -> Result<File> {
+pub(crate) fn open_regular(path: &Path, no_follow: bool) -> Result<File> {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NONBLOCK | if is_sidecar { libc::O_NOFOLLOW } else { 0 });
+        options.custom_flags(libc::O_NONBLOCK | if no_follow { libc::O_NOFOLLOW } else { 0 });
     }
     #[cfg(not(unix))]
-    if is_sidecar {
+    if no_follow {
         ensure!(sidecar_exists(path)?, "missing SQLite sidecar");
     }
     let file = options.open(path)?;
@@ -148,37 +179,55 @@ pub(crate) fn vet_before_open(
 
 pub(super) fn vet_copy(
     path: &Path,
-    mut limits: Limits,
+    limits: Limits,
     check: impl FnOnce(&Connection) -> Result<()>,
 ) -> Result<()> {
-    ensure!(regular_file_exists(path)?, "missing SQLite file");
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        builder.permissions(fs::Permissions::from_mode(0o700));
+    let copy = PrivateCopy::new(path, limits)?;
+    copy.run(check)
+}
+
+pub(super) struct PrivateCopy {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) path: PathBuf,
+    limits: Limits,
+}
+
+impl PrivateCopy {
+    pub(super) fn run<T>(&self, check: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let mut conn = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let result = self.limits.run(&mut conn, check)?;
+        conn.close().map_err(|(_, error)| error)?;
+        Ok(result)
     }
-    let dir = builder.prefix(".stalagmight-probe-").tempdir_in(parent)?;
-    let copy = dir
-        .path()
-        .join(path.file_name().context("missing database filename")?);
-    copy_file(path, &copy, false, &mut limits)?;
-    // The WAL index is transient. SQLite rebuilds it from the copied WAL.
-    for suffix in ["-journal", "-wal"] {
-        let source = sidecar(path, suffix);
-        if sidecar_exists(&source)? {
-            copy_file(&source, &sidecar(&copy, suffix), true, &mut limits)?;
+
+    pub(super) fn new(path: &Path, mut limits: Limits) -> Result<Self> {
+        ensure!(regular_file_exists(path)?, "missing SQLite file");
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            builder.permissions(fs::Permissions::from_mode(0o700));
         }
+        let dir = builder.prefix(".stalagmight-probe-").tempdir_in(parent)?;
+        let copy = dir
+            .path()
+            .join(path.file_name().context("missing database filename")?);
+        copy_file(path, &copy, false, &mut limits)?;
+        // The WAL index is transient. SQLite rebuilds it from the copied WAL.
+        for suffix in ["-journal", "-wal"] {
+            let source = sidecar(path, suffix);
+            if sidecar_exists(&source)? {
+                copy_file(&source, &sidecar(&copy, suffix), true, &mut limits)?;
+            }
+        }
+        Ok(Self {
+            dir,
+            path: copy,
+            limits,
+        })
     }
-    limits.check_deadline()?;
-    let mut conn = Connection::open_with_flags(copy, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, limits.max_value_bytes)?;
-    let expires = limits.expires;
-    conn.progress_handler(1_000, Some(move || Instant::now() >= expires))?;
-    check(&conn)?;
-    limits.check_deadline()
 }

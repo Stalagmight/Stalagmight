@@ -4,6 +4,7 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
 use super::newer_schema::SQLITE_HEADER;
+use super::probe::{self, PrivateCopy};
 use super::{BackupInfo, Database, SalvagedData, SalvagedSection};
 
 impl Database {
@@ -408,17 +409,20 @@ impl Database {
     pub fn open_for_recovery(path: &Path) -> Result<Self> {
         tracing::info!("Opening database for recovery at: {:?}", path);
 
-        if !super::probe::regular_file_exists(path)? {
+        if !probe::regular_file_exists(path)? {
             anyhow::bail!("File does not exist");
         }
-        Self::check_not_newer_at(path)?;
-
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .context("Failed to open database for recovery")?;
+        super::newer_schema::check_header_not_newer(path)?;
+        super::open::vet_readonly(path)?;
+        let mut conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .context("Failed to open database for recovery")?;
         // An unreadable schema is let through: SQLite reads the schema before it
         // runs any statement, so each read below fails and reports itself, and
         // nothing the file defines can run.
-        schema_is_readable(&conn)?;
+        if probe::Limits::default().run(&mut conn, schema_is_readable)? {
+            super::newer_schema::check_not_newer(&conn)?;
+        }
 
         let db = Self { conn };
         // Skip integrity check intentionally - we know the file may be corrupt
@@ -438,45 +442,36 @@ impl Database {
     pub fn attempt_repair(path: &Path) -> Result<(std::path::PathBuf, bool)> {
         tracing::info!("Attempting repair of: {:?}", path);
 
-        // 0. A newer schema's file is not this build's to rewrite.
         super::newer_schema::check_header_not_newer(path)?;
-        refuse_hostile_schema_at(path)?;
-
-        // 1. Create backup (never overwrite existing backups)
-        let backup_path = Self::create_numbered_backup(path)?;
-        tracing::info!("Created backup at: {:?}", backup_path);
-
-        // 2. Open read-write (skip our integrity check wrapper)
-        let conn = Connection::open(path).context("Failed to open database for repair")?;
-        // Check the actual connection too, in case the source changed while
-        // its private copy was being inspected.
-        if !schema_is_readable(&conn)? {
-            anyhow::bail!("the file's schema cannot be read, so it is too damaged to repair");
-        }
-        super::newer_schema::check_not_newer(&conn)?;
-
-        // 3. Rebuild indexes
-        if let Err(e) = conn.execute_batch("REINDEX;") {
-            tracing::warn!(error = %e, "REINDEX failed, continuing with VACUUM");
-        }
-
-        // 4. VACUUM rebuilds the entire database from readable pages
-        conn.execute_batch("VACUUM;")
-            .context("VACUUM failed - database may be too damaged to repair")?;
-
-        // 5. Verify result
-        let check: String = conn
-            .query_row("PRAGMA quick_check", [], |row| row.get(0))
-            .unwrap_or_else(|_| "error".to_string());
-        let ok = check == "ok";
-
+        let original = repair_inputs(path)?;
+        let copy = PrivateCopy::new(path, probe::Limits::repair())?;
+        let (backup, ok) = copy.run(|conn| {
+            anyhow::ensure!(
+                schema_is_readable(conn)?,
+                "the file's schema cannot be read, so it is too damaged to repair"
+            );
+            super::newer_schema::check_not_newer(conn)?;
+            // Fold committed WAL frames into the backup before rebuilding any pages.
+            let mode: String =
+                conn.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
+            anyhow::ensure!(mode == "delete", "could not settle the repair copy");
+            let backup = Self::create_numbered_backup(path, &copy.path)?;
+            if let Err(e) = conn.execute_batch("REINDEX;") {
+                tracing::warn!(error = %e, "REINDEX failed, continuing with VACUUM");
+            }
+            conn.execute_batch("VACUUM;")
+                .context("VACUUM failed - database may be too damaged to repair")?;
+            let check: String = conn.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+            Ok((backup, check == "ok"))
+        })?;
         if ok {
-            tracing::info!("Repair succeeded - integrity check passed");
-        } else {
-            tracing::error!(result = %check, "Repair completed but integrity check still fails");
+            anyhow::ensure!(
+                original == repair_inputs(path)?,
+                "project changed during repair"
+            );
+            install_repair(copy, path)?;
         }
-
-        Ok((backup_path, ok))
+        Ok((backup, ok))
     }
 
     /// Export whatever data can be read from a (possibly corrupt) database.
@@ -600,18 +595,39 @@ impl Database {
     }
 
     /// Create a numbered backup: file.stalx.backup, .backup.1, .backup.2, etc.
-    pub(super) fn create_numbered_backup(path: &Path) -> Result<std::path::PathBuf> {
-        let base = path.with_extension("stalx.backup");
-        if !base.exists() {
-            std::fs::copy(path, &base)?;
-            return Ok(base);
-        }
-        for i in 1..100 {
-            let numbered = path.with_extension(format!("stalx.backup.{i}"));
-            if !numbered.exists() {
-                std::fs::copy(path, &numbered)?;
-                return Ok(numbered);
+    pub(super) fn create_numbered_backup(
+        path: &Path,
+        settled: &Path,
+    ) -> Result<std::path::PathBuf> {
+        for i in 0..100 {
+            let backup = if i == 0 {
+                path.with_extension("stalx.backup")
+            } else {
+                path.with_extension(format!("stalx.backup.{i}"))
+            };
+            match backup.symlink_metadata() {
+                Ok(meta) if meta.is_file() => continue,
+                Ok(_) => anyhow::bail!("expected a regular file at the backup path"),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
+            for suffix in ["-wal", "-journal", "-shm"] {
+                anyhow::ensure!(
+                    !probe::sidecar_exists(&probe::sidecar(&backup, suffix))?,
+                    "the backup destination already has SQLite sidecars"
+                );
+            }
+            let mut input = probe::open_regular(settled, true)?;
+            let mut options = std::fs::File::options();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                options.mode(0o600);
+            }
+            let mut output = options.write(true).create_new(true).open(&backup)?;
+            std::io::copy(&mut input, &mut output)?;
+            output.sync_all()?;
+            return Ok(backup);
         }
         anyhow::bail!("Too many existing backups (max 100)")
     }
@@ -700,17 +716,74 @@ fn schema_is_readable(conn: &Connection) -> Result<bool> {
     Ok(false)
 }
 
-/// Roll any interrupted write back on a private copy. Even a schema probe
-/// can otherwise change the original and consume its journal before refusal.
-fn refuse_hostile_schema_at(path: &Path) -> Result<()> {
-    super::probe::vet_copy(path, super::probe::Limits::default(), |conn| {
-        anyhow::ensure!(
-            schema_is_readable(conn)?,
-            "the file's schema cannot be read, so it is too damaged to repair"
-        );
-        super::newer_schema::check_not_newer(conn)?;
+#[derive(PartialEq)]
+struct RepairInput {
+    length: u64,
+    modified: std::time::SystemTime,
+    #[cfg(unix)]
+    inode: u64,
+}
+
+fn repair_inputs(path: &Path) -> Result<Vec<Option<RepairInput>>> {
+    ["", "-journal", "-wal"]
+        .into_iter()
+        .map(|suffix| {
+            let metadata = match probe::sidecar(path, suffix).symlink_metadata() {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error.into()),
+            };
+            anyhow::ensure!(metadata.is_file(), "expected a regular file for repair");
+            Ok(Some(RepairInput {
+                length: metadata.len(),
+                modified: metadata.modified()?,
+                #[cfg(unix)]
+                inode: std::os::unix::fs::MetadataExt::ino(&metadata),
+            }))
+        })
+        .collect()
+}
+
+// The backup is self-contained. Park the old sidecars until the replacement
+// succeeds so SQLite cannot replay the outgoing WAL into the repaired file.
+fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
+    use std::fs;
+    let file = fs::File::options().write(true).open(&copy.path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = path.metadata()?.permissions().mode() & 0o777;
+        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    file.sync_all()?;
+    drop(file);
+    let parked = copy.dir.path().join("sidecars");
+    fs::create_dir(&parked)?;
+    let mut moved = Vec::new();
+    let result = (|| -> Result<()> {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let source = probe::sidecar(path, suffix);
+            if probe::sidecar_exists(&source)? {
+                let target = parked.join(suffix);
+                fs::rename(&source, &target)?;
+                moved.push((source, target));
+            }
+        }
+        fs::rename(&copy.path, path)?;
         Ok(())
-    })
+    })();
+    if result.is_err() {
+        for (source, target) in moved {
+            if let Err(error) = fs::rename(&target, &source) {
+                let dir = copy.dir.keep();
+                anyhow::bail!(
+                    "could not restore the project sidecars from {}: {error}",
+                    dir.display()
+                );
+            }
+        }
+    }
+    result
 }
 
 /// Whether the file at `path` starts with SQLite's header. A cheap filter for

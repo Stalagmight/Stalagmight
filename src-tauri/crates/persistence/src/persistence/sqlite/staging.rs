@@ -106,10 +106,13 @@ impl Database {
             .execute_batch("COMMIT; PRAGMA journal_mode = DELETE;")?;
         self.conn.close().map_err(|(_, error)| error)?;
         // Windows syncs a file only through a handle that may write to it.
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(path)?;
+        let mut options = std::fs::OpenOptions::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.read(true).write(true).open(path)?;
         sync_staging(file.sync_all(), || file.sync_data())?;
         Ok(())
     }
@@ -134,10 +137,11 @@ impl Database {
             }
             Err(error) => return Err(error.into()),
         };
+        let file = super::probe::open_regular(staged, true)?;
         apply_sharing_mode(
-            fs::metadata(staged)?.permissions().mode(),
-            mode,
-            |desired| fs::set_permissions(staged, Permissions::from_mode(desired)),
+            file.metadata()?.permissions().mode(),
+            mode | 0o200,
+            |desired| file.set_permissions(Permissions::from_mode(desired)),
         );
         Ok(())
     }

@@ -248,6 +248,17 @@ fn writable_opens_check_changes_committed_only_to_the_wal() {
         std::fs::write(&path, &before).unwrap();
         std::fs::write(&wal, &log).unwrap();
         assert_rejected_without_recovery(&path, &wal, &before, &log, hostile);
+        for open in [
+            Database::open_readonly,
+            Database::open_for_metadata,
+            Database::open_for_save_check,
+            Database::open_for_recovery,
+        ] {
+            let error = open(&path).err().unwrap();
+            assert!(error.is::<RefusedSchemaObject>() || error.is::<super::NewerSchema>());
+            assert!(!path.with_extension("stalx-shm").exists());
+        }
+        assert_eq!(Database::check_not_newer_at(&path).is_err(), !hostile);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }
@@ -269,6 +280,7 @@ fn repair_and_writable_opens_refuse_pipes_before_copying() {
             .success());
         for result in [
             Database::attempt_repair(&path).map(drop),
+            Database::open(&path).map(drop),
             Database::open_existing(&path).map(drop),
             Database::open_readonly(&path).map(drop),
             Database::open_for_recovery(&path).map(drop),
@@ -384,4 +396,71 @@ fn readonly_geometry_uses_hardened_pragmas() {
             .unwrap();
         assert_eq!(actual, expected, "{pragma}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn neither_open_nor_repair_creates_a_dangling_symlinks_target() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("elsewhere");
+    let link = dir.path().join("alias.stalx");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    assert!(Database::open(&link).is_err());
+    assert!(!target.exists());
+
+    let path = project_file(&dir);
+    let backup = path.with_extension("stalx.backup");
+    std::os::unix::fs::symlink(&target, &backup).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert!(Database::attempt_repair(&path).is_err());
+    assert!(backup.is_symlink());
+    assert!(!target.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn repair_and_backup_both_include_committed_wal_frames() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let wal = path.with_extension("stalx-wal");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+                        UPDATE project SET name='Committed in WAL';",
+    )
+    .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    let frames = std::fs::read(&wal).unwrap();
+    drop(conn);
+    std::fs::write(&path, before).unwrap();
+    std::fs::write(&wal, frames).unwrap();
+
+    let (backup, ok) = Database::attempt_repair(&path).unwrap();
+    assert!(ok);
+    assert!(!wal.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    for file in [path, backup] {
+        assert_eq!(
+            Database::open_existing(&file)
+                .unwrap()
+                .load_project()
+                .unwrap()
+                .name,
+            "Committed in WAL"
+        );
+    }
+}
+
+#[test]
+fn schema_limits_apply_only_during_the_probe() {
+    use rusqlite::limits::Limit;
+    let mut conn = rusqlite::Connection::open_in_memory().unwrap();
+    let old = conn.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap();
+    super::probe::Limits::default()
+        .run(&mut conn, |db| {
+            assert_eq!(db.limit(Limit::SQLITE_LIMIT_LENGTH)?, 16 * 1024 * 1024);
+            super::check_untrusted_schema(db)
+        })
+        .unwrap();
+    assert_eq!(conn.limit(Limit::SQLITE_LIMIT_LENGTH).unwrap(), old);
 }

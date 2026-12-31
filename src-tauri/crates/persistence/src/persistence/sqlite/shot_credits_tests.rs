@@ -1638,3 +1638,24 @@ fn a_shotless_section_keeps_its_legacy_pair_across_saves() {
         Some("Empty Guy")
     );
 }
+
+#[test]
+fn uppercase_credit_tables_round_trip() {
+    let dir = TempDir::new().unwrap();
+    let (project, ids) = rich_project();
+    let path = save(&dir, "case.stalx", &project);
+    for table in ["SHOT_CREDITS", "CREDIT_PEOPLE", "CREDIT_SECTIONS"] {
+        sql(
+            &path,
+            &format!(
+                "ALTER TABLE {table} RENAME TO temp_credits;
+                             ALTER TABLE temp_credits RENAME TO {table};"
+            ),
+        );
+    }
+    let loaded = reload(&path);
+    let twice = reload(&save(&dir, "again.stalx", &loaded));
+    for id in ids {
+        assert_eq!(credits_of(&twice, id), credits_of(&project, id));
+    }
+}

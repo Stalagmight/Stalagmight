@@ -390,10 +390,10 @@ fn open_for_reading(path: &Path) -> Result<Connection> {
 }
 
 fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
-    let conn = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+    let mut conn = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .context("Failed to open dive-plan file")?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    check_plan_schema(&conn)?;
+    probe::Limits::default().run(&mut conn, check_plan_schema)?;
     Ok(conn)
 }
 
@@ -791,11 +791,15 @@ mod tests {
         let mode = |path: &Path, mode| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         };
+        std::fs::write(path.with_extension("plnx-journal"), b"").unwrap();
         mode(&path, 0o444);
         mode(dir.path(), 0o555);
 
         let identity = PlnxStore::probe_stored_project_created_at(&path);
-        let read = PlnxStore::open_readonly(&path).and_then(|store| store.get(id));
+        let read = PlnxStore::open_readonly(&path).and_then(|store| {
+            assert_eq!(store.list()?.len(), 1);
+            store.get(id)
+        });
 
         mode(dir.path(), 0o755);
         assert_eq!(identity.unwrap().as_deref(), Some("2026-05-05T00:00:00Z"));

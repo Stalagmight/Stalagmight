@@ -209,3 +209,22 @@ fn save_recognizes_uppercase_loop_closure_columns() {
     }
     db.save_project(&sample_project()).unwrap();
 }
+
+#[cfg(unix)]
+#[test]
+fn staging_sync_and_permissions_refuse_a_symlink() {
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("target");
+    std::fs::write(&target, b"unchanged").unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(&target, &alias).unwrap();
+    let (_path, db) = Database::open_staging(&target).unwrap();
+    assert!(db.finish_staging(&alias).is_err());
+    assert!(Database::apply_save_permissions(&alias, &dir.path().join("new")).is_err());
+    assert_eq!(
+        target.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}

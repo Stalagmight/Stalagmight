@@ -3309,7 +3309,7 @@ fn test_create_numbered_backup_first_creates_no_suffix() {
     let db = Database::open(&db_path).unwrap();
     drop(db);
 
-    let backup = Database::create_numbered_backup(&db_path).unwrap();
+    let backup = Database::create_numbered_backup(&db_path, &db_path).unwrap();
     assert_eq!(backup, temp_dir.path().join("project.stalx.backup"));
     assert!(backup.exists());
 }
@@ -3323,11 +3323,11 @@ fn test_create_numbered_backup_second_gets_suffix_1() {
     drop(db);
 
     // Create first backup
-    let first = Database::create_numbered_backup(&db_path).unwrap();
+    let first = Database::create_numbered_backup(&db_path, &db_path).unwrap();
     assert!(first.exists());
 
     // Second backup should be .backup.1
-    let second = Database::create_numbered_backup(&db_path).unwrap();
+    let second = Database::create_numbered_backup(&db_path, &db_path).unwrap();
     assert_eq!(second, temp_dir.path().join("project.stalx.backup.1"));
     assert!(second.exists());
 }
@@ -3342,10 +3342,10 @@ fn test_create_numbered_backup_increments_until_free_slot() {
 
     // Create base + .1 through .3
     for _ in 0..4 {
-        Database::create_numbered_backup(&db_path).unwrap();
+        Database::create_numbered_backup(&db_path, &db_path).unwrap();
     }
 
-    let fifth = Database::create_numbered_backup(&db_path).unwrap();
+    let fifth = Database::create_numbered_backup(&db_path, &db_path).unwrap();
     assert_eq!(fifth, temp_dir.path().join("project.stalx.backup.4"));
 }
 

@@ -503,7 +503,7 @@ fn is_table(conn: &Connection, name: &'static str) -> Result<bool, Unreadable> {
     let kinds: Vec<Option<String>> = conn
         .prepare(
             "SELECT type FROM sqlite_master \
-             WHERE name = ?1 AND lower(type) IN ('table', 'view')",
+             WHERE name = ?1 COLLATE NOCASE AND lower(type) IN ('table', 'view')",
         )
         .and_then(|mut stmt| {
             stmt.query_map([name], |row| {
