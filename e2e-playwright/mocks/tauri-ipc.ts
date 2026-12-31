@@ -8480,7 +8480,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               access_denied: false,
               server_error: null,
               unwound: false,
-              undo_mode: 'full',
               project_id:
                 overrides?.is_remote === true
                   ? '00000000-0000-4000-8000-000000000001'

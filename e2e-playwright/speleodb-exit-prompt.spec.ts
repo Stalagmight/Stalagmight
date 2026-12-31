@@ -51,7 +51,7 @@ async function seedLockedWithChanges(page: Page, opts: { unsaved?: boolean } = {
       busy: false,
       link: {
         permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: me, lockedByOther: false,
-        hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+        hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date',
         noAccess: false, serverError: null,
       },
     });

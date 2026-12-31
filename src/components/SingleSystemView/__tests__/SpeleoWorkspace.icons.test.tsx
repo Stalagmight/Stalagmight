@@ -18,7 +18,7 @@ import { MENU_ICON_COLORS } from '../../common/menuColors';
 const LINK: SpeleoLinkState = {
   permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null,
   lockedByOther: false, hasUnpushedEdits: false, unwound: false,
-  undoMode: 'full', remoteState: 'conflict', noAccess: true, serverError: null,
+  remoteState: 'conflict', noAccess: true, serverError: null,
 };
 const revision = (id: string) => ({ id, parent_ids: [], author_email: 'synthetic@example.com', authored_date: null, message: `Synthetic ${id}` });
 

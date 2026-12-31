@@ -249,7 +249,6 @@ describe('useSpeleoActions - the release toast reflects whether anything was upl
         hasUnpushedEdits,
         unwound: false,
 
-        undoMode: 'full',
         remoteState: 'up_to_date',
         noAccess: false,
         serverError: null,
@@ -920,7 +919,6 @@ describe('useSpeleoActions - pushing an unwound copy is confirmed first (#303)',
         hasUnpushedEdits: true,
         unwound: unwoundNotEdited,
 
-        undoMode: 'full',
         remoteState: 'up_to_date',
         noAccess: false,
         serverError: null,
@@ -1354,7 +1352,7 @@ describe('useSpeleoActions - same-account sessions (R3)', () => {
       divergence: null,
       link: {
         permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: 'diver@example.com', lockedByOther: false,
-        hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date', noAccess: false,
+        hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date', noAccess: false,
         serverError: null,
       },
     });

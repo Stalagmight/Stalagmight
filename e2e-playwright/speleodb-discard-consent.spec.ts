@@ -46,7 +46,7 @@ async function openEdited(page: Page): Promise<void> {
           is_remote: true, edit_enabled: held && editing, permission: 'READ_AND_WRITE',
           lock_holder: held ? 'me@example.com' : null, has_unpushed_edits: unpushed, unwound: false,
           remote_state: 'up_to_date', access_denied: false, server_error: null, exclude_geojson: false,
-          undo_mode: 'full', project_id: 'remote',
+          project_id: 'remote',
         };
       }
       if (cmd === 'speleodb_release_lock') {

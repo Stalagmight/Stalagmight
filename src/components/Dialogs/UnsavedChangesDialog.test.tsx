@@ -16,7 +16,7 @@ import { useUIStore } from '../../store/uiStore';
 
 const readOnlyLink: SpeleoLinkState = {
   permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null, lockedByOther: false,
-  hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date', noAccess: false, serverError: null,
+  hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date', noAccess: false, serverError: null,
 };
 
 let saveProject: ReturnType<typeof vi.fn>;

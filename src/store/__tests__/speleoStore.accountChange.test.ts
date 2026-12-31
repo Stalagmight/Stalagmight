@@ -31,14 +31,14 @@ const initial = useSpeleoStore.getState();
 
 const EDITING: SpeleoLinkState = {
   permission: 'ADMIN', editState: 'editing', lockHolder: FIRST.user_email, lockedByOther: false,
-  hasUnpushedEdits: true, unwound: true, undoMode: 'full', remoteState: 'up_to_date',
+  hasUnpushedEdits: true, unwound: true, remoteState: 'up_to_date',
   noAccess: false, serverError: null,
 };
 
 const status = (over: Partial<SpeleoLinkStatus> = {}): SpeleoLinkStatus => ({
   is_remote: true, edit_enabled: false, has_unpushed_edits: true, unwound: true, permission: 'READ_ONLY',
   lock_holder: null, remote_state: 'up_to_date', access_denied: false, server_error: null,
-  undo_mode: 'full', project_id: 'p-1', ...over,
+  project_id: 'p-1', ...over,
 });
 
 const summary = (id: string, holder: string | null): SpeleoProjectSummary => ({
@@ -68,7 +68,7 @@ function expectNothingInherited() {
     permission: null, editState: 'read-only', lockHolder: null, lockedByOther: false,
     remoteState: 'unknown', noAccess: false, serverError: null,
     // The file's own facts: whoever is signed in, this work is not on the server.
-    hasUnpushedEdits: true, unwound: true, undoMode: 'full',
+    hasUnpushedEdits: true, unwound: true,
   });
 }
 

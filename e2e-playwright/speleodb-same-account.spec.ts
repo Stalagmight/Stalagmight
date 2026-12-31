@@ -33,7 +33,7 @@ type TestWindow = Window & {
 const LINK_STATUS = {
   is_remote: true, project_id: 'synthetic-same-account', edit_enabled: true, permission: 'READ_AND_WRITE',
   has_unpushed_edits: true, unwound: false, remote_state: 'up_to_date', lock_holder: 'test@example.com',
-  access_denied: false, server_error: null, exclude_geojson: false, undo_mode: 'full',
+  access_denied: false, server_error: null, exclude_geojson: false,
 };
 
 /** A revision the account's other session uploaded (synthetic). */
@@ -59,7 +59,7 @@ async function editingRemoteProject(page: Page, push: 'refused' | 'replaced'): P
       session: { loggedIn: true, userEmail: 'test@example.com', endpoint: 'https://speleodb.example' },
       projectLinkKind: 'remote', remoteProjectId: 'synthetic-same-account',
       link: { permission: 'READ_AND_WRITE', editState: 'editing', hasUnpushedEdits: true,
-        lockHolder: 'test@example.com', lockedByOther: false, unwound: false, undoMode: 'full',
+        lockHolder: 'test@example.com', lockedByOther: false, unwound: false,
         remoteState: 'up_to_date', noAccess: false, serverError: null },
     });
   }, { push, linkStatus: LINK_STATUS, theirs: THEIRS });

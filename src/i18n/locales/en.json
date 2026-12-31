@@ -5101,16 +5101,6 @@
       "failedTitle": "Could not get the latest version",
       "failedMessage": "The local copy was left as it was."
     },
-    "undoMode": {
-      "title": "Undo history in SpeleoDB",
-      "description": "Whether this project's edit history is stored with each revision, so undo can continue past a commit. It is a project setting: it travels with the file, so it applies to everyone who edits this project once pushed.",
-      "full": "Full undo history",
-      "fullHint": "Each revision stores the operations that produced it, so undo reaches back through the project's whole history.",
-      "disabled": "No undo history",
-      "disabledHint": "Undo works locally but is stripped before every push. For very large projects, where storing whole-survey snapshots in each revision is not worth the repository growth.",
-      "lockRequired": "Start editing to change this - it is stored in the project file and applies to everyone once pushed.",
-      "failed": "Could not change the undo-history setting."
-    },
     "revert": {
       "awaitingChoice": "Revision {{sha}} holds more than one openable file, so the write lock was handed back while you choose. Nothing was changed. Pick a file and the revert runs again from the start.",
       "action": "Revert",

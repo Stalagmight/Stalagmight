@@ -25,7 +25,7 @@ const summary = (id: string): SpeleoProjectSummary => ({
 const entry = (id: string, holdsLock = true): SignOutProject => ({ summary: summary(id), holdsLock, claimedHere: true, lastEditAt: null });
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: ME, lockedByOther: false,
-  hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+  hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date',
   noAccess: false, serverError: null, ...o,
 });
 

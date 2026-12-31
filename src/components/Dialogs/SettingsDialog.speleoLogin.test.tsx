@@ -186,7 +186,7 @@ describe('Settings Connect asks first, then saves', () => {
     useSpeleoStore.setState({
       session: { loggedIn: true, userEmail: 'writer@example.com', endpoint: ENDPOINT },
       link: { permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null, lockedByOther: false,
-        hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date', noAccess: false, serverError: null },
+        hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date', noAccess: false, serverError: null },
     });
     setUploadContinuation({ path: PATH, message: 'Synthetic description', closeAfterSave: false }, captureUploadOwner());
     useSpeleoStore.setState({ session: null });

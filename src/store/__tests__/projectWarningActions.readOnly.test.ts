@@ -36,7 +36,6 @@ function makeSpeleoLink(overrides: Partial<{
     lockedByOther: false,
     hasUnpushedEdits: false,
     unwound: true,
-    undoMode: 'full' as const,
     remoteState: 'up_to_date' as const,
     noAccess: false,
     serverError: null,

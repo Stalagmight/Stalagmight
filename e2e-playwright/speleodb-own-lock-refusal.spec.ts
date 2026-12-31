@@ -51,7 +51,7 @@ async function openReadOnly(page: Page): Promise<void> {
     Object.defineProperty(overrides, 'speleodb_link_status', { get: () => ({
       is_remote: true, edit_enabled: editing, permission: 'READ_AND_WRITE', lock_holder: holder,
       has_unpushed_edits: true, unwound: false, remote_state: 'up_to_date', access_denied: false,
-      server_error: null, undo_mode: 'full', project_id: 'remote',
+      server_error: null, project_id: 'remote',
     }) });
     w.__MOCK_IPC_OVERRIDES__ = overrides;
     await w.__E2E_TEST__.speleoStore.getState().refreshSession();

@@ -31,7 +31,7 @@ const FIRST = 'first@example.com';
 const SECOND = 'second@example.com';
 const STATUS = {
   is_remote: true, project_id: ID, edit_enabled: false, permission: 'READ_ONLY', has_unpushed_edits: false,
-  unwound: false, remote_state: 'up_to_date', lock_holder: null, access_denied: false, server_error: null, undo_mode: 'full',
+  unwound: false, remote_state: 'up_to_date', lock_holder: null, access_denied: false, server_error: null,
 };
 
 /** first@ is editing the open project; second@'s status and listing wait for `answerSecond`. */
@@ -61,7 +61,7 @@ async function firstIsEditing(page: Page): Promise<void> {
       session: { loggedIn: true, userEmail: first, endpoint: server },
       projectLinkKind: 'remote', remoteProjectId: id,
       link: { permission: 'READ_AND_WRITE', editState: 'editing', hasUnpushedEdits: false,
-        lockHolder: first, lockedByOther: false, unwound: false, undoMode: 'full',
+        lockHolder: first, lockedByOther: false, unwound: false,
         remoteState: 'up_to_date', noAccess: false, serverError: null },
     });
   }, { id: ID, server: SERVER, first: FIRST, second: SECOND, status: STATUS });

@@ -2,6 +2,5 @@
 import type { Permission } from "./Permission";
 import type { RemoteState } from "./RemoteState";
 import type { SpeleoErrorDto } from "./SpeleoErrorDto";
-import type { UndoMode } from "./UndoMode";
 
-export interface SpeleoLinkStatus { is_remote: boolean, edit_enabled: boolean, has_unpushed_edits: boolean, unwound: boolean, permission: Permission | null, lock_holder: string | null, remote_state: RemoteState, access_denied: boolean, server_error: SpeleoErrorDto | null, undo_mode: UndoMode, project_id: string | null, lock_lost?: boolean, }
+export interface SpeleoLinkStatus { is_remote: boolean, edit_enabled: boolean, has_unpushed_edits: boolean, unwound: boolean, permission: Permission | null, lock_holder: string | null, remote_state: RemoteState, access_denied: boolean, server_error: SpeleoErrorDto | null, project_id: string | null, lock_lost?: boolean, }

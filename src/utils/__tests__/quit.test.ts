@@ -46,7 +46,6 @@ const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   hasUnpushedEdits: true,
   unwound: false,
 
-  undoMode: 'full',
   remoteState: 'up_to_date',
   noAccess: false,
   serverError: null,

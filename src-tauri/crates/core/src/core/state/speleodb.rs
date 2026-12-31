@@ -483,10 +483,6 @@ impl AppState {
                     remote_state: RemoteState::Unknown,
                     access_denied: false,
                     server_error: None,
-                    // [#303] A local project has no undo POLICY (the fixed window is
-                    // unconditional there), so report the global default and leave the
-                    // control - which only renders for a remote project - unbothered.
-                    undo_mode: self.undo_mode_status(),
                     project_id: None,
                     lock_lost: None,
                 });
@@ -633,9 +629,6 @@ impl AppState {
             remote_state,
             access_denied,
             server_error,
-            // [#303] Resolved from the explicit project value. The global default is
-            // consulted only while initializing a legacy NULL on open.
-            undo_mode: self.undo_policy_for(Some(&link)).mode,
             project_id: Some(link.project_id.clone()),
             lock_lost,
         })

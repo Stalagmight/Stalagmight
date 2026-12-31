@@ -301,7 +301,7 @@ describe('SpeleoUnwoundPushDialog (#303)', () => {
     useSpeleoStore.setState({
       link: {
         permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: 'diver@example.com', lockedByOther: false,
-        hasUnpushedEdits: true, unwound: true, undoMode: 'full', remoteState: 'up_to_date', noAccess: false,
+        hasUnpushedEdits: true, unwound: true, remoteState: 'up_to_date', noAccess: false,
         serverError: null,
       },
     });

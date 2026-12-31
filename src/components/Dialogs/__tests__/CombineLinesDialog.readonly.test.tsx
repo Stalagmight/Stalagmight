@@ -72,7 +72,6 @@ function makeSpeleoLink(editState: SpeleoLinkState['editState']): SpeleoLinkStat
     lockedByOther: false,
     hasUnpushedEdits: false,
     unwound: false,
-    undoMode: 'full',
     remoteState: 'up_to_date',
     noAccess: false,
     serverError: null,

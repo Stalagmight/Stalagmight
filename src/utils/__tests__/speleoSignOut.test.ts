@@ -25,7 +25,7 @@ const localState = (o: Partial<SpeleoLocalProjectState> = {}): SpeleoLocalProjec
 });
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: ME, lockedByOther: false,
-  hasUnpushedEdits: false, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+  hasUnpushedEdits: false, unwound: false, remoteState: 'up_to_date',
   noAccess: false, serverError: null, ...o,
 });
 

@@ -38,7 +38,7 @@ const PATH = '/synthetic/cache/p1/project.stalx';
 const status = (o: Partial<SpeleoLinkStatus> = {}): SpeleoLinkStatus => ({
   is_remote: true, edit_enabled: true, has_unpushed_edits: false, unwound: false,
   permission: 'READ_AND_WRITE', lock_holder: ME, remote_state: 'up_to_date',
-  access_denied: false, server_error: null, undo_mode: 'full', project_id: 'p1', ...o,
+  access_denied: false, server_error: null, project_id: 'p1', ...o,
 });
 /** What a status says once the lock is back on SpeleoDB: no holder, editing off. */
 const RELEASED = status({ edit_enabled: false, lock_holder: null });

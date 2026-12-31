@@ -26,7 +26,6 @@ const LINK: SpeleoLinkState = {
   hasUnpushedEdits: true,
   unwound: false,
 
-  undoMode: 'full',
   remoteState: 'unknown',
   noAccess: false,
   serverError: null,

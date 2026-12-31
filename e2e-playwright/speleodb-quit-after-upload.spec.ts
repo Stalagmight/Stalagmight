@@ -33,7 +33,7 @@ async function startSlowUpload(page: Page): Promise<void> {
       speleodb_link_status: { is_remote: true, project_id: 'quit-upload', edit_enabled: true,
         permission: 'READ_AND_WRITE', has_unpushed_edits: false, unwound: false,
         remote_state: 'up_to_date', lock_holder: 'test@example.com', access_denied: false,
-        server_error: null, exclude_geojson: false, undo_mode: 'full' },
+        server_error: null, exclude_geojson: false },
     };
     Object.defineProperty(overrides, 'speleodb_push', { get: () => pending });
     w.__MOCK_IPC_OVERRIDES__ = overrides;
@@ -41,7 +41,7 @@ async function startSlowUpload(page: Page): Promise<void> {
       session: { loggedIn: true, userEmail: 'test@example.com', endpoint: 'https://speleodb.example' },
       projectLinkKind: 'remote', remoteProjectId: 'quit-upload',
       link: { permission: 'READ_AND_WRITE', editState: 'editing', hasUnpushedEdits: true,
-        lockHolder: 'test@example.com', lockedByOther: false, unwound: false, undoMode: 'full',
+        lockHolder: 'test@example.com', lockedByOther: false, unwound: false,
         remoteState: 'up_to_date', noAccess: false, serverError: null },
     });
   });

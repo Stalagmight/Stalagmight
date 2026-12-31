@@ -25,7 +25,6 @@ describe('projectStore warning edits', () => {
         hasUnpushedEdits: true,
         unwound: true,
 
-        undoMode: 'full',
 
         remoteState: 'up_to_date',
         noAccess: false,
