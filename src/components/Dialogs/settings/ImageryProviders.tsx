@@ -168,4 +168,3 @@ export function ImageryProviders({
   );
 }
 
-export default ImageryProviders;

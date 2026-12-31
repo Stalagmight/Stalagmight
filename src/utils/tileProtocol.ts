@@ -21,8 +21,6 @@ export interface TileFetchStats {
   inFlight: number;
   /** Average latency of completed tile fetches in ms */
   avgLatencyMs: number;
-  /** Last tile fetch latency in ms */
-  lastLatencyMs: number;
   /** Total tiles fetched since app start */
   totalFetched: number;
   /** Total fetch errors (after retries exhausted) */
@@ -37,14 +35,12 @@ export async function getTileFetchStats(): Promise<TileFetchStats> {
   const stats = await invoke<{
     in_flight: number;
     avg_latency_ms: number;
-    last_latency_ms: number;
     total_fetched: number;
     total_errors: number;
   }>('get_tile_fetch_stats');
   return {
     inFlight: stats.in_flight,
     avgLatencyMs: stats.avg_latency_ms,
-    lastLatencyMs: stats.last_latency_ms,
     totalFetched: stats.total_fetched,
     totalErrors: stats.total_errors,
   };

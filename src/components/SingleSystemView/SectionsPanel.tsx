@@ -50,7 +50,7 @@ import { LineDragGhost, useLineDrag } from './useLineDrag';
 import { useTableRow } from './useTableRow';
 
 // The row helpers moved to SectionsPanelRows.tsx; re-exported for their tests.
-export { calculateLineStats, hexColorFor } from './SectionsPanelRows';
+export { calculateLineStats } from './SectionsPanelRows';
 
 interface SectionsPanelProps {
   lines: Line[];

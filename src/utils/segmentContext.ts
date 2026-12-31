@@ -6,7 +6,6 @@
 import type { DmpSection } from '../types/commands';
 import { type ContextLineGeometry, computeStationsFromDmpShots } from '../components/Dialogs/LinePreview';
 import { LINE_COLORS } from './colors';
-export { LINE_COLORS } from './colors';
 
 /** A virtual connection recorded by the user - no backend import yet. */
 export type VirtualConnection = {
@@ -351,7 +350,6 @@ export function discoverBridgedDmpSections(
 ): {
   importSide: ContextLineGeometry[];
   targetSide: ContextLineGeometry[];
-  discoveredIndices: Set<number>;
 } {
   const importSide: ContextLineGeometry[] = [];
   const targetSide: ContextLineGeometry[] = [];
@@ -419,5 +417,5 @@ export function discoverBridgedDmpSections(
     }
   }
 
-  return { importSide, targetSide, discoveredIndices: shownIndices };
+  return { importSide, targetSide };
 }

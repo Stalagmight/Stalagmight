@@ -1170,12 +1170,6 @@ Shows all cave systems the user has loaded, with survey geometry rendering for G
 - Text input in the Recent list filters the list by name, location or file path
 - The map is not filtered by search (it always shows every project)
 
-**FPS Monitoring:**
-- Auto-throttle when FPS drops below threshold (default 30)
-- Increases GeoJSON simplification tolerance when throttled
-- "(reduced detail)" indicator shown when throttled
-- Hysteresis: recovers at 45 FPS to prevent oscillation
-
 #### 6.2.2 Single System View
 
 Primary view for survey work.

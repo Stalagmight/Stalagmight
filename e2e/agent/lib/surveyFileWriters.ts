@@ -42,9 +42,6 @@ export const DMP_SHOT_START_MAGIC: readonly [number, number, number] = [57, 67, 
 /** Per-shot end magic, version >= 5 (`dmp.rs` `SHOT_END_MAGIC`). */
 export const DMP_SHOT_END_MAGIC: readonly [number, number, number] = [95, 25, 35];
 
-/** Versions `parse_dmp` accepts. A spec may name any byte; only these parse. */
-export const DMP_SUPPORTED_VERSIONS: readonly number[] = [2, 3, 4, 5];
-
 /**
  * One shot record. Numeric fields are the RAW int16 the file carries, already
  * scaled the way the device writes them - `parse_shot` divides headings and

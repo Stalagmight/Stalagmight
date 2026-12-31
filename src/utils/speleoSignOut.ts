@@ -74,8 +74,6 @@ export interface SignOutProject {
   holdsLock: boolean;
   /** This run holds a claim on that lock (taken here, or kept by a close). */
   claimedHere: boolean;
-  /** When the local copy was last edited (RFC 3339), if known. */
-  lastEditAt: string | null;
 }
 
 export interface SignOutSurvey {
@@ -145,7 +143,6 @@ export async function surveySignOut(): Promise<SignOutSurvey> {
       summary,
       holdsLock: emailsMatch(summary.lock_holder, me),
       claimedHere: state?.lock_claimed_here === true,
-      lastEditAt: state?.last_edit_at ?? null,
     };
     const linkedHere = recentProjects.some((p) => p.speleodb_project_id === summary.id);
     // (d): the account's lock, never claimed by this run, over something of the

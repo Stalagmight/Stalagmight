@@ -94,20 +94,6 @@ export interface ReverseTransform {
   maxIndex: number;
 }
 
-/**
- * The transform ONE reverse of a line with `shotCount` shots applies:
- * station `i` becomes station `shotCount - i`.
- *
- * TEST FIXTURE ONLY - no production caller. The dialog deliberately does NOT use it:
- * a count read when the dialog rendered can be stale by the time the reverse takes
- * the backend's command lock, so every production path composes
- * `CommandResult.reversed_lines` instead (see `composeReverseTransforms`).
- * Kept because it expresses one reverse's transform readably in assertions.
- */
-export function singleReverseTransform(shotCount: number): ReverseTransform {
-  return { shift: shotCount, sign: -1, maxIndex: shotCount };
-}
-
 /** True when the composed transform is `i -> i`: the numbering ended where it started. */
 export function isIdentityTransform(transform: ReverseTransform): boolean {
   return transform.sign === 1 && transform.shift === 0;

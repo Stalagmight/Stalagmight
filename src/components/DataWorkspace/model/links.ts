@@ -11,7 +11,7 @@ import type { LoopClosure, StationRef } from '../../../types/project';
 import type { Project } from '../../../types/project';
 import { STATION_FLAG_IS_ZERO_DATUM } from '../../../types/survey-data';
 import { shotKindFromFlags } from '../../../types/survey-data';
-import type { DataEntityRow, DataModelCtx, DataRow, StoredRow } from '../types';
+import type { DataModelCtx, DataRow, StoredRow } from '../types';
 import { lineOrderOf } from './ctx';
 import { lineRunPosition, shotRowKey, stationGlobalIndex, stationRowKey } from './rows';
 
@@ -19,8 +19,6 @@ export interface ClosureLink {
   closureId: string;
   /** The station at the other end of the closure. */
   partner: StationRef;
-  /** The station the closure is attached through (a merge-group member), if any. */
-  via: StationRef | null;
   transitive: boolean;
   /** Misclosure distance in metres, or null when the closure is unknown. */
   misclosure: number | null;
@@ -38,8 +36,6 @@ export interface StationLinks {
   /** Station 0 merged with another line's station: the line continues
    *  from there (the parent's station). */
   branchFrom: StationRef | null;
-  /** The line's last station merged with another line's station. */
-  branchTo: StationRef | null;
 }
 
 const NO_LINKS: StationLinks = {
@@ -48,7 +44,6 @@ const NO_LINKS: StationLinks = {
   zeroDatum: false,
   junction: false,
   branchFrom: null,
-  branchTo: null,
 };
 
 const closureIndexCache = new WeakMap<Project, Map<string, LoopClosure>>();
@@ -99,26 +94,18 @@ export function stationLinks(ctx: DataModelCtx, lineId: number, stationIndex: nu
     return {
       closureId: String(c.closure_id),
       partner: c.station_ref,
-      via: c.via_station,
       transitive: c.is_transitive,
       misclosure: closure ? closure.misclosure_distance : null,
       errorPct: closure ? closure.error_percentage : null,
     };
   });
-  const lastIndex = ctx.linesById.get(lineId)?.shotCount ?? -1;
   return {
     merges,
     closures,
     zeroDatum,
     junction: merges.length > 0,
     branchFrom: stationIndex === 0 ? pickParent(ctx, lineId, merges) : null,
-    branchTo: stationIndex === lastIndex && stationIndex > 0 ? pickParent(ctx, lineId, merges) : null,
   };
-}
-
-/** Links of the station a row is on (shots have none). */
-export function rowLinks(ctx: DataModelCtx, row: DataEntityRow): StationLinks {
-  return row.kind === 'station' ? stationLinks(ctx, row.lineId, row.stationIndex, row.g) : NO_LINKS;
 }
 
 /** Row key of a station reference (for navigation / highlighting). */
@@ -283,7 +270,3 @@ export function railCellAt(rows: readonly DataRow[], i: number, ctx: DataModelCt
   return { color, kind: row.kind, node, zeroDatum, closure, above, below, elbow };
 }
 
-/** Materialize a whole rail for model tests. */
-export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrder: boolean): (RailCell | null)[] | null {
-  return surveyOrder ? rows.map((_, i) => railCellAt(rows, i, ctx, true)) : null;
-}

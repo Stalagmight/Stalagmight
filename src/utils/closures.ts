@@ -69,11 +69,6 @@ const CLOSURE_STRATEGY_ELIGIBILITY: Record<ClosureStrategy, boolean> = {
   EqualDistribution: false,
 };
 
-/** Strategies that participate in the solve (derived from the classification map). */
-export const CLOSURE_ELIGIBLE_STRATEGIES: readonly ClosureStrategy[] = (
-  Object.keys(CLOSURE_STRATEGY_ELIGIBILITY) as ClosureStrategy[]
-).filter((s) => CLOSURE_STRATEGY_ELIGIBILITY[s]);
-
 /**
  * Whether the project has at least one closure the closure-adjusted view would
  * actually move. When false, the adjusted geometry is identical to measured, so

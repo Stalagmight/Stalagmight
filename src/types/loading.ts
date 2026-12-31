@@ -4,17 +4,13 @@
 
 import type {
   DisplaySettings,
-  LoadingPhase,
   LoadingProgress,
-  LoadProjectFullResult,
   CreateProjectFullResult,
 } from './ipc.generated';
 
 export type {
   DisplaySettings,
-  LoadingPhase,
   LoadingProgress,
-  LoadProjectFullResult,
   CreateProjectFullResult,
 };
 

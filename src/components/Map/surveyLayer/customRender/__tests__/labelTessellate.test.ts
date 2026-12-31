@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildLabelDescriptors,
-  buildLabelBuffers,
   buildLabelBuffersFromShaped,
   buildLabelRevealZooms,
   shapeDescriptors,
@@ -9,7 +8,7 @@ import {
   type LabelDescriptor,
 } from '../labelTessellate';
 import { LABEL_KIND, LABEL_FLAG } from '../labelShaders';
-import { GlyphAtlas, SDF_BUFFER, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
+import { GlyphAtlas, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
 import { packCssColor } from '../colorPack';
 import {
   emptySurveyData,
@@ -18,6 +17,9 @@ import {
 } from '../../../../../types/survey-data';
 import { commentColorForKey } from '../../displayColor';
 import { labelVirtualRank, VIRTUAL_RANK_JUMP, VIRTUAL_RANK_REAL, VIRTUAL_RANK_REFERENCE } from '../labelReveal';
+
+const buildLabelBuffers = (descriptors: LabelDescriptor[], atlas: GlyphAtlas) =>
+  buildLabelBuffersFromShaped(descriptors, shapeDescriptors(descriptors, atlas));
 
 /**
  * Label descriptor extraction + per-glyph buffer emission (#customRender labels,
@@ -38,8 +40,6 @@ function fakeAtlas(): GlyphAtlas {
       data: new Uint8Array(Math.max(0, w * h)),
       width: w,
       height: h,
-      glyphWidth: Math.max(0, w - 2 * SDF_BUFFER),
-      glyphHeight: Math.max(0, h - 2 * SDF_BUFFER),
       glyphTop: 15,
       glyphLeft: 1,
       glyphAdvance: empty ? 6 : 12,

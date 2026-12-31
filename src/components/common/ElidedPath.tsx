@@ -99,4 +99,3 @@ export function ElidedPath({
   );
 }
 
-export default ElidedPath;

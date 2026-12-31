@@ -125,13 +125,12 @@ describe('saveProject autosave quieting', () => {
 
   // [#517] The KIND reaches the store beside the message (marker already
   // stripped): `useAutoSave` reads it to decide whether to pause.
-  it('records the unreadable-ignore-list kind beside its message', async () => {
+  it('records the failure kind beside its message', async () => {
     invokeIpcMock.mockImplementation(async (command: string) =>
       command === 'save_project'
         ? {
             success: false,
-            error:
-              "IGNORES_UNREADABLE: Can't save: this project's list of ignored warnings could not be read (x).",
+            error: 'READ_ONLY_FILE: made with a newer Stalagmight',
           }
         : undefined
     );
@@ -139,9 +138,8 @@ describe('saveProject autosave quieting', () => {
     await useProjectStore.getState().saveProject('/cave.stalx', true);
 
     const { autosaveFailure, autosaveFailureKind } = useProjectStore.getState();
-    expect(autosaveFailureKind).toBe('ignores-unreadable');
-    expect(autosaveFailure).not.toContain('IGNORES_UNREADABLE');
-    expect(autosaveFailure).toContain('list of ignored warnings could not be read');
+    expect(autosaveFailureKind).toBe('read-only-file');
+    expect(autosaveFailure).not.toContain('READ_ONLY_FILE');
   });
 
   it('raises the banner when the autosave fails and the changes really are unsaved', async () => {

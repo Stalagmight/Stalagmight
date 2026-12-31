@@ -69,26 +69,12 @@ const EMPTY_COUNTS = (): FeatureCountSnapshot => ({
 
 const counts: FeatureCountSnapshot = EMPTY_COUNTS();
 
-/**
- * Record that `count` features were just pushed to a MapLibre source.
- * Call this every time a layer calls `setData`. Overwrites previous count
- * (we want the current live size, not cumulative).
- */
-export function recordFeatureCount(source: FeatureSourceKind, count: number): void {
-  counts.perSource[source] = count;
-  counts.setDataCalls[source] = (counts.setDataCalls[source] ?? 0) + 1;
-}
-
 export function getFeatureCounts(): FeatureCountSnapshot {
   // Shallow clone so consumers can't mutate.
   return {
     perSource: { ...counts.perSource },
     setDataCalls: { ...counts.setDataCalls },
   };
-}
-
-export function resetFeatureCounts(): void {
-  Object.assign(counts, EMPTY_COUNTS());
 }
 
 /**

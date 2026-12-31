@@ -112,38 +112,6 @@ export const LABEL_FLAG = {
  *  module header: this is MapLibre's `192/256`, not `0.5`. */
 export const SDF_EDGE = 0.75;
 
-/** Vertex-attribute names, in the order the GL layer binds them. `a_kind` and
- *  `a_flags` are INTEGER attributes (bind with `vertexAttribIPointer`,
- *  UNSIGNED_BYTE); the rest are FLOAT except `a_color` (UNSIGNED_BYTE, normalized),
- *  matching the geometry layer's idiom. */
-export const LABEL_ATTRIBS = {
-  anchor: 'a_anchor', // vec2 FLOAT   anchor-relative mercator (shared per label)
-  offsetEm: 'a_offset_em', // vec2 FLOAT   glyph-corner offset from anchor, in em
-  uv: 'a_uv', // vec2 FLOAT   atlas PIXEL coords (normalized in shader)
-  color: 'a_color', // vec4 UNSIGNED_BYTE (normalized) data-driven text color
-  kind: 'a_kind', // uint UNSIGNED_BYTE (integer) LABEL_KIND
-  revealZoom: 'a_reveal_zoom', // float FLOAT  min live zoom at which the label draws
-  flags: 'a_flags', // uint UNSIGNED_BYTE (integer) LABEL_FLAG bitfield
-} as const;
-
-/** Uniform names (documentation + a single source the GL layer can reference). */
-export const LABEL_UNIFORMS = {
-  matrix: 'u_matrix',
-  viewport: 'u_viewport',
-  atlasSize: 'u_atlas_size',
-  atlas: 'u_atlas',
-  fontSize: 'u_font_size',
-  sdfRadius: 'u_sdf_radius',
-  zoom: 'u_zoom', // live map zoom, compared against a_reveal_zoom
-  textSizePx: 'u_text_size_px', // float[LABEL_KIND_COUNT]
-  opacity: 'u_opacity', // float[LABEL_KIND_COUNT]
-  kindVisible: 'u_kind_visible', // float[LABEL_KIND_COUNT]
-  haloColor: 'u_halo_color', // vec4[LABEL_KIND_COUNT]
-  haloWidthPx: 'u_halo_width_px', // float[LABEL_KIND_COUNT]
-  hideReference: 'u_hide_reference',
-  hideJump: 'u_hide_jump',
-} as const;
-
 // The flag-bit literals are inlined into the GLSL (a `#define` block) so the
 // shader and the TS `LABEL_FLAG` table share one set of numbers by construction.
 const FLAG_DEFINES = `

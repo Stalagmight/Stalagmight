@@ -69,4 +69,3 @@ export function RecentDensityToggle({ density, onChange }: RecentDensityTogglePr
   );
 }
 
-export default RecentDensityToggle;

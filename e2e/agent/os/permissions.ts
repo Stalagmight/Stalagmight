@@ -25,10 +25,6 @@ export function grant(): void {
   granted = true;
 }
 
-export function isGranted(): boolean {
-  return granted;
-}
-
 export const GRANT_REQUIRED_MESSAGE =
   'Tier 2 OS input is not granted for this session. These tools drive the REAL ' +
   'cursor and keyboard on the desktop you are sharing with a human, so consent ' +

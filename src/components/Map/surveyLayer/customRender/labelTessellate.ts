@@ -4,7 +4,7 @@
  *
  * Pure (no GL, no DOM beyond the injected {@link GlyphAtlas}), so the whole
  * label-buffer story is unit-testable in the `node` env - the GL layer (Phase 2)
- * only uploads what {@link buildLabelBuffers} returns. Sibling of `tessellate.ts`
+ * only uploads what {@link buildLabelBuffersFromShaped} returns. Sibling of `tessellate.ts`
  * (lines/circles): the same anchor-relative-mercator float32 positions +
  * per-glyph-quad-as-4-verts + `UNSIGNED_INT` indices, and the same single-writer
  * discipline ({@link emitLabel} is the one function that stamps a label's glyph
@@ -18,7 +18,7 @@
  *     decimation ordinal, and the static flag bits (reference / all-reference /
  *     first-in-line). Interaction flags (DIM / HIDE) default 0 here and are a
  *     later phase's concern.
- *  2. {@link buildLabelBuffers} shapes each descriptor's text (`labelLayout.ts`)
+ *  2. {@link shapeDescriptors} shapes each descriptor's text (`labelLayout.ts`)
  *     and stamps its glyph quads into one set of typed arrays.
  *
  * Viewport scoping + collision (which labels to include) are a later phase; this
@@ -769,7 +769,7 @@ export function emitLabel(
 
 /**
  * Shape every descriptor's text once (one {@link ShapedLabel} per descriptor,
- * index-aligned). Split from {@link buildLabelBuffers} so Phase 4 can shape ONCE
+ * index-aligned). Split from {@link buildLabelBuffersFromShaped} so Phase 4 can shape ONCE
  * and feed the same shaped set to both collision (which needs each label's em
  * extent, `labelLayout.ts::shapedExtent`) and the buffer emit
  * ({@link buildLabelBuffersFromShaped}) - no double shaping.
@@ -788,16 +788,8 @@ export function shapeDescriptors(
 }
 
 /**
- * Shape every descriptor and build the per-glyph label buffers. Allocates once
- * to the exact total glyph count, then stamps each label via {@link emitLabel}.
- */
-export function buildLabelBuffers(descriptors: LabelDescriptor[], atlas: GlyphAtlas): LabelBuffers {
-  return buildLabelBuffersFromShaped(descriptors, shapeDescriptors(descriptors, atlas));
-}
-
-/**
  * Build the per-glyph label buffers from a PRE-SHAPED label set (index-aligned
- * with `descriptors`). The single allocation + emit half of {@link buildLabelBuffers}.
+ * with `descriptors`). The single allocation + emit pass, after {@link shapeDescriptors}.
  * `flagFor(i)` supplies the per-label flag byte (default: the descriptor's static
  * `flags`); the controller passes a resolver that folds in the dynamic DIM /
  * DRAG_HIDE bits so they land in the fresh buffer with no separate upload - the

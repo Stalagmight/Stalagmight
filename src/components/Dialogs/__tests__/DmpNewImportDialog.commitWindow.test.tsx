@@ -49,7 +49,7 @@ vi.mock('../../../utils/ipc', () => ({
 
 import DmpNewImportDialog, { type SavedManualPlacingState } from '../DmpNewImportDialog';
 import type { ZeroDatumConfigResult } from '../ZeroDatumConfigDialog';
-import { convertToEditableShots } from '../../../hooks/useImportState';
+import { convertToEditableShots } from '../../../utils/dmpImportShots';
 import { defaultConfig, type OverlapMode } from '../../../types/config';
 import type { Project } from '../../../types/project';
 import { useUIStore } from '../../../store/uiStore';

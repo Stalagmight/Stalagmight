@@ -1,7 +1,5 @@
 import type { Coordinates, GpsCoordinates } from '../types/project';
 import type { GpsOrigin } from '../types/config';
-import { formatFixed } from '../i18n/format';
-import { normalizeAzimuth } from './azimuth';
 
 // Earth radius in meters for coordinate conversions
 const EARTH_RADIUS = 6371000;
@@ -174,17 +172,6 @@ export function mapCoordsToMeters(
 }
 
 /**
- * Convert GPS coordinates to internal XY coordinates (meters from origin)
- */
-export function gpsToXY(
-  gps: GpsCoordinates,
-  origin: GpsCoordinates
-): Coordinates {
-  const enu = gpsToEnu(gps, origin);
-  return { x: enu.east, y: enu.north, z: gps.depth_reference };
-}
-
-/**
  * Convert internal XY coordinates to GPS coordinates
  */
 export function xyToGps(
@@ -206,15 +193,6 @@ export function distance(a: Coordinates, b: Coordinates): number {
 }
 
 /**
- * Calculate horizontal distance between two coordinates
- */
-export function horizontalDistance(a: Coordinates, b: Coordinates): number {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  return Math.sqrt(dx * dx + dy * dy);
-}
-
-/**
  * Calculate the bounding box of a set of coordinates
  */
 export function getBounds(coords: Coordinates[]): {
@@ -222,30 +200,24 @@ export function getBounds(coords: Coordinates[]): {
   maxX: number;
   minY: number;
   maxY: number;
-  minZ: number;
-  maxZ: number;
 } {
   if (coords.length === 0) {
-    return { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+    return { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   }
 
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
 
   for (const coord of coords) {
     minX = Math.min(minX, coord.x);
     maxX = Math.max(maxX, coord.x);
     minY = Math.min(minY, coord.y);
     maxY = Math.max(maxY, coord.y);
-    minZ = Math.min(minZ, coord.z);
-    maxZ = Math.max(maxZ, coord.z);
   }
 
-  return { minX, maxX, minY, maxY, minZ, maxZ };
+  return { minX, maxX, minY, maxY };
 }
 
 /**
@@ -261,43 +233,23 @@ export function getBoundsFromStationCoords(stationCoords: Float64Array): {
   maxX: number;
   minY: number;
   maxY: number;
-  minZ: number;
-  maxZ: number;
 } {
   if (stationCoords.length === 0) {
-    return { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+    return { minX: 0, maxX: 0, minY: 0, maxY: 0 };
   }
   let minX = Infinity;
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
   for (let i = 0; i + 3 <= stationCoords.length; i += 3) {
     const x = stationCoords[i]!;
     const y = stationCoords[i + 1]!;
-    const z = stationCoords[i + 2]!;
     minX = Math.min(minX, x);
     maxX = Math.max(maxX, x);
     minY = Math.min(minY, y);
     maxY = Math.max(maxY, y);
-    minZ = Math.min(minZ, z);
-    maxZ = Math.max(maxZ, z);
   }
-  return { minX, maxX, minY, maxY, minZ, maxZ };
-}
-
-/**
- * Calculate azimuth from point A to point B (degrees, [0, 360))
- *
- * Wrapped through `normalizeAzimuth` rather than a local `if (angle < 0) angle
- * += 360`: for a hair-west-of-north displacement that addend rounds to exactly
- * `360`, which is out of range and trips a non-ignorable `INVALID_AZIMUTH`.
- */
-export function calculateAzimuth(from: Coordinates, to: Coordinates): number {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  return normalizeAzimuth(Math.atan2(dx, dy) * (180 / Math.PI));
+  return { minX, maxX, minY, maxY };
 }
 
 /**
@@ -317,16 +269,3 @@ export function calculatePosition(
   };
 }
 
-/**
- * Format a coordinate for display
- */
-export function formatCoordinate(value: number, precision: number = 1): string {
-  return formatFixed(value, undefined, precision);
-}
-
-/**
- * Format a GPS coordinate for display
- */
-export function formatGps(gps: GpsCoordinates, precision: number = 6): string {
-  return `${formatFixed(gps.latitude, undefined, precision)}, ${formatFixed(gps.longitude, undefined, precision)}`;
-}

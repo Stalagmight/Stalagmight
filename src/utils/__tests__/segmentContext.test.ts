@@ -6,10 +6,10 @@ import {
   discoverBridgedDmpSections,
   computeUnreachableSegments,
   computeSegmentLayout,
-  LINE_COLORS,
   type VirtualConnection,
   type ExistingLineGeoEntry,
 } from '../segmentContext';
+import { LINE_COLORS } from '../colors';
 import type { DmpSection } from '../../types/commands';
 import type { DmpShot } from '../../types/ipc/DmpShot';
 
@@ -299,8 +299,6 @@ describe('discoverBridgedDmpSections', () => {
 
     // Both A and B should be discovered on the target side (existingXGeo.side = 'target')
     expect(result.targetSide).toHaveLength(2);
-    expect(result.discoveredIndices).toContain(0);
-    expect(result.discoveredIndices).toContain(1);
   });
 
   it('positions bridged line correctly relative to existing merge station', () => {
@@ -405,8 +403,6 @@ describe('discoverBridgedDmpSections', () => {
     const result = discoverBridgedDmpSections(conns, new Set([2]), geoMap, lines);
 
     // A is discovered via bridge, D is discovered via BFS from A
-    expect(result.discoveredIndices).toContain(0);
-    expect(result.discoveredIndices).toContain(3);
     // Both A and D should have context geometry
     expect(result.targetSide.length).toBe(2);
   });

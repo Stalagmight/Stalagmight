@@ -806,4 +806,3 @@ export function PeopleInput({
   );
 }
 
-export default PeopleInput;

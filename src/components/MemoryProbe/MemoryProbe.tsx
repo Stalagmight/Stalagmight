@@ -389,4 +389,3 @@ async function dumpSnapshot(
   window.setTimeout(() => setStatus(null), 1800);
 }
 
-export default MemoryProbe;

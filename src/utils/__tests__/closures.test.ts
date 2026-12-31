@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
 import {
-  CLOSURE_ELIGIBLE_STRATEGIES,
   closureIdKey,
   hasAdjustmentInputs,
   hasClosureId,
@@ -25,10 +24,6 @@ describe('hasEligibleClosures', () => {
   it('is false when only ineligible (Move / deferred) closures are present', () => {
     expect(hasEligibleClosures([c('Move')])).toBe(false);
     expect(hasEligibleClosures([c('ProportionalByLength'), c('EqualDistribution')])).toBe(false);
-  });
-
-  it('eligible set mirrors the backend (Batch + LeastSquaresWeighted only)', () => {
-    expect([...CLOSURE_ELIGIBLE_STRATEGIES].sort()).toEqual(['Batch', 'LeastSquaresWeighted']);
   });
 });
 

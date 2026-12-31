@@ -740,13 +740,13 @@ Use these instead of `waitForTimeout`. All from `helpers/app.ts`:
 | `waitForMapReady(page)` | The map is initialized and interactive |
 | `waitForMapIdle(page)` | Pan/zoom animation settled |
 | `waitForActiveTool(page, tool)` | The toolbar has switched tool |
-| `waitForDialogClosed(page, testId)` / `waitForNoDialogs(page)` | Dialog teardown |
+| `waitForNoDialogs(page)` | Dialog teardown |
 | `waitForDrawnStations` / `waitForDrawnShots` | The custom WebGL layer has drawn N features |
 
 `helpers/app.ts` also has seeding helpers (`createLineViaStore`,
 `seedProjectWithLines`), menu navigation (`openAppMenu`,
 `openSettingsFromMenu`, `openDebugFromMenu`), the DMP wizard drivers
-(`openDmpSelectionDialog`, `proceedToDmpImportWizard`, `placeAllLines`), and
+(`openDmpSelectionDialog`, `proceedToDmpImportWizard`), and
 canvas readback (`getDrawnGeometry`, `getStationScreenPositions`,
 `readCanvasPixel`, `countCanvasInk`). Read the file before writing a new
 one-off helper.

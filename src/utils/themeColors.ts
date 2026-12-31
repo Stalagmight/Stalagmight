@@ -56,7 +56,6 @@ export interface MapThemeColors {
   labelColor: string;
   grayLine: string;
   grayText: string;
-  gridDefault: string;
   compassColor: string;
   previewBg: string;
   snapColor: string;
@@ -94,7 +93,6 @@ export function getMapThemeColors(): MapThemeColors {
     labelColor: getThemeColor('--cc-depth-text'),
     grayLine: getThemeColor('--cc-gray-line'),
     grayText: getThemeColor('--cc-gray-text'),
-    gridDefault: getThemeColor('--cc-grid-default'),
     compassColor: getThemeColor('--cc-compass-color'),
     previewBg: getThemeColor('--cc-preview-bg'),
     snapColor: getThemeColor('--cc-snap-color'),

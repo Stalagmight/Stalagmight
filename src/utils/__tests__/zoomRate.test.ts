@@ -14,13 +14,17 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   clampZoomLevelsPerNotch,
-  levelsPerNotchForWheelZoomRate,
   wheelZoomRateForLevels,
   wrapInvertedWheelHandler,
   ZOOM_LEVELS_PER_NOTCH_DEFAULT,
   ZOOM_LEVELS_PER_NOTCH_MAX,
   ZOOM_LEVELS_PER_NOTCH_MIN,
 } from '../zoomRate';
+
+/** MapLibre's own sigmoid: the levels a 100 px notch moves at `rate`. */
+function levelsPerNotchForWheelZoomRate(rate: number): number {
+  return Math.log2(2 / (1 + Math.exp(-Math.abs(100 * rate))));
+}
 
 /** Every step the settings input offers, min (0.1) to max (0.95) inclusive. */
 const SETTING_STEPS = Array.from({ length: 18 }, (_, i) => Number((0.1 + 0.05 * i).toFixed(2)));

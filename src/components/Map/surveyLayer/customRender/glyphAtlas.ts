@@ -64,9 +64,6 @@ export interface RasterizedGlyph {
   /** Bitmap dims (ink box + 2*buffer). */
   width: number;
   height: number;
-  /** Ink box dims (0 for whitespace / empty glyphs). */
-  glyphWidth: number;
-  glyphHeight: number;
   /** Distance from the baseline UP to the top of the ink box, in px. */
   glyphTop: number;
   /** Ink box left edge relative to the pen origin, in px (can be negative). */

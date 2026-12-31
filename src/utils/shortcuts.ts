@@ -17,21 +17,6 @@ export function isMac(): boolean {
 }
 
 /**
- * Reserved shortcuts that cannot be reassigned.
- * These are system-level or critical app shortcuts.
- * Stored in canonical form.
- */
-export const RESERVED_SHORTCUTS: ReadonlySet<string> = new Set([
-  'Escape',
-  'Delete',
-  'Backspace',
-  'Tab',
-  'Enter',
-  'Ctrl+A', // Select all
-  'Ctrl+,', // Open Settings
-]);
-
-/**
  * Special key canonical names mapping.
  * Maps various input forms to consistent canonical names.
  * Keys are lowercase for lookup, values are PascalCase canonical names.
@@ -311,20 +296,6 @@ export function parseKeyEvent(event: KeyboardEvent): string {
 }
 
 /**
- * Check if a shortcut is reserved and cannot be reassigned.
- *
- * @param shortcut - Shortcut string (will be normalized before checking)
- * @returns true if the shortcut is reserved
- */
-export function isReservedShortcut(shortcut: string): boolean {
-  const normalized = normalizeShortcut(shortcut);
-  if (normalized === null) {
-    return false;
-  }
-  return RESERVED_SHORTCUTS.has(normalized);
-}
-
-/**
  * Reserved keys that cannot be used in any shortcut combination.
  * These keys trigger reserved handlers regardless of modifiers.
  * For example, Delete key triggers delete regardless of Ctrl/Alt/Shift.
@@ -375,7 +346,7 @@ export const RESERVED_CTRL_DESCRIPTIONS: Readonly<Record<string, string>> = {
 
 /**
  * Check if a shortcut conflicts with reserved shortcuts.
- * This is broader than isReservedShortcut - it blocks:
+ * It blocks:
  * 1. Any shortcut using Escape, Delete, or Backspace (regardless of modifiers)
  * 2. Any shortcut using Ctrl plus a key in RESERVED_CTRL_KEYS - A, ',' and the
  *    UI-zoom keys Equal/Plus/Minus/_/0 (regardless of additional modifiers)

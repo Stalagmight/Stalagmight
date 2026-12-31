@@ -375,19 +375,6 @@ const datumStar: BadgeContent = (cx, cy, r) => (
   <path className="datum-star" d={starD(cx, cy, r * 1.02, r * 0.42)} />
 );
 
-/** Open eye (mark as permanent) - the "this shot is a real surveyed leg" badge.
- *  The crossed variant is gone: #27 replaced the single reference symbol with
- *  the J/R letter badges, so nothing needed the slash any more. */
-const openEye: BadgeContent = (cx, cy, r) => {
-  const rx = r * 0.98, ry = r * 0.62, pr = r * 0.32;
-  return (
-    <g>
-      <ellipse className="eye" cx={cx} cy={cy} rx={rx} ry={ry} />
-      <circle className="eye-pupil" cx={cx} cy={cy} r={pr} />
-    </g>
-  );
-};
-
 /**
  * Two horizontal arrows running in opposite directions (top one right, bottom
  * one left) - reverse. Slate `--sh-move`, the shared "spatial rearrangement"
@@ -590,10 +577,6 @@ export function EntityJumpUnmarkSymbol(props: EntitySymbolProps) {
 /** Duotone "unmark reference" (entity color + struck-through R badge, #27). */
 export function EntityReferenceUnmarkSymbol(props: EntitySymbolProps) {
   return <EntityBadgedSymbol {...props} content={referenceLetterStruck} />;
-}
-/** Duotone "mark <entity> as permanent" (entity color + open-eye badge). */
-export function EntityPermanentSymbol(props: EntitySymbolProps) {
-  return <EntityBadgedSymbol {...props} content={openEye} />;
 }
 /** Duotone "add <entity>" (entity color + green plus badge). */
 export function EntityAddSymbol(props: EntitySymbolProps) {

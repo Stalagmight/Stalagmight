@@ -18,7 +18,7 @@ describe('surveyFrameBounds (#327)', () => {
 
   it("leaves a hidden Section's lines out of Fit to View", () => {
     expect(surveyFrameBounds(data(), new Set([2]))).toEqual({
-      minX: 0, maxX: 10, minY: -3, maxY: 5, minZ: -1, maxZ: 2,
+      minX: 0, maxX: 10, minY: -3, maxY: 5,
     });
   });
 

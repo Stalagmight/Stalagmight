@@ -205,7 +205,7 @@ export function providerCacheLimit(
 /**
  * Days `entry`'s tiles are kept: its setting within the limit, else the limit
  * for a preset and `globalDays` (`cache.tile_ttl_days`) for a custom endpoint.
- * Mirrors `CustomTileProviderConfig::cache_days`.
+ * Mirrors `custom_cache_days` (`config/map_providers.rs`).
  */
 export function providerCacheDays(
   entry: CustomTileProviderConfig,

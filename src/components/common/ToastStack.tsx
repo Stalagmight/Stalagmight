@@ -930,4 +930,3 @@ function Toast({
   );
 }
 
-export default ToastStack;

@@ -130,7 +130,7 @@ describe('a filtered list', () => {
   });
 
   it('Reapply goes on to the next match, in the same column', async () => {
-    act(() => store().updateCondition('c', { value: '8' }));
+    act(() => store().setFilters({ conditions: store().filters.conditions.map((c) => ({ ...c, value: '8' })) }));
     expect(rowIds()).toEqual(['sec-1', 'st-1-0', 'sh-1-1', 'st-1-1', 'st-1-2', 'sh-1-3', 'st-1-3', 'sec-3', 'st-3-2', 'sh-3-3', 'st-3-3']);
     click('data-cell-sh-1-3-length');
     edit({ 103: { length: 1.1 } });

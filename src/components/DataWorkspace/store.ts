@@ -147,7 +147,6 @@ export interface DataWorkspaceState extends DataWorkspaceViewState {
   setFilters: (patch: Partial<FilterState>) => void;
   setQuickFilter: (key: keyof QuickFilters, on: boolean) => void;
   addCondition: (c: FilterCondition) => void;
-  updateCondition: (id: string, patch: Partial<FilterCondition>) => void;
   removeCondition: (id: string) => void;
   clearFilters: () => void;
   setSort: (sort: SortState | null) => void;
@@ -237,13 +236,6 @@ export const useDataWorkspaceStore = create<DataWorkspaceState>((set) => ({
   setFilters: (patch) => set((s) => ({ filters: { ...s.filters, ...patch } })),
   setQuickFilter: (key, on) => set((s) => ({ filters: { ...s.filters, quick: { ...s.filters.quick, [key]: on } } })),
   addCondition: (c) => set((s) => ({ filters: { ...s.filters, conditions: [...s.filters.conditions, c] } })),
-  updateCondition: (id, patch) =>
-    set((s) => ({
-      filters: {
-        ...s.filters,
-        conditions: s.filters.conditions.map((c) => (c.id === id ? { ...c, ...patch } : c)),
-      },
-    })),
   removeCondition: (id) =>
     set((s) => ({ filters: { ...s.filters, conditions: s.filters.conditions.filter((c) => c.id !== id) } })),
   clearFilters: () => set({ filters: EMPTY_FILTERS }),

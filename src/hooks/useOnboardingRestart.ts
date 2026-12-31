@@ -22,10 +22,9 @@
  * firing. Clearing the map directly, at the moment the user clicks Restart,
  * does not depend on any of that.
  *
- * Deliberately narrower than `resetProgress` from `useOnboarding`: that also
- * writes `completedFlowIds` live (bypassing Settings' staged Save/Cancel)
- * and would let the user's later Cancel on the settings dialog leave a
- * config/live-state mismatch. This never touches config or persisted state -
+ * Deliberately leaves `completedFlowIds` alone: writing it live would bypass
+ * Settings' staged Save/Cancel, and a later Cancel on the settings dialog
+ * would leave a config/live-state mismatch. This never touches config or persisted state -
  * only in-memory step memory, so it is safe to fire unconditionally on click
  * even if the surrounding Settings changes are later discarded (the one
  * honest cost: a since-cancelled Restart click still forgets an interrupted

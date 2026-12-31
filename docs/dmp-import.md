@@ -473,7 +473,7 @@ indexes, so the import records each station's MNemo number as its **name**
 - **Counting.** ASSUMED, not yet confirmed against a device: only the shots the
   importer keeps advance the number - those `isImportableDmpShot` passes
   (Standard, not 1 m). It matches the station numbers the wizard itself shows
-  before any edits. `mnemoStationNumber` in `src/hooks/useImportState.ts` is the
+  before any edits. `mnemoStationNumber` in `src/utils/dmpImportShots.ts` is the
   one place the rule lives (with the filter it runs after), so if a device
   counts other shots too, that is what changes. `convertToEditableShots` stores
   the result on each row as `mnemoStation` (the number of the row's END

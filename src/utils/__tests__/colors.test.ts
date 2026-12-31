@@ -9,22 +9,19 @@ import {
   rgbToHex,
   interpolateColor,
   getDepthColor,
-  hexToRgba,
-  lightenColor,
-  darkenColor,
   isLightColor,
   getContrastColor,
   getNextLineColor,
   LINE_COLORS,
   LIGHT_LINE_COLORS,
   relativeLuminance,
-  contrastRatio,
   isLightCanvasTheme,
   lineColorPalette,
   hexToHSL,
   hslToHex,
   interpolateHue,
 } from '../colors';
+import { contrastRatio } from '../../test/contrastRatio';
 import { mapCanvasFor } from '../../types/config';
 import { themeTokens } from '../../theme/tokens';
 
@@ -447,57 +444,6 @@ describe('interpolateColor', () => {
     const mid = interpolateColor('#000000', '#ffffff', 0.5);
     // Expect ~128 for each channel: #808080
     expect(mid).toBe(rgbToHex(128, 128, 128));
-  });
-});
-
-// ---------------------------------------------------------------------------
-// hexToRgba
-// ---------------------------------------------------------------------------
-
-describe('hexToRgba', () => {
-  it('converts with alpha', () => {
-    expect(hexToRgba('#ff0000', 0.5)).toBe('rgba(255, 0, 0, 0.5)');
-  });
-
-  it('handles alpha 0 and 1', () => {
-    expect(hexToRgba('#000000', 0)).toBe('rgba(0, 0, 0, 0)');
-    expect(hexToRgba('#ffffff', 1)).toBe('rgba(255, 255, 255, 1)');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// lightenColor / darkenColor
-// ---------------------------------------------------------------------------
-
-describe('lightenColor', () => {
-  it('returns white at 100%', () => {
-    expect(lightenColor('#000000', 100)).toBe('#ffffff');
-  });
-
-  it('returns same color at 0%', () => {
-    expect(lightenColor('#ff0000', 0)).toBe('#ff0000');
-  });
-
-  it('lightens by 50%', () => {
-    const result = lightenColor('#000000', 50);
-    // 0 + (255-0)*0.5 = 127.5 -> #808080
-    expect(result).toBe(rgbToHex(128, 128, 128));
-  });
-});
-
-describe('darkenColor', () => {
-  it('returns black at 100%', () => {
-    expect(darkenColor('#ffffff', 100)).toBe('#000000');
-  });
-
-  it('returns same color at 0%', () => {
-    expect(darkenColor('#ff0000', 0)).toBe('#ff0000');
-  });
-
-  it('darkens by 50%', () => {
-    const result = darkenColor('#ffffff', 50);
-    // 255 * 0.5 = 127.5 -> #808080
-    expect(result).toBe(rgbToHex(128, 128, 128));
   });
 });
 

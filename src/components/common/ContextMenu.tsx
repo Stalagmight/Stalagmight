@@ -486,8 +486,8 @@ export default function ContextMenu() {
     // Deduped so the count the menu label promises matches the lines it acts
     // on. Defence in depth on the behaviour: a repeat is NOT a silent no-op - it
     // reverses the line twice, and the backend parity-reduces such a pair out
-    // of `reversed_lines` (see `Command::reversed_line_ids`) precisely
-    // because the second reverse is a real renumbering that cancels the first.
+    // of `reversed_lines` precisely because the second reverse is a real
+    // renumbering that cancels the first.
     const items: ContextMenuItem[] = [
       {
         label: 'Reverse Line',

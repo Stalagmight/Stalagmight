@@ -7,13 +7,10 @@ import {
   FS_PATH_NOT_FOUND,
   FS_PATH_TOO_LONG,
   FS_PERMISSION_DENIED,
-  IGNORES_UNREADABLE,
   classifySaveError,
   isFileExistsError,
   isFileMissingError,
-  isPathError,
   isPermissionError,
-  stripSaveErrorMarker,
 } from '../saveErrors';
 
 describe('isPermissionError', () => {
@@ -52,9 +49,6 @@ describe('classifySaveError', () => {
       'path-not-found'
     );
     expect(classifySaveError(`${FS_PATH_TOO_LONG}: too long`)).toBe('path-too-long');
-    expect(classifySaveError(`${IGNORES_UNREADABLE}: could not read the ignore list`)).toBe(
-      'ignores-unreadable'
-    );
     // The `.stalx` v2 refusals (plan 6.4, 6.5).
     expect(classifySaveError(`${EXTERNALLY_MODIFIED}: cave.stalx changed on disk`)).toBe('externally-modified');
     expect(classifySaveError(`${READ_ONLY_FILE}: made with a newer Stalagmight`)).toBe('read-only-file');
@@ -86,15 +80,6 @@ describe('classifySaveError', () => {
     expect(isFileExistsError(null)).toBe(false);
   });
 
-  // [#517] The marker exists to keep this refusal out of the Review & Repair
-  // route; it must not be mistaken for part of the sentence.
-  it('takes the marker off a message that is already user-ready', () => {
-    expect(stripSaveErrorMarker(`${IGNORES_UNREADABLE}: Can't save: nothing was written.`, IGNORES_UNREADABLE)).toBe(
-      "Can't save: nothing was written."
-    );
-    expect(stripSaveErrorMarker('Disk full', IGNORES_UNREADABLE)).toBe('Disk full');
-  });
-
   it('treats an unmarked error - and no error at all - as other', () => {
     expect(classifySaveError('Failed to save project: no space left on device')).toBe('other');
     expect(classifySaveError(null)).toBe('other');
@@ -102,12 +87,3 @@ describe('classifySaveError', () => {
   });
 });
 
-describe('isPathError', () => {
-  it('covers both destination failures and nothing else', () => {
-    expect(isPathError(`${FS_PATH_NOT_FOUND}: gone`)).toBe(true);
-    expect(isPathError(`${FS_PATH_TOO_LONG}: 335 chars`)).toBe(true);
-    expect(isPathError(`${FS_PERMISSION_DENIED}: denied`)).toBe(false);
-    expect(isPathError('Failed to save project')).toBe(false);
-    expect(isPathError(null)).toBe(false);
-  });
-});

@@ -156,7 +156,6 @@ function build(directPlacements: DirectPlacement[] | undefined) {
 
 const DIRECT: DirectPlacement = {
   anchorLineIndex: 0,
-  anchorStationIndex: 0,
   placement: {
     type: 'from_existing',
     import_station: 0,

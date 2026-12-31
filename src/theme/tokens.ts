@@ -1096,4 +1096,3 @@ export const mapVizTokenNames = [
   '--cc-preview-text',
 ] as const;
 
-export type ThemeTokenName = keyof typeof themeTokens.dark;

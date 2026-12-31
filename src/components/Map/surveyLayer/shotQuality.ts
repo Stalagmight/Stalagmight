@@ -24,7 +24,7 @@
  * NaN means "not computable" (a leg is missing or out of range, the length is
  * not positive, the shot is too flat for a length, ...). Computed from the
  * recorded shot columns only, so the Raw Data and Closures Computed views share
- * one result: `surveyDataWithAdjustedStations` reuses the shot arrays, and the
+ * one result: `surveyDataWithAdjustedCoords` reuses the shot arrays, and the
  * cache is keyed on them.
  */
 import type { SurveyData } from '../../../types/survey-data';
@@ -38,7 +38,6 @@ import {
   METRIC_PITCH,
   ScoreCombiner,
   type IssueScale,
-  type IssueThresholds,
 } from './issueScale';
 
 /** Float32-tolerant version of the validator's length-vs-depth-change slack. */
@@ -48,12 +47,6 @@ const LENGTH_BELOW_DEPTH_SLACK_M = 1e-3;
  *  At 15° a 1° inclination error moves the implied length of a 10 m shot by
  *  about 0.65 m; at 5° by about 7 m. */
 export const LENGTH_DELTA_MIN_INCLINATION_DEG = 15;
-
-export { SCORE_MAX, SCORE_WARNING } from './issueScale';
-export { METRIC_AZ, METRIC_PITCH, METRIC_INCL_DEPTH, METRIC_LENGTH } from './issueScale';
-
-/** The project thresholds the default levels sit on, in degrees. */
-export type ShotQualityThresholds = IssueThresholds;
 
 export interface ShotQualityMetrics {
   azDelta: Float32Array;
@@ -70,19 +63,6 @@ export const WARNING_CODE_METRICS: Readonly<Record<string, number>> = {
   PITCH_DEVIATION: METRIC_PITCH,
   INCLINATION_DEPTH_MISMATCH: METRIC_INCL_DEPTH | METRIC_LENGTH,
 };
-
-/**
- * Score one metric against a warning threshold with the default levels (Min 0,
- * Warn at the threshold, Max at 3x): 0 for agreement, 1 at the threshold,
- * capped at 3. `score > 1` when the validator warns (`|v| > threshold`), up to
- * Float32 rounding right at the threshold (the shot columns are Float32, the
- * validator compares f64). A threshold of 0 or less means any disagreement is
- * beyond it, so a non-zero delta scores the maximum. NaN scores 0.
- */
-export function metricScore(value: number, threshold: number): number {
-  const t = threshold > 0 ? threshold : 0;
-  return levelScore(value, { min: 0, warn: t, max: 3 * t });
-}
 
 const cache = new WeakMap<Float32Array, ShotQualityMetrics>();
 

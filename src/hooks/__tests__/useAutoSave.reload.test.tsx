@@ -135,7 +135,6 @@ describe('useAutoSave across reload / open / new-project transitions', () => {
         return nextSaveResult();
       }
       if (command === 'list_recent_projects') return [];
-      if (command === 'get_undo_redo_state') return { can_undo: false, can_redo: false };
       if (command === 'cancel_loading') return undefined;
       if (command === 'create_project_full') {
         const name = typeof args?.name === 'string' ? args.name : 'New Survey';

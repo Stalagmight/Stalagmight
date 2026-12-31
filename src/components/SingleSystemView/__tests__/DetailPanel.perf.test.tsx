@@ -31,7 +31,7 @@ import {
   noteShotMaterialization,
   shotMaterialization,
   lazyStationArray,
-  surveyDataWithAdjustedStations,
+  surveyDataWithAdjustedCoords,
   type SurveyData,
 } from '../../../types/survey-data';
 import type { Line, Project, ProjectStats, Station } from '../../../types/project';
@@ -368,7 +368,10 @@ describe('DetailPanel P6 performance and correctness invariants', () => {
       id: fxA.surveyData.stationIds[g]!,
       name: fxA.surveyData.stationNames.get(g) ?? '',
     }));
-    const surveyDataAdjusted = surveyDataWithAdjustedStations(fxA.surveyData, adjustedPlain);
+    const surveyDataAdjusted = surveyDataWithAdjustedCoords(
+      fxA.surveyData,
+      Float64Array.from(adjustedPlain.flatMap((s) => [s.coordinates.x, s.coordinates.y, s.coordinates.z])),
+    );
 
     useProjectStore.setState({
       project: fxA.project,

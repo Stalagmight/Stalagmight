@@ -18,6 +18,7 @@ import type {
   DataRow,
   StoredRow,
 } from '../../types';
+import { railCellAt, type RailCell } from '../links';
 import type { DataViewInput } from '../view';
 import { EMPTY_FILTERS, EMPTY_SEARCH } from '../../store';
 
@@ -268,3 +269,8 @@ export function viewState(patch: Partial<DataViewInput> = {}): DataViewInput {
 }
 
 export const keys = (rows: readonly DataRow[]): string[] => rows.map((r) => r.key);
+
+/** Materialize a whole rail for model tests. */
+export function buildRail(rows: readonly DataRow[], ctx: DataModelCtx, surveyOrder: boolean): (RailCell | null)[] | null {
+  return surveyOrder ? rows.map((_, i) => railCellAt(rows, i, ctx, true)) : null;
+}

@@ -236,38 +236,6 @@ export function hslRampAt(
 }
 
 /**
- * Convert hex color to rgba string with alpha
- */
-export function hexToRgba(hex: string, alpha: number): string {
-  const [r, g, b] = hexToRgb(hex);
-  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
-}
-
-/**
- * Lighten a color by a percentage (0-100)
- */
-export function lightenColor(hex: string, percent: number): string {
-  const [r, g, b] = hexToRgb(hex);
-  const factor = percent / 100;
-
-  return rgbToHex(
-    r + (255 - r) * factor,
-    g + (255 - g) * factor,
-    b + (255 - b) * factor
-  );
-}
-
-/**
- * Darken a color by a percentage (0-100)
- */
-export function darkenColor(hex: string, percent: number): string {
-  const [r, g, b] = hexToRgb(hex);
-  const factor = 1 - percent / 100;
-
-  return rgbToHex(r * factor, g * factor, b * factor);
-}
-
-/**
  * Check if a color is light (for choosing contrast text color)
  */
 export function isLightColor(hex: string): boolean {
@@ -425,8 +393,8 @@ function generateRandomColor(usedColors: string[]): string {
 }
 
 /**
- * WCAG relative luminance (0-1). Shared by `contrastRatio` and the
- * canvas-luminance check `isLightCanvasTheme` uses to pick a line palette.
+ * WCAG relative luminance (0-1). Used by
+ * `isLightCanvasTheme` to pick a line palette.
  */
 export function relativeLuminance(hex: string): number {
   const channel = (v: number) => {
@@ -435,15 +403,6 @@ export function relativeLuminance(hex: string): number {
   };
   const [r, g, b] = hexToRgb(hex);
   return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
-}
-
-/**
- * WCAG contrast ratio between two colors, 1:1 (identical) to 21:1
- * (black/white).
- */
-export function contrastRatio(a: string, b: string): number {
-  const [hi, lo] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
-  return (hi! + 0.05) / (lo! + 0.05);
 }
 
 /**

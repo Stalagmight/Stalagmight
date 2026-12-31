@@ -37,17 +37,6 @@ export function columnApplies<Row>(col: GridColumn<Row>, row: Row, rowIdx: numbe
   return col.isApplicable ? col.isApplicable(row, rowIdx) : true;
 }
 
-/** Full applicability: false on every cell of a group-header row. */
-export function cellApplies<Row>(
-  col: GridColumn<Row>,
-  row: Row,
-  rowIdx: number,
-  groupRowContent: GroupRowContent<Row> | undefined,
-): boolean {
-  if (isGroupRow(groupRowContent, row, rowIdx)) return false;
-  return columnApplies(col, row, rowIdx);
-}
-
 /** `isGroupRow` per row index, memoized for one `rows` / `groupRowContent`
  *  pair (rebuild it when either changes). Indexes past the end (a growing
  *  paste's stand-in rows) are never group rows. */

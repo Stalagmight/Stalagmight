@@ -11,7 +11,7 @@ import type { CrossLineSuggestion, DmpFile } from '../types/commands';
 import type { OverlapMode } from '../types/config';
 import type { EditableShot } from '../components/common/ShotTableEditor';
 import { isEmittedShot } from '../components/common/emittedShots';
-import { convertToEditableShots } from '../hooks/useImportState';
+import { convertToEditableShots } from './dmpImportShots';
 import { useProjectStore } from '../store/projectStore';
 import { findLineById } from './findStation';
 import type { LineEditState, ConfirmedOverlapInfo } from './batchImportHelpers';

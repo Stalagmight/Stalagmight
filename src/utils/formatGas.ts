@@ -83,25 +83,6 @@ export function formatGasLength(metres: number, units: GasUnits, precision: numb
   return `${formatFixed(value, undefined, clampPrecision(precision))} ${suffix}`;
 }
 
-/**
- * Format an RMV given in L/min (canonical) as L/min or cuft/min. Imperial RMVs are
- * fractional, so the default precision is higher there (2 vs 1).
- *
- * @param lPerMin - RMV in L/min
- * @param units - 'metric' (L/min) or 'imperial' (cuft/min)
- * @param precision - Decimal places (default: imperial 2, metric 1)
- */
-export function formatRmv(lPerMin: number, units: GasUnits, precision?: number): string {
-  if (!isFiniteNumber(lPerMin)) {
-    return '--';
-  }
-  const imperial = units === 'imperial';
-  const value = imperial ? lPerMin * CUFT_PER_LITRE : lPerMin;
-  const suffix = imperial ? 'cuft/min' : 'L/min';
-  const resolved = precision ?? (imperial ? 2 : 1);
-  return `${formatFixed(value, undefined, clampPrecision(resolved))} ${suffix}`;
-}
-
 /** Canonical RMV (L/min) → the number shown in the selected unit (L/min or cuft/min). */
 export function rmvToDisplay(lPerMin: number, units: GasUnits): number {
   return units === 'imperial' ? lPerMin * CUFT_PER_LITRE : lPerMin;

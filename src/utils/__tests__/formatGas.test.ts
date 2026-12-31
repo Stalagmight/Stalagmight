@@ -3,7 +3,6 @@ import { describe, it, expect } from 'vitest';
 import {
   formatGasLength,
   formatPressure,
-  formatRmv,
   formatVolume,
   speedFromDisplay,
   speedToDisplay,
@@ -43,19 +42,6 @@ describe('formatGas', () => {
     });
     it('renders "--" for non-finite', () => {
       expect(formatVolume(NaN, 'metric')).toBe('--');
-    });
-  });
-
-  describe('formatRmv', () => {
-    it('formats L/min (metric, 1 dp default)', () => {
-      expect(formatRmv(14, 'metric')).toBe('14.0 L/min');
-    });
-    it('converts L/min → cuft/min (imperial, 2 dp default)', () => {
-      // 14 L/min × 0.0353146667 = 0.494 → "0.49 cuft/min"
-      expect(formatRmv(14, 'imperial')).toBe('0.49 cuft/min');
-    });
-    it('renders "--" for non-finite', () => {
-      expect(formatRmv(NaN, 'metric')).toBe('--');
     });
   });
 
@@ -100,9 +86,6 @@ describe('formatGas', () => {
     it('litre → cuft factor is 0.0353146667', () => {
       // 1000 L × 0.0353146667 = 35.3146667
       expect(formatVolume(1000, 'imperial', 4)).toBe('35.3147 cuft');
-    });
-    it('RMV uses the same litre → cuft factor', () => {
-      expect(formatRmv(1000, 'imperial', 4)).toBe('35.3147 cuft/min');
     });
   });
 

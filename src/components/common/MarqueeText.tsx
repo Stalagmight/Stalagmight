@@ -54,4 +54,3 @@ export function MarqueeText({
   );
 }
 
-export default MarqueeText;

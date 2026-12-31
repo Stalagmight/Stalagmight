@@ -22,7 +22,7 @@ const ok = { success: true, warnings: [], error: null, line_ids: [] };
 const summary = (id: string): SpeleoProjectSummary => ({
   id, name: `Cave ${id}`, permission: 'READ_AND_WRITE', lock_holder: ME, type_tag: 'stalx', latest_commit_sha: null,
 });
-const entry = (id: string, holdsLock = true): SignOutProject => ({ summary: summary(id), holdsLock, claimedHere: true, lastEditAt: null });
+const entry = (id: string, holdsLock = true): SignOutProject => ({ summary: summary(id), holdsLock, claimedHere: true });
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: ME, lockedByOther: false,
   hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date',
@@ -55,7 +55,6 @@ beforeEach(() => {
   });
   invokeIpcMock.mockReset().mockImplementation(async (command: string, args: { projectId: string }) => {
     if (command === 'speleodb_release_lock') released.push(args.projectId);
-    if (command === 'speleodb_discard_cached_copy') return ok;
     if (command === 'speleodb_list_projects') return [];
     if (command === 'speleodb_local_project_states') return {};
     return null;
@@ -194,7 +193,6 @@ describe('SpeleoSignOutDialog', () => {
     expect(await answer).toBe(true);
     expect(released).toEqual(['a', 'x']);
     // Never discarded from here, never opened.
-    expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_discard_cached_copy', expect.anything(), expect.anything());
     expect(closeProject).not.toHaveBeenCalled();
   });
 
@@ -284,7 +282,6 @@ describe('SpeleoSignOutDialog', () => {
     expect(await answer).toBe(true);
     expect(closeProject).toHaveBeenCalledWith({ discardLocal: { expected: null } });
     expect(released).toEqual(['a', 'x']);
-    expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_discard_cached_copy', expect.anything(), expect.anything());
   });
 
   it.each([
@@ -349,7 +346,6 @@ describe('SpeleoSignOutDialog', () => {
     // Kept, not closed, discarded or uploaded.
     expect(closeProject).not.toHaveBeenCalled();
     expect(doneMock).not.toHaveBeenCalled();
-    expect(invokeIpcMock).not.toHaveBeenCalledWith('speleodb_discard_cached_copy', expect.anything(), expect.anything());
     expect(released).toEqual(['a', 'x', 'open']);
   });
 

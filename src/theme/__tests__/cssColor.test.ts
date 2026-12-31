@@ -8,7 +8,7 @@ import {
   oklchOfHex,
   parseCssColor,
 } from '../cssColor';
-import { contrastRatio } from '../../utils/colors';
+import { contrastRatio } from '../../test/contrastRatio';
 
 const hexOf = (s: string) => {
   const c = parseCssColor(s);
@@ -82,7 +82,7 @@ describe('OKLab maths', () => {
     expect(oklchOfHex(hex).L).toBeCloseTo(0.95, 2);
   });
 
-  it('contrast agrees with utils/colors', () => {
+  it('contrast agrees with the WCAG ratio', () => {
     for (const [a, b] of [['#000000', '#ffffff'], ['#4ecdc4', '#16213e'], ['#6b5b4a', '#ffffff']] as const) {
       expect(contrastOfHex(a, b)).toBeCloseTo(contrastRatio(a, b), 2);
     }

@@ -11,7 +11,7 @@ vi.mock('../../utils/ipc', () => ({
 
 /**
  * #mem flash-free publication, part 1: a successful save always echoes
- * `saved_path` (Rust `CommandResult::success().with_path(...)`). If saveProject
+ * `saved_path` (Rust `CommandResult`). If saveProject
  * re-spread the project on every save, an autosave to the SAME path would change
  * the project object's identity - and MapCanvas's republish `useLayoutEffect`
  * keys on that identity, so a no-op autosave would trigger a full survey rebuild

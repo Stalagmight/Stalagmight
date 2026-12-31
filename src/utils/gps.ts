@@ -12,7 +12,6 @@
  */
 
 import type { GpsCoordinates } from '../types/project';
-import { formatFixed } from '../i18n/format';
 
 /**
  * Supported GPS coordinate formats.
@@ -1184,61 +1183,3 @@ export function parseGps(input: string, depthReference = 0): GpsParseResult | Gp
   };
 }
 
-/**
- * Format GPS coordinates to a specific format.
- * Supports DD, DMS, and DDM output formats.
- *
- * For unsupported formats (UTM, MGRS, PlusCodes, What3words), falls back
- * to DD format silently. This is intentional to avoid breaking UI code
- * that may pass any format. For strict format handling, check the format
- * before calling this function.
- */
-export function formatGpsCoordinates(
-  coords: GpsCoordinates,
-  format: GpsFormat = 'DD',
-  precision: number = 6
-): string {
-  const { latitude, longitude } = coords;
-
-  switch (format) {
-    case 'DD':
-      return `${formatFixed(latitude, undefined, precision)}, ${formatFixed(longitude, undefined, precision)}`;
-
-    case 'DMS': {
-      const latDir = latitude >= 0 ? 'N' : 'S';
-      const lonDir = longitude >= 0 ? 'E' : 'W';
-      const absLat = Math.abs(latitude);
-      const absLon = Math.abs(longitude);
-      const latDeg = Math.floor(absLat);
-      const latMin = Math.floor((absLat - latDeg) * 60);
-      const latSec = ((absLat - latDeg) * 60 - latMin) * 60;
-      const lonDeg = Math.floor(absLon);
-      const lonMin = Math.floor((absLon - lonDeg) * 60);
-      const lonSec = ((absLon - lonDeg) * 60 - lonMin) * 60;
-      return `${latDeg}°${latMin}'${formatFixed(latSec, undefined, 2)}"${latDir} ${lonDeg}°${lonMin}'${formatFixed(lonSec, undefined, 2)}"${lonDir}`;
-    }
-
-    case 'DDM': {
-      const latDir = latitude >= 0 ? 'N' : 'S';
-      const lonDir = longitude >= 0 ? 'E' : 'W';
-      const absLat = Math.abs(latitude);
-      const absLon = Math.abs(longitude);
-      const latDeg = Math.floor(absLat);
-      const latMin = (absLat - latDeg) * 60;
-      const lonDeg = Math.floor(absLon);
-      const lonMin = (absLon - lonDeg) * 60;
-      return `${latDeg}°${formatFixed(latMin, undefined, 4)}'${latDir} ${lonDeg}°${formatFixed(lonMin, undefined, 4)}'${lonDir}`;
-    }
-
-    case 'UTM':
-    case 'MGRS':
-    case 'PlusCodes':
-    case 'What3words':
-      // These formats require complex encoding - fall back to DD with warning
-      // Throwing would break UI, so return DD with a note
-      return `${formatFixed(latitude, undefined, precision)}, ${formatFixed(longitude, undefined, precision)}`;
-
-    default:
-      return `${formatFixed(latitude, undefined, precision)}, ${formatFixed(longitude, undefined, precision)}`;
-  }
-}

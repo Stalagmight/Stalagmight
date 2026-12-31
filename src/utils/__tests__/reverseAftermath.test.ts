@@ -18,13 +18,15 @@ import {
   composeReverseTransforms,
   isIdentityTransform,
   mirrorRef,
-  singleReverseTransform,
   type ReverseTransform,
 } from '../reverseAftermath';
 import { applyReverseAftermath } from '../reverseAftermath';
 import { useGasPlanStore } from '../../store/gasPlanStore';
 import { useUIStore } from '../../store/uiStore';
 import type { Line } from '../../types/project';
+
+/** The transform one reverse of a line with `shotCount` shots applies. */
+const singleReverseTransform = (shotCount: number) => ({ shift: shotCount, sign: -1 as const, maxIndex: shotCount });
 
 const REVERSED = 7;
 const UNTOUCHED = 9;

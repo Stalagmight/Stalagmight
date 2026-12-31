@@ -16,7 +16,6 @@ import {
   parseGps,
   detectFormat,
   validateCoordinates,
-  formatGpsCoordinates,
   looksTransposed,
   looksTransposedRawDD,
   type GpsParseResult,
@@ -499,42 +498,6 @@ describe('parseGps', () => {
     if (isSuccess(result)) {
       expect(result.format).toBe('PlusCodes');
     }
-  });
-});
-
-describe('formatGpsCoordinates', () => {
-  const coords = { latitude: 48.8584, longitude: 2.2945, depth_reference: 0 };
-
-  it('formats as DD', () => {
-    const result = formatGpsCoordinates(coords, 'DD', 4);
-    expect(result).toBe('48.8584, 2.2945');
-  });
-
-  it('formats as DMS', () => {
-    const result = formatGpsCoordinates(coords, 'DMS');
-    expect(result).toContain('°');
-    expect(result).toContain('N');
-    expect(result).toContain('E');
-  });
-
-  it('formats as DDM', () => {
-    const result = formatGpsCoordinates(coords, 'DDM');
-    expect(result).toContain('°');
-    expect(result).toContain('N');
-    expect(result).toContain('E');
-  });
-
-  it('handles negative coordinates in DMS', () => {
-    const southWest = { latitude: -33.8688, longitude: -151.2093, depth_reference: 0 };
-    const result = formatGpsCoordinates(southWest, 'DMS');
-    expect(result).toContain('S');
-    expect(result).toContain('W');
-  });
-
-  it('falls back to DD for unsupported formats', () => {
-    // UTM/MGRS/PlusCodes formatting not implemented, falls back to DD
-    const result = formatGpsCoordinates(coords, 'UTM');
-    expect(result).toContain('48.8584');
   });
 });
 

@@ -51,34 +51,6 @@ export function SpeleoBadgedIcon({
   );
 }
 
-/**
- * Filled "open on the web" glyph: a window with an arrow breaking out of it.
- *
- * Deliberately tighter than `ExternalLinkIcon`, which is drawn for a 20-unit menu
- * slot: at badge scale its thin open box and separate arrow bars collapse into
- * mush. This compresses the frame, knocks its interior out in the panel colour
- * rather than outlining it, and haloes the arrow in the panel colour, so the two
- * shapes stay legible at 9px.
- */
-export function ExternalLinkGlyph({ size = 9 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      {/* Window, as a solid block with its interior knocked out. */}
-      <path d="M1 6h9v9H1z" />
-      <path d="M2.6 7.6h5.8v5.8H2.6z" style={{ fill: 'var(--cc-panel)' }} />
-      {/* Arrow breaking out top-right, haloed so it reads clear of the frame. */}
-      <g
-        style={{ stroke: 'var(--cc-panel)' }}
-        strokeWidth={1.4}
-        strokeLinejoin="round"
-        paintOrder="stroke"
-      >
-        <path d="M9 1h6v6h-2V4.4L8.4 9 7 7.6 11.6 3H9z" />
-      </g>
-    </svg>
-  );
-}
-
 export function PenGlyph({ size = 11 }: { size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
@@ -110,41 +82,3 @@ export function RefreshGlyph({ size = 10 }: { size?: number }) {
   );
 }
 
-/** Filled up-arrow glyph (push to the server). */
-export function PushGlyph({ size = 10 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      <path d="M8 2l5 6h-3v6H6V8H3l5-6z" />
-    </svg>
-  );
-}
-
-/**
- * Filled pencil with a slash through it (read-only / web-viewer: you can view
- * but not edit). The slash carries a panel-coloured under-stroke so it reads as
- * a distinct diagonal cut across the pencil.
- */
-export function CrossedPencilGlyph({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      {/* vertical pencil, tip pointing down */}
-      <path d="M5.4 2h3.2v9l-1.6 3-1.6-3z" />
-      {/* diagonal "no" slash: a wider panel-coloured line underneath cuts a gap so
-          the slash reads as separate from the pencil, then the slash on top. */}
-      <path d="M2.5 13.5L13.5 2.5" style={{ stroke: 'var(--cc-panel)' }} strokeWidth={3.4} />
-      <path d="M2.5 13.5L13.5 2.5" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" />
-    </svg>
-  );
-}
-
-/** Filled question-mark glyph (an unexpected SpeleoDB server error). */
-export function QuestionMarkGlyph({ size = 11 }: { size?: number }) {
-  return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-      {/* Filled hook (not a stroke - WebKit fattens strokes under the UI zoom), plus
-          a filled dot. */}
-      <path d="M5 5.4a3 3 0 015.95.6c0 1.5-1.05 2.15-1.75 2.75-.55.48-.7.95-.7 1.75H6.7c0-1.15.2-1.75.9-2.4.6-.56 1.5-1 1.5-1.95a1.35 1.35 0 00-2.7-.05z" />
-      <circle cx="8" cy="12.4" r="1.5" />
-    </svg>
-  );
-}

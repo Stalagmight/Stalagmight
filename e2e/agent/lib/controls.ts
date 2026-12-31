@@ -382,4 +382,4 @@ export async function mapClick(
   return { x: outcome.x, y: outcome.y, interaction: outcome.interaction, interactionSequence };
 }
 
-export { cssStringLiteral, testIdSelector };
+export { testIdSelector };

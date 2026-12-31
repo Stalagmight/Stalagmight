@@ -34,8 +34,6 @@ export interface MergePreviewConfig {
 export interface DmpMergePreviewConfig {
   /** The target DMP line (not yet imported) */
   targetDmpSection: DmpSection;
-  /** Color for the target line */
-  targetColor: string;
   /** Station index in the current (import) line to merge */
   importStationIndex: number;
   /** Station index in the target DMP line to merge */

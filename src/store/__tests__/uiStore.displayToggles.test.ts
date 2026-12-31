@@ -11,7 +11,8 @@ vi.mock('@tauri-apps/api/core', () => ({
   invoke: vi.fn().mockResolvedValue({}),
 }));
 
-import { useUIStore, colorModeOf, colorModeFlags, type DisplayToggleKey } from '../uiStore';
+import { useUIStore, type DisplayToggleKey } from '../uiStore';
+import { colorModeOf, colorModeFlags } from '../colorMode';
 import {
   DISPLAY_DEFAULTS,
   getEffectiveShowReferenceShots,

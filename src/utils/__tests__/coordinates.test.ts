@@ -2,16 +2,11 @@ import { describe, it, expect } from 'vitest';
 import {
   metersToMapCoords,
   mapCoordsToMeters,
-  gpsToXY,
   xyToGps,
   distance,
-  horizontalDistance,
   getBounds,
   getBoundsFromStationCoords,
-  calculateAzimuth,
   calculatePosition,
-  formatCoordinate,
-  formatGps,
 } from '../coordinates';
 import type { Coordinates, GpsCoordinates } from '../../types/project';
 
@@ -117,32 +112,21 @@ describe('metersToMapCoords (GPS mode)', () => {
 });
 
 // ---------------------------------------------------------------------------
-// gpsToXY / xyToGps round-trip
+// xyToGps
 // ---------------------------------------------------------------------------
 
-describe('gpsToXY / xyToGps', () => {
-  it('returns origin for same point', () => {
-    const origin = gps(45, -90, 0);
-    const xy = gpsToXY(origin, origin);
-    expect(xy.x).toBeCloseTo(0, 1);
-    expect(xy.y).toBeCloseTo(0, 1);
-  });
-
-  it('preserves depth_reference in z', () => {
-    const point = gps(45, -90, 42);
-    const origin = gps(45, -90, 0);
-    const xy = gpsToXY(point, origin);
-    expect(xy.z).toBe(42);
-  });
-
-  it('round-trips through xyToGps', () => {
-    const origin = gps(10, 20, 0);
-    const point = gps(10.001, 20.001, 5);
-    const xy = gpsToXY(point, origin);
-    const back = xyToGps(xy, origin);
-    expect(back.latitude).toBeCloseTo(10.001, 3);
-    expect(back.longitude).toBeCloseTo(20.001, 3);
+describe('xyToGps', () => {
+  it('maps the origin to itself and keeps z as the depth reference', () => {
+    const back = xyToGps(coord(0, 0, 5), gps(10, 20, 0));
+    expect(back.latitude).toBeCloseTo(10, 9);
+    expect(back.longitude).toBeCloseTo(20, 9);
     expect(back.depth_reference).toBe(5);
+  });
+
+  it('moves east and north by the scale at the origin latitude', () => {
+    const back = xyToGps(coord(111.32, 111.32, 0), gps(60, 20, 0));
+    expect(back.latitude).toBeCloseTo(60.001, 5);
+    expect(back.longitude).toBeCloseTo(20.002, 5);
   });
 });
 
@@ -171,27 +155,13 @@ describe('distance', () => {
 });
 
 // ---------------------------------------------------------------------------
-// horizontalDistance
-// ---------------------------------------------------------------------------
-
-describe('horizontalDistance', () => {
-  it('ignores Z component', () => {
-    expect(horizontalDistance(coord(0, 0, 0), coord(3, 4, 100))).toBeCloseTo(5, 10);
-  });
-
-  it('returns 0 for same XY', () => {
-    expect(horizontalDistance(coord(1, 2, 0), coord(1, 2, 99))).toBe(0);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // getBounds
 // ---------------------------------------------------------------------------
 
 describe('getBounds', () => {
   it('returns zeros for empty array', () => {
     const b = getBounds([]);
-    expect(b).toEqual({ minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 });
+    expect(b).toEqual({ minX: 0, maxX: 0, minY: 0, maxY: 0 });
   });
 
   it('returns point for single coordinate', () => {
@@ -200,8 +170,6 @@ describe('getBounds', () => {
     expect(b.maxX).toBe(5);
     expect(b.minY).toBe(-3);
     expect(b.maxY).toBe(-3);
-    expect(b.minZ).toBe(2);
-    expect(b.maxZ).toBe(2);
   });
 
   it('computes correct bounds for multiple coordinates', () => {
@@ -214,8 +182,6 @@ describe('getBounds', () => {
     expect(b.maxX).toBe(20);
     expect(b.minY).toBe(-15);
     expect(b.maxY).toBe(5);
-    expect(b.minZ).toBe(-1);
-    expect(b.maxZ).toBe(3);
   });
 });
 
@@ -232,39 +198,6 @@ describe('getBoundsFromStationCoords', () => {
 
   it('handles a single station', () => {
     expect(getBoundsFromStationCoords(new Float64Array([5, -3, 2]))).toEqual(getBounds([coord(5, -3, 2)]));
-  });
-});
-
-// ---------------------------------------------------------------------------
-// calculateAzimuth
-// ---------------------------------------------------------------------------
-
-describe('calculateAzimuth', () => {
-  it('north is 0°', () => {
-    // Moving in +Y direction = north = 0°
-    expect(calculateAzimuth(coord(0, 0, 0), coord(0, 10, 0))).toBeCloseTo(0, 5);
-  });
-
-  it('east is 90°', () => {
-    expect(calculateAzimuth(coord(0, 0, 0), coord(10, 0, 0))).toBeCloseTo(90, 5);
-  });
-
-  it('south is 180°', () => {
-    expect(calculateAzimuth(coord(0, 0, 0), coord(0, -10, 0))).toBeCloseTo(180, 5);
-  });
-
-  it('west is 270°', () => {
-    expect(calculateAzimuth(coord(0, 0, 0), coord(-10, 0, 0))).toBeCloseTo(270, 5);
-  });
-
-  it('northeast is 45°', () => {
-    expect(calculateAzimuth(coord(0, 0, 0), coord(10, 10, 0))).toBeCloseTo(45, 5);
-  });
-
-  it('result is always in [0, 360)', () => {
-    const result = calculateAzimuth(coord(5, 5, 0), coord(0, 0, 0));
-    expect(result).toBeGreaterThanOrEqual(0);
-    expect(result).toBeLessThan(360);
   });
 });
 
@@ -291,47 +224,10 @@ describe('calculatePosition', () => {
     expect(pos.z).toBe(8);
   });
 
-  it('round-trips with calculateAzimuth', () => {
-    const from = coord(10, 20, 0);
-    const azimuth = 135;
-    const dist = 15;
-    const to = calculatePosition(from, azimuth, dist, 0);
-    const backAzimuth = calculateAzimuth(from, to);
-    expect(backAzimuth).toBeCloseTo(azimuth, 5);
-  });
-
   it('starts from arbitrary position', () => {
     const pos = calculatePosition(coord(100, 200, 50), 0, 5, -2);
     expect(pos.x).toBeCloseTo(100, 5);
     expect(pos.y).toBeCloseTo(205, 5);
     expect(pos.z).toBe(48);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// formatCoordinate / formatGps
-// ---------------------------------------------------------------------------
-
-describe('formatCoordinate', () => {
-  it('formats with default precision', () => {
-    const result = formatCoordinate(12.345);
-    expect(result).toBe('12.3');
-  });
-
-  it('formats with custom precision', () => {
-    const result = formatCoordinate(12.345, 2);
-    expect(result).toBe('12.35');
-  });
-});
-
-describe('formatGps', () => {
-  it('formats lat/lng with default precision', () => {
-    const result = formatGps(gps(45.123456, -90.654321, 0));
-    expect(result).toBe('45.123456, -90.654321');
-  });
-
-  it('formats with custom precision', () => {
-    const result = formatGps(gps(45.1, -90.2, 0), 2);
-    expect(result).toBe('45.10, -90.20');
   });
 });

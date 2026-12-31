@@ -2302,11 +2302,6 @@ export default class SurveyLayer {
     this.syncFocusHalo();
   }
 
-  // Depth gradient accessors - return current depth mode state
-  getShowDepthGradient(): boolean {
-    return this.showDepthGradient;
-  }
-
   // Control shot data labels visibility (custom label layer uniform).
   setShowShotLabels(show: boolean) {
     this.customLabels?.setShotLabelsVisible(show);
@@ -2480,30 +2475,6 @@ export default class SurveyLayer {
     if (!this.hoveredStationId) {
       this.callbacks.onFeatureHover?.(false);
     }
-    this.updateVisualState();
-  }
-
-  // Clear snapped station state
-  clearSnappedStation(): void {
-    this.setSnappedStation(null);
-  }
-
-  // Clear all interaction state (hover, selection, snap, highlights)
-  clearAllInteractionState(): void {
-    this.hoveredStationId = null;
-    this.hoveredShotId = null;
-    this.hoveredLineId = null;
-    this.hoveredSegmentLineIds = [];
-    this.snappedStationId = null;
-    this.selectedStationId = null;
-    this.selectedShotId = null;
-    this.selectedLineId = null;
-    // Custom renderer: drop every line-emphasis source in one refresh.
-    this.customRender?.clearHighlights();
-    this.setHighlightedStations([]);
-    this.callbacks.onStationHover?.(null);
-    this.callbacks.onShotHover?.(null);
-    this.callbacks.onFeatureHover?.(false);
     this.updateVisualState();
   }
 

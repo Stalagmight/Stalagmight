@@ -11,7 +11,7 @@
  * button attributes in.
  */
 import { forwardRef, useId, type ReactNode, type ButtonHTMLAttributes, type CSSProperties } from 'react';
-import { DisabledReason, DISABLED_REASON_DELAY_MS } from './DisabledReason';
+import { DisabledReason } from './DisabledReason';
 
 /** The button base classes shared by every menu row. */
 export const MENU_ROW_BASE_CLASS =
@@ -25,10 +25,6 @@ export const MENU_ROW_HINT_CLASS = 'text-xs leading-4 h-4 truncate';
 /** A wrapping hint, for a row whose hint is known when it first renders (a
  *  flyout's rows): as tall as the text, up to three lines. */
 export const MENU_ROW_HINT_WRAP_CLASS = 'text-xs leading-4 line-clamp-3 whitespace-normal';
-
-/** How long the pointer rests on a disabled row before its reason shows
- *  ({@link DISABLED_REASON_DELAY_MS}). */
-export const MENU_ROW_REASON_DELAY_MS = DISABLED_REASON_DELAY_MS;
 
 interface MenuRowProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   'data-testid'?: string;

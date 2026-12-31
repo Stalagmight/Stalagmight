@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Map as MaplibreMap } from 'maplibre-gl';
 import { emptySurveyData, shotKindToFlags, STATION_FLAG_IS_ZERO_DATUM, type SurveyData } from '../../../../../types/survey-data';
 import type { MapThemeColors } from '../../../../../utils/themeColors';
-import { GlyphAtlas, SDF_BUFFER, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
+import { GlyphAtlas, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
 import { LABEL_KIND, LABEL_FLAG } from '../labelShaders';
 import { FEATURE_ID_STRIDE } from '../../../../../utils/ids';
 import type { LabelRenderData } from '../surveyCustomLabelLayer';
@@ -26,8 +26,6 @@ const trivialRasterizer: GlyphRasterizer = (ch: string): RasterizedGlyph => {
     data: new Uint8Array(Math.max(0, w * ht)),
     width: w,
     height: ht,
-    glyphWidth: Math.max(0, w - 2 * SDF_BUFFER),
-    glyphHeight: Math.max(0, ht - 2 * SDF_BUFFER),
     glyphTop: 15,
     glyphLeft: 1,
     glyphAdvance: empty ? 6 : 12,
@@ -627,8 +625,6 @@ function fakeGlyphAtlas(): GlyphAtlas {
       data: new Uint8Array(Math.max(0, w * h)),
       width: w,
       height: h,
-      glyphWidth: Math.max(0, w - 2 * SDF_BUFFER),
-      glyphHeight: Math.max(0, h - 2 * SDF_BUFFER),
       glyphTop: 15,
       glyphLeft: 1,
       glyphAdvance: empty ? 6 : 12,

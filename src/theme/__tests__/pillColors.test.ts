@@ -5,7 +5,7 @@
  * several OKLCH lightness and chroma levels, black, white, the greys, near
  * white and near black, pure yellow and blue, every CSS name, the app's line
  * palettes, a translucent colour and an unpaintable one. The contrasts are
- * measured with `utils/colors` (`contrastRatio`), not the module's own maths.
+ * measured with `test/contrastRatio`, not the module's own maths.
  *
  * A pill's line shows by its fill (a tint of the line's hue), its border
  * (the line colour itself, moved toward the text only as far as it must go
@@ -26,7 +26,8 @@
 import { describe, expect, it } from 'vitest';
 import { yieldBetweenTests } from '../../test/yieldBetweenTests';
 import { themeTokens } from '../tokens';
-import { COMMENT_PALETTE, LIGHT_LINE_COLORS, LINE_COLORS, contrastRatio } from '../../utils/colors';
+import { COMMENT_PALETTE, LIGHT_LINE_COLORS, LINE_COLORS } from '../../utils/colors';
+import { contrastRatio } from '../../test/contrastRatio';
 import { CSS_COLOR_NAMES, hexOfOklch, oklchOfHex } from '../cssColor';
 import {
   BORDER_MIN,

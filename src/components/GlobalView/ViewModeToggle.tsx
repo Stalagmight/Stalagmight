@@ -146,4 +146,3 @@ export function ViewModeToggle({ mode, onModeChange }: ViewModeToggleProps) {
   );
 }
 
-export default ViewModeToggle;

@@ -372,4 +372,3 @@ function formatMacParts(shortcut: string): string[] {
   return parts;
 }
 
-export default ShortcutRecorder;

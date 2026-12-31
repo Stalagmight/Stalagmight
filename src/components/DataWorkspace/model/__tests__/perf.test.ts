@@ -9,11 +9,10 @@ import type { Project, StationRef } from '../../../../types/project';
 import { buildDataRows } from '../rows';
 import { rowNameSearchText } from '../search';
 import { buildColumnDefs } from '../columns';
-import { buildRail } from '../links';
 import type { DataModelCtx } from '../../types';
 import { buildDataView } from '../view';
 import { EMPTY_FILTERS } from '../../store';
-import { viewState } from './fixtures';
+import { buildRail, viewState } from './fixtures';
 
 const LINES = 500;
 const SHOTS_PER = 100;

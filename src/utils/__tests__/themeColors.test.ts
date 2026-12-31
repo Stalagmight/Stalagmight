@@ -50,7 +50,6 @@ describe('getMapThemeColors', () => {
     ['depthShallow', '--cc-depth-shallow'],
     ['depthDeep', '--cc-depth-deep'],
     ['labelColor', '--cc-depth-text'],
-    ['gridDefault', '--cc-grid-default'],
     ['compassColor', '--cc-compass-color'],
   ] as const)('resolves %s from %s at call time', (field, token) => {
     document.documentElement.style.setProperty(token, '#abcdef');

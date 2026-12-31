@@ -64,4 +64,3 @@ export function ProviderIcon({
   );
 }
 
-export default ProviderIcon;

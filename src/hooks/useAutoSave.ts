@@ -13,7 +13,6 @@ export interface AutoSaveState {
   status: AutoSaveStatus;
   /** Only the status bar subscribes to the one-second ticks. */
   countdownStore: StoreApi<number>;
-  cancelPending: () => void;
 }
 
 /**
@@ -326,7 +325,7 @@ export function useAutoSave(): AutoSaveState {
     };
   }, [clearAllTimers, cancelPending, flash, setCountdown]);
 
-  return { status, countdownStore, cancelPending };
+  return { status, countdownStore };
 }
 
 /** Whether the save prompt for a changed, moved or deleted file is open. */

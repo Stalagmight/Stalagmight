@@ -521,11 +521,6 @@ export async function readToastSnapshot(ctx: ScenarioContext): Promise<ToastSnap
   );
 }
 
-/** Live `data-toast-key`s, plus the store's copy (which keeps leaving toasts). */
-export async function readToastKeys(ctx: ScenarioContext): Promise<string[]> {
-  return [...(await readToastSnapshot(ctx)).keys];
-}
-
 /**
  * `appMode` / `geometryMode` / `isMapReadOnly`, plus whether the project has a
  * closure the adjusted view would actually move.

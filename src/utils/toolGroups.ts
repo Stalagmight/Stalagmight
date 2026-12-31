@@ -16,10 +16,6 @@ export function getGroupForTool(tool: ToolType): ToolGroupDef | undefined {
   return TOOL_GROUPS.find((g) => g.tools.includes(tool));
 }
 
-export function isGroupedTool(tool: ToolType): boolean {
-  return TOOL_GROUPS.some((g) => g.tools.includes(tool));
-}
-
 /**
  * Whether a tool belongs to the navigate group (Pan / Zoom) - the group hidden
  * unless `map.controls.show_navigation_tools` is on (#409). Derived from the
@@ -30,12 +26,3 @@ export function isNavigationTool(tool: ToolType): boolean {
   return getGroupForTool(tool)?.id === 'navigate';
 }
 
-export function getStandaloneTools(): ToolType[] {
-  const groupedTools = new Set<ToolType>(TOOL_GROUPS.flatMap((g) => g.tools));
-  const allTools: ToolType[] = [
-    'select', 'pan', 'zoom', 'merge', 'measure',
-    'comment', 'move_comment',
-    'move_station', 'move_segment', 'move_shot',
-  ];
-  return allTools.filter((t) => !groupedTools.has(t));
-}

@@ -33,8 +33,6 @@ export interface CreditLists {
   explorers: Person[];
 }
 
-export const EMPTY_CREDIT_LISTS: CreditLists = Object.freeze({ surveyors: [], explorers: [] }) as unknown as CreditLists;
-
 /** People as pills with no shot counts. */
 export function peopleValues(people: readonly Person[]): PeopleInputValue[] {
   return people.map((person) => ({ person }));

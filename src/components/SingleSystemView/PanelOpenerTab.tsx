@@ -196,4 +196,3 @@ export function PanelOpenerTab({
   );
 }
 
-export default PanelOpenerTab;

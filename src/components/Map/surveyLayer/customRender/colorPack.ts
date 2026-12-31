@@ -121,13 +121,3 @@ export function packCssColor(input: string): Rgba8 {
   return FALLBACK;
 }
 
-/** Write a CSS color into a `Uint8Array` at `offset` (4 bytes). Returns the
- *  packed tuple so callers can cache per unique color. */
-export function writeCssColor(out: Uint8Array, offset: number, input: string): Rgba8 {
-  const rgba = packCssColor(input);
-  out[offset] = rgba[0];
-  out[offset + 1] = rgba[1];
-  out[offset + 2] = rgba[2];
-  out[offset + 3] = rgba[3];
-  return rgba;
-}

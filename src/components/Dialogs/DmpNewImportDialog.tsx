@@ -38,7 +38,7 @@ import { sessionChanged } from '../../store/projectSession';
 import { findLineById } from '../../utils/findStation';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { editingBlockedNoticeNow, editingBlockedReasonNow } from '../../hooks/useEditingBlocked';
-import { convertToEditableShots } from '../../hooks/useImportState';
+import { convertToEditableShots } from '../../utils/dmpImportShots';
 import { useIdentityLabels } from '../../hooks/useIdentityLabels';
 import { useProse } from '../../hooks/useProse';
 import { lineDisplayName } from '../../utils/stationIdentity';
@@ -145,7 +145,6 @@ function importErrorMessage(e: unknown): string {
 /** A placement decision made during the manual_placing phase for a segment. */
 export type DirectPlacement = {
   anchorLineIndex: number;   // index into the DMP file's survey lines (anchor within segment)
-  anchorStationIndex: number;   // station within that line, in EMITTED numbering
   placement: ImportPlacement;   // origin, zero_datum, manual, manual_snap, or from_existing
 };
 
@@ -2609,15 +2608,12 @@ export default function DmpNewImportDialog({
     const targetLine = dmpFile.lines[currentSuggestion.targetImportIndex];
     if (!targetLine) return null;
 
-    const targetColorIdx = (currentSuggestion.targetImportIndex ?? 0) % linePalette.length;
-
     return {
       targetDmpSection: targetLine,
-      targetColor: linePalette[targetColorIdx] ?? '#95a5a6',
       importStationIndex: selectedMergePair?.importStation ?? currentSuggestion.importStationIndex,
       targetStationIndex: selectedMergePair?.existingStation ?? currentSuggestion.existingStationIndex,
     };
-  }, [currentSuggestion, selectedMergePair, dmpFile.lines, linePalette]);
+  }, [currentSuggestion, selectedMergePair, dmpFile.lines]);
 
   // Merge target-side + import-side context for LinePreview.
   // Import-side context is relative to the import line's station 0 and needs the same
@@ -3124,7 +3120,6 @@ export default function DmpNewImportDialog({
 
     const dp: DirectPlacement = {
       anchorLineIndex: segmentAnchor.lineIndex,
-      anchorStationIndex: anchorStation,
       placement,
     };
     directPlacementsRef.current = [...directPlacementsRef.current, dp];
@@ -3395,7 +3390,6 @@ export default function DmpNewImportDialog({
 
             const dp: DirectPlacement = {
               anchorLineIndex: anchor.lineIndex,
-              anchorStationIndex: alignStation,
               placement,
             };
 

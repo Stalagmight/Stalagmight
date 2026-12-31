@@ -64,4 +64,3 @@ export function RecentSortControl({
   );
 }
 
-export default RecentSortControl;

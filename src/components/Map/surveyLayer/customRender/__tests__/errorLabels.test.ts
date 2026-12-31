@@ -5,7 +5,7 @@ import { resolveChoice } from '../../../../../utils/palettes';
 import { buildLabelDescriptors, type LabelBuildContext } from '../labelTessellate';
 import { LABEL_KIND, LABEL_FLAG } from '../labelShaders';
 import { LABEL_KIND_LAYOUT, shapeLabel, shapedExtent } from '../labelLayout';
-import { GlyphAtlas, SDF_BUFFER, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
+import { GlyphAtlas, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
 import { packCssColor } from '../colorPack';
 import { resolveIssueRender, type ErrorLabelFormat, type ErrorLabelInput } from '../../issueScore';
 import { issueScaleFrom } from '../../issueScale';
@@ -139,8 +139,6 @@ function fakeAtlas(): GlyphAtlas {
       data: new Uint8Array(Math.max(0, w * h)),
       width: w,
       height: h,
-      glyphWidth: Math.max(0, w - 2 * SDF_BUFFER),
-      glyphHeight: Math.max(0, h - 2 * SDF_BUFFER),
       glyphTop: 15,
       glyphLeft: 1,
       glyphAdvance: empty ? 6 : 12,

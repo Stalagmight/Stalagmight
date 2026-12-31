@@ -97,22 +97,6 @@ export interface ResolvedPill {
   lineNameOf?: ((lineId: number | null | undefined) => string | null) | undefined;
 }
 
-/** The colours of the pill of line `lineId` on the current theme. */
-export function usePillColors(lineId: number | null | undefined): ResolvedPill {
-  const theme = useUIStore((s) => s.resolvedTheme);
-  const colorOf = useLineColorOf();
-  const lineNameOf = useLineNameOf();
-  return { colors: pillColorsOf(colorOf(lineId), theme), theme, colorOf, lineNameOf };
-}
-
-/** The colours of the prose pill of line `lineId` on the current theme (RS-PROSE, `prosePillColors`). */
-export function useProsePillColors(lineId: number | null | undefined): ResolvedPill {
-  const theme = useUIStore((s) => s.resolvedTheme);
-  const colorOf = useLineColorOf();
-  const lineNameOf = useLineNameOf();
-  return { colors: prosePillColorsOf(colorOf(lineId), theme), theme, colorOf, lineNameOf };
-}
-
 /**
  * A prose pill's colours as the custom properties the `.sh-ppill` rules read:
  * the glow as a wash that gives its colour over the panel (`proseTintOf`,
