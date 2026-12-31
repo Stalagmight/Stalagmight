@@ -1,4 +1,5 @@
 import i18n from '../i18n';
+import { readOnlyFileNoticeKey } from './readOnlyFileKind';
 
 /**
  * Marker the backend prefixes onto `CommandResult.error` when a mutation is
@@ -57,9 +58,10 @@ export function isReadOnlyFileError(error?: string | null): boolean {
   return !!error && error.startsWith(READ_ONLY_FILE);
 }
 
-/** User-facing toast when a read-only (newer-version) file refuses an edit. */
+/** User-facing toast when a read-only file (made with a newer version, or in
+    an older format awaiting its upgrade) refuses an edit. */
 export function READ_ONLY_FILE_NOTICE(): string {
-  return i18n.t('editGate.readOnlyFileNotice');
+  return i18n.t(readOnlyFileNoticeKey());
 }
 
 /** The refusal in words, for a surface that prints `CommandResult.error` itself:

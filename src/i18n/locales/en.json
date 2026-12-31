@@ -1286,7 +1286,24 @@
       "detachTitle": "Detach Failed",
       "pathNotFound": "Stalagmight couldn't save there - the folder no longer exists or the drive is not connected. Choose another location and try again.",
       "pathTooLong": "Stalagmight couldn't save there - the full path is too long for the system to open. Save to a shorter folder path, or use a shorter file name.",
-      "readOnlyFile": "This project was made with a newer version of Stalagmight, so this version opened it read-only and cannot save it. Update Stalagmight to edit and save it."
+      "readOnlyFile": "This project was made with a newer version of Stalagmight, so this version opened it read-only and cannot save it. Update Stalagmight to edit and save it.",
+      "readOnlyOlderFormat": "This project is in an older format, so it is open read-only and cannot be saved. Upgrade it from the banner to edit and save it."
+    },
+    "formatUpgrade": {
+      "title": "Upgrade an Older-Format Project",
+      "lead": "\"{{name}}\" is in the file format of Stalagmight 0.5 and earlier. It is open read-only.",
+      "body": "Upgrade it to edit and save it. Once it is saved in the new format, Stalagmight 0.5 and earlier can no longer open it.",
+      "kept": "The original is kept first, in {{dir}}, and can be restored from Recent Projects (right-click, Restore an earlier copy).",
+      "keptNoDir": "The original is kept first and can be restored from Recent Projects (right-click, Restore an earlier copy).",
+      "mismatchLead": "The conversion found differences it cannot explain",
+      "mismatchAdvice": "Compare the project with the old version before you upgrade. Until you choose Upgrade anyway, it stays read-only.",
+      "waits": "It is linked to SpeleoDB, which does not accept the new format yet, so it stays read-only for now and others can still open the server copy. Stalagmight asks again once SpeleoDB says it accepts the new format.",
+      "keepReadOnly": "Keep read-only",
+      "upgrade": "Upgrade",
+      "upgradeAnyway": "Upgrade anyway",
+      "upgrading": "Upgrading...",
+      "close": "Close",
+      "failed": "The project was not upgraded: {{error}}"
     },
     "detachLine": {
       "title": "Detach a Line from This Station",
@@ -4020,8 +4037,21 @@
       "externallyMissing": "The project file was moved or deleted by another program. Save to put your version back, or save it as a new file.",
       "externallyExists": "A different file appeared where the project is saved. Save it as a new file, or save over that file.",
       "readOnlyFile": "This project was made with a newer Stalagmight and is open read-only.",
+      "readOnlyOlderFormat": "This project is in an older format and is open read-only until you upgrade it.",
       "genericFailure": "Failed to save project",
       "saveNow": "Save now",
+      "dismiss": "Dismiss"
+    },
+    "formatUpgrade": {
+      "lead": "This project is in an older format.",
+      "detail": "It is open read-only until you upgrade it. Once upgraded and saved, Stalagmight 0.5 and earlier can't open it; the original is kept.",
+      "mismatchDetail": "The conversion found differences it cannot explain, so it stays read-only unless you choose Upgrade anyway.",
+      "waitsDetail": "It is linked to SpeleoDB, which does not accept the new format yet, so it stays read-only until it does.",
+      "upgrade": "Upgrade...",
+      "upgradedLead": "Upgraded to the new format.",
+      "upgradedDetail": "The original is kept at {{path}}",
+      "show": "Show",
+      "showFailed": "Could not show the kept original",
       "dismiss": "Dismiss"
     },
     "readOnlyFile": {
@@ -4039,6 +4069,7 @@
       "savedAsNewFile": "Saved in the new format as a new file; the original file is unchanged.",
       "downloaded": "This computer's copy is already converted; the original revision is unchanged on SpeleoDB, in the project's Revision history.",
       "readOnly": "It is only shown converted: the file is open read-only, so nothing is saved and the file stays as it is.",
+      "savedEarlierVersion2": "Saved in the current format, which earlier 0.6 builds of Stalagmight can't open; the original file is kept and can be restored from Recent Projects (right-click, Restore an earlier copy).",
       "details": "Details",
       "hideDetails": "Hide details",
       "dismiss": "Dismiss"
@@ -4054,7 +4085,8 @@
   "saveNotices": {
     "olderVersionsDropGpsFixes": "Older app versions drop this file's GPS fixes and accuracies on save",
     "legacyConverted": "Saved in the new format; the original is kept in Recent Projects",
-    "legacyConvertedNewFile": "Saved in the new format as a new file; the original is unchanged"
+    "legacyConvertedNewFile": "Saved in the new format as a new file; the original is unchanged",
+    "earlierVersion2Upgraded": "Saved in the current format; earlier 0.6 builds of Stalagmight can't open it anymore. The original is kept in Recent Projects"
   },
   "updateBanner": {
     "available": "Stalagmight {{version}} is available",
@@ -4082,6 +4114,7 @@
     "lockLostNotice": "The write lock on this project is no longer yours on SpeleoDB, so this change was not made.",
     "readOnlyNotice": "This project is open read-only - click Start editing to take the write lock.",
     "readOnlyFileNotice": "This project was made with a newer version of Stalagmight, so it is open read-only. Update Stalagmight to change it.",
+    "readOnlyOlderFormatNotice": "This project is in an older format, so it is open read-only. Upgrade it to change it.",
     "readOnlyViewNotice": "Closures Computed View is read-only - switch to Raw Data View to edit.",
     "readOnlyModeNotice": "This mode is read-only - switch to Survey mode to edit.",
     "commandFailed": "The change could not be applied."

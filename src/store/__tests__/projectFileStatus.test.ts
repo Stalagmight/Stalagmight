@@ -10,8 +10,15 @@ import { useProjectStore } from '../projectStore';
 import { useSpeleoStore } from '../speleoStore';
 import { useUIStore } from '../uiStore';
 import { editingBlockedReasonNow, isEditingBlockedNow } from '../../hooks/useEditingBlocked';
-import { FILE_STATUS_CLEARED, selectOnlyConversionUnsaved, selectProjectModified } from '../projectFileStatusActions';
+import {
+  FILE_STATUS_CLEARED,
+  FORMAT_UPGRADE_DIALOG,
+  selectOnlyConversionUnsaved,
+  selectProjectModified,
+} from '../projectFileStatusActions';
+import { READ_ONLY_FILE_NOTICE } from '../../utils/editErrors';
 import type { ConversionNoticeView } from '../../types/ipc/ConversionNoticeView';
+import type { ReadOnlyReasonView } from '../../types/ipc/ReadOnlyReasonView';
 
 const ipc = vi.hoisted(() => vi.fn());
 vi.mock('../../utils/ipc', () => ({ invokeIpc: ipc }));
@@ -32,7 +39,9 @@ beforeEach(() => {
 describe('checkFileStatus', () => {
   it('reads why a file is read-only and blocks editing on it', async () => {
     ipc.mockImplementation(async (command: string) =>
-      command === 'project_read_only_reason' ? 'made with a newer Stalagmight; it requires features this version does not know: lofts' : null,
+      command === 'project_read_only_reason'
+        ? { text: 'made with a newer Stalagmight; it requires features this version does not know: lofts', awaiting_upgrade: null }
+        : null,
     );
     expect(isEditingBlockedNow()).toBe(false);
 
@@ -71,16 +80,84 @@ describe('checkFileStatus', () => {
   });
 
   it("does not paint one file's status over the next one opened meanwhile", async () => {
-    let release: (v: string) => void = () => {};
+    let release: (v: ReadOnlyReasonView) => void = () => {};
     ipc.mockImplementation((command: string) =>
-      command === 'project_read_only_reason' ? new Promise<string>((r) => (release = r)) : Promise.resolve(null),
+      command === 'project_read_only_reason' ? new Promise<ReadOnlyReasonView>((r) => (release = r)) : Promise.resolve(null),
     );
     const pending = useProjectStore.getState().checkFileStatus();
     useProjectStore.setState({ project: { file_path: '/b.stalx', created_at: 't1' } as never });
-    release('made with a newer Stalagmight');
+    release({ text: 'made with a newer Stalagmight', awaiting_upgrade: null });
     await pending;
 
     expect(useProjectStore.getState().fileReadOnlyReason).toBeNull();
+  });
+});
+
+/**
+ * An older-format project waits read-only for the user's upgrade: the open
+ * asks (the dialog), the edit gate says why, and the accept makes it
+ * editable with the kept original named. Injection: drop the dialog open
+ * from checkFileStatus, or the field clears from acceptFormatUpgrade, and
+ * these fail.
+ */
+describe('the format upgrade', () => {
+  const awaiting: ReadOnlyReasonView = {
+    text: 'in an older format, awaiting upgrade',
+    awaiting_upgrade: { mismatch: null, held_by_speleodb: false, can_upgrade: true, backups_dir: '/backups' },
+  };
+
+  beforeEach(() => {
+    useUIStore.setState({ activeDialog: null } as never);
+  });
+
+  it('asks on open and blocks editing until accepted', async () => {
+    ipc.mockImplementation(async (command: string) => {
+      if (command === 'project_read_only_reason') return awaiting;
+      if (command === 'accept_format_upgrade') return { kept_path: '/backups/a.pre-v2.stalx', conversion_unsaved: true };
+      return null;
+    });
+
+    await useProjectStore.getState().checkFileStatus();
+
+    expect(useUIStore.getState().activeDialog).toBe(FORMAT_UPGRADE_DIALOG);
+    expect(useProjectStore.getState().formatUpgrade?.can_upgrade).toBe(true);
+    expect(isEditingBlockedNow()).toBe(true);
+    expect(READ_ONLY_FILE_NOTICE()).toContain('older format');
+
+    const kept = await useProjectStore.getState().acceptFormatUpgrade(false);
+
+    expect(kept).toBe('/backups/a.pre-v2.stalx');
+    expect(ipc).toHaveBeenCalledWith('accept_format_upgrade', { acknowledgeMismatch: false }, expect.anything());
+    const state = useProjectStore.getState();
+    expect(state.formatUpgrade).toBeNull();
+    expect(state.fileReadOnlyReason).toBeNull();
+    expect(state.formatUpgradeKept).toBe('/backups/a.pre-v2.stalx');
+    expect(state.conversionUnsaved).toBe(true);
+    expect(isEditingBlockedNow()).toBe(false);
+  });
+
+  it('keeps the project read-only when the backend refuses', async () => {
+    ipc.mockImplementation(async (command: string) => {
+      if (command === 'project_read_only_reason') return awaiting;
+      if (command === 'accept_format_upgrade') throw new Error('UPGRADE_REFUSED: not yet');
+      return null;
+    });
+    await useProjectStore.getState().checkFileStatus();
+
+    await expect(useProjectStore.getState().acceptFormatUpgrade(false)).rejects.toThrow('UPGRADE_REFUSED');
+
+    expect(useProjectStore.getState().formatUpgrade).not.toBeNull();
+    expect(isEditingBlockedNow()).toBe(true);
+  });
+
+  it('does not open the prompt over another dialog', async () => {
+    useUIStore.setState({ activeDialog: 'settings' } as never);
+    ipc.mockImplementation(async (command: string) => (command === 'project_read_only_reason' ? awaiting : null));
+
+    await useProjectStore.getState().checkFileStatus();
+
+    expect(useUIStore.getState().activeDialog).toBe('settings');
+    expect(useProjectStore.getState().formatUpgrade).not.toBeNull();
   });
 });
 

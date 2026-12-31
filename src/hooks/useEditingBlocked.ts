@@ -35,6 +35,7 @@ import { useProjectStore } from '../store/projectStore';
 import i18n from '../i18n';
 import { showBlockedNotice, showReadOnlyFileNotice } from '../utils/blockedNotice';
 import { READ_ONLY_EDIT_NOTICE, READ_ONLY_FILE_NOTICE } from '../utils/editErrors';
+import { readOnlyFileNoticeKey } from '../utils/readOnlyFileKind';
 import { speleoReadOnlyReason, speleoReadOnlyReasonKey } from '../utils/speleoReadOnlyReason';
 import type { Permission } from '../types/ipc.generated';
 
@@ -154,7 +155,7 @@ export function projectRestrictionReason(
   restriction: ProjectEditRestriction,
   t: (key: string) => string,
 ): string | undefined {
-  if (restriction === 'file') return t('editGate.readOnlyFileNotice');
+  if (restriction === 'file') return t(readOnlyFileNoticeKey());
   if (restriction === 'speleodb') return t('editGate.readOnlyNotice');
   return undefined;
 }

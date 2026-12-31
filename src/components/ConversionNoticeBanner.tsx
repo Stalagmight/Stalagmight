@@ -111,7 +111,11 @@ export function ConversionNoticeBanner({
           </>
         )}
         <span className="text-text-secondary" data-testid="conversion-notice-save">
-          {t(SAVE_SENTENCE[notice.file])}
+          {t(
+            notice.source === 'earlier_version_2' && notice.file === 'saved'
+              ? 'banners.conversion.savedEarlierVersion2'
+              : SAVE_SENTENCE[notice.file],
+          )}
         </span>
         {hasDetails && showDetails && (
           <ul className="mt-1 max-h-32 overflow-y-auto text-xs text-text-secondary list-disc pl-5" data-testid="conversion-notice-details">

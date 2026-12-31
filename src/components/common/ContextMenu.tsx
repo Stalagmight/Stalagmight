@@ -56,6 +56,7 @@ import {
   EntityReverseSymbol,
   ToolGlyph,
 } from './toolIcons';
+import { readOnlyFileNoticeKey } from '../../utils/readOnlyFileKind';
 
 interface ContextMenuItem {
   label: string;
@@ -1040,7 +1041,7 @@ export default function ContextMenu() {
     // enabled, and nothing said why). The file wins: leaving the view or
     // taking a lock would not make it editable.
     const readOnlyReason = fileReadOnly
-      ? t('editGate.readOnlyFileNotice')
+      ? t(readOnlyFileNoticeKey())
       : speleoReadOnly
         ? t('editGate.readOnlyNotice')
         : t('map.readOnlyPill.resumeRawTitle');
