@@ -313,7 +313,7 @@ fn sniff_open_file_with_cap(
                     stats,
                 ));
             }
-            Sniffed::ByteOrderMark | Sniffed::NotStalx => {
+            Sniffed::InvalidVersion(_) | Sniffed::ByteOrderMark | Sniffed::NotStalx => {
                 return Ok((SniffedOpen::Unknown { len: known_len }, stats));
             }
             Sniffed::Incomplete(_) if at_eof || prefix.len() as u64 >= incomplete_cap => {

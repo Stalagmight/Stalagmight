@@ -7,19 +7,20 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     is_section_color, CreditBudget, CreditLimit, LineId, SectionId, StationId, MAX_CREDIT_BYTES,
-    MAX_CREDIT_PEOPLE, MAX_DEPTH_REFERENCE_M, MAX_LINE_ID, MAX_PEOPLE_PER_CREDIT, MAX_SECTION_ID,
-    MAX_STATION_ID,
+    MAX_CREDIT_PEOPLE, MAX_LINE_ID, MAX_PEOPLE_PER_CREDIT, MAX_SECTION_ID, MAX_STATION_ID,
 };
 
 use super::{
-    ClosureId, OwnerFault, Project, Topology, MAX_CLOSURE_ID, MAX_SHOTS_PER_LINE,
-    MAX_SHOT_UUID_CHARS,
+    ClosureId, OwnerFault, Project, MAX_CLOSURE_ID, MAX_SHOTS_PER_LINE, MAX_SHOT_UUID_CHARS,
 };
+
+mod numbers;
 
 /// The largest magnitude of a measured distance: a shot's length, its two
 /// depths and its passage dimensions (left, right, up, down), metres. No cave
@@ -707,29 +708,106 @@ impl fmt::Display for Violation {
     }
 }
 
+const MAX_VIOLATIONS: usize = 10_000;
+
+fn excerpt(value: &str) -> String {
+    value[..value.floor_char_boundary(128)].to_owned()
+}
+
+struct Violations<'a> {
+    visit: &'a mut dyn FnMut(Violation) -> bool,
+    stopped: bool,
+    deadline: Option<Instant>,
+    steps: usize,
+}
+
+impl Violations<'_> {
+    fn push(&mut self, violation: Violation) {
+        if !self.stopped {
+            self.stopped = !(self.visit)(violation);
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.deadline.is_some_and(|end| Instant::now() >= end)
+    }
+
+    fn stop(&mut self) -> bool {
+        self.steps += 1;
+        self.stopped || (self.steps.is_multiple_of(1024) && self.expired())
+    }
+}
+
 impl Project {
-    /// Every broken invariant (plan section 2), empty for a valid model.
+    /// The first 10,000 broken invariants in deterministic order.
     pub fn validate(&self) -> Vec<Violation> {
+        self.validate_with_deadline(None, |_| true)
+            .unwrap_or_default()
+    }
+
+    /// Check the deadline between passes and periodically within long walks.
+    /// Filter before limiting the report so violations settled by a load-time
+    /// upgrade cannot crowd out damage that must be repaired first.
+    /// Returns None only when the deadline has passed.
+    pub fn validate_with_deadline(
+        &self,
+        deadline: Option<Instant>,
+        include: impl Fn(&Violation) -> bool,
+    ) -> Option<Vec<Violation>> {
+        let mut items = Vec::new();
+        self.visit_violations(deadline, |v| {
+            if include(&v) {
+                items.push(v);
+            }
+            items.len() < MAX_VIOLATIONS
+        })
+        .then_some(items)
+    }
+
+    /// Stream diagnostics in validation order. Stop when the visitor returns
+    /// false. Salvage can batch edits without holding every diagnostic in memory.
+    /// The result is false only if the deadline expired.
+    pub fn visit_violations(
+        &self,
+        deadline: Option<Instant>,
+        mut visit: impl FnMut(Violation) -> bool,
+    ) -> bool {
         #[cfg(any(test, feature = "test-support"))]
         super::perf_counters::bump_project_validate();
-        let topology = self.topology();
-        let mut out = Vec::new();
-        self.check_ids(&mut out);
-        if let Err(limit) =
-            CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES).check_project(self)
-        {
-            out.push(Violation::ExpandedCreditLimit(limit));
+        let mut out = Violations {
+            visit: &mut visit,
+            stopped: false,
+            deadline,
+            steps: 0,
+        };
+        if out.expired() {
+            return false;
         }
-        self.check_references(topology, &mut out);
-        self.check_chains(&mut out);
-        self.check_orphans(topology, &mut out);
-        self.check_forest(topology, &mut out);
-        self.check_anchors(topology, &mut out);
-        self.check_closures(topology, &mut out);
-        self.check_names(topology, &mut out);
-        self.check_counters(&mut out);
-        self.check_numbers(&mut out);
-        out
+        self.check_ids(&mut out);
+        if !out.stop() && !out.expired() {
+            if let Err(limit) =
+                CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES).check_project(self)
+            {
+                out.push(Violation::ExpandedCreditLimit(limit));
+            }
+        }
+        for check in [
+            Self::check_references,
+            Self::check_chains,
+            Self::check_orphans,
+            Self::check_forest,
+            Self::check_anchors,
+            Self::check_closures,
+            Self::check_names,
+            Self::check_counters,
+            Self::check_numbers,
+        ] {
+            if out.stop() || out.expired() {
+                break;
+            }
+            check(self, &mut out);
+        }
+        !out.expired()
     }
 
     /// Whether [`Self::validate`] finds nothing.
@@ -737,14 +815,17 @@ impl Project {
         self.validate().is_empty()
     }
 
-    fn check_ids(&self, out: &mut Vec<Violation>) {
+    fn check_ids(&self, out: &mut Violations<'_>) {
         if let Some(id) = &self.id {
             if id.is_empty() || id.chars().count() > MAX_SHOT_UUID_CHARS {
-                out.push(Violation::InvalidProjectId { id: id.clone() });
+                out.push(Violation::InvalidProjectId { id: excerpt(id) });
             }
         }
         let mut archived: BTreeSet<StationId> = BTreeSet::new();
         for (&key, station) in &self.stations {
+            if out.stop() {
+                return;
+            }
             if key != station.id {
                 out.push(Violation::StationKeyMismatch {
                     key,
@@ -758,6 +839,9 @@ impl Project {
                 });
             }
             for record in &station.archived {
+                if out.stop() {
+                    return;
+                }
                 if record.id >= MAX_STATION_ID {
                     out.push(Violation::ArchivedIdOutOfRange {
                         station: key,
@@ -774,6 +858,9 @@ impl Project {
         }
         let mut lines = BTreeSet::new();
         for line in &self.lines {
+            if out.stop() {
+                return;
+            }
             if !lines.insert(line.id) {
                 out.push(Violation::DuplicateLineId { line: line.id });
             }
@@ -792,6 +879,9 @@ impl Project {
         }
         let mut closures = BTreeSet::new();
         for closure in &self.closures {
+            if out.stop() {
+                return;
+            }
             if !closures.insert(closure.id) {
                 out.push(Violation::DuplicateClosureId {
                     closure: closure.id,
@@ -806,6 +896,9 @@ impl Project {
         }
         let mut sections = BTreeSet::new();
         for section in &self.sections {
+            if out.stop() {
+                return;
+            }
             if !sections.insert(section.id) {
                 out.push(Violation::DuplicateSectionId {
                     section: section.id,
@@ -820,7 +913,7 @@ impl Project {
             if !is_section_color(&section.color) {
                 out.push(Violation::InvalidSectionColor {
                     section: section.id,
-                    color: section.color.clone(),
+                    color: excerpt(&section.color),
                 });
             }
         }
@@ -830,7 +923,13 @@ impl Project {
         let mut checked_credits = HashSet::new();
         let mut first_seen: HashMap<&str, (LineId, usize)> = HashMap::with_capacity(shot_count);
         for line in &self.lines {
+            if out.stop() {
+                return;
+            }
             for (index, shot) in line.shots.iter().enumerate() {
+                if out.stop() {
+                    return;
+                }
                 if let Some(credit) = &shot.credit {
                     if checked_credits.insert(std::sync::Arc::as_ptr(credit)) {
                         if credit.people_count() > MAX_PEOPLE_PER_CREDIT {
@@ -855,12 +954,12 @@ impl Project {
                     out.push(Violation::InvalidShotUuid {
                         line: line.id,
                         index,
-                        uuid: shot.uuid.clone(),
+                        uuid: excerpt(&shot.uuid),
                     });
                 }
                 if let Some(&first) = first_seen.get(shot.uuid.as_str()) {
                     out.push(Violation::DuplicateShotUuid {
-                        uuid: shot.uuid.clone(),
+                        uuid: excerpt(&shot.uuid),
                         first,
                         second: (line.id, index),
                     });
@@ -871,13 +970,17 @@ impl Project {
         }
     }
 
-    fn check_references(&self, topology: &Topology, out: &mut Vec<Violation>) {
+    fn check_references(&self, out: &mut Violations<'_>) {
+        let topology = self.topology();
         let section_ids: BTreeSet<SectionId> = self.sections.iter().map(|s| s.id).collect();
         // Every chain station is a topology station: when all of those are
         // stored, no start or shot target can dangle (one sorted merge
         // instead of a map lookup per shot).
         let chains_resolve = sorted_subset(topology.stations(), self.stations.keys());
         for line in &self.lines {
+            if out.stop() {
+                return;
+            }
             if !chains_resolve && !self.stations.contains_key(&line.start) {
                 out.push(Violation::DanglingLineStart {
                     line: line.id,
@@ -885,6 +988,9 @@ impl Project {
                 });
             }
             for (index, shot) in line.shots.iter().enumerate() {
+                if out.stop() {
+                    return;
+                }
                 if !chains_resolve && !self.stations.contains_key(&shot.to) {
                     out.push(Violation::DanglingShotTarget {
                         line: line.id,
@@ -894,6 +1000,9 @@ impl Project {
                 }
             }
             for &station in line.hand_moves.keys() {
+                if out.stop() {
+                    return;
+                }
                 if topology.slot_on(station, line.id).is_none() {
                     out.push(Violation::HandMoveOffLine {
                         line: line.id,
@@ -915,6 +1024,9 @@ impl Project {
         let via_holds =
             |station: StationId, line: LineId| topology.slot_on(station, line).is_some();
         for (datum, d) in self.datums.iter().enumerate() {
+            if out.stop() {
+                return;
+            }
             if !resolves(d.station) {
                 out.push(Violation::DanglingDatumStation {
                     datum,
@@ -929,6 +1041,9 @@ impl Project {
             }
         }
         for (placement, p) in self.placements.iter().enumerate() {
+            if out.stop() {
+                return;
+            }
             if !resolves(p.station) {
                 out.push(Violation::DanglingPlacementStation {
                     placement,
@@ -937,6 +1052,9 @@ impl Project {
             }
         }
         for c in &self.closures {
+            if out.stop() {
+                return;
+            }
             for (end, station, via) in
                 [(ClosureEnd::A, c.a, c.a_via), (ClosureEnd::B, c.b, c.b_via)]
             {
@@ -957,7 +1075,13 @@ impl Project {
             }
         }
         for (&station, s) in &self.stations {
+            if out.stop() {
+                return;
+            }
             for (i, fault) in super::records::owner_faults(&s.archived) {
+                if out.stop() {
+                    return;
+                }
                 let record = &s.archived[i];
                 let into = record.into.unwrap_or(record.id);
                 out.push(match fault {
@@ -987,6 +1111,9 @@ impl Project {
             }
             let mut named: BTreeMap<LineId, StationId> = BTreeMap::new();
             for record in &s.archived {
+                if out.stop() {
+                    return;
+                }
                 for &line in &record.lines {
                     if !via_holds(station, line) {
                         out.push(Violation::StaleArchivedLine {
@@ -1015,9 +1142,12 @@ impl Project {
         }
     }
 
-    fn check_chains(&self, out: &mut Vec<Violation>) {
+    fn check_chains(&self, out: &mut Violations<'_>) {
         let mut sorted: Vec<StationId> = Vec::new();
         for line in &self.lines {
+            if out.stop() {
+                return;
+            }
             // Fast path: no station twice, nothing to report.
             sorted.clear();
             sorted.extend(line.stations());
@@ -1027,6 +1157,9 @@ impl Project {
             }
             let mut seen: BTreeMap<StationId, usize> = BTreeMap::new();
             for (index, station) in line.stations().enumerate() {
+                if out.stop() {
+                    return;
+                }
                 if let Some(&first) = seen.get(&station) {
                     out.push(Violation::RepeatedStationInChain {
                         line: line.id,
@@ -1041,18 +1174,23 @@ impl Project {
         }
     }
 
-    fn check_orphans(&self, topology: &Topology, out: &mut Vec<Violation>) {
+    fn check_orphans(&self, out: &mut Violations<'_>) {
+        let topology = self.topology();
         if sorted_subset(self.stations.keys(), topology.stations()) {
             return;
         }
         for &station in self.stations.keys() {
+            if out.stop() {
+                return;
+            }
             if !topology.contains(station) {
                 out.push(Violation::OrphanStation { station });
             }
         }
     }
 
-    fn check_forest(&self, topology: &Topology, out: &mut Vec<Violation>) {
+    fn check_forest(&self, out: &mut Violations<'_>) {
+        let topology = self.topology();
         // Union-find over the topology's dense index (ascending station id,
         // so "the lower id is the root" is the lower index), edges in list
         // order. Every chain station has a dense index.
@@ -1071,8 +1209,14 @@ impl Project {
             root
         }
         for line in &self.lines {
+            if out.stop() {
+                return;
+            }
             let mut from = line.start;
             for (index, shot) in line.shots.iter().enumerate() {
+                if out.stop() {
+                    return;
+                }
                 if let (Some(a), Some(b)) = (topology.dense(from), topology.dense(shot.to)) {
                     let (ra, rb) = (find(&mut parent, a), find(&mut parent, b));
                     if ra == rb {
@@ -1091,16 +1235,23 @@ impl Project {
         }
     }
 
-    fn check_anchors(&self, topology: &Topology, out: &mut Vec<Violation>) {
+    fn check_anchors(&self, out: &mut Violations<'_>) {
+        let topology = self.topology();
         let count = topology.components().len();
         let mut has_datum = vec![false; count];
         for d in &self.datums {
+            if out.stop() {
+                return;
+            }
             if let Some(c) = topology.component_of(d.station) {
                 has_datum[c] = true;
             }
         }
         let mut first_placement: Vec<Option<usize>> = vec![None; count];
         for (placement, p) in self.placements.iter().enumerate() {
+            if out.stop() {
+                return;
+            }
             let Some(c) = topology.component_of(p.station) else {
                 continue;
             };
@@ -1120,6 +1271,9 @@ impl Project {
             }
         }
         for (c, component) in topology.components().iter().enumerate() {
+            if out.stop() {
+                return;
+            }
             if !has_datum[c] && first_placement[c].is_none() {
                 if let Some(lowest_station) = component.lowest_station() {
                     out.push(Violation::UnanchoredComponent { lowest_station });
@@ -1128,14 +1282,21 @@ impl Project {
         }
     }
 
-    fn check_closures(&self, topology: &Topology, out: &mut Vec<Violation>) {
+    fn check_closures(&self, out: &mut Violations<'_>) {
+        let topology = self.topology();
         let mut datum_components = BTreeSet::new();
         for d in &self.datums {
+            if out.stop() {
+                return;
+            }
             if let Some(c) = topology.component_of(d.station) {
                 datum_components.insert(c);
             }
         }
         for c in &self.closures {
+            if out.stop() {
+                return;
+            }
             if c.a == c.b {
                 out.push(Violation::ClosureSelfLoop {
                     closure: c.id,
@@ -1161,6 +1322,9 @@ impl Project {
         let mut kept_of: BTreeMap<StationId, StationId> = BTreeMap::new();
         let mut archived_by: BTreeMap<StationId, ClosureId> = BTreeMap::new();
         for c in &self.closures {
+            if out.stop() {
+                return;
+            }
             let Some((archived, kept)) = c.archive() else {
                 continue;
             };
@@ -1177,6 +1341,9 @@ impl Project {
         }
         let on_cycle = super::archive::archive_cycle_nodes(&kept_of);
         for c in &self.closures {
+            if out.stop() {
+                return;
+            }
             let Some((archived, _)) = c.archive() else {
                 continue;
             };
@@ -1189,17 +1356,27 @@ impl Project {
         }
     }
 
-    fn check_names(&self, topology: &Topology, out: &mut Vec<Violation>) {
+    fn check_names(&self, out: &mut Violations<'_>) {
+        let topology = self.topology();
         // N8: the native slots of each line (RS-FX5: a foreign slot or a
         // loop end shows another station's identity and is exempt; the shown
         // index never loops, so a broken C2 cannot hang this), reported in
         // chain order.
         let native = super::NativeSlots::of(self);
+        let long_names = self.long_name_keys();
         for (position, line) in self.lines.iter().enumerate() {
-            for (name, first, second) in self.line_name_repeats(topology, &native, position) {
+            if out.stop() {
+                return;
+            }
+            for (name, first, second) in
+                self.line_name_repeats(topology, &native, &long_names, position)
+            {
+                if out.stop() {
+                    return;
+                }
                 out.push(Violation::DuplicateStationName {
                     line: line.id,
-                    name: name.to_string(),
+                    name: excerpt(name),
                     first,
                     second,
                 });
@@ -1207,9 +1384,12 @@ impl Project {
         }
         let mut sections: HashMap<&str, SectionId> = HashMap::with_capacity(self.sections.len());
         for section in &self.sections {
+            if out.stop() {
+                return;
+            }
             match sections.get(section.name.as_str()) {
                 Some(&first) => out.push(Violation::DuplicateSectionName {
-                    name: section.name.clone(),
+                    name: excerpt(&section.name),
                     first,
                     second: section.id,
                 }),
@@ -1220,7 +1400,7 @@ impl Project {
         }
     }
 
-    fn check_counters(&self, out: &mut Vec<Violation>) {
+    fn check_counters(&self, out: &mut Violations<'_>) {
         for (counter, next, bound) in [
             (
                 CounterKind::Station,
@@ -1294,131 +1474,6 @@ impl Project {
             }
         }
     }
-
-    fn check_numbers(&self, out: &mut Vec<Violation>) {
-        let measurement = Some(MAX_MEASUREMENT_M);
-        let coordinate = Some(MAX_COORDINATE_M);
-        let mut check = |field: NumberField, value: f64| {
-            let bound = match &field {
-                NumberField::Shot { field: name, .. } if is_measurement(name) => measurement,
-                NumberField::HandMove { .. }
-                | NumberField::DatumCorrection { .. }
-                | NumberField::Placement { .. } => coordinate,
-                NumberField::LineQuality { .. } => {
-                    if !value.is_finite() {
-                        out.push(Violation::NonFinite { field, value });
-                    } else if value <= 0.0 {
-                        out.push(Violation::OutOfBounds {
-                            field,
-                            value,
-                            bound: 0.0,
-                        });
-                    }
-                    return;
-                }
-                NumberField::DatumGps {
-                    field: "latitude", ..
-                } => Some(90.0),
-                NumberField::DatumGps {
-                    field: "longitude", ..
-                } => Some(180.0),
-                NumberField::DatumGps {
-                    field: "depth reference",
-                    ..
-                } => Some(MAX_DEPTH_REFERENCE_M),
-                _ => None,
-            };
-            if !value.is_finite() {
-                out.push(Violation::NonFinite { field, value });
-            } else if let Some(bound) = bound.filter(|b| value.abs() > *b) {
-                out.push(Violation::OutOfBounds {
-                    field,
-                    value,
-                    bound,
-                });
-            }
-        };
-        for line in &self.lines {
-            check(NumberField::LineQuality { line: line.id }, line.quality);
-            if let Some(reference) = line.azimuth_reference {
-                check(
-                    NumberField::LineAzimuthCorrection { line: line.id },
-                    reference.correction,
-                );
-            }
-            for (&station, hand) in &line.hand_moves {
-                for (axis, &value) in hand.iter().enumerate() {
-                    check(
-                        NumberField::HandMove {
-                            line: line.id,
-                            station,
-                            axis,
-                        },
-                        value,
-                    );
-                }
-            }
-            for (index, shot) in line.shots.iter().enumerate() {
-                for (field, value) in shot.numbers() {
-                    if let Some(value) = value {
-                        check(
-                            NumberField::Shot {
-                                line: line.id,
-                                index,
-                                field,
-                            },
-                            value,
-                        );
-                    }
-                }
-            }
-        }
-        for (datum, d) in self.datums.iter().enumerate() {
-            for (field, value) in [
-                ("latitude", d.gps.latitude),
-                ("longitude", d.gps.longitude),
-                ("depth reference", d.gps.depth_reference),
-            ] {
-                check(NumberField::DatumGps { datum, field }, value);
-            }
-            if let Some(accuracy) = d.accuracy_m {
-                check(NumberField::DatumAccuracy { datum }, accuracy);
-            }
-            if let Some(correction) = d.correction {
-                for (axis, value) in correction.into_iter().enumerate() {
-                    check(NumberField::DatumCorrection { datum, axis }, value);
-                }
-            }
-        }
-        for (placement, p) in self.placements.iter().enumerate() {
-            check(NumberField::Placement { placement, axis: 0 }, p.x);
-            check(NumberField::Placement { placement, axis: 1 }, p.y);
-        }
-        if let Some(elevation) = self.settings.surface_elevation {
-            check(NumberField::SurfaceElevation, elevation);
-        }
-        if let Some(reference) = self.settings.default_azimuth_reference {
-            check(NumberField::DefaultAzimuthCorrection, reference.correction);
-        }
-        let v = &self.settings.validation;
-        for (field, value) in [
-            ("warn_shot_length_min", v.warn_shot_length_min),
-            ("warn_shot_length_max", v.warn_shot_length_max),
-            (
-                "warn_depth_change_per_shot_max",
-                v.warn_depth_change_per_shot_max,
-            ),
-            ("warn_azimuth_deviation_max", v.warn_azimuth_deviation_max),
-            ("azimuth_diff_threshold", v.azimuth_diff_threshold),
-            ("pitch_diff_threshold", v.pitch_diff_threshold),
-            (
-                "inclination_depth_diff_threshold",
-                v.inclination_depth_diff_threshold,
-            ),
-        ] {
-            check(NumberField::ValidationThreshold { field }, value);
-        }
-    }
 }
 
 /// Whether every element of the ascending `small` is in the ascending
@@ -1440,13 +1495,4 @@ fn sorted_subset<'a>(
         }
     }
     true
-}
-
-/// Whether a shot field is a distance bounded by [`MAX_MEASUREMENT_M`] (the
-/// angles and the temperature are not).
-fn is_measurement(field: &str) -> bool {
-    matches!(
-        field,
-        "length" | "depth_in" | "depth_out" | "left" | "right" | "up" | "down"
-    )
 }

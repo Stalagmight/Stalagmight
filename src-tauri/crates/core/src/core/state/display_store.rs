@@ -220,8 +220,10 @@ impl DisplayStore {
         let Some(key) = &keys.by_path else {
             return false;
         };
-        self.resolve_dir()
-            .is_some_and(|dir| dir.join(format!("{key}.json")).is_file())
+        self.resolve_dir().is_some_and(|dir| {
+            std::fs::symlink_metadata(dir.join(format!("{key}.json")))
+                .is_ok_and(|m| m.file_type().is_file())
+        })
     }
 
     /// A path fallback can still be promoted when the project id is new.
@@ -582,6 +584,23 @@ mod tests {
             std::fs::metadata(path).unwrap().len(),
             MAX_RECOVERY_BYTES + 1
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_a_regular_file_can_supply_a_path_fallback() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(None, Some(&dir.path().join("link.stalx")));
+        let path = dir.path().join(format!("{}.json", keys.primary().unwrap()));
+        let target = dir.path().join("target");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(!store.has_path_fallback(&keys));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(target, path).unwrap();
+        assert!(store.has_path_fallback(&keys));
     }
 
     #[cfg(unix)]

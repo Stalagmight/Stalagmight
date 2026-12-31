@@ -83,7 +83,7 @@ pub(crate) fn read(
     crate::survey::check_credits(&migrated.project, options)?;
     crate::survey::check_station_name_bytes(&migrated.project, options.max_file_bytes)?;
     let derived = derived_uuids(&legacy, &migrated);
-    Ok(Survey::from_model(
+    let survey = Survey::from_model(
         &migrated.project,
         &ReadMeta {
             format: FileFormat::Sqlite,
@@ -94,7 +94,10 @@ pub(crate) fn read(
             newer_content: None,
         },
         options.with_stations,
-    ))
+        expires,
+    )?;
+    remaining(expires)?;
+    Ok(survey)
 }
 
 /// Cross-references of the loaded legacy project whose station no longer

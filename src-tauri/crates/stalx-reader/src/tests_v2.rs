@@ -829,3 +829,35 @@ fn surveyor_text_expansion_is_refused_before_summaries() {
         })
     ));
 }
+
+#[test]
+fn model_conversion_refuses_an_expired_deadline() {
+    let (project, _) = hub_project();
+    let meta = super::survey::ReadMeta {
+        format: FileFormat::Json,
+        format_version: SUPPORTED_FORMAT_VERSION,
+        schema_version: 0,
+        derived_uuids: &std::collections::HashSet::new(),
+        unresolved_references: 0,
+        newer_content: None,
+    };
+    let err = Survey::from_model(&project, &meta, true, std::time::Instant::now()).unwrap_err();
+    assert_eq!(invalid_kind(&err), Some(InvalidKind::Deadline));
+}
+
+#[test]
+fn leading_json_whitespace_can_span_multiple_probe_and_reader_buffers() {
+    let (project, _) = hub_project();
+    let mut bytes = b" \t\r\n".repeat(40_000);
+    bytes.extend(stalx_v2::encode(&project, &Extras::default(), Mode::Normal).unwrap());
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("padded.stalx");
+    std::fs::write(&path, &bytes).unwrap();
+    let options = ReadOptions::default();
+    let from_bytes = read_bytes(&bytes, &options).unwrap();
+    let from_file = read_file_with(&path, &options).unwrap();
+    assert_eq!(from_file, from_bytes);
+    let header = stalx_v2::probe_path(&path).unwrap();
+    assert!(header.complete);
+    assert_eq!(header.project.unwrap().name, project.name);
+}

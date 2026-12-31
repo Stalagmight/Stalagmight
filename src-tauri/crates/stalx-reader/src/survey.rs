@@ -8,6 +8,9 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
+
+use crate::{remaining, ReadError};
 
 use stalagmight_models::station::{GpsCoordinates, StationRef};
 use stalagmight_models::survey::{ClosureStrategy, Project};
@@ -426,32 +429,6 @@ pub(crate) struct ReadMeta<'a> {
     pub(crate) newer_content: Option<String>,
 }
 
-/// A station's positions, sorted by `(section_id, index)`.
-fn positions_of(project: &Project, station: ModelStationId) -> Vec<StationId> {
-    let mut out: Vec<StationId> = project
-        .topology()
-        .slots_of(station)
-        .iter()
-        .copied()
-        .map(StationId::from)
-        .collect();
-    out.sort_unstable();
-    out
-}
-
-/// The position the reader reports for something attached to `station` (a
-/// datum, a closure end): its position on the `via` section when that section
-/// passes the station, else its first position.
-fn attached_position(
-    project: &Project,
-    station: ModelStationId,
-    via: Option<LineId>,
-) -> Option<StationId> {
-    via.and_then(|line| project.topology().slot_on(station, line))
-        .map(StationId::from)
-        .or_else(|| positions_of(project, station).first().copied())
-}
-
 /// How many [`StationMerge`]s a project reads to (what the count cap checks).
 pub(crate) fn junction_pair_count(project: &Project) -> usize {
     let topology = project.topology();
@@ -462,51 +439,96 @@ pub(crate) fn junction_pair_count(project: &Project) -> usize {
         .sum()
 }
 
-fn junction_pairs(project: &Project) -> Vec<StationMerge> {
-    let mut out = Vec::new();
-    for &station in project.topology().stations() {
-        let positions = positions_of(project, station);
-        if let Some((&first, rest)) = positions.split_first() {
-            out.extend(rest.iter().map(|&b| StationMerge { a: first, b }));
+/// Sort each junction once. Datums and closures without a via can
+/// repeatedly refer to the same hub and need its lowest section id.
+#[derive(Default)]
+struct Junctions {
+    first: HashMap<ModelStationId, StationId>,
+    pairs: Vec<StationMerge>,
+}
+
+impl Junctions {
+    fn of(project: &Project, expires: Instant) -> Result<Self, ReadError> {
+        let topology = project.topology();
+        let mut junctions = Self::default();
+        for (index, &station) in topology.stations().iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                remaining(expires)?;
+            }
+            let slots = topology.slots_of(station);
+            if slots.len() > 1 {
+                let mut positions: Vec<_> = slots.iter().copied().map(StationId::from).collect();
+                positions.sort_unstable();
+                if let Some((&first, rest)) = positions.split_first() {
+                    junctions.first.insert(station, first);
+                    junctions
+                        .pairs
+                        .extend(rest.iter().map(|&b| StationMerge { a: first, b }));
+                }
+            }
         }
+        junctions.pairs.sort_by_key(|m| (m.a, m.b));
+        Ok(junctions)
     }
-    out.sort_by_key(|m| (m.a, m.b));
-    out
+
+    fn position(
+        &self,
+        project: &Project,
+        station: ModelStationId,
+        via: Option<LineId>,
+    ) -> Option<StationId> {
+        let topology = project.topology();
+        via.and_then(|line| topology.slot_on(station, line))
+            .map(StationId::from)
+            .or_else(|| self.first.get(&station).copied())
+            .or_else(|| topology.first_slot(station).map(StationId::from))
+    }
 }
 
 impl Survey {
-    pub(crate) fn from_model(project: &Project, meta: &ReadMeta<'_>, with_stations: bool) -> Self {
+    pub(crate) fn from_model(
+        project: &Project,
+        meta: &ReadMeta<'_>,
+        with_stations: bool,
+        expires: Instant,
+    ) -> Result<Self, ReadError> {
+        remaining(expires)?;
+        let junctions = Junctions::of(project, expires)?;
         let datum_at = |index: usize| -> Option<StationId> {
             let d = project.datums.get(index)?;
-            attached_position(project, d.station, d.via)
+            junctions.position(project, d.station, d.via)
         };
-        let mut zero_datums: Vec<ZeroDatum> = project
-            .datums
-            .iter()
-            .filter_map(|d| {
-                Some(ZeroDatum {
-                    station: attached_position(project, d.station, d.via)?,
+        let mut zero_datums = Vec::with_capacity(project.datums.len());
+        for (index, d) in project.datums.iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                remaining(expires)?;
+            }
+            if let Some(station) = datum_at(index) {
+                zero_datums.push(ZeroDatum {
+                    station,
                     latitude: d.gps.latitude,
                     longitude: d.gps.longitude,
                     depth: d.gps.depth_reference,
                     residual_m: None,
-                })
-            })
-            .collect();
+                });
+            }
+        }
         zero_datums.sort_by_key(|z| z.station);
+        remaining(expires)?;
         let mut loop_closures: Vec<LoopClosure> = project
             .closures
             .iter()
             .filter_map(|c| {
                 Some(LoopClosure {
                     id: c.id,
-                    a: attached_position(project, c.a, c.a_via)?,
-                    b: attached_position(project, c.b, c.b_via)?,
+                    a: junctions.position(project, c.a, c.a_via)?,
+                    b: junctions.position(project, c.b, c.b_via)?,
                     tie: c.strategy == ClosureStrategy::Tie,
                 })
             })
             .collect();
         loop_closures.sort_by_key(|c| c.id);
+        remaining(expires)?;
         let shown = project.shown_index();
         let mut station_comments: Vec<StationComment> = project
             .stations
@@ -515,15 +537,19 @@ impl Survey {
             .filter_map(|station| {
                 let text = station.comment.as_ref().filter(|t| !t.is_empty())?;
                 Some(StationComment {
-                    station: attached_position(project, station.id, None)?,
+                    station: junctions.position(project, station.id, None)?,
                     text: text.clone(),
                 })
             })
             .collect();
         station_comments.sort_by_key(|c| c.station);
+        remaining(expires)?;
         let mut station_names: Vec<StationName> = Vec::new();
         for line in project.lines() {
             for (index, id) in line.stations().enumerate() {
+                if index.is_multiple_of(1024) {
+                    remaining(expires)?;
+                }
                 let Some(station) = project
                     .station(shown.shown(id))
                     .filter(|s| !s.name.is_empty())
@@ -540,6 +566,7 @@ impl Survey {
             }
         }
         station_names.sort_by_key(|n| n.station);
+        remaining(expires)?;
         let shown_as: BTreeMap<u32, u32> = shown
             .archived_nodes()
             .map(|node| (node, shown.shown(node)))
@@ -548,8 +575,10 @@ impl Survey {
         let frame = project.frame_datum();
         let frame_datum = frame.and_then(datum_at);
 
-        let stations = with_stations.then(|| {
+        let stations = if with_stations {
+            remaining(expires)?;
             let raw = project.raw_positions();
+            remaining(expires)?;
             let topology = project.topology();
             let placements: Vec<Option<StationId>> = project
                 .placement_datums()
@@ -573,20 +602,25 @@ impl Survey {
                 })
                 .collect();
             positions.sort_by_key(|p| p.station);
+            remaining(expires)?;
             let frame_gps = frame.and_then(|i| project.datums.get(i)).map(|d| d.gps);
             georeference(
                 &mut positions,
                 &mut zero_datums,
                 frame_datum,
                 frame_gps.as_ref(),
-            );
-            positions
-        });
+                expires,
+            )?;
+            Some(positions)
+        } else {
+            None
+        };
+        remaining(expires)?;
 
         let mut people = PeopleCache::new();
         let mut lines: Vec<&stalagmight_models::survey::Line> = project.lines().iter().collect();
         lines.sort_by_key(|l| l.id);
-        Self {
+        let survey = Self {
             format: meta.format,
             format_version: meta.format_version,
             schema_version: meta.schema_version,
@@ -596,9 +630,9 @@ impl Survey {
             modified_at: project.modified_at.to_rfc3339(),
             sections: lines
                 .into_iter()
-                .map(|line| Section::from_model(project, line, meta, &mut people))
-                .collect(),
-            station_merges: junction_pairs(project),
+                .map(|line| Section::from_model(project, line, meta, &mut people, expires))
+                .collect::<Result<_, _>>()?,
+            station_merges: junctions.pairs,
             zero_datums,
             loop_closures,
             station_comments,
@@ -608,7 +642,9 @@ impl Survey {
             stations,
             unresolved_references: meta.unresolved_references,
             newer_content: meta.newer_content.clone(),
-        }
+        };
+        remaining(expires)?;
+        Ok(survey)
     }
 }
 
@@ -623,10 +659,12 @@ impl Section {
         line: &stalagmight_models::survey::Line,
         meta: &ReadMeta<'_>,
         people: &mut PeopleCache,
-    ) -> Self {
+        expires: Instant,
+    ) -> Result<Self, ReadError> {
+        remaining(expires)?;
         let reference = project.azimuth_reference_for(line);
         let summary = LineCreditSummary::from_credits(line.shots.iter().map(credit_of));
-        Self {
+        Ok(Self {
             id: line.id,
             name: line.name.clone(),
             surveyor: join_names(&summary.surveyor_people()),
@@ -652,13 +690,17 @@ impl Section {
             shots: line
                 .shots
                 .iter()
-                .map(|shot| {
+                .enumerate()
+                .map(|(index, shot)| {
+                    if index.is_multiple_of(1024) {
+                        remaining(expires)?;
+                    }
                     let derived = meta.derived_uuids.contains(&(line.id, shot.uuid.clone()));
-                    Shot::from_model(shot, derived, people)
+                    Ok(Shot::from_model(shot, derived, people))
                 })
-                .collect(),
+                .collect::<Result<_, ReadError>>()?,
             station_ids: line.stations().collect(),
-        }
+        })
     }
 }
 
@@ -670,9 +712,10 @@ fn georeference(
     datums: &mut [ZeroDatum],
     frame_datum: Option<StationId>,
     frame_gps: Option<&GpsCoordinates>,
-) {
+    expires: Instant,
+) -> Result<(), ReadError> {
     let (Some(_frame), Some(frame_gps)) = (frame_datum, frame_gps) else {
-        return;
+        return Ok(());
     };
     let at = |positions: &[StationPosition], station: StationId| {
         positions
@@ -680,7 +723,10 @@ fn georeference(
             .ok()
             .map(|i| (positions[i].x, positions[i].y))
     };
-    for p in positions.iter_mut() {
+    for (index, p) in positions.iter_mut().enumerate() {
+        if index.is_multiple_of(1024) {
+            remaining(expires)?;
+        }
         if p.anchor.is_none() {
             continue;
         }
@@ -689,7 +735,10 @@ fn georeference(
             p.longitude = Some(lon);
         }
     }
-    for d in datums.iter_mut() {
+    for (index, d) in datums.iter_mut().enumerate() {
+        if index.is_multiple_of(1024) {
+            remaining(expires)?;
+        }
         let (Some((x, y)), Ok(gps)) = (
             at(positions, d.station),
             GpsCoordinates::new(d.latitude, d.longitude, d.depth),
@@ -699,6 +748,7 @@ fn georeference(
         let (east, north) = stalagmight_models::geo::gps_to_local(&gps, frame_gps);
         d.residual_m = Some((x - east).hypot(y - north));
     }
+    Ok(())
 }
 
 fn correction_source(
@@ -786,7 +836,7 @@ impl Shot {
 pub(crate) fn check_station_name_bytes(
     project: &Project,
     max_file_bytes: u64,
-) -> Result<(), crate::ReadError> {
+) -> Result<(), ReadError> {
     let cap = expanded_byte_cap(max_file_bytes);
     let shown = project.shown_index();
     let mut total: u64 = 0;
@@ -800,7 +850,7 @@ pub(crate) fn check_station_name_bytes(
             }
             total = total.saturating_add(station.name.len() as u64);
             if total > cap {
-                return Err(crate::ReadError::TooComplex {
+                return Err(ReadError::TooComplex {
                     what: crate::Limit::StationNames,
                     count: usize::try_from(total).unwrap_or(usize::MAX),
                     max: usize::try_from(cap).unwrap_or(usize::MAX),
@@ -821,7 +871,7 @@ fn expanded_byte_cap(max_file_bytes: u64) -> u64 {
 pub(crate) fn check_credits(
     project: &Project,
     options: &crate::ReadOptions,
-) -> Result<(), crate::ReadError> {
+) -> Result<(), ReadError> {
     let mut budget = stalagmight_models::CreditBudget::new(
         options.count_limits.credit_people,
         expanded_byte_cap(options.max_file_bytes) as usize,
@@ -839,11 +889,11 @@ pub(crate) fn check_credits(
     Ok(())
 }
 
-pub(crate) fn credit_error(error: stalagmight_models::CreditLimit) -> crate::ReadError {
+pub(crate) fn credit_error(error: stalagmight_models::CreditLimit) -> ReadError {
     use stalagmight_models::CreditLimit;
     let (what, count, max) = match error {
         CreditLimit::People { count, max } => (crate::Limit::CreditPeople, count, max),
         CreditLimit::Bytes { count, max } => (crate::Limit::CreditBytes, count, max),
     };
-    crate::ReadError::TooComplex { what, count, max }
+    ReadError::TooComplex { what, count, max }
 }

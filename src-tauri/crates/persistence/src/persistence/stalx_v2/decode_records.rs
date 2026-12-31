@@ -242,6 +242,17 @@ fn seen<E: de::Error>(ctx: &mut Ctx<'_>, mask: &mut u32, index: usize, key: &str
     Ok(())
 }
 
+/// Check before either kind of key is handled, independent of key order.
+fn check_members<E: de::Error>(ctx: &mut Ctx<'_>, known: u32, others: &OtherKeys) -> Result<(), E> {
+    if others.len() + known.count_ones() as usize >= MAX_SMALL_MEMBERS {
+        return Err(ctx.fail(DecodeError::TooComplex {
+            limit: Limit::Preserved,
+            max: MAX_SMALL_MEMBERS,
+        }));
+    }
+    Ok(())
+}
+
 /// The index of `key` in `keys`.
 fn known(keys: &[&str], key: &str) -> Option<usize> {
     keys.iter().position(|k| *k == key)
@@ -251,15 +262,8 @@ fn known(keys: &[&str], key: &str) -> Option<usize> {
 /// check).
 type OtherKeys = BTreeSet<String>;
 
-/// Skip an unknown key's value, refusing a repeated unknown key.
-///
-/// The value is never held, so the key does not count against the
-/// preserved-content cap ([`Limit::Preserved`], content kept verbatim): a
-/// newer writer that adds one key to every shot opens read-only however
-/// large the survey (review finding C-file-format-1). What is bounded is one
-/// object: at most [`MAX_SMALL_MEMBERS`] unknown keys, the cap every object
-/// read whole has, and the duplicate check is a set lookup, so a flood of
-/// keys is refused quickly and costs no more than its bytes.
+/// Discard unknown structural fields after recording their presence.
+/// Only retained extensions consume the file-wide preservation budget.
 fn skip_unknown<'de, A: MapAccess<'de>>(
     map: &mut A,
     ctx: &mut Ctx<'_>,
@@ -268,12 +272,6 @@ fn skip_unknown<'de, A: MapAccess<'de>>(
 ) -> Result<(), A::Error> {
     if others.contains(key) {
         return Err(ctx.duplicate(key));
-    }
-    if others.len() >= MAX_SMALL_MEMBERS {
-        return Err(ctx.fail(DecodeError::TooComplex {
-            limit: Limit::Preserved,
-            max: MAX_SMALL_MEMBERS,
-        }));
     }
     others.insert(key.to_string());
     ctx.unknown_key(key);
@@ -384,6 +382,7 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
         let mut others = OtherKeys::new();
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            check_members(ctx, mask, &others)?;
             let Some(index) = known(&KEYS, &key) else {
                 skip_unknown(&mut map, ctx, &mut others, &key)?;
                 continue;
@@ -392,7 +391,8 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
             match index {
                 0 => self.station.comment = Some(value(&mut map, ctx, "comment")?),
                 1 if ctx.has_archived_stations_feature => {
-                    skip_unknown(&mut map, ctx, &mut others, &key)?;
+                    ctx.unknown_key(&key);
+                    map.next_value::<IgnoredAny>()?;
                 }
                 1 => {
                     ctx.seen_aliases = true;
@@ -550,6 +550,7 @@ impl<'de> Visitor<'de> for ArchivedRecordSeed<'_, '_> {
             (None, None, None, None, None, Vec::new());
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            check_members(ctx, mask, &others)?;
             let Some(index) = known(&KEYS, &key) else {
                 skip_unknown(&mut map, ctx, &mut others, &key)?;
                 continue;
@@ -860,6 +861,7 @@ fn read_line_header<'de, A: MapAccess<'de>>(
     let mut hand = BTreeMap::new();
     while let Some(key) = map.next_key::<Key<'de>>()? {
         let key = key.0;
+        check_members(ctx, mask, &others)?;
         let Some(index) = known(&KEYS, &key) else {
             skip_unknown(&mut map, ctx, &mut others, &key)?;
             continue;
@@ -1101,6 +1103,7 @@ impl<'de> Visitor<'de> for TailSeed<'_, '_> {
         let mut others = OtherKeys::new();
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            check_members(ctx, mask, &others)?;
             let Some(index) = known(&KEYS, &key) else {
                 skip_unknown(&mut map, ctx, &mut others, &key)?;
                 continue;
@@ -1168,6 +1171,7 @@ impl<'de> Visitor<'de> for AzimuthSeed<'_, '_> {
         let mut epoch = None;
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
+            check_members(ctx, mask, &others)?;
             let Some(index) = known(&KEYS, &key) else {
                 skip_unknown(&mut map, ctx, &mut others, &key)?;
                 continue;

@@ -1947,3 +1947,40 @@ fn check_in_place_download_with_blocked_store(reopen: bool) {
     state.with_file(|file| assert_eq!(file.display_settings(), &expected));
     assert_eq!(state.display_store.load(&target), Some(expected));
 }
+
+#[cfg(unix)]
+#[test]
+fn save_as_replaces_a_link_to_legacy_without_upgrading_the_target() {
+    let dir = TempDir::new().unwrap();
+    let source = write_v2(
+        dir.path(),
+        "source.stalx",
+        &simple_survey("Copy"),
+        &Extras::default(),
+    );
+    let state = open_with_store(&source, &dir.path().join("store"));
+    let legacy = dir.path().join("legacy.stalx");
+    super::project_save_tests::write_legacy_unchanged(&legacy);
+    let original = std::fs::read(&legacy).unwrap();
+    let copy = dir.path().join("copy.stalx");
+    std::os::unix::fs::symlink(&legacy, &copy).unwrap();
+
+    let saved = state.save_project(Some(copy.clone()));
+    assert!(saved.success, "{:?}", saved.error);
+    assert!(!copy.is_symlink());
+    assert_eq!(
+        stalx_v2::probe_path(&copy).unwrap().project.unwrap().name,
+        "Copy"
+    );
+    assert_eq!(std::fs::read(&legacy).unwrap(), original);
+    let prefix = super::project_io::upgrade_backup_prefix(&copy);
+    if let Some(backups) = super::project_io::upgrade_backup_dir() {
+        if let Ok(mut entries) = std::fs::read_dir(backups) {
+            assert!(!entries.any(|entry| entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&prefix)));
+        }
+    }
+}

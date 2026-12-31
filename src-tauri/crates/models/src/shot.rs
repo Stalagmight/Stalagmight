@@ -76,7 +76,9 @@ pub(crate) fn horizontal_length_from_slope(length: f64, dz: f64) -> f64 {
 /// `command_move.rs` then write that value verbatim onto both legs, where
 /// `>= 360.0` is a non-ignorable `INVALID_AZIMUTH`.
 pub fn average_azimuth_of(azimuth_in: f64, azimuth_out: f64) -> f64 {
-    // Handle wraparound at 360 degrees
+    // Opposite finite readings can overflow when subtracted before wrapping.
+    let azimuth_in = normalize_azimuth(azimuth_in);
+    let azimuth_out = normalize_azimuth(azimuth_out);
     let diff = normalize_azimuth(azimuth_out - azimuth_in + 540.0) - 180.0;
     normalize_azimuth(azimuth_in + diff / 2.0)
 }

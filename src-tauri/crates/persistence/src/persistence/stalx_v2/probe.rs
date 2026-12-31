@@ -48,7 +48,10 @@ pub fn sniff(bytes: &[u8]) -> Format {
     match sniff_detail(bytes) {
         Sniffed::Legacy => Format::Legacy,
         Sniffed::V2(_) => Format::V2,
-        Sniffed::ByteOrderMark | Sniffed::Incomplete(_) | Sniffed::NotStalx => Format::Unknown,
+        Sniffed::InvalidVersion(_)
+        | Sniffed::ByteOrderMark
+        | Sniffed::Incomplete(_)
+        | Sniffed::NotStalx => Format::Unknown,
     }
 }
 
@@ -115,7 +118,12 @@ pub fn probe_bytes(bytes: &[u8]) -> Header {
 }
 
 fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
-    let format = sniff(bytes);
+    let format = match sniff_detail(bytes) {
+        Sniffed::Incomplete(_) => return (Header::empty(Format::Unknown), ProbeStatus::NeedMore),
+        Sniffed::Legacy => Format::Legacy,
+        Sniffed::V2(_) => Format::V2,
+        _ => Format::Unknown,
+    };
     let mut header = Header::empty(format);
     if format != Format::V2 {
         return (header, ProbeStatus::Complete);
@@ -193,13 +201,8 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
         // A version 2 file over the decoder's cap opens nowhere: stop after
         // the first chunk instead of doubling up to 256 MiB only for the
         // capped reader to refuse it immediately.
-        let oversized_v2 = header.format == Format::V2 && file_len > super::MAX_V2_FILE_BYTES;
-        if status != ProbeStatus::NeedMore
-            || at_end
-            || want >= MOST
-            || header.format != Format::V2
-            || oversized_v2
-        {
+        let oversized_v2 = file_len > super::MAX_V2_FILE_BYTES;
+        if status != ProbeStatus::NeedMore || at_end || want >= MOST || oversized_v2 {
             return Ok((header, bytes.len()));
         }
         want = want.saturating_mul(2).min(MOST);
@@ -262,7 +265,11 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "project" => {
                     let raw: &RawValue = map.next_value()?;
-                    self.header.project = project_info(raw.get());
+                    let Some(project) = project_info(raw.get()) else {
+                        *self.fatal = true;
+                        return Err(de::Error::custom("invalid project member"));
+                    };
+                    self.header.project = Some(project);
                 }
                 "speleodb" => {
                     let raw: &RawValue = map.next_value()?;
@@ -296,22 +303,22 @@ impl<'de> DeserializeSeed<'de> for HeaderVisitor<'_, 'de> {
     }
 }
 
-/// Parse a `requires` feature-name JSON array, rejecting non-strings,
-/// oversized arrays (> `max`), and oversized feature names
-/// (> `MAX_FEATURE_NAME_BYTES`, H4).
-pub(super) fn capped_feature_names(text: &str, max: usize) -> Result<Vec<String>, String> {
-    let list = capped_strings(text, max)?;
-    if list.iter().any(|s| s.len() > MAX_FEATURE_NAME_BYTES) {
-        return Err(format!(
-            "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
-        ));
+/// Refuse an oversized raw token before serde can grow its escape buffer.
+/// One decoded byte takes at most six bytes in a JSON string.
+pub(super) fn feature_name(raw: &RawValue) -> Result<String, String> {
+    let text = raw.get();
+    let too_long = || format!("feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes");
+    if text.len() > 6 * MAX_FEATURE_NAME_BYTES + 2 {
+        return Err(too_long());
     }
-    Ok(list)
+    let key: Key<'_> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if key.0.len() > MAX_FEATURE_NAME_BYTES {
+        return Err(too_long());
+    }
+    Ok(key.0.into_owned())
 }
 
-/// Parse a JSON string array with an element cap, stopping before allocating
-/// unbounded `Vec<String>` on crafted `requires` lists (ROBUST-07 / SEC-04).
-pub(super) fn capped_strings(text: &str, max: usize) -> Result<Vec<String>, String> {
+pub(super) fn capped_feature_names(text: &str, max: usize) -> Result<Vec<String>, String> {
     struct Capped(usize);
     impl<'de> Visitor<'de> for Capped {
         type Value = Vec<String>;
@@ -320,11 +327,11 @@ pub(super) fn capped_strings(text: &str, max: usize) -> Result<Vec<String>, Stri
         }
         fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut out = Vec::new();
-            while let Some(s) = seq.next_element::<String>()? {
+            while let Some(raw) = seq.next_element::<&RawValue>()? {
                 if out.len() >= self.0 {
                     return Err(de::Error::custom(format!("more than {} entries", self.0)));
                 }
-                out.push(s);
+                out.push(feature_name(raw).map_err(de::Error::custom)?);
             }
             Ok(out)
         }
@@ -358,13 +365,13 @@ fn project_info(text: &str) -> Option<ProjectInfo> {
                 info.name = serde_json::from_str(raw).ok()?;
                 named = true;
             }
-            "location" => info.location = serde_json::from_str(raw).ok(),
+            "location" => info.location = Some(serde_json::from_str(raw).ok()?),
             "created" => info.created = time(raw),
             "modified" => info.modified = time(raw),
             _ => {}
         }
     }
-    named.then_some(info)
+    (named && info.created.is_some() && info.modified.is_some()).then_some(info)
 }
 
 fn time(raw: &str) -> Option<DateTime<Utc>> {

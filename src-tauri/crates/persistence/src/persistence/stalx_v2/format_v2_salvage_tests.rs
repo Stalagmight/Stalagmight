@@ -267,9 +267,11 @@ fn duplicate_line_respects_reserved_ids_and_exhaustion() {
     assert_eq!(fixed.counters.next_line_id, 10);
     let exhausted = crate::models::MAX_LINE_ID + 1;
     let (fixed, repairs) = salvaged(&with_counter(exhausted));
-    assert!(repairs.contains(&Repair::DroppedLine { id: 4 }));
+    assert!(repairs
+        .iter()
+        .any(|r| matches!(r, Repair::RenumberedLine { from: 4, .. })));
     assert_eq!(fixed.counters.next_line_id, exhausted);
-    assert_eq!(fixed.lines().len(), 4);
+    assert_eq!(fixed.lines().len(), 5);
     let full = edit_line_header(&with_counter(exhausted), 2, |h| {
         h.replacen(
             r#"{"id":2,"#,
@@ -278,9 +280,11 @@ fn duplicate_line_respects_reserved_ids_and_exhaustion() {
         )
     });
     let (fixed, repairs) = salvaged(&full);
-    assert!(repairs.contains(&Repair::DroppedLine { id: 4 }));
+    assert!(repairs
+        .iter()
+        .any(|r| matches!(r, Repair::RenumberedLine { from: 4, .. })));
     assert_eq!(fixed.counters.next_line_id, exhausted);
-    assert_eq!(fixed.lines().len(), 4);
+    assert_eq!(fixed.lines().len(), 5);
 }
 
 #[test]
@@ -291,4 +295,247 @@ fn an_out_of_range_line_counter_cannot_force_a_duplicate_to_be_dropped() {
     assert!(repairs.contains(&Repair::RenumberedLine { from: 0, to: 5 }));
     assert_eq!(fixed.lines().len(), 5);
     assert_eq!(fixed.counters.next_line_id, 6);
+}
+
+/// Use the writer's required header, with only the damaged records supplied by each test.
+fn damaged(records: &str) -> String {
+    let bytes = encode(
+        &crate::models::survey::Project::new("Salvage", None),
+        &super::Extras::default(),
+        Mode::Normal,
+    )
+    .unwrap();
+    let (header, _) = text_of(&bytes).split_once(r#""counters":"#).unwrap();
+    format!(r#"{header}{records},"end":true}}"#)
+}
+
+#[test]
+fn restored_chain_stations_keep_their_anchors_and_closures() {
+    let text = damaged(
+        r##"
+        "stations":[[0,"A"]],
+        "lines":[{"id":0,"start":0,"color":"#000"},["a",42,1,0,0,0,0],
+                 {"id":1,"start":43,"color":"#000"}],
+        "datums":[{"station":42,"via":0,"lat":3,"lon":4}],
+        "placements":[{"station":43,"x":5,"y":6}],
+        "closures":[{"id":1,"a":0,"b":42,"b_via":0}]"##,
+    );
+    let (p, repairs) = salvaged(&text);
+    assert_eq!(p.datums[0].station, 42);
+    assert_eq!(p.datums[0].via, Some(0));
+    assert_eq!((p.placements[0].station, p.placements[0].x), (43, 5.0));
+    assert_eq!((p.closures[0].b, p.closures[0].b_via), (42, Some(0)));
+    assert!(repairs.iter().all(|r| matches!(
+        r,
+        Repair::CreatedStation { .. } | Repair::RaisedCounter { .. }
+    )));
+}
+
+#[test]
+fn repair_finds_gaps_in_all_four_id_spaces() {
+    let text = damaged(
+        r##"
+        "counters":{"station":2147483648,"line":42949,"closure":9007199254740991,"section":2147483648},
+        "sections":[{"id":2147483647,"name":"A","color":"#fff"},{"id":2147483648,"name":"B","color":"#fff"}],
+        "stations":[[2147483647,"A"],[2147483648,"B"]],
+        "lines":[{"id":42948,"start":2147483647,"color":"#000"},["a",2147483648,1,0,0,0,0],
+                 {"id":42949,"start":2147483648,"color":"#000","section":2147483648}],
+        "placements":[{"station":2147483647,"x":1,"y":2}],
+        "closures":[{"id":9007199254740990,"a":2147483647,"b":2147483648},
+                    {"id":9007199254740990,"a":2147483647,"b":2147483648}]"##,
+    );
+    let (p, repairs) = salvaged(&text);
+    assert_eq!(p.lines().len(), 2);
+    assert_eq!(p.lines()[0].id, crate::models::MAX_LINE_ID);
+    assert_eq!(p.lines()[1].id, 0);
+    assert_eq!(p.lines()[1].start, 0);
+    assert_eq!(p.lines()[1].section_id, Some(0));
+    assert_eq!(p.closures[1].id, 1);
+    assert_eq!(p.closures[1].b, 0);
+    assert_eq!(p.sections[1].id, 0);
+    assert_eq!(repairs.len(), 4);
+}
+
+#[test]
+fn a_repeated_out_of_range_id_is_repaired_once_per_physical_line() {
+    let lines = std::iter::repeat_n(r##"{"id":99999,"start":0,"color":"#abc"}"##, 100)
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = damaged(&format!(
+        r#""stations":[[0,"A"]],"lines":[{lines}],"placements":[{{"station":0,"x":0,"y":0}}]"#
+    ));
+    let (p, repairs) = salvaged(&text);
+    assert_eq!(p.lines().len(), 100);
+    assert_eq!(repairs.len(), 100);
+    assert!(repairs
+        .iter()
+        .all(|r| matches!(r, Repair::RenumberedLine { from: 99999, .. })));
+}
+
+#[test]
+fn duplicate_line_ids_are_resolved_before_shot_uuids() {
+    let text = damaged(
+        r##"
+        "stations":[[0,"A"],[1,"B"],[2,"C"],[3,"D"]],
+        "lines":[{"id":1,"start":0,"color":"#000"},["keep",1,1,0,0,0,0],
+                 {"id":2,"start":1,"color":"#000"},["shared",2,1,0,0,0,0],
+                 {"id":1,"start":2,"color":"#000"},["shared",3,1,0,0,0,0]],
+        "placements":[{"station":0,"x":0,"y":0}]"##,
+    );
+    let (p, repairs) = salvaged(&text);
+    assert_eq!(p.lines()[0].shots[0].uuid, "keep");
+    assert_eq!(p.lines()[1].shots[0].uuid, "shared");
+    assert_ne!(p.lines()[2].shots[0].uuid, "shared");
+    assert_eq!(repairs.len(), 2);
+    assert!(matches!(repairs[1], Repair::ReMintedShotUuid { line, .. } if line == p.lines()[2].id));
+}
+
+#[test]
+fn a_unique_line_renumber_preserves_every_attachment() {
+    let text = damaged(
+        r##"
+        "stations":[[0,"A",{"archived":[{"id":2,"name":"Old","lines":[99999]}]}],[1,"B"]],
+        "lines":[{"id":0,"start":0,"color":"#000"},
+                 {"id":99999,"start":0,"color":"#000"},["a",1,1,0,0,0,0]],
+        "datums":[{"station":0,"via":99999,"lat":1,"lon":2}],
+        "closures":[{"id":1,"a":0,"b":1,"a_via":99999,"b_via":99999}]"##,
+    );
+    let (p, repairs) = salvaged(&text);
+    let to = p.lines()[1].id;
+    assert_eq!(p.datums[0].via, Some(to));
+    assert_eq!(p.closures[0].a_via, Some(to));
+    assert_eq!(p.closures[0].b_via, Some(to));
+    assert_eq!(p.stations[&0].archived[0].lines, [to]);
+    assert_eq!(repairs, [Repair::RenumberedLine { from: 99999, to }]);
+}
+
+#[test]
+fn record_section_and_closure_repairs_are_batched_and_use_full_names() {
+    let name = "水".repeat(90);
+    let sections = (0..200)
+        .map(|i| {
+            let id = if i < 100 { 1 } else { 2_147_483_648_u32 };
+            format!(r##"{{"id":{id},"name":"{name}","color":"#abc"}}"##)
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let closures = std::iter::repeat_n(r#"{"id":1,"a":0,"b":1}"#, 101)
+        .collect::<Vec<_>>()
+        .join(",");
+    let archived = (0..100)
+        .map(|i| {
+            format!(
+                r#"{{"id":{},"name":"drop","into":{}}}"#,
+                2_147_483_648_u32 + i,
+                2_147_483_649_u32 + i
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = damaged(&format!(
+        r##"
+        "sections":[{sections}],
+        "stations":[[0,"A",{{"archived":[{{"id":3,"name":"child","into":2147483648}}, {archived},
+            {{"id":2147483748,"name":"drop","into":4}},{{"id":4,"name":"parent","lines":[1]}}]}}],[1,"B"]],
+        "lines":[{{"id":0,"start":0,"color":"#abc"}},["a",1,1,0,0,0,0],{{"id":1,"start":0,"color":"#abc"}}],
+        "placements":[{{"station":0,"x":0,"y":0}}],
+        "closures":[{closures}]"##
+    ));
+    let (p, repairs) = salvaged(&text);
+    assert_eq!(p.sections.len(), 200);
+    assert_eq!(p.sections[199].name, format!("{name} (200)"));
+    assert_eq!(p.closures.len(), 101);
+    assert_eq!(p.stations[&0].archived[0].into, Some(4));
+    assert_eq!(
+        repairs
+            .iter()
+            .filter(|r| matches!(r, Repair::DroppedArchived { .. }))
+            .count(),
+        101
+    );
+    assert_eq!(
+        repairs
+            .iter()
+            .filter(|r| matches!(r, Repair::RenumberedClosure { .. }))
+            .count(),
+        100
+    );
+    assert_eq!(
+        repairs
+            .iter()
+            .filter(|r| matches!(r, Repair::RenumberedSection { .. }))
+            .count(),
+        199
+    );
+}
+
+#[test]
+fn more_than_a_report_of_chain_repairs_converges_in_one_batch() {
+    let shots = (0..10_100)
+        .map(|i| format!(r#"["u{i}",0,1,0,0,0,0]"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = damaged(&format!(
+        r##""stations":[[0,"A"]],"lines":[{{"id":0,"start":0,"color":"#000"}},{shots}],"placements":[{{"station":0,"x":0,"y":0}}]"##
+    ));
+    let (p, repairs) = salvaged(&text);
+    assert_eq!(p.stations.len(), 10_101);
+    assert_eq!(
+        repairs
+            .iter()
+            .filter(|r| matches!(r, Repair::ReplacedChainStation { .. }))
+            .count(),
+        10_100
+    );
+}
+
+#[test]
+fn salvage_cannot_return_a_project_over_the_closure_or_byte_limit() {
+    let closures = (1..=50_000)
+        .map(|i| format!(r#"{{"id":{i},"a":0,"b":1}}"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = damaged(&format!(
+        r##"
+        "stations":[[0,"A"],[1,"B"]],
+        "lines":[{{"id":0,"start":0,"color":"#fff"}},["a",1,1,0,0,0,0],
+                 {{"id":1,"start":1,"color":"#fff"}},["b",0,1,0,0,0,0]],
+        "placements":[{{"station":0,"x":0,"y":0}}],
+        "closures":[{closures}]"##
+    ));
+    let (p, report) = decode_salvage(text.as_bytes());
+    assert!(p.is_none());
+    assert_eq!(
+        report.error,
+        Some(DecodeError::TooComplex {
+            limit: super::Limit::Closures,
+            max: 50_000
+        })
+    );
+
+    let small = damaged(r##""lines":[{"id":0,"color":"#000","start":42}]"##);
+    let (p, report) = super::salvage::run_with_cap(small.as_bytes(), small.len());
+    assert!(p.is_none());
+    assert!(matches!(report.error, Some(DecodeError::TooLarge { .. })));
+}
+
+#[test]
+fn alias_upgrade_with_a_full_preserved_budget_remains_writable() {
+    let keys = (0..10_000)
+        .map(|i| format!(r#""extra{i}":0"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = damaged(&format!(
+        r##"{keys},"stations":[[0,"A",{{"aliases":[]}}]],"lines":[{{"id":0,"start":0,"color":"#000"}}]"##
+    ));
+    let (project, report) = decode_salvage(text.as_bytes());
+    assert!(report.upgrade.is_some());
+    let extras = report.extras.unwrap();
+    assert!(extras.requires.is_empty());
+    assert_eq!(
+        extras.preserved.top_body.len() + extras.preserved.top_header.len(),
+        10_000
+    );
+    let encoded = encode(&project.unwrap(), &extras, Mode::Normal).unwrap();
+    assert!(decode(&encoded, &DecodeOptions::default()).is_ok());
 }

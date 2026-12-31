@@ -1575,3 +1575,32 @@ fn adding_the_same_project_twice_remints_only_the_second_copy() {
     );
     assert_alpha_copies(&project, &first.line_ids, &second.line_ids);
 }
+
+#[test]
+fn an_add_past_the_combined_closure_limit_rolls_back() {
+    let dir = TempDir::new().unwrap();
+    let (state, _) = open_target_with(dir.path(), false, |p| {
+        let line = p.lines()[0].id;
+        let (a, b) = (at(p, line, 0), at(p, line, 2));
+        for _ in 0..stalx_v2::CountLimits::default().closures {
+            p.push_closure(a, None, b, None, ClosureStrategy::Batch);
+        }
+    });
+    let path = write_v2(dir.path(), "alpha.stalx", &source_alpha());
+    let before = snapshot(&state);
+    let depth = undo_depth(&state);
+    let refused = add(&state, &path);
+    assert!(!refused.success);
+    assert!(
+        refused
+            .error
+            .as_deref()
+            .is_some_and(|s| s.contains("50000") && s.contains("closures")),
+        "{:?}",
+        refused.error
+    );
+    assert!(refused.import_receipt.is_none());
+    assert_eq!(undo_depth(&state), depth);
+    assert!(!state.has_unsaved_changes());
+    assert_unchanged(&state, &before, "over the closure limit");
+}

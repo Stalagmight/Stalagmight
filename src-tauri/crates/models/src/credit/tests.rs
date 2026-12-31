@@ -787,3 +787,28 @@ fn an_edit_takes_the_first_max_entries_before_deduplicating() {
     );
     assert!(after.surveyors.is_empty(), "every kept person was removed");
 }
+
+#[test]
+fn interleaved_shared_teams_keep_first_spelling_and_multiplicity() {
+    let team = SurveyCredit {
+        surveyors: (0..MAX_PEOPLE_PER_CREDIT)
+            .map(|i| person(&format!("Diver {i}"), None))
+            .collect(),
+        ..Default::default()
+    };
+    let other = SurveyCredit {
+        surveyors: vec![person("DIVER 0", None), person("Extra", None)],
+        ..Default::default()
+    };
+    let credits = std::iter::repeat_n(&team, 25_000)
+        .chain([&other])
+        .chain(std::iter::repeat_n(&team, 25_000));
+    let summary = LineCreditSummary::from_credits(credits.clone());
+    assert_eq!(credit_counts(credits), [(&team, 50_000), (&other, 1)]);
+    assert_eq!(summary.shot_count, 50_001);
+    assert_eq!(summary.surveyors.len(), 513);
+    assert_eq!(summary.surveyors[0].person.name, "Diver 0");
+    assert_eq!(summary.surveyors[0].shots, 50_001);
+    assert!(summary.surveyors[1..512].iter().all(|p| p.shots == 50_000));
+    assert_eq!(summary.surveyors[512].shots, 1);
+}

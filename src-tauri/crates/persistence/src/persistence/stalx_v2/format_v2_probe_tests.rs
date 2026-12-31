@@ -9,7 +9,7 @@ use super::{encode, probe_bytes, probe_path, sniff, Format, Mode};
 fn the_probe_rejects_empty_or_overlong_project_ids() {
     let probe = |id: &str| {
         let header = format!(
-            r#"{{"format":"stalx","version":2,"project":{{"name":"Cave","id":"{id}"}},"end":true}}"#
+            r#"{{"format":"stalx","version":2,"project":{{"name":"Cave","created":"2025-01-01T00:00:00Z","modified":"2025-01-01T00:00:00Z","id":"{id}"}},"end":true}}"#
         );
         probe_bytes(header.as_bytes()).project
     };
@@ -442,4 +442,53 @@ fn malformed_undo_modes_invalidate_the_header_but_future_tokens_keep_the_link() 
     assert_eq!(link.project_id, "p");
     assert_eq!(link.undo_mode, Some(crate::models::UndoMode::Disabled));
     assert_eq!(link.undo_mode_raw.as_deref(), Some("future"));
+}
+
+#[test]
+fn malformed_summary_cannot_supply_default_counts() {
+    let valid = r#"{"name":"Cave","lines":1,"stations":2,"shots":1}"#;
+    assert_eq!(super::Summary::read(valid).unwrap().shots, 1);
+    for text in [
+        "{}".into(),
+        valid.replace(r#","shots":1"#, ""),
+        valid.replace(r#""shots":1"#, r#""shots":"1""#),
+        valid.replace(r#""name":"Cave""#, r#""name":42"#),
+        valid.replace('}', r#","center":[7]}"#),
+        valid.replace('}', r#","length":null}"#),
+        format!("{valid} garbage"),
+    ] {
+        assert!(super::Summary::read(&text).is_none());
+    }
+}
+
+#[test]
+fn a_malformed_project_discards_the_whole_header() {
+    let (project, extras) = generate(7, SMALL);
+    let text = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
+    for invalid in [
+        r#"{"name":"a"}"#,
+        r#"{"name":"a","name":"b"}"#,
+        "null",
+        r#"{"name":1}"#,
+        r#"{"name":"Cave","created":"2025-01-01T00:00:00Z","modified":"2025-01-01T00:00:00Z","location":2}"#,
+    ] {
+        let mut bad = text.clone();
+        let start = bad.find(r#""project":{"#).unwrap() + 10;
+        let end = start + bad[start..].find('}').unwrap() + 1;
+        bad.replace_range(start..end, invalid);
+        let header = probe_bytes(bad.as_bytes());
+        assert!(!header.complete && header.project.is_none() && header.summary.is_none());
+    }
+}
+
+#[test]
+fn malformed_version_tokens_are_never_recognized_as_valid_versions() {
+    for version in ["+3", "03", "02", "2abc", "3e0", "2.0", "3 x"] {
+        let text = format!(r#"{{"format":"stalx","version":{version},"end":true}}"#);
+        assert_eq!(sniff(text.as_bytes()), Format::Unknown);
+        assert!(matches!(
+            super::decode(text.as_bytes(), &super::DecodeOptions::default()),
+            Err(super::DecodeError::UnsupportedVersion { .. })
+        ));
+    }
 }

@@ -625,3 +625,110 @@ fn kept_upgrade_caps_notice_bytes_for_huge_line_names_and_refused_closures() {
         report.changes.closures_keep_both.len()
     );
 }
+
+#[test]
+fn preserved_keys_cannot_duplicate_known_or_other_preserved_keys() {
+    let (project, _) = generate(1, SMALL);
+    let entry = |key: &str| (key.to_owned(), RawJson::parse("1").unwrap());
+    for object in [
+        "the file",
+        "summary",
+        "project",
+        "settings",
+        "settings.validation",
+        "speleodb",
+        "local",
+        "local.speleodb",
+    ] {
+        let mut extras = Extras::default();
+        let data = &mut extras.preserved;
+        match object {
+            "the file" => data.top_body.push(entry("version")),
+            "summary" => data.summary.push(entry("shots")),
+            "project" => data.project.push(entry("name")),
+            "settings" => data.settings.push(entry("azimuth")),
+            "settings.validation" => data.validation.push(entry("pitch_diff_threshold")),
+            "speleodb" => data.speleodb.push(entry("endpoint")),
+            "local" => extras.local.preserved.push(entry("display")),
+            _ => extras.local.speleodb.preserved.push(entry("base")),
+        }
+        assert!(
+            matches!(encode(&project, &extras, Mode::Normal), Err(super::EncodeError::DuplicateKey { at, .. }) if at == object)
+        );
+    }
+    let mut extras = Extras::default();
+    extras.preserved.top_header.push(entry("extension"));
+    extras.preserved.top_body.push(entry("extension"));
+    assert!(matches!(
+        encode(&project, &extras, Mode::Normal),
+        Err(super::EncodeError::DuplicateKey { .. })
+    ));
+}
+
+#[test]
+fn streaming_record_member_cap_includes_known_keys_in_either_order() {
+    let (project, extras) = generate(2, SMALL);
+    let base = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
+    let keys = (0..10_099)
+        .map(|i| format!(r#""k{i}":0"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    for fields in [
+        format!(r#""comment":"x","external":"y",{keys}"#),
+        format!(r#"{keys},"comment":"x","external":"y""#),
+    ] {
+        let edited = base.replacen(
+            r#""stations":["#,
+            &format!(r#""stations":[[1234567,"test",{{{fields}}}],"#),
+            1,
+        );
+        assert!(matches!(
+            decode(edited.as_bytes(), &DecodeOptions::default()),
+            Err(DecodeError::TooComplex {
+                limit: super::Limit::Preserved,
+                max: 10_100
+            })
+        ));
+    }
+}
+
+#[test]
+fn feature_limits_apply_to_decoded_utf8_before_retention() {
+    let (project, extras) = generate(1, SMALL);
+    let base = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
+    for (name, valid) in [
+        ("x".repeat(1_000_000), false),
+        ("\\u0078".repeat(256), true),
+        ("\\u00e9".repeat(129), false),
+        ("\\u0078".repeat(500_000), false),
+    ] {
+        let text = base.replacen(r#""requires":[]"#, &format!(r#""requires":["{name}"]"#), 1);
+        let decoded = decode(text.as_bytes(), &DecodeOptions::default());
+        assert_eq!(decoded.is_ok(), valid);
+        assert_eq!(super::probe_bytes(text.as_bytes()).complete, valid);
+    }
+}
+
+#[test]
+fn the_closure_counter_and_section_colors_follow_the_format() {
+    let (project, extras) = super::format_v2_doc_tests::example();
+    let text = String::from_utf8(encode(&project, &extras, Mode::Normal).unwrap()).unwrap();
+    let zero = text.replacen(r#""closure":2"#, r#""closure":0"#, 1);
+    assert!(matches!(
+        decode(zero.as_bytes(), &DecodeOptions::default()),
+        Err(DecodeError::Invalid { .. })
+    ));
+    for (color, valid) in [
+        ("#aBc", true),
+        ("#123ABC", true),
+        ("#aaa0", false),
+        ("#zzf", false),
+        ("blue", false),
+    ] {
+        let changed = text.replacen(&project.sections[0].color, color, 1);
+        assert_eq!(
+            decode(changed.as_bytes(), &DecodeOptions::default()).is_ok(),
+            valid
+        );
+    }
+}

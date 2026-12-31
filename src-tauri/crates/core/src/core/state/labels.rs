@@ -679,6 +679,9 @@ fn credit_changes(
                 .count()
         }),
         CreditTargets::Shots { shots } => {
+            if shots.len() > super::command_credit::MAX_EXPLICIT_TARGETS {
+                return 0;
+            }
             let mut by_line: HashMap<LineId, HashMap<ShotId, Option<&SurveyCredit>>> =
                 HashMap::new();
             let mut seen = HashSet::with_capacity(shots.len());
@@ -1194,7 +1197,9 @@ pub(crate) fn referenced_lines(cmd: &Command, out: &mut HashSet<LineId>) {
         Command::EditShotCredit {
             targets: CreditTargets::Shots { shots },
             ..
-        } => out.extend(shots.iter().map(|(line_id, _)| *line_id)),
+        } if shots.len() <= super::command_credit::MAX_EXPLICIT_TARGETS => {
+            out.extend(shots.iter().map(|(line_id, _)| *line_id));
+        }
         Command::CreateCaveSection { line_ids, .. }
         | Command::MoveLinesToCaveSection { line_ids, .. } => out.extend(line_ids.iter().copied()),
         Command::MergeStations {
@@ -1295,7 +1300,9 @@ fn referenced_shots(cmd: &Command, out: &mut Vec<(LineId, ShotId)>) {
         Command::EditShotCredit {
             targets: CreditTargets::Shots { shots },
             ..
-        } => out.extend(shots.iter().copied()),
+        } if shots.len() <= super::command_credit::MAX_EXPLICIT_TARGETS => {
+            out.extend(shots.iter().copied());
+        }
         Command::MoveComment { source, target, .. } => {
             for holder in [source, target] {
                 if let CommentHolder::Shot { line_id, shot_id } = holder {

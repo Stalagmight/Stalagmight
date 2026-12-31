@@ -18,10 +18,16 @@ use crate::models::{LineId, SectionId, StationId, MAX_LINE_ID, MAX_SECTION_ID, M
 
 use super::decode::parse;
 use super::error::DecodeError;
-use super::types::{DecodeNote, DecodeOptions, Extras};
+use super::types::{
+    CountLimits, DecodeNote, DecodeOptions, Extras, Limit, Mode, MAX_V2_FILE_BYTES,
+};
+use super::EncodeError;
 
-/// The most repair passes before salvage gives up.
-const MAX_PASSES: usize = 64;
+mod ids;
+
+/// Bound repeated dependency changes across stages and the legacy upgrade.
+/// Each round processes an entire class of damage, independent of its size.
+const MAX_ROUNDS: usize = 32;
 
 /// One repair salvage made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,8 +58,9 @@ pub enum Repair {
         from: ClosureId,
         to: ClosureId,
     },
-    DroppedSection {
-        id: SectionId,
+    RenumberedSection {
+        from: SectionId,
+        to: SectionId,
     },
     /// An archived station (RS 3) whose id collides or is out of range was
     /// dropped: its name and comment are lost.
@@ -178,7 +185,7 @@ impl fmt::Display for Repair {
             Self::RenumberedLine { from, to } => write!(f, "a line {from} is now line {to}"),
             Self::DroppedLine { id } => write!(f, "dropped a second line {id}"),
             Self::RenumberedClosure { from, to } => write!(f, "a closure {from} is now {to}"),
-            Self::DroppedSection { id } => write!(f, "dropped Section {id}"),
+            Self::RenumberedSection { from, to } => write!(f, "Section {from} is now {to}"),
             Self::DroppedArchived { station, archived } => write!(
                 f,
                 "dropped archived station {archived} of station {station} (its name and comment \
@@ -276,6 +283,10 @@ pub struct SalvageReport {
 }
 
 pub(super) fn run(bytes: &[u8]) -> (Option<Project>, SalvageReport) {
+    run_with_cap(bytes, MAX_V2_FILE_BYTES as usize)
+}
+
+pub(super) fn run_with_cap(bytes: &[u8], byte_cap: usize) -> (Option<Project>, SalvageReport) {
     let mut report = SalvageReport::default();
     let doc = match parse(bytes, &DecodeOptions::default()) {
         Ok(doc) => doc,
@@ -315,34 +326,74 @@ pub(super) fn run(bytes: &[u8]) -> (Option<Project>, SalvageReport) {
     // A file an earlier build of version 2 wrote: its own damage is repaired
     // first, then the load-time upgrade runs (it settles what such a file
     // shows per line, RS 8.2), then whatever is left is repaired.
-    report.extras = Some(extras);
     report.notes = notes;
-    for _ in 0..MAX_PASSES {
-        let mut violations = project.validate();
-        if earlier {
-            violations.retain(|v| !super::upgrade::settles(v));
-            if violations.is_empty() {
+    let mut added_bytes = 0;
+    for _ in 0..MAX_ROUNDS {
+        let plan = Plan::of(&project, earlier);
+        if plan.stage == Stage::Done {
+            if earlier {
                 earlier = false;
-                // Salvage has no deadline, so the upgrade runs to its end.
-                report.upgrade = super::upgrade::run(&mut project, &|| Ok(())).ok();
+                match super::upgrade::run(&mut project, &|| Ok(())) {
+                    Ok(upgrade) => report.upgrade = Some(upgrade),
+                    Err(error) => {
+                        report.error = Some(error);
+                        break;
+                    }
+                }
                 continue;
             }
-        }
-        if violations.is_empty() {
+            // Canonical spelling, generated records and upgrade metadata all
+            // contribute to the output limits, even for a tiny input.
+            let writable = super::ValidatedProject::validate(&project)
+                .map_err(|violations| EncodeError::Invalid { violations })
+                .and_then(|validated| {
+                    super::encode_validated_with_cap(validated, &extras, Mode::Normal, byte_cap)
+                });
+            if let Err(error) = writable {
+                report.error = Some(output_error(error));
+                break;
+            }
+            report.extras = Some(extras);
             return (Some(project), report);
         }
         let before = report.repairs.len();
-        repair_pass(&mut project, &violations, &mut report.repairs);
+        if let Err(error) = plan.apply(
+            &mut project,
+            &mut report.repairs,
+            &mut added_bytes,
+            byte_cap,
+        ) {
+            report.error = Some(error);
+            break;
+        }
         if report.repairs.len() == before {
-            report.remaining = violations;
-            return (None, report);
+            break;
         }
     }
-    report.remaining = project.validate();
-    if report.remaining.is_empty() {
-        (Some(project), report)
-    } else {
-        (None, report)
+    report.extras = Some(extras);
+    if report.error.is_none() {
+        report.remaining = project.validate();
+        if report.remaining.is_empty() {
+            report.error = Some(DecodeError::BadValue {
+                at: "salvage".into(),
+                message: "repair budget exhausted".into(),
+            });
+        }
+    }
+    (None, report)
+}
+
+fn output_error(error: EncodeError) -> DecodeError {
+    match error {
+        EncodeError::TooComplex { limit, max } => DecodeError::TooComplex { limit, max },
+        EncodeError::TooLarge { size, cap } => DecodeError::TooLarge {
+            size: size as u64,
+            max: cap as u64,
+        },
+        other => DecodeError::BadValue {
+            at: "the repaired survey".into(),
+            message: other.to_string(),
+        },
     }
 }
 
@@ -384,7 +435,22 @@ fn unname_repeats(
 }
 
 /// The repair stage a violation belongs to.
-fn stage(v: &Violation) -> u8 {
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Ids,
+    Uuids,
+    Restore,
+    References,
+    Native,
+    Repeats,
+    Forest,
+    Anchors,
+    Metadata,
+    #[default]
+    Done,
+}
+
+fn stage(v: &Violation) -> Stage {
     match v {
         Violation::StationKeyMismatch { .. }
         | Violation::IdOutOfRange { .. }
@@ -392,35 +458,34 @@ fn stage(v: &Violation) -> u8 {
         | Violation::ArchivedIdOutOfRange { .. }
         | Violation::DuplicateLineId { .. }
         | Violation::DuplicateClosureId { .. }
-        | Violation::DuplicateSectionId { .. }
-        | Violation::InvalidShotUuid { .. }
-        | Violation::DuplicateShotUuid { .. } => 0,
-        Violation::DanglingLineStart { .. }
-        | Violation::DanglingShotTarget { .. }
-        | Violation::DanglingDatumStation { .. }
+        | Violation::DuplicateSectionId { .. } => Stage::Ids,
+        Violation::InvalidShotUuid { .. } | Violation::DuplicateShotUuid { .. } => Stage::Uuids,
+        Violation::DanglingLineStart { .. } | Violation::DanglingShotTarget { .. } => {
+            Stage::Restore
+        }
+        Violation::DanglingDatumStation { .. }
         | Violation::DanglingPlacementStation { .. }
         | Violation::DanglingClosureEnd { .. }
         | Violation::StaleDatumVia { .. }
         | Violation::StaleClosureVia { .. }
         | Violation::StaleArchivedLine { .. }
         | Violation::LineNamedTwice { .. }
-        | Violation::NoNativeLine { .. }
         | Violation::DanglingArchivedOwner { .. }
         | Violation::ArchivedUnderHistory { .. }
         | Violation::ArchivedOwnerCycle { .. }
         | Violation::ArchivedOwnerOutOfOrder { .. }
         | Violation::HandMoveOffLine { .. }
-        | Violation::DanglingSection { .. } => 1,
-        Violation::RepeatedStationInChain { .. }
-        | Violation::OrphanStation { .. }
-        | Violation::Cycle { .. } => 2,
+        | Violation::DanglingSection { .. } => Stage::References,
+        Violation::NoNativeLine { .. } => Stage::Native,
+        Violation::RepeatedStationInChain { .. } => Stage::Repeats,
+        Violation::OrphanStation { .. } | Violation::Cycle { .. } => Stage::Forest,
         Violation::UnanchoredComponent { .. }
         | Violation::ExtraPlacement { .. }
         | Violation::PlacementInDatumComponent { .. }
         | Violation::ClosureSelfLoop { .. }
         | Violation::ClosureAcrossUnplacedPieces { .. }
         | Violation::StationArchivedTwice { .. }
-        | Violation::ClosureArchiveCycle { .. } => 3,
+        | Violation::ClosureArchiveCycle { .. } => Stage::Anchors,
         Violation::DuplicateStationName { .. }
         | Violation::DuplicateSectionName { .. }
         | Violation::CounterNotAbove { .. }
@@ -432,282 +497,115 @@ fn stage(v: &Violation) -> u8 {
         | Violation::TooManyCreditPeople { .. }
         | Violation::OversizedCreditPerson { .. }
         | Violation::InvalidProjectId { .. }
-        | Violation::InvalidSectionColor { .. } => 4,
+        | Violation::InvalidSectionColor { .. } => Stage::Metadata,
     }
 }
 
-/// Fresh ids and lookups for one pass, computed once so a pass stays linear
-/// however many violations it repairs.
-struct Pass {
-    next_station: StationId,
-    next_closure: ClosureId,
-    next_line: LineId,
-    archived: BTreeSet<StationId>,
-    uuids: HashSet<String>,
-    /// Positions of each line id in the line list.
-    positions: HashMap<LineId, Vec<usize>>,
-}
-
-impl Pass {
-    fn of(p: &Project) -> Self {
-        let mut positions: HashMap<LineId, Vec<usize>> = HashMap::new();
-        for (i, line) in p.lines().iter().enumerate() {
-            positions.entry(line.id).or_default().push(i);
-        }
-        Self {
-            next_station: fresh_station_id(p),
-            next_closure: fresh_closure_id(p),
-            next_line: p
-                .lines()
-                .iter()
-                .filter(|l| l.id <= MAX_LINE_ID)
-                .map(|l| l.id.saturating_add(1))
-                .chain(
-                    (p.counters.next_line_id <= MAX_LINE_ID + 1).then_some(p.counters.next_line_id),
-                )
-                .max()
-                .unwrap_or(0),
-            archived: p
-                .stations
-                .values()
-                .flat_map(|s| s.archived.iter().map(|r| r.id))
-                .collect(),
-            uuids: p
-                .lines()
-                .iter()
-                .flat_map(|l| l.shots.iter().map(|s| s.uuid.clone()))
-                .collect(),
-            positions,
-        }
-    }
-
-    fn station(&mut self, p: &mut Project, name: String) -> StationId {
-        let id = self.next_station;
-        self.next_station = id.saturating_add(1);
-        p.stations.insert(id, Station::new(id, name));
-        p.observe_station_id(id);
-        id
-    }
-
-    fn closure(&mut self, p: &mut Project) -> ClosureId {
-        let id = self.next_closure;
-        self.next_closure = id.saturating_add(1);
-        p.counters.next_closure_id = p.counters.next_closure_id.max(self.next_closure);
-        id
-    }
-
-    fn uuid(&mut self) -> String {
-        loop {
-            let uuid = uuid::Uuid::new_v4().to_string();
-            if self.uuids.insert(uuid.clone()) {
-                return uuid;
-            }
-        }
-    }
-
-    /// The `nth` position of line `id` (0: the first).
-    fn position(&self, id: LineId, nth: usize) -> Option<usize> {
-        self.positions.get(&id).and_then(|v| v.get(nth)).copied()
-    }
-}
-
-/// Edits to the line list, applied together at the end of a pass.
+/// Keep only edits for the earliest pending stage. The diagnostic display
+/// limit never truncates the set of records to repair.
 #[derive(Default)]
-struct LineEdits {
-    uuids: Vec<(usize, usize, String)>,
-    /// (position, chain index, station)
-    slots: Vec<(usize, usize, StationId)>,
-    renumber: Vec<(usize, LineId)>,
-    drop: BTreeSet<usize>,
-    clear_section: Vec<usize>,
+struct Plan {
+    stage: Stage,
+    uuids: BTreeSet<(LineId, usize)>,
+    slots: Vec<(LineId, usize, StationId)>,
+    drop_stations: Vec<StationId>,
+    drop_datums: HashSet<usize>,
+    drop_placements: HashSet<usize>,
+    drop_closures: HashSet<ClosureId>,
+    place: Vec<StationId>,
+    clear_section: HashMap<LineId, SectionId>,
+    owners: BTreeMap<StationId, HashSet<StationId>>,
+    named_twice: BTreeMap<StationId, HashSet<(StationId, LineId)>>,
+    stale: bool,
+    normalise: bool,
+    letter: bool,
+    sections: bool,
+    clear_project_id: bool,
+    counters: Vec<(CounterKind, bool)>,
 }
 
-fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repair>) {
-    let Some(first) = violations.iter().map(stage).min() else {
-        return;
-    };
-    let mut pass = Pass::of(p);
-    let mut edits = LineEdits::default();
-    let mut remap: BTreeMap<StationId, StationId> = BTreeMap::new();
-    let mut drop_datums = BTreeSet::new();
-    let mut drop_placements = BTreeSet::new();
-    let mut drop_closures = BTreeSet::new();
-    let mut stale = false;
-    let (mut normalised, mut restored, mut lettered) = (false, false, false);
-    // Within a pass, act on each line at most once for chain repairs (later
-    // violations about it are re-checked next pass).
-    let mut touched_lines = BTreeSet::new();
-    let mut owners: BTreeMap<StationId, HashSet<StationId>> = BTreeMap::new();
-    // A3 repeats per station, `(record, line)`: settled after the loop in one
-    // walk of each station's records (RS-FX9).
-    let mut named_twice: BTreeMap<StationId, HashSet<(StationId, LineId)>> = BTreeMap::new();
-    for v in violations.iter().filter(|v| stage(v) == first) {
+impl Plan {
+    fn of(p: &Project, earlier: bool) -> Self {
+        let mut plan = Self::default();
+        p.visit_violations(None, |v| {
+            if earlier && super::upgrade::settles(&v) {
+                return true;
+            }
+            let next = stage(&v);
+            if next < plan.stage {
+                plan = Self {
+                    stage: next,
+                    ..Self::default()
+                };
+            }
+            if next == plan.stage {
+                plan.note(v);
+            }
+            // Id repair walks the physical records directly.
+            plan.stage != Stage::Ids
+        });
+        plan
+    }
+
+    fn note(&mut self, v: Violation) {
         match v {
-            Violation::StationKeyMismatch { key, id } => {
-                if let Some(station) = p.stations.get_mut(key) {
-                    station.id = *key;
-                    repairs.push(Repair::RenumberedStation {
-                        from: *id,
-                        to: *key,
-                    });
-                }
-            }
-            Violation::IdOutOfRange { kind, id } => match kind {
-                CounterKind::Station => {
-                    if let Ok(from) = StationId::try_from(*id) {
-                        if let std::collections::btree_map::Entry::Vacant(slot) = remap.entry(from)
-                        {
-                            let to = pass.next_station;
-                            pass.next_station = to.saturating_add(1);
-                            slot.insert(to);
-                            repairs.push(Repair::RenumberedStation { from, to });
-                        }
-                    }
-                }
-                CounterKind::Line => {
-                    if let Ok(from) = LineId::try_from(*id) {
-                        for position in pass.positions.get(&from).cloned().unwrap_or_default() {
-                            renumber_line(&mut pass, &mut edits, position, from, repairs);
-                        }
-                    }
-                }
-                CounterKind::Section => {
-                    if let Ok(section) = SectionId::try_from(*id) {
-                        p.sections.retain(|s| s.id != section);
-                        for (position, line) in p.lines().iter().enumerate() {
-                            if line.section_id == Some(section) {
-                                edits.clear_section.push(position);
-                            }
-                        }
-                        repairs.push(Repair::DroppedSection { id: section });
-                    }
-                }
-                CounterKind::Closure => {
-                    // Past the format's integer bound: no counter above it
-                    // can be written, so the closure goes.
-                    let before = p.closures.len();
-                    p.closures.retain(|c| c.id != *id);
-                    if p.closures.len() < before {
-                        repairs.push(Repair::DroppedClosure { id: *id });
-                    }
-                }
-            },
-            Violation::ArchivedIdCollision { station, archived }
-            | Violation::ArchivedIdOutOfRange { station, archived } => {
-                if let Some(s) = p.stations.get_mut(station) {
-                    // The records under it move up to its owner (A6).
-                    if s.take_record(*archived).is_some() {
-                        repairs.push(Repair::DroppedArchived {
-                            station: *station,
-                            archived: *archived,
-                        });
-                    }
-                }
-            }
-            Violation::DuplicateLineId { line } => {
-                if touched_lines.insert(*line) {
-                    if let Some(position) = pass.position(*line, 1) {
-                        renumber_line(&mut pass, &mut edits, position, *line, repairs);
-                    }
-                }
-            }
-            Violation::DuplicateClosureId { closure } => {
-                let next = pass.closure(p);
-                if let Some(c) = p.closures.iter_mut().filter(|c| c.id == *closure).nth(1) {
-                    c.id = next;
-                    repairs.push(Repair::RenumberedClosure {
-                        from: *closure,
-                        to: next,
-                    });
-                }
-            }
-            Violation::DuplicateSectionId { section } => {
-                if let Some(i) = p
-                    .sections
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.id == *section)
-                    .nth(1)
-                    .map(|(i, _)| i)
-                {
-                    p.sections.remove(i);
-                    repairs.push(Repair::DroppedSection { id: *section });
-                }
-            }
             Violation::InvalidShotUuid { line, index, .. }
             | Violation::DuplicateShotUuid {
                 second: (line, index),
                 ..
             } => {
-                if let Some(position) = pass.position(*line, 0) {
-                    let uuid = pass.uuid();
-                    edits.uuids.push((position, *index, uuid.clone()));
-                    repairs.push(Repair::ReMintedShotUuid {
-                        line: *line,
-                        index: *index,
-                        uuid,
-                    });
-                }
+                self.uuids.insert((line, index));
             }
-            Violation::DanglingLineStart { line, station } => {
-                restore_chain_station(p, &mut pass, &mut edits, (*line, 0), *station, repairs);
-            }
+            Violation::DanglingLineStart { line, station } => self.slots.push((line, 0, station)),
             Violation::DanglingShotTarget {
                 line,
                 index,
                 station,
-            } => {
-                restore_chain_station(
-                    p,
-                    &mut pass,
-                    &mut edits,
-                    (*line, index + 1),
-                    *station,
-                    repairs,
-                );
             }
+            | Violation::Cycle {
+                line,
+                index,
+                to: station,
+                ..
+            } => self.slots.push((line, index + 1, station)),
+            Violation::RepeatedStationInChain {
+                line,
+                station,
+                second,
+                ..
+            } => self.slots.push((line, second, station)),
+            Violation::OrphanStation { station } => self.drop_stations.push(station),
             Violation::DanglingDatumStation { datum, .. } => {
-                drop_datums.insert(*datum);
+                self.drop_datums.insert(datum);
             }
             Violation::DanglingPlacementStation { placement, .. }
             | Violation::ExtraPlacement { placement, .. }
             | Violation::PlacementInDatumComponent { placement, .. } => {
-                drop_placements.insert(*placement);
+                self.drop_placements.insert(placement);
             }
             Violation::DanglingClosureEnd { closure, .. }
             | Violation::ClosureSelfLoop { closure, .. }
             | Violation::ClosureAcrossUnplacedPieces { closure, .. } => {
-                drop_closures.insert(*closure);
+                self.drop_closures.insert(closure);
             }
             Violation::StationArchivedTwice { .. } | Violation::ClosureArchiveCycle { .. } => {
-                if !normalised {
-                    normalised = true;
-                    for id in p.normalise_closure_archives() {
-                        repairs.push(Repair::UnarchivedClosure { id });
-                    }
-                }
+                self.normalise = true;
             }
             Violation::StaleDatumVia { .. }
             | Violation::StaleClosureVia { .. }
             | Violation::StaleArchivedLine { .. }
-            | Violation::HandMoveOffLine { .. } => stale = true,
-            // A3: the later record naming a line no longer names it
-            // (applied after the loop, one walk per station: K records
-            // naming one line are K - 1 repeats, and a walk per repeat cost
-            // K squared).
+            | Violation::HandMoveOffLine { .. } => self.stale = true,
             Violation::LineNamedTwice {
                 station,
                 line,
                 second,
                 ..
             } => {
-                named_twice
-                    .entry(*station)
+                self.named_twice
+                    .entry(station)
                     .or_default()
-                    .insert((*second, *line));
+                    .insert((second, line));
             }
-            // A6: the record goes directly under the station's identity
-            // (applied after the loop, one walk per station).
             Violation::DanglingArchivedOwner {
                 station, archived, ..
             }
@@ -718,107 +616,51 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
             | Violation::ArchivedOwnerOutOfOrder {
                 station, archived, ..
             } => {
-                owners.entry(*station).or_default().insert(*archived);
-            }
-            // A4: the station takes back the identity of the record naming
-            // its lines (RS 4.3, rule K when several do), once per pass for
-            // every such station.
-            Violation::NoNativeLine { .. } => {
-                if !restored {
-                    restored = true;
-                    for r in p.restore_archived_identities() {
-                        repairs.push(Repair::RestoredArchived {
-                            from: r.old,
-                            to: r.new,
-                        });
-                    }
-                }
+                self.owners.entry(station).or_default().insert(archived);
             }
             Violation::DanglingSection { line, section } => {
-                if let Some(position) = pass.position(*line, 0) {
-                    edits.clear_section.push(position);
-                    repairs.push(Repair::ClearedSection {
-                        line: *line,
-                        section: *section,
+                self.clear_section.insert(line, section);
+            }
+            Violation::UnanchoredComponent { lowest_station } => self.place.push(lowest_station),
+            Violation::DuplicateStationName { .. } => self.letter = true,
+            Violation::DuplicateSectionName { .. } | Violation::InvalidSectionColor { .. } => {
+                self.sections = true;
+            }
+            Violation::CounterNotAbove { counter, .. } => self.counters.push((counter, true)),
+            Violation::CounterOutOfRange { counter, .. } => self.counters.push((counter, false)),
+            Violation::InvalidProjectId { .. } => self.clear_project_id = true,
+            // Whole-stage repairs and violations for which no value can be inferred.
+            _ => {}
+        }
+    }
+
+    fn apply(
+        self,
+        p: &mut Project,
+        repairs: &mut Vec<Repair>,
+        added: &mut usize,
+        cap: usize,
+    ) -> Result<(), DecodeError> {
+        match self.stage {
+            Stage::Ids => ids::repair(p, repairs),
+            Stage::Uuids => remint(p, &self.uuids, repairs),
+            Stage::Native => {
+                for r in p.restore_archived_identities() {
+                    repairs.push(Repair::RestoredArchived {
+                        from: r.old,
+                        to: r.new,
                     });
                 }
             }
-            Violation::RepeatedStationInChain {
-                line,
-                station,
-                second,
-                ..
-            } => {
-                if touched_lines.insert(*line) {
-                    if let Some(position) = pass.position(*line, 0) {
-                        let name = p
-                            .shown_name(*station)
-                            .map_or_else(|| station.to_string(), str::to_string);
-                        let to = pass.station(p, name);
-                        edits.slots.push((position, *second, to));
-                        repairs.push(Repair::ReplacedChainStation {
-                            line: *line,
-                            index: *second,
-                            from: *station,
-                            to,
-                        });
-                    }
+            Stage::Restore | Stage::Repeats | Stage::Forest => {
+                for id in self.drop_stations {
+                    p.stations.remove(&id);
+                    repairs.push(Repair::DroppedStation { id });
                 }
+                repair_slots(p, self.stage, self.slots, repairs, added, cap)?;
             }
-            Violation::OrphanStation { station } => {
-                p.stations.remove(station);
-                repairs.push(Repair::DroppedStation { id: *station });
-            }
-            Violation::Cycle {
-                line, index, to, ..
-            } => {
-                if touched_lines.insert(*line) {
-                    if let Some(position) = pass.position(*line, 0) {
-                        let name = p
-                            .shown_name(*to)
-                            .map_or_else(|| to.to_string(), str::to_string);
-                        let new_station = pass.station(p, name);
-                        edits.slots.push((position, index + 1, new_station));
-                        let closure = pass.closure(p);
-                        p.closures.push(LoopClosure {
-                            id: closure,
-                            a: new_station,
-                            a_via: Some(*line),
-                            b: *to,
-                            b_via: None,
-                            strategy: ClosureStrategy::Batch,
-                            // The new end shows the old one (RS 5.1), as
-                            // the shot did: nothing a line shows changes.
-                            archived: Some(ClosureEnd::A),
-                        });
-                        repairs.push(Repair::BrokeCycle {
-                            line: *line,
-                            index: *index,
-                            station: *to,
-                            new_station,
-                            closure,
-                        });
-                    }
-                }
-            }
-            Violation::UnanchoredComponent { lowest_station } => {
-                p.placements.push(Placement {
-                    station: *lowest_station,
-                    x: 0.0,
-                    y: 0.0,
-                });
-                repairs.push(Repair::AddedPlacement {
-                    station: *lowest_station,
-                });
-            }
-            Violation::DuplicateStationName { .. } => {
-                // Rule L, once per pass for every collision: of the
-                // identities sharing a name on a line, the ones shown on
-                // fewer lines take a letter free on every line they are
-                // shown on (never the junction shown on more lines); a tie
-                // keeps the lowest Station ID.
-                if !lettered {
-                    lettered = true;
+            Stage::Metadata => {
+                if self.letter {
                     for l in p.letter_collisions_with(BTreeSet::new) {
                         repairs.push(Repair::RenamedStation {
                             id: l.station,
@@ -826,146 +668,291 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
                         });
                     }
                 }
+                if self.sections {
+                    fix_sections(p, repairs);
+                }
+                if self.clear_project_id {
+                    p.id = None;
+                    repairs.push(Repair::ClearedProjectId);
+                }
+                for (counter, raise) in self.counters {
+                    if raise {
+                        raise_counter(p, counter, repairs);
+                    } else {
+                        lower_counter(p, counter, repairs);
+                    }
+                }
             }
-            Violation::DuplicateSectionName { name, second, .. } => {
-                rename_section(p, *second, name, repairs);
-            }
-            Violation::CounterNotAbove { counter, .. } => raise_counter(p, *counter, repairs),
-            Violation::CounterOutOfRange { counter, .. } => lower_counter(p, *counter, repairs),
-            // Splitting a line is not a repair: such a file stays refused.
-            Violation::TooManyShots { .. } => {}
-            // No JSON number is non-finite; nothing to repair.
-            Violation::NonFinite { .. } => {}
-            // A distance or coordinate past its bound is not guessed at:
-            // such a file stays refused.
-            Violation::OutOfBounds { .. }
-            | Violation::ExpandedCreditLimit(_)
-            | Violation::TooManyCreditPeople { .. }
-            | Violation::OversizedCreditPerson { .. } => {}
-            Violation::InvalidProjectId { .. } => {
-                p.id = None;
-                repairs.push(Repair::ClearedProjectId);
-            }
-            Violation::InvalidSectionColor { section, .. } => {
-                if let Some(sec) = p.sections.iter_mut().find(|s| s.id == *section) {
-                    let palette = crate::models::SECTION_PALETTE;
-                    sec.color = palette[*section as usize % palette.len()].to_string();
-                    repairs.push(Repair::ReplacedSectionColor { section: *section });
+            Stage::References | Stage::Anchors => self.attachments(p, repairs),
+            Stage::Done => {}
+        }
+        Ok(())
+    }
+
+    fn attachments(self, p: &mut Project, repairs: &mut Vec<Repair>) {
+        for (station, repeats) in self.named_twice {
+            unname_repeats(p, station, &repeats, repairs);
+        }
+        for (station, ids) in self.owners {
+            if let Some(s) = p.stations.get_mut(&station) {
+                for record in &mut s.archived {
+                    if ids.contains(&record.id) && record.into.take().is_some() {
+                        repairs.push(Repair::ArchivedOwnerCleared {
+                            station,
+                            archived: record.id,
+                        });
+                    }
                 }
             }
         }
-    }
-    if !edits.renumber.is_empty() {
-        p.counters.next_line_id = pass.next_line;
-    }
-    apply_line_edits(p, edits);
-    if !remap.is_empty() {
-        remap_stations(p, &remap);
-    }
-    for (station, repeats) in named_twice {
-        unname_repeats(p, station, &repeats, repairs);
-    }
-    for (station, ids) in owners {
-        if let Some(s) = p.stations.get_mut(&station) {
-            for record in &mut s.archived {
-                if ids.contains(&record.id) && record.into.take().is_some() {
-                    repairs.push(Repair::ArchivedOwnerCleared {
-                        station,
-                        archived: record.id,
+        if !self.clear_section.is_empty() {
+            for line in p.lines_mut() {
+                if let Some(&section) = self.clear_section.get(&line.id) {
+                    line.section_id = None;
+                    repairs.push(Repair::ClearedSection {
+                        line: line.id,
+                        section,
                     });
                 }
             }
         }
-    }
-    if stale {
-        let dropped = p.drop_stale_attachments();
-        repairs.push(Repair::ClearedAttachments {
-            vias: dropped.datum_vias.len()
-                + dropped.closure_vias.len()
-                + dropped.archived_lines.len(),
-            hand_moves: dropped.hand_moves.len(),
+        if self.stale {
+            clear_stale(p, repairs);
+        }
+        retain_indexed(&mut p.datums, &self.drop_datums, |d| {
+            repairs.push(Repair::DroppedDatum { station: d.station });
         });
-        // A record that lost its last line is history now: say so per
-        // record, as a dropped one is said. One walk of each station's
-        // records, not one per record cleared.
-        let mut cleared: BTreeMap<StationId, BTreeSet<StationId>> = BTreeMap::new();
-        for &(station, record, _) in &dropped.archived_lines {
-            cleared.entry(station).or_default().insert(record);
-        }
-        for (station, records) in cleared {
-            let Some(s) = p.stations.get(&station) else {
-                continue;
-            };
-            let emptied: BTreeSet<StationId> = s
-                .archived
-                .iter()
-                .filter(|r| r.lines.is_empty() && records.contains(&r.id))
-                .map(|r| r.id)
-                .collect();
-            for archived in emptied {
-                repairs.push(Repair::ArchivedBecameHistory { station, archived });
-            }
-        }
-    }
-    for index in drop_datums.into_iter().rev() {
-        if index < p.datums.len() {
-            let datum = p.datums.remove(index);
-            repairs.push(Repair::DroppedDatum {
-                station: datum.station,
+        retain_indexed(&mut p.placements, &self.drop_placements, |a| {
+            repairs.push(Repair::DroppedPlacement { station: a.station });
+        });
+        for station in self.place {
+            p.placements.push(Placement {
+                station,
+                x: 0.0,
+                y: 0.0,
             });
+            repairs.push(Repair::AddedPlacement { station });
         }
-    }
-    for index in drop_placements.into_iter().rev() {
-        if index < p.placements.len() {
-            let placement = p.placements.remove(index);
-            repairs.push(Repair::DroppedPlacement {
-                station: placement.station,
-            });
-        }
-    }
-    if !drop_closures.is_empty() {
         p.closures.retain(|c| {
-            if drop_closures.contains(&c.id) {
+            if self.drop_closures.contains(&c.id) {
                 repairs.push(Repair::DroppedClosure { id: c.id });
                 false
             } else {
                 true
             }
         });
-    }
-}
-
-fn apply_line_edits(p: &mut Project, edits: LineEdits) {
-    let lines = p.lines_mut();
-    for (position, index, uuid) in edits.uuids {
-        if let Some(shot) = lines.get_mut(position).and_then(|l| l.shots.get_mut(index)) {
-            shot.uuid = uuid;
-        }
-    }
-    for (position, index, station) in edits.slots {
-        if let Some(line) = lines.get_mut(position) {
-            if index == 0 {
-                line.start = station;
-            } else if let Some(shot) = line.shots.get_mut(index - 1) {
-                shot.to = station;
+        if self.normalise {
+            for id in p.normalise_closure_archives() {
+                repairs.push(Repair::UnarchivedClosure { id });
             }
         }
     }
-    for (position, id) in edits.renumber {
-        if let Some(line) = lines.get_mut(position) {
-            line.id = id;
-            line.assign_session_shot_ids();
+}
+
+fn retain_indexed<T>(values: &mut Vec<T>, drop: &HashSet<usize>, mut report: impl FnMut(&T)) {
+    if !drop.is_empty() {
+        let mut index = 0;
+        values.retain(|v| {
+            let removed = drop.contains(&index);
+            index += 1;
+            if removed {
+                report(v);
+            }
+            !removed
+        });
+    }
+}
+
+fn clear_stale(p: &mut Project, repairs: &mut Vec<Repair>) {
+    let dropped = p.drop_stale_attachments();
+    repairs.push(Repair::ClearedAttachments {
+        vias: dropped.datum_vias.len() + dropped.closure_vias.len() + dropped.archived_lines.len(),
+        hand_moves: dropped.hand_moves.len(),
+    });
+    // A record that lost its last line is history now: say so per
+    // record, as a dropped one is said. One walk of each station's
+    // records, not one per record cleared.
+    let mut cleared: BTreeMap<StationId, BTreeSet<StationId>> = BTreeMap::new();
+    for &(station, record, _) in &dropped.archived_lines {
+        cleared.entry(station).or_default().insert(record);
+    }
+    for (station, records) in cleared {
+        let Some(s) = p.stations.get(&station) else {
+            continue;
+        };
+        let emptied: BTreeSet<StationId> = s
+            .archived
+            .iter()
+            .filter(|r| r.lines.is_empty() && records.contains(&r.id))
+            .map(|r| r.id)
+            .collect();
+        for archived in emptied {
+            repairs.push(Repair::ArchivedBecameHistory { station, archived });
         }
     }
-    for position in edits.clear_section {
-        if let Some(line) = lines.get_mut(position) {
-            line.section_id = None;
+}
+
+fn remint(p: &mut Project, targets: &BTreeSet<(LineId, usize)>, repairs: &mut Vec<Repair>) {
+    let mut used: HashSet<_> = p
+        .lines()
+        .iter()
+        .flat_map(|l| l.shots.iter().map(|s| s.uuid.clone()))
+        .collect();
+    for line in p.lines_mut() {
+        for (index, shot) in line.shots.iter_mut().enumerate() {
+            if targets.contains(&(line.id, index)) {
+                let uuid = loop {
+                    let uuid = uuid::Uuid::new_v4().to_string();
+                    if used.insert(uuid.clone()) {
+                        break uuid;
+                    }
+                };
+                shot.uuid.clone_from(&uuid);
+                repairs.push(Repair::ReMintedShotUuid {
+                    line: line.id,
+                    index,
+                    uuid,
+                });
+            }
         }
     }
-    for position in edits.drop.into_iter().rev() {
-        if position < lines.len() {
-            lines.remove(position);
+}
+
+fn repair_slots(
+    p: &mut Project,
+    stage: Stage,
+    slots: Vec<(LineId, usize, StationId)>,
+    repairs: &mut Vec<Repair>,
+    added: &mut usize,
+    cap: usize,
+) -> Result<(), DecodeError> {
+    if slots.is_empty() {
+        return Ok(());
+    }
+    let limits = CountLimits::default();
+    if stage == Stage::Forest && slots.len() + p.closures.len() > limits.closures {
+        return Err(DecodeError::TooComplex {
+            limit: Limit::Closures,
+            max: limits.closures,
+        });
+    }
+    let archived: HashSet<_> = p
+        .stations
+        .values()
+        .flat_map(|s| s.archived.iter().map(|r| r.id))
+        .collect();
+    let mut stations = ids::station_ids(p);
+    let mut closures = ids::closure_ids(p);
+    let shown = p.shown_index();
+    let positions: HashMap<_, _> = p
+        .lines()
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (l.id, i))
+        .collect();
+    for (line, index, from) in slots {
+        if stage == Stage::Restore && p.stations.contains_key(&from) {
+            continue;
         }
+        if p.stations.len() >= limits.stations {
+            return Err(DecodeError::TooComplex {
+                limit: Limit::Stations,
+                max: limits.stations,
+            });
+        }
+        if stage == Stage::Restore && from < MAX_STATION_ID && !archived.contains(&from) {
+            p.stations
+                .insert(from, Station::new(from, from.to_string()));
+            p.observe_station_id(from);
+            repairs.push(Repair::CreatedStation { id: from });
+            continue;
+        }
+        let Some(to) = stations.next() else { break };
+        let name = match p.stations.get(&shown.shown(from)) {
+            Some(s) => {
+                // Refuse before duplicating a large name across many new stations.
+                *added = added.saturating_add(s.name.len());
+                if *added > cap {
+                    return Err(DecodeError::TooLarge {
+                        size: *added as u64,
+                        max: cap as u64,
+                    });
+                }
+                s.name.clone()
+            }
+            None => from.to_string(),
+        };
+        p.stations.insert(to, Station::new(to, name));
+        p.observe_station_id(to);
+        let Some(&position) = positions.get(&line) else {
+            continue;
+        };
+        let record = &mut p.lines_mut()[position];
+        if index == 0 {
+            record.start = to;
+        } else {
+            record.shots[index - 1].to = to;
+        }
+        if stage == Stage::Forest {
+            let Some(closure) = closures.next() else {
+                break;
+            };
+            p.counters.next_closure_id = p.counters.next_closure_id.max(closure + 1);
+            p.closures.push(LoopClosure {
+                id: closure,
+                a: to,
+                a_via: Some(line),
+                b: from,
+                b_via: None,
+                strategy: ClosureStrategy::Batch,
+                archived: Some(ClosureEnd::A),
+            });
+            repairs.push(Repair::BrokeCycle {
+                line,
+                index: index - 1,
+                station: from,
+                new_station: to,
+                closure,
+            });
+        } else {
+            repairs.push(Repair::ReplacedChainStation {
+                line,
+                index,
+                from,
+                to,
+            });
+        }
+    }
+    Ok(())
+}
+
+fn fix_sections(p: &mut Project, repairs: &mut Vec<Repair>) {
+    let mut taken: HashSet<_> = p.sections.iter().map(|s| s.name.clone()).collect();
+    let mut suffix = HashMap::new();
+    for section in &mut p.sections {
+        if !crate::models::is_section_color(&section.color) {
+            let palette = crate::models::SECTION_PALETTE;
+            section.color = palette[section.id as usize % palette.len()].to_string();
+            repairs.push(Repair::ReplacedSectionColor {
+                section: section.id,
+            });
+        }
+        let next = suffix.entry(section.name.clone()).or_insert(1usize);
+        if *next > 1 {
+            loop {
+                let name = format!("{} ({next})", section.name);
+                if taken.insert(name.clone()) {
+                    section.name.clone_from(&name);
+                    repairs.push(Repair::RenamedSection {
+                        id: section.id,
+                        name,
+                    });
+                    break;
+                }
+                *next += 1;
+            }
+        }
+        *next += 1;
     }
 }
 
@@ -991,109 +978,6 @@ fn fresh_closure_id(p: &Project) -> ClosureId {
         .max()
         .unwrap_or(1)
         .max(1)
-}
-
-/// Replace every station of `remap` by its new id, in one sweep.
-fn remap_stations(p: &mut Project, remap: &BTreeMap<StationId, StationId>) {
-    let to = |s: StationId| remap.get(&s).copied().unwrap_or(s);
-    for (&from, &new) in remap {
-        if let Some(mut station) = p.stations.remove(&from) {
-            station.id = new;
-            p.stations.insert(new, station);
-        }
-        p.observe_station_id(new);
-    }
-    for line in p.lines_mut() {
-        line.start = to(line.start);
-        for shot in &mut line.shots {
-            shot.to = to(shot.to);
-        }
-        let hand = std::mem::take(&mut line.hand_moves);
-        line.hand_moves = hand.into_iter().map(|(s, h)| (to(s), h)).collect();
-    }
-    for datum in &mut p.datums {
-        datum.station = to(datum.station);
-    }
-    for placement in &mut p.placements {
-        placement.station = to(placement.station);
-    }
-    for closure in &mut p.closures {
-        closure.a = to(closure.a);
-        closure.b = to(closure.b);
-    }
-}
-
-/// Give the line at `position` (id `from`) a fresh id, or drop it when no id
-/// is left.
-fn renumber_line(
-    pass: &mut Pass,
-    edits: &mut LineEdits,
-    position: usize,
-    from: LineId,
-    repairs: &mut Vec<Repair>,
-) {
-    let next = pass.next_line;
-    if next > MAX_LINE_ID {
-        edits.drop.insert(position);
-        repairs.push(Repair::DroppedLine { id: from });
-        return;
-    }
-    pass.next_line = next + 1;
-    edits.renumber.push((position, next));
-    repairs.push(Repair::RenumberedLine { from, to: next });
-}
-
-/// A chain references station `id`, which has no record: create it when the
-/// id can be a station, else put a fresh station in that chain slot.
-fn restore_chain_station(
-    p: &mut Project,
-    pass: &mut Pass,
-    edits: &mut LineEdits,
-    (line, index): (LineId, usize),
-    id: StationId,
-    repairs: &mut Vec<Repair>,
-) {
-    if p.stations.contains_key(&id) {
-        return;
-    }
-    if id < MAX_STATION_ID && !pass.archived.contains(&id) {
-        p.stations.insert(id, Station::new(id, id.to_string()));
-        p.observe_station_id(id);
-        pass.next_station = pass.next_station.max(id.saturating_add(1));
-        repairs.push(Repair::CreatedStation { id });
-        return;
-    }
-    let Some(position) = pass.position(line, 0) else {
-        return;
-    };
-    let to = pass.station(p, id.to_string());
-    edits.slots.push((position, index, to));
-    repairs.push(Repair::ReplacedChainStation {
-        line,
-        index,
-        from: id,
-        to,
-    });
-}
-
-/// Give Section `id` (named `name`, like an earlier one) the first free
-/// `name (n)`, the suffix Add .stalx gives a colliding name.
-fn rename_section(p: &mut Project, id: SectionId, name: &str, repairs: &mut Vec<Repair>) {
-    let taken: BTreeSet<&str> = p.sections.iter().map(|s| s.name.as_str()).collect();
-    // `taken` is finite, so some suffix is free.
-    let mut n = 2u64;
-    let fresh = loop {
-        let candidate = format!("{name} ({n})");
-        if !taken.contains(candidate.as_str()) {
-            break candidate;
-        }
-        n += 1;
-    };
-    let Some(section) = p.sections.iter_mut().find(|s| s.id == id) else {
-        return;
-    };
-    section.name.clone_from(&fresh);
-    repairs.push(Repair::RenamedSection { id, name: fresh });
 }
 
 fn lower_counter(p: &mut Project, counter: CounterKind, repairs: &mut Vec<Repair>) {

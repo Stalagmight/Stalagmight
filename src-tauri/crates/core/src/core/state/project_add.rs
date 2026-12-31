@@ -122,6 +122,8 @@ fn append_into(project: &mut Project, source: &SourceProject) -> Result<AddRepor
         Some(&identity),
         &source.project.imported_line_hashes,
     )?;
+    crate::persistence::stalx_v2::check_record_counts(project)
+        .map_err(|error| format!("Add refused: {error}"))?;
     let shot_count = summary
         .new_lines()
         .iter()

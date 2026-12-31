@@ -512,11 +512,14 @@ fn looks_like_v2_or_bom_stalx(head: &[u8]) -> bool {
     if let Some(after_bom) = head.strip_prefix(&[0xef, 0xbb, 0xbf]) {
         return sniff(after_bom) == Format::V2;
     }
-    let first = head
+    first_token(head) == Some(b'{')
+}
+
+fn first_token(bytes: &[u8]) -> Option<u8> {
+    bytes
         .iter()
         .copied()
-        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
-    first == Some(b'{')
+        .find(|b| !matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// A panic anywhere in the read becomes [`ReadError::Internal`] instead of
@@ -541,8 +544,7 @@ fn private_dir(options: &ReadOptions) -> std::io::Result<tempfile::TempDir> {
     }
 }
 
-/// How many leading bytes the format sniff reads. The JSON prefix is 28 bytes
-/// in canonical form; the rest is room for a pretty-printed file's whitespace.
+/// Scan leading JSON whitespace one buffer at a time in the size-capped copy.
 const SNIFF_BYTES: u64 = 4096;
 
 /// Read the private copy. The caller keeps the temp dir alive across this call;
@@ -551,25 +553,28 @@ fn read_copy(copy: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
     // ONE clock for the whole read: each SQLite connection gets only what is left,
     // and every later phase checks it before starting.
     let expires = deadline_instant(options.deadline);
+    let mut file = std::fs::File::open(copy)?;
     let mut head = Vec::new();
-    std::fs::File::open(copy)?
-        .take(SNIFF_BYTES)
-        .read_to_end(&mut head)?;
-    match sniff(&head) {
-        Format::Legacy => sqlite::read(copy, options, expires),
-        Format::V2 => json::read(copy, options, expires),
-        Format::Unknown => {
-            // Avoid reading up to 64 MiB of arbitrary non-stalx binaries or
-            // BOM-prefixed CSVs before rejecting at byte 0 (M7).
-            if looks_like_v2_or_bom_stalx(&head) {
-                json::read(copy, options, expires)
-            } else {
-                Err(ReadError::invalid(
-                    InvalidKind::NotSqlite,
-                    "not a Stalagmight project",
-                ))
-            }
+    let mut padded = false;
+    loop {
+        remaining(expires)?;
+        head.clear();
+        let read = (&mut file).take(SNIFF_BYTES).read_to_end(&mut head)?;
+        let first = first_token(&head);
+        if first.is_none() && read == SNIFF_BYTES as usize {
+            padded = true;
+            continue;
         }
+        if !padded && sniff(&head) == Format::Legacy {
+            return sqlite::read(copy, options, expires);
+        }
+        if first == Some(b'{') || (!padded && looks_like_v2_or_bom_stalx(&head)) {
+            return json::read(copy, options, expires);
+        }
+        return Err(ReadError::invalid(
+            InvalidKind::NotSqlite,
+            "not a Stalagmight project",
+        ));
     }
 }
 

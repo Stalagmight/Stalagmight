@@ -742,9 +742,16 @@ pub(super) fn read_strings(
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut out = Vec::new();
-            while let Some(v) = seq.next_element::<String>()? {
-                self.ctx.count(self.limit, 1)?;
-                out.push(v);
+            if self.limit == Limit::Preserved {
+                while let Some(raw) = seq.next_element::<&RawValue>()? {
+                    self.ctx.count(self.limit, 1)?;
+                    out.push(super::probe::feature_name(raw).map_err(de::Error::custom)?);
+                }
+            } else {
+                while let Some(v) = seq.next_element::<String>()? {
+                    self.ctx.count(self.limit, 1)?;
+                    out.push(v);
+                }
             }
             Ok(out)
         }

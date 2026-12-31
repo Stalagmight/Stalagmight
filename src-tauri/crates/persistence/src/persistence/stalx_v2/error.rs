@@ -151,6 +151,8 @@ impl std::error::Error for DecodeError {}
 /// Why a project was not encoded. Nothing was written.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EncodeError {
+    /// A preserved key shadows a known key or another extension.
+    DuplicateKey { at: &'static str, key: String },
     /// The model breaks its invariants; the in-memory state is kept.
     Invalid { violations: Vec<Violation> },
     /// The encoded survey would exceed a decoder limit.
@@ -191,6 +193,7 @@ impl fmt::Display for EncodeError {
             Self::TooComplex { limit, max } => {
                 write!(f, "the project exceeds the limit of {max} {limit}")
             }
+            Self::DuplicateKey { at, key } => write!(f, "duplicate key {key:?} in {at}"),
             Self::MetadataLimit { what, max } => {
                 write!(f, "the project exceeds the limit of {max} {what}")
             }

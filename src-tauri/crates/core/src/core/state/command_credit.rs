@@ -18,7 +18,7 @@ use crate::models::{
 
 /// The most shots one explicit-target edit may name. A whole line is
 /// bounded by the per-line shot cap instead.
-const MAX_EXPLICIT_TARGETS: usize = 100_000;
+pub(super) const MAX_EXPLICIT_TARGETS: usize = 100_000;
 
 /// The `(line, shot index)` pairs `targets` names, in order, deduplicated -
 /// or why they cannot be resolved. All-or-nothing: one unknown shot fails the

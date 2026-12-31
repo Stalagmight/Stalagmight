@@ -299,7 +299,7 @@ fn a_long_line_of_one_repeated_name_is_refused_in_linear_time() {
             let elapsed = started.elapsed();
             match refused {
                 Err(DecodeError::Invalid { violations }) => {
-                    assert_eq!(repeats(&violations), *shots);
+                    assert_eq!(repeats(&violations), (*shots).min(10_000));
                 }
                 other => panic!("{:?}", other.map(|_| ())),
             }

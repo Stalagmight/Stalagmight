@@ -28,7 +28,6 @@ use super::decode_meta::{
 use super::decode_records::{CreditsSeed, Ctx, LineBuild, LinesSeed, Loc, StationsSeed};
 use super::error::DecodeError;
 use super::local::{HEADER_KEYS, KNOWN_TOP_KEYS as KNOWN_TOP};
-use super::probe::MAX_FEATURE_NAME_BYTES;
 use super::salvage::{self, SalvageReport};
 use super::scan::{json_error, members, Key, ScanError, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
@@ -65,11 +64,9 @@ pub fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Decoded, DecodeEr
     })?;
     options.in_time()?;
     let earlier = if is_earlier {
-        let damaged: Vec<_> = project
-            .validate()
-            .into_iter()
-            .filter(|v| !upgrade::settles(v))
-            .collect();
+        let damaged = project
+            .validate_with_deadline(options.deadline, |v| !upgrade::settles(v))
+            .ok_or(DecodeError::DeadlinePassed)?;
         if !damaged.is_empty() {
             return Err(refusal(&extras, damaged));
         }
@@ -84,7 +81,11 @@ pub fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Decoded, DecodeEr
         None
     };
     options.in_time()?;
-    let violations = earlier.as_ref().map_or(&project, |e| &e.project).validate();
+    let violations = earlier
+        .as_ref()
+        .map_or(&project, |e| &e.project)
+        .validate_with_deadline(options.deadline, |_| true)
+        .ok_or(DecodeError::DeadlinePassed)?;
     if !violations.is_empty() {
         return Err(refusal(&extras, violations));
     }
@@ -130,6 +131,7 @@ pub(super) enum Sniffed {
     ByteOrderMark,
     /// The version 2 prefix, with the version token when the bytes reach it.
     V2(Option<String>),
+    InvalidVersion(String),
     /// Too short to tell: a prefix of the version 2 prefix, with how many of
     /// its tokens are complete.
     Incomplete(usize),
@@ -181,30 +183,35 @@ pub(super) fn sniff_detail(bytes: &[u8]) -> Sniffed {
     }
     ws(&mut i);
     let start = i;
-    // Cap numeric version token scan to 32 bytes (DOS-09).
+    // Bound the diagnostic even when a token has no delimiter.
     while i - start < 32
         && bytes
             .get(i)
-            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'+' | b'.' | b'e' | b'E'))
+            .is_some_and(|b| !matches!(b, b',' | b'}' | b' ' | b'\t' | b'\n' | b'\r'))
     {
         i += 1;
     }
-    if i == start {
-        // Not a number (a string, `null`...): a version this build never
-        // wrote, unless the bytes end before the token does.
-        while i - start < 32
-            && bytes
-                .get(i)
-                .is_some_and(|b| !matches!(b, b',' | b'}' | b' ' | b'\t' | b'\n' | b'\r'))
-        {
-            i += 1;
-        }
-    }
-    if i == start || i == bytes.len() {
-        // No token yet, or it may continue past the bytes we have.
+    if start == bytes.len() {
         return Sniffed::V2(None);
     }
-    Sniffed::V2(Some(String::from_utf8_lossy(&bytes[start..i]).into_owned()))
+    let raw = &bytes[start..i];
+    let token = String::from_utf8_lossy(raw).into_owned();
+    let digits = raw.strip_prefix(b"-").unwrap_or(raw);
+    if digits.is_empty()
+        || !digits.iter().all(u8::is_ascii_digit)
+        || (digits.len() > 1 && digits[0] == b'0')
+        || raw.len() == 32
+    {
+        return Sniffed::InvalidVersion(token);
+    }
+    if i == bytes.len() {
+        return Sniffed::V2(None);
+    }
+    ws(&mut i);
+    if bytes.get(i).is_some_and(|b| !matches!(b, b',' | b'}')) {
+        return Sniffed::InvalidVersion(token);
+    }
+    Sniffed::V2(Some(token))
 }
 
 /// How many prefix tokens (`{`, `"format"`, `:`, `"stalx"`) make a too-short
@@ -221,6 +228,7 @@ fn preflight(bytes: &[u8], options: &DecodeOptions) -> Result<(), DecodeError> {
         });
     }
     match sniff_detail(bytes) {
+        Sniffed::InvalidVersion(found) => Err(DecodeError::UnsupportedVersion { found }),
         Sniffed::Legacy => Err(DecodeError::Legacy),
         Sniffed::ByteOrderMark => Err(DecodeError::ByteOrderMark),
         // Cut after `"stalx"`: a torn version 2 file, not some other file.
@@ -466,14 +474,6 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         st.seen_requires = true;
                         match read_strings(raw, "requires", Limit::Preserved, &mut st.ctx, whole) {
                             Ok(list) => {
-                                if list.iter().any(|name| name.len() > MAX_FEATURE_NAME_BYTES) {
-                                    return Err(st.bad_format(
-                                        "the requires member",
-                                        format!(
-                                            "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
-                                        ),
-                                    ));
-                                }
                                 let mut seen = HashSet::new();
                                 for name in &list {
                                     if name == ARCHIVED_STATIONS {

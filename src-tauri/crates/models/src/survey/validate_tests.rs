@@ -137,7 +137,7 @@ fn empty_and_repeated_shot_uuids_are_reported() {
         &Violation::InvalidShotUuid {
             line: 0,
             index: 1,
-            uuid: "x".repeat(129),
+            uuid: "x".repeat(128),
         },
     );
     expect_violation(
@@ -1093,7 +1093,7 @@ fn v2_spec_validation_rules_hold() {
     expect_violation(
         |p| p.id = Some(long_id.clone()),
         &Violation::InvalidProjectId {
-            id: long_id.clone(),
+            id: "a".repeat(128),
         },
     );
 
@@ -1324,4 +1324,65 @@ fn the_credit_limit_counts_both_roles() {
         },
         &Violation::TooManyCreditPeople { line: 0, index: 1 },
     );
+}
+
+#[test]
+fn opposite_extreme_finite_azimuths_keep_coordinates_finite() {
+    for azimuth in [-1e308, 1e308] {
+        let mut p = project();
+        let mut shot = flat(azimuth, 12.0);
+        shot.azimuth_out = -azimuth;
+        let line = add(&mut p, StartAt::New, vec![shot]);
+        p.set_placement(at(&p, line, 0), 0.0, 0.0).unwrap();
+        assert!(p.is_valid());
+        let end = p.raw_positions().xyz(at(&p, line, 1)).unwrap();
+        assert!(end.into_iter().all(f64::is_finite));
+        assert!((end[0].hypot(end[1]) - 12.0).abs() < 1e-10);
+    }
+}
+
+#[test]
+fn shared_huge_duplicate_names_have_bounded_utf8_diagnostics() {
+    let mut p = project();
+    add(&mut p, StartAt::New, vec![flat(0.0, 1.0)]);
+    let first = p.lines()[0].clone();
+    for id in 1..256 {
+        let mut line = first.clone();
+        line.id = id;
+        line.shots[0].uuid = id.to_string();
+        p.lines_mut().push(line);
+    }
+    for station in p.stations.values_mut() {
+        station.name = "水".repeat(1_750_000);
+    }
+    let violations = p.validate();
+    let names = violations
+        .iter()
+        .filter_map(|v| match v {
+            Violation::DuplicateStationName { name, .. } => Some(name),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(names.len(), 256);
+    assert!(names
+        .iter()
+        .all(|s| **s == "水".repeat(42) && s.capacity() <= 128));
+}
+
+#[test]
+fn validation_checks_the_deadline_and_limits_only_included_diagnostics() {
+    let mut p = project();
+    assert!(p
+        .validate_with_deadline(Some(std::time::Instant::now()), |_| true)
+        .is_none());
+    for id in 0..10_010 {
+        p.stations.insert(id, Station::new(id, "unused"));
+    }
+    let violations = p.validate();
+    assert_eq!(violations.len(), 10_000);
+    assert_eq!(violations[9999], Violation::OrphanStation { station: 9999 });
+    let counters = p
+        .validate_with_deadline(None, |v| matches!(v, Violation::CounterNotAbove { .. }))
+        .unwrap();
+    assert_eq!(counters.len(), 1);
 }

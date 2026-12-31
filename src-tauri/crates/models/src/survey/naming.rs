@@ -69,6 +69,12 @@ pub struct LetteredStation {
     pub to: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum NameKey<'a> {
+    Short(&'a str),
+    Long(StationId),
+}
+
 impl Project {
     /// The name `node` is shown by on every line through it: its shown
     /// identity's name. `None` when the station does not exist.
@@ -217,6 +223,19 @@ impl Project {
         taken
     }
 
+    /// Compare a long junction name once per station, even if it is native
+    /// on thousands of lines. Short names can be compared directly.
+    pub(super) fn long_name_keys(&self) -> HashMap<StationId, StationId> {
+        let mut keys = HashMap::new();
+        let mut first = HashMap::new();
+        for (&node, station) in &self.stations {
+            if station.name.len() > 128 {
+                keys.insert(node, *first.entry(station.name.as_str()).or_insert(node));
+            }
+        }
+        keys
+    }
+
     /// The N8 repeats of the line at list `position`, in chain order: each
     /// `(name, first, second)` where a native slot shows identity `second`
     /// by the name identity `first` showed at an earlier native slot (each
@@ -225,6 +244,7 @@ impl Project {
         &'a self,
         topology: &'a Topology,
         native: &NativeSlots,
+        long_names: &HashMap<StationId, StationId>,
         position: usize,
     ) -> Vec<(&'a str, StationId, StationId)> {
         let (Some(chain), Some(line)) = (topology.chain_at(position), self.lines.get(position))
@@ -236,10 +256,14 @@ impl Project {
             if !native.is_native(*node, line.id) {
                 return None;
             }
-            self.stations.get(node).map(|s| (s.name.as_str(), *node))
+            let name = self.stations.get(node)?.name.as_str();
+            let key = long_names
+                .get(node)
+                .map_or(NameKey::Short(name), |&id| NameKey::Long(id));
+            Some((key, *node))
         };
         // Fast path: no name on two identities of the chain.
-        let mut sorted: Vec<(&str, StationId)> = chain.iter().filter_map(named).collect();
+        let mut sorted: Vec<_> = chain.iter().filter_map(named).collect();
         sorted.sort_unstable();
         if sorted
             .windows(2)
@@ -247,7 +271,7 @@ impl Project {
         {
             return Vec::new();
         }
-        let mut seen: BTreeMap<&str, StationId> = BTreeMap::new();
+        let mut seen: BTreeMap<NameKey<'_>, StationId> = BTreeMap::new();
         // Each pair once (a crafted chain may pass a node twice), by a set: a
         // crafted line of one name repeated by every station must not cost a
         // scan of the repeats per slot.
@@ -257,10 +281,12 @@ impl Project {
             let Some((name, identity)) = named(node) else {
                 continue;
             };
-            match seen.get(name) {
+            match seen.get(&name) {
                 Some(&first) if first != identity => {
                     if reported.insert((first, identity)) {
-                        out.push((name, first, identity));
+                        if let Some(station) = self.stations.get(node) {
+                            out.push((station.name.as_str(), first, identity));
+                        }
                     }
                 }
                 Some(_) => {}
@@ -278,6 +304,7 @@ impl Project {
         &self,
         topology: &Topology,
         native: &NativeSlots,
+        long_names: &HashMap<StationId, StationId>,
         position: usize,
     ) -> Vec<NameCollision> {
         let Some(line) = self.lines.get(position) else {
@@ -287,12 +314,13 @@ impl Project {
         // each later identity once (`line_name_repeats`), so the collision of
         // a name is found by a map and its identities need no repeat check.
         let mut out: Vec<NameCollision> = Vec::new();
-        let mut of_name: HashMap<&str, usize> = HashMap::new();
-        for (name, first, second) in self.line_name_repeats(topology, native, position) {
-            if let Some(&at) = of_name.get(name) {
+        let mut of_name: HashMap<StationId, usize> = HashMap::new();
+        for (name, first, second) in self.line_name_repeats(topology, native, long_names, position)
+        {
+            if let Some(&at) = of_name.get(&first) {
                 out[at].identities.push(second);
             } else {
-                of_name.insert(name, out.len());
+                of_name.insert(first, out.len());
                 out.push(NameCollision {
                     line: line.id,
                     name: name.to_string(),
@@ -308,8 +336,9 @@ impl Project {
     pub fn name_collisions(&self) -> Vec<NameCollision> {
         let topology = self.topology();
         let native = NativeSlots::of(self);
+        let long_names = self.long_name_keys();
         (0..self.lines.len())
-            .flat_map(|position| self.line_collisions(topology, &native, position))
+            .flat_map(|position| self.line_collisions(topology, &native, &long_names, position))
             .collect()
     }
 
@@ -548,14 +577,16 @@ struct Lettering {
     /// Per identity: each line it is native on, in the model's line order,
     /// with how many of that line's native slots show it.
     lines: HashMap<StationId, Vec<(LineId, usize)>>,
-    /// Per line: how many of its native slots show each name.
-    names: HashMap<LineId, HashMap<String, usize>>,
+    /// Only the symbol table owns text. Each hub slot stores a number.
+    symbols: HashMap<String, usize>,
+    by_station: HashMap<StationId, usize>,
+    names: HashMap<LineId, HashMap<usize, usize>>,
     /// Per `(line, base)`: no letter of `base` below this suffix number is
     /// free on the line (advanced as letters are taken).
-    cursors: HashMap<(LineId, String), u64>,
+    cursors: HashMap<(LineId, usize), u64>,
     /// How many native slots of the whole project show each name, once a
     /// search needs it.
-    everywhere: Option<HashMap<String, usize>>,
+    everywhere: Option<HashMap<usize, usize>>,
     /// Per base: no letter of it below this suffix number is free anywhere.
     everywhere_cursors: HashMap<String, u64>,
 }
@@ -576,6 +607,8 @@ impl Lettering {
             archived_showing,
             shown_lines: HashMap::new(),
             lines: HashMap::new(),
+            symbols: HashMap::new(),
+            by_station: HashMap::new(),
             names: HashMap::new(),
             cursors: HashMap::new(),
             everywhere: None,
@@ -621,43 +654,59 @@ impl Lettering {
         })
     }
 
+    fn symbol(&mut self, node: StationId, name: &str) -> usize {
+        *self.by_station.entry(node).or_insert_with(|| {
+            let next = self.symbols.len();
+            *self.symbols.entry(name.to_owned()).or_insert(next)
+        })
+    }
+
     /// How many native slots of each line show each name, for `lines`.
     fn count_lines(&mut self, project: &Project, lines: &[(LineId, usize)]) {
         for &(line, _) in lines {
             if self.names.contains_key(&line) {
                 continue;
             }
-            let mut names: HashMap<String, usize> = HashMap::new();
-            for &node in self.topology.chain(line).unwrap_or(&[]) {
+            let mut names = HashMap::new();
+            let topology = Arc::clone(&self.topology);
+            for &node in topology.chain(line).unwrap_or(&[]) {
                 if !self.native.is_native(node, line) {
                     continue;
                 }
                 if let Some(s) = project.stations.get(&node) {
-                    *names.entry(s.name.clone()).or_default() += 1;
+                    *names.entry(self.symbol(node, &s.name)).or_default() += 1;
                 }
             }
             self.names.insert(line, names);
         }
     }
 
-    fn taken_on(&self, line: LineId, name: &str) -> bool {
-        self.names
-            .get(&line)
-            .and_then(|names| names.get(name))
+    fn taken_on(&self, line: LineId, symbol: Option<usize>) -> bool {
+        symbol
+            .and_then(|key| self.names.get(&line)?.get(&key))
             .is_some_and(|&n| n > 0)
     }
 
-    /// The first suffix number of `base` not taken on `line`.
-    fn line_cursor(&mut self, line: LineId, base: &str) -> u64 {
-        let names = self.names.get(&line);
-        let cursor = self.cursors.entry((line, base.to_string())).or_insert(0);
-        while names
-            .and_then(|names| names.get(&letter_candidate(base, *cursor)))
-            .is_some_and(|&n| n > 0)
-        {
-            *cursor += 1;
+    /// Each distinct candidate is formed and hashed once across all the
+    /// lines of this identity, even when its base is very long.
+    fn furthest_cursor(&mut self, lines: &[(LineId, usize)], base: &str, symbol: usize) -> u64 {
+        let mut candidates = HashMap::new();
+        let mut furthest = 0;
+        for &(line, _) in lines {
+            let names = self.names.get(&line);
+            let cursor = self.cursors.entry((line, symbol)).or_insert(0);
+            loop {
+                let key = candidates
+                    .entry(*cursor)
+                    .or_insert_with(|| self.symbols.get(&letter_candidate(base, *cursor)).copied());
+                if key.and_then(|id| names?.get(&id)).is_none_or(|&n| n == 0) {
+                    break;
+                }
+                *cursor += 1;
+            }
+            furthest = furthest.max(*cursor);
         }
-        *cursor
+        furthest
     }
 
     /// The letter rule L gives `identity` (shown by `base`): the first
@@ -671,35 +720,42 @@ impl Lettering {
     fn free_letter(&mut self, project: &Project, identity: StationId, base: &str) -> String {
         let lines = self.lines_of(identity).to_vec();
         self.count_lines(project, &lines);
-        let start = lines
-            .iter()
-            .map(|&(line, _)| self.line_cursor(line, base))
-            .max()
-            .unwrap_or(0);
+        let symbol = self.symbol(identity, base);
+        let start = self.furthest_cursor(&lines, base, symbol);
         for suffix in start..start.saturating_add(LETTER_PROBES) {
             let name = letter_candidate(base, suffix);
-            if lines.iter().all(|&(line, _)| !self.taken_on(line, &name)) {
+            let candidate = self.symbols.get(&name).copied();
+            if lines
+                .iter()
+                .all(|&(line, _)| !self.taken_on(line, candidate))
+            {
                 return name;
             }
         }
-        let everywhere = self.everywhere.get_or_insert_with(|| {
-            let mut names: HashMap<String, usize> = HashMap::new();
+        if self.everywhere.is_none() {
+            let topology = Arc::clone(&self.topology);
+            let mut names = HashMap::new();
             for (position, line) in project.lines.iter().enumerate() {
-                for &node in self.topology.chain_at(position).unwrap_or(&[]) {
+                for &node in topology.chain_at(position).unwrap_or(&[]) {
                     if !self.native.is_native(node, line.id) {
                         continue;
                     }
                     if let Some(s) = project.stations.get(&node) {
-                        *names.entry(s.name.clone()).or_default() += 1;
+                        *names.entry(self.symbol(node, &s.name)).or_default() += 1;
                     }
                 }
             }
-            names
-        });
+            self.everywhere = Some(names);
+        }
         let cursor = self.everywhere_cursors.entry(base.to_string()).or_insert(0);
         loop {
             let name = letter_candidate(base, *cursor);
-            if everywhere.get(&name).is_none_or(|&n| n == 0) {
+            if self
+                .symbols
+                .get(&name)
+                .and_then(|key| self.everywhere.as_ref()?.get(key))
+                .is_none_or(|&n| n == 0)
+            {
                 return name;
             }
             *cursor += 1;
@@ -709,6 +765,9 @@ impl Lettering {
     /// `identity` is now shown by `to` instead of `from`.
     fn rename(&mut self, identity: StationId, from: &str, to: &str) {
         let lines = self.lines_of(identity).to_vec();
+        let from = self.symbol(identity, from);
+        self.by_station.remove(&identity);
+        let to = self.symbol(identity, to);
         let mut total = 0;
         for (line, slots) in lines {
             total += slots;
@@ -723,9 +782,41 @@ impl Lettering {
 }
 
 /// Move `slots` slots of `counts` from name `from` to name `to`.
-fn shift(counts: &mut HashMap<String, usize>, from: &str, to: &str, slots: usize) {
-    if let Some(n) = counts.get_mut(from) {
+fn shift(counts: &mut HashMap<usize, usize>, from: usize, to: usize, slots: usize) {
+    if let Some(n) = counts.get_mut(&from) {
         *n = n.saturating_sub(slots);
     }
-    *counts.entry(to.to_string()).or_default() += slots;
+    *counts.entry(to).or_default() += slots;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_helpers::{add, project};
+    use super::super::StartAt;
+    use super::Lettering;
+
+    #[test]
+    fn every_line_at_a_large_hub_uses_one_name_symbol() {
+        let mut p = project();
+        add(&mut p, StartAt::New, vec![]);
+        let first = p.lines()[0].clone();
+        for id in 1..4096 {
+            p.lines_mut().push(super::super::Line {
+                id,
+                ..first.clone()
+            });
+        }
+        p.set_shown_name(first.start, "x".repeat(5 * 1024 * 1024));
+        let mut letters = Lettering::new(&p);
+        let lines = letters.lines_of(first.start).to_vec();
+        assert_eq!(lines.len(), 4096);
+        let fresh = letters.free_letter(&p, first.start, &p.stations[&first.start].name);
+        assert!(fresh.ends_with("-a"));
+        assert_eq!(letters.names.len(), 4096);
+        assert_eq!(letters.symbols.len(), 1);
+        assert!(letters
+            .names
+            .values()
+            .all(|names| names.get(&0) == Some(&1)));
+    }
 }

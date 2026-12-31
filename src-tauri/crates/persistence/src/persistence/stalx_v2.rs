@@ -212,7 +212,7 @@ pub use cached::{CachedV2, CachedWriteError};
 pub use decode::{decode, decode_salvage};
 pub use digest::survey_digest;
 pub use encode::{
-    check_import_hashes, encode, encode_validated, encode_validated_with_cap,
+    check_import_hashes, check_record_counts, encode, encode_validated, encode_validated_with_cap,
     encode_validated_with_layout, encode_validated_with_report, encode_with_report, EncodeReport,
     EncodedLayout, HistoryCut, ValidatedProject,
 };

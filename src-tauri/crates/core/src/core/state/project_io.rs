@@ -534,7 +534,7 @@ impl AppState {
             (false, true) => Some(ConversionFile::SavedAsNewFile),
             _ => None,
         };
-        let over_legacy = !to_open_file && holds_legacy_file(&target);
+        let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
         let written = if upgrade || over_legacy {
             legacy_upgrade::upgrade(&target, &bytes, guard)
                 .map_err(|failure| (failure.error, failure.settled))
@@ -804,6 +804,9 @@ impl AppState {
 /// Anything unreadable or absent is not one.
 fn holds_legacy_file(path: &Path) -> bool {
     use std::io::Read as _;
+    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file()) {
+        return false;
+    }
     let mut head = Vec::with_capacity(64);
     std::fs::File::open(path)
         .and_then(|file| file.take(64).read_to_end(&mut head))

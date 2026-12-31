@@ -197,6 +197,11 @@ pub(super) fn complete_v2(original: &[u8]) -> Result<&str, EncodeError> {
                 }))
             }
         },
+        Sniffed::InvalidVersion(found) => {
+            return Err(EncodeError::Original(DecodeError::UnsupportedVersion {
+                found,
+            }))
+        }
         Sniffed::Legacy => return Err(EncodeError::Original(DecodeError::Legacy)),
         Sniffed::ByteOrderMark => return Err(EncodeError::Original(DecodeError::ByteOrderMark)),
         Sniffed::V2(None) => {

@@ -106,34 +106,40 @@ impl Summary {
         Ok(())
     }
 
-    /// Read a summary leniently (a cache: a malformed field is left unset).
+    /// An incomplete or malformed cache requires a full read.
     pub(super) fn read(text: &str) -> Option<Self> {
         let pairs = members(text, MAX_SMALL_MEMBERS).ok()?;
-        let mut summary = Self {
-            name: String::new(),
-            lines: 0,
-            stations: 0,
-            shots: 0,
-            length: None,
-            center: None,
-            bounds: None,
-            speleodb: None,
+        let (mut name, mut lines, mut stations, mut shots) = (None, None, None, None);
+        let (mut length, mut center, mut bounds, mut speleodb) = (None, None, None, None);
+        let count = |raw| {
+            serde_json::from_str::<u64>(raw)
+                .ok()
+                .filter(|n| *n <= super::MAX_INTEGER)
         };
         for (key, value) in pairs {
             let raw = value.get();
             match key.as_ref() {
-                "name" => summary.name = serde_json::from_str(raw).unwrap_or_default(),
-                "lines" => summary.lines = serde_json::from_str(raw).unwrap_or_default(),
-                "stations" => summary.stations = serde_json::from_str(raw).unwrap_or_default(),
-                "shots" => summary.shots = serde_json::from_str(raw).unwrap_or_default(),
-                "length" => summary.length = serde_json::from_str(raw).ok(),
-                "center" => summary.center = serde_json::from_str(raw).ok(),
-                "bounds" => summary.bounds = serde_json::from_str(raw).ok(),
-                "speleodb" => summary.speleodb = serde_json::from_str(raw).ok(),
+                "name" => name = Some(serde_json::from_str(raw).ok()?),
+                "lines" => lines = Some(count(raw)?),
+                "stations" => stations = Some(count(raw)?),
+                "shots" => shots = Some(count(raw)?),
+                "length" => length = Some(serde_json::from_str(raw).ok()?),
+                "center" => center = Some(serde_json::from_str(raw).ok()?),
+                "bounds" => bounds = Some(serde_json::from_str(raw).ok()?),
+                "speleodb" => speleodb = Some(serde_json::from_str(raw).ok()?),
                 _ => {}
             }
         }
-        Some(summary)
+        Some(Self {
+            name: name?,
+            lines: lines?,
+            stations: stations?,
+            shots: shots?,
+            length,
+            center,
+            bounds,
+            speleodb,
+        })
     }
 }
 

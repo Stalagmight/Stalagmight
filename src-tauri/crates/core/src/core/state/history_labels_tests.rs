@@ -2145,3 +2145,27 @@ fn real_foreign_and_loop_end_labels_keep_their_parts_through_a_read() {
         "a loop end's label: {joined}"
     );
 }
+
+#[test]
+fn oversized_credit_selections_are_ignored_by_history_labels() {
+    let p = credited();
+    let shot = p.line(MAIN).unwrap().shots[0].id;
+    let limit = super::command_credit::MAX_EXPLICIT_TARGETS;
+    let label = |count| {
+        labels::entry_label(
+            &p,
+            &Command::EditShotCredit {
+                targets: CreditTargets::Shots {
+                    shots: vec![(MAIN, shot); count],
+                },
+                edit: CreditEdit {
+                    set_surveyors: Some(vec![]),
+                    ..CreditEdit::default()
+                },
+            },
+        )
+        .text
+    };
+    assert_eq!(label(limit), "Edit surveyors (1 shot)");
+    assert_eq!(label(limit + 1), "Edit surveyors (0 shots)");
+}

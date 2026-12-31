@@ -5,7 +5,7 @@
 //! one way (`write.rs`), none of which a derived `Serialize` gives.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -33,6 +33,24 @@ fn check_count(limit: Limit, count: usize) -> Result<(), EncodeError> {
     Ok(())
 }
 
+/// Header extensions and body extensions share the top-level namespace.
+fn check_keys<'a>(
+    at: &'static str,
+    known: &[&str],
+    members: impl IntoIterator<Item = &'a (String, RawJson)>,
+) -> Result<(), EncodeError> {
+    let mut seen = HashSet::new();
+    for (key, _) in members {
+        if known.contains(&key.as_str()) || !seen.insert(key.as_str()) {
+            return Err(EncodeError::DuplicateKey {
+                at,
+                key: key[..key.floor_char_boundary(128)].to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
 fn checked_requires<'a>(
     extras: &'a Extras,
     link: Option<&super::SpeleoDbLink>,
@@ -50,6 +68,40 @@ fn checked_requires<'a>(
         + preserved.validation.len()
         + link.map_or(0, |_| preserved.speleodb.len());
     check_count(Limit::Preserved, count)?;
+    check_keys(
+        "the file",
+        &super::local::KNOWN_TOP_KEYS,
+        preserved.top_header.iter().chain(&preserved.top_body),
+    )?;
+    check_keys("summary", &super::summary::SUMMARY_KEYS, &preserved.summary)?;
+    check_keys(
+        "project",
+        &["id", "name", "location", "created", "modified"],
+        &preserved.project,
+    )?;
+    check_keys(
+        "settings",
+        &["validation", "surface_elevation", "azimuth"],
+        &preserved.settings,
+    )?;
+    check_keys(
+        "settings.validation",
+        &[
+            "warn_shot_length_min",
+            "warn_shot_length_max",
+            "warn_depth_change_per_shot_max",
+            "warn_azimuth_deviation_max",
+            "azimuth_diff_threshold",
+            "pitch_diff_threshold",
+            "inclination_depth_diff_threshold",
+        ],
+        &preserved.validation,
+    )?;
+    check_keys(
+        "speleodb",
+        &["endpoint", "project", "name", "undo_mode"],
+        &preserved.speleodb,
+    )?;
     Ok(requires)
 }
 
@@ -57,6 +109,21 @@ fn check_local_counts(local: &LocalState) -> Result<(), EncodeError> {
     check_count(
         Limit::Preserved,
         local.preserved.len() + local.speleodb.preserved.len(),
+    )?;
+    check_keys("local", &["display", "speleodb"], &local.preserved)?;
+    check_keys(
+        "local.speleodb",
+        &[
+            "base",
+            "base_survey",
+            "base_survey_edit",
+            "unpushed",
+            "last_edit",
+            "last_verify",
+            "unwound_from",
+            "inherited_through",
+        ],
+        &local.speleodb.preserved,
     )?;
     let max = CountLimits::default().display_settings;
     if local.keep_legacy_display && local.display.len() > max {
@@ -102,7 +169,7 @@ pub fn check_import_hashes(project: &Project) -> Result<(), EncodeError> {
 
 /// A valid graph can still be too large to reopen after a merge.
 /// Validation already bounds expanded credit people and bytes.
-fn check_record_counts(project: &Project) -> Result<(), EncodeError> {
+pub fn check_record_counts(project: &Project) -> Result<(), EncodeError> {
     check_count(Limit::Stations, project.stations.len())?;
     check_count(Limit::Lines, project.lines().len())?;
     check_count(Limit::Datums, project.datums.len())?;

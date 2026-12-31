@@ -333,12 +333,12 @@ fn validate_reports_every_owner_fault() {
     };
     crate::linear_time::assert_linear("an owner cycle", 25_000, long, |(long, n)| {
         let started = std::time::Instant::now();
-        let found = long.validate();
+        let mut cycles = 0;
+        long.visit_violations(None, |v| {
+            cycles += usize::from(matches!(v, Violation::ArchivedOwnerCycle { .. }));
+            true
+        });
         let elapsed = started.elapsed();
-        let cycles = found
-            .iter()
-            .filter(|v| matches!(v, Violation::ArchivedOwnerCycle { .. }))
-            .count();
         assert_eq!(cycles, *n);
         elapsed
     });

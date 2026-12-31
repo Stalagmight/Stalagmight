@@ -96,7 +96,7 @@ fn survey_of(
     }))?;
     remaining(expires)?;
     let none = HashSet::default();
-    Ok(Survey::from_model(
+    let survey = Survey::from_model(
         project,
         &ReadMeta {
             format: FileFormat::Json,
@@ -107,7 +107,10 @@ fn survey_of(
             newer_content: decoded.read_only().map(ToString::to_string),
         },
         options.with_stations,
-    ))
+        expires,
+    )?;
+    remaining(expires)?;
+    Ok(survey)
 }
 
 /// The decoder's caps from the reader's (`CountLimits`' field docs say which
