@@ -536,6 +536,7 @@ impl ConversionNotice {
     /// what the user then sees. The banner's order; never empty.
     pub(crate) fn counts(&self) -> Vec<String> {
         let mut out = self.load_counts();
+        out.extend(self.split_clause());
         out.extend(self.datum_clause());
         out.extend(self.credit_clause());
         out.extend(self.geometry_clauses());
@@ -584,6 +585,16 @@ impl ConversionNotice {
             )),
         }
         out
+    }
+
+    fn split_clause(&self) -> Option<String> {
+        (self.load.split_lines > 0).then(|| {
+            count(
+                self.load.split_lines,
+                "line was split where shots were missing",
+                "lines were split where shots were missing",
+            )
+        })
     }
 
     fn datum_clause(&self) -> Option<String> {
@@ -676,6 +687,7 @@ impl ConversionNotice {
         } else {
             load
         };
+        changes.extend(self.split_clause());
         changes.extend(self.datum_clause());
         changes.extend(self.credit_clause());
         changes.extend(self.geometry_clauses());

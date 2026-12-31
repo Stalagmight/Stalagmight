@@ -1789,3 +1789,28 @@ fn adjusted_tie_changes_explain_depth_only_at_the_affected_stations() {
         (b, 1, super::Axis::Depth)
     );
 }
+
+#[test]
+fn legacy_header_limits_unindexed_fixes_before_sorting() {
+    let mut p = project();
+    line(&mut p, "Main", &[(0., 10.)]);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fix.stalx");
+    std::fs::write(&path, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "DROP TABLE zero_datum_extras;
+         CREATE TABLE zero_datum_extras(position INTEGER,latitude REAL,longitude REAL,depth_reference REAL,in_zero_datums INTEGER);
+         INSERT INTO zero_datum_extras VALUES (2,22,-86,0,0),(1,21,-87,0,0);"
+    ).unwrap();
+    let read = |max_datums| {
+        super::legacy_header_with(
+            &path,
+            &super::LegacyHeaderOptions {
+                max_datums,
+                ..Default::default()
+            },
+        )
+    };
+    assert!(read(1).unwrap_err().to_string().contains("exceeds"));
+    assert_eq!(read(2).unwrap().summary.unwrap().center, Some([-87., 21.]));
+}

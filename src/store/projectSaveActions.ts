@@ -60,6 +60,8 @@ export function createSaveProjectAction(
     );
     if (!current()) return result;
     if (result.success) {
+      const warning = result.warnings?.find((w) => w.code === 'DIVE_PLAN_COPY');
+      if (warning) useUIStore.getState().showToast(warning.message, TOAST_KEYS.SAVE_PROJECT_WARNING, 'warning');
       // A detached copy was written; the OPEN project was not saved. Do not
       // re-point file_path and do not clear isDirty (see CommandResult).
       if (result.unlinked_copy_path) {

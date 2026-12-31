@@ -75,7 +75,7 @@ impl Database {
         path: &Path,
         max_value_bytes: i32,
         deadline: std::time::Duration,
-    ) -> Result<Self> {
+    ) -> Result<(Self, usize)> {
         use rusqlite::config::DbConfig;
         use rusqlite::limits::Limit;
 
@@ -85,6 +85,7 @@ impl Database {
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .context("Failed to open database - file may not be a valid SQLite database")?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
         conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, max_value_bytes)?;
@@ -101,6 +102,7 @@ impl Database {
         conn.pragma_update(None, "mmap_size", 0i64)?;
         conn.pragma_update(None, "cell_size_check", true)?;
         conn.pragma_update(None, "temp_store", "FILE")?;
+        crate::persistence::journal::limit_pages(&conn, u64::try_from(max_value_bytes)?)?;
         let db = Self::finish_open_existing(conn)?;
         // Quick-check validates page structure without materializing stored values.
         // Walk every permitted table while the connection limits are active so a
@@ -131,15 +133,13 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
+        let mut split_lines = 0;
         if sparse {
             let tx = db.conn.unchecked_transaction()?;
-            let notes = crate::persistence::legacy_gaps::cut_at_missing_shots(&tx, false)?;
+            split_lines = crate::persistence::legacy_gaps::split_for_open(&tx)?;
             tx.commit()?;
-            if !notes.is_empty() {
-                tracing::warn!(changes = notes.len(), "Split legacy lines at missing shots");
-            }
         }
-        Ok(db)
+        Ok((db, split_lines))
     }
 
     /// The checks and migrations every existing-file open runs on `conn`,

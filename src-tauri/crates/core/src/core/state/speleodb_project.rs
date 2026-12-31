@@ -281,7 +281,7 @@ impl AppState {
         //    legacy original is left as it was: only the open file's own save upgrades.
         let dest = self.speleodb_cache_path(&project_id).map_err(local_dto)?;
         if let Some(parent) = dest.parent() {
-            std::fs::create_dir_all(parent)
+            super::project_io::create_private_dir(parent)
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         }
         let save =
@@ -449,6 +449,11 @@ impl AppState {
             project_id,
             endpoint,
             local_path: dest.to_string_lossy().into_owned(),
+            dive_plan_warning: save
+                .warnings
+                .into_iter()
+                .find(|w| w.code == "DIVE_PLAN_COPY")
+                .map(|w| w.message),
             undo_history_omitted,
             upload_format_refused,
         })

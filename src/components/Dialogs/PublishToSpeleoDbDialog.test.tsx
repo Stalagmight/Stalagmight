@@ -167,7 +167,7 @@ describe('PublishToSpeleoDbDialog', () => {
   it('says the server refused the file format and the server project is empty (plan 12.1)', async () => {
     invokeIpcMock.mockImplementation(async (cmd) => {
       if (cmd === 'speleodb_link_status') return { is_remote: true, project_id: 'p1', has_unpushed_edits: true, edit_enabled: false, permission: 'ADMIN', remote_state: 'up_to_date' };
-      return { project_id: 'p1', endpoint: 'https://x', local_path: '/cache/p1/project.stalx', upload_format_refused: true };
+      return { project_id: 'p1', endpoint: 'https://x', local_path: '/cache/p1/project.stalx', upload_format_refused: true, dive_plan_warning: 'Dive plans could not be copied.' };
     });
     render(<PublishToSpeleoDbDialog />);
 
@@ -182,6 +182,7 @@ describe('PublishToSpeleoDbDialog', () => {
     expect(kind).toBe('error');
     expect(message).toContain('does not accept projects saved by this version yet');
     expect(message).toContain('the project on the server is empty');
+    expect(message).toContain('Dive plans could not be copied.');
     expect(message).toContain('Your local copy is unchanged');
     expect(loadProjectMock).not.toHaveBeenCalled();
   });

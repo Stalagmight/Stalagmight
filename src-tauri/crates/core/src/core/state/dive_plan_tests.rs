@@ -2808,7 +2808,7 @@ mod legacy {
     }
 
     #[test]
-    fn converting_saves_leave_unstamped_populated_plan_files_untouched() {
+    fn converting_saves_never_adopt_unstamped_populated_plan_files() {
         crate::app_dirs::init_for_test();
         for save_as in [true, false] {
             let dir = TempDir::new().unwrap();
@@ -2823,15 +2823,21 @@ mod legacy {
             let before = std::fs::read(&plnx).unwrap();
             let saved = state.execute(Command::SaveProject { path: target });
             assert!(saved.success, "{:?}", saved.error);
-            assert_eq!(std::fs::read(&plnx).unwrap(), before);
-            assert!(PlnxStore::probe_stored_project_created_at(&plnx)
+            let preserved = if save_as {
+                assert!(!plnx.exists());
+                plnx.with_extension("plnx.backup")
+            } else {
+                plnx.clone()
+            };
+            assert_eq!(std::fs::read(&preserved).unwrap(), before);
+            assert!(PlnxStore::probe_stored_project_created_at(&preserved)
                 .unwrap()
                 .is_none());
         }
     }
 
     #[test]
-    fn saving_a_copy_never_upgrades_the_destinations_plans() {
+    fn saving_a_copy_preserves_the_destinations_plans_in_a_backup() {
         crate::app_dirs::init_for_test();
         for (over_legacy, detached) in [(true, true), (false, true), (false, false)] {
             let dir = TempDir::new().unwrap();
@@ -2856,7 +2862,138 @@ mod legacy {
                 "{:?}",
                 saved.error
             );
-            assert_eq!(std::fs::read(&sibling).unwrap(), before);
+            assert!(!sibling.exists());
+            assert_eq!(
+                std::fs::read(sibling.with_extension("plnx.backup")).unwrap(),
+                before
+            );
+            assert!(saved.warnings[0].message.contains("backed up"));
+        }
+    }
+
+    #[test]
+    fn failed_trash_restores_legacy_plan_bytes() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let (plans, _) = plan_on_line_ends(&w, &dir);
+        let before = std::fs::read(&plans).unwrap();
+        let state = open(&w.path);
+        crate::core::state::recent_projects::FAIL_TRASH.set(true);
+        assert!(!state.delete_project(w.path.clone()).success);
+        assert!(w.path.exists());
+        assert_eq!(std::fs::read(plans).unwrap(), before);
+    }
+
+    #[test]
+    fn save_as_reports_an_unreadable_plan_file_without_blocking_the_survey() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let plans = w.path.with_extension("plnx");
+        std::fs::write(&plans, b"damaged").unwrap();
+        let state = open(&w.path);
+        let target = dir.path().join("copy.stalx");
+        let result = state.save_project(Some(target.clone()));
+        assert!(result.success, "{:?}", result.error);
+        assert!(result.warnings[0].message.contains("could not be copied"));
+        assert_eq!(std::fs::read(plans).unwrap(), b"damaged");
+        assert!(open(&target).list_dive_plans().unwrap().is_empty());
+    }
+
+    #[test]
+    fn repeated_save_as_replaces_owned_plans_only_after_a_successful_save() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let mut w = write_legacy(&dir);
+        let (_, id) = plan_on_line_ends(&w, &dir);
+        let target = dir.path().join("other.stalx");
+        let plans = target.with_extension("plnx");
+        let backup = target.with_extension("plnx.backup");
+        let first = open(&w.path);
+        assert!(first.save_project(Some(target.clone())).success);
+        first
+            .save_dive_plan(None, "Only in B".into(), super::empty_snapshot())
+            .unwrap();
+        let original = std::fs::read(&plans).unwrap();
+        let second = open(&w.path);
+        let obstacle = crate::persistence::stalx_v2::temp_path(&target);
+        std::fs::create_dir(&obstacle).unwrap();
+        assert!(!second.save_project(Some(target.clone())).success);
+        assert_eq!(std::fs::read(&plans).unwrap(), original);
+        assert!(!backup.exists());
+        std::fs::remove_dir(obstacle).unwrap();
+        let result = second.save_project(Some(target.clone()));
+        assert!(result.success, "{:?}", result.error);
+        assert!(result.warnings[0].message.contains("other.plnx.backup"));
+        assert_eq!(std::fs::read(backup).unwrap(), original);
+        assert_eq!(second.list_dive_plans().unwrap().len(), 1);
+        second
+            .save_dive_plan(None, "New plan".into(), super::empty_snapshot())
+            .unwrap();
+        w.path = target;
+        assert_line_end_pins_land(&w, &plans, id);
+    }
+
+    #[test]
+    fn replacing_a_closed_legacy_cache_retains_pins_and_updates_renamed_owners() {
+        use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+        use crate::core::state::stalx_fixtures::{fixture_link, write_v2_project};
+        use crate::persistence::plnx::PlanOwner;
+        crate::app_dirs::init_for_test();
+        for rename in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let w = write_legacy(&dir);
+            let (plans, id) = plan_on_line_ends(&w, &dir);
+            let outgoing = project_of(&open(&w.path));
+            let source = dir.path().join("download.stalx");
+            let link = fixture_link("https://example.org", false);
+            if rename {
+                PlnxStore::open(&plans)
+                    .unwrap()
+                    .bind_owner(&PlanOwner::of(&outgoing), "Legacy")
+                    .unwrap();
+                std::fs::copy(&w.path, &source).unwrap();
+                rusqlite::Connection::open(&source)
+                    .unwrap()
+                    .execute("UPDATE project SET name='Renamed'", [])
+                    .unwrap();
+            } else {
+                write_v2_project(&source, &outgoing, Some(&link));
+            }
+            let state = AppState::new().unwrap();
+            let install = || {
+                let prepared = state
+                    .prepare_download(
+                        &source,
+                        link.clone(),
+                        InheritedUndo::Drop,
+                        &crate::persistence::stalx_v2::DecodeOptions::default(),
+                    )
+                    .unwrap();
+                assert_eq!(prepared.project.id != outgoing.id, rename);
+                state.replace_cache_for_session(
+                    prepared,
+                    &w.path,
+                    &link.project_id,
+                    LocalEditsPolicy::Discard,
+                    state.speleodb_session_generation(),
+                )
+            };
+            let original = std::fs::read(&plans).unwrap();
+            let obstacle = crate::persistence::stalx_v2::temp_path(&w.path);
+            std::fs::create_dir(&obstacle).unwrap();
+            assert!(install().is_err());
+            assert_eq!(std::fs::read(&plans).unwrap(), original);
+            std::fs::remove_dir(obstacle).unwrap();
+            install().unwrap();
+            let reopened = open(&w.path);
+            assert_eq!(reopened.list_dive_plans().unwrap().len(), 1);
+            assert_eq!(
+                PlnxStore::probe_owner(&plans).unwrap().unwrap().project_id,
+                project_of(&reopened).id
+            );
+            assert_line_end_pins_land(&w, &plans, id);
         }
     }
 

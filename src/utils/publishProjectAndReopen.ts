@@ -15,18 +15,19 @@ export type PublishReopenOutcome =
 export interface PublishReopen {
   outcome: PublishReopenOutcome;
   undoHistoryOmitted: boolean;
+  divePlanWarning?: string;
 }
 
 /** Creation saves and uploads; only a clean confirmed upload may be downloaded again. */
 export async function publishProjectAndReopen(params: SpeleoPublishParams): Promise<PublishReopen> {
-  const notes = { undoHistoryOmitted: false };
+  const notes: Omit<PublishReopen, 'outcome'> = { undoHistoryOmitted: false };
   const outcome = await publishAndReopen(params, notes);
-  return { outcome, undoHistoryOmitted: notes.undoHistoryOmitted };
+  return { outcome, ...notes };
 }
 
 async function publishAndReopen(
   params: SpeleoPublishParams,
-  notes: { undoHistoryOmitted: boolean },
+  notes: Omit<PublishReopen, 'outcome'>,
 ): Promise<PublishReopenOutcome> {
   const initial = useProjectStore.getState();
   if (!initial.project || useSpeleoStore.getState().link) return 'stale';
@@ -49,6 +50,7 @@ async function publishAndReopen(
     if (!current()) return 'stale';
     created = true;
     notes.undoHistoryOmitted = published.undo_history_omitted === true;
+    if (published.dive_plan_warning) notes.divePlanWarning = published.dive_plan_warning;
     // Creation is irreversible. Converge on the linked cache immediately, even
     // when upload or the following network download needs a later retry. Any
     // prior autosave failure belonged to the old local file path, not the

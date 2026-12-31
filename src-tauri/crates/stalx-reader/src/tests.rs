@@ -1583,6 +1583,15 @@ fn wal_commits_are_included_and_share_the_file_budget() {
     let committed = std::fs::read(&wal).unwrap();
     let survey = read_file_with(&path, &ReadOptions::default()).unwrap();
     assert_eq!(survey.sections[0].shots[4].uuid, "wal-shot");
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias.stalx");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        assert_eq!(
+            read_file(&alias).unwrap().sections[0].shots[4].uuid,
+            "wal-shot"
+        );
+    }
     assert_eq!(std::fs::read(&path).unwrap(), main);
     assert_eq!(std::fs::read(wal).unwrap(), committed);
     let options = ReadOptions::default().max_file_bytes((main.len() + committed.len() - 1) as u64);
@@ -1637,4 +1646,97 @@ fn too_many_shots_on_one_line_is_a_limit_refusal() {
             max: 99_999
         })
     ));
+}
+
+#[test]
+fn sparse_shots_count_before_large_section_names_are_copied() {
+    let mut project = Project::new("Sparse".to_owned(), None);
+    project.add_line(descending(&"a".repeat(65536), 1., 6));
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &project);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "UPDATE shots SET sequence_order=sequence_order+10;
+         UPDATE shots SET sequence_order=(sequence_order-10)*2;",
+        )
+        .unwrap();
+    let options = ReadOptions::default()
+        .max_file_bytes(path.metadata().unwrap().len())
+        .count_limits(CountLimits::default().sections(5));
+    assert!(matches!(
+        read_file_with(&path, &options),
+        Err(ReadError::TooComplex {
+            what: Limit::Sections,
+            count: 6,
+            max: 5
+        })
+    ));
+}
+
+#[test]
+fn repeated_uuid_credit_stays_with_the_first_piece() {
+    let mut project = Project::new("Gap".to_owned(), None);
+    project.add_line(descending("Line", 1., 3));
+    project.ensure_shot_uuids();
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &project);
+    rusqlite::Connection::open(&path).unwrap().execute_batch(
+        "DELETE FROM shots WHERE sequence_order=1;
+         UPDATE shots SET uuid='same';
+         INSERT OR REPLACE INTO credit_sections SELECT id,surveyor,date FROM sections;
+         INSERT INTO credit_people(id,name) VALUES (10,'Explicit');
+         INSERT INTO shot_credits(section_id,shot_uuid,surveyors) SELECT id,'same','10' FROM sections;"
+    ).unwrap();
+    let survey = read_file(&path).unwrap();
+    assert_eq!(survey.sections[0].shots[0].surveyors[0].name, "Explicit");
+    assert_eq!(survey.sections[1].shots[0].surveyors[0].name, "user1");
+}
+
+#[test]
+fn inspection_never_checkpoints_a_wal_with_pages_beyond_the_budget() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+        CREATE TABLE padding (value BLOB);
+        INSERT INTO padding VALUES (zeroblob(1048576));
+        PRAGMA wal_checkpoint(TRUNCATE);
+        INSERT INTO padding VALUES (zeroblob(8192));",
+        )
+        .unwrap();
+    // Keep a valid commit at high page numbers beside a truncated main file.
+    let copy = dir.path().join("truncated.stalx");
+    std::fs::copy(&path, &copy).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&copy)
+        .unwrap()
+        .set_len(65536)
+        .unwrap();
+    let wal = std::fs::copy(
+        dir.path().join("synthetic.stalx-wal"),
+        dir.path().join("truncated.stalx-wal"),
+    )
+    .unwrap();
+    let max = 65536 + wal;
+    assert!(max < 1_048_576);
+    let options = ReadOptions::default().max_file_bytes(max);
+    assert!(super::sqlite::read(
+        &copy,
+        &options,
+        std::time::Instant::now() + options.deadline
+    )
+    .is_err());
+    assert_eq!(copy.metadata().unwrap().len(), 65536);
+    assert!(stalagmight_legacy::open_path(
+        &copy,
+        &stalagmight_legacy::OpenOptions {
+            max_file_bytes: max,
+            ..Default::default()
+        }
+    )
+    .is_err());
 }

@@ -412,6 +412,15 @@ impl AppState {
                 })
             }
             OpenedFile::Legacy { fingerprint } => {
+                // Keep the database, sidecars and converting save on the same
+                // target even if the alias is later redirected.
+                let resolved;
+                let path = if path.is_symlink() {
+                    resolved = path.canonicalize().map_err(|e| sniff_error(path, &e))?;
+                    resolved.as_path()
+                } else {
+                    path
+                };
                 let sidecars =
                     crate::persistence::legacy_copy::SidecarSnapshot::read(path, fingerprint.len)
                         .map_err(|e| sniff_error(path, &e))?;
@@ -759,7 +768,7 @@ impl AppState {
         dest: PathBuf,
         consent: OpenProjectToken,
         editing: bool,
-        expected: Option<&Fingerprint>,
+        expected: super::speleodb_cache::ReplaceGuard,
     ) -> Result<(), SpeleoDbError> {
         tracing::info!(
             path = ?dest,
@@ -817,7 +826,14 @@ impl AppState {
             &display,
             &written,
             expected,
-            proj_guard.as_ref(),
+            proj_guard
+                .as_ref()
+                .filter(|p| {
+                    p.file_path
+                        .as_deref()
+                        .is_some_and(|path| super::project_io::same_file(path, &dest))
+                })
+                .map(|p| (p, self.with_file(|file| file.legacy_parity.clone()))),
         )?;
         let io = if existing.is_some() {
             // Late toggles belong to the outgoing project only.

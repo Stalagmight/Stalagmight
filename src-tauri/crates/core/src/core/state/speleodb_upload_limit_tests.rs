@@ -175,6 +175,18 @@ fn a_disabled_project_policy_never_ships_history() {
 }
 
 #[test]
+fn shuffled_inherited_times_report_the_omission_of_a_later_local_edit() {
+    let (project, mut extras) = with_history(4, 64);
+    extras.local.speleodb.inherited_through =
+        Some(first_entry_time() + chrono::Duration::seconds(2));
+    extras.history.undo.swap(0, 1);
+    let snapshot =
+        push_snapshot(&project, &extras, true, SERVER_UPLOAD_LIMIT_BYTES).expect("snapshot");
+    assert!(decoded(&snapshot.bytes).extras.history.undo.is_empty());
+    assert!(snapshot.undo_history_omitted);
+}
+
+#[test]
 fn history_at_or_before_the_watermark_is_not_pushed_again() {
     // [#303] A chain step loaded a past commit's history: what it loaded is that
     // commit's, already on the server, and is cut from the new one.

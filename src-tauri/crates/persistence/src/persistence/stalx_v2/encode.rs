@@ -247,6 +247,8 @@ pub struct HistoryCut {
     pub inherited_cut: usize,
     /// The oldest undo entries left out to fit a push's byte cap.
     pub size_cut: usize,
+    /// Full mode could not distinguish local edits from inherited history.
+    pub ambiguous_inheritance: bool,
     /// The whole undo history was left out (the mode, or fail closed).
     pub undo_dropped: bool,
     pub redo_dropped: usize,
@@ -1470,6 +1472,10 @@ fn history_for<'a>(
 ) -> (&'a [RawJson], &'a [RawJson]) {
     let History { undo, redo } = &extras.history;
     let sync = &extras.local.speleodb;
+    let prefix = |watermark| match watermark {
+        Some(at) => inherited_prefix(undo, at).ok(),
+        None => sync.unwound_from.is_none().then_some(0),
+    };
     match mode {
         Mode::Normal => (undo, redo),
         Mode::ForPush(options) => {
@@ -1482,25 +1488,17 @@ fn history_for<'a>(
                 .as_ref()
                 .and_then(|l| l.undo_mode)
                 .is_none_or(UndoMode::pushes_history);
-            let prefix = match watermark {
-                Some(at) => inherited_prefix(undo, at).ok(),
-                None => sync.unwound_from.is_none().then_some(0),
-            };
             // An ambiguous boundary cannot safely identify any local entries.
-            let Some(inherited) = prefix.filter(|_| options.keep_undo && allowed) else {
+            let Some(inherited) = prefix(watermark).filter(|_| options.keep_undo && allowed) else {
                 cut.undo_dropped = !undo.is_empty();
+                cut.ambiguous_inheritance = cut.undo_dropped && options.keep_undo && allowed;
                 return (&[], &[]);
             };
             cut.inherited_cut = inherited;
             (&undo[inherited..], &[])
         }
         Mode::DetachedCopy => {
-            let inherited = match (sync.inherited_through, &sync.unwound_from) {
-                (Some(watermark), _) => inherited_prefix(undo, watermark).ok(),
-                (None, Some(_)) => None,
-                (None, None) => Some(0),
-            };
-            if let Some(n) = inherited {
+            if let Some(n) = prefix(sync.inherited_through) {
                 cut.inherited_cut = n;
                 // PRIV-01 / H1: `redo` is a LIFO stack where `redo.last()` is
                 // the next redo step applied to the current state. Keep only a

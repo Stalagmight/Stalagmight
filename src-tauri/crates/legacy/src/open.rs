@@ -134,7 +134,19 @@ fn private_dir(opts: &OpenOptions) -> std::io::Result<tempfile::TempDir> {
 /// here.
 fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyError> {
     sniff(copy)?;
-    let expires = Instant::now().checked_add(opts.sqlite_deadline);
+    let started = Instant::now();
+    let expires = started.checked_add(opts.sqlite_deadline);
+    let journal = sidecar_of(copy, "-journal");
+    if journal.try_exists()? {
+        crate::persistence::journal::check_bounds(
+            std::fs::File::open(journal)?,
+            || std::fs::File::open(copy),
+            opts.max_file_bytes,
+            started,
+            opts.sqlite_deadline,
+        )
+        .map_err(|e| LegacyError::from_load(&e))?;
+    }
     let max_value_bytes = i32::try_from(opts.max_file_bytes).unwrap_or(i32::MAX);
     let (schema_version, history) = inspect(copy, max_value_bytes, expires)?;
     if schema_version > SCHEMA_VERSION {
@@ -145,7 +157,7 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
     }
 
     let remaining = remaining_budget(expires, opts.sqlite_deadline)?;
-    let db = Database::open_existing_untrusted(copy, max_value_bytes, remaining)
+    let (db, split_lines) = Database::open_existing_untrusted(copy, max_value_bytes, remaining)
         .map_err(|e| LegacyError::from_load(&e))?;
     let mut project = db.load_project().map_err(|e| LegacyError::from_load(&e))?;
     let loaded_modified_at = project.modified_at;
@@ -275,6 +287,7 @@ fn open_copy(copy: &Path, opts: &OpenOptions) -> Result<LegacySurvey, LegacyErro
         history,
         schema_version,
         load: LoadReport {
+            split_lines,
             validation_stored,
             derived_shot_uuids,
             renamed_shot_uuids: redriven
@@ -363,6 +376,8 @@ fn open_inspection_connection(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(sql)?;
+    conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+        .map_err(sql)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .map_err(sql)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)
@@ -377,6 +392,8 @@ fn open_inspection_connection(
         "PRAGMA mmap_size = 0; PRAGMA cell_size_check = ON; PRAGMA temp_store = FILE;",
     )
     .map_err(sql)?;
+    crate::persistence::journal::limit_pages(&conn, max_value_bytes as u64)
+        .map_err(|e| LegacyError::from_load(&e))?;
     Ok(conn)
 }
 

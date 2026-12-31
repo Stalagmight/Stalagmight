@@ -427,20 +427,27 @@ fn dive_plans_follow_a_converted_project() {
         assert!(!bench.dest.exists());
         assert!(bench.plans_beside(&bench.dest).exists(), "and in the cache");
 
-        // The same project downloaded again still has them; converted over the same
-        // file again, the plans there are left alone and nothing is removed.
+        // Converting again preserves the previous destination under its backup name.
         assert!(state.close_project().success);
         bench.open(&state, None).expect("open");
         assert!(state.open_project(bench.dest.clone()).success);
         assert_eq!(named(&state), ["Sump dive"]);
-        // Even a timestamp-only file with an identical creation time is
-        // insufficient evidence that the new copy received these plans.
-        rusqlite::Connection::open(bench.plans_beside(&bench.kept()))
+        let kept = bench.plans_beside(&bench.kept());
+        let previous = std::fs::read(&kept).expect("previous plans");
+        bench.convert_up_to_the_clean_up(&state);
+        assert_eq!(
+            std::fs::read(kept.with_extension("plnx.backup")).expect("backup"),
+            previous
+        );
+        assert_eq!(named(&state), ["Sump dive"]);
+
+        // Losing the new stamp before cleanup must still keep the cache.
+        rusqlite::Connection::open(&kept)
             .expect("existing plans")
             .execute("UPDATE plnx_meta SET project_id = NULL", [])
             .expect("timestamp-only ownership");
         let theirs = std::fs::read(bench.plans_beside(&bench.kept())).expect("plans");
-        assert!(!bench.convert(&state), "kept");
+        assert!(!state.speleodb_remove_detached_copy(&bench.dest), "kept");
         assert!(bench.dest.exists());
         assert_eq!(
             std::fs::read(bench.plans_beside(&bench.kept())).expect("plans"),

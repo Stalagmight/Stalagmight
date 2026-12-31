@@ -45,6 +45,7 @@ use super::speleodb_local_state::{read_cached_link, CachedLink};
 use super::AppState;
 use crate::models::survey::Project;
 use crate::models::SpeleoLink;
+use crate::persistence::legacy_copy::SidecarSnapshot;
 use crate::persistence::stalx_v2::{Fingerprint, Format, MAX_PROJECT_FILE_BYTES};
 use crate::speleodb::SpeleoDbError;
 
@@ -240,6 +241,41 @@ pub(super) enum LocalEditsPolicy {
     Discard,
 }
 
+pub(super) enum ReplaceGuard {
+    Overwrite,
+    Protect {
+        project_id: String,
+        main: Option<Fingerprint>,
+        sidecars: SidecarSnapshot,
+    },
+}
+
+impl ReplaceGuard {
+    pub(super) fn capture(project_id: &str, dest: &Path) -> Result<Self, SpeleoDbError> {
+        let main = match Fingerprint::hash_file(dest, MAX_PROJECT_FILE_BYTES) {
+            Ok(fp) => Some(fp),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err(changed_copy(project_id, dest)),
+        };
+        let sidecars = SidecarSnapshot::read(dest, main.as_ref().map_or(0, |fp| fp.len))
+            .map_err(|_| changed_copy(project_id, dest))?;
+        Ok(Self::Protect {
+            project_id: project_id.to_owned(),
+            main,
+            sidecars,
+        })
+    }
+}
+
+pub(super) fn changed_copy(project_id: &str, dest: &Path) -> SpeleoDbError {
+    SpeleoDbError::WouldDiscardLocalEdits {
+        project_id: project_id.to_owned(),
+        local_path: dest.to_string_lossy().into_owned(),
+        last_edit_at: None,
+        unlinked: false,
+    }
+}
+
 impl LocalEditsPolicy {
     /// Whether saved un-uploaded work refuses the replace.
     pub(super) fn protects(self) -> bool {
@@ -301,24 +337,14 @@ impl AppState {
         project_id: &str,
         dest: &Path,
         policy: LocalEditsPolicy,
-    ) -> Result<Option<Fingerprint>, SpeleoDbError> {
-        // Start the guard before probing the link so a later replacement
-        // cannot become the expected file without passing the same checks.
-        let expected = match Fingerprint::hash_file(dest, MAX_PROJECT_FILE_BYTES) {
-            Ok(fp) => Some(fp),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(_) => {
-                return Err(SpeleoDbError::WouldDiscardLocalEdits {
-                    project_id: project_id.to_owned(),
-                    local_path: dest.to_string_lossy().into_owned(),
-                    last_edit_at: None,
-                    unlinked: false,
-                })
-            }
-        };
-        if policy.protects() {
-            self.check_local_edits(project_id, dest, policy)?;
+    ) -> Result<ReplaceGuard, SpeleoDbError> {
+        if !policy.protects() {
+            return Ok(ReplaceGuard::Overwrite);
         }
+        // Capture both parts before probing the link so later changes cannot
+        // become the expected file without passing the same checks.
+        let expected = ReplaceGuard::capture(project_id, dest)?;
+        self.check_local_edits(project_id, dest, policy)?;
         Ok(expected)
     }
 
@@ -486,12 +512,66 @@ mod tests {
             assert!(super::super::speleodb_reload::install_cache_bytes(
                 &dest,
                 b"remote",
-                expected.as_ref(),
+                expected,
                 || Ok(None)
             )
             .is_err());
             assert_eq!(std::fs::read(&dest).expect("read"), b"external edit");
         }
+        std::fs::remove_file(&dest).expect("clear");
+        super::super::stalx_fixtures::legacy_linked_project(
+            &dest,
+            Some(&fixture_link("https://x", false)),
+        );
+        let db = rusqlite::Connection::open(&dest).expect("db");
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE project SET name='clean'",
+        )
+        .expect("wal");
+        let main = std::fs::read(&dest).expect("main");
+        let expected = state
+            .guard_replace(ID, &dest, LocalEditsPolicy::Protect)
+            .expect("clean");
+        db.execute_batch("UPDATE project SET name='local edit'")
+            .expect("commit");
+        db.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .expect("leave the commit in the WAL");
+        drop(db);
+        let wal = super::super::speleodb_sidecars::sidecar_path(&dest, "-wal");
+        let committed = std::fs::read(&wal).expect("wal");
+        let result =
+            super::super::speleodb_reload::install_cache_bytes(&dest, b"remote", expected, || {
+                Ok(None)
+            });
+        assert!(matches!(
+            result,
+            Err(SpeleoDbError::WouldDiscardLocalEdits { .. })
+        ));
+        assert_eq!(std::fs::read(&dest).expect("main"), main);
+        assert_eq!(std::fs::read(wal).expect("restored"), committed);
+    }
+
+    #[test]
+    fn explicit_discard_can_replace_an_oversized_cache() {
+        let temp = tempfile::tempdir().expect("temp");
+        let state = AppState::new().expect("state");
+        let dest = temp.path().join("project.stalx");
+        std::fs::File::create(&dest)
+            .expect("file")
+            .set_len(MAX_PROJECT_FILE_BYTES + 1)
+            .expect("oversized");
+        install(
+            &state,
+            server_stalx().path(),
+            &dest,
+            LocalEditsPolicy::Discard,
+            InheritedUndo::Drop,
+        )
+        .expect("replace");
+        assert_eq!(name_at(&dest), "Server Copy");
     }
 
     #[test]

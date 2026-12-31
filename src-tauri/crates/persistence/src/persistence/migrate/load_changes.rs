@@ -52,6 +52,7 @@ pub struct MovedLine {
 /// See the module docs.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LoadChanges {
+    pub split_lines: usize,
     /// Merges that are loop closures now.
     pub merges_opened: Vec<OpenedMerge>,
     /// Loop closures that were the only connection between their two stations
@@ -68,7 +69,10 @@ impl LoadChanges {
 
     /// How many changes there are, of every kind.
     pub fn len(&self) -> usize {
-        self.merges_opened.len() + self.closures_merged.len() + self.lines_moved.len()
+        self.split_lines
+            + self.merges_opened.len()
+            + self.closures_merged.len()
+            + self.lines_moved.len()
     }
 
     /// The largest distance between the two stations of an opened merge.
@@ -160,6 +164,7 @@ impl LoadChanges {
             })
             .collect();
         Self {
+            split_lines: load.split_lines,
             merges_opened,
             closures_merged,
             lines_moved,

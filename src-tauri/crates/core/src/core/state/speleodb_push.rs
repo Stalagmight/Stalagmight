@@ -84,10 +84,7 @@ pub(super) enum PushOutcome {
 #[derive(Debug)]
 pub(super) struct PushSnapshot {
     pub(super) bytes: Vec<u8>,
-    /// sdk#3: the push had undo history to carry (Full mode), and every entry of
-    /// it was left out to fit the server's upload limit: a new revision lands
-    /// without it. A push that keeps only its newest entries is not this (the
-    /// cut is logged).
+    /// A Full-mode push omitted all history for size or ambiguous timestamps.
     pub(super) undo_history_omitted: bool,
 }
 
@@ -161,6 +158,9 @@ pub(super) fn push_snapshot(
     match encode_with_report(project, extras, Mode::ForPush(options)) {
         Ok((bytes, report)) => {
             let cut = &report.history;
+            if cut.ambiguous_inheritance {
+                tracing::warn!("Omitted undo history because entry times could not distinguish local from inherited edits");
+            }
             if cut.size_cut > 0 || cut.inherited_cut > 0 {
                 tracing::info!(
                     kept = cut.undo_kept,
@@ -174,7 +174,8 @@ pub(super) fn push_snapshot(
             }
             Ok(PushSnapshot {
                 bytes,
-                undo_history_omitted: cut.size_cut > 0 && cut.undo_kept == 0,
+                undo_history_omitted: cut.ambiguous_inheritance
+                    || (cut.size_cut > 0 && cut.undo_kept == 0),
             })
         }
         Err(EncodeError::TooLarge { size, .. }) => Err(SpeleoDbError::UploadTooLarge {
@@ -193,7 +194,7 @@ fn write_push_snapshot(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFi
     use std::io::Write as _;
     let io =
         |e: std::io::Error| SpeleoDbError::Io(format!("could not stage the push snapshot: {e}"));
-    std::fs::create_dir_all(dir).map_err(io)?;
+    super::project_io::create_private_dir(dir).map_err(io)?;
     let mut file = tempfile::Builder::new()
         .prefix(".speleodb-push-")
         .suffix(".stalx")
@@ -808,6 +809,14 @@ impl AppState {
                     keep_undo,
                     client::SERVER_UPLOAD_LIMIT_BYTES,
                 );
+                #[cfg(test)]
+                if let Ok(upload) = &snapshot {
+                    super::speleodb_push_v2_tests::check_capture(
+                        self,
+                        survey.file_path.as_deref(),
+                        &upload.bytes,
+                    );
+                }
                 captured = Some((snapshot, newest, snapshot_revision, snapshot_dirty_seq));
             },
         );

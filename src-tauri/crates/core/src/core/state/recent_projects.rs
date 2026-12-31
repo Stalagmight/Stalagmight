@@ -407,6 +407,7 @@ impl AppState {
         // leaves the referent alive, so tearing down a session opened through it
         // would be a teardown for nothing. See `names_the_deleted_file` above.)
         let mut cleared_claim = None;
+        let mut plans = None;
         let (session_closed, held_lock) = {
             let mut open = self
                 .project
@@ -443,13 +444,14 @@ impl AppState {
             let mut held_lock = None;
             if let Some(project) = open.as_ref().filter(|_| deleting_open_project) {
                 let parity = self.with_file(|file| file.legacy_parity.clone());
-                if let Err(error) = super::dive_plan::upgrade_dive_plan_anchors_beside(
+                plans = match super::dive_plan::upgrade_dive_plan_anchors_beside(
                     &path,
                     project,
                     parity.as_ref(),
                 ) {
-                    return Some(CommandResult::failure(error));
-                }
+                    Ok(plans) => plans,
+                    Err(error) => return Some(CommandResult::failure(error)),
+                };
                 // Snapshot what releasing a held SpeleoDB write lock needs, HERE,
                 // while the file state still holds the link. Three constraints pin
                 // this shape:
@@ -569,13 +571,17 @@ impl AppState {
                 // over it, and the deferred release below is not reached from
                 // here either.
                 self.speleodb_restore_lock_claim(cleared_claim);
-                return Some(
-                    CommandResult::failure(format!("Failed to delete {}: {e}", path.display()))
-                        .with_session_closed(session_closed),
-                );
+                let mut message = format!("Failed to delete {}: {e}", path.display());
+                if let Some(plans) = plans {
+                    if let Err(error) = plans.rollback() {
+                        message = format!("{message}. Could not restore the dive plans. {error:#}");
+                    }
+                }
+                return Some(CommandResult::failure(message).with_session_closed(session_closed));
             }
         }
 
+        drop(plans);
         // From here on the project IS deleted as far as the user is concerned, so
         // the rest is best-effort and MUST still drop the recents entry - otherwise
         // a later failure (the config persist) would strand a "File not found"
@@ -1117,11 +1123,16 @@ fn send_to_trash(path: &Path) -> Result<(), String> {
 fn send_to_trash(path: &Path) -> Result<(), String> {
     #[cfg(test)]
     TRASHED.with(|trashed| trashed.borrow_mut().push(path.to_path_buf()));
+    #[cfg(test)]
+    if FAIL_TRASH.take() {
+        return Err("Synthetic trash failure".to_owned());
+    }
     std::fs::remove_file(path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 thread_local! {
+    pub(super) static FAIL_TRASH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Every path this thread handed to the test build's [`send_to_trash`]: the
     /// name a file went to the trash under, which the removal leaves no trace of.
     static TRASHED: std::cell::RefCell<Vec<PathBuf>> = const { std::cell::RefCell::new(Vec::new()) };

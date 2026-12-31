@@ -272,6 +272,21 @@ fn reading_a_fingerprint_is_bounded() {
 
 #[cfg(unix)]
 #[test]
+fn a_write_and_execute_only_directory_still_accepts_saves() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("survey.stalx");
+    let chmod =
+        |mode| std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
+    chmod(0o300);
+    let saved = write_atomic(&dest, b"survey", Guard::Absent);
+    chmod(0o700);
+    saved.unwrap();
+    assert_eq!(std::fs::read(dest).unwrap(), b"survey");
+}
+
+#[cfg(unix)]
+#[test]
 fn first_save_obeys_umask_and_locks_the_directory_during_commit() {
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();

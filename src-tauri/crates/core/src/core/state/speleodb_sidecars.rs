@@ -62,6 +62,7 @@ const SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 /// Appended to a sidecar for the length of one install: a name SQLite never
 /// opens, so the new file cannot pick the old file's sidecar up.
 const SET_ASIDE: &str = ".set-aside";
+pub(super) const MAX_PARKED_INDEX: usize = 32;
 
 /// `db`'s own file name with `suffix` appended, beside it.
 pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
@@ -75,7 +76,15 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
 /// a 12-hex hash of the full filename bytes and truncates the leading name on
 /// a UTF-8 boundary so distinct long names never collide.
 fn parked_sidecar_path(db: &Path, suffix: &str) -> PathBuf {
-    let full_suffix = format!("{suffix}{SET_ASIDE}");
+    numbered_path(db, suffix, 0)
+}
+
+fn numbered_path(db: &Path, suffix: &str, index: usize) -> PathBuf {
+    let full_suffix = if index == 0 {
+        format!("{suffix}{SET_ASIDE}")
+    } else {
+        format!("{suffix}{SET_ASIDE}.{index}")
+    };
     let raw_os = db.file_name();
     let raw = raw_os.map_or_else(String::new, |n| n.to_string_lossy().into_owned());
     let max_bytes = super::project_io::MAX_FILENAME_BYTES;
@@ -184,8 +193,19 @@ impl SetAsideSidecars {
                 }
                 Err(e) => return Err(e),
             }
-            let parked = parked_sidecar_path(db, suffix);
-            move_to_free_name(&original, &parked)?;
+            let mut parked = parked_sidecar_path(db, suffix);
+            for index in 0..=MAX_PARKED_INDEX {
+                match move_to_free_name(&original, &parked) {
+                    Ok(()) => break,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::AlreadyExists
+                            && index < MAX_PARKED_INDEX =>
+                    {
+                        parked = numbered_path(db, suffix, index + 1);
+                    }
+                    Err(e) => return Err(e),
+                }
+            }
             self.moved.push((original, parked));
         }
         if !self.is_empty() {
@@ -249,6 +269,22 @@ impl SetAsideSidecars {
 }
 
 fn move_to_free_name(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    match std::fs::hard_link(from, to) {
+        Ok(()) => {
+            if let Err(error) = std::fs::remove_file(from) {
+                let _ = std::fs::remove_file(to);
+                return Err(error);
+            }
+            return Ok(());
+        }
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) => {}
+        Err(e) => return Err(e),
+    }
     match std::fs::symlink_metadata(to) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             use crate::persistence::stalx_v2::{check_guard, rename_checked, Guard, WriteError};
@@ -340,7 +376,14 @@ mod tests {
         std::fs::write(&journal, b"journal").unwrap();
         std::fs::write(&wal, b"new").unwrap();
         std::fs::write(&parked, b"old").unwrap();
-        assert!(SetAsideSidecars::take(&db).is_err());
+        assert_eq!(
+            move_to_free_name(&wal, &parked).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        let taken = SetAsideSidecars::take(&db).unwrap();
+        assert_eq!(std::fs::read(taken.parked(&db, "-wal")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&parked).unwrap(), b"old");
+        taken.restore();
         assert_eq!(std::fs::read(&journal).unwrap(), b"journal");
         assert_eq!(std::fs::read(&wal).unwrap(), b"new");
         assert_eq!(std::fs::read(&parked).unwrap(), b"old");

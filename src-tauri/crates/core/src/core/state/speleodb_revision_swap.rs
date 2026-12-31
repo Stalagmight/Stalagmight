@@ -129,7 +129,7 @@ impl AppState {
             dest.to_path_buf(),
             binding.token,
             editing,
-            expected.as_ref(),
+            expected,
         )
         .map_err(local_dto)?;
         if editing && is_read_only {

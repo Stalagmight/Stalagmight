@@ -110,13 +110,13 @@ impl UpgradeFailure {
 /// atomic writer. A failed survey write must leave the original pins usable.
 pub(super) fn write_with_plans(
     target: &Path,
-    bytes: &[u8],
     guard: Guard<'_>,
     upgrade_plans: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
+    write: impl FnOnce() -> Result<Fingerprint, WriteError>,
 ) -> Result<Fingerprint, UpgradeError> {
     stalx_v2::check_guard(target, guard).map_err(UpgradeError::Write)?;
     let plans = upgrade_plans().map_err(UpgradeError::Plans)?;
-    write_atomic(target, bytes, guard).map_err(|error| {
+    write().map_err(|error| {
         if let Some(plans) = plans {
             if let Err(rollback) = plans.rollback() {
                 return UpgradeError::Plans(format!(
@@ -170,7 +170,10 @@ pub(super) fn upgrade(
             if !legacy_settle::sidecars_absent(original) {
                 return Err(before(changed()));
             }
-            return write_with_plans(original, bytes, Guard::Absent, upgrade_plans).map_err(before);
+            return write_with_plans(original, Guard::Absent, upgrade_plans, || {
+                write_atomic(original, bytes, Guard::Absent)
+            })
+            .map_err(before);
         }
         return Err(before(UpgradeError::Write(WriteError::Io {
             stage: Stage::Guard,
@@ -237,7 +240,9 @@ pub(super) fn upgrade(
         settled: settled.clone(),
     })?;
     let write_guard = Guard::Settled(&held);
-    match write_with_plans(original, bytes, write_guard, upgrade_plans) {
+    match write_with_plans(original, write_guard, upgrade_plans, || {
+        write_atomic(original, bytes, write_guard)
+    }) {
         Ok(written) => {
             tracing::info!(
                 path = ?original,
@@ -342,6 +347,16 @@ pub(super) fn replace_legacy(
     }
 }
 
+fn create_staged(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path)
+}
+
 /// Step 4: put `whole` (the settled original) in place of `original`, which
 /// must still hold `expected`, with `unchanged` having the last word right
 /// before the rename. Returns what `original` holds now.
@@ -356,11 +371,7 @@ fn replace_original(
         let path = path.to_path_buf();
         move |error: std::io::Error| WriteError::Io { stage, path, error }
     };
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .map_err(io(Stage::CreateTemp, &staged))?;
+    let mut file = create_staged(&staged).map_err(io(Stage::CreateTemp, &staged))?;
     let installed = file
         .write_all(whole)
         .map_err(io(Stage::WriteTemp, &staged))
@@ -447,7 +458,7 @@ fn stage_backup(original: &Path, bytes: &[u8]) -> Result<StagedBackup, String> {
     let dir = super::project_io::upgrade_backup_dir()
         .ok_or_else(|| "the app data folder is not available".to_owned())?;
     if std::fs::symlink_metadata(&dir).is_err() {
-        std::fs::create_dir_all(&dir)
+        super::project_io::create_private_dir(&dir)
             .map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         if let Some(parent) = dir.parent() {
             sync_backup_dir(parent)?;
@@ -474,10 +485,7 @@ fn stage_backup(original: &Path, bytes: &[u8]) -> Result<StagedBackup, String> {
     let kept = dir.join(&name);
     // Hidden, and not ending in `.pre-v2.stalx`: never listed by Recovery.
     let staged = dir.join(format!(".{name}.partial"));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
+    let mut file = create_staged(&staged)
         .map_err(|e| format!("could not create {}: {e}", staged.display()))?;
     let backup = StagedBackup {
         temporary: Some(staged),

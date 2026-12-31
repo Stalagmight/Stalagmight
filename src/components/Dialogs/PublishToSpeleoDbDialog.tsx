@@ -109,25 +109,22 @@ export default function PublishToSpeleoDbDialog() {
     };
     try {
       // lock#6: a quit meanwhile waits for the whole publish, not just its calls.
-      const { outcome, undoHistoryOmitted } = await holdQuitDuring(() => publishProjectAndReopen(params));
+      const { outcome, undoHistoryOmitted, divePlanWarning } = await holdQuitDuring(() => publishProjectAndReopen(params));
       if (outcome === 'stale') return;
       setPublishContinuation(null);
       if (ownsDialog()) closeDialog();
-      // sdk#3: the first revision went up without its undo history to fit the server's
-      // size limit. One event, one surface: the note rides the outcome's own toast,
-      // and stands alone (as a warning) when the outcome has none.
-      const historyNote = undoHistoryOmitted ? t('speleodb.publish.withoutHistory') : null;
-      const withNote = (message: string) => (historyNote ? `${message} ${historyNote}` : message);
+      const note = [divePlanWarning, undoHistoryOmitted && t('speleodb.publish.withoutHistory')].filter(Boolean).join(' ');
+      const withNote = (message: string) => (note ? [message, note].join(' ') : message);
       if (outcome === 'upload_refused') {
-        showToast(t('speleodb.publish.uploadRefused'), TOAST_KEYS.SPELEODB_PUBLISH, 'error');
+        showToast(withNote(t('speleodb.publish.uploadRefused')), TOAST_KEYS.SPELEODB_PUBLISH, 'error');
       } else if (outcome === 'upload_pending') {
         showToast(withNote(t('speleodb.publish.uploadPending')), TOAST_KEYS.SPELEODB_PUBLISH, 'warning');
       } else if (outcome === 'recent_cleanup_failed') {
         showToast(withNote(t('speleodb.publish.recentCleanupFailed')), TOAST_KEYS.SPELEODB_PUBLISH, 'warning');
       } else if (outcome === 'reload_failed') {
         showToast(withNote(t('speleodb.publish.reloadFailed')), TOAST_KEYS.SPELEODB_PUBLISH, 'error');
-      } else if (historyNote) {
-        showToast(historyNote, TOAST_KEYS.SPELEODB_PUBLISH, 'warning');
+      } else if (note) {
+        showToast(note, TOAST_KEYS.SPELEODB_PUBLISH, 'warning');
       }
     } catch (e) {
       showToast(humanizeSpeleoError(e, t('speleodb.publish.failed')), TOAST_KEYS.SPELEODB_PUBLISH, 'error');

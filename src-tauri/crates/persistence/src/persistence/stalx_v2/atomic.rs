@@ -757,14 +757,23 @@ pub fn write_atomic_keeping_temps(
     bytes: &[u8],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    write_slices(dest, &[bytes], guard, Temps::Keep)
+    write_slices(dest, &[bytes], guard, WriteMode::KeepTemps)
 }
 
-/// What a write does with the `.tmp` files earlier writes left beside `dest`.
+/// Internal cache files stay private even if replacing an older public file.
+pub fn write_atomic_private(
+    dest: &Path,
+    bytes: &[u8],
+    guard: Guard<'_>,
+) -> Result<Fingerprint, WriteError> {
+    write_slices(dest, &[bytes], guard, WriteMode::Private)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Temps {
-    Sweep,
-    Keep,
+enum WriteMode {
+    Save,
+    KeepTemps,
+    Private,
 }
 
 /// Leaf per-path lock serializing concurrent in-process `write_atomic` calls
@@ -808,13 +817,18 @@ fn lock_for_commit(dest: &Path) -> std::io::Result<File> {
     #[cfg(not(unix))]
     let file = {
         // Windows cannot lock directories or rename over a locked file.
-        // Share one commit lock per temp directory across local instances.
         let _ = dest;
+        let dir = std::env::var_os("LOCALAPPDATA")
+            .filter(|root| !root.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("Stalagmight");
+        std::fs::create_dir_all(&dir)?;
         OpenOptions::new()
             .create(true)
             .truncate(false)
             .write(true)
-            .open(std::env::temp_dir().join("stalagmight-commit.lock"))?
+            .open(dir.join("commit.lock"))?
     };
     file.lock()?;
     Ok(file)
@@ -858,14 +872,14 @@ pub fn write_atomic_slices(
     parts: &[&[u8]],
     guard: Guard<'_>,
 ) -> Result<Fingerprint, WriteError> {
-    write_slices(dest, parts, guard, Temps::Sweep)
+    write_slices(dest, parts, guard, WriteMode::Save)
 }
 
 fn write_slices(
     dest: &Path,
     parts: &[&[u8]],
     guard: Guard<'_>,
-    temps: Temps,
+    mode: WriteMode,
 ) -> Result<Fingerprint, WriteError> {
     static NEXT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let path_lock = acquire_path_write_lock(dest);
@@ -894,7 +908,19 @@ fn write_slices(
     failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
     // A shared directory may contain a writer with our PID on another host.
     // Serialize temp creation with sweeping as well as the final guard.
-    let _commit_lock = lock_for_commit(dest).map_err(io(Stage::Guard, dest))?;
+    let _commit_lock = match lock_for_commit(dest) {
+        Ok(lock) => Some(lock),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::Unsupported | std::io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            tracing::warn!(%error, "Cannot lock the save directory. Only writes in this process are serialized");
+            None
+        }
+        Err(error) => return Err(io(Stage::Guard, dest)(error)),
+    };
     let (temp, prefix, file) = {
         let mut attempt = 0u32;
         loop {
@@ -905,9 +931,10 @@ fn write_slices(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
-                if dest
-                    .extension()
-                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("stalx"))
+                if mode == WriteMode::Private
+                    || dest
+                        .extension()
+                        .is_none_or(|ext| !ext.eq_ignore_ascii_case("stalx"))
                     || std::fs::symlink_metadata(dest).is_ok()
                 {
                     opts.mode(0o600);
@@ -923,7 +950,9 @@ fn write_slices(
         }
     };
     #[cfg(unix)]
-    inherit_mode(&file, dest);
+    if mode != WriteMode::Private {
+        inherit_mode(&file, dest);
+    }
     let staged = fill_slices(file, parts, &temp).and_then(|(len, sha256)| {
         check_guard(dest, guard)?;
         Ok((len, sha256))
@@ -950,7 +979,7 @@ fn write_slices(
     }
     // Now that `dest` holds the new save, sweep any leftover legacy `<dest>.tmp`
     // and any stale same-PID, dead-PID, or same-inode temp siblings.
-    if temps == Temps::Sweep {
+    if mode != WriteMode::KeepTemps {
         sweep_stale_temps(dest, &legacy_temp, &prefix);
     }
     sync_parent(dest);

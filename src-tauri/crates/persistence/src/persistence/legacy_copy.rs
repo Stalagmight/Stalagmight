@@ -25,10 +25,15 @@ pub struct SidecarSnapshot(Vec<(&'static str, [u8; 32])>);
 
 impl SidecarSnapshot {
     pub fn read(source: &Path, main_len: u64) -> std::io::Result<Self> {
+        Self::read_at(main_len, |suffix| sidecar_of(source, suffix))
+    }
+
+    /// The files may have been parked under temporary names before replacement.
+    pub fn read_at(main_len: u64, locate: impl Fn(&str) -> PathBuf) -> std::io::Result<Self> {
         let mut remaining = MAX_PROJECT_FILE_BYTES.saturating_sub(main_len);
         let mut entries = Vec::new();
         for suffix in SIDECARS {
-            let path = sidecar_of(source, suffix);
+            let path = locate(suffix);
             if !is_absent(&path) {
                 let (file, _) = super::open_regular_nofollow(&path)?;
                 let fp = Fingerprint::hash_open_file(file, remaining)?;

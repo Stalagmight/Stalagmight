@@ -1,5 +1,5 @@
 use super::AppState;
-use crate::core::CommandResult;
+use crate::core::{CommandResult, ValidationWarning, WarningSeverity};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 
@@ -10,10 +10,21 @@ use super::open_file::{
     guard_refusal, next_file_session_id, FileOrigin, FileState, SavedV2, READ_ONLY_FILE_CODE,
 };
 use crate::models::survey::Project;
+use crate::persistence::plnx::PlnxStore;
 use crate::persistence::stalx_v2::{
     write_atomic, CachedV2, EncodeError, Extras, Fingerprint, Guard, History, Mode,
     ValidatedProject, WriteError, MAX_V2_FILE_BYTES,
 };
+
+pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    builder.recursive(true).create(path)
+}
 
 /// What a failed save actually was, once the error chain and the destination
 /// have both been consulted. Each variant except `Other` carries a marker the
@@ -555,17 +566,33 @@ impl AppState {
             _ => None,
         };
         let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
-        let copy_from = open_path.as_deref().filter(|_| !to_open_file);
-        let upgrade_plans = || {
-            if let (Some(source), Some(id)) = (copy_from, saved_id.as_deref()) {
-                // Only a new sibling can be assigned the copy's fresh id.
-                if target
-                    .with_extension("plnx")
-                    .try_exists()
-                    .map_err(|e| e.to_string())?
-                {
-                    return Ok(None);
+        let save_as = path.is_some() && !to_open_file;
+        let target_plans = target.with_extension("plnx");
+        let backup = if save_as {
+            match PlnxStore::backup_for_save_as(&target_plans) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    return save_failure(
+                        "Could not back up the previous dive plans",
+                        &target_plans,
+                        &error,
+                    )
                 }
+            }
+        } else {
+            None
+        };
+        let mut warning = backup.as_deref().map_or_else(String::new, |saved| {
+            format!(
+                "The previous dive-plan file was backed up as {}.",
+                super::project_load::file_name(saved)
+            )
+        });
+        let upgrade_plans = || {
+            if save_as {
+                let (Some(source), Some(id)) = (open_path.as_deref(), saved_id.as_deref()) else {
+                    return Ok(None);
+                };
                 return match super::dive_plan::copy_dive_plans(
                     source,
                     &target,
@@ -573,9 +600,12 @@ impl AppState {
                     id,
                     parity.as_ref(),
                 ) {
-                    Err(error) if detached => {
-                        // Cache cleanup verifies the copy before removing the source.
-                        tracing::warn!(%error, "The detached survey copy could not include dive plans");
+                    Err(error) => {
+                        tracing::warn!(%error, "The survey copy could not include dive plans");
+                        if !warning.is_empty() {
+                            warning.push(' ');
+                        }
+                        warning.push_str("Dive plans could not be copied. The original dive-plan file is unchanged.");
                         Ok(None)
                     }
                     plans => plans,
@@ -592,10 +622,17 @@ impl AppState {
         let written = if upgrade || over_legacy {
             legacy_upgrade::upgrade(&target, &bytes, guard, &sidecars, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
-        } else if copy_from.is_some() || (!detached && parity.is_some()) {
+        } else if save_as || (!detached && parity.is_some()) {
             // Save As and a migrated download can also write their first v2 file.
-            legacy_upgrade::write_with_plans(&target, &bytes, guard, upgrade_plans)
-                .map_err(|error| (error, None))
+            let write = if expected_generation.is_some() && save_as {
+                crate::persistence::stalx_v2::write_atomic_private
+            } else {
+                write_atomic
+            };
+            legacy_upgrade::write_with_plans(&target, guard, upgrade_plans, || {
+                write(&target, &bytes, guard)
+            })
+            .map_err(|error| (error, None))
         } else {
             write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
         };
@@ -612,6 +649,11 @@ impl AppState {
         let fingerprint = match written {
             Ok(fp) => fp,
             Err((error, settled)) => {
+                if let Some(saved) = backup {
+                    if let Err(rollback) = PlnxStore::rollback_backup(&target_plans, &saved) {
+                        return CommandResult::failure(format!("Can't save: {error}. Could not restore the previous dive plans ({rollback}). The backup is at {}.", saved.display()));
+                    }
+                }
                 if let (Some(settled), true) = (settled, to_open_file) {
                     // The original was settled in place (same survey, other
                     // bytes): the next save's guard expects what is there now.
@@ -638,6 +680,14 @@ impl AppState {
                 };
             }
         };
+        let mut result = CommandResult::success();
+        if !warning.is_empty() {
+            result.warnings.push(ValidationWarning::plain(
+                "DIVE_PLAN_COPY",
+                warning,
+                WarningSeverity::Warning,
+            ));
+        }
         if detached {
             drop(file);
             drop(_io_guard);
@@ -658,7 +708,7 @@ impl AppState {
             }
             self.note_recent_project(&target);
             tracing::info!(path = ?target, "Saved an unlinked copy of a SpeleoDB-managed project");
-            return CommandResult::success().with_unlinked_copy_path(target.display().to_string());
+            return result.with_unlinked_copy_path(target.display().to_string());
         }
         project.id = saved_id;
         project.file_path = Some(target.clone());
@@ -718,7 +768,6 @@ impl AppState {
             purpose = "persist project",
             "Saved project"
         );
-        let mut result = CommandResult::success();
         result.saved_path = Some(target.display().to_string());
         result.legacy_converted = converted;
         result.speleodb_unpushed_cleared = mark_cleared.then_some(true);

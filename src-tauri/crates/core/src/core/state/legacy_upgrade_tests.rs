@@ -1696,6 +1696,9 @@ fn retry_after_a_blocked_sidecar_move_checks_the_settled_database_and_restored_w
     let saved_wal = std::fs::read(&wal).unwrap();
     let blocked = sidecar_path(&path, "-shm.set-aside");
     std::fs::write(&blocked, b"previous").unwrap();
+    for index in 1..=super::speleodb_sidecars::MAX_PARKED_INDEX {
+        std::fs::write(sidecar_path(&blocked, &format!(".{index}")), b"older").unwrap();
+    }
     assert!(!state.save_project(None).success);
     assert_eq!(std::fs::read(&blocked).unwrap(), b"previous");
     assert_eq!(std::fs::read(&wal).unwrap(), saved_wal);
@@ -1703,5 +1706,29 @@ fn retry_after_a_blocked_sidecar_move_checks_the_settled_database_and_restored_w
     let retried = state.save_project(None);
     assert!(retried.success, "{:?}", retried.error);
     assert!(!wal.exists());
+    forget_backups(&stem);
+}
+
+#[cfg(unix)]
+#[test]
+fn saving_a_legacy_alias_upgrades_its_target() {
+    let _config = isolated_config();
+    let dir = TempDir::new().unwrap();
+    let stem = unique_stem("alias");
+    let path = dir.path().join(format!("{stem}.stalx"));
+    write_legacy(&path, &mut Rng::new(7), "Legacy");
+    let alias = dir.path().join("link.stalx");
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    let state = open_fresh(&alias).unwrap();
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    use std::os::unix::fs::PermissionsExt as _;
+    let original = &kept_originals(&stem)[0];
+    assert_eq!(
+        original.metadata().unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(alias.is_symlink());
+    assert!(std::fs::read(path).unwrap().starts_with(b"{"));
     forget_backups(&stem);
 }

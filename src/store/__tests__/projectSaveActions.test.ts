@@ -39,6 +39,15 @@ it('never changes the path or dirty state of a replacement project', async () =>
   expect(useProjectStore.getState().isDirty).toBe(true);
   expect(useProjectStore.getState().refreshUndoState).not.toHaveBeenCalled();
 });
+it('surfaces a plan warning while adopting the saved survey', async () => {
+  const showToast = vi.fn();
+  useUIStore.setState({ showToast });
+  const message = 'Dive plans could not be copied.';
+  ipc.mockResolvedValue({ success: true, saved_path: '/new.stalx', warnings: [{ code: 'DIVE_PLAN_COPY', message }] });
+  await save('/new.stalx');
+  expect(showToast).toHaveBeenCalledWith(message, expect.any(String), 'warning');
+  expect(useProjectStore.getState().project?.file_path).toBe('/new.stalx');
+});
 it('keeps an ordinary save-as owned after its returned path changes', async () => {
   ipc.mockResolvedValue({ success: true, saved_path: '/new.stalx' });
   await save('/new.stalx');

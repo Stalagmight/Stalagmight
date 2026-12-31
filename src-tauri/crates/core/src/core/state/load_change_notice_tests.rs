@@ -432,6 +432,7 @@ fn each_load_change_reads_in_the_right_number() {
     let merged = |n: usize| vec![(station("Main", "1"), station("Side", "2")); n];
     let of = |n: usize| {
         let load = LoadChanges {
+            split_lines: 0,
             merges_opened: opened(n),
             closures_merged: merged(n),
             lines_moved: moved(n),
@@ -550,4 +551,21 @@ fn shortened_credit_text_alone_raises_a_conversion_notice() {
         assert!(changes[0].contains("shortened"));
         assert_eq!(notice.counts(), changes);
     }
+}
+
+#[test]
+fn missing_shots_surface_in_the_conversion_notice() {
+    in_isolation(|dir, stem| {
+        let path = torn_file(dir, stem, &[]);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("DELETE FROM shots WHERE sequence_order=1", [])
+            .unwrap();
+        let notice = open(&AppState::new().unwrap(), &path).expect("split notice");
+        assert!(notice.unsaved);
+        assert!(notice
+            .changes
+            .iter()
+            .any(|text| text.contains("1 line was split")));
+    });
 }

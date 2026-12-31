@@ -246,10 +246,9 @@ fn workspace_prepared_reload_commits_validated_bytes_and_preserves_each_editing_
                 &crate::persistence::stalx_v2::DecodeOptions::default(),
             )
             .expect("prepare");
-        let expected = crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
-            .expect("cache fingerprint");
+        let expected = crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest).expect("guard");
         state
-            .open_project_download(prepared, dest.clone(), consent, editing, Some(&expected))
+            .open_project_download(prepared, dest.clone(), consent, editing, expected)
             .expect("install");
         assert_eq!(
             state.get_project_state().expect("open").name,
@@ -304,8 +303,8 @@ fn workspace_prepared_reload_rejects_newer_edits_and_invalid_files_without_repla
                 &crate::persistence::stalx_v2::DecodeOptions::default(),
             )
             .and_then(|prepared| {
-                let expected = crate::persistence::stalx_v2::Fingerprint::of(&bytes, None);
-                state.open_project_download(prepared, dest.clone(), consent, true, Some(&expected))
+                let expected = crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest).expect("guard");
+                state.open_project_download(prepared, dest.clone(), consent, true, expected)
             });
         assert!(result.is_err(), "{invalid}: {result:?}");
         assert_eq!(state.get_project_state().expect("after"), before);

@@ -188,8 +188,9 @@ fn read_store(ctx: &PlnxContext) -> Result<Option<PlnxStore>, String> {
     Ok((classify_ownership(owner, ctx) != Ownership::Foreign).then_some(store))
 }
 
-fn open_store(path: &Path) -> Result<PlnxStore, String> {
-    PlnxStore::open(path).map_err(|e| plans_not_opened(path, "Could not open dive plans", &e))
+fn open_store(ctx: &PlnxContext) -> Result<PlnxStore, String> {
+    PlnxStore::open_for_owner(&ctx.path, &ctx.owner)
+        .map_err(|e| plans_not_opened(&ctx.path, "Could not open dive plans", &e))
 }
 
 /// Why the plan file at `path` was not opened, for the plan bar. A file whose
@@ -996,7 +997,7 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
         return Ok(None);
     };
     let ctx = PlnxContext::beside(stalx, project);
-    upgrade_owned_plans(&ctx, project, parity).map_err(|error| {
+    upgrade_owned_plans(&ctx, project, Some(parity), project.id.as_deref()).map_err(|error| {
         let detail = if ctx.path.is_symlink() {
             "The dive-plan file is a symbolic link".to_string()
         } else {
@@ -1006,20 +1007,39 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
     })
 }
 
+pub(super) fn transfer_cache_plans(
+    path: &Path,
+    outgoing: &Project,
+    parity: Option<&LegacyParity>,
+    new_id: Option<&str>,
+) -> Result<Option<PlanUpgrade>, String> {
+    if parity.is_none() && outgoing.id.as_deref() == new_id {
+        return Ok(None);
+    }
+    let ctx = PlnxContext::beside(path, outgoing);
+    upgrade_owned_plans(&ctx, outgoing, parity, new_id)
+        .map_err(|e| plans_not_opened(&ctx.path, "Could not update dive plans", &e))
+}
+
 fn upgrade_owned_plans(
     ctx: &PlnxContext,
     project: &Project,
-    parity: &LegacyParity,
+    parity: Option<&LegacyParity>,
+    new_id: Option<&str>,
 ) -> anyhow::Result<Option<PlanUpgrade>> {
     if read_ownership(ctx)? != Ownership::Owned {
         return Ok(None);
     }
-    let resolver = Resolver::new(project, Some(parity));
+    let resolver = parity.map(|parity| Resolver::new(project, Some(parity)));
     PlnxStore::upgrade_for_save(
         &ctx.path,
         &ctx.owner,
+        new_id,
         DIVE_PLAN_SCHEMA_VERSION as i32,
-        |id, json| upgrade_snapshot(&resolver, id, json),
+        |id, json| match &resolver {
+            Some(resolver) => upgrade_snapshot(resolver, id, json),
+            None => Ok(None),
+        },
     )
 }
 
@@ -1239,7 +1259,7 @@ impl AppState {
         let json = crate::models::disk_names::to_disk_string(&persisted)
             .map_err(|e| format!("Could not serialize the dive plan: {e}"))?;
         let _session = self.plan_session(ctx.session_id)?;
-        let store = open_store(&ctx.path)?;
+        let store = open_store(&ctx)?;
         store
             .bind_owner(&ctx.owner, &ctx.project_name)
             .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
@@ -1267,7 +1287,7 @@ impl AppState {
             return Err("These dive plans belong to a different project.".to_string());
         }
         let _session = self.plan_session(ctx.session_id)?;
-        let store = open_store(&ctx.path)?;
+        let store = open_store(&ctx)?;
         store
             .bind_owner(&ctx.owner, &ctx.project_name)
             .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
@@ -1295,7 +1315,7 @@ impl AppState {
                 return Ok(0);
             };
             let ctx = PlnxContext::beside(path, project);
-            let plans = upgrade_owned_plans(&ctx, project, &parity)
+            let plans = upgrade_owned_plans(&ctx, project, Some(&parity), project.id.as_deref())
                 .map_err(|e| plans_not_opened(&ctx.path, "Could not upgrade dive plans", &e))?;
             self.with_file(|file| file.legacy_parity = None);
             Ok(plans.map_or(0, |p| p.rewritten))

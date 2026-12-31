@@ -232,39 +232,45 @@ fn reverse_the_line(state: &AppState) {
     assert!(result.success, "{:?}", result.error);
 }
 
+thread_local! {
+    static CHECK_CAPTURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn check_capture(state: &AppState, path: Option<&Path>, snapshot: &[u8]) {
+    if !CHECK_CAPTURE.take() {
+        return;
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert!(matches!(
+                state.project.try_lock(),
+                Err(std::sync::TryLockError::WouldBlock)
+            ));
+        });
+    });
+    let path = path.expect("cache path");
+    let digest =
+        |bytes: &[u8]| crate::persistence::stalx_v2::survey_digest(bytes, BASE).expect("digest");
+    assert_eq!(
+        digest(&std::fs::read(path).expect("saved")),
+        digest(snapshot)
+    );
+}
+
 #[test]
 fn a_concurrent_edit_cannot_split_the_save_from_the_upload_snapshot() {
     crate::test_helpers::with_isolated_config(|| {
         let root = tempfile::tempdir().expect("cache");
         let _cache = TestCacheRoot::set(root.path());
-        let (path, state) = editing(root.path(), "http://localhost");
+        let (endpoint, seen) = server(Upload::Accept);
+        let (_, state) = editing(root.path(), &endpoint);
         reverse_the_line(&state);
-        let mut captured = false;
-        let result = state.save_project_at_generation(
-            None,
-            Some(state.speleodb_session_generation()),
-            |project, extras, _| {
-                std::thread::scope(|scope| {
-                    scope.spawn(|| {
-                        assert!(matches!(
-                            state.project.try_lock(),
-                            Err(std::sync::TryLockError::WouldBlock)
-                        ));
-                    });
-                });
-                let upload = super::speleodb_push::push_snapshot(project, &extras, true, u64::MAX)
-                    .expect("snapshot");
-                let digest = |bytes: &[u8]| {
-                    crate::persistence::stalx_v2::survey_digest(bytes, BASE).expect("digest")
-                };
-                assert_eq!(
-                    digest(&std::fs::read(&path).expect("saved")),
-                    digest(&upload.bytes)
-                );
-                captured = true;
-            },
-        );
-        assert!(result.success && captured);
+        CHECK_CAPTURE.set(true);
+        state
+            .speleodb_push_only(Some("Concurrent edit".into()))
+            .expect("push");
+        assert!(!CHECK_CAPTURE.take());
+        assert_eq!(seen.lock().expect("requests").uploads.len(), 1);
     });
 }
 
@@ -642,6 +648,10 @@ fn publish_to_a_server_that_refuses_the_format_says_so_and_never_creates_twice()
         let (endpoint, seen) = server(Upload::Refuse(415, NO_V2));
         let local = temp.path().join("local.stalx");
         write_file(&local, &line_survey("Local"), &extras_for(None));
+        std::fs::File::create(local.with_extension("plnx"))
+            .expect("create plans")
+            .set_len(crate::persistence::plnx::MAX_PLNX_FILE_BYTES + 1)
+            .expect("oversized plans");
         let state = AppState::new().expect("state");
         assert!(
             state.open_project(local.clone()).success,
@@ -673,6 +683,10 @@ fn publish_to_a_server_that_refuses_the_format_says_so_and_never_creates_twice()
         };
 
         let published = state.speleodb_publish(params()).expect("created");
+        assert!(published
+            .dive_plan_warning
+            .as_deref()
+            .is_some_and(|warning| warning.contains("could not be copied")));
         assert_eq!(published.upload_format_refused, Some(true));
         assert_eq!(published.undo_history_omitted, None);
         assert_eq!(creates(), 1);

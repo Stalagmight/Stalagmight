@@ -85,6 +85,8 @@ impl HistoryPresence {
 /// What the 0.6.0 load path did to the stored project while settling it.
 #[derive(Debug, Clone, Default)]
 pub struct LoadReport {
+    /// Lines split into separate pieces because shots are missing.
+    pub split_lines: usize,
     /// Whether the file stores its own validation thresholds. When it does not,
     /// `project.validation` holds the 0.6.0 hardcoded default, and the app
     /// would have used the user's global thresholds instead.

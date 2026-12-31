@@ -452,7 +452,9 @@ pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, Read
     contain_panics(|| {
         let dir = private_dir(options)?;
         let copy = dir.path().join("project.stalx");
-        let (file, _) = stalagmight_persistence::persistence::open_regular(path)?;
+        let resolved = path.canonicalize()?;
+        let path = resolved.as_path();
+        let (file, _) = stalagmight_persistence::persistence::open_regular_nofollow(path)?;
         let written = std::io::copy(
             &mut file.take(options.max_file_bytes.saturating_add(1)),
             &mut std::fs::File::create(&copy)?,

@@ -248,6 +248,7 @@ fn migrate_error(e: MigrateError) -> ReadError {
 /// Refuse a file whose tables hold more rows than `limits` allow, before the
 /// load builds them in memory. A table the file lacks counts as empty.
 fn check_row_counts(conn: &rusqlite::Connection, limits: CountLimits) -> Result<(), ReadError> {
+    let mut sections = 0;
     for (table, what, max) in [
         ("sections", Limit::Sections, limits.sections),
         ("shots", Limit::Shots, limits.shots),
@@ -297,6 +298,27 @@ fn check_row_counts(conn: &rusqlite::Connection, limits: CountLimits) -> Result<
         let count = usize::try_from(count).unwrap_or(usize::MAX);
         if count > max {
             return Err(ReadError::TooComplex { what, count, max });
+        }
+        if table == "sections" {
+            sections = count;
+        }
+        if table == "shots" && count > limits.sections.saturating_sub(sections) {
+            // Each discontinuity creates another copy of its section on load.
+            let gaps: i64 = conn.query_row(
+                "SELECT count(*) FROM (
+                    SELECT sequence_order AS n,
+                           lag(sequence_order) OVER (PARTITION BY section_id ORDER BY sequence_order) AS prev
+                    FROM shots
+                 ) WHERE prev IS NOT NULL AND n != prev + 1", [], |row| row.get(0),
+            ).map_err(sql_invalid)?;
+            let count = sections.saturating_add(usize::try_from(gaps).unwrap_or(usize::MAX));
+            if count > limits.sections {
+                return Err(ReadError::TooComplex {
+                    what: Limit::Sections,
+                    count,
+                    max: limits.sections,
+                });
+            }
         }
         if table == "shots" && count > MAX_SHOTS_PER_LINE {
             let longest: i64 = conn
@@ -363,6 +385,8 @@ fn inspect(
             refused.to_string(),
         ));
     }
+    stalagmight_legacy::persistence::journal::limit_pages(&conn, max_value_bytes as u64)
+        .map_err(|e| ReadError::invalid(InvalidKind::Corrupt, e.to_string()))?;
     check_row_counts(&conn, limits)?;
 
     let stamped: i32 = conn

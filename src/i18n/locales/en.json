@@ -5158,8 +5158,8 @@
         "released": "Changes uploaded and the write lock released.",
         "releasedNothingToUpload": "Write lock released. Nothing to upload.",
         "pushed": "Changes pushed to SpeleoDB.",
-        "pushedWithoutHistory": "Changes pushed without undo history: the project is over the SpeleoDB size limit.",
-        "releasedWithoutHistory": "Changes uploaded without undo history (the project is over the SpeleoDB size limit) and the write lock released.",
+        "pushedWithoutHistory": "Changes pushed without undo history. The history exceeded the upload limit or its timestamps were inconsistent.",
+        "releasedWithoutHistory": "Changes uploaded without undo history and the write lock released. The history exceeded the upload limit or its timestamps were inconsistent.",
         "startFailed": "Could not start editing",
         "updateFailed": "Could not update",
         "doneFailed": "Could not finish editing",
@@ -5496,7 +5496,7 @@
       "coordinatesHint": "Enter both latitude and longitude, within their valid ranges.",
       "uploadPending": "The project was created on SpeleoDB. Changes remain on this computer; use Save Changes to finish uploading.",
       "uploadRefused": "The project was created on SpeleoDB, but this SpeleoDB server does not accept projects saved by this version yet, so nothing was uploaded: the project on the server is empty. Your local copy is unchanged.",
-      "withoutHistory": "The project's first revision was uploaded without undo history: it is over the SpeleoDB size limit."
+      "withoutHistory": "The project's first revision was uploaded without undo history. The history exceeded the upload limit or its timestamps were inconsistent."
     },
     "readOnlyNotice": {
       "title": "Project opened read-only",

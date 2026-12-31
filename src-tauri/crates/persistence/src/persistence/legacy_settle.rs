@@ -117,18 +117,7 @@ pub fn settle(copy: &Path) -> Result<()> {
     )
 }
 
-/// SQLite may raise the requested limit to accommodate pages already
-/// committed in the WAL. Refuse that increase before checkpointing.
-pub(super) fn limit_pages(conn: &Connection, max_bytes: u64) -> Result<()> {
-    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
-    let pages = i64::try_from(max_bytes)?
-        .checked_div(page_size)
-        .context("Invalid database page size")?;
-    let actual: i64 =
-        conn.pragma_update_and_check(None, "max_page_count", pages, |row| row.get(0))?;
-    anyhow::ensure!(actual <= pages, "The database is too large");
-    Ok(())
-}
+pub(super) use stalagmight_legacy::persistence::journal::limit_pages;
 
 pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration, max_bytes: u64) -> Result<()> {
     let started = Instant::now();

@@ -498,13 +498,23 @@ impl AppState {
         if self.download_is_stale(generation) {
             return Err(SpeleoDbError::SessionMoved);
         }
-        let expected = self.guard_replace(project_id, dest, policy)?;
-        // The view toggles of the copy on disk, read before any lock is taken: a
-        // legacy copy the cheap read declines is read through the migration, which
-        // must not run under the `project` guard. Another install cannot land in between: it would move
-        // the session generation, which the commit below checks.
-        let on_disk_display = self.outgoing_display_for_path(dest);
         let _lock_ops = self.speleodb_lock_ops_guard();
+        let expected = self.guard_replace(project_id, dest, policy)?;
+        // Recover the outgoing identity and record parity before parking a
+        // legacy WAL. Keep the migration outside the project lock.
+        let on_disk = if dest.with_extension("plnx").exists() && dest.is_file() {
+            match self.read_project_file(dest) {
+                Ok(opened) => Some(opened),
+                Err(_) if !policy.protects() => None,
+                Err(_) => return Err(super::speleodb_cache::changed_copy(project_id, dest)),
+            }
+        } else {
+            None
+        };
+        let on_disk_display = on_disk.as_ref().map_or_else(
+            || self.outgoing_display_for_path(dest),
+            |opened| opened.file.display_settings().clone(),
+        );
         // After the wait above, which can span another operation's network calls.
         if let Some(agreed) = agreed {
             self.guard_shown_local_edits(project_id, dest, &agreed.shown)?;
@@ -571,14 +581,23 @@ impl AppState {
         let (existing, written) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
+        let outgoing = if replaces_open {
+            project
+                .as_ref()
+                .map(|p| (p, self.with_file(|file| file.legacy_parity.clone())))
+        } else {
+            on_disk
+                .as_ref()
+                .map(|opened| (&opened.project, opened.file.legacy_parity.clone()))
+        };
         let installed = self.install_prepared(
             &mut prepared,
             dest,
             &incoming_keys,
             &display,
             &written,
-            expected.as_ref(),
-            project.as_ref(),
+            expected,
+            outgoing,
         )?;
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
@@ -796,8 +815,31 @@ mod tests {
         );
         let dest = dir.path().join("cache").join("project.stalx");
         let bytes = prepared.cache_bytes().expect("bytes");
-        super::super::speleodb_reload::install_cache_bytes(&dest, &bytes, None, || Ok(None))
-            .expect("install");
+        super::super::speleodb_reload::install_cache_bytes(
+            &dest,
+            &bytes,
+            super::super::speleodb_cache::ReplaceGuard::capture("test", &dest).expect("guard"),
+            || Ok(None),
+        )
+        .expect("install");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                dest.metadata().expect("file").permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                dest.parent()
+                    .expect("cache")
+                    .metadata()
+                    .expect("dir")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
         let link = link_on_disk(&dest).expect("linked");
         assert_eq!(link.endpoint, "https://example.com");
         assert_eq!(link.base_commit_sha.as_deref(), Some("abc123"));

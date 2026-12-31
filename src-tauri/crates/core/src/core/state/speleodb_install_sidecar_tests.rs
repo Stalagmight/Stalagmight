@@ -142,10 +142,8 @@ fn a_discarding_install_never_leaves_a_stale_journal_on_any_path() {
                 install_cache_bytes(
                     &dest,
                     &bytes,
-                    Some(
-                        &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
-                            .expect("cache fingerprint"),
-                    ),
+                    crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest)
+                        .expect("guard"),
                     || Ok(None),
                 )
                 .expect("prepared install");
@@ -436,10 +434,8 @@ fn a_pulled_notice_never_reaches_other_bytes_at_its_path() {
         install_cache_bytes(
             &dest,
             &std::fs::read(&newer).expect("read"),
-            Some(
-                &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
-                    .expect("cache fingerprint"),
-            ),
+            crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest)
+                .expect("guard"),
             || Ok(None),
         )
         .expect("install v2");

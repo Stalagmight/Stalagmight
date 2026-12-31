@@ -206,8 +206,8 @@ mod decode_fuzz_tests;
 pub(super) use atomic::sync_parent;
 pub use atomic::{
     check_guard, check_unchanged, open_sniffed, read_capped, read_v2_or_sniff, rename_checked,
-    temp_path, write_atomic, write_atomic_keeping_temps, write_atomic_slices, Fingerprint, Guard,
-    OpenedFile, SniffedRead, Stage, WriteError,
+    temp_path, write_atomic, write_atomic_keeping_temps, write_atomic_private, write_atomic_slices,
+    Fingerprint, Guard, OpenedFile, SniffedRead, Stage, WriteError,
 };
 pub use cached::{CachedV2, CachedWriteError};
 pub use decode::{decode, decode_salvage, decode_salvage_with_options};

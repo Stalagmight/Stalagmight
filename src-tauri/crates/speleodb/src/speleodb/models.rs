@@ -344,6 +344,10 @@ pub struct SpeleoPublishResult {
     /// The SpeleoDB cache path the freshly-published project now lives at; the
     /// webview reloads it through the normal `open_project` flow (read-only-remote).
     pub local_path: String,
+    /// A successful publish may have left plans beside the original survey.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub dive_plan_warning: Option<String>,
     /// As on [`DoneResult::Released`]: `Some(true)` when the first upload left the
     /// undo history out to fit under the server's size limit (sdk#3). Absent
     /// otherwise, including when that upload did not land.
@@ -1150,6 +1154,7 @@ mod tests {
             project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
             endpoint: "https://speleodb.example".to_owned(),
             local_path: "/cache/project.stalx".to_owned(),
+            dive_plan_warning: None,
             undo_history_omitted,
             upload_format_refused,
         };

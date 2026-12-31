@@ -626,12 +626,12 @@ pub fn legacy_header_with(
     for (table, query) in [
         (
             "zero_datums",
-            "SELECT latitude, longitude, depth_reference FROM zero_datums",
+            "SELECT 0, latitude, longitude, depth_reference FROM zero_datums LIMIT ?1",
         ),
         (
             "zero_datum_extras",
-            "SELECT latitude, longitude, depth_reference FROM zero_datum_extras
-             WHERE in_zero_datums = 0 ORDER BY position",
+            "SELECT position, latitude, longitude, depth_reference FROM zero_datum_extras
+             WHERE in_zero_datums = 0 LIMIT ?1",
         ),
     ] {
         let mut stmt = match conn.prepare(query) {
@@ -639,7 +639,14 @@ pub fn legacy_header_with(
             Err(e) if is_missing_schema_error(&e) => continue,
             Err(e) => return Err(sql(e)),
         };
-        let mut rows = stmt.query([]).map_err(sql)?;
+        let limit = opts
+            .max_datums
+            .saturating_sub(scanned_rows)
+            .saturating_add(1);
+        let mut rows = stmt
+            .query([i64::try_from(limit).unwrap_or(i64::MAX)])
+            .map_err(sql)?;
+        let mut fixes = Vec::new();
         while let Some(row) = rows.next().map_err(sql)? {
             scanned_rows = scanned_rows.saturating_add(1);
             if scanned_rows > opts.max_datums {
@@ -651,23 +658,22 @@ pub fn legacy_header_with(
             if scanned_rows.is_multiple_of(256) {
                 check_deadline()?;
             }
-            let Ok(latitude) = row.get::<_, f64>(0) else {
-                continue;
-            };
-            let Ok(longitude) = row.get::<_, f64>(1) else {
-                continue;
-            };
-            let Ok(depth) = row.get::<_, f64>(2) else {
+            let position: i64 = row.get(0).map_err(sql)?;
+            let (Ok(latitude), Ok(longitude), Ok(depth)) = (row.get(1), row.get(2), row.get(3))
+            else {
                 continue;
             };
             if let Ok(gps) = GpsCoordinates::new(latitude, longitude, depth) {
-                if center.is_none() {
-                    center = Some([gps.longitude, gps.latitude]);
-                }
-                south = south.min(gps.latitude);
-                north = north.max(gps.latitude);
-                longitudes.push(gps.longitude);
+                fixes.push((position, gps));
             }
+        }
+        // An unindexed position must never make SQLite sort an unbounded table.
+        fixes.sort_by_key(|(position, _)| *position);
+        for (_, gps) in fixes {
+            center.get_or_insert([gps.longitude, gps.latitude]);
+            south = south.min(gps.latitude);
+            north = north.max(gps.latitude);
+            longitudes.push(gps.longitude);
         }
     }
     // A pre-v9 file has no link table: no link. Pre-v16 (v9-v15) files have

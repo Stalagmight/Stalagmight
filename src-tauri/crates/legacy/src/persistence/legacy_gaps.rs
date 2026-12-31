@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::models::MAX_LINE_ID;
+use crate::models::{MAX_LINES_IN_ID_SPACE, MAX_LINE_ID};
 use rusqlite::{params, Connection, OptionalExtension as _};
 
 /// How many cut lines the notes name before they only count them.
@@ -71,8 +71,33 @@ struct Line {
 /// drop what names a station there. `shots_lost` says some were seen to be
 /// unreadable. Returns what changed, in words for a person.
 pub fn cut_at_missing_shots(conn: &Connection, shots_lost: bool) -> rusqlite::Result<Vec<String>> {
+    let mut lines = pieces_by_line(conn, shots_lost)?;
+    // Only explicit salvage may drop pieces that have no representable id.
+    for line in lines.values_mut() {
+        line.pieces
+            .retain(|piece| piece.line <= i64::from(MAX_LINE_ID));
+    }
+    cut(conn, &lines)
+}
+
+/// Ordinary opens must account for every piece before changing any rows.
+pub fn split_for_open(conn: &Connection) -> anyhow::Result<usize> {
+    let lines = pieces_by_line(conn, false)?;
+    let pieces: usize = lines.values().map(|line| line.pieces.len().max(1)).sum();
+    anyhow::ensure!(
+        pieces <= MAX_LINES_IN_ID_SPACE
+            && lines
+                .values()
+                .flat_map(|line| &line.pieces)
+                .all(|piece| piece.line <= i64::from(MAX_LINE_ID)),
+        "Not enough line IDs to split the survey at missing shots"
+    );
+    cut(conn, &lines)?;
+    Ok(lines.values().filter(|line| line.pieces.len() > 1).count())
+}
+
+fn cut(conn: &Connection, lines: &BTreeMap<i64, Line>) -> rusqlite::Result<Vec<String>> {
     let mut notes = Vec::new();
-    let lines = pieces_by_line(conn, shots_lost)?;
     let mut named = 0_usize;
     let mut unnamed = 0_usize;
     for (line, Line { pieces, .. }) in lines.iter().filter(|(_, line)| line.broken) {
@@ -101,7 +126,7 @@ pub fn cut_at_missing_shots(conn: &Connection, shots_lost: bool) -> rusqlite::Re
         if columns(conn, table)?.is_empty() {
             continue;
         }
-        let dropped = follow(conn, table, stations, &lines)?;
+        let dropped = follow(conn, table, stations, lines)?;
         if dropped > 0 {
             notes.push(format!(
                 "Left out because their station could not be read: {rows} ({dropped})."
@@ -173,13 +198,15 @@ fn pieces_by_line(conn: &Connection, shots_lost: bool) -> rusqlite::Result<BTree
                 while used.contains(&next) {
                     next += 1;
                 }
-                used.insert(next);
-                piece.line = next;
+                piece.line = if next > i64::from(MAX_LINE_ID) && used.insert(0) {
+                    0
+                } else {
+                    used.insert(next);
+                    next
+                };
             }
         }
         let broken = pieces.len() > 1 || pieces.first().is_some_and(|p| p.first != 0) || base < 0;
-        // No line number is left for a piece past the last one there is.
-        pieces.retain(|piece| piece.line <= i64::from(MAX_LINE_ID));
         out.insert(line, Line { pieces, broken });
     }
     Ok(out)
@@ -212,7 +239,6 @@ fn cut_line(conn: &Connection, line: i64, pieces: &[Piece]) -> rusqlite::Result<
     for row in shots.iter().filter(|row| !kept.contains(row)) {
         conn.execute("DELETE FROM shots WHERE rowid = ?1", [row])?;
     }
-    let credits = has_column(conn, "shot_credits", "shot_uuid")?;
     // Move later pieces out of the way before renumbering a negative prefix.
     for (i, piece) in pieces.iter().enumerate().rev() {
         if i > 0 {
@@ -251,14 +277,33 @@ fn cut_line(conn: &Connection, line: i64, pieces: &[Piece]) -> rusqlite::Result<
             } else {
                 step
             };
-            let (row, uuid) = &piece.shots[number];
+            let (row, _) = &piece.shots[number];
             conn.execute(
                 "UPDATE shots SET section_id = ?1, sequence_order = ?2 WHERE rowid = ?3",
                 params![piece.line, i64::try_from(number).unwrap_or(i64::MAX), row],
             )?;
-            if let Some(uuid) = uuid.as_ref().filter(|_| credits && i > 0) {
+        }
+    }
+    // A repeated UUID claims its credit and ignores only once, in shot
+    // order. The physical moves run backwards to avoid key collisions.
+    let credits = has_column(conn, "shot_credits", "shot_uuid")?;
+    let ignores = has_column(conn, "resolved_warnings", "shot_uuid")?;
+    let mut claimed = BTreeSet::new();
+    for piece in pieces {
+        for uuid in piece.shots.iter().filter_map(|(_, uuid)| uuid.as_deref()) {
+            if !claimed.insert(uuid) || piece.line == line {
+                continue;
+            }
+            if credits {
                 conn.execute(
-                    "UPDATE OR IGNORE shot_credits SET section_id = ?1
+                    "UPDATE shot_credits SET section_id = ?1
+                     WHERE section_id = ?2 AND shot_uuid = ?3",
+                    params![piece.line, line, uuid],
+                )?;
+            }
+            if ignores && !uuid.is_empty() {
+                conn.execute(
+                    "UPDATE resolved_warnings SET section_id = ?1
                      WHERE section_id = ?2 AND shot_uuid = ?3",
                     params![piece.line, line, uuid],
                 )?;

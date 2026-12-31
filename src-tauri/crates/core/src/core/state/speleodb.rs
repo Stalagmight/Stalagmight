@@ -2806,15 +2806,11 @@ mod tests {
         );
     }
 
-    /// Make the install's sidecar step fail: an inert `-shm` beside `dest` (a legacy
-    /// copy's leftover), and a non-empty directory where it would be parked, so moving
-    /// it aside cannot succeed. That step runs before the write.
+    /// A non-regular sidecar must never be moved or removed.
     fn block_the_sidecar_move(dest: &Path) {
         let shm = std::path::PathBuf::from(format!("{}-shm", dest.display()));
-        std::fs::write(&shm, b"").expect("inert shm sidecar");
-        let parked = std::path::PathBuf::from(format!("{}-shm.set-aside", dest.display()));
-        std::fs::create_dir(&parked).expect("obstacle where the sidecar would be parked");
-        std::fs::write(parked.join("keep"), b"x").expect("non-empty obstacle");
+        std::fs::create_dir(&shm).expect("sidecar obstacle");
+        std::fs::write(shm.join("keep"), b"x").expect("non-empty obstacle");
     }
 
     #[test]
@@ -3592,10 +3588,8 @@ mod tests {
             path.clone(),
             consent,
             true,
-            Some(
-                &crate::persistence::stalx_v2::Fingerprint::hash_file(&path, u64::MAX)
-                    .expect("cache fingerprint"),
-            ),
+            crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &path)
+                .expect("guard"),
         );
         assert!(
             matches!(result, Err(SpeleoDbError::SessionMoved)),

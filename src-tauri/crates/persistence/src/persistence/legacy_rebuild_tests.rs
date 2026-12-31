@@ -850,3 +850,64 @@ fn shot_warning_uses_survey_position_when_sequence_numbers_start_above_zero() {
     assert_eq!(warning.shot_number, 2);
     assert_eq!(warning.shot_id, line.shots[1].id);
 }
+
+#[test]
+fn ordinary_splits_require_a_free_line_id_before_moving_shots() {
+    for remaining in [0, 1] {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE sections(id INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE shots(section_id INTEGER, sequence_order INTEGER);
+             INSERT INTO shots VALUES (0,0),(0,2);
+             WITH RECURSIVE ids(id) AS (SELECT 0 UNION ALL SELECT id+1 FROM ids WHERE id < {})
+             INSERT INTO sections SELECT id, 'Line' FROM ids;",
+            m::MAX_LINE_ID - remaining
+        ))
+        .unwrap();
+        let result = stalagmight_legacy::persistence::legacy_gaps::split_for_open(&conn);
+        assert_eq!(result.is_ok(), remaining == 1, "{result:?}");
+        let shots: Vec<(u32, u32)> = conn
+            .prepare("SELECT section_id, sequence_order FROM shots ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            shots,
+            [
+                (0, 0),
+                if remaining == 1 {
+                    (m::MAX_LINE_ID, 0)
+                } else {
+                    (0, 2)
+                }
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_uuid_ignore_follows_its_piece_even_when_another_line_keeps_that_uuid() {
+    let dir = TempDir::new().unwrap();
+    let path = named_line(&dir, &[&[10., 11., 12.], &[7.]]);
+    let ids: Vec<u32> = query(&path, "SELECT id FROM sections ORDER BY id");
+    let (main, side) = (ids[0], ids[1]);
+    sql(
+        &path,
+        &format!(
+            "DELETE FROM shots WHERE sequence_order=1;
+         UPDATE shots SET uuid='shot-2' WHERE section_id={side};
+         INSERT INTO resolved_warnings(section_id,shot_id,shot_uuid,warning_code,resolved_at)
+         VALUES ({main},2,'shot-2','length','2023-11-14T22:13:20+00:00');"
+        ),
+    );
+    let migrated = migrate_path(&path).unwrap();
+    let part = migrated
+        .project
+        .lines()
+        .iter()
+        .find(|line| !ids.contains(&line.id))
+        .unwrap();
+    assert_eq!(migrated.extras.ignored_warnings[0].shot, part.shots[0].uuid);
+}

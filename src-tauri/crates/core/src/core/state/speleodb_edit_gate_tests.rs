@@ -237,10 +237,8 @@ fn a_reload_carries_an_edit_session_only_while_its_claim_is_bound() {
                 dest.clone(),
                 expected,
                 true,
-                Some(
-                    &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
-                        .expect("cache fingerprint"),
-                ),
+                crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest)
+                    .expect("guard"),
             )
             .map_err(|e| format!("{label}: {e:?}"))
             .expect("the reload itself succeeds");
@@ -267,10 +265,8 @@ fn a_view_reload_never_keeps_the_gate_open() {
             dest.clone(),
             expected,
             false,
-            Some(
-                &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
-                    .expect("cache fingerprint"),
-            ),
+            crate::core::state::speleodb_cache::ReplaceGuard::capture("test", &dest)
+                .expect("guard"),
         )
         .expect("install");
     assert!(!state.edit_enabled());
