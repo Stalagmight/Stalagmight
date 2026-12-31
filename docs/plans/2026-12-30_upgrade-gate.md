@@ -1,6 +1,6 @@
 # Ask before upgrading an older-format project
 
-Issue: #970. Status: design, decisions 1-4 made, open questions below. Code
+Issue: #970. Status: design, decisions 1-5 made, open questions below. Code
 references are to `release/0.6.0` at `36d1409ce`.
 
 ## Problem
@@ -23,6 +23,8 @@ says so.
 3. **Name the kept original**, with a way to show it.
 4. **SpeleoDB-linked projects wait.** An older-format project linked to
    SpeleoDB opens read-only, with the reason, until SpeleoDB accepts version 2.
+5. **Ask on every open.** "Keep read-only" is not remembered; the read-only
+   banner keeps an Upgrade button. No per-file state is stored.
 
 ## Behaviour by case
 
@@ -83,8 +85,6 @@ reading each test.
 
 ## Open questions
 
-- **Q1: remember the choice?** Ask on every open of an older-format file, or
-  remember "keep read-only" per file.
 - **Q2: earlier 0.6 version 2 files.** A version 2 file from an earlier 0.6
   build is upgraded to kept stations silently today (`upgrade_pending`,
   `project_load.rs:350`). 0.5 can't open it either way, so the case for asking
