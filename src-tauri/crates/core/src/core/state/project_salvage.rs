@@ -194,6 +194,7 @@ fn repaired_bytes(project: &Project, report: &SalvageReport) -> Result<Vec<u8>, 
     // The first writable open will migrate these preferences into app data.
     extras.local.keep_legacy_display = !extras.local.display.is_empty();
     if extras.speleodb.is_some() {
+        extras.local.speleodb.unwound_from = None;
         extras.local.speleodb.unpushed_edits = true;
         extras.local.speleodb.last_edit_at = Some(chrono::Utc::now());
     }
@@ -394,14 +395,23 @@ fn install_repaired_v2(
         repairs_text(report),
         name(&backup)
     );
-    if let Some((_, saved)) = plans {
+    if report.recycled_ids {
         use std::fmt::Write as _;
-        let _ = write!(
-            message,
-            " Some identifiers were reused. Your dive plans were backed up as {} to keep \
-             their pins from pointing to different stations.",
-            name(&saved)
-        );
+        message.push_str(" The new project ID resets view settings saved under the old ID.");
+        if let Some((_, saved)) = plans {
+            let _ = write!(
+                message,
+                " Your dive plans were backed up as {} to keep their pins from pointing to different stations.",
+                name(&saved)
+            );
+        } else if let Some(saved) = super::dive_plan::previous_dive_plan_backup(path, &old_created)
+        {
+            let _ = write!(
+                message,
+                " A matching dive plan backup already exists as {}.",
+                name(&saved)
+            );
+        }
     }
     if let Some(upgraded) = upgrade_text(report) {
         message.push(' ');
@@ -668,7 +678,7 @@ fn salvage_v2(path: &Path, bytes: &[u8]) -> Result<SalvagedData, String> {
     if report.recycled_ids {
         rotate_identity(&mut project);
         salvaged.errors.push(
-            "Station or line IDs were recycled. Old dive plans cannot be used with this exported copy.".into(),
+            "Station or line IDs may be reused. Old dive plans cannot be used with this exported copy.".into(),
         );
     }
     salvaged.project_name = Some(clamp_quoted_error(&project.name));

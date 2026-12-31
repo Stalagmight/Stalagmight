@@ -65,7 +65,11 @@ describe('averageAzimuth', () => {
     // silently diverge from the backend.
     expect(averageAzimuth(0, 180)).toBeCloseTo(270, 6);
     expect(averageAzimuth(180, 0)).toBeCloseTo(90, 6);
-    expect(averageAzimuth(512.2, 332.2)).toBeCloseTo(62.2, 10);
+    expect(averageAzimuth(512.2, 332.2)).toBe(242.20000000000005);
+  });
+
+  it('wraps opposite extreme readings before their difference overflows', () => {
+    expect(averageAzimuth(-1e308, 1e308)).toBe(0);
     expect(averageAzimuth(Number.MAX_VALUE, -Number.MAX_VALUE)).toBeCloseTo(
       averageAzimuth(Number.MAX_VALUE % 360, -Number.MAX_VALUE % 360), 10,
     );

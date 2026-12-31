@@ -591,3 +591,27 @@ impl Decoded {
         Some(earlier.report)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ReadOnly;
+
+    #[test]
+    fn read_only_reasons_share_the_prefix_removed_by_the_banner() {
+        for reason in [
+            ReadOnly {
+                unknown_features: vec!["future".into()],
+                ..Default::default()
+            },
+            ReadOnly {
+                unknown_content: vec!["project.future".into()],
+                unknown_content_total: 1,
+                ..Default::default()
+            },
+        ] {
+            assert!(reason
+                .to_string()
+                .starts_with("made with a newer Stalagmight; "));
+        }
+    }
+}

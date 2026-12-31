@@ -516,6 +516,18 @@ pub fn create_numbered_backup_from_bytes(path: &Path, bytes: &[u8]) -> Result<Pa
     numbered_backup(path, bytes)
 }
 
+pub(super) fn numbered_backup_paths(path: &Path) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
+    (0..100).map(|i| {
+        let mut candidate = path.as_os_str().to_os_string();
+        candidate.push(if i == 0 {
+            ".backup".to_string()
+        } else {
+            format!(".backup.{i}")
+        });
+        PathBuf::from(candidate)
+    })
+}
+
 fn numbered_backup(path: &Path, source: impl Read) -> Result<PathBuf> {
     let mut source = source.take(MAX_PROJECT_FILE_BYTES + 1);
     #[cfg(unix)]
@@ -523,14 +535,7 @@ fn numbered_backup(path: &Path, source: impl Read) -> Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(path)?.permissions().mode() & 0o777
     };
-    for i in 0..100 {
-        let mut candidate = path.as_os_str().to_os_string();
-        candidate.push(if i == 0 {
-            ".backup".to_string()
-        } else {
-            format!(".backup.{i}")
-        });
-        let candidate = PathBuf::from(candidate);
+    for candidate in numbered_backup_paths(path) {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]

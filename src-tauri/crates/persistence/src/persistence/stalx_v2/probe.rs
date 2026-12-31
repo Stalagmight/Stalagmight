@@ -88,6 +88,14 @@ impl Header {
             complete: false,
         }
     }
+
+    fn keep_declarations_only(&mut self) {
+        *self = Self {
+            version: self.version,
+            requires: std::mem::take(&mut self.requires),
+            ..Self::empty(self.format)
+        };
+    }
 }
 
 /// Tri-state result of probing a byte buffer: lets [`probe_path_with`] tell
@@ -126,20 +134,20 @@ fn scan_header(bytes: &[u8], features_only: bool) -> (Header, ProbeStatus) {
         _ => return (Header::empty(Format::Unknown), ProbeStatus::Complete),
     };
     let mut de = serde_json::Deserializer::from_slice(bytes);
-    let mut complete = false;
+    let mut stopped = false;
     let mut invalid_shape = false;
     let result = de.deserialize_map(HeaderVisitor {
         header: &mut header,
         features_only,
-        complete: &mut complete,
+        stopped: &mut stopped,
         invalid_shape: &mut invalid_shape,
         seen_keys: std::collections::HashSet::new(),
     });
     let result = result.and_then(|()| de.end());
-    if !complete && result.as_ref().is_err_and(serde_json::Error::is_eof) {
+    if !stopped && result.as_ref().is_err_and(serde_json::Error::is_eof) {
         return (header, ProbeStatus::NeedMore);
     }
-    if !complete && result.is_err() {
+    if !stopped && result.is_err() {
         return (Header::empty(Format::V2), ProbeStatus::Fatal);
     }
     if invalid_shape {
@@ -206,7 +214,10 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
             bytes.drain(..leading);
             skipped += leading;
         }
-        let (header, status) = probe_bytes_status(&bytes);
+        let (mut header, status) = probe_bytes_status(&bytes);
+        if status == ProbeStatus::NeedMore && file_len > super::MAX_V2_FILE_BYTES {
+            header.keep_declarations_only();
+        }
         if status != ProbeStatus::NeedMore || at_end {
             return Ok((header, skipped + bytes.len()));
         }
@@ -217,7 +228,7 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
 struct HeaderVisitor<'h, 'b> {
     header: &'h mut Header,
     features_only: bool,
-    complete: &'h mut bool,
+    stopped: &'h mut bool,
     invalid_shape: &'h mut bool,
     /// Every top-level key met so far, to fail closed on duplicate keys (SEC-01).
     seen_keys: std::collections::HashSet<std::borrow::Cow<'b, str>>,
@@ -229,11 +240,7 @@ impl HeaderVisitor<'_, '_> {
     fn keep_declarations_only(&mut self) {
         *self.invalid_shape = true;
         self.features_only = true;
-        *self.header = Header {
-            version: self.header.version,
-            requires: std::mem::take(&mut self.header.requires),
-            ..Header::empty(Format::V2)
-        };
+        self.header.keep_declarations_only();
     }
 }
 
@@ -247,14 +254,23 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
     fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<(), A::Error> {
         while let Some(key) = map.next_key::<Key<'de>>()? {
             let key = key.0;
-            if self.seen_keys.len() >= MAX_SMALL_MEMBERS || !self.seen_keys.insert(key.clone()) {
-                return Err(de::Error::custom("duplicate or excessive top-level keys"));
+            if self.seen_keys.len() >= MAX_SMALL_MEMBERS {
+                // A larger future header still protects the file from restore.
+                // A second version at the boundary makes the declaration ambiguous.
+                if key != "version" && self.header.version.is_some_and(|v| v > super::VERSION) {
+                    self.keep_declarations_only();
+                    *self.stopped = true;
+                }
+                return Err(de::Error::custom("excessive top-level keys"));
+            }
+            if !self.seen_keys.insert(key.clone()) {
+                return Err(de::Error::custom("duplicate top-level key"));
             }
             if super::local::is_body(&key) {
                 // Header-before-body contract (H7): any known header member
                 // appearing after this point is rejected by `decode.rs`, so
                 // the header is complete right here.
-                *self.complete = true;
+                *self.stopped = true;
                 return Err(de::Error::custom("header complete"));
             }
             if self.features_only && !matches!(key.as_ref(), "requires" | "version") {
@@ -311,7 +327,12 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "local" => {
                     let raw: &RawValue = map.next_value()?;
-                    self.header.local = Some(read_local(raw, &CountLimits::default()).0);
+                    let (local, dropped) = read_local(raw, &CountLimits::default());
+                    if dropped.is_empty() {
+                        self.header.local = Some(local);
+                    } else {
+                        self.keep_declarations_only();
+                    }
                 }
                 _ => {
                     map.next_value::<IgnoredAny>()?;

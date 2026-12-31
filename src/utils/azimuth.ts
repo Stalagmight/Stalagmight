@@ -34,9 +34,11 @@ export function normalizeAzimuth(value: number): number {
  * the short arc, so 350° and 10° average to 0° (not 180°).
  */
 export function averageAzimuth(azimuthIn: number, azimuthOut: number): number {
-  // Normalize before subtraction so rounding at an antipodal tie matches Rust.
-  const start = normalizeAzimuth(azimuthIn);
-  const end = normalizeAzimuth(azimuthOut);
+  // Solver v1 depends on rounding before wrapping at antipodal ties.
+  const finite = Number.isFinite(azimuthOut - azimuthIn + 540)
+    && Number.isFinite(azimuthIn + 180) && Number.isFinite(azimuthIn - 180);
+  const start = finite ? azimuthIn : normalizeAzimuth(azimuthIn);
+  const end = finite ? azimuthOut : normalizeAzimuth(azimuthOut);
   const diff = normalizeAzimuth(end - start + 540) - 180;
   return normalizeAzimuth(start + diff / 2);
 }

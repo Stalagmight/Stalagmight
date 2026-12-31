@@ -559,13 +559,13 @@ fn recycled_line_ids_do_not_capture_stale_attachments() {
         "closures":[{"id":1,"a":0,"b":1,"a_via":2,"b_via":3}]"##,
     );
     let (mut project, repairs) = salvaged(&text);
-    assert!(repairs.contains(&Repair::RenumberedLine { from: 1, to: 0 }));
-    assert_eq!(project.lines()[1].id, 0);
+    assert!(repairs.contains(&Repair::RenumberedLine { from: 1, to: 5 }));
+    assert_eq!(project.lines()[1].id, 5);
     assert_eq!(project.closures[0].a_via, None);
     assert_eq!(project.closures[0].b_via, None);
     assert!(project.stations[&0].archived[0].lines.is_empty());
     assert_eq!(project.datums[0].via, None);
-    project.detach_line_auto(0, 0, None).unwrap();
+    project.detach_line_auto(0, 5, None).unwrap();
     assert_eq!(project.datums[0].station, 0);
 }
 
@@ -641,7 +641,76 @@ fn obsolete_via_cannot_displace_the_last_physical_line() {
     assert_eq!(project.lines().len(), 42_949);
     assert_eq!(project.lines()[1].id, 42_948);
     assert_eq!(project.datums[0].via, None);
-    assert!(!report.recycled_ids);
+    assert!(report.recycled_ids);
+}
+
+#[test]
+fn forest_repairs_reserve_orphans_and_remember_counters_before_restoration() {
+    for (stations, target, counter, expected) in [
+        (r#"[[0,"A"],[1,"B"],[2,"Orphan"]]"#, 1, 2, 3),
+        (r#"[[0,"A"]]"#, 5, 0, 6),
+    ] {
+        let text = damaged(&format!(
+            r##""counters":{{"station":{counter},"line":2}},
+            "stations":{stations},
+            "lines":[{{"id":0,"start":0,"color":"#000"}},["a",{target},1,0,0,0,0],
+                     {{"id":1,"start":0,"color":"#000"}},["b",{target},1,0,0,0,0]]"##
+        ));
+        let (project, report) = decode_salvage(text.as_bytes());
+        let p = project.unwrap();
+        assert!(report.recycled_ids);
+        assert!(p.stations.contains_key(&expected));
+        assert_eq!(p.closures.len(), 1);
+        assert!(!p.stations.contains_key(&2));
+        if target == 5 {
+            assert!(report.repairs.contains(&Repair::CreatedStation { id: 5 }));
+        }
+    }
+}
+
+#[test]
+fn removing_an_orphan_cannot_hide_a_low_saved_counter_from_the_next_edit() {
+    let text = damaged(
+        r##""counters":{"station":1,"line":1},"stations":[[0,"A"],[1,"Orphan"]],
+        "lines":[{"id":0,"start":0,"color":"#000"}],"placements":[{"station":0,"x":1,"y":1}]"##,
+    );
+    let (project, report) = decode_salvage(text.as_bytes());
+    assert_eq!(project.unwrap().counters.next_station_id, 1);
+    assert_eq!(report.repairs, [Repair::DroppedStation { id: 1 }]);
+    assert!(report.recycled_ids);
+}
+
+#[test]
+fn invalid_or_missing_boundaries_isolate_allocations_even_with_no_in_range_ids() {
+    for records in [
+        r##""counters":{"station":0,"line":1},"stations":[[2147483648,"A"]],
+        "lines":[{"id":0,"start":2147483648,"color":"#000"}]"##,
+        r##""counters":{"station":1,"line":0},"stations":[[0,"A"]],
+        "lines":[{"id":42949,"start":0,"color":"#000"}]"##,
+        r##""stations":[[0,"A"]],"lines":[{"id":0,"start":0,"color":"#000"},
+        {"id":0,"start":0,"color":"#000"}]"##,
+        r##""stations":[[0,"A"]],"lines":[{"id":0,"start":0,"color":"#000"},
+        ["a",0,1,0,0,0,0]]"##,
+    ] {
+        let (project, report) = decode_salvage(damaged(records).as_bytes());
+        assert!(project.is_some() && report.recycled_ids, "{report:?}");
+    }
+}
+
+#[test]
+fn dropped_hints_still_reserve_line_and_station_ids() {
+    let text = damaged(
+        r##""counters":{"line":1,"station":1},"stations":[[0,"A"]],
+        "lines":[{"id":0,"start":0,"color":"#000"},{"id":0,"start":0,"color":"#000"},
+                 ["a",0,1,0,0,0,0]],
+        "datums":[{"station":5,"via":7,"lat":1,"lon":2}]"##,
+    );
+    let (project, report) = decode_salvage(text.as_bytes());
+    let p = project.unwrap();
+    assert!(p.datums.is_empty());
+    assert_eq!(p.lines()[1].id, 8);
+    assert_eq!(p.lines()[1].shots[0].to, 6);
+    assert!(report.recycled_ids);
 }
 
 #[test]

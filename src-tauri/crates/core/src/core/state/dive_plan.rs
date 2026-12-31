@@ -856,6 +856,10 @@ pub(super) fn back_up_dive_plans(
     Ok(backup.map(|saved| (path, saved)))
 }
 
+pub(super) fn previous_dive_plan_backup(stalx: &Path, old_created: &str) -> Option<PathBuf> {
+    PlnxStore::previous_backup(&PlnxContext::path_beside(stalx), old_created)
+}
+
 /// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.
 /// Nothing to do when there are none, or the `.plnx` is another project's. Refused
 /// when a `.plnx` is beside `to` already: its plans are never overwritten.

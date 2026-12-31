@@ -42,43 +42,25 @@ pub(crate) fn horizontal_length_from_slope(length: f64, dz: f64) -> f64 {
     }
 }
 
-/// Circular mean of a shot's two **forward** azimuth readings, normalised to
-/// `[0, 360)`.
-///
-/// `azimuth_in`/`azimuth_out` are not a foresight/backsight pair - they are two
-/// readings of the same forward line - so geometry uses their mean, not either
-/// one alone.
-///
-/// The mean of two readings exactly 180 degrees apart is undefined (both
-/// perpendiculars are equidistant); the `+540, wrap, -180` normalisation
-/// resolves that tie to `azimuth_in - 90`. Reversing a line has to cope with
-/// that arbitrary choice - see [`crate::reverse_shots`].
-///
-/// Wraps with `rem_euclid`, not `%`. Rust's `%` is *truncated* - it keeps the
-/// sign of the dividend - so for a reading far outside `[0, 360)` it leaves
-/// `diff` outside `(-180, 180]` and returns the ANTIPODE of the true circular
-/// mean. That is not academic: `validation.rs` only warns on an out-of-range
-/// azimuth, and the DMP parser stores headings verbatim where the Compass and
-/// TML importers normalise theirs. It also broke the reverse, whose helpers all
-/// use `rem_euclid`: the two disagreed, so the degenerate-pair guard missed and
-/// the bearing survived un-turned while the rest of the line flipped, moving
-/// the cave by its own span. In-range readings are NOT bit-for-bit what `%`
-/// returned: the old wrap was `(x + 360.0) % 360.0` and its addend rounds, where
-/// `x.rem_euclid(360.0)` returns an in-range `x` untouched. About half of the
-/// in-range pairs therefore differ, by at most half an ulp of 720 (~5.7e-14
-/// degrees, ~1e-15 radians - sub-picometre over a kilometre of passage).
-///
-/// Both wraps go through [`normalize_azimuth`], not a bare `rem_euclid`, because
-/// `rem_euclid` alone can return exactly `360.0` - and this function is the
-/// ordinary way to get there. Every fore/back pair whose circular mean is
-/// exactly north does it, 360 of them on a plain 0.1-degree grid starting at
-/// `(0.1, 359.9)`. The `horizontal <= 1e-9` fallbacks in `closure.rs` and
-/// `command_move.rs` then write that value verbatim onto both legs, where
-/// `>= 360.0` is a non-ignorable `INVALID_AZIMUTH`.
+/// Circular mean of two forward readings in degrees, in `[0, 360)`.
+/// Solver v1 takes the short arc and resolves an exact 180-degree tie
+/// toward `azimuth_in - 90` (see [`crate::reverse_shots`]).
+/// [`normalize_azimuth`] wraps negative differences and folds a remainder
+/// rounded to 360 back to north. Only overflow warrants wrapping the
+/// readings themselves before computing their difference.
 pub fn average_azimuth_of(azimuth_in: f64, azimuth_out: f64) -> f64 {
-    // Opposite finite readings can overflow when subtracted before wrapping.
-    let azimuth_in = normalize_azimuth(azimuth_in);
-    let azimuth_out = normalize_azimuth(azimuth_out);
+    // Solver v1 depends on rounding before wrapping at antipodal ties.
+    let (azimuth_in, azimuth_out) = if (azimuth_out - azimuth_in + 540.0).is_finite()
+        && (azimuth_in + 180.0).is_finite()
+        && (azimuth_in - 180.0).is_finite()
+    {
+        (azimuth_in, azimuth_out)
+    } else {
+        (
+            normalize_azimuth(azimuth_in),
+            normalize_azimuth(azimuth_out),
+        )
+    };
     let diff = normalize_azimuth(azimuth_out - azimuth_in + 540.0) - 180.0;
     normalize_azimuth(azimuth_in + diff / 2.0)
 }
@@ -1463,14 +1445,14 @@ mod tests {
             let diff = (azimuth_out - azimuth_in + 540.0) % 360.0 - 180.0;
             (azimuth_in + diff / 2.0 + 360.0) % 360.0
         };
-        assert!((average_azimuth_of(512.2, 332.2) - 62.2).abs() < 1e-10);
+        assert_eq!(average_azimuth_of(512.2, 332.2), 242.200_000_000_000_05);
+        assert_eq!(average_azimuth_of(-1e308, 1e308), 0.0);
         assert!((average_azimuth_of(600.0, 0.0) - 300.0).abs() < 1e-9);
         assert!(
             (truncated(600.0, 0.0) - 120.0).abs() < 1e-9,
             "precondition: the old truncated wrap returned the antipode"
         );
-        // The mean of the SAME bearings written in range is identical, which is what makes
-        // normalising stored readings a no-op for geometry rather than a second fix.
+        // These whole-degree readings wrap exactly.
         assert!((average_azimuth_of(240.0, 0.0) - average_azimuth_of(600.0, 0.0)).abs() < 1e-9);
         // In-range pairs are untouched by the change beyond float noise.
         assert!((average_azimuth_of(350.0, 10.0) - 0.0).abs() < 1e-9);

@@ -278,7 +278,7 @@ pub struct SalvageReport {
     /// The first repairs, in order. Progress uses the full count.
     pub repairs: Vec<Repair>,
     pub omitted_repairs: usize,
-    /// A station or line allocation may reuse an id named by a dive plan.
+    /// A repair or a later edit may reuse a station or line id named by a plan.
     pub recycled_ids: bool,
     #[cfg(test)]
     pub(super) passes: usize,
@@ -358,6 +358,11 @@ pub(super) fn run_parsed(
         report.notes = doc.notes;
         return (None, report);
     }
+    let ids = ids::AnchorIds::new(&doc);
+    // Removing a record can hide a low saved counter from validation.
+    // The next edit could then issue that id even without a repair allocation.
+    report.recycled_ids = (doc.counters.station.is_some() && ids.stations.damaged_counter)
+        || (doc.counters.line.is_some() && ids.lines.damaged_counter);
     let earlier = doc.earlier;
     let (mut project, mut extras, notes) = match doc.assemble(Some(&mut report)) {
         Ok(parts) => parts,
@@ -369,7 +374,7 @@ pub(super) fn run_parsed(
     report.notes = notes;
     // The old undo entries describe the damaged graph and cannot be replayed.
     extras.history = super::History::default();
-    let result = repair(&mut project, earlier, &extras, &mut report, options);
+    let result = repair(&mut project, ids, earlier, &extras, &mut report, options);
     report.extras = Some(extras);
     match result {
         Ok(true) => (Some(project), report),
@@ -383,6 +388,7 @@ pub(super) fn run_parsed(
 
 fn repair(
     project: &mut Project,
+    mut ids: ids::AnchorIds,
     mut earlier: bool,
     extras: &Extras,
     report: &mut SalvageReport,
@@ -412,7 +418,7 @@ fn repair(
         {
             report.passes += 1;
         }
-        plan.apply(project, report, options)?;
+        plan.apply(project, &mut ids, report, options)?;
         if report.repair_count() == before {
             break;
         }
@@ -683,11 +689,12 @@ impl Plan {
     fn apply(
         self,
         p: &mut Project,
+        ids: &mut ids::AnchorIds,
         repairs: &mut SalvageReport,
         options: &DecodeOptions,
     ) -> Result<(), DecodeError> {
         match self.stage {
-            Stage::Ids => ids::repair(p, repairs),
+            Stage::Ids => ids::repair(p, ids, repairs),
             Stage::Uuids => remint(p, &self.uuids, repairs),
             Stage::Native => {
                 for r in p.restore_archived_identities() {
@@ -702,7 +709,14 @@ impl Plan {
                     p.stations.remove(&id);
                     repairs.push(Repair::DroppedStation { id });
                 }
-                repair_slots(p, self.stage, self.slots, repairs, options)?;
+                repair_slots(
+                    p,
+                    self.stage,
+                    self.slots,
+                    &mut ids.stations,
+                    repairs,
+                    options,
+                )?;
             }
             Stage::Metadata => {
                 if self.letter {
@@ -723,6 +737,8 @@ impl Plan {
                     repairs.push(Repair::ClearedProjectId);
                 }
                 for (counter, raise) in self.counters {
+                    repairs.recycled_ids |=
+                        matches!(counter, CounterKind::Station | CounterKind::Line);
                     if raise {
                         raise_counter(p, counter, repairs);
                     } else {
@@ -869,6 +885,7 @@ fn repair_slots(
     p: &mut Project,
     stage: Stage,
     slots: Vec<(LineId, usize, StationId)>,
+    stations: &mut ids::FreeIds<StationId>,
     repairs: &mut SalvageReport,
     options: &DecodeOptions,
 ) -> Result<(), DecodeError> {
@@ -896,7 +913,6 @@ fn repair_slots(
         .values()
         .flat_map(|s| s.archived.iter().map(|r| r.id))
         .collect();
-    let mut stations = ids::station_ids(p);
     let mut closures = ids::closure_ids(p);
     let shown = p.shown_index();
     let positions: HashMap<_, _> = p
@@ -920,6 +936,7 @@ fn repair_slots(
             let name = from.to_string();
             charge(from, &name)?;
             p.stations.insert(from, Station::new(from, name));
+            repairs.recycled_ids |= stations.damaged_counter;
             p.observe_station_id(from);
             repairs.push(Repair::CreatedStation { id: from });
             continue;

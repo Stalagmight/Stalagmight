@@ -694,6 +694,34 @@ fn a_headerless_version_2_fallback_enforces_the_exact_byte_boundary() {
     );
 }
 
+#[test]
+fn incomplete_headers_cannot_list_a_partial_project_as_local() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("partial.stalx");
+    write_v2(&path, &survey("Partial"), &Extras::default());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (prefix, _) = text.split_once(r#""counters":"#).unwrap();
+    let cap = stalx_v2::MAX_V2_FILE_BYTES;
+    let recent = || super::recent_projects::recent_metadata_with_max_v2_bytes(&path, cap);
+    std::fs::write(&path, format!(r#"{prefix}"speleodb":{{"#)).unwrap();
+    let h = stalx_v2::probe_path(&path).unwrap();
+    assert!(!h.complete && h.summary.is_some() && h.project.is_some());
+    assert!(recent().is_err());
+
+    let padding = " ".repeat(64 * 1024);
+    std::fs::write(&path, format!(r#"{prefix}{padding}"speleodb":{{}}}}"#)).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(cap + 1)
+        .unwrap();
+    let h = stalx_v2::probe_path(&path).unwrap();
+    assert_eq!(h.version, Some(2));
+    assert!(!h.complete && h.project.is_none() && h.summary.is_none() && h.generator.is_none());
+    assert!(recent().unwrap_err().contains("larger than"));
+}
+
 /// A headerless v2 file larger than the v2 byte limit (256 MiB) is rejected
 /// before reading into memory and skipped, while valid projects still list.
 #[test]

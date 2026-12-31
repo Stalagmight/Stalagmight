@@ -4,9 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::{Add, Range};
 
-use crate::models::survey::{ClosureId, Line, Project, MAX_CLOSURE_ID};
-use crate::models::{StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
+use crate::models::survey::{ClosureId, Project, MAX_CLOSURE_ID};
+use crate::models::{LineId, StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
 
+use super::super::decode::RawDoc;
 use super::{Repair, SalvageReport};
 
 /// A hole below the counter or a live id may still be named by a dive plan.
@@ -15,7 +16,7 @@ pub(super) struct FreeIds<T> {
     used: HashSet<T>,
     fresh: Range<T>,
     holes: Range<T>,
-    damaged_counter: bool,
+    pub(super) damaged_counter: bool,
 }
 
 impl<T> FreeIds<T>
@@ -23,19 +24,22 @@ where
     T: Eq + Hash + Ord + Copy + From<u8> + Add<Output = T>,
     Range<T>: Iterator<Item = T>,
 {
-    fn new(used: HashSet<T>, first: T, counter: T, end: T) -> Self {
+    fn new(used: HashSet<T>, first: T, saved: Option<T>, end: T) -> Self {
         let next = used
             .iter()
             .copied()
             .filter(|&id| id < end)
             .max()
             .map_or(first, |id| id + T::from(1));
-        let high = counter.max(next).clamp(first, end);
+        // Compare with every reference, even those outside the usable range.
+        // Comparing directly also handles an id at the integer maximum.
+        let damaged_counter = saved.is_none_or(|n| n > end || used.iter().any(|&id| id >= n));
+        let high = saved.unwrap_or(first).max(next).min(end);
         Self {
             used,
             fresh: high..end,
             holes: first..high,
-            damaged_counter: counter < next,
+            damaged_counter,
         }
     }
 
@@ -53,43 +57,68 @@ where
     }
 }
 
-pub(super) fn station_ids(p: &Project) -> FreeIds<StationId> {
-    // Reserve missing chain stations too. They can still be restored by id.
-    let used = p
-        .stations
-        .values()
-        .flat_map(|s| std::iter::once(s.id).chain(s.archived.iter().map(|r| r.id)))
-        .chain(p.lines().iter().flat_map(Line::stations))
-        .chain(
-            p.lines()
-                .iter()
-                .flat_map(|line| line.hand_moves.keys().copied()),
-        )
-        .chain(p.datums.iter().map(|d| d.station))
-        .chain(p.placements.iter().map(|a| a.station))
-        .chain(p.closures.iter().flat_map(|c| [c.a, c.b]))
-        .collect();
-    FreeIds::new(used, 0, p.counters.next_station_id, MAX_STATION_ID)
+/// Keep both allocators alive across passes. Even a discarded record can
+/// describe an identity still referenced by an external plan.
+pub(super) struct AnchorIds {
+    pub(super) stations: FreeIds<StationId>,
+    pub(super) lines: FreeIds<LineId>,
+}
+
+impl AnchorIds {
+    pub(super) fn new(doc: &RawDoc) -> Self {
+        let mut stations = HashSet::new();
+        let mut lines = HashSet::new();
+        for station in &doc.stations {
+            stations.insert(station.id);
+            for record in &station.archived {
+                stations.insert(record.id);
+                stations.extend(record.into);
+                lines.extend(&record.lines);
+            }
+        }
+        for line in &doc.lines {
+            lines.insert(line.id);
+            stations.extend(line.stations());
+            stations.extend(line.hand_moves.keys());
+        }
+        for datum in &doc.datums {
+            stations.insert(datum.station);
+            lines.extend(datum.via);
+        }
+        stations.extend(doc.placements.iter().map(|a| a.station));
+        for closure in &doc.closures {
+            stations.extend([closure.a, closure.b]);
+            lines.extend(closure.a_via);
+            lines.extend(closure.b_via);
+        }
+        // An impossible line counter is replaced during renumbering. Start
+        // beyond the referenced lines so a low hole stays a last resort.
+        let line_counter = doc.counters.line.filter(|&n| n <= MAX_LINE_ID + 1);
+        Self {
+            stations: FreeIds::new(stations, 0, doc.counters.station, MAX_STATION_ID),
+            lines: FreeIds::new(lines, 0, line_counter, MAX_LINE_ID + 1),
+        }
+    }
 }
 
 pub(super) fn closure_ids(p: &Project) -> FreeIds<ClosureId> {
     FreeIds::new(
         p.closures.iter().map(|c| c.id).collect(),
         1,
-        p.counters.next_closure_id,
+        Some(p.counters.next_closure_id),
         MAX_CLOSURE_ID,
     )
 }
 
-pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
-    repair_lines(p, repairs);
+pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut SalvageReport) {
+    repair_lines(p, &mut ids.lines, repairs);
     repair_sections(p, repairs);
-    let mut ids = closure_ids(p);
+    let mut closures = closure_ids(p);
     let mut seen = HashSet::new();
     for closure in &mut p.closures {
         let from = closure.id;
         if from >= MAX_CLOSURE_ID || !seen.insert(from) {
-            if let Some(to) = ids.take() {
+            if let Some(to) = closures.take() {
                 closure.id = to;
                 p.counters.next_closure_id = p.counters.next_closure_id.max(to + 1);
                 repairs.push(Repair::RenumberedClosure { from, to });
@@ -140,10 +169,9 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
             }
         }
     }
-    let mut ids = station_ids(p);
     let mut remap = BTreeMap::new();
     for (&from, _) in p.stations.range(MAX_STATION_ID..) {
-        let Some(to) = ids.take_for_anchor(repairs) else {
+        let Some(to) = ids.stations.take_for_anchor(repairs) else {
             break;
         };
         remap.insert(from, to);
@@ -154,14 +182,12 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
     }
 }
 
-fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
-    let before = repairs.repair_count();
+fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut SalvageReport) {
     let mut counts = HashMap::new();
     for line in p.lines() {
         *counts.entry(line.id).or_insert(0usize) += 1;
     }
-    // Only physical lines can own attachments. A stale hint must neither
-    // reserve the last free id nor attach itself to its new owner.
+    // Clear stale hints before an exhausted id space can force their reuse.
     let mut removed = 0;
     for via in p.datums.iter_mut().map(|d| &mut d.via).chain(
         p.closures
@@ -197,13 +223,8 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
             hand_moves: 0,
         });
     }
-    let used = counts.keys().copied().collect();
-    // An impossible counter gives no starting point. Prefer ids past the
-    // physical lines, but treat every allocation as a possible reuse.
-    let saved = p.counters.next_line_id;
-    let counter = if saved > MAX_LINE_ID + 1 { 0 } else { saved };
-    let mut ids = FreeIds::new(used, 0, counter, MAX_LINE_ID + 1);
-    let mut next = ids.fresh.start;
+    let mut stale = 0..=MAX_LINE_ID;
+    let mut next = p.counters.next_line_id;
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     p.lines_mut().retain_mut(|line| {
@@ -211,7 +232,12 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         if from <= MAX_LINE_ID && seen.insert(from) {
             return true;
         }
-        let Some(to) = ids.take_for_anchor(repairs) else {
+        let Some(to) = ids.take_for_anchor(repairs).or_else(|| {
+            // Prefer a cleared hint to losing a physical line when no other id remains.
+            let id = stale.find(|id| ids.used.contains(id) && !counts.contains_key(id))?;
+            repairs.recycled_ids = true;
+            Some(id)
+        }) else {
             repairs.push(Repair::DroppedLine { id: from });
             return false;
         };
@@ -220,14 +246,15 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         }
         line.id = to;
         line.assign_session_shot_ids();
+        if next > MAX_LINE_ID + 1 {
+            next = ids.fresh.start;
+            repairs.recycled_ids = true;
+        }
         next = next.max(to + 1);
-        repairs.recycled_ids |= to < saved;
         repairs.push(Repair::RenumberedLine { from, to });
         true
     });
-    if repairs.repair_count() > before {
-        p.counters.next_line_id = next;
-    }
+    p.counters.next_line_id = next;
     if !remap.is_empty() {
         let to = |id| remap.get(&id).copied().unwrap_or(id);
         for d in &mut p.datums {
@@ -254,7 +281,7 @@ fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
         .map(|s| s.id)
         .chain(p.lines().iter().filter_map(|line| line.section_id))
         .collect();
-    let mut ids = FreeIds::new(used, 0, p.counters.next_section_id, MAX_SECTION_ID);
+    let mut ids = FreeIds::new(used, 0, Some(p.counters.next_section_id), MAX_SECTION_ID);
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     for section in &mut p.sections {

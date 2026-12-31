@@ -482,6 +482,48 @@ fn a_malformed_project_discards_the_whole_header() {
 }
 
 #[test]
+fn malformed_local_discards_partial_metadata() {
+    for local in ["null", "[]", r#"{"display":{},"display":{}}"#] {
+        let text = format!(
+            r#"{{"format":"stalx","version":2,"generator":"Test","requires":["future"],
+            "speleodb":{{"endpoint":"https://example.org","project":"p","name":"N"}},
+            "local":{local},"end":true}}"#
+        );
+        let h = probe_bytes(text.as_bytes());
+        assert!(!h.complete && h.local.is_none() && h.speleodb.is_none() && h.generator.is_none());
+        assert_eq!(h.version, Some(2));
+        assert_eq!(h.requires, ["future"]);
+    }
+}
+
+#[test]
+fn only_an_unambiguous_newer_major_survives_the_header_member_limit() {
+    let extra = (0..10_096)
+        .map(|i| format!(r#""k{i}":0"#))
+        .collect::<Vec<_>>()
+        .join(",");
+    for (version, last, expected) in [
+        (3, r#""overflow":0"#, Some(3)),
+        (3, r#""version":2"#, None),
+        (2, r#""overflow":0"#, None),
+    ] {
+        let prefix = format!(
+            r#"{{"format":"stalx","version":{version},"generator":"Test","requires":["future"],{extra}"#
+        );
+        assert!(probe_bytes(format!("{prefix}}}").as_bytes()).complete);
+        let text = format!("{prefix},{last}}}");
+        let h = probe_bytes(text.as_bytes());
+        assert!(!h.complete && h.generator.is_none());
+        assert_eq!(h.version, expected);
+        if expected.is_some() {
+            assert_eq!(h.requires, ["future"]);
+        } else {
+            assert!(h.requires.is_empty());
+        }
+    }
+}
+
+#[test]
 fn malformed_version_tokens_are_never_recognized_as_valid_versions() {
     for version in [
         "+3",

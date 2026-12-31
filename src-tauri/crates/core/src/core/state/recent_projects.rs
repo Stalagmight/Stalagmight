@@ -12,6 +12,7 @@ use crate::persistence::stalx_v2::{
 use super::legacy_upgrade::{self, UpgradeError};
 use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE};
 use super::project_io::{generator, same_file};
+use super::project_load::decode_error;
 use super::speleodb_cache::OpenProjectToken;
 use super::AppState;
 
@@ -846,11 +847,13 @@ impl AppState {
                 }
             }
             SniffedRead::Legacy => self.upgrade_and_rename(path, name),
-            SniffedRead::InvalidVersion { .. } | SniffedRead::Unknown { .. } => {
-                CommandResult::failure(
-                    "Failed to open project: this is not a Stalagmight project file".to_string(),
-                )
-            }
+            SniffedRead::InvalidVersion { found } => CommandResult::failure(format!(
+                "Failed to open project: {}",
+                decode_error(path, &stalx_v2::DecodeError::UnsupportedVersion { found }).message
+            )),
+            SniffedRead::Unknown { .. } => CommandResult::failure(
+                "Failed to open project: this is not a Stalagmight project file".to_string(),
+            ),
         }
     }
 
@@ -947,13 +950,14 @@ pub(super) fn recent_metadata_with_max_v2_bytes(
         Format::Legacy => legacy_header(path).map_err(|e| e.to_string())?,
         Format::Unknown => return Err("not a Stalagmight project file".to_string()),
     };
-    let Header {
-        summary,
-        project,
+    let (summary, project, speleodb) = if let Header {
+        complete: true,
+        summary: Some(summary),
+        project: Some(project),
         speleodb,
         ..
-    } = header;
-    let (summary, project, speleodb) = if let (Some(summary), Some(project)) = (summary, project) {
+    } = header
+    {
         (summary, project, speleodb)
     } else {
         // A version 2 file without a usable header: decode it under the v2

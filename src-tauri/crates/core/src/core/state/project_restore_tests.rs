@@ -1902,7 +1902,12 @@ fn newer_project_without_v2_timestamps_keeps_its_file_and_backup() {
     let (project, backup) = cave(&dir);
     let future = r#"{"format":"stalx","version":3,"project":{"name":"Future"},"end":true}"#;
     let padding = " ".repeat(4097);
+    let members = (0..10_099)
+        .map(|i| format!(r#""k{i}":0"#))
+        .collect::<Vec<_>>()
+        .join(",");
     for content in [
+        format!(r#"{{"format":"stalx","version":3,{members}}}"#),
         future.to_string(),
         format!("{padding}{future}"),
         format!(r#"{{"format":"stalx","version":3,{padding}"requires":{{}},"end":true}}"#),

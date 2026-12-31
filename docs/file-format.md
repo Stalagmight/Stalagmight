@@ -761,10 +761,13 @@ guide](survey-model.md) for the details and the least-squares view).
 2. **Shot vector.** For a shot from station `s` to station `t`:
    - `dz = depth_out - depth_in`; horizontal length
      `h = sqrt(length^2 - dz^2)`, or 0 when that is not positive.
-   - To compute the circular mean, normalize both readings into `[0, 360)`
-     before subtracting. Use `d = norm(norm(az_out) - norm(az_in) + 540) - 180`
-     and `a = norm(norm(az_in) + d / 2)`. The order matters at an antipodal
-     tie, where `d = -180`. For example, `(512.2, 332.2) -> 62.2` degrees.
+   - Compute the circular mean with `d = norm(az_out - az_in + 540) - 180`
+     and `a = norm(az_in + d / 2)`. Solver 1 uses the stored float64 readings
+     in that order. Rounding near an antipodal tie matters, for example
+     `(512.2, 332.2) -> 242.20000000000005` degrees. Only if any of
+     `az_out - az_in + 540`, `az_in + 180` or `az_in - 180` overflows,
+     apply `norm` to both readings before the calculation. This gives
+     `(-1e308, 1e308) -> 0` degrees.
      Here `norm(x)` takes the Euclidean remainder `wrapped` of `x` modulo
      `360.0`. Return `0.0` if rounding gives `wrapped >= 360.0`, otherwise
      `wrapped + 0.0` to turn `-0.0` into `+0.0`. This applies to computed
@@ -862,9 +865,11 @@ def norm(x):
     return 0.0 if wrapped >= 360.0 else wrapped + 0.0
 
 def average_azimuth(az_in, az_out):
-    start, end = norm(az_in), norm(az_out)
-    d = norm(end - start + 540.0) - 180.0
-    return norm(start + d / 2.0)
+    if not (math.isfinite(az_out - az_in + 540.0)
+            and math.isfinite(az_in + 180.0) and math.isfinite(az_in - 180.0)):
+        az_in, az_out = norm(az_in), norm(az_out)
+    d = norm(az_out - az_in + 540.0) - 180.0
+    return norm(az_in + d / 2.0)
 
 def integer(value):
     if type(value) is not int:
