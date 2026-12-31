@@ -18,7 +18,9 @@ use super::error::EncodeError;
 use super::summary::Summary;
 use super::tokens;
 use super::types::{Extras, History, IgnoredWarning, LocalState, Mode, PushOptions, RawJson};
-use super::write::{boolean, date, float, integer, signed, small, string, time, Obj};
+use super::write::{
+    boolean, date, float, integer, quoted as string, signed, small, time, Obj, Output,
+};
 use super::{
     CountLimits, Limit, CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, MAX_V2_FILE_BYTES, PREFIX,
     SOLVER, VERSION,
@@ -26,7 +28,15 @@ use super::{
 use crate::models::UndoMode;
 
 fn check_count(limit: Limit, count: usize) -> Result<(), EncodeError> {
-    let max = limit.cap(&CountLimits::default(), MAX_V2_FILE_BYTES);
+    check_count_with_limits(limit, count, &CountLimits::default())
+}
+
+fn check_count_with_limits(
+    limit: Limit,
+    count: usize,
+    limits: &CountLimits,
+) -> Result<(), EncodeError> {
+    let max = limit.cap(limits, MAX_V2_FILE_BYTES);
     if count > max {
         return Err(EncodeError::TooComplex { limit, max });
     }
@@ -158,33 +168,42 @@ pub(super) fn check_rewrite_counts(extras: &Extras, keep_history: bool) -> Resul
 
 /// Both import lists draw from the same limit when the file is opened.
 pub fn check_import_hashes(project: &Project) -> Result<(), EncodeError> {
-    check_count(
-        Limit::ImportHashes,
-        project
-            .imported_file_hashes
-            .len()
-            .saturating_add(project.imported_line_hashes.len()),
-    )
+    check_count(Limit::ImportHashes, import_hash_count(project))
+}
+
+fn import_hash_count(project: &Project) -> usize {
+    project
+        .imported_file_hashes
+        .len()
+        .saturating_add(project.imported_line_hashes.len())
 }
 
 /// A valid graph can still be too large to reopen after a merge.
 /// Validation already bounds expanded credit people and bytes.
 pub fn check_record_counts(project: &Project) -> Result<(), EncodeError> {
-    check_count(Limit::Stations, project.stations.len())?;
-    check_count(Limit::Lines, project.lines().len())?;
-    check_count(Limit::Datums, project.datums.len())?;
-    check_count(Limit::Placements, project.placements.len())?;
-    check_count(Limit::Closures, project.closures.len())?;
-    check_count(Limit::Sections, project.sections.len())?;
-    check_import_hashes(project)?;
+    check_record_counts_with_limits(project, &CountLimits::default())
+}
+
+fn check_record_counts_with_limits(
+    project: &Project,
+    limits: &CountLimits,
+) -> Result<(), EncodeError> {
+    let check = |limit, count| check_count_with_limits(limit, count, limits);
+    check(Limit::Stations, project.stations.len())?;
+    check(Limit::Lines, project.lines().len())?;
+    check(Limit::Datums, project.datums.len())?;
+    check(Limit::Placements, project.placements.len())?;
+    check(Limit::Closures, project.closures.len())?;
+    check(Limit::Sections, project.sections.len())?;
+    check(Limit::ImportHashes, import_hash_count(project))?;
     let mut shots = 0usize;
     let mut hand_moves = 0usize;
     for line in project.lines() {
         shots = shots.saturating_add(line.shots.len());
         hand_moves = hand_moves.saturating_add(line.hand_moves.len());
     }
-    check_count(Limit::Shots, shots)?;
-    check_count(Limit::HandMoves, hand_moves)?;
+    check(Limit::Shots, shots)?;
+    check(Limit::HandMoves, hand_moves)?;
     // The reader charges both an archived record and every line it names.
     let mut archived = 0usize;
     for station in project.stations.values() {
@@ -193,7 +212,7 @@ pub fn check_record_counts(project: &Project) -> Result<(), EncodeError> {
             archived = archived.saturating_add(record.lines.len());
         }
     }
-    check_count(Limit::Archived, archived)
+    check(Limit::Archived, archived)
 }
 
 /// What an encode did beside writing the survey.
@@ -234,6 +253,20 @@ impl<'a> ValidatedProject<'a> {
             Ok(Self(project))
         } else {
             Err(violations)
+        }
+    }
+
+    pub(super) fn validate_with_deadline(
+        project: &'a Project,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Self, super::DecodeError> {
+        let violations = project
+            .validate_with_deadline(deadline, |_| true)
+            .ok_or(super::DecodeError::DeadlinePassed)?;
+        if violations.is_empty() {
+            Ok(Self(project))
+        } else {
+            Err(super::DecodeError::Invalid { violations })
         }
     }
 
@@ -315,14 +348,46 @@ pub(super) fn check_file_size(size: usize, byte_cap: usize) -> Result<(), Encode
     Ok(())
 }
 
-/// Like [`encode_validated_with_layout`], with a possibly tighter limit on
-/// local files. Pushes have their own history trimming and byte budget.
+/// Encode within the caller's byte limit. A push may impose a tighter
+/// limit and trim history to fit.
 pub fn encode_validated_with_cap(
     validated: ValidatedProject<'_>,
     extras: &Extras,
     mode: Mode,
     byte_cap: usize,
 ) -> Result<(Vec<u8>, EncodeReport, EncodedLayout), EncodeError> {
+    let mut bytes = Vec::new();
+    let (report, layout) = write_validated(validated, extras, mode, byte_cap, Some(&mut bytes))?;
+    Ok((bytes, report, layout))
+}
+
+/// Salvage must prove the repaired survey fits without retaining a second
+/// copy of the file just to measure it.
+pub(super) fn check_salvage_output(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    options: &super::DecodeOptions,
+) -> Result<(), EncodeError> {
+    if options.limits != CountLimits::default() {
+        check_record_counts_with_limits(validated.project(), &options.limits)?;
+    }
+    write_validated(
+        validated,
+        extras,
+        Mode::Normal,
+        options.max_file_bytes as usize,
+        None,
+    )?;
+    Ok(())
+}
+
+fn write_validated(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    mode: Mode,
+    byte_cap: usize,
+    bytes: Option<&mut Vec<u8>>,
+) -> Result<(EncodeReport, EncodedLayout), EncodeError> {
     if let Some(reason) = &extras.read_only {
         return Err(EncodeError::ReadOnly(reason.clone()));
     }
@@ -345,54 +410,56 @@ pub fn encode_validated_with_cap(
     // `write_history`/`END` (OPT-04).
     let (undo, redo) = history_for(mode, extras, &mut report.history)?;
     const END: &[u8] = b"\"end\":true}\n";
-    let mut out = Vec::with_capacity(estimate_total(project, extras, undo, redo, mode));
+    let cap = match mode {
+        Mode::ForPush(options) => options.byte_cap.min(byte_cap),
+        Mode::Normal | Mode::DetachedCopy => byte_cap,
+    }
+    .min(MAX_V2_FILE_BYTES as usize);
+    let mut out = if let Some(bytes) = bytes {
+        bytes.reserve_exact(estimate_total(project, extras, undo, redo, mode).min(cap));
+        Output::new(bytes, cap)
+    } else {
+        Output::counting(cap)
+    };
     let (summary_value, project_value) = write_head(&mut out, project, extras, link)?;
     let header_end = out.len();
     if let Some(link) = link {
-        write_speleodb(&mut out, link, &extras.preserved.speleodb);
+        write_speleodb(&mut out, link, &extras.preserved.speleodb)?;
     }
     let legacy_display = match mode {
         Mode::Normal => {
             let local = &extras.local;
             check_local_counts(local)?;
-            let display = local.keep_legacy_display.then(|| display_bytes(local));
-            write_local(&mut out, local, display.as_deref())
+            let display = local.keep_legacy_display.then_some(Display::Settings);
+            write_local(&mut out, local, display)?
         }
         Mode::ForPush(_) | Mode::DetachedCopy => None,
     };
     let body_start = out.len();
-    write_preserved(&mut out, &extras.preserved.top_header);
+    write_preserved(&mut out, &extras.preserved.top_header)?;
     let records_start = out.len();
     let tail_start = write_body_records(&mut out, project)?;
-    report.ignores_dropped =
-        write_body_tail(&mut out, records_start, project, extras, &[undo, redo])?;
-
+    let tail = write_body_tail(&mut out, records_start, project, extras, &[undo, redo]).and_then(
+        |dropped| {
+            check_file_size(out.len() + END.len(), cap)?;
+            Ok(dropped)
+        },
+    );
     let undo = match mode {
-        Mode::ForPush(PushOptions { byte_cap, .. }) => {
-            let byte_cap = byte_cap.min(MAX_V2_FILE_BYTES as usize);
-            let mut base = out.len() + END.len();
-            if base > byte_cap && !extras.ignored_warnings.is_empty() && !undo.is_empty() {
+        Mode::ForPush(_) => {
+            let retry = !extras.ignored_warnings.is_empty() && !undo.is_empty();
+            if retry && matches!(tail, Err(EncodeError::TooLarge { .. })) {
                 // Dead ignores kept alive only by undo entries that would be
                 // trimmed must not cause a spurious `TooLarge` refusal.
                 out.truncate(tail_start);
                 report.ignores_dropped =
                     write_body_tail(&mut out, records_start, project, extras, &[&[], &[]])?;
-                base = out.len() + END.len();
-                if base > byte_cap {
-                    return Err(EncodeError::TooLarge {
-                        size: base,
-                        cap: byte_cap,
-                    });
-                }
                 report.history.size_cut = undo.len();
                 &[]
-            } else if base > byte_cap {
-                return Err(EncodeError::TooLarge {
-                    size: base,
-                    cap: byte_cap,
-                });
             } else {
-                let kept = fit_newest(undo, byte_cap - base);
+                report.ignores_dropped = tail?;
+                let base = out.len() + END.len();
+                let kept = fit_newest(undo, cap - base);
                 report.history.size_cut = undo.len() - kept.len();
                 // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
                 // entries, re-filter `ignored_warnings` against the kept undo slice
@@ -409,7 +476,10 @@ pub fn encode_validated_with_cap(
                 kept
             }
         }
-        Mode::Normal | Mode::DetachedCopy => undo,
+        Mode::Normal | Mode::DetachedCopy => {
+            report.ignores_dropped = tail?;
+            undo
+        }
     };
     let body_end = out.len();
     report.history.undo_kept = undo.len();
@@ -417,13 +487,10 @@ pub fn encode_validated_with_cap(
     // Count only the entries this mode will emit, including any push trimming.
     check_history_count(undo, redo)?;
     let history_start = out.len();
-    write_history(&mut out, undo, redo);
+    write_history(&mut out, undo, redo)?;
     let history_end = out.len();
-    out.extend_from_slice(END);
+    out.extend_from_slice(END)?;
     report.size = out.len();
-    if matches!(mode, Mode::Normal | Mode::DetachedCopy) {
-        check_file_size(report.size, byte_cap)?;
-    }
     let layout = EncodedLayout {
         header_end,
         summary_value,
@@ -433,7 +500,7 @@ pub fn encode_validated_with_cap(
         body: body_start..body_end,
         history: (history_end > history_start).then_some(history_start..history_end),
     };
-    Ok((out, report, layout))
+    Ok((report, layout))
 }
 
 /// [`encode_validated`], also reporting what was left out.
@@ -463,20 +530,13 @@ fn estimate_total(
         Mode::ForPush(PushOptions { byte_cap, .. }) => hist_bytes.min(byte_cap),
         Mode::Normal | Mode::DetachedCopy => hist_bytes,
     };
-    let est = 4096
-        + project.lines().len() * 128
+    4096 + project.lines().len() * 128
         + project.stations.len() * 24
         + shots * 140
         + project.datums.len() * 96
         + project.closures.len() * 72
         + extras.ignored_warnings.len() * 96
-        + hist_est;
-    match mode {
-        Mode::ForPush(PushOptions { byte_cap, .. }) => est
-            .min(byte_cap.saturating_add(4096))
-            .min(MAX_V2_FILE_BYTES as usize),
-        Mode::Normal | Mode::DetachedCopy => est,
-    }
+        + hist_est
 }
 
 // ---------------------------------------------------------------------------
@@ -484,95 +544,95 @@ fn estimate_total(
 // ---------------------------------------------------------------------------
 
 fn write_head(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     project: &Project,
     extras: &Extras,
     link: Option<&super::SpeleoDbLink>,
 ) -> Result<(Range<usize>, Range<usize>), EncodeError> {
-    out.extend_from_slice(PREFIX.as_bytes());
-    small(out, VERSION);
-    out.extend_from_slice(b",\"solver\":");
-    small(out, SOLVER);
-    out.extend_from_slice(b",\"requires\":");
-    strings(out, checked_requires(extras, link)?);
-    out.extend_from_slice(b",\n");
+    out.extend_from_slice(PREFIX.as_bytes())?;
+    small(out, VERSION)?;
+    out.extend_from_slice(b",\"solver\":")?;
+    small(out, SOLVER)?;
+    out.extend_from_slice(b",\"requires\":")?;
+    strings(out, checked_requires(extras, link)?)?;
+    out.extend_from_slice(b",\n")?;
 
-    string(out, "conventions");
-    out.push(b':');
-    let mut o = Obj::open(out);
+    string(out, "conventions")?;
+    out.push(b':')?;
+    let mut o = Obj::open(out)?;
     for (key, value) in CONVENTIONS {
-        string(o.key(key), value);
+        string(o.key(key)?, value)?;
     }
-    o.close();
-    out.extend_from_slice(b",\n");
+    o.close()?;
+    out.extend_from_slice(b",\n")?;
 
-    string(out, "generator");
-    out.push(b':');
+    string(out, "generator")?;
+    out.push(b':')?;
     let generator = if extras.generator.is_empty() {
         DEFAULT_GENERATOR
     } else {
         extras.generator.as_str()
     };
-    string(out, generator);
-    out.extend_from_slice(b",\n");
+    string(out, generator)?;
+    out.extend_from_slice(b",\n")?;
 
     let summary_start = out.len() + "\"summary\":".len();
     Summary::of(project, link).write(out, &extras.preserved.summary)?;
     let summary_end = out.len();
-    out.extend_from_slice(b",\n");
+    out.extend_from_slice(b",\n")?;
 
-    string(out, "project");
-    out.push(b':');
+    string(out, "project")?;
+    out.push(b':')?;
     let project_start = out.len();
-    let mut o = Obj::open(out);
+    let mut o = Obj::open(out)?;
     if let Some(id) = &project.id {
-        string(o.key("id"), id);
+        string(o.key("id")?, id)?;
     }
-    string(o.key("name"), &project.name);
+    string(o.key("name")?, &project.name)?;
     if let Some(location) = &project.location {
-        string(o.key("location"), location);
+        string(o.key("location")?, location)?;
     }
-    time(o.key("created"), project.created_at);
-    time(o.key("modified"), project.modified_at);
-    o.preserved(&extras.preserved.project);
-    o.close();
+    time(o.key("created")?, project.created_at)?;
+    time(o.key("modified")?, project.modified_at)?;
+    o.preserved(&extras.preserved.project)?;
+    o.close()?;
     let project_end = out.len();
-    out.extend_from_slice(b",\n");
+    out.extend_from_slice(b",\n")?;
 
     write_settings(out, project, extras)?;
 
-    string(out, "counters");
-    out.push(b':');
-    let mut o = Obj::open(out);
+    string(out, "counters")?;
+    out.push(b':')?;
+    let mut o = Obj::open(out)?;
     small(
-        o.key("station"),
+        o.key("station")?,
         u64::from(project.counters.next_station_id),
-    );
-    small(o.key("line"), u64::from(project.counters.next_line_id));
-    integer(o.key("closure"), project.counters.next_closure_id, || {
+    )?;
+    small(o.key("line")?, u64::from(project.counters.next_line_id))?;
+    integer(o.key("closure")?, project.counters.next_closure_id, || {
         "the closure counter".to_string()
     })?;
     small(
-        o.key("section"),
+        o.key("section")?,
         u64::from(project.counters.next_section_id),
-    );
-    o.close();
-    out.extend_from_slice(b",\n");
+    )?;
+    o.close()?;
+    out.extend_from_slice(b",\n")?;
     Ok((summary_start..summary_end, project_start..project_end))
 }
 
 fn write_settings(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     project: &Project,
     extras: &Extras,
 ) -> Result<(), EncodeError> {
     let settings = &project.settings;
-    string(out, "settings");
-    out.push(b':');
-    let mut o = Obj::open(out);
+    string(out, "settings")?;
+    out.push(b':')?;
+    let mut o = Obj::open(out)?;
     {
         let v = &settings.validation;
-        let mut vo = Obj::open(o.key("validation"));
+        let mut vo = Obj::open(o.key("validation")?)?;
         for (key, value) in [
             ("warn_shot_length_min", v.warn_shot_length_min),
             ("warn_shot_length_max", v.warn_shot_length_max),
@@ -588,113 +648,126 @@ fn write_settings(
                 v.inclination_depth_diff_threshold,
             ),
         ] {
-            float(vo.key(key), value, || format!("validation threshold {key}"))?;
+            float(vo.key(key)?, value, || {
+                format!("validation threshold {key}")
+            })?;
         }
-        vo.preserved(&extras.preserved.validation);
-        vo.close();
+        vo.preserved(&extras.preserved.validation)?;
+        vo.close()?;
     }
     if let Some(elevation) = settings.surface_elevation {
-        float(o.key("surface_elevation"), elevation, || {
+        float(o.key("surface_elevation")?, elevation, || {
             "the surface elevation".to_string()
         })?;
     }
     if let Some(reference) = &settings.default_azimuth_reference {
-        azimuth(o.key("azimuth"), reference, "the default azimuth reference")?;
+        azimuth(
+            o.key("azimuth")?,
+            reference,
+            "the default azimuth reference",
+        )?;
     }
-    o.preserved(&extras.preserved.settings);
-    o.close();
-    out.extend_from_slice(b",\n");
+    o.preserved(&extras.preserved.settings)?;
+    o.close()?;
+    out.extend_from_slice(b",\n")?;
     Ok(())
 }
 
 pub(super) fn write_speleodb(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     link: &super::SpeleoDbLink,
     preserved: &[(String, RawJson)],
-) {
-    string(out, "speleodb");
-    out.push(b':');
-    let mut o = Obj::open(out);
-    string(o.key("endpoint"), &link.endpoint);
-    string(o.key("project"), &link.project_id);
-    string(o.key("name"), &link.project_name);
+) -> Result<(), EncodeError> {
+    string(out, "speleodb")?;
+    out.push(b':')?;
+    let mut o = Obj::open(out)?;
+    string(o.key("endpoint")?, &link.endpoint)?;
+    string(o.key("project")?, &link.project_id)?;
+    string(o.key("name")?, &link.project_name)?;
     if let Some(raw) = &link.undo_mode_raw {
-        string(o.key("undo_mode"), raw);
+        string(o.key("undo_mode")?, raw)?;
     } else if let Some(mode) = link.undo_mode {
-        string(o.key("undo_mode"), tokens::undo_mode(mode));
+        string(o.key("undo_mode")?, tokens::undo_mode(mode))?;
     }
-    o.preserved(preserved);
-    o.close();
-    out.extend_from_slice(b",\n");
+    o.preserved(preserved)?;
+    o.close()?;
+    out.extend_from_slice(b",\n")?;
+    Ok(())
 }
 
-/// A full save can replace the only copy of legacy preferences if the
-/// app-data store is unavailable. Re-emit that fallback until it is durable.
-pub(super) fn display_bytes(local: &LocalState) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    let mut obj = Obj::open(&mut bytes);
+pub(super) enum Display<'a> {
+    Raw(&'a [u8]),
+    Settings,
+}
+
+fn write_display(out: &mut Output<'_>, local: &LocalState) -> Result<(), EncodeError> {
+    let mut obj = Obj::open(out)?;
     for (key, value) in &local.display {
         match value.as_str() {
-            "true" => boolean(obj.key(key), true),
-            "false" => boolean(obj.key(key), false),
-            text => string(obj.key(key), text),
-        }
+            "true" => boolean(obj.key(key)?, true),
+            "false" => boolean(obj.key(key)?, false),
+            text => string(obj.key(key)?, text),
+        }?;
     }
-    obj.close();
-    bytes
+    obj.close()
 }
 
 pub(super) fn write_local(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     local: &LocalState,
-    legacy_display: Option<&[u8]>,
-) -> Option<Range<usize>> {
+    legacy_display: Option<Display<'_>>,
+) -> Result<Option<Range<usize>>, EncodeError> {
     if local.is_empty() && legacy_display.is_none() {
-        return None;
+        return Ok(None);
     }
-    string(out, "local");
-    out.push(b':');
-    let mut o = Obj::open(out);
-    let span = legacy_display.map(|raw| {
-        let bytes = o.key("display");
+    string(out, "local")?;
+    out.push(b':')?;
+    let mut o = Obj::open(out)?;
+    let span = if let Some(display) = legacy_display {
+        let bytes = o.key("display")?;
         let start = bytes.len();
-        bytes.extend_from_slice(raw);
-        start..bytes.len()
-    });
+        match display {
+            Display::Raw(raw) => bytes.extend_from_slice(raw),
+            Display::Settings => write_display(bytes, local),
+        }?;
+        Some(start..bytes.len())
+    } else {
+        None
+    };
     let sync = &local.speleodb;
     if !sync.is_empty() {
-        let mut s = Obj::open(o.key("speleodb"));
+        let mut s = Obj::open(o.key("speleodb")?)?;
         if let Some(base) = &sync.base_commit {
-            string(s.key("base"), base);
+            string(s.key("base")?, base)?;
         }
         if let Some(digest) = &sync.base_survey {
-            string(s.key("base_survey"), digest);
+            string(s.key("base_survey")?, digest)?;
         }
         if let Some(at) = sync.base_survey_edit {
-            time(s.key("base_survey_edit"), at);
+            time(s.key("base_survey_edit")?, at)?;
         }
         if sync.unpushed_edits {
-            boolean(s.key("unpushed"), true);
+            boolean(s.key("unpushed")?, true)?;
         }
         if let Some(at) = sync.last_edit_at {
-            time(s.key("last_edit"), at);
+            time(s.key("last_edit")?, at)?;
         }
         if let Some(at) = sync.last_verify_at {
-            time(s.key("last_verify"), at);
+            time(s.key("last_verify")?, at)?;
         }
         if let Some(sha) = &sync.unwound_from {
-            string(s.key("unwound_from"), sha);
+            string(s.key("unwound_from")?, sha)?;
         }
         if let Some(at) = sync.inherited_through {
-            time(s.key("inherited_through"), at);
+            time(s.key("inherited_through")?, at)?;
         }
-        s.preserved(&sync.preserved);
-        s.close();
+        s.preserved(&sync.preserved)?;
+        s.close()?;
     }
-    o.preserved(&local.preserved);
-    o.close();
-    out.extend_from_slice(b",\n");
-    span
+    o.preserved(&local.preserved)?;
+    o.close()?;
+    out.extend_from_slice(b",\n")?;
+    Ok(span)
 }
 
 // ---------------------------------------------------------------------------
@@ -703,80 +776,72 @@ pub(super) fn write_local(
 
 /// Write the survey members (`sections` through `closures`), returning the
 /// offset where `ignored_warnings` and trailing members begin.
-fn write_body_records(out: &mut Vec<u8>, project: &Project) -> Result<usize, EncodeError> {
+fn write_body_records(out: &mut Output<'_>, project: &Project) -> Result<usize, EncodeError> {
     records(out, "sections", &project.sections, |out, section| {
-        let mut o = Obj::open(out);
-        small(o.key("id"), u64::from(section.id));
-        string(o.key("name"), &section.name);
-        string(o.key("color"), &section.color);
-        o.close();
+        let mut o = Obj::open(out)?;
+        small(o.key("id")?, u64::from(section.id))?;
+        string(o.key("name")?, &section.name)?;
+        string(o.key("color")?, &section.color)?;
+        o.close()?;
         Ok(())
     })?;
-    records_iter(
-        out,
-        "stations",
-        project.stations.values(),
-        |out, station| {
-            write_station(out, station);
-            Ok(())
-        },
-    )?;
+    records_iter(out, "stations", project.stations.values(), write_station)?;
     write_lines(out, project)?;
     records(out, "datums", &project.datums, |out, datum| {
         let at = |what: &str| format!("datum at station {} {what}", datum.station);
-        let mut o = Obj::open(out);
-        small(o.key("station"), u64::from(datum.station));
+        let mut o = Obj::open(out)?;
+        small(o.key("station")?, u64::from(datum.station))?;
         if let Some(via) = datum.via {
-            small(o.key("via"), u64::from(via));
+            small(o.key("via")?, u64::from(via))?;
         }
-        float(o.key("lat"), datum.gps.latitude, || at("latitude"))?;
-        float(o.key("lon"), datum.gps.longitude, || at("longitude"))?;
-        float(o.key("depth"), datum.gps.depth_reference, || at("depth"))?;
+        float(o.key("lat")?, datum.gps.latitude, || at("latitude"))?;
+        float(o.key("lon")?, datum.gps.longitude, || at("longitude"))?;
+        float(o.key("depth")?, datum.gps.depth_reference, || at("depth"))?;
         if let Some(accuracy) = datum.accuracy_m {
-            float(o.key("accuracy"), accuracy, || at("accuracy"))?;
+            float(o.key("accuracy")?, accuracy, || at("accuracy"))?;
         }
         if let Some(entrance) = datum.entrance {
-            boolean(o.key("entrance"), entrance);
+            boolean(o.key("entrance")?, entrance)?;
         }
         if let Some([dx, dy]) = datum.correction {
-            let b = o.key("correction");
-            b.push(b'[');
+            let b = o.key("correction")?;
+            b.push(b'[')?;
             float(b, dx, || at("correction"))?;
-            b.push(b',');
+            b.push(b',')?;
             float(b, dy, || at("correction"))?;
-            b.push(b']');
+            b.push(b']')?;
         }
-        o.close();
+        o.close()?;
         Ok(())
     })?;
     records(out, "placements", &project.placements, |out, placement| {
         let at = || format!("placement at station {}", placement.station);
-        let mut o = Obj::open(out);
-        small(o.key("station"), u64::from(placement.station));
-        float(o.key("x"), placement.x, at)?;
-        float(o.key("y"), placement.y, at)?;
-        o.close();
+        let mut o = Obj::open(out)?;
+        small(o.key("station")?, u64::from(placement.station))?;
+        float(o.key("x")?, placement.x, at)?;
+        float(o.key("y")?, placement.y, at)?;
+        o.close()?;
         Ok(())
     })?;
     records(out, "closures", &project.closures, |out, closure| {
-        let mut o = Obj::open(out);
-        integer(o.key("id"), closure.id, || {
+        let mut o = Obj::open(out)?;
+        integer(o.key("id")?, closure.id, || {
             format!("closure id {}", closure.id)
         })?;
-        small(o.key("a"), u64::from(closure.a));
+        small(o.key("a")?, u64::from(closure.a))?;
         if let Some(via) = closure.a_via {
-            small(o.key("a_via"), u64::from(via));
+            small(o.key("a_via")?, u64::from(via))?;
         }
-        small(o.key("b"), u64::from(closure.b));
+        small(o.key("b")?, u64::from(closure.b))?;
         if let Some(via) = closure.b_via {
-            small(o.key("b_via"), u64::from(via));
+            small(o.key("b_via")?, u64::from(via))?;
         }
-        string(o.key("strategy"), tokens::strategy(closure.strategy));
+        string(o.key("strategy")?, tokens::strategy(closure.strategy))?;
         if let Some(end) = closure.archived {
             // RS 8.1: the end the closure archives.
-            string(o.key("archived"), &end.to_string());
+            string(o.key("archived")?, &end.to_string())?;
         }
-        o.close();
+        o.close()?;
         Ok(())
     })?;
     Ok(out.len())
@@ -805,7 +870,7 @@ fn history_touches_imports(history: &[&[RawJson]]) -> bool {
 /// Write `ignored_warnings`, `imports`, and preserved unknown top-level
 /// members. Returns how many ignores were left out.
 fn write_body_tail(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     records_start: usize,
     project: &Project,
     extras: &Extras,
@@ -814,23 +879,23 @@ fn write_body_tail(
     let (ignores, dropped) = canonical_ignores(project, &extras.ignored_warnings, history);
     check_count(Limit::IgnoredWarnings, ignores.len())?;
     records(out, "ignored_warnings", &ignores, |out, warning| {
-        let mut o = Obj::open(out);
-        string(o.key("shot"), &warning.shot);
-        string(o.key("code"), &warning.code);
-        time(o.key("at"), warning.at);
+        let mut o = Obj::open(out)?;
+        string(o.key("shot")?, &warning.shot)?;
+        string(o.key("code")?, &warning.code)?;
+        time(o.key("at")?, warning.at)?;
         if let Some(comment) = &warning.comment {
-            string(o.key("comment"), comment);
+            string(o.key("comment")?, comment)?;
         }
-        o.close();
+        o.close()?;
         Ok(())
     })?;
     if !project.imported_file_hashes.is_empty() || !project.imported_line_hashes.is_empty() {
         let preserve_order = (!project.imported_file_hashes.is_sorted()
             || !project.imported_line_hashes.is_sorted())
             && history_touches_imports(history);
-        string(out, "imports");
-        out.push(b':');
-        let mut o = Obj::open(out);
+        string(out, "imports")?;
+        out.push(b':')?;
+        let mut o = Obj::open(out)?;
         for (key, hashes) in [
             ("files", &project.imported_file_hashes),
             ("lines", &project.imported_line_hashes),
@@ -842,34 +907,35 @@ fn write_body_tail(
             if !preserve_order {
                 sorted.sort_unstable();
             }
-            let b = o.key(key);
-            b.extend_from_slice(b"[\n");
+            let b = o.key(key)?;
+            b.extend_from_slice(b"[\n")?;
             for (i, hash) in sorted.into_iter().enumerate() {
                 if i > 0 {
-                    b.extend_from_slice(b",\n");
+                    b.extend_from_slice(b",\n")?;
                 }
-                string(b, hash);
+                string(b, hash)?;
             }
-            b.extend_from_slice(b"\n]");
+            b.extend_from_slice(b"\n]")?;
         }
-        o.close();
-        out.extend_from_slice(b",\n");
+        o.close()?;
+        out.extend_from_slice(b",\n")?;
     }
     // A known body member separates these extensions from header extensions.
     if out.len() == records_start && !extras.preserved.top_body.is_empty() {
-        out.extend_from_slice(super::local::EMPTY_STATIONS);
+        out.extend_from_slice(super::local::EMPTY_STATIONS)?;
     }
-    write_preserved(out, &extras.preserved.top_body);
+    write_preserved(out, &extras.preserved.top_body)?;
     Ok(dropped)
 }
 
-fn write_preserved(out: &mut Vec<u8>, members: &[(String, RawJson)]) {
+fn write_preserved(out: &mut Output<'_>, members: &[(String, RawJson)]) -> Result<(), EncodeError> {
     for (key, value) in members {
-        string(out, key);
-        out.push(b':');
-        out.extend_from_slice(value.as_str().as_bytes());
-        out.extend_from_slice(b",\n");
+        string(out, key)?;
+        out.push(b':')?;
+        out.extend_from_slice(value.as_str().as_bytes())?;
+        out.extend_from_slice(b",\n")?;
     }
+    Ok(())
 }
 
 /// The ignores the file holds: those naming a shot of the project or one
@@ -889,172 +955,189 @@ pub(super) fn canonical_ignores<'a>(
 
 /// `"key":[\n rec,\n rec\n],\n`, omitted when empty.
 fn records<T>(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     key: &str,
     items: &[T],
-    write: impl FnMut(&mut Vec<u8>, &T) -> Result<(), EncodeError>,
+    write: impl FnMut(&mut Output<'_>, &T) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     records_iter(out, key, items.iter(), write)
 }
 
 fn records_iter<T>(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     key: &str,
     items: impl IntoIterator<Item = T>,
-    mut write: impl FnMut(&mut Vec<u8>, T) -> Result<(), EncodeError>,
+    mut write: impl FnMut(&mut Output<'_>, T) -> Result<(), EncodeError>,
 ) -> Result<(), EncodeError> {
     let mut iter = items.into_iter().peekable();
     if iter.peek().is_none() {
         return Ok(());
     }
-    string(out, key);
-    out.extend_from_slice(b":[\n");
+    string(out, key)?;
+    out.extend_from_slice(b":[\n")?;
     for (i, item) in iter.enumerate() {
         if i > 0 {
-            out.extend_from_slice(b",\n");
+            out.extend_from_slice(b",\n")?;
         }
         write(out, item)?;
     }
-    out.extend_from_slice(b"\n],\n");
+    out.extend_from_slice(b"\n],\n")?;
     Ok(())
 }
 
-fn write_station(out: &mut Vec<u8>, station: &Station) {
-    out.push(b'[');
-    small(out, u64::from(station.id));
-    out.push(b',');
-    string(out, &station.name);
-    if station.comment.is_some() || station.external.is_some() || !station.archived.is_empty() {
-        out.push(b',');
-        let mut o = Obj::open(out);
-        if let Some(comment) = &station.comment {
-            string(o.key("comment"), comment);
-        }
-        if let Some(external) = &station.external {
-            string(o.key("external"), external);
-        }
-        if !station.archived.is_empty() {
-            let b = o.key("archived");
-            b.push(b'[');
-            for (i, record) in station.archived.iter().enumerate() {
-                if i > 0 {
-                    b.push(b',');
-                }
-                let mut r = Obj::open(b);
-                small(r.key("id"), u64::from(record.id));
-                string(r.key("name"), &record.name);
-                if let Some(comment) = &record.comment {
-                    string(r.key("comment"), comment);
-                }
-                if let Some(external) = &record.external {
-                    string(r.key("external"), external);
-                }
-                if let Some(into) = record.into {
-                    small(r.key("into"), u64::from(into));
-                }
-                if !record.lines.is_empty() {
-                    let l = r.key("lines");
-                    l.push(b'[');
-                    for (j, line) in record.lines.iter().enumerate() {
-                        if j > 0 {
-                            l.push(b',');
-                        }
-                        small(l, u64::from(*line));
-                    }
-                    l.push(b']');
-                }
-                r.close();
-            }
-            b.push(b']');
-        }
-        o.close();
-    }
-    out.push(b']');
+/// Charge existing survey records before any repair can multiply a name.
+/// The final encode accounts for the complete header and remaining extras.
+pub(super) fn survey_budget(project: &Project, cap: usize) -> Result<Output<'static>, EncodeError> {
+    let mut out = Output::counting(cap);
+    write_body_records(&mut out, project)?;
+    Ok(out)
 }
 
-fn write_lines(out: &mut Vec<u8>, project: &Project) -> Result<(), EncodeError> {
+pub(super) fn station_prefix(
+    out: &mut Output<'_>,
+    id: crate::models::StationId,
+    name: &str,
+) -> Result<(), EncodeError> {
+    out.push(b'[')?;
+    small(out, u64::from(id))?;
+    out.push(b',')?;
+    string(out, name)
+}
+
+fn write_station(out: &mut Output<'_>, station: &Station) -> Result<(), EncodeError> {
+    station_prefix(out, station.id, &station.name)?;
+    if station.comment.is_some() || station.external.is_some() || !station.archived.is_empty() {
+        out.push(b',')?;
+        let mut o = Obj::open(out)?;
+        if let Some(comment) = &station.comment {
+            string(o.key("comment")?, comment)?;
+        }
+        if let Some(external) = &station.external {
+            string(o.key("external")?, external)?;
+        }
+        if !station.archived.is_empty() {
+            let b = o.key("archived")?;
+            b.push(b'[')?;
+            for (i, record) in station.archived.iter().enumerate() {
+                if i > 0 {
+                    b.push(b',')?;
+                }
+                let mut r = Obj::open(b)?;
+                small(r.key("id")?, u64::from(record.id))?;
+                string(r.key("name")?, &record.name)?;
+                if let Some(comment) = &record.comment {
+                    string(r.key("comment")?, comment)?;
+                }
+                if let Some(external) = &record.external {
+                    string(r.key("external")?, external)?;
+                }
+                if let Some(into) = record.into {
+                    small(r.key("into")?, u64::from(into))?;
+                }
+                if !record.lines.is_empty() {
+                    let l = r.key("lines")?;
+                    l.push(b'[')?;
+                    for (j, line) in record.lines.iter().enumerate() {
+                        if j > 0 {
+                            l.push(b',')?;
+                        }
+                        small(l, u64::from(*line))?;
+                    }
+                    l.push(b']')?;
+                }
+                r.close()?;
+            }
+            b.push(b']')?;
+        }
+        o.close()?;
+    }
+    out.push(b']')?;
+    Ok(())
+}
+
+fn write_lines(out: &mut Output<'_>, project: &Project) -> Result<(), EncodeError> {
     if project.lines().is_empty() {
         return Ok(());
     }
     let credits = write_credits(out, project)?;
-    string(out, "lines");
-    out.extend_from_slice(b":[\n");
+    string(out, "lines")?;
+    out.extend_from_slice(b":[\n")?;
     for (i, line) in project.lines().iter().enumerate() {
         if i > 0 {
-            out.extend_from_slice(b",\n");
+            out.extend_from_slice(b",\n")?;
         }
         let shared = credits.line_default(line);
         write_line_header(out, line, shared)?;
         for (index, shot) in line.shots.iter().enumerate() {
-            out.extend_from_slice(b",\n");
+            out.extend_from_slice(b",\n")?;
             let credit = credits.index(shot);
             write_shot(out, line, index, shot, credit, shared)?;
         }
     }
-    out.extend_from_slice(b"\n],\n");
+    out.extend_from_slice(b"\n],\n")?;
     Ok(())
 }
 
 fn write_line_header(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     line: &Line,
     shared: Option<u64>,
 ) -> Result<(), EncodeError> {
-    let mut o = Obj::open(out);
-    small(o.key("id"), u64::from(line.id));
+    let mut o = Obj::open(out)?;
+    small(o.key("id")?, u64::from(line.id))?;
     if let Some(name) = &line.name {
-        string(o.key("name"), name);
+        string(o.key("name")?, name)?;
     }
-    string(o.key("color"), &line.color);
-    string(o.key("direction"), tokens::direction(line.direction));
-    float(o.key("sigma_scale"), line.quality, || {
+    string(o.key("color")?, &line.color)?;
+    string(o.key("direction")?, tokens::direction(line.direction))?;
+    float(o.key("sigma_scale")?, line.quality, || {
         format!("sigma_scale of line {}", line.id)
     })?;
     if let Some(section) = line.section_id {
-        small(o.key("section"), u64::from(section));
+        small(o.key("section")?, u64::from(section))?;
     }
     if let Some(reference) = &line.azimuth_reference {
         azimuth(
-            o.key("azimuth"),
+            o.key("azimuth")?,
             reference,
             &format!("azimuth reference of line {}", line.id),
         )?;
     }
     if let Some(surveyor) = &line.legacy_surveyor {
-        string(o.key("surveyor"), surveyor);
+        string(o.key("surveyor")?, surveyor)?;
     }
     if let Some(day) = line.legacy_date {
-        date(o.key("date"), day);
+        date(o.key("date")?, day)?;
     }
     if let Some(credit) = shared {
-        small(o.key("credit"), credit);
+        small(o.key("credit")?, credit)?;
     }
-    small(o.key("start"), u64::from(line.start));
+    small(o.key("start")?, u64::from(line.start))?;
     if !line.hand_moves.is_empty() {
-        let b = o.key("hand");
-        b.push(b'[');
+        let b = o.key("hand")?;
+        b.push(b'[')?;
         for (i, (station, [dx, dy, dz])) in line.hand_moves.iter().enumerate() {
             if i > 0 {
-                b.push(b',');
+                b.push(b',')?;
             }
-            b.push(b'[');
-            small(b, u64::from(*station));
+            b.push(b'[')?;
+            small(b, u64::from(*station))?;
             for value in [dx, dy, dz] {
-                b.push(b',');
+                b.push(b',')?;
                 float(b, *value, || {
                     format!("hand move of line {} at station {station}", line.id)
                 })?;
             }
-            b.push(b']');
+            b.push(b']')?;
         }
-        b.push(b']');
+        b.push(b']')?;
     }
-    o.close();
+    o.close()?;
     Ok(())
 }
 
 fn write_shot(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     line: &Line,
     index: usize,
     shot: &Shot,
@@ -1062,10 +1145,10 @@ fn write_shot(
     shared: Option<u64>,
 ) -> Result<(), EncodeError> {
     let at = |field: &str| format!("{field} of shot {index} of line {}", line.id);
-    out.push(b'[');
-    string(out, &shot.uuid);
-    out.push(b',');
-    small(out, u64::from(shot.to));
+    out.push(b'[')?;
+    string(out, &shot.uuid)?;
+    out.push(b',')?;
+    small(out, u64::from(shot.to))?;
     for (field, value) in [
         ("length", shot.length),
         ("azimuth_in", shot.azimuth_in),
@@ -1073,16 +1156,16 @@ fn write_shot(
         ("depth_in", shot.depth_in),
         ("depth_out", shot.depth_out),
     ] {
-        out.push(b',');
+        out.push(b',')?;
         float(out, value, || at(field))?;
     }
     let lrud = [shot.left, shot.right, shot.up, shot.down];
     let keep = lrud.iter().rposition(Option::is_some).map_or(0, |p| p + 1);
     for (field, value) in ["left", "right", "up", "down"].iter().zip(&lrud[..keep]) {
-        out.push(b',');
+        out.push(b',')?;
         match value {
             Some(v) => float(out, *v, || at(field))?,
-            None => out.extend_from_slice(b"null"),
+            None => out.extend_from_slice(b"null")?,
         }
     }
     let credit_differs = credit != shared;
@@ -1094,35 +1177,35 @@ fn write_shot(
         || shot.comment.is_some()
         || credit_differs
     {
-        out.push(b',');
-        let mut o = Obj::open(out);
+        out.push(b',')?;
+        let mut o = Obj::open(out)?;
         if let Some(token) = tokens::kind(shot.kind) {
-            string(o.key("kind"), token);
+            string(o.key("kind")?, token)?;
         }
         if let Some(v) = shot.pitch_in {
-            float(o.key("pitch_in"), v, || at("pitch_in"))?;
+            float(o.key("pitch_in")?, v, || at("pitch_in"))?;
         }
         if let Some(v) = shot.pitch_out {
-            float(o.key("pitch_out"), v, || at("pitch_out"))?;
+            float(o.key("pitch_out")?, v, || at("pitch_out"))?;
         }
         if let Some(v) = shot.temperature {
-            float(o.key("temperature"), v, || at("temperature"))?;
+            float(o.key("temperature")?, v, || at("temperature"))?;
         }
         if let Some(marker) = shot.marker_index {
-            small(o.key("marker"), u64::from(marker));
+            small(o.key("marker")?, u64::from(marker))?;
         }
         if let Some(comment) = &shot.comment {
-            string(o.key("comment"), comment);
+            string(o.key("comment")?, comment)?;
         }
         if credit_differs {
             match credit {
-                Some(credit) => small(o.key("credit"), credit),
-                None => o.key("credit").extend_from_slice(b"null"),
+                Some(credit) => small(o.key("credit")?, credit)?,
+                None => o.key("credit")?.extend_from_slice(b"null")?,
             }
         }
-        o.close();
+        o.close()?;
     }
-    out.push(b']');
+    out.push(b']')?;
     Ok(())
 }
 
@@ -1158,7 +1241,7 @@ impl CreditIndex {
 
 /// Assign indices before choosing line defaults so a later, more common
 /// team cannot displace the team on the first shot.
-fn write_credits(out: &mut Vec<u8>, project: &Project) -> Result<CreditIndex, EncodeError> {
+fn write_credits(out: &mut Output<'_>, project: &Project) -> Result<CreditIndex, EncodeError> {
     let mut index = CreditIndex::default();
     let mut values = HashMap::new();
     let mut ordered = Vec::new();
@@ -1174,15 +1257,12 @@ fn write_credits(out: &mut Vec<u8>, project: &Project) -> Result<CreditIndex, En
         }
     }
     check_count(Limit::CreditPeople, ordered.len())?;
-    records_iter(out, "credits", ordered, |out, credit| {
-        write_credit(out, credit);
-        Ok(())
-    })?;
+    records_iter(out, "credits", ordered, write_credit)?;
     Ok(index)
 }
 
-fn write_credit(out: &mut Vec<u8>, credit: &SurveyCredit) {
-    let mut o = Obj::open(out);
+fn write_credit(out: &mut Output<'_>, credit: &SurveyCredit) -> Result<(), EncodeError> {
+    let mut o = Obj::open(out)?;
     for (key, people) in [
         ("surveyors", &credit.surveyors),
         ("explorers", &credit.explorers),
@@ -1190,55 +1270,65 @@ fn write_credit(out: &mut Vec<u8>, credit: &SurveyCredit) {
         if people.is_empty() {
             continue;
         }
-        let b = o.key(key);
-        b.push(b'[');
+        let b = o.key(key)?;
+        b.push(b'[')?;
         for (i, person) in people.iter().enumerate() {
             if i > 0 {
-                b.push(b',');
+                b.push(b',')?;
             }
-            write_person(b, person);
+            write_person(b, person)?;
         }
-        b.push(b']');
+        b.push(b']')?;
     }
     if let Some(day) = credit.date {
-        date(o.key("date"), day);
+        date(o.key("date")?, day)?;
     }
-    o.close();
-}
-
-fn write_person(out: &mut Vec<u8>, person: &Person) {
-    let mut o = Obj::open(out);
-    string(o.key("name"), &person.name);
-    if let Some(email) = &person.email {
-        string(o.key("email"), email);
-    }
-    o.close();
-}
-
-fn azimuth(out: &mut Vec<u8>, reference: &AzimuthReference, what: &str) -> Result<(), EncodeError> {
-    let mut o = Obj::open(out);
-    string(o.key("north"), tokens::north(reference.north));
-    float(o.key("correction"), reference.correction, || {
-        format!("correction of {what}")
-    })?;
-    let (source, epoch) = tokens::source(reference.source);
-    string(o.key("source"), source);
-    if let Some(epoch) = epoch {
-        signed(o.key("epoch"), i64::from(epoch));
-    }
-    o.close();
+    o.close()?;
     Ok(())
 }
 
-fn strings<'a>(out: &mut Vec<u8>, items: impl IntoIterator<Item = &'a str>) {
-    out.push(b'[');
+fn write_person(out: &mut Output<'_>, person: &Person) -> Result<(), EncodeError> {
+    let mut o = Obj::open(out)?;
+    string(o.key("name")?, &person.name)?;
+    if let Some(email) = &person.email {
+        string(o.key("email")?, email)?;
+    }
+    o.close()?;
+    Ok(())
+}
+
+fn azimuth(
+    out: &mut Output<'_>,
+    reference: &AzimuthReference,
+    what: &str,
+) -> Result<(), EncodeError> {
+    let mut o = Obj::open(out)?;
+    string(o.key("north")?, tokens::north(reference.north))?;
+    float(o.key("correction")?, reference.correction, || {
+        format!("correction of {what}")
+    })?;
+    let (source, epoch) = tokens::source(reference.source);
+    string(o.key("source")?, source)?;
+    if let Some(epoch) = epoch {
+        signed(o.key("epoch")?, i64::from(epoch))?;
+    }
+    o.close()?;
+    Ok(())
+}
+
+fn strings<'a>(
+    out: &mut Output<'_>,
+    items: impl IntoIterator<Item = &'a str>,
+) -> Result<(), EncodeError> {
+    out.push(b'[')?;
     for (i, item) in items.into_iter().enumerate() {
         if i > 0 {
-            out.push(b',');
+            out.push(b',')?;
         }
-        string(out, item);
+        string(out, item)?;
     }
-    out.push(b']');
+    out.push(b']')?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1423,27 +1513,32 @@ fn fit_newest(undo: &[RawJson], room: usize) -> &[RawJson] {
     &undo[start..]
 }
 
-pub(super) fn write_history(out: &mut Vec<u8>, undo: &[RawJson], redo: &[RawJson]) {
+pub(super) fn write_history(
+    out: &mut Output<'_>,
+    undo: &[RawJson],
+    redo: &[RawJson],
+) -> Result<(), EncodeError> {
     if undo.is_empty() && redo.is_empty() {
-        return;
+        return Ok(());
     }
-    string(out, "history");
-    out.push(b':');
-    let mut o = Obj::open(out);
+    string(out, "history")?;
+    out.push(b':')?;
+    let mut o = Obj::open(out)?;
     for (key, entries) in [("undo", undo), ("redo", redo)] {
         if entries.is_empty() {
             continue;
         }
-        let b = o.key(key);
-        b.extend_from_slice(b"[\n");
+        let b = o.key(key)?;
+        b.extend_from_slice(b"[\n")?;
         for (i, entry) in entries.iter().enumerate() {
             if i > 0 {
-                b.extend_from_slice(b",\n");
+                b.extend_from_slice(b",\n")?;
             }
-            b.extend_from_slice(entry.as_str().as_bytes());
+            b.extend_from_slice(entry.as_str().as_bytes())?;
         }
-        b.extend_from_slice(b"\n]");
+        b.extend_from_slice(b"\n]")?;
     }
-    o.close();
-    out.extend_from_slice(b",\n");
+    o.close()?;
+    out.extend_from_slice(b",\n")?;
+    Ok(())
 }

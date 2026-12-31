@@ -25,11 +25,16 @@ pub struct PrivateCopy {
 impl PrivateCopy {
     /// Copy the file at `source`. The error says why in words.
     pub fn of(source: &Path) -> Result<Self, String> {
-        Self::of_bounded(source, MAX_PROJECT_FILE_BYTES)
+        Self::of_bounded(source, MAX_PROJECT_FILE_BYTES, None)
     }
 
-    /// The main file and its sidecars share the caller's byte budget.
-    pub(super) fn of_bounded(source: &Path, max_bytes: u64) -> Result<Self, String> {
+    /// A legacy survey shares its budget with its sidecars. A plan database
+    /// can fill its entire budget and still need a rollback journal.
+    pub(super) fn of_bounded(
+        source: &Path,
+        max_bytes: u64,
+        sidecar_budget: Option<u64>,
+    ) -> Result<Self, String> {
         let dir = tempfile::Builder::new()
             .prefix("stalx-recovery-")
             .tempdir()
@@ -47,7 +52,11 @@ impl PrivateCopy {
                 max_bytes / (1024 * 1024)
             ));
         }
-        copy_sidecars(source, &copy, copied, max_bytes)?;
+        if let Some(budget) = sidecar_budget {
+            copy_sidecars(source, &copy, 0, budget)?;
+        } else {
+            copy_sidecars(source, &copy, copied, max_bytes)?;
+        }
         let print = |path: &Path| {
             Fingerprint::hash_file(path, max_bytes)
                 .map_err(|e| format!("could not read the copy: {e}"))

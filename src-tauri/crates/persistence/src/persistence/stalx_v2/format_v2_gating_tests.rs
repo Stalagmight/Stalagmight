@@ -585,3 +585,17 @@ fn legacy_closure_strategies_encode_like_migration_and_are_unknown_on_input() {
         assert!(unknown.read_only().is_some());
     }
 }
+
+#[test]
+fn unknown_convention_quotes_only_a_bounded_utf8_prefix() {
+    let text = small_text(3).replacen(
+        r#""length":"m""#,
+        &format!(r#""length":"m","extra":"{}""#, "水".repeat(400_000)),
+        1,
+    );
+    let DecodeError::Conventions { key, found } = open(&text).unwrap_err() else {
+        panic!("expected an unsupported convention")
+    };
+    assert_eq!(key, "extra");
+    assert_eq!(found, format!("\"{}", "水".repeat(170)));
+}

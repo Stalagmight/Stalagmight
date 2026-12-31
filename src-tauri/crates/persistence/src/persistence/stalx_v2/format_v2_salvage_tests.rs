@@ -291,8 +291,12 @@ fn duplicate_line_respects_reserved_ids_and_exhaustion() {
 fn an_out_of_range_line_counter_cannot_force_a_duplicate_to_be_dropped() {
     let text = base(7).replacen(r#""line":5"#, r#""line":999999"#, 1);
     let duplicate = edit_line_header(&text, 1, |h| h.replacen(r#"{"id":1,"#, r#"{"id":0,"#, 1));
-    let (fixed, repairs) = salvaged(&duplicate);
-    assert!(repairs.contains(&Repair::RenumberedLine { from: 0, to: 5 }));
+    let (fixed, report) = decode_salvage(duplicate.as_bytes());
+    let fixed = fixed.unwrap();
+    assert!(report.recycled_ids);
+    assert!(report
+        .repairs
+        .contains(&Repair::RenumberedLine { from: 0, to: 5 }));
     assert_eq!(fixed.lines().len(), 5);
     assert_eq!(fixed.counters.next_line_id, 6);
 }
@@ -555,10 +559,13 @@ fn recycled_line_ids_do_not_capture_stale_attachments() {
         "closures":[{"id":1,"a":0,"b":1,"a_via":2,"b_via":3}]"##,
     );
     let (mut project, repairs) = salvaged(&text);
-    assert!(repairs.contains(&Repair::RenumberedLine { from: 1, to: 5 }));
-    assert_eq!(project.lines()[1].id, 5);
+    assert!(repairs.contains(&Repair::RenumberedLine { from: 1, to: 0 }));
+    assert_eq!(project.lines()[1].id, 0);
+    assert_eq!(project.closures[0].a_via, None);
+    assert_eq!(project.closures[0].b_via, None);
+    assert!(project.stations[&0].archived[0].lines.is_empty());
     assert_eq!(project.datums[0].via, None);
-    project.detach_line_auto(0, 5, None).unwrap();
+    project.detach_line_auto(0, 0, None).unwrap();
     assert_eq!(project.datums[0].station, 0);
 }
 
@@ -612,4 +619,118 @@ fn salvage_honors_an_expired_deadline() {
     let (p, report) = super::decode_salvage_with_options(base(2).as_bytes(), &options);
     assert!(p.is_none());
     assert_eq!(report.error, Some(DecodeError::DeadlinePassed));
+}
+
+#[test]
+fn obsolete_via_cannot_displace_the_last_physical_line() {
+    let lines = (0..=crate::models::MAX_LINE_ID)
+        .map(|i| {
+            format!(
+                r##"{{"id":{},"start":0,"color":"#000"}}"##,
+                i.saturating_sub(1)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let text = damaged(&format!(
+        r#""stations":[[0,"A"]],"lines":[{lines}],
+        "datums":[{{"station":0,"via":42948,"lat":1,"lon":2}}]"#
+    ));
+    let (project, report) = decode_salvage(text.as_bytes());
+    let project = project.unwrap();
+    assert_eq!(project.lines().len(), 42_949);
+    assert_eq!(project.lines()[1].id, 42_948);
+    assert_eq!(project.datums[0].via, None);
+    assert!(!report.recycled_ids);
+}
+
+#[test]
+fn only_allocations_below_the_high_water_mark_are_recycled() {
+    for (counter, id, recycled) in [
+        (42_947, 42_947, false),
+        (42_948, 0, true),
+        (42_949, 0, true),
+    ] {
+        let text = damaged(&format!(
+            r##""counters":{{"line":{counter}}},
+            "stations":[[0,"A"]],"lines":[{{"id":1,"start":0,"color":"#000"}},
+            {{"id":1,"start":0,"color":"#000"}},{{"id":42948,"start":0,"color":"#000"}}]"##
+        ));
+        let (project, report) = decode_salvage(text.as_bytes());
+        assert_eq!(project.unwrap().lines()[1].id, id);
+        assert_eq!(report.recycled_ids, recycled);
+    }
+    let text = damaged(
+        r##""counters":{"station":2147483648},"stations":[[1,"A"]],
+        "lines":[{"id":1,"start":1,"color":"#000"},["a",1,1,0,0,0,0]]"##,
+    );
+    let (project, report) = decode_salvage(text.as_bytes());
+    assert_eq!(project.unwrap().lines()[0].shots[0].to, 0);
+    assert!(report.recycled_ids);
+}
+
+#[test]
+fn repeated_station_names_charge_existing_records_and_json_escapes_before_cloning() {
+    let name = r"\u0000".repeat(4096);
+    let text = damaged(&format!(
+        r##""stations":[[0,"{name}"]],
+        "lines":[{{"id":0,"start":0,"color":"#000"}},["a",0,1,0,0,0,0],["b",0,1,0,0,0,0]],
+        "placements":[{{"station":0,"x":1,"y":1}}]"##
+    ));
+    let options = DecodeOptions {
+        max_file_bytes: (text.len() + 8192) as u64,
+        ..Default::default()
+    };
+    let (project, report) = super::decode_salvage_with_options(text.as_bytes(), &options);
+    assert!(project.is_none());
+    assert!(
+        matches!(report.error, Some(DecodeError::TooLarge { max, .. }) if max == options.max_file_bytes)
+    );
+    assert_eq!(report.passes, 1);
+    assert!(
+        report.repairs.is_empty(),
+        "even the first clone exceeds the remaining budget"
+    );
+}
+
+#[test]
+fn caller_limits_apply_to_generated_stations_placements_and_final_bytes() {
+    let text = damaged(r##""lines":[{"id":0,"color":"#000","start":42}]"##);
+    for limit in [super::Limit::Stations, super::Limit::Placements] {
+        let mut options = DecodeOptions::default();
+        if limit == super::Limit::Stations {
+            options.limits.stations = 0;
+        } else {
+            options.limits.placements = 0;
+        }
+        let (project, report) = super::decode_salvage_with_options(text.as_bytes(), &options);
+        assert!(project.is_none());
+        assert_eq!(
+            report.error,
+            Some(DecodeError::TooComplex { limit, max: 0 })
+        );
+    }
+
+    let options = DecodeOptions {
+        max_file_bytes: text.len() as u64,
+        ..Default::default()
+    };
+    let (project, report) = super::decode_salvage_with_options(text.as_bytes(), &options);
+    assert!(project.is_none());
+    assert!(report.repairs.contains(&Repair::CreatedStation { id: 42 }));
+    assert!(
+        matches!(report.error, Some(DecodeError::TooLarge { max, .. }) if max == options.max_file_bytes)
+    );
+}
+
+#[test]
+fn salvage_stops_when_the_deadline_expires_after_parsing() {
+    let text = base(5);
+    let mut options = DecodeOptions::default();
+    let doc = decode::parse(text.as_bytes(), &options).unwrap();
+    options.deadline = Some(std::time::Instant::now());
+    let (project, report) = super::salvage::run_parsed(Ok(doc), &options);
+    assert!(project.is_none());
+    assert_eq!(report.error, Some(DecodeError::DeadlinePassed));
+    assert_eq!(report.passes, 0);
 }

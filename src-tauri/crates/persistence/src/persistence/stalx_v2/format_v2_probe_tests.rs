@@ -492,3 +492,52 @@ fn malformed_version_tokens_are_never_recognized_as_valid_versions() {
         ));
     }
 }
+
+#[test]
+fn format_declarations_survive_changed_project_metadata() {
+    assert_eq!(
+        probe_bytes(br#"{"format":"stalx","version":3"#).version,
+        Some(3)
+    );
+    for text in [
+        r#"{"format":"stalx","version":3,"requires":["future"],"project":{"name":"Next"}}"#,
+        r#"{"format":"stalx","version":3,"project":{"created":42},"requires":["future"]}"#,
+    ] {
+        let header = probe_bytes(text.as_bytes());
+        assert_eq!(header.version, Some(3));
+        assert_eq!(header.requires, ["future"]);
+        assert!(!header.complete && header.project.is_none());
+    }
+}
+
+#[test]
+fn probe_skips_whitespace_chunks_and_stops_at_non_json() {
+    const CHUNK: usize = 64 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spaces.stalx");
+    let mut bytes = vec![b' '; 3 * CHUNK + 1];
+    std::fs::write(&path, &bytes).unwrap();
+    let (header, read) = super::probe::probe_path_counting(&path).unwrap();
+    assert_eq!(header.format, Format::Unknown);
+    assert_eq!(read, bytes.len());
+
+    bytes.extend_from_slice(br#"{"format":"stalx","version":2,"end":true}"#);
+    std::fs::write(&path, &bytes).unwrap();
+    assert_eq!(probe_path(&path).unwrap().version, Some(2));
+    bytes[CHUNK + 1] = b'x';
+    std::fs::write(&path, bytes).unwrap();
+    let (header, read) = super::probe::probe_path_counting(&path).unwrap();
+    assert_eq!(header.format, Format::Unknown);
+    assert_eq!(read, 2 * CHUNK);
+    assert_eq!(
+        probe_path(dir.path()).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidInput
+    );
+    #[cfg(unix)]
+    {
+        let link = dir.path().join("link.stalx");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        assert_eq!(probe_path(&link).unwrap().format, Format::Unknown);
+        assert!(probe_path(std::path::Path::new("/dev/null")).is_err());
+    }
+}

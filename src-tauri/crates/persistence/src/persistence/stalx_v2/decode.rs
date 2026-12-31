@@ -129,7 +129,11 @@ pub fn decode_salvage_with_options(
     bytes: &[u8],
     options: &DecodeOptions,
 ) -> (Option<Project>, SalvageReport) {
-    salvage::run_with_options(bytes, options, super::MAX_V2_FILE_BYTES as usize)
+    let options = DecodeOptions {
+        max_file_bytes: options.max_file_bytes.min(super::MAX_V2_FILE_BYTES),
+        ..*options
+    };
+    salvage::run_with_options(bytes, &options)
 }
 
 /// What the sniff found in the first bytes.

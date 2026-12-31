@@ -168,7 +168,7 @@ impl AppState {
         match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES)
             .map_err(|e| format!("Salvage failed: {}", sniff_error(path, &e).message))?
         {
-            SniffedRead::V2 { bytes, .. } => Ok(salvage_v2(&bytes)),
+            SniffedRead::V2 { bytes, .. } => salvage_v2(path, &bytes),
             SniffedRead::Legacy => salvage_legacy(path),
             SniffedRead::Unknown { .. } => {
                 Err("Salvage failed: this is not a Stalagmight project file".to_string())
@@ -198,7 +198,7 @@ fn repairs_text(report: &SalvageReport) -> String {
         .repairs
         .iter()
         .take(LISTED)
-        .map(ToString::to_string)
+        .map(|repair| clamp_quoted_error(&repair.to_string()))
         .collect::<Vec<_>>()
         .join("; ");
     if let Some(more) = report.repair_count().checked_sub(LISTED).filter(|n| *n > 0) {
@@ -206,7 +206,7 @@ fn repairs_text(report: &SalvageReport) -> String {
         text.push_str(&more.to_string());
         text.push_str(" more)");
     }
-    clamp_quoted_error(&text)
+    text
 }
 
 /// The sentence a repair adds when the damaged file was one an earlier build
@@ -294,6 +294,9 @@ fn repair_v2(
         });
     }
     project.file_path = None;
+    if report.recycled_ids {
+        project.id = Some(uuid::Uuid::new_v4().to_string());
+    }
     project.touch();
     let repaired = repaired_bytes(&project, &report).map_err(|e| format!("Repair failed: {e}"))?;
     if options.deadline.is_some_and(|end| Instant::now() >= end) {
@@ -305,9 +308,33 @@ fn repair_v2(
             name(path)
         )
     })?;
+    let plans = if report.recycled_ids {
+        let prepare = stalx_v2::check_unchanged(path, fingerprint)
+            .map_err(|e| e.to_string())
+            .and_then(|()| super::dive_plan::back_up_dive_plans(path, &project));
+        match prepare {
+            Ok(plans) => plans,
+            Err(error) => {
+                let _ = std::fs::remove_file(&backup);
+                return Err(format!("Repair failed: {error}"));
+            }
+        }
+    } else {
+        None
+    };
     if let Err(e) = write_atomic_keeping_temps(path, &repaired, Guard::Expect(fingerprint)) {
         if let Err(cleanup) = std::fs::remove_file(&backup) {
             tracing::warn!(error = %cleanup, path = ?backup, "could not remove the unused repair backup");
+        }
+        if let Some((original, saved)) = plans {
+            // Restore the original name only if nobody has created a new file.
+            if std::fs::hard_link(&saved, &original).is_err() {
+                return Err(format!(
+                    "Repair failed: {e}. Your dive plans are backed up as {}.",
+                    name(&saved)
+                ));
+            }
+            let _ = std::fs::remove_file(saved);
         }
         return Err(format!("Repair failed: {e}"));
     }
@@ -323,6 +350,15 @@ fn repair_v2(
         repairs_text(&report),
         name(&backup)
     );
+    if let Some((_, saved)) = plans {
+        use std::fmt::Write as _;
+        let _ = write!(
+            message,
+            " Some identifiers were reused. Your dive plans were backed up as {} to keep \
+             their pins from pointing to different stations.",
+            name(&saved)
+        );
+    }
     if let Some(upgraded) = upgrade_text(&report) {
         message.push(' ');
         message.push_str(&upgraded);
@@ -502,10 +538,11 @@ fn salvage_legacy(path: &Path) -> Result<SalvagedData, String> {
             let bytes =
                 encode(&migrated.project, &extras, Mode::Normal).map_err(|e| e.to_string())?;
             let json = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-            Ok((json, notes))
+            Ok((json, notes, migrated.project.lines().len()))
         });
     match json {
-        Ok((json, notes)) => {
+        Ok((json, notes, line_count)) => {
+            data.line_count = line_count;
             data.full_project_json = Some(json);
             data.errors.extend(notes);
         }
@@ -553,7 +590,7 @@ fn conversion_notes(migrated: &crate::persistence::migrate::Migrated) -> Vec<Str
     notes
 }
 
-fn salvage_v2(bytes: &[u8]) -> SalvagedData {
+fn salvage_v2(path: &Path, bytes: &[u8]) -> Result<SalvagedData, String> {
     let (project, report) = decode_salvage_with_options(bytes, &salvage_options());
     let mut salvaged = SalvagedData::default();
     let Some(project) = project else {
@@ -562,23 +599,30 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
             "The project could not be rebuilt: {}",
             unrepairable(&report)
         ));
-        if matches!(report.error, Some(stalx_v2::DecodeError::DeadlinePassed)) {
-            return salvaged;
+        if report
+            .error
+            .as_ref()
+            .is_some_and(|error| decode_error(path, error).code != "CORRUPT")
+            || report
+                .extras
+                .as_ref()
+                .is_some_and(|extras| extras.read_only.is_some())
+        {
+            return Ok(salvaged);
         }
         let header = stalx_v2::probe_bytes(bytes);
         if let Some(info) = header.project {
-            salvaged.project_name = Some(info.name);
-            salvaged.project_location = info.location;
+            salvaged.project_name = Some(clamp_quoted_error(&info.name));
+            salvaged.project_location = info.location.as_deref().map(clamp_quoted_error);
         }
         if let Some(summary) = header.summary {
             salvaged.line_count = usize::try_from(summary.lines).unwrap_or(usize::MAX);
             salvaged.shot_count = usize::try_from(summary.shots).unwrap_or(usize::MAX);
         }
-        return salvaged;
+        return Ok(salvaged);
     };
-    salvaged.project_name = Some(project.name.clone());
-    salvaged.project_location.clone_from(&project.location);
-    salvaged.line_count = project.lines().len();
+    salvaged.project_name = Some(clamp_quoted_error(&project.name));
+    salvaged.project_location = project.location.as_deref().map(clamp_quoted_error);
     salvaged.shot_count = project.lines().iter().map(|l| l.shots.len()).sum();
     let topology = project.topology();
     salvaged.merge_count = project
@@ -586,21 +630,30 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
         .keys()
         .filter(|id| topology.is_junction(**id))
         .count();
-    let lines: Vec<serde_json::Value> = project
-        .lines()
-        .iter()
-        .map(|line| {
-            serde_json::json!({
-                "id": line.id,
-                "name": line.name,
-                "color": line.color,
-                "shots": line.shots.len(),
+    #[derive(serde::Serialize)]
+    struct LineInfo<'a> {
+        id: crate::models::LineId,
+        name: Option<&'a str>,
+        color: &'a str,
+        shots: usize,
+    }
+    let mut lines = recovery::LineSummary::default();
+    for line in project.lines() {
+        lines
+            .push(&LineInfo {
+                id: line.id,
+                name: line.name.as_deref(),
+                color: &line.color,
+                shots: line.shots.len(),
             })
-        })
-        .collect();
-    salvaged.lines_json = serde_json::to_string(&lines).ok();
+            .map_err(|e| e.to_string())?;
+    }
+    lines.finish(&mut salvaged).map_err(|e| e.to_string())?;
     match repaired_bytes(&project, &report).map(String::from_utf8) {
-        Ok(Ok(text)) => salvaged.full_project_json = Some(text),
+        Ok(Ok(text)) => {
+            salvaged.line_count = project.lines().len();
+            salvaged.full_project_json = Some(text);
+        }
         Ok(Err(e)) => salvaged
             .errors
             .push(format!("Failed to write the project: {e}")),
@@ -620,7 +673,7 @@ fn salvage_v2(bytes: &[u8]) -> SalvagedData {
         salvaged.errors.push(format!("and {more} more repairs"));
     }
     salvaged.errors.extend(upgrade_text(&report));
-    salvaged
+    Ok(salvaged)
 }
 
 #[cfg(test)]
@@ -644,6 +697,23 @@ mod tests {
             assert!(text.ends_with("..."));
             assert!(text.chars().count() <= crate::core::loading::MAX_QUOTED_ERROR_CHARS + 3);
         }
+    }
+
+    #[test]
+    fn long_repair_list_keeps_five_entries_and_the_remaining_count() {
+        let mut report = SalvageReport::default();
+        for archived in 1..=7 {
+            report.repairs.push(Repair::DroppedArchived {
+                station: 0,
+                archived,
+            });
+        }
+        let text = repairs_text(&report);
+        assert!(text.ends_with(" (and 2 more)"));
+        for repair in &report.repairs[..5] {
+            assert!(text.contains(&repair.to_string()));
+        }
+        assert_eq!(text.matches("dropped archived").count(), 5);
     }
 
     #[test]

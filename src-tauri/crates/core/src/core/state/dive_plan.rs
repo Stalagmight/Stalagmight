@@ -176,9 +176,6 @@ fn classify_ownership(stored: Option<String>, ctx: &PlnxContext) -> Ownership {
 /// mutated (#244 Copilot finding). A non-existent file is `Fresh` (nothing to protect;
 /// the write paths create it via `PlnxStore::open`).
 fn probe_ownership(ctx: &PlnxContext) -> Result<Ownership, String> {
-    if !ctx.path.exists() {
-        return Ok(Ownership::Fresh);
-    }
     let stored = PlnxStore::probe_stored_project_created_at(&ctx.path)
         .map_err(|e| plans_not_opened(&ctx.path, "Could not read the dive-plan file", &e))?;
     Ok(classify_ownership(stored, ctx))
@@ -194,6 +191,13 @@ fn open_store(path: &Path) -> Result<PlnxStore, String> {
 /// fine, and how to save plans again. It is never replaced or renamed here, so
 /// moving it is the user's step.
 fn plans_not_opened(path: &Path, context: &str, error: &anyhow::Error) -> String {
+    if path.is_symlink() {
+        return format!(
+            "The dive plans file \"{}\" is a symbolic link. Your survey is not affected. \
+             Move the link to another folder or replace it with a regular .plnx file to use dive plans.",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        );
+    }
     let Some(refused) = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<RefusedSchemaObject>())
@@ -824,6 +828,18 @@ fn written_by_legacy(anchor: &StoredAnchor) -> bool {
         StoredAnchor::Legacy(_) => true,
         StoredAnchor::Pair(pair) => pair.station.is_none(),
     }
+}
+
+/// Plans are keyed by creation time, so a new project id alone cannot
+/// protect pins that name recycled lines or stations.
+pub(super) fn back_up_dive_plans(
+    stalx: &Path,
+    project: &Project,
+) -> Result<Option<(PathBuf, PathBuf)>, String> {
+    let ctx = PlnxContext::beside(stalx, project);
+    let backup = PlnxStore::move_owned_to_backup(&ctx.path, &ctx.project_created_at)
+        .map_err(|error| plans_not_opened(&ctx.path, "Could not back up dive plans", &error))?;
+    Ok(backup.map(|saved| (ctx.path, saved)))
 }
 
 /// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.

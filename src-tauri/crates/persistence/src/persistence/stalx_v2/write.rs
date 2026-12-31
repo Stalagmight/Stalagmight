@@ -50,10 +50,72 @@ pub(super) fn parse_date(text: &str) -> Option<NaiveDate> {
     text.parse::<NaiveDate>().ok().map(normalized_date)
 }
 
-/// A JSON string, escaped the canonical way (OPT-05: 256-byte LUT scan).
-pub(super) fn string(out: &mut Vec<u8>, value: &str) {
+/// A bounded canonical writer. Counting mode uses the same spellings to
+/// budget survey repairs before copying any station names.
+pub(super) struct Output<'a> {
+    bytes: Option<&'a mut Vec<u8>>,
+    size: usize,
+    cap: usize,
+}
+
+impl<'a> Output<'a> {
+    pub(super) fn new(bytes: &'a mut Vec<u8>, cap: usize) -> Self {
+        Self {
+            size: bytes.len(),
+            bytes: Some(bytes),
+            cap,
+        }
+    }
+
+    pub(super) const fn counting(cap: usize) -> Self {
+        Self {
+            size: 0,
+            bytes: None,
+            cap,
+        }
+    }
+
+    pub(super) const fn len(&self) -> usize {
+        self.size
+    }
+
+    pub(super) fn truncate(&mut self, size: usize) {
+        if let Some(bytes) = &mut self.bytes {
+            bytes.truncate(size);
+        }
+        self.size = self.size.min(size);
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, byte: u8) -> Result<(), EncodeError> {
+        self.extend_from_slice(&[byte])
+    }
+
+    #[inline]
+    pub(super) fn extend_from_slice(&mut self, part: &[u8]) -> Result<(), EncodeError> {
+        let size = self.size.saturating_add(part.len());
+        if size > self.cap {
+            return Err(EncodeError::TooLarge {
+                size,
+                cap: self.cap,
+            });
+        }
+        if let Some(bytes) = &mut self.bytes {
+            if size > bytes.capacity() && bytes.capacity() > self.cap / 2 {
+                // Geometric growth would reserve more than the entire file budget.
+                bytes.reserve_exact(self.cap - bytes.len());
+            }
+            bytes.extend_from_slice(part);
+        }
+        self.size = size;
+        Ok(())
+    }
+}
+
+/// Emit canonical JSON spans without allocating an escaped copy.
+fn escaped<E>(value: &str, mut emit: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    out.push(b'"');
+    emit(b"\"")?;
     let bytes = value.as_bytes();
     let mut start = 0;
     for (i, &b) in bytes.iter().enumerate() {
@@ -61,40 +123,55 @@ pub(super) fn string(out: &mut Vec<u8>, value: &str) {
         if short == 0 {
             continue;
         }
-        out.extend_from_slice(&bytes[start..i]);
-        out.push(b'\\');
-        out.push(short);
+        emit(&bytes[start..i])?;
         if short == b'u' {
-            out.extend_from_slice(b"00");
-            out.push(HEX[usize::from(b >> 4)]);
-            out.push(HEX[usize::from(b & 0x0f)]);
+            emit(&[
+                b'\\',
+                b'u',
+                b'0',
+                b'0',
+                HEX[usize::from(b >> 4)],
+                HEX[usize::from(b & 0x0f)],
+            ])?;
+        } else {
+            emit(&[b'\\', short])?;
         }
         start = i + 1;
     }
-    out.extend_from_slice(&bytes[start..]);
-    out.push(b'"');
+    emit(&bytes[start..])?;
+    emit(b"\"")
+}
+
+pub(super) fn string(out: &mut Vec<u8>, value: &str) {
+    let Ok(()) = escaped(value, |part| {
+        out.extend_from_slice(part);
+        Ok::<(), std::convert::Infallible>(())
+    });
+}
+
+pub(super) fn quoted(out: &mut Output<'_>, value: &str) -> Result<(), EncodeError> {
+    escaped(value, |part| out.extend_from_slice(part))
 }
 
 /// A finite float in its shortest round-trip spelling, or the error that
 /// names where the non-finite value is (OPT-05: non-generic fast path).
 #[inline]
 pub(super) fn float(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     value: f64,
     at: impl FnOnce() -> String,
 ) -> Result<(), EncodeError> {
     if value.is_finite() {
-        push_finite_f64(out, value);
-        Ok(())
+        push_finite_f64(out, value)
     } else {
         non_finite_err(value, at)
     }
 }
 
 #[inline]
-fn push_finite_f64(out: &mut Vec<u8>, value: f64) {
+fn push_finite_f64(out: &mut Output<'_>, value: f64) -> Result<(), EncodeError> {
     let mut buffer = ryu::Buffer::new();
-    out.extend_from_slice(buffer.format_finite(value).as_bytes());
+    out.extend_from_slice(buffer.format_finite(value).as_bytes())
 }
 
 #[cold]
@@ -106,35 +183,34 @@ fn non_finite_err(value: f64, at: impl FnOnce() -> String) -> Result<(), EncodeE
 /// An integer, refused above [`MAX_INTEGER`].
 #[inline]
 pub(super) fn integer(
-    out: &mut Vec<u8>,
+    out: &mut Output<'_>,
     value: u64,
     at: impl FnOnce() -> String,
 ) -> Result<(), EncodeError> {
     if value > MAX_INTEGER {
         return Err(EncodeError::IntegerTooLarge { at: at(), value });
     }
-    small(out, value);
-    Ok(())
+    small(out, value)
 }
 
 /// An integer known to be small (ids below 2^32, counts) - formatted via `itoa`
 /// instead of `std::fmt::write!` (OPT-05).
 #[inline]
-pub(super) fn small(out: &mut Vec<u8>, value: u64) {
+pub(super) fn small(out: &mut Output<'_>, value: u64) -> Result<(), EncodeError> {
     let mut buf = itoa::Buffer::new();
-    out.extend_from_slice(buf.format(value).as_bytes());
+    out.extend_from_slice(buf.format(value).as_bytes())
 }
 
 /// A signed integer known to be small (an epoch year).
 #[inline]
-pub(super) fn signed(out: &mut Vec<u8>, value: i64) {
+pub(super) fn signed(out: &mut Output<'_>, value: i64) -> Result<(), EncodeError> {
     let mut buf = itoa::Buffer::new();
-    out.extend_from_slice(buf.format(value).as_bytes());
+    out.extend_from_slice(buf.format(value).as_bytes())
 }
 
 #[inline]
-pub(super) fn boolean(out: &mut Vec<u8>, value: bool) {
-    out.extend_from_slice(if value { b"true" } else { b"false" });
+pub(super) fn boolean(out: &mut Output<'_>, value: bool) -> Result<(), EncodeError> {
+    out.extend_from_slice(if value { b"true" } else { b"false" })
 }
 
 /// Write a 2-digit ASCII decimal value into `dst[0..2]`.
@@ -155,7 +231,7 @@ fn put4(dst: &mut [u8], v: u32) {
 
 /// Stack-formatted RFC 3339 UTC timestamp with 9 fractional digits and quotes
 /// (`"YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ"` = 32 bytes, zero heap allocation, OPT-05).
-pub(super) fn time(out: &mut Vec<u8>, at: DateTime<Utc>) {
+pub(super) fn time(out: &mut Output<'_>, at: DateTime<Utc>) -> Result<(), EncodeError> {
     let t = normalized_time(at);
     let mut buf = *b"\"0000-00-00T00:00:00.000000000Z\"";
     put4(&mut buf[1..5], t.year().max(1) as u32);
@@ -169,57 +245,61 @@ pub(super) fn time(out: &mut Vec<u8>, at: DateTime<Utc>) {
         *slot = b'0' + (ns % 10) as u8;
         ns /= 10;
     }
-    out.extend_from_slice(&buf);
+    out.extend_from_slice(&buf)
 }
 
 #[cfg(test)]
 pub(super) fn time_text(at: DateTime<Utc>) -> String {
     let mut out = Vec::with_capacity(32);
-    time(&mut out, at);
+    assert!(time(&mut Output::new(&mut out, 32), at).is_ok());
     String::from_utf8(out[1..out.len() - 1].to_vec()).unwrap_or_default()
 }
 
 /// Stack-formatted `"YYYY-MM-DD"` date (12 bytes, zero heap allocation, OPT-05).
-pub(super) fn date(out: &mut Vec<u8>, day: NaiveDate) {
+pub(super) fn date(out: &mut Output<'_>, day: NaiveDate) -> Result<(), EncodeError> {
     let d = normalized_date(day);
     let mut buf = *b"\"0000-00-00\"";
     put4(&mut buf[1..5], d.year().max(1) as u32);
     put2(&mut buf[6..8], d.month());
     put2(&mut buf[9..11], d.day());
-    out.extend_from_slice(&buf);
+    out.extend_from_slice(&buf)
 }
 
 /// An object being written: `{`, then `"key":value` pairs, then `}`.
-pub(super) struct Obj<'a> {
-    out: &'a mut Vec<u8>,
+pub(super) struct Obj<'a, 'b> {
+    out: &'a mut Output<'b>,
     first: bool,
 }
 
-impl<'a> Obj<'a> {
-    pub(super) fn open(out: &'a mut Vec<u8>) -> Self {
-        out.push(b'{');
-        Self { out, first: true }
+impl<'a, 'b> Obj<'a, 'b> {
+    pub(super) fn open(out: &'a mut Output<'b>) -> Result<Self, EncodeError> {
+        out.push(b'{')?;
+        Ok(Self { out, first: true })
     }
 
     /// Start a pair and hand back the buffer for its value.
-    pub(super) fn key(&mut self, key: &str) -> &mut Vec<u8> {
+    pub(super) fn key(&mut self, key: &str) -> Result<&mut Output<'b>, EncodeError> {
         if !self.first {
-            self.out.push(b',');
+            self.out.push(b',')?;
         }
         self.first = false;
-        string(self.out, key);
-        self.out.push(b':');
-        self.out
+        quoted(self.out, key)?;
+        self.out.push(b':')?;
+        Ok(self.out)
     }
 
-    /// Write preserved `(key, value)` pairs after the known ones.
-    pub(super) fn preserved(&mut self, pairs: &[(String, super::RawJson)]) {
+    pub(super) fn preserved(
+        &mut self,
+        pairs: &[(String, super::RawJson)],
+    ) -> Result<(), EncodeError> {
         for (key, value) in pairs {
-            self.key(key).extend_from_slice(value.as_str().as_bytes());
+            self.key(key)?
+                .extend_from_slice(value.as_str().as_bytes())?;
         }
+        Ok(())
     }
 
-    pub(super) fn close(self) {
-        self.out.push(b'}');
+    pub(super) fn close(self) -> Result<(), EncodeError> {
+        self.out.push(b'}')
     }
 }

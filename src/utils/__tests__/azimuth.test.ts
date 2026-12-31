@@ -65,6 +65,10 @@ describe('averageAzimuth', () => {
     // silently diverge from the backend.
     expect(averageAzimuth(0, 180)).toBeCloseTo(270, 6);
     expect(averageAzimuth(180, 0)).toBeCloseTo(90, 6);
+    expect(averageAzimuth(512.2, 332.2)).toBeCloseTo(62.2, 10);
+    expect(averageAzimuth(Number.MAX_VALUE, -Number.MAX_VALUE)).toBeCloseTo(
+      averageAzimuth(Number.MAX_VALUE % 360, -Number.MAX_VALUE % 360), 10,
+    );
   });
 
   it('matches Rust for readings outside [0, 360)', () => {

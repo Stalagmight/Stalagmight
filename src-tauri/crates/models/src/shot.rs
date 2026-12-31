@@ -1463,6 +1463,7 @@ mod tests {
             let diff = (azimuth_out - azimuth_in + 540.0) % 360.0 - 180.0;
             (azimuth_in + diff / 2.0 + 360.0) % 360.0
         };
+        assert!((average_azimuth_of(512.2, 332.2) - 62.2).abs() < 1e-10);
         assert!((average_azimuth_of(600.0, 0.0) - 300.0).abs() < 1e-9);
         assert!(
             (truncated(600.0, 0.0) - 120.0).abs() < 1e-9,

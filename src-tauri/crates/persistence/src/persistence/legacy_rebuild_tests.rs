@@ -753,12 +753,13 @@ fn an_oversized_line_name_only_costs_its_summary_row() {
         query::<i64>(file, "SELECT max(length(name)) FROM sections"),
         [i64::try_from(length).expect("length")]
     );
-    assert_eq!(salvage.data.line_count, 2);
-    assert!(salvage
-        .data
-        .lines_json
-        .as_deref()
-        .is_some_and(|s| s.contains("Line 1")));
+    assert_eq!(query::<i64>(file, "SELECT count(*) FROM sections"), [2]);
+    let list: Vec<serde_json::Value> =
+        serde_json::from_str(salvage.data.lines_json.as_deref().expect("summary"))
+            .expect("line list");
+    assert_eq!(salvage.data.line_count, list.len());
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["name"], "Line 1");
     assert_eq!(salvage.data.errors.len(), 1);
     assert!(salvage.data.errors[0].contains("too large"));
 }

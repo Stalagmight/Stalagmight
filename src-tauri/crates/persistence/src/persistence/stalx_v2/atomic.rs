@@ -120,6 +120,9 @@ impl Fingerprint {
 /// full-file buffering, and unknown files are rejected from their prefix.
 #[derive(Debug)]
 pub enum OpenedFile {
+    InvalidVersion {
+        found: String,
+    },
     V2 {
         bytes: Vec<u8>,
         fingerprint: Fingerprint,
@@ -172,6 +175,7 @@ pub fn open_sniffed(path: &Path, max_bytes: u64) -> std::io::Result<OpenedFile> 
             let fingerprint = fingerprint_stream(file, &prefix, modified, max_bytes)?;
             Ok(OpenedFile::Legacy { fingerprint })
         }
+        SniffedOpen::InvalidVersion { found, .. } => Ok(OpenedFile::InvalidVersion { found }),
         SniffedOpen::Unknown { len } => Ok(OpenedFile::Unknown { len }),
     }
 }
@@ -191,11 +195,17 @@ pub fn read_v2_or_sniff(path: &Path, max_bytes: u64) -> std::io::Result<SniffedR
             Ok(SniffedRead::V2 { bytes, modified })
         }
         SniffedOpen::Legacy { .. } => Ok(SniffedRead::Legacy),
-        SniffedOpen::Unknown { len } => Ok(SniffedRead::Unknown { len }),
+        SniffedOpen::InvalidVersion { len, .. } | SniffedOpen::Unknown { len } => {
+            Ok(SniffedRead::Unknown { len })
+        }
     }
 }
 
 enum SniffedOpen {
+    InvalidVersion {
+        found: String,
+        len: u64,
+    },
     V2 {
         file: File,
         prefix: Vec<u8>,
@@ -313,7 +323,16 @@ fn sniff_open_file_with_cap(
                     stats,
                 ));
             }
-            Sniffed::InvalidVersion(_) | Sniffed::ByteOrderMark | Sniffed::NotStalx => {
+            Sniffed::InvalidVersion(found) => {
+                return Ok((
+                    SniffedOpen::InvalidVersion {
+                        found,
+                        len: known_len,
+                    },
+                    stats,
+                ));
+            }
+            Sniffed::ByteOrderMark | Sniffed::NotStalx => {
                 return Ok((SniffedOpen::Unknown { len: known_len }, stats));
             }
             Sniffed::Incomplete(_) if at_eof || prefix.len() as u64 >= incomplete_cap => {
@@ -336,7 +355,9 @@ pub(super) fn sniff_with_cap_for_test(
     let (format, len) = match opened {
         SniffedOpen::V2 { metadata_len, .. } => (super::Format::V2, metadata_len),
         SniffedOpen::Legacy { prefix, .. } => (super::Format::Legacy, prefix.len() as u64),
-        SniffedOpen::Unknown { len } => (super::Format::Unknown, len),
+        SniffedOpen::InvalidVersion { len, .. } | SniffedOpen::Unknown { len } => {
+            (super::Format::Unknown, len)
+        }
     };
     Ok((format, len, stats))
 }

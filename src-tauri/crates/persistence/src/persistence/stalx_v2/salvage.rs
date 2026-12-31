@@ -18,7 +18,7 @@ use crate::models::{LineId, SectionId, StationId, MAX_LINE_ID, MAX_SECTION_ID, M
 
 use super::decode::parse;
 use super::error::DecodeError;
-use super::types::{CountLimits, DecodeNote, DecodeOptions, Extras, Limit, Mode};
+use super::types::{DecodeNote, DecodeOptions, Extras, Limit};
 use super::EncodeError;
 
 mod ids;
@@ -278,6 +278,8 @@ pub struct SalvageReport {
     /// The first repairs, in order. Progress uses the full count.
     pub repairs: Vec<Repair>,
     pub omitted_repairs: usize,
+    /// Some new identity reused an id below its allocation counter.
+    pub recycled_ids: bool,
     #[cfg(test)]
     pub(super) passes: usize,
     /// Violations left when salvage gave up (no project then).
@@ -306,16 +308,30 @@ impl SalvageReport {
 
 #[cfg(test)]
 pub(super) fn run_with_cap(bytes: &[u8], byte_cap: usize) -> (Option<Project>, SalvageReport) {
-    run_with_options(bytes, &DecodeOptions::default(), byte_cap)
+    let options = DecodeOptions::default();
+    run_parsed(
+        parse(bytes, &options),
+        &DecodeOptions {
+            max_file_bytes: byte_cap as u64,
+            ..options
+        },
+    )
 }
 
 pub(super) fn run_with_options(
     bytes: &[u8],
     options: &DecodeOptions,
-    byte_cap: usize,
+) -> (Option<Project>, SalvageReport) {
+    let parsed = options.in_time().and_then(|()| parse(bytes, options));
+    run_parsed(parsed, options)
+}
+
+pub(super) fn run_parsed(
+    parsed: Result<super::decode::RawDoc, DecodeError>,
+    options: &DecodeOptions,
 ) -> (Option<Project>, SalvageReport) {
     let mut report = SalvageReport::default();
-    let doc = match options.in_time().and_then(|()| parse(bytes, options)) {
+    let doc = match parsed.and_then(|doc| options.in_time().map(|()| doc)) {
         Ok(doc) => doc,
         Err(error) => {
             report.error = Some(error);
@@ -353,14 +369,7 @@ pub(super) fn run_with_options(
     report.notes = notes;
     // The old undo entries describe the damaged graph and cannot be replayed.
     extras.history = super::History::default();
-    let result = repair(
-        &mut project,
-        earlier,
-        &extras,
-        &mut report,
-        options,
-        byte_cap,
-    );
+    let result = repair(&mut project, earlier, &extras, &mut report, options);
     report.extras = Some(extras);
     match result {
         Ok(true) => (Some(project), report),
@@ -378,9 +387,7 @@ fn repair(
     extras: &Extras,
     report: &mut SalvageReport,
     options: &DecodeOptions,
-    byte_cap: usize,
 ) -> Result<bool, DecodeError> {
-    let mut added_bytes = 0;
     for _ in 0..MAX_ROUNDS {
         let plan = Plan::of(project, earlier, options)?;
         if plan.stage == Stage::Done {
@@ -392,10 +399,10 @@ fn repair(
             }
             // Canonical spelling, generated records and upgrade metadata all
             // contribute to the output limits, even for a tiny input.
-            let validated = super::ValidatedProject::validate(project)
-                .map_err(|violations| DecodeError::Invalid { violations })?;
+            let validated =
+                super::ValidatedProject::validate_with_deadline(project, options.deadline)?;
             options.in_time()?;
-            super::encode_validated_with_cap(validated, extras, Mode::Normal, byte_cap)
+            super::encode::check_salvage_output(validated, extras, options)
                 .map_err(output_error)?;
             options.in_time()?;
             return Ok(true);
@@ -405,7 +412,7 @@ fn repair(
         {
             report.passes += 1;
         }
-        plan.apply(project, report, &mut added_bytes, byte_cap, options)?;
+        plan.apply(project, report, options)?;
         if report.repair_count() == before {
             break;
         }
@@ -677,8 +684,6 @@ impl Plan {
         self,
         p: &mut Project,
         repairs: &mut SalvageReport,
-        added: &mut usize,
-        cap: usize,
         options: &DecodeOptions,
     ) -> Result<(), DecodeError> {
         match self.stage {
@@ -697,7 +702,7 @@ impl Plan {
                     p.stations.remove(&id);
                     repairs.push(Repair::DroppedStation { id });
                 }
-                repair_slots(p, self.stage, self.slots, repairs, added, cap)?;
+                repair_slots(p, self.stage, self.slots, repairs, options)?;
             }
             Stage::Metadata => {
                 if self.letter {
@@ -865,19 +870,27 @@ fn repair_slots(
     stage: Stage,
     slots: Vec<(LineId, usize, StationId)>,
     repairs: &mut SalvageReport,
-    added: &mut usize,
-    cap: usize,
+    options: &DecodeOptions,
 ) -> Result<(), DecodeError> {
     if slots.is_empty() {
         return Ok(());
     }
-    let limits = CountLimits::default();
+    let limits = &options.limits;
     if stage == Stage::Forest && slots.len() + p.closures.len() > limits.closures {
         return Err(DecodeError::TooComplex {
             limit: Limit::Closures,
             max: limits.closures,
         });
     }
+    options.in_time()?;
+    let mut budget =
+        super::encode::survey_budget(p, options.max_file_bytes as usize).map_err(output_error)?;
+    let mut charge = |id, name: &str| {
+        super::encode::station_prefix(&mut budget, id, name)
+            .and_then(|()| budget.extend_from_slice(b"],\n"))
+            .map_err(output_error)
+    };
+    options.in_time()?;
     let archived: HashSet<_> = p
         .stations
         .values()
@@ -893,6 +906,7 @@ fn repair_slots(
         .map(|(i, l)| (l.id, i))
         .collect();
     for (line, index, from) in slots {
+        options.in_time()?;
         if stage == Stage::Restore && p.stations.contains_key(&from) {
             continue;
         }
@@ -903,28 +917,22 @@ fn repair_slots(
             });
         }
         if stage == Stage::Restore && from < MAX_STATION_ID && !archived.contains(&from) {
-            p.stations
-                .insert(from, Station::new(from, from.to_string()));
+            let name = from.to_string();
+            charge(from, &name)?;
+            p.stations.insert(from, Station::new(from, name));
             p.observe_station_id(from);
             repairs.push(Repair::CreatedStation { id: from });
             continue;
         }
-        let Some(to) = stations.next() else { break };
-        let name = match p.stations.get(&shown.shown(from)) {
-            Some(s) => {
-                // Refuse before duplicating a large name across many new stations.
-                *added = added.saturating_add(s.name.len());
-                if *added > cap {
-                    return Err(DecodeError::TooLarge {
-                        size: *added as u64,
-                        max: cap as u64,
-                    });
-                }
-                s.name.clone()
-            }
-            None => from.to_string(),
+        let Some(to) = stations.take(repairs) else {
+            break;
         };
-        p.stations.insert(to, Station::new(to, name));
+        let name = p.stations.get(&shown.shown(from)).map_or_else(
+            || std::borrow::Cow::Owned(from.to_string()),
+            |s| std::borrow::Cow::Borrowed(s.name.as_str()),
+        );
+        charge(to, &name)?;
+        p.stations.insert(to, Station::new(to, name.into_owned()));
         p.observe_station_id(to);
         let Some(&position) = positions.get(&line) else {
             continue;
@@ -936,7 +944,7 @@ fn repair_slots(
             record.shots[index - 1].to = to;
         }
         if stage == Stage::Forest {
-            let Some(closure) = closures.next() else {
+            let Some(closure) = closures.take(repairs) else {
                 break;
             };
             p.counters.next_closure_id = p.counters.next_closure_id.max(closure + 1);

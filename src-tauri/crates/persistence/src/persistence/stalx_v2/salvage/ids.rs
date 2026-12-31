@@ -9,24 +9,39 @@ use crate::models::{StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
 
 use super::{Repair, SalvageReport};
 
-/// Prefer unused ids above the high-water mark. Salvage may fill holes
-/// when that would exhaust the space. Each candidate is visited at most once.
-fn available<T: Copy + Eq + Hash + Ord>(
+/// Each candidate is visited at most once. A hole below the saved
+/// counter can still be named by a dive plan for a deleted station or line.
+pub(super) struct FreeIds<T> {
     used: HashSet<T>,
-    first: T,
-    preferred: T,
-    end: T,
-) -> impl Iterator<Item = T>
+    fresh: Range<T>,
+    holes: Range<T>,
+}
+
+impl<T: Eq + Hash + Ord + Copy> FreeIds<T>
 where
     Range<T>: Iterator<Item = T>,
 {
-    let split = preferred.clamp(first, end);
-    (split..end)
-        .chain(first..split)
-        .filter(move |id| !used.contains(id))
+    fn new(used: HashSet<T>, first: T, preferred: T, end: T) -> Self {
+        let split = preferred.clamp(first, end);
+        Self {
+            used,
+            fresh: split..end,
+            holes: first..split,
+        }
+    }
+
+    pub(super) fn take(&mut self, report: &mut SalvageReport) -> Option<T> {
+        let free = |id: &T| !self.used.contains(id);
+        if let Some(id) = self.fresh.find(free) {
+            return Some(id);
+        }
+        let id = self.holes.find(free)?;
+        report.recycled_ids = true;
+        Some(id)
+    }
 }
 
-pub(super) fn station_ids(p: &Project) -> impl Iterator<Item = StationId> + use<> {
+pub(super) fn station_ids(p: &Project) -> FreeIds<StationId> {
     // Reserve missing chain stations too. They can still be restored by id.
     let used = p
         .stations
@@ -42,11 +57,11 @@ pub(super) fn station_ids(p: &Project) -> impl Iterator<Item = StationId> + use<
         .chain(p.placements.iter().map(|a| a.station))
         .chain(p.closures.iter().flat_map(|c| [c.a, c.b]))
         .collect();
-    available(used, 0, p.counters.next_station_id, MAX_STATION_ID)
+    FreeIds::new(used, 0, p.counters.next_station_id, MAX_STATION_ID)
 }
 
-pub(super) fn closure_ids(p: &Project) -> impl Iterator<Item = ClosureId> + use<> {
-    available(
+pub(super) fn closure_ids(p: &Project) -> FreeIds<ClosureId> {
+    FreeIds::new(
         p.closures.iter().map(|c| c.id).collect(),
         1,
         p.counters.next_closure_id,
@@ -62,7 +77,7 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
     for closure in &mut p.closures {
         let from = closure.id;
         if from >= MAX_CLOSURE_ID || !seen.insert(from) {
-            if let Some(to) = ids.next() {
+            if let Some(to) = ids.take(repairs) {
                 closure.id = to;
                 p.counters.next_closure_id = p.counters.next_closure_id.max(to + 1);
                 repairs.push(Repair::RenumberedClosure { from, to });
@@ -115,12 +130,8 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
     }
     let mut ids = station_ids(p);
     let mut remap = BTreeMap::new();
-    for (&from, to) in p
-        .stations
-        .range(MAX_STATION_ID..)
-        .map(|(id, _)| id)
-        .zip(&mut ids)
-    {
+    for (&from, _) in p.stations.range(MAX_STATION_ID..) {
+        let Some(to) = ids.take(repairs) else { break };
         remap.insert(from, to);
         repairs.push(Repair::RenumberedStation { from, to });
     }
@@ -132,30 +143,56 @@ pub(super) fn repair(p: &mut Project, repairs: &mut SalvageReport) {
 fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
     let before = repairs.repair_count();
     let mut counts = HashMap::new();
-    let mut preferred = p.counters.next_line_id;
-    if preferred > MAX_LINE_ID + 1 {
-        preferred = 0;
-    }
+    let saved = p.counters.next_line_id;
+    let mut next = 0;
     for line in p.lines() {
         *counts.entry(line.id).or_insert(0usize) += 1;
         if line.id <= MAX_LINE_ID {
-            preferred = preferred.max(line.id + 1);
+            next = next.max(line.id + 1);
         }
     }
-    // A dangling attachment must not acquire a new owner during renumbering.
-    let used = counts
-        .keys()
-        .copied()
-        .chain(p.datums.iter().filter_map(|d| d.via))
-        .chain(p.closures.iter().flat_map(|c| [c.a_via, c.b_via]).flatten())
-        .chain(
-            p.stations
-                .values()
-                .flat_map(|s| &s.archived)
-                .flat_map(|r| r.lines.iter().copied()),
-        )
-        .collect();
-    let mut ids = available(used, 0, preferred, MAX_LINE_ID + 1);
+    // Only physical lines can own attachments. A stale hint must neither
+    // reserve the last free id nor attach itself to its new owner.
+    let mut removed = 0;
+    for via in p.datums.iter_mut().map(|d| &mut d.via).chain(
+        p.closures
+            .iter_mut()
+            .flat_map(|c| [&mut c.a_via, &mut c.b_via]),
+    ) {
+        if via.is_some_and(|id| !counts.contains_key(&id)) {
+            *via = None;
+            removed += 1;
+        }
+    }
+    for (&station, s) in &mut p.stations {
+        for record in &mut s.archived {
+            let before = record.lines.len();
+            record.lines.retain(|id| counts.contains_key(id));
+            removed += before - record.lines.len();
+            if before != 0 && record.lines.is_empty() {
+                repairs.push(Repair::ArchivedBecameHistory {
+                    station,
+                    archived: record.id,
+                });
+            }
+        }
+    }
+    if removed > 0 {
+        repairs.push(Repair::ClearedAttachments {
+            vias: removed,
+            hand_moves: 0,
+        });
+    }
+    let used = counts.keys().copied().collect();
+    // A counter outside the id space gives no usable starting point.
+    // Allocate above the physical lines, but still flag any reuse.
+    let split = if saved <= MAX_LINE_ID + 1 {
+        saved
+    } else {
+        next
+    };
+    next = next.max(split);
+    let mut ids = FreeIds::new(used, 0, split, MAX_LINE_ID + 1);
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     p.lines_mut().retain_mut(|line| {
@@ -163,7 +200,7 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         if from <= MAX_LINE_ID && seen.insert(from) {
             return true;
         }
-        let Some(to) = ids.next() else {
+        let Some(to) = ids.take(repairs) else {
             repairs.push(Repair::DroppedLine { id: from });
             return false;
         };
@@ -172,12 +209,13 @@ fn repair_lines(p: &mut Project, repairs: &mut SalvageReport) {
         }
         line.id = to;
         line.assign_session_shot_ids();
-        preferred = preferred.max(to + 1);
+        next = next.max(to + 1);
+        repairs.recycled_ids |= to < saved;
         repairs.push(Repair::RenumberedLine { from, to });
         true
     });
     if repairs.repair_count() > before {
-        p.counters.next_line_id = preferred;
+        p.counters.next_line_id = next;
     }
     if !remap.is_empty() {
         let to = |id| remap.get(&id).copied().unwrap_or(id);
@@ -205,14 +243,14 @@ fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
         .map(|s| s.id)
         .chain(p.lines().iter().filter_map(|line| line.section_id))
         .collect();
-    let mut ids = available(used, 0, p.counters.next_section_id, MAX_SECTION_ID);
+    let mut ids = FreeIds::new(used, 0, p.counters.next_section_id, MAX_SECTION_ID);
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     for section in &mut p.sections {
         let from = section.id;
         let first = seen.insert(from);
         if from >= MAX_SECTION_ID || !first {
-            if let Some(to) = ids.next() {
+            if let Some(to) = ids.take(repairs) {
                 if first {
                     remap.insert(from, to);
                 }

@@ -1895,3 +1895,20 @@ fn uppercase_extension_backups_and_pre_restore_agree_with_discovery() {
         "{listed_after:?}"
     );
 }
+
+#[test]
+fn newer_project_without_v2_timestamps_keeps_its_file_and_backup() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    std::fs::write(
+        &project,
+        br#"{"format":"stalx","version":3,"project":{"name":"Future"},"end":true}"#,
+    )
+    .unwrap();
+    let before = snapshot(dir.path());
+    let refused = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(refused.contains("newer"), "{refused}");
+    assert_eq!(snapshot(dir.path()), before);
+}

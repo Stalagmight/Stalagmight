@@ -7,7 +7,7 @@ use crate::models::{ShotData, SurveyCredit};
 
 use super::summary::Summary;
 use super::test_helpers::{assert_round_trip, generate, text_of, Rng, Shape, MEDIUM, SMALL};
-use super::write::{float, normalized_time, parse_time, time_text};
+use super::write::{float, normalized_time, parse_time, time_text, Output};
 use super::{decode, encode, probe_bytes, DecodeOptions, Extras, Mode};
 
 #[test]
@@ -195,14 +195,14 @@ fn the_float_spelling_is_shortest_and_exact() {
             continue;
         }
         let mut out = Vec::new();
-        float(&mut out, v, String::new).unwrap();
+        float(&mut Output::new(&mut out, 32), v, String::new).unwrap();
         let text = std::str::from_utf8(&out).unwrap();
         let back: f64 = serde_json::from_str(text).unwrap();
         assert_eq!(back.to_bits(), v.to_bits(), "{text}");
     }
     let spell = |v: f64| {
         let mut out = Vec::new();
-        float(&mut out, v, String::new).unwrap();
+        float(&mut Output::new(&mut out, 32), v, String::new).unwrap();
         String::from_utf8(out).unwrap()
     };
     assert_eq!(spell(-0.0), "-0.0");
@@ -213,8 +213,8 @@ fn the_float_spelling_is_shortest_and_exact() {
     assert_eq!(spell(1e16), "1e16");
     assert_eq!(spell(1.5e-7), "1.5e-7");
     assert_eq!(spell(5e-324), "5e-324");
-    assert!(float(&mut Vec::new(), f64::NAN, || "x".to_string()).is_err());
-    assert!(float(&mut Vec::new(), f64::INFINITY, || "x".to_string()).is_err());
+    assert!(float(&mut Output::counting(32), f64::NAN, || "x".to_string()).is_err());
+    assert!(float(&mut Output::counting(32), f64::INFINITY, || "x".to_string()).is_err());
 }
 
 #[test]

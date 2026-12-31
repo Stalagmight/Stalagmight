@@ -450,6 +450,10 @@ impl AppState {
                     replacing: None,
                 })
             }
+            OpenedFile::InvalidVersion { found } => Err(decode_error(
+                path,
+                &DecodeError::UnsupportedVersion { found },
+            )),
             OpenedFile::Unknown { .. } => Err(LoadError::corrupt(
                 "This is not a Stalagmight project file.",
                 &path_text(path),
@@ -1177,6 +1181,27 @@ mod tests {
     fn project_text() -> String {
         let project = Project::new("Survey", None);
         String::from_utf8(encode(&project, &Extras::default(), Mode::Normal).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn malformed_versions_explain_the_corruption() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("version.stalx");
+        let state = AppState::new().unwrap();
+        for token in ["2.0", r#""3""#, "3e0"] {
+            std::fs::write(
+                &path,
+                format!(r#"{{"format":"stalx","version":{token},"end":true}}"#),
+            )
+            .unwrap();
+            let refusal = state.read_project_file(&path).err().unwrap();
+            assert_eq!(refusal.code, "CORRUPT");
+            assert!(
+                refusal.message.contains(&format!("format version {token}")),
+                "{}",
+                refusal.message
+            );
+        }
     }
 
     #[test]

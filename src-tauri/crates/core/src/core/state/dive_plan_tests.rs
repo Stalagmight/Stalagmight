@@ -2755,3 +2755,19 @@ fn listing_newer_dive_plans_reports_the_version_before_table_changes() {
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_refusal_explains_how_to_resume_using_dive_plans() {
+    let dir = TempDir::new().unwrap();
+    let target = dir.path().join("target");
+    std::fs::write(&target, b"unchanged").unwrap();
+    let link = dir.path().join("plans.plnx");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let context = ctx(link, "A");
+    let message = probe_ownership(&context).err().unwrap();
+    assert!(message.contains("plans.plnx") && message.contains("symbolic link"));
+    assert!(message.contains("Your survey is not affected"));
+    assert!(message.contains("Move") && message.contains("replace"));
+    assert_eq!(std::fs::read(&target).unwrap(), b"unchanged");
+}

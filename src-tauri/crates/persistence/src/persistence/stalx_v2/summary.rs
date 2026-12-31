@@ -10,7 +10,7 @@ use crate::models::ShotKind;
 use super::error::EncodeError;
 use super::scan::{members, MAX_SMALL_MEMBERS};
 use super::types::{RawJson, SpeleoDbLink};
-use super::write::{float, small, string, Obj};
+use super::write::{float, quoted as string, small, Obj, Output};
 
 /// The summary of a project, as written.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,30 +79,30 @@ impl Summary {
     /// Write `"summary":{...}`, `preserved` keys after the known ones.
     pub(super) fn write(
         &self,
-        out: &mut Vec<u8>,
+        out: &mut Output<'_>,
         preserved: &[(String, RawJson)],
     ) -> Result<(), EncodeError> {
-        string(out, "summary");
-        out.push(b':');
-        let mut o = Obj::open(out);
-        string(o.key("name"), &self.name);
-        small(o.key("lines"), self.lines);
-        small(o.key("stations"), self.stations);
-        small(o.key("shots"), self.shots);
+        string(out, "summary")?;
+        out.push(b':')?;
+        let mut o = Obj::open(out)?;
+        string(o.key("name")?, &self.name)?;
+        small(o.key("lines")?, self.lines)?;
+        small(o.key("stations")?, self.stations)?;
+        small(o.key("shots")?, self.shots)?;
         if let Some(length) = self.length {
-            float(o.key("length"), length, || "summary length".to_string())?;
+            float(o.key("length")?, length, || "summary length".to_string())?;
         }
         if let Some(center) = self.center {
-            floats(o.key("center"), &center, "summary center")?;
+            floats(o.key("center")?, &center, "summary center")?;
         }
         if let Some(bounds) = self.bounds {
-            floats(o.key("bounds"), &bounds, "summary bounds")?;
+            floats(o.key("bounds")?, &bounds, "summary bounds")?;
         }
         if let Some(id) = &self.speleodb {
-            string(o.key("speleodb"), id);
+            string(o.key("speleodb")?, id)?;
         }
-        o.preserved(preserved);
-        o.close();
+        o.preserved(preserved)?;
+        o.close()?;
         Ok(())
     }
 
@@ -148,15 +148,15 @@ pub(super) const SUMMARY_KEYS: [&str; 8] = [
     "name", "lines", "stations", "shots", "length", "center", "bounds", "speleodb",
 ];
 
-fn floats(out: &mut Vec<u8>, values: &[f64], what: &str) -> Result<(), EncodeError> {
-    out.push(b'[');
+fn floats(out: &mut Output<'_>, values: &[f64], what: &str) -> Result<(), EncodeError> {
+    out.push(b'[')?;
     for (i, &value) in values.iter().enumerate() {
         if i > 0 {
-            out.push(b',');
+            out.push(b',')?;
         }
         float(out, value, || what.to_string())?;
     }
-    out.push(b']');
+    out.push(b']')?;
     Ok(())
 }
 

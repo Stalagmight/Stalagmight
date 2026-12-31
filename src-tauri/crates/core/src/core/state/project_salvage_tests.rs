@@ -538,3 +538,110 @@ fn export_lists_a_bounded_sample_of_repairs_and_counts_the_rest() {
     assert_eq!(data.errors.len(), 6);
     assert_eq!(data.errors[5], "and 35 more repairs");
 }
+
+#[test]
+fn export_bounds_display_metadata_and_line_list_but_keeps_the_whole_project() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("export.stalx");
+    let mut project = survey();
+    let label = format!("Cave\n\u{202e}{}", "水".repeat(500));
+    project.name.clone_from(&label);
+    project.location = Some(label.clone());
+    project.lines_mut()[0].name = Some("x".repeat(16 * 1024 * 1024));
+    let bytes = stalx_v2::encode(&project, &Extras::default(), Mode::Normal).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let data = AppState::salvage_project_file(&path).unwrap();
+    let expected = crate::core::loading::clamp_quoted_error(&label);
+    assert_eq!(data.project_name.as_ref(), Some(&expected));
+    assert_eq!(data.project_location.as_ref(), Some(&expected));
+    let list = data.lines_json.unwrap();
+    assert!(list.len() <= 16 * 1024 * 1024);
+    assert_eq!(
+        serde_json::from_str::<Vec<serde_json::Value>>(&list)
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(data.line_count, 2);
+    assert!(data.full_project_json.unwrap().len() > 16 * 1024 * 1024);
+    assert!(data.errors.iter().any(|e| e.contains("too large")));
+
+    let text = std::str::from_utf8(&bytes).unwrap();
+    let header = &text[..text.find("\"stations\":[").unwrap() + 15];
+    std::fs::write(&path, header).unwrap();
+    let torn = AppState::salvage_project_file(&path).unwrap();
+    assert_eq!(torn.project_name.as_ref(), Some(&expected));
+    assert_eq!(torn.project_location.as_ref(), Some(&expected));
+    for refused in [
+        header.replace(r#""version":2"#, r#""version":3"#),
+        header.replace(r#""length":"m""#, r#""length":"ft""#),
+    ] {
+        std::fs::write(&path, refused).unwrap();
+        let data = AppState::salvage_project_file(&path).unwrap();
+        assert!(data.project_name.is_none() && data.project_location.is_none());
+        assert_eq!(data.line_count, 0);
+    }
+}
+
+#[test]
+fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
+    use crate::persistence::plnx::PlnxStore;
+    let mut original = survey();
+    original.id = Some("old-id".to_owned());
+    let bytes = stalx_v2::encode(&original, &Extras::default(), Mode::Normal).unwrap();
+    let (header, _) = std::str::from_utf8(&bytes)
+        .unwrap()
+        .split_once(r#""counters":"#)
+        .unwrap();
+    let damaged = format!(
+        r##"{header}"counters":{{"line":42949,"station":2147483648}},
+        "stations":[[2147483648,"New"]],"lines":[{{"id":42949,"start":2147483648,"color":"#000"}}],
+        "placements":[{{"station":2147483648,"x":1,"y":1}}],"end":true}}"##
+    );
+    let pin = r#"{"origin":{"line_id":0,"station":0}}"#;
+    for owned in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("pins.stalx");
+        let plans = path.with_extension("plnx");
+        let first = dir.path().join("pins.plnx.backup");
+        let next = dir.path().join("pins.plnx.backup.1");
+        std::fs::write(&path, &damaged).unwrap();
+        std::fs::write(&first, "keep").unwrap();
+        let owner = if owned {
+            original.created_at.to_rfc3339()
+        } else {
+            "another project".to_string()
+        };
+        let store = PlnxStore::open(&plans).unwrap();
+        store.ensure_identity(&owner, &original.name).unwrap();
+        let id = store.insert("Old pin", "now", 2, pin).unwrap().id;
+        drop(store);
+        let before = std::fs::read(&plans).unwrap();
+        let state = state();
+        let result = state.repair_project_file(&path).unwrap();
+        assert!(result.success, "{}", result.message);
+        assert_eq!(std::fs::read(&first).unwrap(), b"keep");
+        state.do_load_project_full(path).unwrap();
+        let repaired = state.get_project_state().unwrap();
+        assert!(repaired.id.is_some() && repaired.id != original.id);
+        assert_eq!(repaired.line(0).unwrap().start, 0);
+        assert!(state.list_dive_plans().unwrap().is_empty());
+        if owned {
+            assert!(result.message.contains("pins.plnx.backup.1"));
+            assert!(!plans.exists());
+            assert_eq!(std::fs::read(&next).unwrap(), before);
+            assert_eq!(
+                PlnxStore::open(&next)
+                    .unwrap()
+                    .get(id)
+                    .unwrap()
+                    .unwrap()
+                    .snapshot_json,
+                pin
+            );
+        } else {
+            assert!(!next.exists());
+            assert_eq!(std::fs::read(&plans).unwrap(), before);
+        }
+    }
+}

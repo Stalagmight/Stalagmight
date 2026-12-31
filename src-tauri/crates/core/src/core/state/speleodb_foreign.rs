@@ -270,7 +270,7 @@ fn read_for_strip(
                 fingerprint,
             ))
         }
-        OpenedFile::Unknown { .. } => {
+        OpenedFile::InvalidVersion { .. } | OpenedFile::Unknown { .. } => {
             Err(format!("{} is not a Stalagmight project", path.display()))
         }
     }

@@ -15,7 +15,7 @@
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use std::io::Read as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::legacy_copy::{is_absent, PrivateCopy};
@@ -27,8 +27,8 @@ use super::stalx_v2::{read_capped, write_atomic, Guard};
 /// `.plnx` file/table schema version (distinct from the payload schema version).
 const PLNX_SCHEMA_VERSION: i32 = 1;
 
-/// A snapshot is typically a few KiB. Leave room for thousands of plans and
-/// their journal, while keeping even a full Save As copy bounded.
+/// The main database and its recovery files each have this much space.
+/// The journal and WAL share the recovery allowance.
 pub const MAX_PLNX_FILE_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_LIST_ROWS: usize = 10_000;
 /// Enough for every plan's 200-character name in UTF-8 and two timestamps.
@@ -89,7 +89,7 @@ impl PlnxStore {
             let vetted = Vetted::open(path)?;
             check_version(&vetted.conn, path)?;
             check_table_definitions(&vetted.conn)?;
-            check_file_size(path)?;
+            check_file_size(path, MAX_PLNX_FILE_BYTES)?;
         }
         let mut conn = Connection::open(path).context("Failed to open dive-plan file")?;
         check_schema(&mut conn)?;
@@ -207,6 +207,40 @@ impl PlnxStore {
             ) if msg.contains("no such table") => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// Keep a standalone backup before a survey repair reuses deleted ids.
+    /// Check ownership before letting SQLite recover any interrupted save in place.
+    pub fn move_owned_to_backup(path: &Path, owner: &str) -> Result<Option<PathBuf>> {
+        if Self::probe_stored_project_created_at(path)?.as_deref() != Some(owner) {
+            return Ok(None);
+        }
+        if !stands_alone(path)? {
+            drop(Self::open(path)?);
+        }
+        let cap = MAX_PLNX_FILE_BYTES;
+        check_file_size(path, cap)?;
+        let copy = PrivateCopy::of_bounded(path, cap, Some(cap)).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            stands_alone(path)?
+                && Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
+            "The dive-plan file changed during repair"
+        );
+        let backup = super::recovery::create_numbered_backup_of(path, &copy.path())?;
+        let remove = || -> Result<()> {
+            check_file_size(path, cap)?;
+            anyhow::ensure!(
+                copy.source_unchanged() && stands_alone(path)?,
+                "The dive-plan file changed during repair"
+            );
+            std::fs::remove_file(path)?;
+            Ok(())
+        };
+        if let Err(error) = remove() {
+            let _ = std::fs::remove_file(&backup);
+            return Err(error);
+        }
+        Ok(Some(backup))
     }
 
     /// Stamp the file's project identity if it is not stamped yet (a no-op once set,
@@ -372,16 +406,19 @@ struct Vetted {
 
 impl Vetted {
     fn open(path: &Path) -> Result<Self> {
-        check_file_size(path)?;
+        Self::open_bounded(path, MAX_PLNX_FILE_BYTES)
+    }
+
+    fn open_bounded(path: &Path, cap: u64) -> Result<Self> {
+        check_file_size(path, cap)?;
         // Reading a file with a journal or a WAL in place would fail, or make
         // SQLite write beside it. A copy can be settled.
         let copy = if stands_alone(path)? {
             None
         } else {
-            let copy =
-                PrivateCopy::of_bounded(path, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
+            let copy = PrivateCopy::of_bounded(path, cap, Some(cap)).map_err(anyhow::Error::msg)?;
             legacy_settle::settle(&copy.path())?;
-            check_file_size(&copy.path())?;
+            check_file_size(&copy.path(), cap)?;
             Some(copy)
         };
         let read = copy
@@ -397,16 +434,16 @@ impl Vetted {
     }
 }
 
-fn check_file_size(path: &Path) -> Result<()> {
+fn check_file_size(path: &Path, cap: u64) -> Result<()> {
     let metadata = std::fs::symlink_metadata(path).context("Failed to inspect dive-plan file")?;
     anyhow::ensure!(
         metadata.is_file(),
         "The dive-plan file must be a regular file"
     );
     anyhow::ensure!(
-        metadata.len() <= MAX_PLNX_FILE_BYTES,
+        metadata.len() <= cap,
         "The dive-plan file is too large (limit {} MiB)",
-        MAX_PLNX_FILE_BYTES / (1024 * 1024)
+        cap / (1024 * 1024)
     );
     Ok(())
 }
@@ -543,18 +580,40 @@ mod tests {
     }
 
     #[test]
-    fn sidecars_share_the_dive_plan_file_limit() {
+    fn a_full_plan_database_still_has_room_to_roll_back() {
+        let (_dir, path) = tampered("");
+        interrupt_a_write(&path);
+        let cap = std::fs::metadata(&path).unwrap().len();
+        let journal = legacy_settle::sidecar_of(&path, "-journal");
+        let size = std::fs::metadata(&journal).unwrap().len();
+        assert!(size > 0 && size <= cap);
+        let vetted = Vetted::open_bounded(&path, cap).unwrap();
+        let name: String = vetted
+            .conn
+            .query_row("SELECT name FROM dive_plans", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(name, "Kept");
+        assert_eq!(std::fs::metadata(&journal).unwrap().len(), size);
+        std::fs::File::create(legacy_settle::sidecar_of(&path, "-wal"))
+            .unwrap()
+            .set_len(cap - size + 1)
+            .unwrap();
+        assert!(Vetted::open_bounded(&path, cap).is_err());
+    }
+
+    #[test]
+    fn sidecars_share_a_separate_dive_plan_recovery_limit() {
         let (_dir, path) = tampered("");
         let journal = legacy_settle::sidecar_of(&path, "-journal");
         std::fs::File::create(&journal)
             .unwrap()
-            .set_len(MAX_PLNX_FILE_BYTES)
+            .set_len(MAX_PLNX_FILE_BYTES + 1)
             .unwrap();
         let error = PlnxStore::open(&path).err().unwrap();
         assert!(error.to_string().contains("larger than"), "{error}");
         assert_eq!(
             std::fs::metadata(&journal).unwrap().len(),
-            MAX_PLNX_FILE_BYTES
+            MAX_PLNX_FILE_BYTES + 1
         );
     }
 
@@ -865,7 +924,7 @@ mod tests {
 
     /// A plan file as the app writes it, with one plan, then changed by `sql`
     /// the way another program could. Returns its folder and path.
-    fn tampered(sql: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    fn tampered(sql: &str) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("cave.plnx");
         let store = PlnxStore::open(&path).unwrap();
@@ -1025,6 +1084,20 @@ mod tests {
         drop(conn);
         std::fs::write(path, file).unwrap();
         std::fs::write(journal, before).unwrap();
+    }
+
+    #[test]
+    fn backup_preserves_committed_plans_after_an_interrupted_save() {
+        let (_dir, path) = tampered("");
+        interrupt_a_write(&path);
+        let backup = PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z")
+            .unwrap()
+            .unwrap();
+        assert!(!path.exists());
+        assert!(!legacy_settle::sidecar_of(&path, "-journal").exists());
+        let plans = PlnxStore::open(&backup).unwrap().list().unwrap();
+        assert_eq!(plans.len(), 1);
+        assert_eq!(plans[0].name, "Kept");
     }
 
     /// Opening a database for writing is enough for SQLite to roll a journal

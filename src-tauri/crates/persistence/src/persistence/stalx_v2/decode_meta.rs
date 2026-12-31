@@ -191,9 +191,10 @@ pub(super) fn read_conventions(raw: &RawValue, whole: &str) -> Result<(), Decode
         }
     }
     if let Some((key, value)) = fields.rest().into_iter().next() {
+        let token = value.get();
         return Err(DecodeError::Conventions {
             key: key.into_owned(),
-            found: value.get().to_string(),
+            found: token[..token.floor_char_boundary(512)].to_string(),
         });
     }
     Ok(())

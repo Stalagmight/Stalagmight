@@ -682,3 +682,38 @@ fn only_damage_is_repaired() {
     assert!(!hostile.success);
     assert!(!hostile.message.contains("not damaged"));
 }
+
+#[test]
+fn legacy_export_counts_the_lines_in_the_payload_it_can_return() {
+    let dir = TempDir::new().unwrap();
+    let path = cave(&dir);
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE sections SET name=?1 WHERE name='Line 0'",
+            ["x".repeat(16 * 1024 * 1024)],
+        )
+        .unwrap();
+    let rows = |data: &SalvagedData| {
+        serde_json::from_str::<Vec<serde_json::Value>>(data.lines_json.as_deref().unwrap())
+            .unwrap()
+            .len()
+    };
+    let whole = salvage(&path);
+    assert!(whole.full_project_json.is_some());
+    assert_eq!(whole.line_count, LINES);
+    assert_eq!(rows(&whole), LINES - 1);
+
+    // The legacy reader can list two lines with the same id. Conversion
+    // needs unique ids to associate the stations with their lines.
+    sql(
+        &path,
+        "ALTER TABLE sections RENAME TO originals;
+         CREATE TABLE sections AS SELECT * FROM originals;
+         UPDATE sections SET id=(SELECT id FROM originals WHERE name='Line 1') WHERE name='Line 2';",
+    );
+    let summary = salvage(&path);
+    assert!(summary.full_project_json.is_none());
+    assert_eq!(summary.line_count, LINES - 1);
+    assert_eq!(summary.line_count, rows(&summary));
+}

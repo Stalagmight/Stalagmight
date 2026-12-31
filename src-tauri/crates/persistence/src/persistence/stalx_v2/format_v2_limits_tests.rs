@@ -838,3 +838,26 @@ fn local_encodes_include_the_entire_file_in_the_byte_limit() {
         ));
     }
 }
+
+#[test]
+fn encoding_aborts_at_the_first_escape_that_will_not_fit() {
+    let mut project = one_line(2);
+    project.stations.values_mut().next().unwrap().name = "\0".repeat(100_000);
+    let validated = super::ValidatedProject::validate(&project).unwrap();
+    let cap = 4096;
+    for mode in [
+        Mode::Normal,
+        Mode::DetachedCopy,
+        Mode::ForPush(super::PushOptions::default()),
+        Mode::ForPush(super::PushOptions {
+            byte_cap: cap,
+            ..Default::default()
+        }),
+    ] {
+        let error =
+            super::encode_validated_with_cap(validated, &Extras::default(), mode, cap).unwrap_err();
+        assert!(
+            matches!(error, EncodeError::TooLarge { size, cap: actual } if actual == cap && size > cap && size <= cap + 6)
+        );
+    }
+}

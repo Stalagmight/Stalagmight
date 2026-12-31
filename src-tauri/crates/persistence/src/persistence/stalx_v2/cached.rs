@@ -11,7 +11,7 @@ use serde_json::value::RawValue;
 
 use super::atomic::{write_atomic_slices, Fingerprint, Guard, WriteError};
 use super::encode::{
-    check_file_size, check_rewrite_counts, write_history, write_local, write_speleodb,
+    check_file_size, check_rewrite_counts, write_history, write_local, write_speleodb, Display,
     EncodedLayout,
 };
 use super::error::{DecodeError, EncodeError};
@@ -19,7 +19,7 @@ use super::local::{body_members, complete_v2, replace_keys, top_members};
 use super::scan::Member;
 use super::summary::SUMMARY_KEYS;
 use super::types::Extras;
-use super::write::string;
+use super::write::{string, Output};
 use super::{KNOWN_FEATURES, PREFIX, VERSION};
 
 const END: &[u8] = b"\"end\":true}\n";
@@ -223,17 +223,21 @@ impl CachedV2 {
 
         let mut sl = Vec::with_capacity(256);
         if let Some(link) = &extras.speleodb {
-            write_speleodb(&mut sl, link, &extras.preserved.speleodb);
+            write_speleodb(
+                &mut Output::new(&mut sl, byte_cap),
+                link,
+                &extras.preserved.speleodb,
+            )?;
         }
         let legacy_display = self
             .legacy_display
             .as_ref()
             .filter(|_| extras.read_only.is_some() || extras.local.keep_legacy_display);
         write_local(
-            &mut sl,
+            &mut Output::new(&mut sl, byte_cap),
             &extras.local,
-            legacy_display.map(SliceRef::as_slice),
-        );
+            legacy_display.map(|s| Display::Raw(s.as_slice())),
+        )?;
         let speleodb_local = if sl.as_slice() == self.speleodb_local.as_slice() {
             self.speleodb_local.clone()
         } else {
@@ -244,7 +248,11 @@ impl CachedV2 {
             self.history.clone()
         } else {
             let mut h = Vec::new();
-            write_history(&mut h, &extras.history.undo, &extras.history.redo);
+            write_history(
+                &mut Output::new(&mut h, byte_cap),
+                &extras.history.undo,
+                &extras.history.redo,
+            )?;
             if h.is_empty() {
                 None
             } else {
@@ -521,7 +529,7 @@ fn build_canonical_header(
     })?;
     let mut out = Vec::with_capacity(512);
     out.extend_from_slice(PREFIX.as_bytes());
-    super::write::small(&mut out, VERSION);
+    super::write::small(&mut Output::new(&mut out, usize::MAX), VERSION)?;
     out.extend_from_slice(b",\"solver\":");
     out.extend_from_slice(solver.get().as_bytes());
     out.extend_from_slice(b",\"requires\":");

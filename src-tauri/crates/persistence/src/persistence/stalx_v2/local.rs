@@ -9,14 +9,13 @@ use serde_json::value::RawValue;
 
 use super::decode::{sniff_detail, Sniffed, INCOMPLETE_IS_TRUNCATED};
 use super::encode::{
-    check_file_size, check_rewrite_counts, display_bytes, write_history, write_local,
-    write_speleodb,
+    check_file_size, check_rewrite_counts, write_history, write_local, write_speleodb, Display,
 };
 use super::error::{DecodeError, EncodeError};
 use super::scan::{members, Member, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
 use super::types::Extras;
-use super::write::string;
+use super::write::{string, Output};
 use super::{KNOWN_FEATURES, VERSION};
 
 /// Rewrite the `speleodb`, `local` and `history` members of `original` (the
@@ -99,23 +98,29 @@ pub(super) fn rewrite_local_with_cap(
             Ok(())
         }
     })?;
+    let mut writer = Output::new(&mut out, byte_cap);
     if let Some(link) = &extras.speleodb {
-        write_speleodb(&mut out, link, &extras.preserved.speleodb);
+        write_speleodb(&mut writer, link, &extras.preserved.speleodb)?;
     }
     // Downloads may carry a fallback from this machine, never the uploader's.
-    let fallback =
-        (!keep_display && extras.local.keep_legacy_display).then(|| display_bytes(&extras.local));
     let display = if keep_display {
-        legacy_display(&top)
+        legacy_display(&top).map(Display::Raw)
     } else {
-        fallback.as_deref()
+        extras
+            .local
+            .keep_legacy_display
+            .then_some(Display::Settings)
     };
-    write_local(&mut out, &extras.local, display);
+    write_local(&mut writer, &extras.local, display)?;
     write_body(&mut out, &top);
     if keep_history {
         copy(&mut out, &top, "history");
     } else {
-        write_history(&mut out, &extras.history.undo, &extras.history.redo);
+        write_history(
+            &mut Output::new(&mut out, byte_cap),
+            &extras.history.undo,
+            &extras.history.redo,
+        )?;
     }
     out.extend_from_slice(b"\"end\":true}\n");
     check_file_size(out.len(), byte_cap)?;
@@ -283,7 +288,7 @@ fn write_header(
         })
     })?;
     out.extend_from_slice(super::PREFIX.as_bytes());
-    super::write::small(out, VERSION);
+    super::write::small(&mut Output::new(out, usize::MAX), VERSION)?;
     out.extend_from_slice(b",\"solver\":");
     out.extend_from_slice(solver.get().as_bytes());
     out.extend_from_slice(b",\"requires\":");

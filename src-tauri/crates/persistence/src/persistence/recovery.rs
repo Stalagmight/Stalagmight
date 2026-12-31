@@ -296,9 +296,8 @@ pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
         );
     }
     let mut data = summary(&rebuilt)?;
-    let found_survey = data.line_count > 0;
+    let found_survey = data.lines_json.is_some();
     if !found_survey {
-        data.lines_json = None;
         notes.push("No survey lines could be read from this file.".to_owned());
     }
     let project_file = match opens(&rebuilt) {
@@ -371,22 +370,22 @@ fn summary_with_deadline(file: &Path, deadline: Duration) -> Result<SalvagedData
         }
         result => result?.unwrap_or_default(),
     };
-    let (line_count, lines_json) = read_lines(&conn, started, deadline, &mut errors)?;
+    let lines = read_lines(&conn, started, deadline)?;
     let shot_count = count("shots");
     let merge_count = count("station_merges");
     if started.elapsed() >= deadline {
         anyhow::bail!("Reading the recovery summary took too long");
     }
-    Ok(SalvagedData {
+    let mut data = SalvagedData {
         project_name: name,
         project_location: location,
-        line_count,
         shot_count,
         merge_count,
-        lines_json: Some(lines_json),
-        full_project_json: None,
         errors,
-    })
+        ..SalvagedData::default()
+    };
+    lines.finish(&mut data)?;
+    Ok(data)
 }
 
 /// The text `row` holds in `column`, if it has the column and it holds text.
@@ -533,24 +532,69 @@ impl std::io::Write for SummaryJson {
     }
 }
 
-fn read_lines(
-    conn: &Connection,
-    started: Instant,
-    deadline: Duration,
-    errors: &mut Vec<String>,
-) -> Result<(usize, String)> {
+/// A line list for the recovery dialog, bounded after JSON escaping.
+pub struct LineSummary {
+    json: SummaryJson,
+    written: usize,
+    omitted: usize,
+}
+
+impl Default for LineSummary {
+    fn default() -> Self {
+        Self {
+            json: SummaryJson(vec![b'[']),
+            written: 0,
+            omitted: 0,
+        }
+    }
+}
+
+impl LineSummary {
+    pub fn push(&mut self, line: &impl serde::Serialize) -> Result<()> {
+        let start = self.json.0.len();
+        if self.written > 0 {
+            self.json.0.push(b',');
+        }
+        if let Err(e) = serde_json::to_writer(&mut self.json, line) {
+            if !e.is_io() {
+                return Err(e.into());
+            }
+            self.json.0.truncate(start);
+            self.omitted += 1;
+        } else {
+            self.written += 1;
+        }
+        Ok(())
+    }
+
+    /// The caller can still export the whole project when every row was oversized.
+    pub fn finish(mut self, data: &mut SalvagedData) -> Result<()> {
+        if self.omitted != 0 {
+            data.errors.push(format!(
+                "{} line(s) were too large for the recovery summary.",
+                self.omitted
+            ));
+        }
+        self.json.0.push(b']');
+        data.line_count = self.written;
+        if self.written > 0 || self.omitted > 0 {
+            data.lines_json = Some(String::from_utf8(self.json.0)?);
+        }
+        Ok(())
+    }
+}
+
+fn read_lines(conn: &Connection, started: Instant, deadline: Duration) -> Result<LineSummary> {
     // SQLITE_TOOBIG ends a statement. Read each record separately so the
     // rowid cursor can still reach the next line without lifting the limit.
     let mut ids = conn.prepare("SELECT rowid FROM sections ORDER BY rowid")?;
     let mut details = conn.prepare("SELECT * FROM sections WHERE rowid = ?1")?;
-    let mut json = SummaryJson(vec![b'[']);
-    let mut count = 0;
-    let mut omitted = 0;
-    for id in ids.query_map([], |row| row.get::<_, i64>(0))? {
+    let mut summary = LineSummary::default();
+    for (visited, id) in ids.query_map([], |row| row.get::<_, i64>(0))?.enumerate() {
         if started.elapsed() >= deadline {
             anyhow::bail!("Reading the recovery summary took too long");
         }
-        if count >= stalagmight_legacy::models::MAX_LINES_IN_ID_SPACE {
+        if visited >= stalagmight_legacy::models::MAX_LINES_IN_ID_SPACE {
             anyhow::bail!("Too many lines in the recovery summary");
         }
         let line = details.query_row([id?], |row| {
@@ -562,36 +606,16 @@ fn read_lines(
                 color: text_in(row, "color").unwrap_or_default(),
             }))
         });
-        let line = match line {
+        match line {
             Err(e) if e.sqlite_error_code() == Some(rusqlite::ErrorCode::TooBig) => {
-                count += 1;
-                omitted += 1;
-                continue;
+                summary.omitted += 1;
             }
-            Ok(None) => continue,
-            Ok(Some(line)) => line,
+            Ok(None) => {}
+            Ok(Some(line)) => summary.push(&line)?,
             Err(e) => return Err(e.into()),
-        };
-        count += 1;
-        let start = json.0.len();
-        if start > 1 {
-            json.0.push(b',');
-        }
-        if let Err(e) = serde_json::to_writer(&mut json, &line) {
-            if !e.is_io() {
-                return Err(e.into());
-            }
-            json.0.truncate(start);
-            omitted += 1;
         }
     }
-    if omitted != 0 {
-        errors.push(format!(
-            "{omitted} line(s) were too large for the recovery summary."
-        ));
-    }
-    json.0.push(b']');
-    Ok((count, String::from_utf8(json.0)?))
+    Ok(summary)
 }
 
 #[cfg(test)]
@@ -644,7 +668,7 @@ mod tests {
         )
         .unwrap();
         let data = summary(&path).unwrap();
-        assert_eq!(data.line_count, 3);
+        assert_eq!(data.line_count, 2);
         assert!(data.project_name.is_none());
         assert_eq!(data.errors.len(), 2);
         let lines: serde_json::Value = serde_json::from_str(&data.lines_json.unwrap()).unwrap();
@@ -667,9 +691,11 @@ mod tests {
         conn.execute("INSERT INTO sections VALUES (3, 'Next')", [])
             .unwrap();
         let data = summary(&path).unwrap();
-        assert_eq!(data.line_count, 3);
+        assert_eq!(data.line_count, 2);
         assert_eq!(data.errors.len(), 1);
         let lines: serde_json::Value = serde_json::from_str(&data.lines_json.unwrap()).unwrap();
+        assert!(data.full_project_json.is_none());
+        assert_eq!(data.line_count, lines.as_array().unwrap().len());
         assert_eq!(lines[0]["id"], 1);
         assert_eq!(lines[1]["name"], "Next");
     }
@@ -687,6 +713,9 @@ mod tests {
             [i64::try_from(stalagmight_legacy::models::MAX_LINES_IN_ID_SPACE).unwrap()],
         )
         .unwrap();
+        let error = summary(&path).unwrap_err();
+        assert!(error.to_string().contains("Too many lines"), "{error}");
+        conn.execute("UPDATE sections SET id = NULL", []).unwrap();
         let error = summary(&path).unwrap_err();
         assert!(error.to_string().contains("Too many lines"), "{error}");
     }

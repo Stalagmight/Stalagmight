@@ -1,16 +1,7 @@
-//! The cheap header read: the sniff, and the header members (`summary`,
-//! `project`, `speleodb`, `local`, ...), read without decoding the survey
-//! body. For Recents, the foreign-copy probe, logout's forget-recents, the
-//! cached-copies listing and every other link reader (plan 6.1).
-//!
-//! By contract (`docs/file-format.md` section 4, enforced by `decode.rs`),
-//! every known header member (`format` through `local`) must appear before
-//! the first survey body member (`sections` onwards). [`probe_bytes`] and
-//! [`probe_path`] therefore stop at the first body member unconditionally,
-//! keeping prefix probing O(header) while closing post-body header smuggling
-//! (H7). Duplicate or malformed top-level header members fail closed
-//! immediately without leaking partial fields or amplifying reads (SEC-01 /
-//! DOS-06).
+//! Read header metadata for Recents and project link checks without
+//! decoding the survey. Header members precede all survey records, so
+//! probing stops at the first body member. Malformed metadata invalidates
+//! the project and link fields but cannot hide a newer format version.
 
 use std::fmt;
 use std::io::Read as _;
@@ -128,16 +119,12 @@ fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
 }
 
 fn scan_header(bytes: &[u8], features_only: bool) -> (Header, ProbeStatus) {
-    let format = match sniff_detail(bytes) {
+    let mut header = match sniff_detail(bytes) {
         Sniffed::Incomplete(_) => return (Header::empty(Format::Unknown), ProbeStatus::NeedMore),
-        Sniffed::Legacy => Format::Legacy,
-        Sniffed::V2(_) => Format::V2,
-        _ => Format::Unknown,
+        Sniffed::Legacy => return (Header::empty(Format::Legacy), ProbeStatus::Complete),
+        Sniffed::V2(_) => Header::empty(Format::V2),
+        _ => return (Header::empty(Format::Unknown), ProbeStatus::Complete),
     };
-    let mut header = Header::empty(format);
-    if format != Format::V2 {
-        return (header, ProbeStatus::Complete);
-    }
     let mut de = serde_json::Deserializer::from_slice(bytes);
     let mut complete = false;
     let mut fatal = false;
@@ -148,24 +135,23 @@ fn scan_header(bytes: &[u8], features_only: bool) -> (Header, ProbeStatus) {
         fatal: &mut fatal,
         seen_keys: std::collections::HashSet::new(),
     });
-    if fatal {
-        return (Header::empty(format), ProbeStatus::Fatal);
+    if fatal || (!complete && result.as_ref().is_err_and(|e| !e.is_eof())) {
+        // Restore still needs the format declarations even if a future
+        // writer changed the shape of the project metadata.
+        return (
+            Header {
+                version: header.version,
+                requires: header.requires,
+                ..Header::empty(Format::V2)
+            },
+            ProbeStatus::Fatal,
+        );
     }
     if complete || result.is_ok() {
         header.complete = true;
         return (header, ProbeStatus::Complete);
     }
-    // Distinguish genuine EOF truncation from an unrecoverable syntax error
-    // inside the prefix so `probe_path_with` never loops up to 256 MiB on a
-    // corrupted header.
-    let status = match result {
-        Err(e) if e.is_eof() => ProbeStatus::NeedMore,
-        Err(_) => {
-            return (Header::empty(format), ProbeStatus::Fatal);
-        }
-        Ok(()) => ProbeStatus::Complete,
-    };
-    (header, status)
+    (header, ProbeStatus::NeedMore)
 }
 
 /// The header of the file at `path`, reading as few bytes as it can (64 KiB
@@ -194,29 +180,54 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
     const FIRST: usize = 64 * 1024;
     // The decoder's own cap: a larger file opens nowhere.
     const MOST: usize = super::MAX_V2_FILE_BYTES as usize;
+    // Follow links for read-only probes, but never block opening a FIFO.
+    let regular = |metadata: std::fs::Metadata| {
+        if metadata.is_file() {
+            Ok(metadata.len())
+        } else {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Expected a regular project file",
+            ))
+        }
+    };
+    regular(std::fs::metadata(path)?)?;
     let mut file = std::fs::File::open(path)?;
-    let file_len = file.metadata()?.len();
-    let initial_cap = usize::try_from(file_len)
-        .unwrap_or(FIRST)
-        .min(FIRST)
-        .saturating_add(1);
-    let mut bytes = Vec::with_capacity(initial_cap);
+    let file_len = regular(file.metadata()?)?;
+    let mut bytes = Vec::with_capacity(usize::try_from(file_len).unwrap_or(FIRST).min(FIRST));
+    let mut skipped = 0;
     let mut want = FIRST;
     loop {
         let have = bytes.len();
         let read = (&mut file)
             .take((want - have) as u64)
             .read_to_end(&mut bytes)?;
-        let (header, status) = probe_bytes_status(&bytes);
-        let at_end = read < want - have;
-        // A version 2 file over the decoder's cap opens nowhere: stop after
-        // the first chunk instead of doubling up to 256 MiB only for the
-        // capped reader to refuse it immediately.
-        let oversized_v2 = file_len > super::MAX_V2_FILE_BYTES;
-        if status != ProbeStatus::NeedMore || at_end || want >= MOST || oversized_v2 {
-            return Ok((header, bytes.len()));
+        let at_end = read < want - have
+            || skipped + bytes.len() >= MOST
+            || file_len > super::MAX_V2_FILE_BYTES;
+        if have == 0 && (skipped != 0 || !bytes.starts_with(super::SQLITE_MAGIC)) {
+            let leading = bytes
+                .iter()
+                .take_while(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
+                .count();
+            if leading == bytes.len() && !at_end {
+                // A whitespace-only chunk needs neither retaining nor reparsing.
+                skipped += leading;
+                bytes.clear();
+                want = FIRST.min(MOST - skipped);
+                continue;
+            }
+            if bytes.get(leading) != Some(&b'{') {
+                return Ok((Header::empty(Format::Unknown), skipped + bytes.len()));
+            }
+            bytes.drain(..leading);
+            skipped += leading;
         }
-        want = want.saturating_mul(2).min(MOST);
+        let (header, status) = probe_bytes_status(&bytes);
+        if status != ProbeStatus::NeedMore || at_end {
+            return Ok((header, skipped + bytes.len()));
+        }
+        want = want.saturating_mul(2).min(MOST - skipped);
     }
 }
 
@@ -241,6 +252,9 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
             let key = key.0;
             if self.seen_keys.len() >= MAX_SMALL_MEMBERS || !self.seen_keys.insert(key.clone()) {
                 *self.fatal = true;
+                if key == "requires" {
+                    self.header.requires.clear();
+                }
                 return Err(de::Error::custom("duplicate or excessive top-level keys"));
             }
             if super::local::is_body(&key) {
@@ -261,15 +275,13 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "requires" => {
                     let raw: &RawValue = map.next_value()?;
-                    match capped_feature_names(raw.get(), CountLimits::default().preserved) {
-                        Ok(list) => {
-                            self.header.requires = list;
-                        }
-                        Err(_) => {
-                            *self.fatal = true;
-                            return Err(de::Error::custom("invalid or oversized requires"));
-                        }
-                    }
+                    let Ok(list) =
+                        capped_feature_names(raw.get(), CountLimits::default().preserved)
+                    else {
+                        *self.fatal = true;
+                        return Err(de::Error::custom("invalid or oversized requires"));
+                    };
+                    self.header.requires = list;
                 }
                 "generator" => {
                     let raw: &RawValue = map.next_value()?;
@@ -283,20 +295,18 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                     let raw: &RawValue = map.next_value()?;
                     let Some(project) = project_info(raw.get()) else {
                         *self.fatal = true;
-                        return Err(de::Error::custom("invalid project member"));
+                        self.features_only = true;
+                        continue;
                     };
                     self.header.project = Some(project);
                 }
                 "speleodb" => {
                     let raw: &RawValue = map.next_value()?;
-                    match speleodb(raw.get()) {
-                        Some(link) => self.header.speleodb = Some(link),
-                        None => {
-                            // Fail closed on malformed/duplicate-key `speleodb` (H7).
-                            *self.fatal = true;
-                            return Err(de::Error::custom("invalid speleodb member"));
-                        }
-                    }
+                    let Some(link) = speleodb(raw.get()) else {
+                        *self.fatal = true;
+                        return Err(de::Error::custom("invalid speleodb member"));
+                    };
+                    self.header.speleodb = Some(link);
                 }
                 "local" => {
                     let raw: &RawValue = map.next_value()?;

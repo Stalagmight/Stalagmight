@@ -212,7 +212,10 @@ impl fmt::Display for EncodeError {
                 "the project uses the feature {name:?}, which this version cannot save"
             ),
             Self::TooLarge { size, cap } => {
-                write!(f, "the project is {size} bytes, over the {cap}-byte limit")
+                write!(
+                    f,
+                    "the project needs at least {size} bytes, over the {cap}-byte limit"
+                )
             }
             Self::History { reason } => {
                 write!(f, "the undo history cannot be cut for the upload: {reason}")
