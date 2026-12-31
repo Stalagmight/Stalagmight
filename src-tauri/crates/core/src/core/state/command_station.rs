@@ -105,7 +105,13 @@ pub(super) fn apply(
             keep,
             renames,
         } => {
-            let strategy = (*closure_strategy).into();
+            // Capture the same soft closure in undo history as on disk.
+            let strategy = match *closure_strategy {
+                crate::models::ClosureStrategy::LeastSquaresWeighted => {
+                    crate::models::survey::ClosureStrategy::Batch
+                }
+                other => other.into(),
+            };
             // No `renames`: no dialog asked, so rule L letters what the
             // archive shows twice. `keep` absent: "Keep both names".
             let outcome = if let Some(renames) = answers(renames.as_ref()) {

@@ -104,7 +104,7 @@ fn a_cycle_is_broken_into_a_batch_closure() {
     let chain = p.line_stations(p.lines()[0].id).unwrap().to_vec();
     assert!(chain.len() >= 3, "seed must give a line of 2+ shots");
     let header = format!(
-        "{{\"id\":99,\"color\":\"#000\",\"direction\":\"in\",\"quality\":1.0,\"start\":{}}},\n[\"loop\",{},3.0,0.0,0.0,0.0,0.0]",
+        "{{\"id\":99,\"color\":\"#000\",\"direction\":\"in\",\"sigma_scale\":1.0,\"start\":{}}},\n[\"loop\",{},3.0,0.0,0.0,0.0,0.0]",
         chain[chain.len() - 1],
         chain[0]
     );
@@ -199,7 +199,7 @@ fn a_valid_file_salvages_unchanged() {
 /// stale-attachment count only.
 #[test]
 fn a_record_left_with_no_line_is_reported_as_lost() {
-    let text = "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"archived-stations\"],\n\
+    let text = "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[],\n\
          \"conventions\":{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",\
          \"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",\
          \"temperature\":\"degC\"},\n\

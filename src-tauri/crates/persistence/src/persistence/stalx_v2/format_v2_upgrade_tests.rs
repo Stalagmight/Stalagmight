@@ -1,10 +1,5 @@
-//! Kept and archived stations in the file (plan 2026-11-23 RS 8.1 and 8.2):
-//! every file this build writes requires `archived-stations`, and a version
-//! 2 file an earlier build wrote (U1 per-line aliases, no feature) is read
-//! as it was and upgraded by an explicit step: rule K per junction (the
-//! node takes the kept record's id), rule K per closure in list order with
-//! C1, rule L, and a report of what each line shows differently. Every file
-//! here is synthetic, written by hand in the earlier form.
+//! Kept and archived stations are part of version 2. Only files with
+//! legacy per-line aliases need the load-time upgrade.
 
 use crate::models::survey::{ClosureEnd, Project};
 
@@ -74,18 +69,27 @@ fn shown_at(p: &Project, line: u32, index: u32) -> String {
     p.shown_name(node).unwrap().to_string()
 }
 
-/// Every file this build writes lists the feature, whatever it holds, and
-/// reads back as not earlier; the feature never shows in `Extras::requires`.
 #[test]
-fn every_file_written_requires_archived_stations() {
+fn archived_stations_are_part_of_the_base_format() {
     let p = Project::new("Empty", None);
     let bytes = encode(&p, &super::Extras::default(), Mode::Normal).unwrap();
-    assert!(text_of(&bytes).contains("\"requires\":[\"archived-stations\"]"));
+    assert!(text_of(&bytes).contains("\"requires\":[]"));
     let decoded = open(text_of(&bytes));
     assert!(decoded.earlier.is_none());
     assert!(decoded.extras.requires.is_empty());
     assert!(decoded.read_only().is_none());
     assert!(super::KNOWN_FEATURES.contains(&ARCHIVED_STATIONS));
+
+    let extras = super::Extras {
+        requires: vec![ARCHIVED_STATIONS.to_string(); 2],
+        ..super::Extras::default()
+    };
+    let marked = encode(&p, &extras, Mode::Normal).unwrap();
+    assert!(text_of(&marked).contains("\"requires\":[\"archived-stations\"]"));
+    let decoded = open(text_of(&marked));
+    assert!(decoded.earlier.is_none());
+    assert!(decoded.extras.requires.is_empty());
+    assert!(decoded.read_only().is_none());
 }
 
 /// RS 8.2: decode reads the earlier file as written (U1 aliases as records
@@ -328,7 +332,7 @@ fn a_junction_every_line_knew_by_an_alias_takes_the_longest_one() {
 #[test]
 fn an_earlier_file_with_its_own_damage_is_refused() {
     let lines = [LINES[0], "[\"u1\",15,5.0,0.0,0.0,0.0,0.0]"];
-    let text = earlier_file("", &STATIONS[..1], &lines, &[]);
+    let text = earlier_file("", &["[0,\"M0\",{\"aliases\":[]}]"], &lines, &[]);
     assert!(matches!(
         decode(text.as_bytes(), &DecodeOptions::default()),
         Err(DecodeError::Invalid { .. })
@@ -349,10 +353,7 @@ fn salvage_upgrades_an_earlier_file() {
     assert_eq!(upgrade.swapped, vec![(2, 9)]);
 }
 
-/// Until its first save the file stays as an earlier build wrote it: a
-/// local-only rewrite and a rename copy `requires` and the body, so the next
-/// open upgrades it again. The upgraded survey saves with the feature and
-/// reads back as it was upgraded.
+/// Local changes and renames leave legacy aliases intact until a survey save.
 #[test]
 fn an_earlier_file_stays_earlier_until_a_save_writes_the_survey() {
     let text = earlier_file("", &STATIONS, &LINES, &[]);
@@ -375,13 +376,51 @@ fn an_earlier_file_stays_earlier_until_a_save_writes_the_survey() {
     assert!(again.project == decoded.project);
 }
 
-/// An earlier file that nothing in this build reads differently (no
-/// junction alias, no closure) upgrades to an empty report: no notice.
 #[test]
-fn an_earlier_file_without_junctions_or_closures_upgrades_to_nothing() {
-    let stations = [STATIONS[0], STATIONS[1], "[2,\"M2\"]"];
-    let mut decoded = open(&earlier_file("", &stations, &LINES[..3], &[]));
-    assert!(decoded.upgrade().unwrap().is_empty());
+fn unmarked_closures_and_history_open_without_an_upgrade() {
+    let stations = [
+        STATIONS[0],
+        STATIONS[1],
+        "[2,\"M2\"]",
+        STATIONS[3],
+        STATIONS[4],
+    ];
+    let closure = r#"{"id":1,"a":1,"b":4,"strategy":"batch"}"#;
+    let base = earlier_file("", &stations, &LINES, &[closure])
+        .replace("\"end\":true", r#""history":{"undo":[{"v":2}]},"end":true"#);
+    for text in [base.clone(), base.replace(",\"requires\":[]", "")] {
+        let mut decoded = open(&text);
+        assert!(decoded.earlier.is_none());
+        assert!(decoded.upgrade().is_none());
+        assert_eq!(decoded.project.closures[0].archived, None);
+        assert_eq!(decoded.extras.history.undo[0].as_str(), r#"{"v":2}"#);
+        let saved = encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap();
+        let again = open(text_of(&saved));
+        assert_eq!(again.project.closures, decoded.project.closures);
+        assert_eq!(again.extras.history, decoded.extras.history);
+    }
+}
+
+#[test]
+fn aliases_with_the_feature_are_unknown_and_cannot_mix_with_archived() {
+    let marked = earlier_file("\"archived-stations\"", &STATIONS, &LINES, &[]);
+    let decoded = open(&marked);
+    assert!(decoded.earlier.is_none());
+    assert!(decoded.read_only().is_some());
+    assert!(decoded.project.stations[&2].archived.is_empty());
+    for requires in ["", "\"archived-stations\""] {
+        let base = earlier_file(requires, &STATIONS, &LINES, &[]);
+        for fields in [
+            r#""aliases":[],"archived":[]"#,
+            r#""archived":[],"aliases":[]"#,
+        ] {
+            let text = base.replace(r#""aliases":[[9,"S0",1]]"#, fields);
+            assert!(matches!(
+                decode(text.as_bytes(), &DecodeOptions::default()),
+                Err(DecodeError::BadValue { .. })
+            ));
+        }
+    }
 }
 
 /// An earlier file that also requires an unknown feature is read-only, and

@@ -72,8 +72,8 @@ fn requires_caps_feature_name_length_and_deduplicates() {
     // Overlong feature name (> 256 bytes) is refused.
     let long_slug = "x".repeat(300);
     let bad = base.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        &format!("\"requires\":[\"archived-stations\",\"{long_slug}\"]"),
+        "\"requires\":[]",
+        &format!("\"requires\":[\"{long_slug}\"]"),
         1,
     );
     assert!(matches!(
@@ -88,7 +88,7 @@ fn requires_caps_feature_name_length_and_deduplicates() {
         feats.push("\"feat-a\"".to_string());
     }
     let dup_req = base.replacen(
-        "\"requires\":[\"archived-stations\"]",
+        "\"requires\":[]",
         &format!("\"requires\":[{}]", feats.join(",")),
         1,
     );
@@ -110,6 +110,7 @@ fn for_push_byte_cap_trim_re_filters_dead_ignores() {
     let old_entry = raw_entry(1_760_000_000, &big_pad, Some(old_uuid.to_string()));
     let new_entry = raw_entry(1_760_000_100, "small", Some(new_uuid.to_string()));
     extras.speleodb = Some(SpeleoDbLink {
+        undo_mode_raw: None,
         endpoint: "https://speleodb.example/".to_string(),
         project_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
         project_name: "Sync".to_string(),
@@ -257,6 +258,7 @@ fn detached_copy_redo_watermark_keeps_contiguous_lifo_suffix_only() {
     let (p, mut extras) = generate(4, SMALL);
     let watermark = ts(1_760_000_500);
     extras.speleodb = Some(SpeleoDbLink {
+        undo_mode_raw: None,
         endpoint: "https://speleodb.example/".to_string(),
         project_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
         project_name: "Sync".to_string(),
@@ -323,7 +325,7 @@ fn unknown_requires_routes_parse_missing_and_duplicate_station_to_newer_features
     let conv_first = concat!(
         "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\n",
         "\"conventions\":{\"length\":\"ft\"},\n",
-        "\"requires\":[\"archived-stations\",\"future-units\"],\n",
+        "\"requires\":[\"future-units\"],\n",
         "\"project\":{\"name\":\"F\",\"created\":\"2026-01-01T00:00:00.000000000Z\",",
         "\"modified\":\"2026-01-01T00:00:00.000000000Z\"},\n",
         "\"end\":true}\n"
@@ -336,7 +338,7 @@ fn unknown_requires_routes_parse_missing_and_duplicate_station_to_newer_features
 
     // 2. Missing `project` under unknown `requires`:
     let missing_proj = concat!(
-        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"archived-stations\",\"v3-meta\"],\n",
+        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"v3-meta\"],\n",
         "\"conventions\":{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",",
         "\"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",",
         "\"temperature\":\"degC\"},\n",
@@ -350,7 +352,7 @@ fn unknown_requires_routes_parse_missing_and_duplicate_station_to_newer_features
 
     // 3. `DuplicateStation` under unknown `requires`:
     let dup_station = concat!(
-        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"archived-stations\",\"multi-station\"],\n",
+        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"multi-station\"],\n",
         "\"conventions\":{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",",
         "\"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",",
         "\"temperature\":\"degC\"},\n",
@@ -372,11 +374,7 @@ fn unknown_requires_routes_parse_missing_and_duplicate_station_to_newer_features
 fn decode_salvage_refuses_read_only_future_files() {
     let (p, extras) = generate(5, SMALL);
     let text = String::from_utf8(encode(&p, &extras, Mode::Normal).unwrap()).unwrap();
-    let future = text.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"future-0.7\"]",
-        1,
-    );
+    let future = text.replacen("\"requires\":[]", "\"requires\":[\"future-0.7\"]", 1);
     let (project, report) = decode_salvage(future.as_bytes());
     assert!(project.is_none());
     assert!(report.error.is_some());
@@ -460,7 +458,7 @@ fn write_atomic_long_utf8_guard_preservation_and_concurrency() {
 #[test]
 fn syntax_error_after_stations_does_not_blame_stations() {
     let bad = concat!(
-        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"archived-stations\"],\n",
+        "{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[],\n",
         "\"conventions\":{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",",
         "\"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",",
         "\"temperature\":\"degC\"},\n",
@@ -485,11 +483,12 @@ fn syntax_error_after_stations_does_not_blame_stations() {
 fn duplicate_timestamp_key_in_history_entry_fails_closed() {
     let (p, mut extras) = generate(14, SMALL);
     let watermark = ts(1_760_000_500);
-    let dup = RawJson::parse(
-        r#"{"t":"2099-01-01T00:00:00.000000000Z","k":"edit","ops":[],"t":"2020-01-01T00:00:00.000000000Z"}"#,
-    )
-    .unwrap();
+    let text = r#"{"t":"2099-01-01T00:00:00.000000000Z","k":"edit","ops":[],"t":"2020-01-01T00:00:00.000000000Z"}"#;
+    assert!(RawJson::parse(text).is_err());
+    // Exercise the watermark check independently of the parser.
+    let dup = RawJson::from_canonical(text.to_string());
     extras.speleodb = Some(SpeleoDbLink {
+        undo_mode_raw: None,
         endpoint: "https://speleodb.example/".to_string(),
         project_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
         project_name: "DupT".to_string(),
@@ -535,7 +534,7 @@ fn rename_project_rejects_oversized_requires_and_post_body_header() {
 
     let huge_slug = "f".repeat(300);
     let bad_req = base.replacen(
-        "\"requires\":[\"archived-stations\"]",
+        "\"requires\":[]",
         &format!("\"requires\":[\"{huge_slug}\"]"),
         1,
     );

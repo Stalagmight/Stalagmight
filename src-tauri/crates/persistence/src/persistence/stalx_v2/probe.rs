@@ -29,7 +29,7 @@ use super::types::{CountLimits, LocalState, SpeleoDbLink};
 use super::write::parse_time;
 
 /// Maximum length in bytes of a single feature slug in `requires` (H4).
-const MAX_FEATURE_NAME_BYTES: usize = 256;
+pub(super) const MAX_FEATURE_NAME_BYTES: usize = 256;
 
 /// What a file is, from its first bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +54,7 @@ pub fn sniff(bytes: &[u8]) -> Format {
 /// The `project` member, as the header read gives it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectInfo {
+    pub id: Option<String>,
     pub name: String,
     pub location: Option<String>,
     pub created: Option<DateTime<Utc>>,
@@ -204,20 +205,6 @@ fn probe_path_with(path: &Path) -> std::io::Result<(Header, usize)> {
     }
 }
 
-/// Members after which the header is over (`docs/file-format.md` section 4).
-const BODY: [&str; 10] = [
-    "sections",
-    "stations",
-    "lines",
-    "datums",
-    "placements",
-    "closures",
-    "ignored_warnings",
-    "imports",
-    "history",
-    "end",
-];
-
 struct HeaderVisitor<'h, 'b> {
     header: &'h mut Header,
     complete: &'h mut bool,
@@ -240,7 +227,7 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 *self.fatal = true;
                 return Err(de::Error::custom("duplicate or excessive top-level keys"));
             }
-            if BODY.contains(&key.as_ref()) {
+            if super::local::is_body(&key) {
                 // Header-before-body contract (H7): any known header member
                 // appearing after this point is rejected by `decode.rs`, so
                 // the header is complete right here.
@@ -349,6 +336,7 @@ pub(super) fn capped_strings(text: &str, max: usize) -> Result<Vec<String>, Stri
 
 fn project_info(text: &str) -> Option<ProjectInfo> {
     let mut info = ProjectInfo {
+        id: None,
         name: String::new(),
         location: None,
         created: None,
@@ -358,6 +346,7 @@ fn project_info(text: &str) -> Option<ProjectInfo> {
     for (key, value) in members(text, MAX_SMALL_MEMBERS).ok()? {
         let raw = value.get();
         match key.as_ref() {
+            "id" => info.id = serde_json::from_str(raw).ok(),
             "name" => {
                 info.name = serde_json::from_str(raw).ok()?;
                 named = true;
@@ -382,6 +371,7 @@ fn speleodb(text: &str) -> Option<SpeleoDbLink> {
     let mut project_id = None;
     let mut project_name = None;
     let mut undo_mode = None;
+    let mut undo_mode_raw = None;
     for (key, value) in members(text, MAX_SMALL_MEMBERS).ok()? {
         let raw = value.get();
         match key.as_ref() {
@@ -389,9 +379,10 @@ fn speleodb(text: &str) -> Option<SpeleoDbLink> {
             "project" => project_id = serde_json::from_str(raw).ok(),
             "name" => project_name = serde_json::from_str(raw).ok(),
             "undo_mode" => {
-                undo_mode = serde_json::from_str::<String>(raw)
-                    .ok()
-                    .map(|t| tokens::parse_undo_mode(&t));
+                let token = serde_json::from_str::<String>(raw).ok()?;
+                let (mode, unknown) = tokens::parse_undo_mode(&token);
+                undo_mode = Some(mode);
+                undo_mode_raw = unknown;
             }
             _ => {}
         }
@@ -401,5 +392,6 @@ fn speleodb(text: &str) -> Option<SpeleoDbLink> {
         project_id: project_id?,
         project_name: project_name?,
         undo_mode,
+        undo_mode_raw,
     })
 }

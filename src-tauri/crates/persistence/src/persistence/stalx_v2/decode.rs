@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use serde::de::{Deserializer as _, MapAccess, Visitor};
 use serde_json::value::RawValue;
@@ -16,7 +17,7 @@ use serde_json::value::RawValue;
 use crate::models::survey::{
     Counters, Line, LoopClosure, Placement, Project, ProjectSettings, Station, Violation, ZeroDatum,
 };
-use crate::models::Section;
+use crate::models::{Section, SurveyCredit};
 
 use super::canon::{canonical_checked, CanonError};
 use super::decode_meta::{
@@ -24,8 +25,10 @@ use super::decode_meta::{
     read_imports, read_local, read_placement, read_project, read_section, read_settings,
     read_speleodb, read_strings, records, typed, ProjectMeta, RawCounters,
 };
-use super::decode_records::{Ctx, LineBuild, LinesSeed, Loc, StationsSeed};
+use super::decode_records::{CreditsSeed, Ctx, LineBuild, LinesSeed, Loc, StationsSeed};
 use super::error::DecodeError;
+use super::local::{HEADER_KEYS, KNOWN_TOP_KEYS as KNOWN_TOP};
+use super::probe::MAX_FEATURE_NAME_BYTES;
 use super::salvage::{self, SalvageReport};
 use super::scan::{json_error, members, Key, ScanError, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
@@ -33,23 +36,14 @@ use super::types::{
     DecodeNote, DecodeOptions, Decoded, Earlier, Extras, IgnoredWarning, Limit, RawJson, ReadOnly,
 };
 use super::upgrade;
-use super::{ARCHIVED_STATIONS, KNOWN_FEATURES, SOLVER, SQLITE_MAGIC, VERSION};
+use super::{ARCHIVED_STATIONS, KNOWN_FEATURES, MAX_INTEGER, SOLVER, SQLITE_MAGIC, VERSION};
 
 /// Decode a version 2 file.
 ///
-/// A file that requires a feature this build does not know is read as far
-/// as this build can; when what it reads then breaks an invariant, the
-/// refusal is [`DecodeError::NewerFeatures`] ("made with a newer
-/// Stalagmight"), never [`DecodeError::Invalid`]: the feature may be what
-/// relaxes the rule, so the file is not damaged, only beyond this build
-/// (review finding C-file-format-2).
-///
-/// A file an earlier build of version 2 wrote (its `requires` does not list
-/// [`ARCHIVED_STATIONS`]) is checked as it opens: the load-time upgrade (plan
-/// 2026-11-23 RS 8.2, [`super::upgrade`]) runs on a copy, after the file's
-/// own invariants but the ones the upgrade settles have passed, and that
-/// copy must validate. The project returned is the file's as written; the
-/// copy waits in [`Decoded::earlier`] for [`Decoded::upgrade`].
+/// Unknown required features can change survey invariants, so failures
+/// involving those invariants are reported as [`DecodeError::NewerFeatures`].
+/// Legacy station aliases trigger an upgrade on a copy of the survey.
+/// The original remains available until [`Decoded::upgrade`] is applied.
 pub fn decode(bytes: &[u8], options: &DecodeOptions) -> Result<Decoded, DecodeError> {
     let doc = parse(bytes, options)?;
     let is_earlier = doc.earlier;
@@ -261,10 +255,7 @@ pub(super) struct RawDoc {
     pub(super) line_hashes: Vec<String>,
     pub(super) extras: Extras,
     pub(super) notes: Vec<DecodeNote>,
-    /// An earlier build of version 2 wrote the file: its `requires` does not
-    /// list [`ARCHIVED_STATIONS`], which every file this build writes does
-    /// (RS 8.1). The feature itself is not kept in [`Extras::requires`]: the
-    /// encoder always writes it.
+    /// Legacy station aliases require a load-time upgrade.
     pub(super) earlier: bool,
 }
 
@@ -297,36 +288,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         }
     };
 
-    const KNOWN_TOP: [&str; 22] = [
-        "format",
-        "version",
-        "solver",
-        "requires",
-        "conventions",
-        "generator",
-        "summary",
-        "project",
-        "settings",
-        "counters",
-        "speleodb",
-        "local",
-        "sections",
-        "stations",
-        "lines",
-        "datums",
-        "placements",
-        "closures",
-        "ignored_warnings",
-        "imports",
-        "history",
-        "end",
-    ];
-    /// First body member index in `KNOWN_TOP` (`sections` onwards). Known
-    /// header members (`0..HEADER_KEY_COUNT`) must appear before any body
-    /// member (`H7`), allowing prefix-only probes without smuggling risk.
-    const HEADER_KEY_COUNT: usize = 12;
-    /// Maximum length in bytes of a single feature slug in `requires` (H4).
-    const MAX_FEATURE_NAME_BYTES: usize = 256;
+    const HEADER_KEY_COUNT: usize = HEADER_KEYS.len();
 
     struct TopState<'o, 'w> {
         whole: &'w str,
@@ -339,6 +301,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         counters: RawCounters,
         sections: Vec<Section>,
         stations: Vec<Station>,
+        credits: Vec<Arc<SurveyCredit>>,
         lines: Vec<LineBuild>,
         datums: Vec<ZeroDatum>,
         placements: Vec<Placement>,
@@ -354,18 +317,29 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         unknown_keys: BTreeSet<String>,
         member_count: usize,
         early_unknown_features: Vec<String>,
-        early_unknown_set: HashSet<String>,
+        invalid_format: bool,
     }
 
     impl TopState<'_, '_> {
+        // Required features can change survey semantics, never the outer format.
+        fn bad_format<E: serde::de::Error>(&mut self, at: &str, message: impl Into<String>) -> E {
+            self.invalid_format = true;
+            self.ctx.fail(DecodeError::BadValue {
+                at: at.to_string(),
+                message: message.into(),
+            })
+        }
+
         fn map_newer(&self, err: DecodeError) -> DecodeError {
-            if !matches!(
-                err,
-                DecodeError::Conventions { .. }
-                    | DecodeError::BadValue { .. }
-                    | DecodeError::Missing { .. }
-                    | DecodeError::DuplicateStation { .. }
-            ) {
+            if self.invalid_format
+                || !matches!(
+                    err,
+                    DecodeError::Conventions { .. }
+                        | DecodeError::BadValue { .. }
+                        | DecodeError::Missing { .. }
+                        | DecodeError::DuplicateStation { .. }
+                )
+            {
                 return err;
             }
             if !self.early_unknown_features.is_empty() {
@@ -415,6 +389,9 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                 st.ctx.loc = Loc::Member("file");
                 st.ctx.field = "";
                 let key = key.0;
+                if st.end {
+                    return Err(st.bad_format("the file", "end must be the final member"));
+                }
                 if st.member_count >= MAX_SMALL_MEMBERS {
                     return Err(st.ctx.fail(DecodeError::TooComplex {
                         limit: Limit::Preserved,
@@ -436,16 +413,13 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     if ki >= HEADER_KEY_COUNT {
                         st.seen_body = true;
                     } else if st.seen_body {
-                        // H7: reject known header members placed after survey
-                        // body members so prefix-only probes cannot disagree
-                        // with full decode.
-                        return Err(st.ctx.fail(DecodeError::BadValue {
-                            at: "the file".to_string(),
-                            message: format!(
+                        return Err(st.bad_format(
+                            "the file",
+                            format!(
                                 "header member {:?} must appear before survey body members",
                                 key.as_ref()
                             ),
-                        }));
+                        ));
                     }
                 } else if !st.unknown_keys.insert(key.clone().into_owned()) {
                     return Err(st.ctx.fail(DecodeError::DuplicateKey {
@@ -476,6 +450,12 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                             Ok(v) => v,
                             Err(e) => return Err(st.ctx.fail(simple(e, "solver", text))),
                         };
+                        if found > MAX_INTEGER {
+                            return Err(st.bad_format(
+                                "the solver member",
+                                format!("solver exceeds {MAX_INTEGER}"),
+                            ));
+                        }
                         if found != SOLVER {
                             st.notes.push(DecodeNote::OtherSolver { found });
                         }
@@ -486,17 +466,20 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         st.seen_requires = true;
                         match read_strings(raw, "requires", Limit::Preserved, &mut st.ctx, whole) {
                             Ok(list) => {
+                                if list.iter().any(|name| name.len() > MAX_FEATURE_NAME_BYTES) {
+                                    return Err(st.bad_format(
+                                        "the requires member",
+                                        format!(
+                                            "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
+                                        ),
+                                    ));
+                                }
+                                let mut seen = HashSet::new();
                                 for name in &list {
-                                    if name.len() > MAX_FEATURE_NAME_BYTES {
-                                        return Err(st.ctx.fail(DecodeError::BadValue {
-                                            at: "the requires member".to_string(),
-                                            message: format!(
-                                                "feature name exceeds {MAX_FEATURE_NAME_BYTES} bytes"
-                                            ),
-                                        }));
-                                    }
-                                    if !KNOWN_FEATURES.contains(&name.as_str())
-                                        && st.early_unknown_set.insert(name.clone())
+                                    if name == ARCHIVED_STATIONS {
+                                        st.ctx.has_archived_stations_feature = true;
+                                    } else if !KNOWN_FEATURES.contains(&name.as_str())
+                                        && seen.insert(name)
                                     {
                                         st.early_unknown_features.push(name.clone());
                                     }
@@ -509,8 +492,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                     "conventions" => {
                         let raw: &'de RawValue = map.next_value()?;
                         if let Err(e) = read_conventions(raw, whole) {
-                            let mapped = st.map_newer(e);
-                            return Err(st.ctx.fail(mapped));
+                            return Err(st.ctx.fail(e));
                         }
                         st.conventions = true;
                     }
@@ -621,6 +603,16 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         })?;
                         st.ctx.loc = Loc::Member("file");
                         st.ctx.field = "";
+                        if let Err(e) = st.options.in_time() {
+                            return Err(st.ctx.fail(e));
+                        }
+                    }
+                    "credits" => {
+                        st.ctx.loc = Loc::Member("credits");
+                        map.next_value_seed(CreditsSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.credits,
+                        })?;
                         if let Err(e) = st.options.in_time() {
                             return Err(st.ctx.fail(e));
                         }
@@ -768,10 +760,12 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                                 }));
                             }
                         };
-                        st.extras
-                            .preserved
-                            .top
-                            .push((key.into_owned(), RawJson::from_canonical(canonical)));
+                        let members = if st.seen_body {
+                            &mut st.extras.preserved.top_body
+                        } else {
+                            &mut st.extras.preserved.top_header
+                        };
+                        members.push((key.into_owned(), RawJson::from_canonical(canonical)));
                     }
                 }
             }
@@ -793,6 +787,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         counters: RawCounters::default(),
         sections: Vec::new(),
         stations: Vec::new(),
+        credits: Vec::new(),
         lines: Vec::new(),
         datums: Vec::new(),
         placements: Vec::new(),
@@ -808,7 +803,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         unknown_keys: BTreeSet::new(),
         member_count: 0,
         early_unknown_features: Vec::new(),
-        early_unknown_set: HashSet::new(),
+        invalid_format: false,
     };
 
     let mut de = serde_json::Deserializer::from_str(whole);
@@ -838,7 +833,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         })
     })?;
 
-    let earlier = !state.extras.requires.iter().any(|f| f == ARCHIVED_STATIONS);
+    let earlier = state.ctx.seen_aliases;
     state.extras.requires.retain(|f| f != ARCHIVED_STATIONS);
     let unknown_features = std::mem::take(&mut state.early_unknown_features);
     if !unknown_features.is_empty() || state.ctx.unknown_total > 0 {
@@ -855,7 +850,11 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         counters: state.counters,
         sections: state.sections,
         stations: state.stations,
-        lines: state.lines.into_iter().map(|b| b.line).collect(),
+        lines: state
+            .lines
+            .into_iter()
+            .map(|b| b.finish(&state.credits))
+            .collect::<Result<_, _>>()?,
         datums: state.datums,
         placements: state.placements,
         closures: state.closures,
@@ -892,6 +891,7 @@ impl RawDoc {
             earlier: _,
         } = self;
         let mut project = Project::new_at(meta.name, meta.location, meta.created);
+        project.id = meta.id;
         project.modified_at = meta.modified;
         for station in stations {
             let id = station.id;
@@ -963,12 +963,14 @@ fn counters_of(project: &Project, raw: &RawCounters) -> Counters {
             .max()
             .map_or(defaults.next_section_id, |m| m.saturating_add(1))
     });
-    let next_line_id = project
-        .lines()
-        .iter()
-        .map(|l| l.id)
-        .max()
-        .map_or(defaults.next_line_id, |m| m.saturating_add(1));
+    let next_line_id = raw.line.unwrap_or_else(|| {
+        project
+            .lines()
+            .iter()
+            .map(|l| l.id)
+            .max()
+            .map_or(defaults.next_line_id, |m| m.saturating_add(1))
+    });
     Counters {
         next_station_id,
         next_line_id,

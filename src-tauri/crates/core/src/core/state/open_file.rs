@@ -34,7 +34,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use crate::models::SpeleoLink;
+use crate::models::{SpeleoLink, UndoMode};
 use crate::persistence::migrate::{
     LegacyParity, MigrateError, Migrated, MigratedExtras, MigrationReport,
 };
@@ -197,15 +197,9 @@ pub(crate) struct FileState {
     /// the fingerprint makes it miss, and the save reads the file as before.
     pub(crate) saved_bytes: Option<(Fingerprint, SavedV2)>,
     pub(crate) origin: FileOrigin,
-    /// The file on disk is a version 2 file an earlier build of version 2
-    /// wrote (no `archived-stations` feature), and the project in memory is
-    /// its load-time upgrade (plan 2026-11-23 RS 8.2): it behaves as a 0.6.0
-    /// file does until a save writes the survey. The status bar says the file
-    /// is still the older one ([`AppState::file_is_legacy`]), the notice says
-    /// the next save writes it, and that save keeps the original in Recovery
-    /// (`legacy_upgrade`). Local-only rewrites still work (`origin` is
-    /// [`FileOrigin::V2`]) and copy `requires` and the body, so they leave
-    /// the file pending.
+    /// The file on disk contains legacy station aliases. The project in
+    /// memory is upgraded. Local-only rewrites leave the conversion pending
+    /// until a survey save backs up the original in Recovery.
     pub(crate) upgrade_pending: bool,
     /// The survey (or its ignores) changed since the last save.
     pub(crate) dirty: bool,
@@ -383,7 +377,18 @@ impl FileState {
             // with, never another project's.
             self.extras.local.speleodb.preserved.clear();
         }
+        let undo_mode_raw = self
+            .extras
+            .speleodb
+            .as_mut()
+            .filter(|old| {
+                same_project
+                    && old.undo_mode == link.undo_mode
+                    && link.undo_mode == Some(UndoMode::Disabled)
+            })
+            .and_then(|old| old.undo_mode_raw.take());
         self.extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw,
             endpoint: link.endpoint.clone(),
             project_id: link.project_id.clone(),
             project_name: link.project_name.clone(),

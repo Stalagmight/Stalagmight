@@ -223,6 +223,9 @@ fn a_merge_writes_exactly_the_appended_sources() {
     let written = decoded.project;
     assert_valid(&written);
     let mut expected = Project::new_at("Merged", None, written.created_at);
+    assert!(written.id.is_some());
+    assert!(sources.iter().all(|source| source.id != written.id));
+    expected.id.clone_from(&written.id);
     expected.modified_at = written.modified_at;
     expected.settings.validation = state.get_config().validation;
     for source in &sources {
@@ -395,10 +398,11 @@ fn a_datum_less_first_source_stays_put_and_the_next_datum_frames_the_merge() {
 #[test]
 fn merge_refuses_an_untrustworthy_source_and_writes_nothing() {
     let temp = TempDir::new().unwrap();
-    let mut polar = georeferenced("P", "p", 20.5);
-    polar.datums[0].gps.latitude = 95.0;
+    let polar = georeferenced("P", "p", 20.5);
     let output = temp.path().join("merged.stalx");
     let polar_path = write_v2(temp.path(), "polar.stalx", &polar);
+    let text = std::fs::read_to_string(&polar_path).unwrap();
+    std::fs::write(&polar_path, text.replace("\"lat\":20.5", "\"lat\":95.0")).unwrap();
     let result = merge(
         vec![
             write_v2(temp.path(), "charlie.stalx", &source_charlie()),
@@ -414,7 +418,7 @@ fn merge_refuses_an_untrustworthy_source_and_writes_nothing() {
             .error
             .as_deref()
             .is_some_and(|e| e.starts_with(&format!(
-                "'{label}' was not merged: a zero datum has invalid GPS coordinates"
+                "Failed to load project '{label}': The project breaks an invariant"
             ))),
         "{:?}",
         result.error

@@ -55,16 +55,6 @@ fn stalx_identity(project: &Project) -> String {
     format!("{STALX_IDENTITY_PREFIX}{}", project.created_at.to_rfc3339())
 }
 
-/// Append each of `items` to `list` unless `list` already holds it.
-fn extend_unique(list: &mut Vec<String>, items: &[String]) {
-    let mut held: BTreeSet<String> = list.iter().cloned().collect();
-    for item in items {
-        if held.insert(item.clone()) {
-            list.push(item.clone());
-        }
-    }
-}
-
 /// The name a file goes by in the receipt and in every refusal: its own name,
 /// no directory, sanitized and clamped (as `Command::add_project_file`).
 fn file_label(path: &Path) -> String {
@@ -123,17 +113,14 @@ fn append_into(project: &mut Project, source: &SourceProject) -> Result<AddRepor
         .value;
     // The source's dedup state, so re-importing the Ariane/DMP file it was
     // built from is still caught here, plus its own identity.
-    extend_unique(
+    super::import_funnel::extend_hashes(
         &mut project.imported_file_hashes,
         &source.project.imported_file_hashes,
     );
-    extend_unique(
-        &mut project.imported_line_hashes,
+    super::import_funnel::track_hashes(
+        project,
+        Some(&identity),
         &source.project.imported_line_hashes,
-    );
-    extend_unique(
-        &mut project.imported_file_hashes,
-        std::slice::from_ref(&identity),
     );
     let shot_count = summary
         .new_lines()

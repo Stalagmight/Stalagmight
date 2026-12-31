@@ -67,6 +67,7 @@ fn write_v2(path: &Path, project: &Project, extras: &Extras) {
 fn linked(undo_mode: Option<UndoMode>) -> Extras {
     Extras {
         speleodb: Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://sdb.example".to_string(),
             project_id: "11111111-2222-3333-4444-555555555555".to_string(),
             project_name: "Linked".to_string(),
@@ -74,6 +75,46 @@ fn linked(undo_mode: Option<UndoMode>) -> Extras {
         }),
         ..Extras::default()
     }
+}
+
+#[test]
+fn sync_updates_keep_unknown_undo_modes_only_for_the_same_project_and_policy() {
+    let initial = || {
+        let mut extras = linked(Some(UndoMode::Disabled));
+        extras.speleodb.as_mut().unwrap().undo_mode_raw = Some("Full".into());
+        super::open_file::FileState {
+            extras,
+            ..Default::default()
+        }
+    };
+    let mut file = initial();
+    let mut link = file.speleo_link().unwrap();
+    link.base_commit_sha = Some("new".into());
+    file.set_speleo_link(Some(&link));
+    assert_eq!(
+        file.extras
+            .speleodb
+            .as_ref()
+            .unwrap()
+            .undo_mode_raw
+            .as_deref(),
+        Some("Full")
+    );
+
+    for change_policy in [true, false] {
+        let mut changed = link.clone();
+        if change_policy {
+            changed.undo_mode = Some(UndoMode::Full);
+        } else {
+            changed.project_id.push('x');
+        }
+        let mut updated = initial();
+        updated.set_speleo_link(Some(&changed));
+        assert_eq!(updated.extras.speleodb.unwrap().undo_mode_raw, None);
+    }
+    file.set_speleo_link(None);
+    file.set_speleo_link(Some(&link));
+    assert_eq!(file.extras.speleodb.unwrap().undo_mode_raw, None);
 }
 
 fn open(path: &Path) -> AppState {
@@ -325,7 +366,16 @@ fn test_open_project_clears_previous_state() {
 fn test_open_project_restores_undo_redo() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("restore.stalx");
-    write_v2(&path, &survey("Restore"), &Extras::default());
+    let mut project = survey("Restore");
+    let chain = project.line_stations(project.lines()[0].id).unwrap();
+    project.push_closure(
+        chain[0],
+        None,
+        chain[2],
+        None,
+        crate::models::survey::ClosureStrategy::Batch,
+    );
+    write_v2(&path, &project, &Extras::default());
     let state = open(&path);
     assert!(set_length(&state, 6.0).success);
     assert!(set_length(&state, 7.0).success);
@@ -334,8 +384,16 @@ fn test_open_project_restores_undo_redo() {
     let history = decoded(&path).extras.history;
     assert_eq!((history.undo.len(), history.redo.len()), (1, 1));
 
+    let saved = std::fs::read_to_string(&path).unwrap();
+    let unmarked = saved.replacen(",\"requires\":[]", "", 1);
+    assert_ne!(saved, unmarked);
+    std::fs::write(&path, unmarked).unwrap();
     let reopened = open(&path);
-
+    assert!(!reopened.file_is_legacy());
+    assert_eq!(
+        reopened.get_project_state().unwrap().closures,
+        project.closures
+    );
     assert!(reopened.can_undo() && reopened.can_redo());
     assert_eq!(first_length(&reopened), 6.0);
     assert!(reopened.redo().success);
@@ -821,11 +879,7 @@ fn a_display_toggle_keeps_a_history_this_build_did_not_load() {
         write_v2(&path, &survey("History"), &extras);
         if read_only {
             let text = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
-            let text = text.replacen(
-                "\"requires\":[\"archived-stations\"]",
-                "\"requires\":[\"archived-stations\",\"zz-future\"]",
-                1,
-            );
+            let text = text.replacen("\"requires\":[]", "\"requires\":[\"zz-future\"]", 1);
             assert!(
                 text.contains("zz-future"),
                 "the file now requires a future feature"
@@ -892,11 +946,7 @@ fn a_display_toggle_keeps_a_newer_builds_local_state() {
             )
             .replacen("\"base\":", "\"x-future-sync\":[2],\"base\":", 1);
         if read_only {
-            text = text.replacen(
-                "\"requires\":[\"archived-stations\"]",
-                "\"requires\":[\"archived-stations\",\"zz-future\"]",
-                1,
-            );
+            text = text.replacen("\"requires\":[]", "\"requires\":[\"zz-future\"]", 1);
         }
         assert_eq!(text.matches("x-future-").count(), 2);
         std::fs::write(&path, &text).unwrap();

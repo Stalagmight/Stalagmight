@@ -939,6 +939,7 @@ fn extras_of(migrated: &Migrated) -> Extras {
     extras.local.display.clone_from(&e.display_settings);
     if let Some(link) = &e.speleo_link {
         extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: link.endpoint.clone(),
             project_id: link.project_id.clone(),
             project_name: link.project_name.clone(),

@@ -151,6 +151,7 @@ fn header_members_after_the_body_are_refused_and_never_smuggled() {
 fn header_shapes(p: &crate::models::survey::Project) -> Vec<(&'static str, Vec<u8>)> {
     use super::{Extras, LocalState, LocalSync, PushOptions, SpeleoDbLink};
     let link = SpeleoDbLink {
+        undo_mode_raw: None,
         endpoint: "https://speleodb.example/".to_string(),
         project_id: "11111111-1111-1111-1111-111111111111".to_string(),
         project_name: "Synthetic".to_string(),

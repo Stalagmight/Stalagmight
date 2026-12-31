@@ -1,7 +1,6 @@
-//! A version 2 file an earlier build of version 2 wrote (no
-//! `archived-stations` feature, U1 per-line aliases) in the app (plan
-//! 2026-11-23 RS 8.2): it opens upgraded and then behaves as a 0.6.0 file
-//! does. The status bar says it is the older file, the notice leads with
+//! A version 2 file with per-line station aliases opens upgraded and
+//! then behaves as a legacy file does. The status bar says it is the
+//! older file, the notice leads with
 //! "Upgraded from an earlier version 2 file" and says what lines show
 //! differently, its history is dropped with the banner, a local-only rewrite
 //! keeps it pending, and the first save keeps the original in Recovery. A
@@ -78,10 +77,10 @@ fn kept_originals(stem: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-fn requires_feature(path: &Path) -> bool {
+fn has_archived_records(path: &Path) -> bool {
     String::from_utf8(std::fs::read(path).unwrap())
         .unwrap()
-        .contains("\"requires\":[\"archived-stations\"]")
+        .contains("\"archived\":[")
 }
 
 /// Open: upgraded in memory (the junction keeps the identity on its longest
@@ -119,13 +118,11 @@ fn an_earlier_file_opens_upgraded_and_says_so() {
     assert!(notice.brings_back);
     assert_eq!(notice.file, ConversionFile::NotYetSaved);
     assert_eq!(state.take_conversion_notice(), None, "offered once");
-    assert!(!requires_feature(&path), "opening never writes");
+    assert!(!has_archived_records(&path), "opening never writes");
 }
 
-/// Until the first save the file stays the earlier one: a display toggle's
-/// local-only rewrite copies `requires` and the body. The first save writes
-/// the upgraded survey with the feature and keeps the original byte for byte
-/// in Recovery; the save says it converted the file.
+/// A display toggle keeps the aliases on disk. A survey save converts
+/// them and keeps the original in Recovery.
 #[test]
 fn the_first_save_writes_the_upgrade_and_keeps_the_original() {
     crate::app_dirs::init_for_test();
@@ -143,7 +140,7 @@ fn the_first_save_writes_the_upgrade_and_keeps_the_original() {
     });
     state.persist_display_state().unwrap();
     assert!(
-        !requires_feature(&path),
+        !has_archived_records(&path),
         "a local-only rewrite keeps it earlier"
     );
     assert!(state.file_is_legacy());
@@ -164,11 +161,11 @@ fn the_first_save_writes_the_upgrade_and_keeps_the_original() {
         "the frontend says earlier 0.6 builds can no longer open it"
     );
     assert!(!state.file_is_legacy());
-    assert!(requires_feature(&path));
+    assert!(has_archived_records(&path));
     let reopened = open(&path);
     assert!(
         !reopened.file_is_legacy(),
-        "a file with the feature never is"
+        "the upgraded survey must reopen normally"
     );
     assert_eq!(reopened.take_conversion_notice(), None);
 
@@ -198,7 +195,7 @@ fn a_save_as_leaves_the_earlier_file_as_it_was() {
     assert!(saved.success, "{:?}", saved.error);
     assert_eq!(saved.legacy_converted, Some(ConversionFile::SavedAsNewFile));
     assert!(!state.file_is_legacy());
-    assert!(requires_feature(&target));
+    assert!(has_archived_records(&target));
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
@@ -219,9 +216,7 @@ fn an_earlier_source_is_read_upgraded() {
     assert_eq!(std::fs::read(&path).unwrap(), original);
 }
 
-/// A SpeleoDB revision an earlier build wrote is converted on install, as a
-/// 0.6.0 revision is: the cache copy has the feature, and the open of it
-/// says so with the downloaded sentence.
+/// The installed copy holds archived records and shows a conversion notice.
 #[test]
 fn an_earlier_revision_is_converted_on_install() {
     crate::test_helpers::with_isolated_config(|| {
@@ -250,7 +245,7 @@ fn an_earlier_revision_is_converted_on_install() {
                 None,
             )
             .unwrap();
-        assert!(requires_feature(&dest), "the cache copy is converted");
+        assert!(has_archived_records(&dest), "the cache copy is converted");
         let opened = state.execute(Command::OpenProject { path: dest });
         assert!(opened.success, "{:?}", opened.error);
         assert!(!state.file_is_legacy());

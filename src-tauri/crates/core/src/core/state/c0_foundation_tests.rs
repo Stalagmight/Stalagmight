@@ -469,22 +469,24 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
     let kept = state.with_file(|f| f.saved_bytes.as_ref().map(|(_, b)| b.to_bytes()));
     assert_eq!(kept.as_deref(), Some(on_disk.as_slice()));
 
-    let marked = String::from_utf8(on_disk.clone()).unwrap().replacen(
-        "\"project\":{\"name\":\"C0\"",
-        "\"project\":{\"name\":\"K0\"",
-        1,
-    );
-    assert_ne!(marked.as_bytes(), on_disk.as_slice());
+    let marked = stalx_v2::rename_project(&on_disk, "K0").unwrap();
+    assert_ne!(marked.as_slice(), on_disk.as_slice());
     state.with_file(|f| {
         let (fingerprint, _) = f.saved_bytes.take().unwrap();
         f.saved_bytes = Some((
             fingerprint,
-            super::open_file::SavedV2::Raw(std::sync::Arc::from(marked.as_bytes())),
+            super::open_file::SavedV2::Raw(std::sync::Arc::from(marked.as_slice())),
         ));
     });
     state.save_display_setting("showGrid", "true").unwrap();
     let after = std::fs::read_to_string(&path).unwrap();
-    assert!(after.contains("\"project\":{\"name\":\"K0\""), "{after}");
+    assert_eq!(
+        stalx_v2::probe_bytes(after.as_bytes())
+            .project
+            .unwrap()
+            .name,
+        "K0"
+    );
     let kept = state.with_file(|f| f.saved_bytes.as_ref().map(|(_, b)| b.to_bytes()));
     assert_eq!(kept.as_deref(), Some(after.as_bytes()), "the write is kept");
 
@@ -519,11 +521,7 @@ fn a_file_with_an_unknown_required_feature_opens_read_only() {
     let dir = TempDir::new().unwrap();
     let path = write_v2(dir.path(), &survey(), &Extras::default());
     let text = std::fs::read_to_string(&path).unwrap();
-    let patched = text.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"x-from-the-future\"]",
-        1,
-    );
+    let patched = text.replacen("\"requires\":[]", "\"requires\":[\"x-from-the-future\"]", 1);
     assert_ne!(patched, text);
     std::fs::write(&path, patched.as_bytes()).unwrap();
     let state = open(&path);
@@ -566,11 +564,7 @@ fn a_rule_broken_under_an_unknown_feature_is_refused_as_newer_not_corrupt() {
         )
     );
     assert!(broken.contains("\"Off line\""));
-    let newer = broken.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"x-from-the-future\"]",
-        1,
-    );
+    let newer = broken.replacen("\"requires\":[]", "\"requires\":[\"x-from-the-future\"]", 1);
 
     std::fs::write(&path, newer.as_bytes()).unwrap();
     let state = AppState::new().unwrap();

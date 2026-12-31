@@ -308,7 +308,7 @@ fn bulk_source_text(name: &str, lines: usize) -> String {
     let settings = r#"{"validation":{"warn_shot_length_min":0.3,"warn_shot_length_max":50.0,"warn_depth_change_per_shot_max":10.0,"warn_azimuth_deviation_max":30.0,"azimuth_diff_threshold":20.0,"pitch_diff_threshold":10.0,"inclination_depth_diff_threshold":15.0}}"#;
     format!(
         concat!(
-            "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[\"archived-stations\"],\n",
+            "{{\"format\":\"stalx\",\"version\":2,\"solver\":1,\"requires\":[],\n",
             "\"conventions\":{{\"length\":\"m\",\"angles\":\"deg\",\"azimuth\":\"cw-from-north\",",
             "\"inclination\":\"+down\",\"depth\":\"+down\",\"local\":\"enu-m\",\"gps\":\"wgs84-deg\",",
             "\"temperature\":\"degC\"}},\n",
@@ -317,7 +317,7 @@ fn bulk_source_text(name: &str, lines: usize) -> String {
             "\"project\":{{\"name\":\"{name}\",\"created\":\"2026-01-01T00:00:00.000000000Z\",",
             "\"modified\":\"2026-01-01T00:00:00.000000000Z\"}},\n",
             "\"settings\":{settings},\n",
-            "\"counters\":{{\"station\":{lines},\"closure\":1,\"section\":0}},\n",
+            "\"counters\":{{\"station\":{lines},\"line\":{lines},\"closure\":1,\"section\":0}},\n",
             "\"stations\":[\n{stations}\n],\n",
             "\"lines\":[\n{line_rows}\n],\n",
             "\"placements\":[\n{placements}\n],\n",
@@ -328,7 +328,7 @@ fn bulk_source_text(name: &str, lines: usize) -> String {
         settings = settings,
         stations = rows(&|i| format!("[{i},\"0\"]")),
         line_rows = rows(&|i| format!(
-            "{{\"id\":{i},\"name\":\"L{i}\",\"color\":\"#4ecdc4\",\"direction\":\"in\",\"quality\":1.0,\"start\":{i}}}"
+            "{{\"id\":{i},\"name\":\"L{i}\",\"color\":\"#4ecdc4\",\"direction\":\"in\",\"sigma_scale\":1.0,\"start\":{i}}}"
         )),
         placements = rows(&|i| format!("{{\"station\":{i},\"x\":0.0,\"y\":0.0}}")),
     )

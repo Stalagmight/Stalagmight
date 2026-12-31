@@ -16,6 +16,7 @@ const BASE: &str = "3a7bd3e2360a3d29eea436fcfb7e44c735d117c4";
 fn linked(seed: u64) -> (Project, Extras) {
     let (p, mut extras) = generate(seed, SMALL);
     extras.speleodb = Some(SpeleoDbLink {
+        undo_mode_raw: None,
         endpoint: "https://speleodb.example".to_string(),
         project_id: "1234".to_string(),
         project_name: "Shared".to_string(),
@@ -146,18 +147,12 @@ fn every_survey_change_changes_the_digest() {
     let mut unknown = extras;
     unknown
         .preserved
-        .top
+        .top_body
         .push(("x_newer".to_string(), RawJson::parse("[1,2]").unwrap()));
     changed("a newer build's survey member", &p, &unknown);
 }
 
-/// The kept-stations content (plan 2026-11-23, RS) is survey content: an
-/// archived station (a merge put it away; Detach Line from Station brings it
-/// back with its name and comment), a loop closure's archived end, and the
-/// `archived-stations` feature (a file without it is read through the
-/// load-time upgrade, RS 8.2) ride in `stations`, `closures` and `requires`,
-/// which the digest covers. A copy that differs from BASE in any of them holds
-/// work to upload.
+/// Archived stations, closure ends and required features all affect the digest.
 #[test]
 fn every_kept_station_change_changes_the_digest() {
     // A generated survey with a loop closure.
@@ -225,14 +220,12 @@ fn every_kept_station_change_changes_the_digest() {
     assert_ne!(keeps_a, digest, "a loop closure's archived end");
     assert_ne!(keeps_a, keeps_b, "which end a loop closure archives");
 
-    // The same body without the feature is an earlier version 2 file, which
-    // the load-time upgrade reads differently: not BASE's survey.
     let bytes = encode(&p, &extras, Mode::Normal).unwrap();
     let text = text_of(&bytes);
     assert_eq!(text.matches(REQUIRES).count(), 1, "{REQUIRES}");
-    let earlier = text.replacen(REQUIRES, "\"requires\":[]", 1);
+    let marked = text.replacen(REQUIRES, "\"requires\":[\"archived-stations\"]", 1);
     assert_ne!(
-        survey_digest(earlier.as_bytes(), BASE).unwrap(),
+        survey_digest(marked.as_bytes(), BASE).unwrap(),
         digest,
         "the archived-stations feature"
     );
@@ -256,9 +249,9 @@ fn unknown_members_count_by_key_not_by_position() {
     let (p, extras) = linked(6);
     let member = |key: &str, value: &str| (key.to_string(), RawJson::parse(value).unwrap());
     let mut ab = extras.clone();
-    ab.preserved.top = vec![member("x_a", "1"), member("x_b", "{\"k\":2}")];
+    ab.preserved.top_body = vec![member("x_a", "1"), member("x_b", "{\"k\":2}")];
     let mut ba = extras;
-    ba.preserved.top = vec![member("x_b", "{\"k\":2}"), member("x_a", "1")];
+    ba.preserved.top_body = vec![member("x_b", "{\"k\":2}"), member("x_a", "1")];
     let first = encode(&p, &ab, Mode::Normal).unwrap();
     let second = encode(&p, &ba, Mode::Normal).unwrap();
     assert_ne!(first, second, "the files differ in member order");
