@@ -1260,6 +1260,68 @@ test.describe('Gas planning', () => {
     expect(await gasEndpoint(page)).toBeNull();
   });
 
+  test('the endpoint and the origin can both be set from the keyboard alone @smoke', async ({ page }) => {
+    await enterPlanMode(page);
+    await expect(page.locator('[data-testid="gas-panel"]')).toBeVisible({ timeout: 3000 });
+    const lineName = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __E2E_TEST__: { projectStore: { getState: () => { project: { lines: Array<{ name: string }> } } } };
+          }
+        ).__E2E_TEST__.projectStore.getState().project.lines[0]!.name,
+    );
+
+    /** Type into a Plan station field, step to the SECOND match with the arrows, press Enter,
+     *  and return the slots of the station that row names (a junction has several). */
+    async function pickByKeyboard(name: string, prefix: string): Promise<StationRefLite[]> {
+      const field = page.getByRole('combobox', { name, exact: true });
+      await field.focus();
+      await page.keyboard.type(lineName);
+      await page.keyboard.press('ArrowDown');
+      await page.keyboard.press('ArrowDown');
+      const second = page.getByRole('option').nth(1);
+      const secondId = await second.getAttribute('id');
+      expect(secondId).toBeTruthy();
+      await expect(field).toHaveAttribute('aria-activedescendant', secondId!);
+      const testId = (await second.getAttribute('data-testid')) ?? '';
+      const stationId = Number(testId.replace(`${prefix}-station-`, ''));
+      await page.keyboard.press('Enter');
+      await expect(field).toBeFocused();
+      return page.evaluate(
+        (id) =>
+          (
+            window as unknown as {
+              __E2E_TEST__: {
+                projectStore: {
+                  getState: () => { stations: Array<{ id: number; station_ref: StationRefLite }> };
+                };
+              };
+            }
+          ).__E2E_TEST__.projectStore
+            .getState()
+            .stations.filter((st) => st.id === id)
+            .map((st) => st.station_ref),
+        stationId,
+      );
+    }
+    const origin = () =>
+      page.evaluate(() => (window as unknown as E2EWindow).__E2E_TEST__?.gasPlanStore.getState().origin ?? null);
+
+    const endpointSlots = await pickByKeyboard('Set endpoint', 'gas-endpoint-search');
+    expect(endpointSlots.length).toBeGreaterThan(0);
+    await expect.poll(() => gasEndpoint(page), { timeout: 2000 }).not.toBeNull();
+    const endpoint = await gasEndpoint(page);
+    expect(endpointSlots).toContainEqual(endpoint);
+
+    const originSlots = await pickByKeyboard('Set origin', 'gas-origin-search');
+    expect(originSlots.length).toBeGreaterThan(0);
+    await expect.poll(origin, { timeout: 2000 }).not.toBeNull();
+    expect(originSlots).toContainEqual(await origin());
+    // Each field moves only its own pin.
+    expect(await gasEndpoint(page)).toEqual(endpoint);
+  });
+
   test('#310: a live endpoint pin follows its physical station across an upstream shot delete', async ({
     page,
   }) => {

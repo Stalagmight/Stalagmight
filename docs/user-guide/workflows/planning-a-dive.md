@@ -47,8 +47,10 @@ station instead.
 
 To start somewhere else, click a station before choosing, click the star
 drawn on any zero datum, or right-click a station and pick **Set as start
-point**. Later, the **Origin** section offers **Pick on map** and **Reset**
-(back to the entrance).
+point**. Later, the **Origin** section offers **Set origin**, **Pick on map**
+and **Reset** (back to the entrance). **Set origin** works from the keyboard:
+type a station's name, its line or both (`Main / 12`), or its Station ID
+(`#512`), move through the matches with the arrow keys and press Enter.
 
 ## Gas setup
 
@@ -84,10 +86,11 @@ and **Route through reference ties** (off: reference shots are not swum).
 
 ## Route, endpoint and way points
 
-- **Endpoint**: click a station, or right-click it and pick **Set as
-  endpoint**. Without one, the plan turns at the station farthest in budget.
-  If the endpoint is out of reach, the plan turns early on the way there and
-  says where.
+- **Endpoint**: click a station, right-click it and pick **Set as endpoint**,
+  or type it in **Set endpoint** in the **Route** section and press Enter
+  (the same search as **Set origin**). Without one, the plan turns at the
+  station farthest in budget. If the endpoint is out of reach, the plan turns
+  early on the way there and says where.
 - **Way points**: right-click a station and pick **Set as way point**. The
   dive visits them in order on the way to the endpoint, and their gas is paid
   for. Reorder or remove them in the **Route** section, or click a way point

@@ -15,6 +15,7 @@ import { formatGasLength, formatPressure, formatVolume } from '../../utils/forma
 import { ChevronRightIcon } from '../common/icons';
 import { GasAssumptionsSections, REQUIRED_STAGES } from './GasAssumptionsSections';
 import { DivePlanBar } from './DivePlanBar';
+import { PlanStationField } from './PlanStationField';
 import type { ReservePreset } from '../../types/ipc.generated';
 
 /** Mirrors the Rust `MAX_MARKED_LABEL_CHARS` (core/state/dive_plan.rs). Capping the input here
@@ -469,6 +470,11 @@ export function GasPlanPanel() {
               {t('gasPanel.origin.noZeroDatumWarning')}
             </p>
           )}
+          <PlanStationField
+            label={t('gasPanel.origin.search')}
+            testIdPrefix="gas-origin-search"
+            onPick={setOrigin}
+          />
           {/* #395: one-shot "Pick on map" - the next station click sets the origin instead of
               the endpoint. Escape or a second press disarms (see useKeyboardShortcuts). */}
           <button
@@ -511,6 +517,12 @@ export function GasPlanPanel() {
               </button>
             </div>
           </div>
+          {/* The same setter a plain map click reaches once an origin exists (`applyGasPlanClick`). */}
+          <PlanStationField
+            label={t('gasPanel.route.endpointSearch')}
+            testIdPrefix="gas-endpoint-search"
+            onPick={setEndpoint}
+          />
           {/* The pick is never silently rewritten - it stays yours, and clearing whatever put it out
               of budget restores the full reach. But the turnaround marker has moved, so say why
               rather than leaving the diver to wonder where their endpoint went. */}
