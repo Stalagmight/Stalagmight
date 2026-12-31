@@ -263,7 +263,7 @@ self.do_something_with(value);
 ### Safe File Save
 
 Always use temp file + atomic rename pattern for saves:
-1. Write to `file.stalx.tmp`
+1. Write to `.stalagmight-*.tmp`
 2. On success, rename to `file.stalx`
 3. On failure, delete temp file
 

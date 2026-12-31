@@ -90,13 +90,18 @@ impl AppState {
         &self,
         cache_root: Option<&std::path::Path>,
     ) -> Result<(), SpeleoErrorDto> {
+        use crate::persistence::Database;
+        let database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut recent = self
             .recent_projects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         recent.retain(|path| {
-            let Ok(Some(link)) = crate::persistence::Database::open_for_metadata(path)
-                .and_then(|db| db.load_speleo_link())
+            let Ok(Some(link)) =
+                Database::read_metadata_at(database.as_ref(), path, Database::load_speleo_link)
             else {
                 return true;
             };
@@ -105,6 +110,7 @@ impl AppState {
                     super::speleodb_local_state::is_the_cached_copy(root, &link.project_id, path)
                 })
         });
+        drop(database);
         let mut config = self
             .config
             .lock()

@@ -127,7 +127,7 @@ pub(crate) enum DatabaseFiles {
 fn has_wal_header(path: &Path) -> Result<bool> {
     let mut header = [0; 20];
     match open_regular(path, true)?.read_exact(&mut header) {
-        Ok(()) => Ok(header[18..20] == [2, 2]),
+        Ok(()) => Ok(header[18] == 2 || header[19] == 2),
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
         Err(error) => Err(error.into()),
     }
@@ -182,6 +182,11 @@ fn sidecar_size(path: &Path) -> Result<Option<u64>> {
     }
 }
 
+/// Refuse symlinks and special files when checking a journal beside a project.
+pub fn open_sqlite_sidecar(path: &Path) -> Result<File> {
+    open_regular(path, true)
+}
+
 // Recheck the opened file in case the directory entry changed after inspection.
 pub(crate) fn open_regular(path: &Path, no_follow: bool) -> Result<File> {
     let mut options = File::options();
@@ -193,7 +198,9 @@ pub(crate) fn open_regular(path: &Path, no_follow: bool) -> Result<File> {
     }
     #[cfg(not(unix))]
     if no_follow {
-        ensure!(sidecar_exists(path)?, "missing SQLite sidecar");
+        if !sidecar_exists(path)? {
+            return Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        }
     }
     let file = options.open(path)?;
     ensure!(file.metadata()?.is_file(), "expected a regular file");

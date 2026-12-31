@@ -21,25 +21,30 @@ impl AppState {
         let io_error = |error: std::io::Error| SpeleoDbError::Io(error.to_string());
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
         let backup = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
-        let had_file = dest.try_exists().map_err(io_error)?;
-        if had_file {
-            std::fs::copy(dest, backup.path()).map_err(io_error)?;
-        }
+        #[cfg(test)]
         if policy == LocalEditsPolicy::Protect {
-            #[cfg(test)]
             super::project_io::before_replace::run(dest);
+        }
+        let mut database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let had_file = dest.try_exists().map_err(io_error)?;
+        if policy == LocalEditsPolicy::Protect {
             let link = prepared
                 .load_speleo_link()
                 .map_err(|e| SpeleoDbError::Io(e.to_string()))?
                 .ok_or(SpeleoDbError::NoRemoteProject)?;
-            super::speleodb_cache_install::guard_disk_copy(&link.project_id, dest)?;
+            super::speleodb_cache_install::guard_disk_copy(
+                &link.project_id,
+                dest,
+                database.as_mut(),
+            )?;
         }
         // Windows requires both SQLite handles closed before replacing their files.
         drop(prepared);
-        self.database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
+        database.take();
+        drop(database);
         let reopen_current = |error: String| -> Result<Database, SpeleoDbError> {
             if let Some(path) = current.and_then(|project| project.file_path.as_deref()) {
                 let original = Database::open_existing(path).map_err(|e| {
@@ -54,6 +59,11 @@ impl AppState {
                 "could not replace project: {error}"
             )))
         };
+        if had_file {
+            if let Err(error) = std::fs::copy(dest, backup.path()) {
+                return reopen_current(error.to_string());
+            }
+        }
         // With both handles closed, a sidecar beside `dest` is the outgoing file's;
         // see `speleodb_sidecars`. A failure to move it replaces nothing.
         let sidecars = match SetAsideSidecars::take(dest) {

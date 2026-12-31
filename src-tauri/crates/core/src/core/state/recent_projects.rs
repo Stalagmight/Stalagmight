@@ -7,6 +7,20 @@ use crate::persistence::Database;
 use super::AppState;
 
 impl AppState {
+    /// Keep the slot stable until a temporary reader has closed. Closing a
+    /// separate descriptor for the live inode would release SQLite's POSIX locks.
+    pub(super) fn with_metadata<T>(
+        &self,
+        path: &Path,
+        read: impl FnOnce(&Database) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        let database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Database::read_metadata_at(database.as_ref(), path, read)
+    }
+
     /// Get the current project state for the frontend
     pub fn get_project_state(&self) -> Option<Project> {
         self.project.lock().ok().and_then(|p| p.clone())
@@ -32,8 +46,7 @@ impl AppState {
                 // open_for_metadata skips PRAGMA quick_check and migrations -
                 // both are unnecessary when we're only reading aggregate
                 // columns and the user hasn't asked to open the project.
-                let db = Database::open_for_metadata(path).ok()?;
-                match db.load_metadata(path.clone()) {
+                match self.with_metadata(path, |db| db.load_metadata(path.clone())) {
                     Ok(m) => Some(m),
                     Err(e) => {
                         tracing::debug!(

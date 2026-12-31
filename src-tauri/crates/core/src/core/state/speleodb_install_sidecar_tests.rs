@@ -420,9 +420,12 @@ fn hot_journal_detection_follows_the_journal_header() {
     armed.extend_from_slice(&[0u8; 504]);
     std::fs::write(&journal, &armed).expect("armed");
     assert!(has_hot_journal(&db), "armed journal");
+    std::fs::remove_file(&journal).expect("remove journal");
+    std::fs::create_dir(&journal).expect("journal directory");
+    assert!(has_hot_journal(&db), "non-regular journal");
+    std::fs::remove_dir(&journal).expect("remove directory");
     #[cfg(unix)]
     {
-        std::fs::remove_file(&journal).expect("remove journal");
         let target = dir.path().join("unrelated");
         std::fs::write(&target, [0; 512]).expect("unarmed target");
         std::os::unix::fs::symlink(&target, &journal).expect("journal link");

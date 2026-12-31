@@ -40,24 +40,24 @@ use std::path::Path;
 use super::AppState;
 use crate::speleodb::SpeleoDbError;
 
-/// Snapshot the local per-machine `display_settings` from an existing cache file
-/// BEFORE a download-replace overwrites it. View toggles are stripped from the
-/// server copy on push (#197), so without re-applying them a fast-forward / re-open
-/// - which replaces the whole local `.stalx` with the server's - would reset the
-/// user's view to defaults. Empty when the file is absent or unreadable (a first
-/// open → defaults, which is correct). Pairs with [`restore_display_settings`].
-///
-/// Opens READ-ONLY via `open_for_metadata`: this is a handful of `SELECT`s, so it
-/// needs neither the integrity check / migration chain nor `open_existing`'s
-/// read-write connection with its 256 MB mmap - and it must not add another
-/// mmap'd handle to a file that is about to be replaced.
-pub(super) fn preserved_display_settings(dest: &Path) -> HashMap<String, String> {
-    if !dest.exists() {
-        return HashMap::new();
+/// Carry local view settings across a download, defaulting on a first open.
+/// The caller holds the database slot lock through this read.
+pub(super) fn preserved_display_settings(
+    live: Option<&crate::persistence::Database>,
+    dest: &Path,
+) -> HashMap<String, String> {
+    use crate::persistence::Database;
+    Database::read_metadata_at(live, dest, Database::load_display_settings).unwrap_or_default()
+}
+
+impl AppState {
+    pub(super) fn preserved_display_settings(&self, dest: &Path) -> HashMap<String, String> {
+        let database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        preserved_display_settings(database.as_ref(), dest)
     }
-    crate::persistence::Database::open_for_metadata(dest)
-        .and_then(|db| db.load_display_settings())
-        .unwrap_or_default()
 }
 
 /// [#303] The `speleo_link.undo_mode` already recorded in the `.stalx` at `dest`.

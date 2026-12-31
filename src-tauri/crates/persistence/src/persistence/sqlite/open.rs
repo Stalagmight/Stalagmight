@@ -20,8 +20,7 @@ pub(super) fn vet_readonly(path: &Path) -> Result<()> {
 
 fn check_untrusted_project(conn: &Connection) -> Result<()> {
     super::check_untrusted_schema(conn)?;
-    super::newer_schema::check_not_newer(conn)?;
-    Ok(())
+    super::newer_schema::check_not_newer(conn)
 }
 
 pub(super) fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result<()> {
@@ -31,8 +30,7 @@ pub(super) fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result
 
 fn check_project_schema(conn: &Connection) -> Result<()> {
     super::check_schema(conn)?;
-    super::newer_schema::check_not_newer(conn)?;
-    Ok(())
+    super::newer_schema::check_not_newer(conn)
 }
 
 impl Database {
@@ -317,6 +315,10 @@ impl Database {
     }
 
     pub(super) fn open_schema_probe(path: &Path) -> Result<Self> {
+        Self::open_probe(path, check_untrusted_project)
+    }
+
+    fn open_probe(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<Self> {
         let path = probe::existing_path(path)?;
         vet_readonly(&path)?;
         let mut conn = Connection::open_with_flags(
@@ -324,7 +326,7 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .context("Failed to open database read-only for metadata")?;
-        probe::Limits::default().run(&mut conn, super::check_untrusted_schema)?;
+        probe::Limits::default().run(&mut conn, check)?;
         Self::from_connection(conn, Some(&path))
     }
 
@@ -343,7 +345,7 @@ impl Database {
     pub fn check_not_newer_at(path: &Path) -> std::result::Result<(), super::NewerSchema> {
         super::newer_schema::check_header_not_newer(path)?;
         match Self::open_schema_probe(path) {
-            Ok(db) => super::newer_schema::check_not_newer(&db.conn),
+            Ok(_) => Ok(()),
             Err(error) => match error.downcast::<super::NewerSchema>() {
                 Ok(newer) => Err(newer),
                 Err(_) => Ok(()),
@@ -356,7 +358,7 @@ impl Database {
     /// for the recent projects list, including versions stored in the row.
     pub fn open_for_save_check(path: &Path) -> Result<Self> {
         super::newer_schema::check_header_not_newer(path)?;
-        let db = Self::open_schema_probe(path).map_err(|error| {
+        Self::open_schema_probe(path).map_err(|error| {
             // SQLite can report a read denial as a generic open failure.
             if let Err(access) = probe::open_regular(path, false) {
                 if access
@@ -367,9 +369,19 @@ impl Database {
                 }
             }
             error
-        })?;
-        super::newer_schema::check_not_newer(&db.conn)?;
-        Ok(db)
+        })
+    }
+
+    /// The caller holds the database slot lock through the entire read.
+    pub fn read_metadata_at<T>(
+        live: Option<&Self>,
+        path: &Path,
+        read: impl FnOnce(&Self) -> Result<T>,
+    ) -> Result<T> {
+        match live {
+            Some(db) if db.is_open_file(path)? => read(db),
+            _ => read(&Self::open_for_metadata(path)?),
+        }
     }
 
     /// Open a database for read-only metadata extraction only.
@@ -388,7 +400,7 @@ impl Database {
             anyhow::bail!("File does not exist: {}", path.display());
         }
         super::newer_schema::check_not_json(path)?;
-        Self::open_schema_probe(path)
+        Self::open_probe(path, super::check_untrusted_schema)
     }
 
     /// [`Self::open_for_metadata`] with WRITE access, for the one question a
@@ -409,8 +421,7 @@ impl Database {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .context("Failed to open database read-write for metadata")?;
-        probe::Limits::default().run(&mut conn, super::check_untrusted_schema)?;
-        super::newer_schema::check_not_newer(&conn)?;
+        probe::Limits::default().run(&mut conn, check_untrusted_project)?;
         Self::from_connection(conn, Some(&path))
     }
 
@@ -432,7 +443,6 @@ impl Database {
         super::newer_schema::check_header_not_newer(path)?;
 
         let db = Self::open_schema_probe(path)?;
-        super::newer_schema::check_not_newer(&db.conn)?;
         db.enable_foreign_keys()?;
 
         // Run quick integrity check before reading any data (SPEC 14.4)

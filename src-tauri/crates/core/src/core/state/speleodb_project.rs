@@ -373,7 +373,18 @@ impl AppState {
                 client::acquire_lock(&endpoint, &token, insecure_http, &project_id),
             )
         };
+        // An idempotent acquire can resume another session's mutex. Only
+        // release on retry when the pre-acquire holder proves it was fresh.
+        let acquired_by_us = !retry
+            || self
+                .speleodb_lock_holder_checked(&endpoint, &token, insecure_http, &project_id)
+                .is_ok_and(|holder| {
+                    !super::speleodb::lock_held_by_me(holder.as_deref(), Some(&email))
+                });
         let release = || {
+            if !acquired_by_us {
+                return;
+            }
             self.speleodb_release_best_effort(&super::speleodb_lock_release::LockReleaseParams {
                 endpoint: endpoint.clone(),
                 token: token.clone(),
@@ -804,42 +815,79 @@ mod tests {
         );
     }
 
-    fn advanced_project<const LOCKED: bool>(line: &str) -> (u16, String) {
-        if line.starts_with("POST /api/v2/projects/ ") {
-            return create_reply();
-        }
-        if line.contains("/acquire/") && !LOCKED {
-            return (400, r#"{"detail":"lock held"}"#.to_owned());
-        }
-        if line.contains("/revisions/") {
-            return (
+    fn advanced_project(locked: bool, inherited: bool) -> impl FnMut(&str) -> (u16, String) {
+        let mut held = inherited;
+        move |line| {
+            if line.starts_with("POST /api/v2/projects/ ") {
+                return create_reply();
+            }
+            if line.contains("/acquire/") {
+                if !locked {
+                    return (400, r#"{"detail":"lock held"}"#.to_owned());
+                }
+                held = true;
+            }
+            if line.contains("/revisions/") {
+                return (
+                    200,
+                    sdk_fixture(
+                        r#"{"commits":[{"id":"def4567","author_email":"other@example.com"}]}"#,
+                    ),
+                );
+            }
+            if !held || line.contains("/release/") {
+                return (200, create_reply().1);
+            }
+            (
                 200,
-                sdk_fixture(r#"{"commits":[{"id":"def4567","author_email":"other@example.com"}]}"#),
-            );
+                sdk_fixture(
+                    r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Published","permission":"ADMIN","active_mutex":{"user":"editor@example.com"}}"#,
+                ),
+            )
         }
-        if line.contains("/release/") {
-            return (200, create_reply().1);
-        }
-        (
-            200,
-            sdk_fixture(
-                r#"{"id":"11111111-1111-1111-1111-111111111111","name":"Published","permission":"ADMIN","active_mutex":{"user":"editor@example.com"}}"#,
-            ),
-        )
+    }
+
+    #[test]
+    fn retry_keeps_an_inherited_lock_after_upload() {
+        let _config = crate::test_helpers::isolated_config();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _root = TestCacheRoot::set(dir.path());
+        let source = dir.path().join("source.stalx");
+        let mut reply = advanced_project(true, true);
+        let (endpoint, seen) = speleodb_cached_tests::loopback(move |line| {
+            if line.contains("/revisions/") {
+                return (200, sdk_fixture(r#"{"commits":[]}"#));
+            }
+            reply(line)
+        });
+        let state = local_project(&source, &endpoint);
+        inject_into_next_staging(
+            "CREATE TRIGGER fault BEFORE INSERT ON speleo_link BEGIN SELECT RAISE(FAIL, 'link refused'); END;"
+        );
+        state
+            .speleodb_publish(publish_params())
+            .expect_err("failed staging");
+        state.speleodb_publish(publish_params()).expect("retry");
+        let requests = seen.lock().expect("requests");
+        assert!(
+            requests.iter().any(|line| line.contains("/upload/")),
+            "{requests:?}"
+        );
+        assert!(
+            !requests.iter().any(|line| line.contains("/release/")),
+            "{requests:?}"
+        );
     }
 
     #[test]
     fn retry_refuses_an_intervening_revision_with_or_without_the_lock() {
         let _config = crate::test_helpers::isolated_config();
-        for locked in [true, false] {
+        for (locked, inherited) in [(true, true), (true, false), (false, false)] {
             let dir = tempfile::tempdir().expect("tempdir");
             let _root = TestCacheRoot::set(dir.path());
             let source = dir.path().join("source.stalx");
-            let (endpoint, seen) = speleodb_cached_tests::loopback(if locked {
-                advanced_project::<true>
-            } else {
-                advanced_project::<false>
-            });
+            let (endpoint, seen) =
+                speleodb_cached_tests::loopback(advanced_project(locked, inherited));
             let state = local_project(&source, &endpoint);
             inject_into_next_staging(
                 "CREATE TRIGGER fault BEFORE INSERT ON speleo_link BEGIN SELECT RAISE(FAIL, 'link refused'); END;"
@@ -880,14 +928,14 @@ mod tests {
                     .iter()
                     .filter(|line| line.contains("/release/"))
                     .count(),
-                usize::from(locked)
+                usize::from(locked && !inherited)
             );
             assert_eq!(
                 requests
                     .iter()
                     .filter(|line| line.starts_with("POST "))
                     .count(),
-                2 + usize::from(locked),
+                2 + usize::from(locked && !inherited),
                 "{requests:?}"
             );
         }

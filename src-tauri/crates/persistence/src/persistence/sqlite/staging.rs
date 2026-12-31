@@ -65,20 +65,55 @@ fn apply_sharing_mode(
     }
 }
 
+const STAGING_PREFIX: &str = ".stalagmight-";
+const STAGING_SUFFIX: &str = ".tmp";
+
+fn staging_directory(destination: &Path) -> &Path {
+    destination
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
 impl Database {
+    /// A crash can strand a staging file. Leave recent files to concurrent saves.
+    pub fn sweep_stale_staging(destination: &Path) {
+        let directory = staging_directory(destination);
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return;
+        };
+        let Some(cutoff) =
+            std::time::SystemTime::now().checked_sub(std::time::Duration::from_hours(1))
+        else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if !name
+                .to_str()
+                .is_some_and(|s| s.starts_with(STAGING_PREFIX) && s.ends_with(STAGING_SUFFIX))
+                || Some(name.as_os_str()) == destination.file_name()
+            {
+                continue;
+            }
+            // DirEntry::metadata does not follow symlinks.
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_file() && meta.modified().is_ok_and(|mtime| mtime < cutoff) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
     /// Reserve a private staging file beside the destination. Keep the path
     /// alive until the database has been closed and the save installed.
     pub fn open_staging(destination: &Path) -> Result<(tempfile::TempPath, Self)> {
-        let directory = destination
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
+        let directory = staging_directory(destination);
         // SQLite's NOFOLLOW rejects symlinks in parent components too.
         #[cfg(unix)]
         let directory = directory.canonicalize()?;
         let path = tempfile::Builder::new()
-            .prefix(".stalagmight-")
-            .suffix(".tmp")
+            .prefix(STAGING_PREFIX)
+            .suffix(STAGING_SUFFIX)
             .tempfile_in(directory)?
             .into_temp_path();
         let conn = Connection::open_with_flags(
@@ -129,8 +164,8 @@ impl Database {
             Ok(_) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 let probe = tempfile::Builder::new()
-                    .prefix(".stalagmight-")
-                    .suffix(".tmp")
+                    .prefix(STAGING_PREFIX)
+                    .suffix(STAGING_SUFFIX)
                     .permissions(Permissions::from_mode(0o666))
                     .tempfile_in(staged.parent().context("missing staging directory")?)?;
                 probe.as_file().metadata()?.permissions().mode()

@@ -80,15 +80,32 @@ pub(super) fn stage_download(
 
 /// Re-read the destination under the project guard. A live or disconnected
 /// session can still describe a clean file that has since been replaced.
-pub(super) fn guard_disk_copy(project_id: &str, dest: &Path) -> Result<(), SpeleoDbError> {
+pub(super) fn guard_disk_copy(
+    project_id: &str,
+    dest: &Path,
+    mut live: Option<&mut Database>,
+) -> Result<(), SpeleoDbError> {
     use super::speleodb_local_state::{read_cached_link, CachedLink};
-    Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?;
+    let io = |error: std::io::Error| SpeleoDbError::Io(error.to_string());
+    if !dest.try_exists().map_err(io)? {
+        return Ok(());
+    }
     let refuse = |last_edit_at| SpeleoDbError::WouldDiscardLocalEdits {
         project_id: project_id.into(),
         local_path: dest.to_string_lossy().into_owned(),
         last_edit_at,
     };
-    match read_cached_link(dest) {
+    match live.as_deref_mut() {
+        Some(db) if db.is_open_file(dest).map_err(io)? => {
+            db.check_live_for_save().map_err(|error| {
+                error
+                    .downcast::<crate::persistence::NewerSchema>()
+                    .map_or_else(|_| refuse(None), SpeleoDbError::NewerSchema)
+            })?;
+        }
+        _ => Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?,
+    }
+    match read_cached_link(live.as_deref(), dest) {
         CachedLink::Unreadable => return Err(refuse(None)),
         CachedLink::Linked(link) if link.has_unpushed_edits => {
             return Err(refuse(link.last_edit_at));
@@ -137,21 +154,28 @@ impl AppState {
         if self.speleodb_session_generation() != generation || loading.is_some() {
             return Err(SpeleoDbError::SessionMoved);
         }
-        let replaces_open = project
-            .as_ref()
-            .and_then(|p| p.file_path.as_deref())
-            .is_some_and(|path| super::project_io::same_file(path, dest));
-        let view = preserved_display_settings(dest);
+        let mut database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let open_path = project.as_ref().and_then(|p| p.file_path.as_deref());
+        // A hard link can name the live inode without sharing its canonical path.
+        let live_inode = match database.as_ref().map(|db| db.is_open_file(dest)) {
+            Some(Ok(same)) => same,
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(SpeleoDbError::Io(e.to_string()))
+            }
+            _ => false,
+        };
+        let replaces_open =
+            live_inode || open_path.is_some_and(|path| super::project_io::same_file(path, dest));
+        let view = preserved_display_settings(database.as_ref(), dest);
         if policy == LocalEditsPolicy::Protect {
-            guard_disk_copy(project_id, dest)?;
+            guard_disk_copy(project_id, dest, database.as_mut())?;
         }
         // Windows needs the file handle closed before rename. Retain the in-memory
         // project and undo stack until rename succeeds, so failure needs no reload.
         if replaces_open {
-            let mut database = self
-                .database
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if policy == LocalEditsPolicy::Protect {
                 let mut link = database
                     .as_ref()
@@ -171,9 +195,10 @@ impl AppState {
             }
             database.take();
         }
+        drop(database);
         let reopen_original = || -> Result<(), SpeleoDbError> {
             if replaces_open {
-                let original_database = Database::open_existing(dest).map_err(|e| SpeleoDbError::Io(format!("cache replacement failed and its original database could not be reopened: {e}")))?;
+                let original_database = Database::open_existing(open_path.unwrap_or(dest)).map_err(|e| SpeleoDbError::Io(format!("cache replacement failed and its original database could not be reopened: {e}")))?;
                 *self
                     .database
                     .lock()

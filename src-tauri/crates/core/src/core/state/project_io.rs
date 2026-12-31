@@ -1712,16 +1712,16 @@ pub(super) fn install_save(
         staged
             .persist_noclobber(dest)
             .map_err(|error| error.error)?;
-        super::speleodb_cache_install::sync_cache_directory(dest);
-        return Ok(());
+    } else {
+        let sidecars = super::speleodb_sidecars::SetAsideSidecars::take(dest)?;
+        if let Err(error) = staged.persist(dest) {
+            sidecars.restore();
+            return Err(error.error.into());
+        }
+        sidecars.discard();
     }
-    let sidecars = super::speleodb_sidecars::SetAsideSidecars::take(dest)?;
-    if let Err(error) = staged.persist(dest) {
-        sidecars.restore();
-        return Err(error.error.into());
-    }
-    sidecars.discard();
     super::speleodb_cache_install::sync_cache_directory(dest);
+    Database::sweep_stale_staging(dest);
     Ok(())
 }
 

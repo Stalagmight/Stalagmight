@@ -1,6 +1,7 @@
 import { test, expect, type Page } from './fixtures/coverage';
 import { setupMockedPage, createProject, createSectionViaStore } from './helpers/app';
 import { setIpcOverrides, clearIpcOverrideKeys } from './helpers/ipcOverrides';
+import type { useProjectStore } from '../src/store/projectStore';
 
 /**
  * E2E for the autosave-failure banner (docs/notifications.md: a failing
@@ -63,6 +64,29 @@ test.describe('Autosave-failure banner', () => {
     await expect(banner).toContainText('Disk full');
     // Banner-class, not modal: no error dialog for a background failure.
     await expect(page.getByTestId('error-dialog')).toHaveCount(0);
+  });
+
+  test('the status bar explains a refused save after dismissing the banner', async ({ page }) => {
+    const reason = 'The project on disk has changed. Save As to keep your edits.';
+    await setIpcOverrides(page, {
+      save_project: { success: false, error: `SAVE_WOULD_LOSE_DATA: ${reason}` },
+    });
+    await page.evaluate(() => {
+      const { projectStore } = (window as unknown as {
+        __E2E_TEST__: { projectStore: typeof useProjectStore };
+      }).__E2E_TEST__;
+      const { config } = projectStore.getState();
+      if (!config) throw new Error('Expected the project configuration to be loaded');
+      projectStore.setState({
+        config: { ...config, general: { ...config.general, auto_save: true, auto_save_interval_seconds: 1 } },
+      });
+    });
+    await makeDirty(page);
+    await expect(page.getByTestId('autosave-banner')).toContainText(reason);
+    await page.getByTestId('autosave-dismiss-button').click();
+    await expect(page.getByTestId('autosave-banner')).toHaveCount(0);
+    await page.getByTestId('save-status').click();
+    await expect(page.getByTestId('error-dialog')).toContainText(reason);
   });
 
   test('Dismiss hides the banner until the next failing autosave', async ({ page }) => {

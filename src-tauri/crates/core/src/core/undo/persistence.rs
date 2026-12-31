@@ -16,7 +16,14 @@ fn contiguous_suffix(rows: Vec<SequencedRow>, stack: PersistStack) -> (Vec<Times
     let skip = rows
         .windows(2)
         .rposition(|pair| pair[0].0.checked_add(1) != Some(pair[1].0))
-        .map_or(0, |index| index + 1);
+        // A tie makes both snapshots ambiguous, including the newer one.
+        .map_or(0, |index| {
+            if rows[index].0 == rows[index + 1].0 {
+                index + 2
+            } else {
+                index + 1
+            }
+        });
     if skip > 0 {
         UndoStack::warn_truncated(stack, rows.len() - skip, rows.len());
     }

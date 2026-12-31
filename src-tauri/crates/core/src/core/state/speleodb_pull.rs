@@ -51,6 +51,7 @@ impl DownloadOptions {
 /// A connection failure is the only reason to open a cache instead of downloading.
 /// Never use cache availability to bypass access denial or invalid server content.
 fn offline_open_result(
+    state: &AppState,
     dest: &std::path::Path,
     endpoint: &str,
     project_id: &str,
@@ -65,8 +66,9 @@ fn offline_open_result(
     ) {
         return None;
     }
-    let db = crate::persistence::Database::open_for_metadata(dest).ok()?;
-    let link = db.load_speleo_link().ok()??;
+    let link = state
+        .with_metadata(dest, crate::persistence::Database::load_speleo_link)
+        .ok()??;
     if link.project_id != project_id || link.endpoint != endpoint {
         return None;
     }
@@ -122,12 +124,14 @@ fn name_other_owner(
 /// or a copy that cannot be read, is no fallback - the caller reports the original
 /// error.
 fn signed_out_open_result(
+    state: &AppState,
     dest: &std::path::Path,
     project_id: &str,
     reason: SpeleoReadOnlyOpen,
 ) -> Option<SpeleoOpenResult> {
-    let db = crate::persistence::Database::open_for_metadata(dest).ok()?;
-    let link = db.load_speleo_link().ok()??;
+    let link = state
+        .with_metadata(dest, crate::persistence::Database::load_speleo_link)
+        .ok()??;
     if link.project_id != project_id {
         return None;
     }
@@ -210,8 +214,13 @@ impl AppState {
         let (endpoint, token, email) = match self.speleodb_active_account() {
             Ok(account) => account,
             Err(SpeleoDbError::NotAuthenticated) if policy == LocalEditsPolicy::Protect => {
-                return signed_out_open_result(&dest, &project_id, SpeleoReadOnlyOpen::SignedOut)
-                    .ok_or_else(|| local_dto(SpeleoDbError::NotAuthenticated));
+                return signed_out_open_result(
+                    self,
+                    &dest,
+                    &project_id,
+                    SpeleoReadOnlyOpen::SignedOut,
+                )
+                .ok_or_else(|| local_dto(SpeleoDbError::NotAuthenticated));
             }
             Err(e) => return Err(local_dto(e)),
         };
@@ -286,7 +295,8 @@ impl AppState {
             Ok(native) => native,
             Err(error) => {
                 if policy == LocalEditsPolicy::Protect {
-                    if let Some(cached) = offline_open_result(&dest, &endpoint, &project_id, &error)
+                    if let Some(cached) =
+                        offline_open_result(self, &dest, &endpoint, &project_id, &error)
                     {
                         return Ok(other_accounts_work_read_only(
                             cached, &dest, &endpoint, &email,
@@ -359,7 +369,7 @@ impl AppState {
         {
             return None;
         }
-        signed_out_open_result(dest, project_id, SpeleoReadOnlyOpen::SessionExpired)
+        signed_out_open_result(self, dest, project_id, SpeleoReadOnlyOpen::SessionExpired)
     }
     pub(super) fn speleodb_fast_forward(
         &self,
@@ -441,10 +451,7 @@ impl AppState {
         {
             let db = crate::persistence::Database::open_existing(&staged)
                 .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-            restore_display_settings(
-                &db,
-                &super::speleodb_cache::preserved_display_settings(&dest),
-            );
+            restore_display_settings(&db, &self.preserved_display_settings(&dest));
         }
         super::speleodb_cache_install::sync_staged_file(&staged)?;
         let result = self
@@ -812,6 +819,8 @@ mod tests {
 
     #[test]
     fn offline_fallback_requires_connection_failure_and_matching_cache_identity() {
+        let _config = crate::test_helpers::isolated_config();
+        let state = AppState::new().expect("state");
         let dir = tempfile::tempdir().expect("temp");
         let dest = dir.path().join("project.stalx");
         let mut cached_link = link();
@@ -830,6 +839,7 @@ mod tests {
                 detail: "offline".into(),
             };
             let result = offline_open_result(
+                &state,
                 &dest,
                 &cached_link.endpoint,
                 &cached_link.project_id,
@@ -839,17 +849,23 @@ mod tests {
             assert_eq!(result.offline, Some(true));
             assert_eq!(result.has_unpushed_edits, Some(true));
             assert!(offline_open_result(
+                &state,
                 &dest,
                 "https://other.example",
                 &cached_link.project_id,
                 &error
             )
             .is_none());
-            assert!(
-                offline_open_result(&dest, &cached_link.endpoint, "another-project", &error)
-                    .is_none()
-            );
             assert!(offline_open_result(
+                &state,
+                &dest,
+                &cached_link.endpoint,
+                "another-project",
+                &error
+            )
+            .is_none());
+            assert!(offline_open_result(
+                &state,
                 &dir.path().join("missing.stalx"),
                 &cached_link.endpoint,
                 &cached_link.project_id,
@@ -887,6 +903,7 @@ mod tests {
         ];
         for error in errors {
             assert!(offline_open_result(
+                &state,
                 &dest,
                 &cached_link.endpoint,
                 &cached_link.project_id,
@@ -902,6 +919,7 @@ mod tests {
         );
         db.save_speleo_link(None).expect("unlink");
         assert!(offline_open_result(
+            &state,
             &dest,
             &cached_link.endpoint,
             &cached_link.project_id,
@@ -915,6 +933,8 @@ mod tests {
 
     #[test]
     fn an_offline_http_hostname_endpoint_opens_its_cached_copy() {
+        let _config = crate::test_helpers::isolated_config();
+        let state = AppState::new().expect("state");
         // sdk#6: an `http://` endpoint the transport policy allows behaves like
         // `https://` when it is offline. A hostname is outside the automatic HTTP
         // exceptions, so it is allowed only with the insecure-HTTP override; then a
@@ -940,7 +960,8 @@ mod tests {
             "{refused:?}"
         );
         assert!(
-            offline_open_result(&dest, endpoint, &cached_link.project_id, &refused).is_none(),
+            offline_open_result(&state, &dest, endpoint, &cached_link.project_id, &refused)
+                .is_none(),
             "a refused endpoint is not offline"
         );
 
@@ -956,7 +977,7 @@ mod tests {
             ),
             "an unresolvable http host must be an offline DNS failure, got {error:?}"
         );
-        let opened = offline_open_result(&dest, endpoint, &cached_link.project_id, &error)
+        let opened = offline_open_result(&state, &dest, endpoint, &cached_link.project_id, &error)
             .expect("the cached copy opens offline");
         assert_eq!(opened.offline, Some(true));
         assert_eq!(opened.local_path, dest.to_string_lossy());

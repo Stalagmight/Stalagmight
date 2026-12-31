@@ -12,6 +12,7 @@ type CompressedHistoryRow = (i64, Vec<u8>, Vec<u8>, Option<String>);
 type HistoryRow = (i64, String, String, Option<String>);
 
 const MAX_DECOMPRESS_THREADS: usize = 8;
+const LEGACY_TIMESTAMP: &str = "1970-01-01T00:00:00Z";
 
 fn rows_per_decompress_batch() -> usize {
     let available = std::thread::available_parallelism().map_or(2, usize::from);
@@ -134,7 +135,7 @@ fn replace_history(
         .iter()
         .find_map(|row| row.2.as_deref())
         .filter(|s| DateTime::parse_from_rfc3339(s).is_ok_and(|t| t < DateTime::UNIX_EPOCH))
-        .unwrap_or("1970-01-01T00:00:00Z");
+        .unwrap_or(LEGACY_TIMESTAMP);
     for (seq, (command, undo, timestamp)) in entries.iter().enumerate() {
         stamp = timestamp.as_deref().unwrap_or(stamp);
         insert.execute(params![
@@ -173,12 +174,13 @@ impl Database {
             )
             .optional()?
             .flatten();
-        raw.map(|stamp| {
-            DateTime::parse_from_rfc3339(&stamp)
-                .map(|parsed| parsed.with_timezone(&Utc))
-                .with_context(|| format!("invalid newest undo timestamp `{stamp}`"))
-        })
-        .transpose()
+        raw.filter(|stamp| stamp != LEGACY_TIMESTAMP)
+            .map(|stamp| {
+                DateTime::parse_from_rfc3339(&stamp)
+                    .map(|parsed| parsed.with_timezone(&Utc))
+                    .with_context(|| format!("invalid newest undo timestamp `{stamp}`"))
+            })
+            .transpose()
     }
 
     /// Save undo entry to database
@@ -212,7 +214,10 @@ impl Database {
         // Clamp HERE rather than trusting the caller: `max_rows` is config-derived on the
         // load paths (`undo_history_limit` is an unclamped `usize` in `config.toml`), so
         // the ceiling only binds a future caller if the loader applies it itself.
-        let limit = i64::try_from(max_rows.min(MAX_PERSISTED_HISTORY_ROWS)).unwrap_or(i64::MAX);
+        let limit = max_rows.min(MAX_PERSISTED_HISTORY_ROWS);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
 
         // [#473] The COMPRESSED bytes of this window are NOT bounded here, and an attempt
         // to bound them was reverted rather than repaired. Recording why, because the
@@ -245,17 +250,19 @@ impl Database {
             "SELECT sequence, command_json, undo_data_json, executed_at FROM {table} \
              ORDER BY sequence DESC LIMIT ?1"
         ))?;
-        let rows = stmt.query_map(params![limit], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, Vec<u8>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })?;
+        // Include the neighbor across the cutoff only for a tie, so restore
+        // sees the ambiguity even when the depth limit splits the pair.
+        let mut rows = stmt.query(params![i64::try_from(limit + 1)?])?;
         let mut raw: Vec<CompressedHistoryRow> = Vec::new();
-        for row in rows {
-            raw.push(row?);
+        while let Some(row) = rows.next()? {
+            let sequence = row.get::<_, i64>(0)?;
+            if raw.len() == limit && raw.last().is_some_and(|last| last.0 != sequence) {
+                break;
+            }
+            let stamp = row
+                .get::<_, Option<String>>(3)?
+                .filter(|s| s != LEGACY_TIMESTAMP);
+            raw.push((sequence, row.get(1)?, row.get(2)?, stamp));
         }
         raw.reverse();
         Ok(raw)
@@ -367,8 +374,8 @@ impl Database {
     /// costs no history - and stops a table with a million rows in it from being
     /// gunzipped into memory first.
     ///
-    /// The restore checks adjacent sequence numbers within the window, so the
-    /// first row may have any sequence number.
+    /// The window includes one extra row if a tie straddles the cutoff.
+    /// Restore discards the entire ambiguous sequence.
     /// [#473] NOT for production use - see [`Self::load_undo_stack`]. Production opens use
     /// [`Self::load_undo_stack_with_timestamps_within`] and share the open's budget.
     pub fn load_undo_stack_with_timestamps_capped(

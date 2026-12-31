@@ -279,11 +279,14 @@ The frontend calls `refreshProjectState()` after a save ONLY when the project en
 Each save exclusively creates a hidden `.stalagmight-*.tmp` beside its destination.
 Overlapping writes have separate staging files. The backup list matches the project
 name, so it excludes unfinished staging files. Saves leave legacy `.stalx.tmp` files
-and their journals alone.
+and their journals alone. After a successful install, the app tries to remove
+regular `.stalagmight-*.tmp` files in that directory last modified over an hour ago.
 
 The staging connection uses `journal_mode = OFF` and `synchronous = OFF` in a single
 transaction. Any write failure discards that file. A successful write commits,
-closes and syncs the file before the rename. A failed sync aborts the save.
+closes and syncs the file before the rename. If the filesystem does not support a
+full sync, the app tries a data-only sync. If both are unsupported, it logs a
+warning and continues. Other sync errors abort the save.
 
 Before replacing the destination, the save sets aside its SQLite `-journal`,
 `-wal` and `-shm` files. A failed rename restores them. After a successful

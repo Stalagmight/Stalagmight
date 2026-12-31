@@ -39,6 +39,7 @@ import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon, ChevronUpIcon } fro
 import { usePanelReveal } from './usePanelReveal';
 import { Dock, BAR } from './Dock';
 import { inProjectImportFilters } from '../../utils/fileDialogs';
+import { saveOpenProjectLocally } from '../../utils/saveOpenProjectLocally';
 import { pickAndRoute } from '../../utils/openOrImport';
 import { useProjectMenuItems } from './useProjectMenuItems';
 import { setSource, withTrackingSuppressed, withPersistSuppressed, setProjectActionSource } from '../../utils/telemetry';
@@ -937,7 +938,7 @@ export default function SingleSystemView() {
           status={autoSave.status}
           countdown={autoSave.countdown}
           isDirty={isDirty}
-          onSave={() => void useProjectStore.getState().saveProject()}
+          onSave={() => void saveOpenProjectLocally()}
         />
       </footer>
     </div>
@@ -984,8 +985,7 @@ function SaveStatus({
       break;
   }
 
-  // On a failed save, the status doubles as a retry - clicking it runs the same
-  // save as the burger-menu Save button.
+  // Keep the local retry reachable after the autosave banner is dismissed.
   if (status === 'error') {
     return (
       <button

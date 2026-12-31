@@ -54,9 +54,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::speleodb_local_state::{
-    cache_path_in, cache_root, is_the_cached_copy, read_cached_link, CachedLink,
-};
+use super::speleodb_local_state::{cache_path_in, cache_root, is_the_cached_copy, CachedLink};
 use super::AppState;
 use crate::core::{CommandResult, ValidationWarning, WarningSeverity};
 use crate::speleodb::auth::normalize_endpoint;
@@ -280,8 +278,8 @@ fn cache_dir_is_foreign(root: &Path, project_id: &str) -> bool {
 }
 
 /// The endpoint the copy at `copy` links to, `None` when it cannot be read.
-fn copy_link_endpoint(copy: &Path) -> Option<String> {
-    match read_cached_link(copy) {
+fn copy_link_endpoint(state: &AppState, copy: &Path) -> Option<String> {
+    match state.read_cached_link(copy) {
         CachedLink::Linked(link) => Some(link.endpoint),
         CachedLink::NotManaged | CachedLink::Unreadable => None,
     }
@@ -361,7 +359,8 @@ impl AppState {
                 let live = live
                     .as_ref()
                     .filter(|link| is_open && link.project_id == id);
-                let (name, endpoint, dirty, state_unknown) = match (read_cached_link(&path), live) {
+                let cached = self.read_cached_link(&path);
+                let (name, endpoint, dirty, state_unknown) = match (cached, live) {
                     (CachedLink::NotManaged, _) => return None,
                     (CachedLink::Linked(link), live) => (
                         link.project_name,
@@ -445,7 +444,7 @@ impl AppState {
         let session = account
             .as_ref()
             .map(|(endpoint, email)| (endpoint.as_str(), email.as_str()));
-        if !copy_ownership(session, &path, copy_link_endpoint(&path).as_deref()).listed() {
+        if !copy_ownership(session, &path, copy_link_endpoint(self, &path).as_deref()).listed() {
             return CommandResult::failure(OTHER_ACCOUNTS_REMOVAL_REFUSAL.to_owned());
         }
         match self.cached_copy_removal(root, project_id, discard_unpushed) {
@@ -535,7 +534,7 @@ impl AppState {
         let mut server = ServerReach::default();
         for id in cached_ids(root) {
             let path = cache_path_in(root, &id);
-            let link_endpoint = copy_link_endpoint(&path);
+            let link_endpoint = copy_link_endpoint(self, &path);
             if !copy_ownership(session, &path, link_endpoint.as_deref()).listed() {
                 other_accounts += 1;
                 continue;
@@ -706,7 +705,7 @@ impl AppState {
         }
         // Unlinked, the file is the user's own project now (see the module doc).
         // An absent file reads as `NotManaged` too, and there nothing is at risk.
-        if matches!(read_cached_link(&path), CachedLink::NotManaged)
+        if matches!(self.read_cached_link(&path), CachedLink::NotManaged)
             && path.try_exists().unwrap_or(true)
         {
             return Removal::Unlinked;
@@ -752,7 +751,7 @@ impl AppState {
         let ownership = copy_ownership(
             Some((endpoint.as_str(), email.as_str())),
             copy,
-            copy_link_endpoint(copy).as_deref(),
+            copy_link_endpoint(self, copy).as_deref(),
         );
         matches!(
             ownership,
@@ -872,14 +871,14 @@ impl AppState {
             return Some(CommandResult::failure(NOT_A_CACHE_DIR_REFUSAL.to_owned()));
         }
         let path = cache_path_in(root, project_id);
-        let trash_name = cached_copy_trash_name(&path);
+        let trash_name = cached_copy_trash_name(self, &path);
         self.delete_project_unless_open(path, trash_name.as_deref())
     }
 }
 
 /// The project name of the copy at `copy`: its link, else its owner record.
-pub(super) fn cached_copy_name(copy: &Path) -> Option<String> {
-    match read_cached_link(copy) {
+pub(super) fn cached_copy_name(state: &AppState, copy: &Path) -> Option<String> {
+    match state.read_cached_link(copy) {
         CachedLink::Linked(link) => Some(link.project_name),
         CachedLink::NotManaged | CachedLink::Unreadable => {
             read_owner_for(copy).map(|owner| owner.project_name)
@@ -890,8 +889,10 @@ pub(super) fn cached_copy_name(copy: &Path) -> Option<String> {
 /// The name the cached copy at `copy` goes to the trash under ([`trash_file_name`]
 /// of [`cached_copy_name`]). Every removal of a managed copy uses it: Home's
 /// "Remove local copy", the purge, the exit prompt's and sign-out's Discard.
-pub(super) fn cached_copy_trash_name(copy: &Path) -> Option<String> {
-    cached_copy_name(copy).as_deref().and_then(trash_file_name)
+pub(super) fn cached_copy_trash_name(state: &AppState, copy: &Path) -> Option<String> {
+    cached_copy_name(state, copy)
+        .as_deref()
+        .and_then(trash_file_name)
 }
 
 /// The file name a removed copy is trashed under: the project's name made safe on

@@ -2591,7 +2591,7 @@ pub fn create_section(state: &mut State, cmd: CreateSectionCommand) -> Result<Se
 ### 17.1 Project File (`.stalx`)
 
 A project is a single SQLite database carrying the `.stalx` extension. Saving
-writes a fresh `<name>.stalx.tmp` and atomically renames it over the target, so an
+writes a fresh `.stalagmight-*.tmp` and atomically renames it over the target, so an
 interrupted save never leaves a half-written project - see [saving.md](saving.md).
 
 The schema is versioned (`SCHEMA_VERSION` in

@@ -71,20 +71,17 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
 /// that is there but cannot be read counts as armed.
 pub(super) fn has_hot_journal(db: &Path) -> bool {
     let path = sidecar_path(db, "-journal");
-    match path.symlink_metadata() {
-        Ok(meta) if !meta.is_file() => return true,
-        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
-        Ok(_) => {}
-    }
     let mut header = [0u8; JOURNAL_MAGIC.len()];
-    match std::fs::File::open(path) {
+    match crate::persistence::open_sqlite_sidecar(&path) {
         Ok(mut journal) => match journal.read_exact(&mut header) {
             Ok(()) => header == JOURNAL_MAGIC,
             // Shorter than a header: nothing was ever armed in it.
             Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => false,
             Err(_) => true,
         },
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        Err(e) => e
+            .downcast_ref::<std::io::Error>()
+            .is_none_or(|error| error.kind() != std::io::ErrorKind::NotFound),
     }
 }
 

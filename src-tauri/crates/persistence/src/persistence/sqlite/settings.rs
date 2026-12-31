@@ -7,6 +7,21 @@ use super::schema_guard::declares_virtual_table;
 use super::{format_blob_placeholder, Database, RawTableData, MAX_RAW_PAGE_ROWS};
 
 impl Database {
+    /// Keep the identity check and deletion in the same SQLite transaction so a
+    /// concurrent revision cannot slip between the read and the write.
+    pub fn remove_speleo_link_if(
+        &self,
+        matches: impl FnOnce(Option<&crate::models::SpeleoLink>) -> bool,
+    ) -> Result<bool> {
+        self.in_transaction(|_| {
+            if !matches(self.load_speleo_link()?.as_ref()) {
+                return Ok(false);
+            }
+            self.save_speleo_link(None)?;
+            Ok(true)
+        })
+    }
+
     /// Upsert or clear the SpeleoDB hand-off link (`speleo_link`, schema v9)
     /// without rewriting the whole project. `Some(link)` upserts the
     /// single row id=1; `None` deletes it. `base_commit_sha` binds as

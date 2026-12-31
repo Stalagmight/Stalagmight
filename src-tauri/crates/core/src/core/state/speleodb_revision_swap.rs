@@ -21,9 +21,7 @@
 use std::path::Path;
 
 use super::speleodb::local_dto;
-use super::speleodb_cache::{
-    preserved_display_settings, restore_display_settings, InheritedUndo, LocalEditsPolicy,
-};
+use super::speleodb_cache::{restore_display_settings, InheritedUndo, LocalEditsPolicy};
 use super::speleodb_cache_install::{stage_download, sync_staged_file};
 use super::AppState;
 use crate::models::SpeleoLink;
@@ -97,7 +95,7 @@ impl AppState {
         {
             let db = Database::open_existing(&staged)
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
-            restore_display_settings(&db, &preserved_display_settings(dest));
+            restore_display_settings(&db, &self.preserved_display_settings(dest));
         }
         sync_staged_file(&staged).map_err(local_dto)?;
         let result = self.open_project_download(

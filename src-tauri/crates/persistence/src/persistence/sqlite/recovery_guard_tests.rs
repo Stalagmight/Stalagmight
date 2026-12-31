@@ -541,31 +541,61 @@ fn live_identity_handles_non_utf8_names_and_replacement() {
 }
 
 #[test]
-fn standalone_wal_refusal_leaves_no_project_sidecars() {
-    for sql in [
-        "CREATE VIEW hostile AS SELECT 1",
-        "PRAGMA user_version=0; UPDATE project SET schema_version=999",
+fn legacy_schema_version_is_read_under_the_value_limit() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    run(
+        &path,
+        "PRAGMA user_version=0; UPDATE project SET schema_version=zeroblob(16777217)",
+    );
+    for open in [
+        Database::open_for_save_check,
+        Database::open_readonly,
+        Database::open_for_recovery,
+        Database::open_for_metadata_recovering,
+        Database::open_existing,
     ] {
-        let dir = TempDir::new().unwrap();
-        let path = project_file(&dir);
-        run(&path, "PRAGMA journal_mode=WAL");
-        run(&path, sql);
-        let before = std::fs::read(&path).unwrap();
-        assert_eq!(before[18..20], [2, 2]);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        for open in [
-            Database::open_for_metadata,
-            Database::open_readonly,
-            Database::open_existing,
-            Database::open,
+        let error = open(&path).err().unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(rusqlite::Error::sqlite_error_code),
+            Some(rusqlite::ErrorCode::TooBig),
+            "{error:#}"
+        );
+    }
+}
+
+#[test]
+fn standalone_wal_refusal_leaves_no_project_sidecars() {
+    for versions in [[2, 2], [1, 2], [2, 1]] {
+        for sql in [
+            "CREATE VIEW hostile AS SELECT 1",
+            "PRAGMA user_version=0; UPDATE project SET schema_version=999",
         ] {
-            let error = open(&path).err().unwrap();
-            assert!(
-                error.is::<RefusedSchemaObject>() || error.is::<super::NewerSchema>(),
-                "{error:#}"
-            );
+            let dir = TempDir::new().unwrap();
+            let path = project_file(&dir);
+            run(&path, "PRAGMA journal_mode=WAL");
+            run(&path, sql);
+            let mut before = std::fs::read(&path).unwrap();
+            assert_eq!(before[18..20], [2, 2]);
+            before[18..20].copy_from_slice(&versions);
+            std::fs::write(&path, &before).unwrap();
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-            assert_eq!(std::fs::read(&path).unwrap(), before);
+            for open in [
+                Database::open_for_metadata,
+                Database::open_readonly,
+                Database::open_existing,
+                Database::open,
+            ] {
+                let error = open(&path).err().unwrap();
+                assert!(
+                    error.is::<RefusedSchemaObject>() || error.is::<super::NewerSchema>(),
+                    "{error:#}"
+                );
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+            }
         }
     }
 }

@@ -946,25 +946,29 @@ mod tests {
 
     #[test]
     fn standalone_wal_refusal_leaves_no_plan_sidecars() {
-        for sql in ["CREATE VIEW hostile AS SELECT 1", "PRAGMA user_version=2"] {
-            let dir = tempfile::TempDir::new().unwrap();
-            let (path, _) = plan_file(&dir, 1);
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch("PRAGMA journal_mode=WAL").unwrap();
-            conn.execute_batch(sql).unwrap();
-            drop(conn);
-            let before = std::fs::read(&path).unwrap();
-            assert_eq!(before[18..20], [2, 2]);
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-            for (name, result) in every_open(&path) {
-                let error = result.unwrap_err();
-                assert!(
-                    error.is::<RefusedSchemaObject>() || error.is::<NewerSchema>(),
-                    "{name}: {error:#}"
-                );
+        for versions in [[2, 2], [1, 2], [2, 1]] {
+            for sql in ["CREATE VIEW hostile AS SELECT 1", "PRAGMA user_version=2"] {
+                let dir = tempfile::TempDir::new().unwrap();
+                let (path, _) = plan_file(&dir, 1);
+                let conn = Connection::open(&path).unwrap();
+                conn.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+                conn.execute_batch(sql).unwrap();
+                drop(conn);
+                let mut before = std::fs::read(&path).unwrap();
+                assert_eq!(before[18..20], [2, 2]);
+                before[18..20].copy_from_slice(&versions);
+                std::fs::write(&path, &before).unwrap();
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+                for (name, result) in every_open(&path) {
+                    let error = result.unwrap_err();
+                    assert!(
+                        error.is::<RefusedSchemaObject>() || error.is::<NewerSchema>(),
+                        "{name}: {error:#}"
+                    );
+                }
+                assert_eq!(std::fs::read(&path).unwrap(), before);
+                assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
             }
-            assert_eq!(std::fs::read(&path).unwrap(), before);
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
         }
     }
 

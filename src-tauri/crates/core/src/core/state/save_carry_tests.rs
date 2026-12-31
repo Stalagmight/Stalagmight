@@ -687,6 +687,43 @@ fn a_server_name_fold_keeps_ignored_warnings() {
     assert_still_carried(&path);
 }
 
+#[test]
+fn only_successful_saves_sweep_old_regular_staging_files() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let state = open(&linked_file(&dir));
+    let old = dir.path().join(".stalagmight-old.tmp");
+    let fresh = dir.path().join(".stalagmight-fresh.tmp");
+    let legacy = dir.path().join("cave.stalx.tmp");
+    let folder = dir.path().join(".stalagmight-dir.tmp");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(&fresh, "in use").unwrap();
+    let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(7201);
+    for path in [&old, &legacy] {
+        std::fs::File::create(path)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+    }
+    #[cfg(unix)]
+    let alias = dir.path().join(".stalagmight-link.tmp");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&legacy, &alias).unwrap();
+
+    inject_into_next_staging(
+        "CREATE TRIGGER fault BEFORE INSERT ON project BEGIN SELECT RAISE(FAIL, 'refused'); END;",
+    );
+    assert!(!state.save_project(None).success);
+    assert!(old.exists());
+    assert!(state.save_project(None).success);
+    assert!(!old.exists());
+    assert_eq!(std::fs::read_to_string(fresh).unwrap(), "in use");
+    assert!(legacy.exists());
+    assert!(folder.is_dir());
+    #[cfg(unix)]
+    assert!(alias.is_symlink());
+}
+
 #[cfg(unix)]
 #[test]
 fn a_dangling_legacy_temp_symlink_is_neither_followed_nor_deleted() {
@@ -1327,6 +1364,56 @@ fn disconnected_history_steps_preserve_unwind_and_require_push_confirmation() {
 }
 
 #[test]
+fn detaching_cannot_remove_another_revisions_link() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    let state = open(&path);
+    alter(&path, "UPDATE speleo_link SET base_commit_sha='def456'");
+    let before = std::fs::read(&path).unwrap();
+    let copy = dir.path().join("rescue.stalx");
+    assert_detached(&state.save_project(Some(copy.clone())), &copy);
+    assert!(state.speleodb_unlink().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        state.bound_link().unwrap().base_commit_sha,
+        link().base_commit_sha
+    );
+    assert_eq!(
+        state
+            .speleodb_open_link()
+            .unwrap()
+            .base_commit_sha
+            .as_deref(),
+        Some("def456")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unlink_refuses_a_replaced_inode_even_when_the_old_handle_still_matches() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    let state = open(&path);
+    let replacement = dir.path().join("replacement.stalx");
+    std::fs::copy(&path, &replacement).unwrap();
+    alter(
+        &replacement,
+        "UPDATE speleo_link SET base_commit_sha='def456'",
+    );
+    let before = std::fs::read(&replacement).unwrap();
+    std::fs::rename(replacement, &path).unwrap();
+    assert!(state.speleodb_unlink().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        state.speleodb_open_link().unwrap().base_commit_sha,
+        link().base_commit_sha
+    );
+}
+
+#[test]
 fn disconnected_recovery_refuses_a_replacement_with_a_new_base() {
     let _config = crate::test_helpers::isolated_config();
     let dir = TempDir::new().unwrap();
@@ -1529,7 +1616,15 @@ fn legacy_undo_prefix_remains_readable_after_edit_save_and_reopen() {
     }
     let state = open(&path);
     assert!(!state.history_discarded());
-    assert_eq!(state.undo_stack.lock().unwrap().len(), 4);
+    let rows = state
+        .undo_stack
+        .lock()
+        .unwrap()
+        .rows_to_persist(crate::core::PersistStack::Undo, None);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0].2, None);
+    assert_eq!(rows[1].2, None);
+    assert!(rows[2].2.is_some());
     for expected in [Some("Stamped"), Some("Second"), Some("First"), None] {
         assert!(state.undo().success);
         assert_eq!(
@@ -1727,13 +1822,40 @@ fn save_probes_leave_sqlite_process_locks_intact() {
     }
     let _config = crate::test_helpers::isolated_config();
     let dir = TempDir::new().unwrap();
-    let path = linked_file(&dir);
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
     let state = open(&path);
     // Keep the original inode addressable after the staged replacement.
     let original = dir.path().join("original.stalx");
     std::fs::hard_link(&path, &original).unwrap();
     let writer = rusqlite::Connection::open(&path).unwrap();
+    state.recent_projects.lock().unwrap().push(original.clone());
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert!(state
+        .get_recent_projects()
+        .iter()
+        .any(|entry| entry.file_path == original));
+    let id = link().project_id;
+    for ids in [None, Some(vec![id.clone()])] {
+        assert!(state.speleodb_local_project_states(ids)[&id].has_unpushed_edits);
+    }
+    assert!(
+        state
+            .local_copy_state(&id, &path)
+            .unwrap()
+            .has_unpushed_edits
+    );
+    assert_eq!(state.speleodb_cached_projects().len(), 1);
+    state.preserved_display_settings(&path);
+    assert!(state
+        .speleodb_project_access_at(path.display().to_string(), true)
+        .unwrap()
+        .is_some());
+    let _ = state.foreign_link(&path);
+    {
+        let mut db = state.database.lock().unwrap();
+        assert!(super::speleodb_cache_install::guard_disk_copy(&id, &path, db.as_mut()).is_err());
+    }
     let saved = state.save_project(None);
     assert!(saved.success, "{:?}", saved.error);
     let output = std::process::Command::new(std::env::current_exe().unwrap())

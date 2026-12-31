@@ -127,41 +127,24 @@ export async function saveProjectAs(opts?: {
 }
 
 /**
- * Detach the open SpeleoDB project from SpeleoDB, keeping the user's work as a
- * plain unmanaged `.stalx` at a path they pick (#204 - the shared action behind
- * the no-permission prompt (10) and the divergence "keep my copy" path (11)).
- *
- * Order is the data-safety argument:
- *
- * 1. Save first. On a linked project an explicit destination writes a detached
- *    UNLINKED copy (`unlinked_copy_path`; the session stays on the managed
- *    file). The copy carries the survey data, settings and undo history - the
- *    user's work is durable at `finalPath` before anything is given up. If the
- *    dialog is cancelled or the save fails, NOTHING has changed.
- * 2. Only then `speleodb_unlink`: the ABANDONING lock release + gate reset for
- *    the open (managed) project. Its link-row delete lands on the cache copy,
- *    which is the right end state - an abandoned cache file is plain debris the
- *    next pull replaces, instead of a linked-and-dirty leftover that nags the
- *    next Open-from-SpeleoDB.
- * 3. Load the copy, so the session actually lands on the file the user chose
- *    (the save no longer relocates it there).
- *
- * Returns true once converted; the caller keys only on the boolean.
+ * Save the detached copy before abandoning a managed project. A rescue
+ * copy can outlive a changed source, so only a normal detach may unlink it.
  */
 export async function convertToUnmanagedStalx(): Promise<boolean> {
   const { openDialog } = useUIStore.getState();
-  let finalPath: string;
-  let wroteDetachedCopy: boolean;
+  let copyPath: string | null | undefined;
+  let rescue: boolean;
   try {
     const selected = await saveDialog({ filters: projectSaveFilters() });
     if (!selected) return false;
-    finalPath = ensureExtension(selected, PROJECT_EXTENSION);
+    const finalPath = ensureExtension(selected, PROJECT_EXTENSION);
     const result = await useProjectStore.getState().saveProject(finalPath);
     if (!result || !result.success) {
       surfaceSaveFailure(result?.error ?? null, openDialog);
       return false;
     }
-    wroteDetachedCopy = Boolean(result.unlinked_copy_path);
+    copyPath = result.unlinked_copy_path;
+    rescue = result.warnings?.some((warning) => warning.code === 'DETACHED_COPY') ?? false;
   } catch (e) {
     surfaceSaveFailure(getErrorMessage(e, 'Failed to save a local copy'), openDialog, {
       skipIntegrityRouting: true,
@@ -169,19 +152,21 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
     return false;
   }
 
-  // The project turned out not to be linked: the save was an ordinary Save As
-  // that already relocated the session to finalPath, and there is nothing to
-  // detach. Degenerate, but keep the old contract for it.
-  if (!wroteDetachedCopy) {
+  // An ordinary Save As already moved the local session to the selected file.
+  if (!copyPath) {
     await useSpeleoStore.getState().refreshLinkStatus();
     return true;
   }
 
-  // The copy is safe on disk - now drop the SpeleoDB link and re-seed the shell as
-  // a plain local project (link_status returns is_remote:false → link cleared). The
-  // unlink can still reject (e.g. a poisoned database lock); guard it so it can't
-  // escape as an unhandled rejection that leaves the dialog open while the project is
-  // silently still SpeleoDB-linked though the user was told it converted (fix 6).
+  if (rescue) {
+    // The source may belong to a different revision. A failed lock release
+    // must still let the user reach the copy they just saved.
+    await invokeIpc('speleodb_settle_open_lock', { releaseLock: true }).catch(() => undefined);
+    const loaded = await useProjectStore.getState().loadProject(copyPath);
+    return loaded.success;
+  }
+
+  // Keep the managed session visible if the source changed after the copy was written.
   try {
     await invokeIpc('speleodb_unlink');
   } catch (e) {
@@ -196,6 +181,6 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
   // Land the session on the file the user chose. A failed load surfaces its own
   // error through loadProject; the conversion itself already happened, so still
   // report success (the copy exists and the project is detached).
-  await useProjectStore.getState().loadProject(finalPath);
+  await useProjectStore.getState().loadProject(copyPath);
   return true;
 }

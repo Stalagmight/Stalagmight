@@ -556,6 +556,7 @@ mod live_scan;
 mod newer_schema;
 mod open;
 pub(crate) mod probe;
+pub use probe::open_sqlite_sidecar;
 mod read;
 mod repair;
 mod schema;

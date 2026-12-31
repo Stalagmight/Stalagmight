@@ -103,8 +103,12 @@ pub(super) enum LinkedSpelling {
 ///   Only the FINAL component is treated this way. A symlinked parent DIRECTORY
 ///   is harmless and stays as spelled, because the rename resolves through it
 ///   into the real directory and lands on the real entry.
-pub(super) fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpelling {
-    let Some(link) = link_row_of(path) else {
+pub(super) fn foreign_link_in(
+    root: Option<&Path>,
+    path: &Path,
+    live: Option<&Database>,
+) -> LinkedSpelling {
+    let Some(link) = link_row_of(path, live) else {
         return LinkedSpelling::AsSpelled;
     };
     let valid_id = super::speleodb::validate_project_id(&link.project_id).is_ok();
@@ -158,7 +162,12 @@ pub(super) fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpellin
 /// could (see [`foreign_link_in`]'s degradation list). Both handles are dropped
 /// before returning, which matters on Windows: SQLite holds the file without
 /// `FILE_SHARE_DELETE` and the real open follows immediately.
-fn link_row_of(path: &Path) -> Option<crate::models::SpeleoLink> {
+fn link_row_of(path: &Path, live: Option<&Database>) -> Option<crate::models::SpeleoLink> {
+    if let Some(db) = live {
+        if db.is_open_file(path).ok()? {
+            return db.load_speleo_link().ok().flatten();
+        }
+    }
     match Database::open_for_metadata(path).and_then(|db| db.load_speleo_link()) {
         Ok(link) => link,
         Err(read_only_error) => Database::open_for_metadata_recovering(path)
@@ -198,7 +207,15 @@ impl AppState {
     /// [`LinkedSpelling`]: the open is refused, redirected to the canonical
     /// cache path, or left alone.
     pub(super) fn foreign_link(&self, path: &Path) -> LinkedSpelling {
-        foreign_link_in(super::speleodb_local_state::cache_root().as_deref(), path)
+        let database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        foreign_link_in(
+            super::speleodb_local_state::cache_root().as_deref(),
+            path,
+            database.as_ref(),
+        )
     }
 
     /// Turn the foreign managed copy at `path` into a plain unmanaged project by
@@ -351,6 +368,10 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::models::{Project, SpeleoLink};
+
+    fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpelling {
+        super::foreign_link_in(root, path, None)
+    }
 
     const ID: &str = "11111111-1111-1111-1111-111111111111";
     const OTHER_ID: &str = "22222222-2222-2222-2222-222222222222";

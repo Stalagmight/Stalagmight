@@ -272,9 +272,15 @@ fn a_removed_copy_is_trashed_under_its_project_name() {
 
     let temp = tempfile::tempdir().expect("temp");
     let path = seed(temp.path(), MINE, SERVER, false);
-    assert_eq!(cached_copy_name(&path).as_deref(), Some("Remote 1111"));
+    let state = signed_out();
     assert_eq!(
-        cached_copy_name(&path).as_deref().and_then(trash_file_name),
+        cached_copy_name(&state, &path).as_deref(),
+        Some("Remote 1111")
+    );
+    assert_eq!(
+        cached_copy_name(&state, &path)
+            .as_deref()
+            .and_then(trash_file_name),
         Some("Remote 1111.stalx".to_owned())
     );
 
@@ -484,7 +490,9 @@ fn signed_out_discard_never_falls_back_to_the_copy() {
 
 /// A loopback SpeleoDB answering every request with `reply(request_line)`, and
 /// recording the request lines.
-pub(super) fn loopback(reply: fn(&str) -> (u16, String)) -> (String, Arc<Mutex<Vec<String>>>) {
+pub(super) fn loopback(
+    mut reply: impl FnMut(&str) -> (u16, String) + Send + 'static,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("addr").port();
     let seen = Arc::new(Mutex::new(Vec::new()));

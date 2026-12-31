@@ -164,12 +164,12 @@ pub fn display_file_name(path: &Path) -> String {
 ///
 /// Run only after [`super::check_schema`]: it reads `pragma_table_info`, which a
 /// hostile file could otherwise shadow.
-pub(super) fn file_schema_version(conn: &Connection) -> i32 {
+pub(super) fn file_schema_version(conn: &Connection) -> rusqlite::Result<i32> {
     let stamped: i32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap_or(0);
     if stamped != 0 {
-        return stamped;
+        return Ok(stamped);
     }
     let has_column = conn
         .query_row(
@@ -179,7 +179,7 @@ pub(super) fn file_schema_version(conn: &Connection) -> i32 {
         )
         .is_ok_and(|count| count > 0);
     if !has_column {
-        return 0;
+        return Ok(0);
     }
     // Read loosely: the column may hold any storage type in a damaged file.
     conn.query_row("SELECT schema_version FROM project LIMIT 1", [], |row| {
@@ -190,20 +190,25 @@ pub(super) fn file_schema_version(conn: &Connection) -> i32 {
             _ => 0,
         })
     })
-    .unwrap_or(0)
+    .or_else(|error| match error.sqlite_error_code() {
+        // Resource limits must stop the open before an unrestricted migration.
+        Some(rusqlite::ErrorCode::TooBig | rusqlite::ErrorCode::OperationInterrupted) => Err(error),
+        _ => Ok(0),
+    })
 }
 
 /// Refuse `conn`'s file if a newer schema than [`SCHEMA_VERSION`] wrote it.
 /// Call it right after [`super::check_schema`] on every project open of an
 /// existing file, before anything writes to or validates it.
-pub(super) fn check_not_newer(conn: &Connection) -> Result<(), NewerSchema> {
-    let found = file_schema_version(conn);
+pub(super) fn check_not_newer(conn: &Connection) -> anyhow::Result<()> {
+    let found = file_schema_version(conn)?;
     if found > SCHEMA_VERSION {
         return Err(NewerSchema {
             file: file_name_of(conn),
             found,
             supported: SCHEMA_VERSION,
-        });
+        }
+        .into());
     }
     Ok(())
 }

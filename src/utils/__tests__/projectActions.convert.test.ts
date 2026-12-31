@@ -23,19 +23,6 @@ import { useProjectStore } from '../../store/projectStore';
 import { useSpeleoStore } from '../../store/speleoStore';
 import { useUIStore } from '../../store/uiStore';
 
-/**
- * The detach flow's data-safety ORDER, under Save-a-Copy semantics (an explicit
- * destination on a linked project writes a detached unlinked copy and the
- * session stays put):
- *
- *   1. the copy is written first (durable before anything is given up),
- *   2. `speleodb_unlink` runs only after the copy succeeded,
- *   3. `loadProject(finalPath)` runs LAST, so the session lands on the file
- *      the user chose (the save no longer relocates it there).
- *
- * The old sequence relied on the save relocating the session and would now
- * leave the user editing the CACHE file while told their copy was saved.
- */
 describe('convertToUnmanagedStalx ordering', () => {
   let order: string[];
   let saveProjectMock: ReturnType<typeof vi.fn>;
@@ -75,6 +62,26 @@ describe('convertToUnmanagedStalx ordering', () => {
     expect(converted).toBe(true);
     expect(order).toEqual(['save', 'speleodb_unlink', 'refresh', 'load']);
     expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/kept.stalx');
+  });
+
+  it('opens a rescue copy without unlinking the changed source even if release fails', async () => {
+    saveProjectMock.mockImplementation(async () => {
+      order.push('save');
+      return {
+        success: true,
+        unlinked_copy_path: '/home/diver/rescue.stalx',
+        warnings: [{ code: 'DETACHED_COPY' }],
+      };
+    });
+    invokeIpcMock.mockImplementation(async (command: string) => {
+      order.push(command);
+      throw new Error('offline');
+    });
+
+    expect(await convertToUnmanagedStalx()).toBe(true);
+    expect(order).toEqual(['save', 'speleodb_settle_open_lock', 'load']);
+    expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_settle_open_lock', { releaseLock: true });
+    expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/rescue.stalx');
   });
 
   it('a failed save detaches nothing and loads nothing', async () => {

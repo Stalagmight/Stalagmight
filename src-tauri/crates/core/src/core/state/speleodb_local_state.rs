@@ -147,8 +147,8 @@ enum LocalRead {
 /// journal, and the journal is what a replace would otherwise throw away (see
 /// `speleodb_sidecars`). A read-only open trips over the same journal today, but
 /// the guard's answer must not hang on that.
-fn read_local_state_at(path: &Path) -> LocalRead {
-    match read_cached_link(path) {
+fn read_local_state_at(state: &AppState, path: &Path) -> LocalRead {
+    match state.read_cached_link(path) {
         CachedLink::Linked(link) => LocalRead::Known(SpeleoLocalProjectState {
             has_local_copy: true,
             has_unpushed_edits: link.has_unpushed_edits,
@@ -177,7 +177,7 @@ pub(super) enum CachedLink {
 /// Read one cached `.stalx`'s link row, read-only. The single reader behind both
 /// the local-state listing and the cached-copies listing, so the two cannot
 /// disagree about what counts as unreadable.
-pub(super) fn read_cached_link(path: &Path) -> CachedLink {
+pub(super) fn read_cached_link(live: Option<&Database>, path: &Path) -> CachedLink {
     if super::speleodb_sidecars::has_hot_journal(path) && path.try_exists().unwrap_or(true) {
         tracing::debug!(
             path = %path.display(),
@@ -186,7 +186,7 @@ pub(super) fn read_cached_link(path: &Path) -> CachedLink {
         );
         return CachedLink::Unreadable;
     }
-    match Database::open_for_metadata(path).and_then(|db| db.load_speleo_link()) {
+    match Database::read_metadata_at(live, path, Database::load_speleo_link) {
         Ok(Some(link)) => CachedLink::Linked(link),
         // No link row: a `.stalx` sitting in the cache that is not a managed
         // project. Nothing to report, and nothing to push.
@@ -232,14 +232,22 @@ fn unknown_local_state() -> SpeleoLocalProjectState {
 /// degrades to a "nothing to act on" row so a single bad file costs only its own
 /// row - flagged [`SpeleoLocalProjectState::state_unknown`] so the frontend renders
 /// it as unknown rather than clean.
-fn local_state_at(path: &Path) -> SpeleoLocalProjectState {
-    match read_local_state_at(path) {
+fn local_state_at(state: &AppState, path: &Path) -> SpeleoLocalProjectState {
+    match read_local_state_at(state, path) {
         LocalRead::Known(state) => state,
         LocalRead::Unreadable => unknown_local_state(),
     }
 }
 
 impl AppState {
+    pub(super) fn read_cached_link(&self, path: &Path) -> CachedLink {
+        let database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        read_cached_link(database.as_ref(), path)
+    }
+
     /// Per-project local state for the SpeleoDB project ids in `project_ids`, or -
     /// when that is `None` - for every project found in the local pull cache.
     ///
@@ -271,7 +279,7 @@ impl AppState {
         project_id: &str,
         dest: &Path,
     ) -> Option<SpeleoLocalProjectState> {
-        let read = read_local_state_at(dest);
+        let read = read_local_state_at(self, dest);
         // Both halves - this project AND this very file - or the live link does not
         // speak here at all.
         let live = self
@@ -349,13 +357,15 @@ impl AppState {
                     // Release offered the moment the app dirs failed. Every other
                     // "could not establish it" path in this file fails to `unknown`;
                     // so does this one.
-                    let state = cache_root
-                        .map(|root| local_state_at(&cache_path_in(root, &id)))
-                        .unwrap_or_else(unknown_local_state);
+                    let state = cache_root.map_or_else(unknown_local_state, |root| {
+                        local_state_at(self, &cache_path_in(root, &id))
+                    });
                     (id, state)
                 })
                 .collect(),
-            None => cache_root.map(scan_cache).unwrap_or_default(),
+            None => cache_root
+                .map(|root| scan_cache(self, root))
+                .unwrap_or_default(),
         };
 
         // The live state is folded in LAST. An open project that is not in the cache
@@ -455,8 +465,8 @@ impl AppState {
             });
         let link = match live {
             Some(link) => link,
-            None => Database::open_for_metadata(dest)
-                .and_then(|db| db.load_speleo_link())
+            None => self
+                .with_metadata(dest, Database::load_speleo_link)
                 .ok()??,
         };
         let same_server = crate::speleodb::auth::normalize_endpoint(&link.endpoint)
@@ -518,7 +528,7 @@ impl AppState {
 /// dropping them told the caller "this machine holds no copy of that project",
 /// which is exactly the claim the read failed to establish - and it is the claim
 /// under which the held-lock prompt offers to release the lock.
-fn scan_cache(root: &Path) -> HashMap<String, SpeleoLocalProjectState> {
+fn scan_cache(state: &AppState, root: &Path) -> HashMap<String, SpeleoLocalProjectState> {
     let Ok(entries) = std::fs::read_dir(root) else {
         return HashMap::new();
     };
@@ -527,7 +537,7 @@ fn scan_cache(root: &Path) -> HashMap<String, SpeleoLocalProjectState> {
         .filter_map(|entry| {
             let id = entry.file_name().into_string().ok()?;
             super::speleodb::validate_project_id(&id).ok()?;
-            let state = local_state_at(&cache_path_in(root, &id));
+            let state = local_state_at(state, &cache_path_in(root, &id));
             (state.has_local_copy || state.state_unknown).then_some((id, state))
         })
         .collect()

@@ -1326,7 +1326,7 @@ impl AppState {
         let _lock_ops = self.speleodb_lock_ops_guard();
         let generation = self.speleodb_session_generation();
         self.speleodb_release_held_lock_abandoning();
-        let _project = self
+        let project = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1339,8 +1339,19 @@ impl AppState {
                 .lock()
                 .map_err(|_| local_dto(SpeleoDbError::Io("database lock poisoned".to_owned())))?;
             if let Some(db) = db_guard.as_ref() {
-                db.save_speleo_link(None)
-                    .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
+                let path = project
+                    .as_ref()
+                    .and_then(|p| p.file_path.as_deref())
+                    .ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
+                if !db
+                    .is_open_file(path)
+                    .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?
+                    || !db
+                        .remove_speleo_link_if(|current| self.bound_link_matches(current))
+                        .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?
+                {
+                    return Err(local_dto(SpeleoDbError::SessionMoved));
+                }
             } else if self.bound_link_matches(None) {
                 return Err(local_dto(SpeleoDbError::NoRemoteProject));
             }
@@ -2093,7 +2104,7 @@ mod tests {
 
         // Snapshot the prefs, then simulate the server file landing (a fresh file
         // with NO display_settings, as stripped on push).
-        let preserved = preserved_display_settings(&dest);
+        let preserved = preserved_display_settings(None, &dest);
         assert_eq!(preserved.len(), 2, "both local prefs captured");
         std::fs::remove_file(&dest).expect("remove old file");
         {
@@ -2118,7 +2129,7 @@ mod tests {
         // A first open (no prior local file) has nothing to preserve → defaults.
         let fresh = temp.path().join("fresh.stalx");
         assert!(
-            preserved_display_settings(&fresh).is_empty(),
+            preserved_display_settings(None, &fresh).is_empty(),
             "first open preserves nothing"
         );
     }

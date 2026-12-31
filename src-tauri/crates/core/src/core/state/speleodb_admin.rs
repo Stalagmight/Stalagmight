@@ -41,13 +41,10 @@ impl AppState {
     ) -> Result<Option<crate::speleodb::SpeleoFileAccess>, SpeleoErrorDto> {
         use crate::speleodb::{SpeleoAccessVerification, SpeleoFileAccess, SpeleoProjectSummary};
         let path = std::path::Path::new(&path);
-        let Ok(db) = crate::persistence::Database::open_for_metadata(path) else {
+        let Ok(link) = self.with_metadata(path, |db| Ok(db.load_speleo_link())) else {
             return Ok(None); // The normal loader reports invalid/missing files.
         };
-        let Some(link) = db
-            .load_speleo_link()
-            .map_err(|e| admin_dto(SpeleoDbError::Io(e.to_string())))?
-        else {
+        let Some(link) = link.map_err(|e| admin_dto(SpeleoDbError::Io(e.to_string())))? else {
             return Ok(None);
         };
         validate_project_id(&link.project_id).map_err(admin_dto)?;

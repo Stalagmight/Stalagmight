@@ -421,9 +421,12 @@ impl Database {
         // An unreadable schema is let through: SQLite reads the schema before it
         // runs any statement, so each read below fails and reports itself, and
         // nothing the file defines can run.
-        if probe::Limits::default().run(&mut conn, schema_is_readable)? {
-            super::newer_schema::check_not_newer(&conn)?;
-        }
+        probe::Limits::default().run(&mut conn, |conn| {
+            if schema_is_readable(conn)? {
+                super::newer_schema::check_not_newer(conn)?;
+            }
+            Ok(())
+        })?;
 
         let db = Self::from_connection(conn, Some(path))?;
         // Skip integrity check intentionally - we know the file may be corrupt

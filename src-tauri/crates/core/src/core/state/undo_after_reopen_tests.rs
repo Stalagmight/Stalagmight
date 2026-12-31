@@ -428,3 +428,57 @@ fn missing_middle_rows_truncate_both_stacks_on_both_load_paths() {
         );
     }
 }
+
+#[test]
+fn duplicate_sequences_discard_both_snapshots_even_across_the_depth_limit() {
+    use crate::core::undo::{HistoryRestore, UndoStack};
+    use crate::core::PersistStack;
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("duplicate.stalx");
+    let db = Database::open(&path).unwrap();
+    let snapshot = |name| {
+        let project = serde_json::to_string(&Project::new(name, None)).unwrap();
+        let data = serde_json::to_string(&UndoData::ProjectSnapshot(project)).unwrap();
+        (stored_row("edit").0, data, None)
+    };
+    let newest = snapshot("newest".into());
+    let rows = vec![
+        snapshot("left".into()),
+        snapshot("right".into()),
+        newest.clone(),
+    ];
+    db.replace_history_stacks_with_timestamps(rows.clone(), rows)
+        .unwrap();
+    let writer = rusqlite::Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "UPDATE undo_stack SET sequence = CASE WHEN sequence = 2 THEN 5 ELSE 4 END;
+         UPDATE redo_stack SET sequence = CASE WHEN sequence = 2 THEN 5 ELSE 4 END;",
+        )
+        .unwrap();
+    for limit in [3, 2] {
+        let mut stack = UndoStack::new();
+        let undo = db.load_undo_stack_with_timestamps_capped(limit).unwrap();
+        let redo = db.load_redo_stack_with_timestamps_capped(limit).unwrap();
+        assert_eq!(
+            stack.load_sequenced_history(undo, redo),
+            HistoryRestore::Truncated
+        );
+        for kind in [PersistStack::Undo, PersistStack::Redo] {
+            assert_eq!(stack.rows_to_persist(kind, None), vec![newest.clone()]);
+        }
+    }
+    writer
+        .execute_batch(
+            "DELETE FROM undo_stack WHERE sequence = 5; DELETE FROM redo_stack WHERE sequence = 5;",
+        )
+        .unwrap();
+    let mut stack = UndoStack::new();
+    let undo = db.load_undo_stack_with_timestamps_capped(1).unwrap();
+    let redo = db.load_redo_stack_with_timestamps_capped(1).unwrap();
+    assert_eq!(
+        stack.load_sequenced_history(undo, redo),
+        HistoryRestore::Truncated
+    );
+    assert_eq!((stack.len(), stack.redo_len()), (0, 0));
+}
