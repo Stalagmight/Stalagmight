@@ -1,6 +1,6 @@
 # Ask before upgrading an older-format project
 
-Issue: #970. Status: design, decisions 1-7 made, one open question below. Code
+Issue: #970. Status: design, decisions 1-8 made, no open questions. Code
 references are to `release/0.6.0` at `36d1409ce`.
 
 ## Problem
@@ -32,6 +32,23 @@ says so.
 7. **Keep the original at Upgrade.** Accepting the upgrade writes the backup
    at once, before any save, so the notice can name and reveal the exact file
    and the copy exists even if the app stops before saving.
+8. **SpeleoDB says which formats it accepts.** Every SpeleoDB API response
+   carries `X-Stalagmight-Accepts-Formats`, a comma-separated list of the
+   `.stalx` formats the server accepts on upload (`1` is the older SQLite
+   format, `2` is version 2), e.g. `1,2`. A linked older-format project may
+   upgrade only when the last response in this session listed `2`. No header,
+   a list without `2`, or no server contact yet this session all mean "wait":
+   the project stays read-only and the banner says why. The value lives in
+   memory only, per session, so it is never stale across restarts.
+   - **Why a capability list, not a minimum client version:** a minimum says
+     which clients the server refuses, which answers "does it accept version
+     2" only if the server drops version 1 the same day. A list lets the server
+     accept both formats while 0.5 users move over, and a future version 3 is
+     one more entry, not a new mechanism. A minimum client version is still
+     worth adding for its own job, refusing outdated clients; it is out of
+     scope here.
+   - **Server side** (SpeleoDB): send the header on every API response; list
+     `2` once upload accepts version 2.
 
 ## Behaviour by case
 
@@ -90,14 +107,6 @@ reading each test.
 - Likely: `project_io_tests.rs:845,912`, `earlier_version2_tests.rs:263,353`,
   `format_property_tests.rs:678-758`, `load_change_notice_tests.rs`,
   `conversion_notice_tests.rs`, `commands/project.rs:844`
-
-## Open questions
-
-- **Q4: the SpeleoDB signal.** The client has no server-version or format
-  handshake (`speleodb.rs:454`; the only capability is permission ordering,
-  `crates/speleodb/src/speleodb/models.rs:17`). Options: a build constant
-  flipped when the server ships, a server capability field, or a
-  minimum-client response. The SpeleoDB client owner decides this.
 
 ## Out of scope
 
