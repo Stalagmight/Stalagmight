@@ -1,0 +1,169 @@
+//! Repair and salvage of files that are damaged, and of files that only look it.
+//!
+//! All data is synthetic: projects built in memory and saved by this build, then
+//! altered through a bare connection or byte by byte.
+
+use std::path::{Path, PathBuf};
+
+use tempfile::TempDir;
+
+use super::{Database, RefusedSchemaObject};
+use crate::models::{Project, SectionData, ShotData};
+
+/// A saved project with enough shots that its tables span several pages.
+fn project_file(dir: &TempDir) -> PathBuf {
+    let path = dir.path().join("cave.stalx");
+    let mut project = Project::new("Recover me".to_string(), None);
+    project.add_section(SectionData {
+        name: Some("Main".to_string()),
+        color: "#336699".to_string(),
+        shots: (0..400)
+            .map(|i| ShotData {
+                length: f64::from(i) + 1.0,
+                comment: Some(format!("a comment long enough to fill pages, number {i}")),
+                ..ShotData::default()
+            })
+            .collect(),
+        ..SectionData::default()
+    });
+    Database::open(&path)
+        .unwrap()
+        .save_project(&project)
+        .unwrap();
+    path
+}
+
+fn run(path: &Path, sql: &str) {
+    rusqlite::Connection::open(path)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+/// REINDEX and VACUUM evaluate the file's own expressions, and a salvage reads
+/// through its views. Both refuse before they write, so the file has no backup
+/// and no change.
+#[test]
+fn a_schema_that_could_run_its_own_sql_is_neither_repaired_nor_salvaged() {
+    for ddl in [
+        "CREATE VIEW v AS SELECT 1",
+        "CREATE TRIGGER t AFTER INSERT ON shots BEGIN SELECT 1; END",
+        "CREATE INDEX i ON shots(abs(length))",
+        "CREATE INDEX i ON shots(length) WHERE length > 1",
+        "CREATE TABLE g (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL)",
+        "CREATE TABLE c (a INTEGER CHECK (a > random()))",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        run(&path, ddl);
+        let before = std::fs::read(&path).unwrap();
+
+        for (what, result) in [
+            ("repair", Database::attempt_repair(&path).map(drop)),
+            ("recovery", Database::open_for_recovery(&path).map(drop)),
+            ("salvage", Database::export_salvageable(&path).map(drop)),
+        ] {
+            let err = result.unwrap_err();
+            assert!(err.is::<RefusedSchemaObject>(), "{what} ({ddl}): {err:#}");
+        }
+
+        assert_eq!(std::fs::read(&path).unwrap(), before, "{ddl}");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "{ddl}");
+    }
+}
+
+/// A table name that is not text SQLite can hand back must not end the check
+/// early and leave the rest of the schema unseen.
+#[test]
+fn a_schema_the_check_cannot_read_is_not_trusted() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    run(
+        &path,
+        "CREATE TABLE xxxx (a INTEGER, b INTEGER GENERATED ALWAYS AS (a + 1) VIRTUAL);",
+    );
+    let mut bytes = std::fs::read(&path).unwrap();
+    let mut from = 0;
+    while let Some(at) = bytes[from..].windows(4).position(|w| w == b"xxxx") {
+        bytes[from + at..from + at + 4].copy_from_slice(b"\xFF\xFE\xFF\xFE");
+        from += at + 4;
+    }
+    assert!(from > 0, "precondition: the name must be in the file");
+    std::fs::write(&path, &bytes).unwrap();
+
+    assert!(Database::open_for_recovery(&path).is_err());
+    assert!(Database::attempt_repair(&path).is_err());
+}
+
+/// Damage in the data leaves the schema readable: the salvage still returns what
+/// it can and names what it cannot.
+#[test]
+fn a_damaged_table_is_still_salvaged_around() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let root: usize = rusqlite::Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT rootpage FROM sqlite_master WHERE name = 'shots'",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let page = 4096;
+    bytes[(root - 1) * page..root * page].fill(0xAA);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let salvaged = Database::export_salvageable(&path).unwrap();
+
+    assert_eq!(salvaged.project_name.as_deref(), Some("Recover me"));
+    assert_eq!(salvaged.section_count, 1);
+    assert!(salvaged.full_project_json.is_none());
+    assert!(
+        salvaged.errors.iter().any(|e| e.contains("malformed")),
+        "{:?}",
+        salvaged.errors
+    );
+}
+
+/// With the schema itself destroyed there is nothing to repair and nothing to
+/// salvage, but the salvage still answers with a list of what failed.
+#[test]
+fn a_file_with_no_readable_schema_reports_instead_of_refusing() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[100..4096].fill(0xAA);
+    std::fs::write(&path, &bytes).unwrap();
+
+    let salvaged = Database::export_salvageable(&path).unwrap();
+    assert!(salvaged.project_name.is_none());
+    assert!(!salvaged.errors.is_empty());
+
+    let err = Database::attempt_repair(&path).unwrap_err();
+    assert!(format!("{err:#}").contains("too damaged"), "{err:#}");
+    assert_eq!(std::fs::read(&path).unwrap(), bytes, "left as it was");
+}
+
+/// A healthy file with a stale index is what a repair is for.
+#[test]
+fn a_repair_still_repairs() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let before = std::fs::read(&path).unwrap();
+
+    let (backup, ok) = Database::attempt_repair(&path).unwrap();
+
+    assert!(ok);
+    assert_eq!(std::fs::read(backup).unwrap(), before);
+    assert_eq!(
+        Database::open_existing(&path)
+            .unwrap()
+            .load_project()
+            .unwrap()
+            .name,
+        "Recover me"
+    );
+}

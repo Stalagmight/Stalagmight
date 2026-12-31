@@ -1286,3 +1286,54 @@ fn a_huge_legacy_surveyor_is_read_bounded_and_shared() {
         .iter()
         .all(|s| std::sync::Arc::ptr_eq(&s.surveyors, &main.shots[0].surveyors)));
 }
+
+/// A newer Stalagmight's file is refused as one, whatever else this crate would
+/// refuse it for: a JSON `.stalx` is no database, and a later SQLite schema may
+/// use objects that are hostile in a file of this one.
+#[test]
+fn newer_formats_are_refused_as_newer() {
+    let newer = |bytes: &[u8]| {
+        let err = read_bytes(bytes, &ReadOptions::default()).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ReadError::NewerSchema { found, supported }
+                    if found == SUPPORTED_SCHEMA_VERSION + 1 && supported == SUPPORTED_SCHEMA_VERSION
+            ),
+            "{err}"
+        );
+    };
+    newer(br#"{"format":"stalx","version":2,"solver":1}"#);
+    newer(b"\xEF\xBB\xBF\n{ \"format\": \"stalx\", \"version\": 2 }");
+
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("newer.stalx");
+    Database::open(&path)
+        .unwrap()
+        .save_project(&Project::new("Newer".to_owned(), None))
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("CREATE VIEW totals AS SELECT COUNT(*) FROM shots")
+        .unwrap();
+    conn.pragma_update(None, "user_version", SUPPORTED_SCHEMA_VERSION + 1)
+        .unwrap();
+    drop(conn);
+    newer(&std::fs::read(&path).unwrap());
+
+    // Other JSON is still not a project.
+    let err = read_bytes(
+        br#"{"format":"other","version":2}"#,
+        &ReadOptions::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::Invalid {
+                kind: InvalidKind::NotSqlite,
+                ..
+            }
+        ),
+        "{err}"
+    );
+}

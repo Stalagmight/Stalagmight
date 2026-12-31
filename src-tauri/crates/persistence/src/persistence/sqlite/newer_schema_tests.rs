@@ -191,3 +191,242 @@ fn the_migration_chain_refuses_a_newer_file_on_its_own() {
         assert_eq!(bytes(&path), before);
     }
 }
+
+/// The JSON `.stalx` a newer Stalagmight writes, in the spellings a header check
+/// has to recognise: compact, pretty-printed, after whitespace or a byte order
+/// mark, and with a version token this build has never seen.
+const JSON_FILES: [&[u8]; 5] = [
+    br#"{"format":"stalx","version":2,"solver":1,"sections":[]}"#,
+    b"{\n  \"format\" : \"stalx\",\r\n\t\"version\" : 2,\n  \"solver\": 1\n}\n",
+    b" \t\r\n{\"format\":\"stalx\",\"version\":2}",
+    b"\xEF\xBB\xBF{\"format\":\"stalx\",\"version\":2}",
+    br#"{"format":"stalx","version":"next"}"#,
+];
+
+/// Every way this crate opens a `.stalx`, by name.
+fn every_open(path: &Path) -> Vec<(&'static str, anyhow::Result<()>)> {
+    let deadline = std::time::Duration::from_secs(5);
+    vec![
+        ("open", Database::open(path).map(drop)),
+        ("open_existing", Database::open_existing(path).map(drop)),
+        (
+            "open_existing_untrusted",
+            Database::open_existing_untrusted(path, 1 << 20, deadline).map(drop),
+        ),
+        ("open_readonly", Database::open_readonly(path).map(drop)),
+        (
+            "open_for_recovery",
+            Database::open_for_recovery(path).map(drop),
+        ),
+        (
+            "export_salvageable",
+            Database::export_salvageable(path).map(drop),
+        ),
+        ("attempt_repair", Database::attempt_repair(path).map(drop)),
+        (
+            "check_not_newer_at",
+            Database::check_not_newer_at(path).map_err(anyhow::Error::new),
+        ),
+    ]
+}
+
+/// The two probes that still read a newer SQLite file.
+fn every_metadata_probe(path: &Path) -> Vec<(&'static str, anyhow::Result<()>)> {
+    vec![
+        (
+            "open_for_metadata",
+            Database::open_for_metadata(path).map(drop),
+        ),
+        (
+            "open_for_metadata_recovering",
+            Database::open_for_metadata_recovering(path).map(drop),
+        ),
+    ]
+}
+
+fn assert_newer(result: &anyhow::Result<()>, what: &str) {
+    let err = result.as_ref().unwrap_err();
+    let newer = err
+        .downcast_ref::<NewerSchema>()
+        .unwrap_or_else(|| panic!("{what}: refused for the wrong reason: {err:#}"));
+    assert_eq!(newer.found, SCHEMA_VERSION + 1, "{what}");
+    assert_eq!(newer.supported, SCHEMA_VERSION, "{what}");
+}
+
+fn names_in(dir: &TempDir) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// To SQLite a JSON project is "not a database", which the app reports as a
+/// corrupt file and offers to repair. It must read as what it is instead, and
+/// nothing may write to it or beside it.
+#[test]
+fn a_json_project_is_refused_as_newer_and_never_touched() {
+    for json in JSON_FILES {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("json.stalx");
+        std::fs::write(&path, json).unwrap();
+
+        for (what, result) in every_open(&path)
+            .into_iter()
+            .chain(every_metadata_probe(&path))
+        {
+            assert_newer(&result, what);
+        }
+
+        assert_eq!(bytes(&path), json);
+        assert_eq!(names_in(&dir), ["json.stalx"], "no backup, no journal");
+    }
+}
+
+/// Converting a project in place leaves the old file's journal under the same
+/// name if the machine stopped at the wrong moment. SQLite would play it back
+/// into the JSON file on the first read-write open.
+#[test]
+fn a_journal_beside_a_json_project_is_never_played_into_it() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("json.stalx");
+    let (_, journal) = interrupted_write(&dir, SCHEMA_VERSION);
+    let journal_path = dir.path().join("json.stalx-journal");
+    // As long as the database the journal belongs to, so its size is no reason
+    // for SQLite to discard it.
+    let mut json = JSON_FILES[0].to_vec();
+    json.resize(64 * 1024, b' ');
+    std::fs::write(&path, &json).unwrap();
+    std::fs::write(&journal_path, &journal).unwrap();
+
+    for (what, result) in every_open(&path)
+        .into_iter()
+        .chain(every_metadata_probe(&path))
+    {
+        assert_newer(&result, what);
+    }
+
+    assert_eq!(bytes(&path), json);
+    assert_eq!(bytes(&journal_path), journal);
+}
+
+/// Only the JSON project's own opening counts. Anything else stays the damaged
+/// or foreign file it is, for the recovery dialog to handle.
+#[test]
+fn other_text_is_not_mistaken_for_a_json_project() {
+    let others: [&[u8]; 7] = [
+        b"",
+        b"{",
+        br#"{"format":"stalx"}"#,
+        br#"{"format":"stalx","versions":2}"#,
+        br#"{"format":"other","version":2}"#,
+        br#"{"version":2,"format":"stalx"}"#,
+        br#"[{"format":"stalx","version":2}]"#,
+    ];
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("other.stalx");
+    for other in others {
+        std::fs::write(&path, other).unwrap();
+        Database::check_not_newer_at(&path).unwrap();
+        let err = Database::open_existing(&path).err().unwrap();
+        assert!(!err.is::<NewerSchema>(), "{other:?}: {err:#}");
+    }
+}
+
+/// A database of schema `version` caught mid-write, as a kill leaves it: its
+/// bytes and its journal.
+fn interrupted_write(dir: &TempDir, version: i32) -> (Vec<u8>, Vec<u8>) {
+    let scratch = dir.path().join("scratch");
+    std::fs::create_dir(&scratch).unwrap();
+    let path = scratch.join("write.stalx");
+    Database::open(&path)
+        .unwrap()
+        .save_project(&Project::new("Interrupted".to_string(), None))
+        .unwrap();
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    // One page of cache, so the transaction reaches the file before it ends.
+    conn.execute_batch(&format!(
+        "PRAGMA user_version = {version};
+         PRAGMA cache_size = 1;
+         BEGIN IMMEDIATE;
+         UPDATE project SET name = 'half written';
+         CREATE TABLE filler (value TEXT);
+         INSERT INTO filler VALUES (hex(zeroblob(40000)));"
+    ))
+    .unwrap();
+    let interrupted = bytes(&path);
+    let journal = bytes(&scratch.join("write.stalx-journal"));
+    drop(conn);
+    std::fs::remove_dir_all(&scratch).unwrap();
+    (interrupted, journal)
+}
+
+/// A read-only look at such a file fails on the journal, which used to end the
+/// path check with "nothing wrong found".
+#[test]
+fn a_newer_file_with_a_journal_to_roll_back_is_refused_unchanged() {
+    let dir = TempDir::new().unwrap();
+    let (interrupted, journal) = interrupted_write(&dir, SCHEMA_VERSION + 1);
+    let path = dir.path().join("newer.stalx");
+    let journal_path = dir.path().join("newer.stalx-journal");
+    std::fs::write(&path, &interrupted).unwrap();
+    std::fs::write(&journal_path, &journal).unwrap();
+    assert!(
+        rusqlite::Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM project", [], |row| row
+                .get::<_, i64>(0))
+            .is_err(),
+        "precondition: the journal must block a read-only connection"
+    );
+
+    for (what, result) in every_open(&path) {
+        assert_newer(&result, what);
+    }
+
+    assert_eq!(bytes(&path), interrupted);
+    assert_eq!(bytes(&journal_path), journal);
+}
+
+/// A later schema may use what this build refuses as hostile. The file is newer,
+/// not dangerous, and the remedy is the update.
+#[test]
+fn a_newer_file_with_unfamiliar_schema_objects_is_refused_as_newer() {
+    for ddl in [
+        "CREATE VIEW totals AS SELECT COUNT(*) FROM shots",
+        "CREATE TABLE lines (id INTEGER PRIMARY KEY, kind TEXT CHECK (kind IN ('a', 'b')))",
+        "CREATE INDEX named_sections ON sections(name) WHERE name IS NOT NULL",
+        "CREATE TRIGGER touch AFTER INSERT ON shots BEGIN SELECT 1; END",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = newer_file(&dir, "newer.stalx", Claim::Stamp);
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(ddl)
+            .unwrap();
+        let before = bytes(&path);
+
+        for (what, result) in every_open(&path) {
+            assert_newer(&result, &format!("{what} ({ddl})"));
+        }
+
+        assert_eq!(bytes(&path), before);
+        assert_eq!(names_in(&dir), ["newer.stalx"]);
+    }
+}
+
+/// The version only the project row carries is found once the file is open, on
+/// the recovery paths too.
+#[test]
+fn salvage_and_repair_refuse_a_newer_project_row() {
+    let dir = TempDir::new().unwrap();
+    let path = newer_file(&dir, "row.stalx", Claim::ProjectRow);
+    let before = bytes(&path);
+
+    for (what, result) in every_open(&path) {
+        assert_newer(&result, what);
+    }
+
+    assert_eq!(bytes(&path), before);
+}

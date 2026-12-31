@@ -17,6 +17,9 @@ impl Database {
         // that predates the user_version pragma (stamped 0) or that has no project
         // row yet must still be MIGRATED, not treated as fresh.
         let file_existed = path.exists();
+        if file_existed {
+            super::newer_schema::check_header_not_newer(path)?;
+        }
 
         let conn = Connection::open(path).context("Failed to open database")?;
         if file_existed {
@@ -68,6 +71,7 @@ impl Database {
             tracing::error!("File does not exist: {:?}", path);
             anyhow::bail!("File does not exist");
         }
+        super::newer_schema::check_header_not_newer(path)?;
 
         // Open in read-only mode first to check if it's valid
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
@@ -97,6 +101,7 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist");
         }
+        super::newer_schema::check_header_not_newer(path)?;
         let mut conn =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
                 .context("Failed to open database - file may not be a valid SQLite database")?;
@@ -231,11 +236,13 @@ impl Database {
     /// the openers' own refusal would come after the damage.
     ///
     /// Only that refusal is an `Err`, which is why the error type is
-    /// [`super::NewerSchema`] itself. A file that cannot be opened or read, or
-    /// whose schema [`super::check_schema`] refuses, returns `Ok`: it may be
-    /// exactly the corrupt file being repaired, and the caller's own path
+    /// [`super::NewerSchema`] itself. The file's header answers first, whatever
+    /// else is wrong with the file. Past it, a file that cannot be opened or
+    /// read, or whose schema [`super::check_schema`] refuses, returns `Ok`: it
+    /// may be exactly the corrupt file being repaired, and the caller's own path
     /// reports what is wrong with it.
     pub fn check_not_newer_at(path: &Path) -> std::result::Result<(), super::NewerSchema> {
+        super::newer_schema::check_header_not_newer(path)?;
         let Ok(conn) =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
         else {
@@ -262,6 +269,7 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
+        super::newer_schema::check_not_json(path)?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .context("Failed to open database read-only for metadata")?;
         super::check_schema(&conn)?;
@@ -295,6 +303,7 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
+        super::newer_schema::check_not_json(path)?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database read-write for metadata")?;
         super::check_schema(&conn)?;
@@ -316,6 +325,7 @@ impl Database {
         if extension != "stalx" {
             anyhow::bail!("Not a Stalagmight project file: {}", path.display());
         }
+        super::newer_schema::check_header_not_newer(path)?;
 
         // Open in read-only mode - no writes possible
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)

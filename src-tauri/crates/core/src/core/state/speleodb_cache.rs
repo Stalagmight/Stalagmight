@@ -568,4 +568,72 @@ mod tests {
             ]
         );
     }
+
+    /// The same for the formats that are more than a higher stamp: a JSON project,
+    /// and an SQLite one with objects this build would call hostile. Both must
+    /// name the update as the remedy, not report a bad download.
+    #[test]
+    fn a_download_in_a_newer_format_never_replaces_the_cache() {
+        let json = |path: &Path| {
+            std::fs::write(path, br#"{"format":"stalx","version":2,"solver":1}"#).expect("json");
+        };
+        let with_view = |path: &Path| {
+            Database::open(path)
+                .expect("seed")
+                .save_project(&Project::new("From the future".into(), None))
+                .expect("save");
+            let conn = rusqlite::Connection::open(path).expect("connection");
+            conn.execute_batch("CREATE VIEW totals AS SELECT COUNT(*) FROM shots")
+                .expect("view");
+            conn.pragma_update(None, "user_version", crate::persistence::SCHEMA_VERSION + 1)
+                .expect("stamp");
+        };
+        let formats: [&dyn Fn(&Path); 2] = [&json, &with_view];
+        for write in formats {
+            let temp = tempfile::TempDir::new().expect("temp");
+            let source = temp.path().join("download.stalx");
+            write(&source);
+            let dest = temp.path().join("project.stalx");
+            seed_linked_stalx(&dest, false);
+            let before = std::fs::read(&dest).expect("destination");
+            let state = AppState::new().expect("state");
+
+            let err = install(
+                &state,
+                &source,
+                &dest,
+                LocalEditsPolicy::Protect,
+                InheritedUndo::Drop,
+            )
+            .expect_err("a newer format is refused");
+
+            assert!(matches!(err, SpeleoDbError::NewerSchema(_)), "{err:?}");
+            assert_eq!(std::fs::read(&dest).expect("destination"), before);
+        }
+    }
+
+    /// A cached copy a newer Stalagmight converted may hold un-uploaded work this
+    /// build cannot see, so it is unknown, never clean, and a download may not
+    /// replace it.
+    #[test]
+    fn a_cached_copy_in_a_newer_format_is_never_replaced() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let source = temp.path().join("download.stalx");
+        seed_linked_stalx(&source, false);
+        let dest = temp.path().join("project.stalx");
+        let json = br#"{"format":"stalx","version":2,"solver":1}"#;
+        std::fs::write(&dest, json).expect("json");
+        let state = AppState::new().expect("state");
+
+        install(
+            &state,
+            &source,
+            &dest,
+            LocalEditsPolicy::Protect,
+            InheritedUndo::Drop,
+        )
+        .expect_err("an unreadable copy is protected");
+
+        assert_eq!(std::fs::read(&dest).expect("destination"), json);
+    }
 }
