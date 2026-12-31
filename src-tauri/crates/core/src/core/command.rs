@@ -983,13 +983,12 @@ mod tests {
     /// Pins the `Command` variant SET, so removing one cannot pass silently.
     ///
     /// `Command` is `#[serde(tag = "type")]` with no catch-all, so a persisted
-    /// undo entry naming a deleted variant stops deserializing - and
-    /// `UndoStack::load_from_persisted_with_timestamps` SKIPS a bad entry rather
-    /// than truncating, keeping the entries on BOTH sides. The stack then loads
-    /// with a HOLE, and undoing past it replays older entries against a tree they
-    /// no longer describe. `ApplyCollabChanges` is the worked example: schema v15
-    /// has to call `drop_legacy_undo_history` for exactly that reason, as v11->v12
-    /// and v12->v13 did before it.
+    /// undo entry naming a deleted variant stops deserializing.
+    /// `UndoStack::load_from_persisted_with_timestamps` cuts the history there and
+    /// the user is told it could not be read, for a file nothing is wrong with.
+    /// `ApplyCollabChanges` is the worked example: schema v15 calls
+    /// `drop_legacy_undo_history` for it, as v11->v12 and v12->v13 did for the
+    /// entries they retired.
     ///
     /// Its sibling `legacy_set_shot_reference_undo_entries_still_deserialize`
     /// covers the other half of this hazard - a RENAMED tag, which can be kept

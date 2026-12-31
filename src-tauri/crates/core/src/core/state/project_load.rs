@@ -1,4 +1,5 @@
 use super::AppState;
+use crate::core::undo::HistoryRestore;
 use crate::core::CommandResult;
 use crate::persistence::Database;
 use anyhow::Result;
@@ -433,7 +434,13 @@ impl AppState {
             if undo_entries.is_empty() && redo_entries.is_empty() {
                 undo_stack.clear();
             } else {
-                undo_stack.load_from_persisted_with_timestamps(undo_entries, redo_entries);
+                let restored =
+                    undo_stack.load_from_persisted_with_timestamps(undo_entries, redo_entries);
+                if restored == HistoryRestore::Truncated {
+                    // On top of the verdict committed with the project above:
+                    // the rows decompressed, and one of them does not parse.
+                    self.set_history_discarded(true);
+                }
                 // ...and against the project they will be replayed onto: first
                 // translated through the shot UUIDs this load renamed (the
                 // entries were recorded against the old ids), then a restored
@@ -1109,7 +1116,13 @@ impl AppState {
             if undo_entries.is_empty() && redo_entries.is_empty() {
                 undo_stack.clear();
             } else {
-                undo_stack.load_from_persisted_with_timestamps(undo_entries, redo_entries);
+                let restored =
+                    undo_stack.load_from_persisted_with_timestamps(undo_entries, redo_entries);
+                if restored == HistoryRestore::Truncated {
+                    // On top of the verdict committed with the project above:
+                    // the rows decompressed, and one of them does not parse.
+                    self.set_history_discarded(true);
+                }
                 // ...and against the project they will be replayed onto: first
                 // translated through the shot UUIDs this load renamed, then an
                 // entry that still cannot find its shot is dropped (#413).

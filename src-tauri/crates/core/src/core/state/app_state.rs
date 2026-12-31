@@ -188,7 +188,8 @@ pub struct AppState {
     /// rather than by anyone remembering to reset it.
     ///
     /// ONE flag for TWO stacks, deliberately, and the banner copy is written to match.
-    /// The undo and redo loads fail independently, so `true` means "at least one stack
+    /// The undo and redo loads fail independently, and either may come back in part (the
+    /// entries newer than one that does not parse), so `true` means "some of the history
     /// could not be read" - it cannot say which. That is not hypothetical: both stacks
     /// now share a single inflation budget, so a large-but-legitimate undo history can
     /// leave the redo pre-scan nothing to spend. Copy that named both stacks was

@@ -18,6 +18,7 @@ pub(crate) mod snapshot_fixes;
 mod uuid_remap;
 
 pub use added_content::{extend_unique_hashes, AddedContent, CarriedIgnore};
+pub use persistence::HistoryRestore;
 
 /// Serialize a section-offset map in KEY order rather than in `HashMap`
 /// iteration order.
@@ -1613,30 +1614,46 @@ mod tests {
         assert_eq!(stack.redo_len(), 0);
     }
 
+    /// An unreadable entry ends the history: the entries newer than it come back,
+    /// it and everything older do not. Keeping the older ones would replay them
+    /// onto a project that still carries the unreadable entry's change.
     #[test]
-    fn test_load_from_persisted_skips_invalid() {
-        let mut stack = UndoStack::new();
+    fn test_load_from_persisted_stops_at_an_unreadable_entry() {
+        // Real undo data, so only the unreadable entry can drop anything.
+        let valid = |name: &str| {
+            UndoStack::serialize_entry(&UndoEntry {
+                command_bytes: None,
+                command: test_create_section_command(name),
+                undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
+                timestamp: None,
+            })
+            .unwrap()
+        };
+        let bad_command = || ("invalid json".to_string(), "{}".to_string());
+        let bad_undo_data = || (valid("x").0, "also invalid".to_string());
 
-        // Real undo data, so the only thing that can drop this entry is the
-        // malformed-JSON skip this test is about.
-        let valid_entry = UndoStack::serialize_entry(&UndoEntry {
-            command_bytes: None,
-            command: test_create_section_command("Valid"),
-            undo_data: UndoData::InverseCommand(test_delete_section_command(1)),
-            timestamp: None,
-        })
-        .unwrap();
-
-        let entries = vec![
-            ("invalid json".to_string(), "{}".to_string()),
-            valid_entry,
-            ("{}".to_string(), "also invalid".to_string()),
-        ];
-
-        stack.load_from_persisted(entries);
-
-        // Only the valid entry should be loaded
-        assert_eq!(stack.len(), 1);
+        for (entries, kept, outcome) in [
+            (vec![valid("a"), valid("b")], 2, HistoryRestore::Complete),
+            (
+                vec![bad_command(), valid("b")],
+                1,
+                HistoryRestore::Truncated,
+            ),
+            (
+                vec![valid("a"), bad_undo_data(), valid("b"), valid("c")],
+                2,
+                HistoryRestore::Truncated,
+            ),
+            (
+                vec![valid("a"), bad_command()],
+                0,
+                HistoryRestore::Truncated,
+            ),
+        ] {
+            let mut stack = UndoStack::new();
+            assert_eq!(stack.load_from_persisted(entries), outcome);
+            assert_eq!(stack.len(), kept);
+        }
     }
 
     /// A stack persisted before the forward guard existed can carry an entry with
