@@ -59,6 +59,7 @@ fn a_schema_that_could_run_its_own_sql_is_neither_repaired_nor_salvaged() {
         let before = std::fs::read(&path).unwrap();
 
         for (what, result) in [
+            ("clear undo", Database::clear_undo_history_at(&path)),
             ("repair", Database::attempt_repair(&path).map(drop)),
             ("recovery", Database::open_for_recovery(&path).map(drop)),
             ("salvage", Database::export_salvageable(&path).map(drop)),
@@ -514,8 +515,12 @@ fn standalone_open_limits_the_size_of_schema_sql() {
         PRAGMA writable_schema=ON;
         UPDATE sqlite_master SET sql='CREATE TABLE padding (' || printf('%*s', 16777216, '') || 'value TEXT)'
           WHERE name='padding';");
-    let error = Database::open_existing(&path).err().unwrap();
-    assert!(format!("{error:#}").contains("too big"), "{error:#}");
+    for error in [
+        Database::open_existing(&path).err().unwrap(),
+        Database::clear_undo_history_at(&path).unwrap_err(),
+    ] {
+        assert!(format!("{error:#}").contains("too big"), "{error:#}");
+    }
 }
 
 #[cfg(unix)]
@@ -533,4 +538,87 @@ fn live_identity_handles_non_utf8_names_and_replacement() {
     std::fs::write(&path, []).unwrap();
     assert!(!db.is_open_file(&path).unwrap());
     assert!(db.is_open_file(&original).unwrap());
+}
+
+#[test]
+fn standalone_wal_refusal_leaves_no_project_sidecars() {
+    for sql in [
+        "CREATE VIEW hostile AS SELECT 1",
+        "PRAGMA user_version=0; UPDATE project SET schema_version=999",
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        run(&path, "PRAGMA journal_mode=WAL");
+        run(&path, sql);
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(before[18..20], [2, 2]);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        for open in [
+            Database::open_for_metadata,
+            Database::open_readonly,
+            Database::open_existing,
+            Database::open,
+        ] {
+            let error = open(&path).err().unwrap();
+            assert!(
+                error.is::<RefusedSchemaObject>() || error.is::<super::NewerSchema>(),
+                "{error:#}"
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn creation_never_adopts_an_orphaned_sidecar() {
+    use crate::persistence::plnx::PlnxStore;
+
+    for suffix in ["-wal", "-journal", "-shm"] {
+        let dir = TempDir::new().unwrap();
+        for name in ["project.stalx", "plans.plnx"] {
+            let path = dir.path().join(name);
+            let sidecar = super::probe::sidecar(&path, suffix);
+            let refused = || {
+                assert!(super::probe::regular_file_exists(&path).is_err());
+                if name == "project.stalx" {
+                    assert!(Database::open(&path).is_err());
+                } else {
+                    assert!(PlnxStore::open(&path).is_err());
+                }
+                assert!(!path.exists());
+            };
+            std::fs::write(&sidecar, b"preserve").unwrap();
+            refused();
+            assert_eq!(std::fs::read(&sidecar).unwrap(), b"preserve");
+            #[cfg(unix)]
+            {
+                std::fs::remove_file(&sidecar).unwrap();
+                let target = dir.path().join("missing");
+                std::os::unix::fs::symlink(&target, &sidecar).unwrap();
+                refused();
+                assert_eq!(std::fs::read_link(&sidecar).unwrap(), target);
+                assert!(!target.exists());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn inherited_history_cleanup_neither_creates_nor_follows_a_symlink() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let alias = dir.path().join("alias.stalx");
+    assert!(Database::clear_undo_history_at(&alias).is_err());
+    assert!(!alias.exists());
+    Database::open_existing(&path)
+        .unwrap()
+        .save_undo_stack(vec![("{}".into(), "{}".into())])
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    std::os::unix::fs::symlink(&path, &alias).unwrap();
+    assert!(Database::clear_undo_history_at(&alias).is_err());
+    assert!(alias.is_symlink());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

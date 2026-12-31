@@ -7,19 +7,26 @@ use super::{probe, Database, SCHEMA_VERSION};
 pub(super) fn vet_readonly(path: &Path) -> Result<()> {
     // Even a read-only connection can create a WAL index before its first
     // query. Refuse an incompatible WAL on a private copy first.
-    if probe::sidecar_exists(&probe::sidecar(path, "-wal"))? {
-        vet_writable_project(path, probe::Limits::default())?;
+    match probe::inspect_files(path)? {
+        probe::DatabaseFiles::Missing => anyhow::bail!("missing SQLite file"),
+        probe::DatabaseFiles::Wal => {
+            super::newer_schema::check_header_not_newer(path)?;
+            probe::vet_copy(path, probe::Limits::default(), check_untrusted_project)?;
+        }
+        probe::DatabaseFiles::WithJournal | probe::DatabaseFiles::Standalone => {}
     }
     Ok(())
 }
 
-fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result<()> {
+fn check_untrusted_project(conn: &Connection) -> Result<()> {
+    super::check_untrusted_schema(conn)?;
+    super::newer_schema::check_not_newer(conn)?;
+    Ok(())
+}
+
+pub(super) fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result<()> {
     super::newer_schema::check_header_not_newer(path)?;
-    probe::vet_before_open(path, limits, |conn| {
-        super::check_untrusted_schema(conn)?;
-        super::newer_schema::check_not_newer(conn)?;
-        Ok(())
-    })
+    probe::vet_before_open(path, limits, check_untrusted_project)
 }
 
 fn check_project_schema(conn: &Connection) -> Result<()> {
@@ -135,7 +142,7 @@ impl Database {
             anyhow::bail!("File does not exist");
         }
         let path = probe::existing_path(path)?;
-        vet_writable_project(&path, probe::Limits::default())?;
+        vet_writable_project(&path, probe::Limits::repair())?;
 
         let conn = Connection::open_with_flags(
             &path,
@@ -311,7 +318,6 @@ impl Database {
 
     pub(super) fn open_schema_probe(path: &Path) -> Result<Self> {
         let path = probe::existing_path(path)?;
-        anyhow::ensure!(probe::regular_file_exists(&path)?, "missing SQLite file");
         vet_readonly(&path)?;
         let mut conn = Connection::open_with_flags(
             &path,

@@ -86,6 +86,7 @@ pub(crate) fn writable_path(path: &Path) -> Result<(PathBuf, OpenFlags)> {
     match path.symlink_metadata() {
         Ok(meta) => ensure!(meta.is_file(), "expected a regular file"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            reject_orphan_sidecars(path)?;
             flags |= OpenFlags::SQLITE_OPEN_CREATE;
         }
         Err(error) => return Err(error.into()),
@@ -106,17 +107,38 @@ pub(crate) fn writable_path(path: &Path) -> Result<(PathBuf, OpenFlags)> {
     Ok((path, flags))
 }
 
-enum DatabaseFiles {
+fn reject_orphan_sidecars(path: &Path) -> Result<()> {
+    for suffix in ["-wal", "-journal", "-shm"] {
+        ensure!(
+            !sidecar_exists(&sidecar(path, suffix))?,
+            "refusing to create a database beside an orphaned SQLite sidecar"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) enum DatabaseFiles {
     Missing,
     Standalone,
     WithJournal,
+    Wal,
 }
 
-fn inspect_files(path: &Path) -> Result<DatabaseFiles> {
+fn has_wal_header(path: &Path) -> Result<bool> {
+    let mut header = [0; 20];
+    match open_regular(path, true)?.read_exact(&mut header) {
+        Ok(()) => Ok(header[18..20] == [2, 2]),
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+pub(crate) fn inspect_files(path: &Path) -> Result<DatabaseFiles> {
     match fs::symlink_metadata(path) {
         Ok(meta) => ensure!(meta.is_file(), "expected a regular file"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(DatabaseFiles::Missing)
+            reject_orphan_sidecars(path)?;
+            return Ok(DatabaseFiles::Missing);
         }
         Err(error) => return Err(error.into()),
     }
@@ -125,7 +147,10 @@ fn inspect_files(path: &Path) -> Result<DatabaseFiles> {
     // a file must still work when the source directory is read-only.
     let journal = sidecar_size(&sidecar(path, "-journal"))?.is_some_and(|len| len > 0);
     sidecar_exists(&sidecar(path, "-shm"))?;
-    Ok(if wal || journal {
+    // SQLite can create both WAL sidecars on its first read of a checkpointed file.
+    Ok(if wal || has_wal_header(path)? {
+        DatabaseFiles::Wal
+    } else if journal {
         DatabaseFiles::WithJournal
     } else {
         DatabaseFiles::Standalone
@@ -200,31 +225,34 @@ fn copy_file(path: &Path, dest: &Path, limits: &mut Limits) -> Result<()> {
     }
 }
 
-/// SQLite may roll back a journal or checkpoint a WAL on its first read.
-/// Only repair needs a private copy even when there is no sidecar.
+/// Vet the committed pages before SQLite can recover anything on the source.
 pub(crate) fn vet_before_open(
     path: &Path,
     limits: Limits,
     check: impl FnOnce(&Connection) -> Result<()>,
 ) -> Result<()> {
-    if matches!(inspect_files(path)?, DatabaseFiles::WithJournal) {
+    if matches!(
+        inspect_files(path)?,
+        DatabaseFiles::WithJournal | DatabaseFiles::Wal
+    ) {
         vet_copy(path, limits, check)?;
     }
     Ok(())
 }
 
-pub(super) fn vet_copy(
+pub(crate) fn vet_copy(
     path: &Path,
     limits: Limits,
     check: impl FnOnce(&Connection) -> Result<()>,
-) -> Result<()> {
-    let copy = PrivateCopy::new(path, limits)?;
-    copy.run(check)
+) -> Result<PrivateCopy> {
+    let copy = PrivateCopy::new(path, limits, true)?;
+    copy.run(check)?;
+    Ok(copy)
 }
 
-pub(super) struct PrivateCopy {
+pub(crate) struct PrivateCopy {
     pub(super) dir: tempfile::TempDir,
-    pub(super) path: PathBuf,
+    pub(crate) path: PathBuf,
     limits: Limits,
 }
 
@@ -239,7 +267,12 @@ impl PrivateCopy {
         Ok(result)
     }
 
-    pub(super) fn new(path: &Path, mut limits: Limits) -> Result<Self> {
+    pub(super) fn for_repair(path: &Path) -> Result<Self> {
+        // Repair installs by rename and must stay on the original filesystem.
+        Self::new(path, Limits::repair(), false)
+    }
+
+    fn new(path: &Path, mut limits: Limits, probe_only: bool) -> Result<Self> {
         ensure!(regular_file_exists(path)?, "missing SQLite file");
         let parent = path
             .parent()
@@ -251,7 +284,20 @@ impl PrivateCopy {
             use std::os::unix::fs::PermissionsExt as _;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
-        let dir = builder.prefix(".stalagmight-probe-").tempdir_in(parent)?;
+        builder.prefix(".stalagmight-probe-");
+        let dir = match builder.tempdir_in(parent) {
+            Err(error)
+                if probe_only
+                    && matches!(
+                        error.kind(),
+                        std::io::ErrorKind::PermissionDenied
+                            | std::io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+            {
+                builder.tempdir()?
+            }
+            result => result?,
+        };
         let copy = dir
             .path()
             .join(path.file_name().context("missing database filename")?);

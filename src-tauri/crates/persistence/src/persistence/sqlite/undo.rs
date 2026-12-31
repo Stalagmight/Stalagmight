@@ -423,45 +423,46 @@ impl Database {
         Ok(())
     }
 
-    /// [#303] Empty the undo/redo tables in the `.stalx` at `path`, without opening it
-    /// as a full [`Database`].
-    ///
-    /// For the download-replace chokepoint: a freshly-extracted server copy carries the
-    /// pusher's history (Full mode ships it deliberately), and every implicit adopt path
-    /// must drop it - see `InheritedUndo`. Deliberately a BARE connection rather than
-    /// `open_existing`: this runs on a file that is about to be opened properly, and
-    /// `open_existing` would run the integrity check and the whole migration chain on it
-    /// twice, as well as taking a read-write connection with its 256 MB mmap.
-    ///
-    /// A missing table is not an error - an older snapshot shape simply has none.
+    /// Drop inherited history from a downloaded project before adoption.
+    /// Older snapshots can lack some history tables. Avoid migrating them here.
     pub fn clear_undo_history_at(path: &std::path::Path) -> Result<()> {
-        let conn = rusqlite::Connection::open(path)
+        use super::probe;
+        let (path, flags) = probe::writable_path(path)?;
+        anyhow::ensure!(
+            !flags.contains(rusqlite::OpenFlags::SQLITE_OPEN_CREATE),
+            "missing SQLite file"
+        );
+        super::open::vet_writable_project(&path, probe::Limits::default())?;
+        let mut conn = rusqlite::Connection::open_with_flags(&path, flags)
             .with_context(|| format!("open {} to clear inherited undo", path.display()))?;
-        // The file may come from a server: refuse a hostile schema before a
-        // DELETE fires a trigger it carries (#608).
-        super::check_schema(&conn)?;
-        let tx = conn
-            .unchecked_transaction()
-            .with_context(|| format!("begin inherited-history cleanup in {}", path.display()))?;
-        for table in [
-            "undo_stack",
-            "redo_stack",
-            "speleo_undo_chain",
-            "speleo_undo_watermark",
-        ] {
-            let exists: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
-                params![table],
-                |row| row.get(0),
-            )?;
-            if exists > 0 {
-                tx.execute(&format!("DELETE FROM {table}"), [])
-                    .with_context(|| format!("clear {table} in {}", path.display()))?;
+        probe::Limits::default().run(&mut conn, |conn| {
+            super::check_untrusted_schema(conn)?;
+            super::newer_schema::check_not_newer(conn)?;
+            let tx = conn.unchecked_transaction().with_context(|| {
+                format!("begin inherited-history cleanup in {}", path.display())
+            })?;
+            for table in [
+                "undo_stack",
+                "redo_stack",
+                "speleo_undo_chain",
+                "speleo_undo_watermark",
+            ] {
+                let exists: bool = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master
+                     WHERE type='table' AND name=?1 COLLATE NOCASE)",
+                    params![table],
+                    |row| row.get(0),
+                )?;
+                if exists {
+                    tx.execute(&format!("DELETE FROM {table}"), [])
+                        .with_context(|| format!("clear {table} in {}", path.display()))?;
+                }
             }
-        }
-        tx.commit()
-            .with_context(|| format!("commit inherited-history cleanup in {}", path.display()))?;
-        Ok(())
+            tx.commit().with_context(|| {
+                format!("commit inherited-history cleanup in {}", path.display())
+            })?;
+            Ok(())
+        })
     }
 
     /// Save undo stack with timestamps (clear existing and save new entries)

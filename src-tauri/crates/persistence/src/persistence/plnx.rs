@@ -18,7 +18,8 @@
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use super::sqlite::{check_untrusted_schema, file_name_of, probe, RefusedSchemaObject};
@@ -50,8 +51,88 @@ pub struct PlnxRow {
     pub snapshot_json: String,
 }
 
+// Closing a raw header descriptor releases every POSIX lock this process
+// holds on the inode. Serialize from the first probe through SQLite close,
+// including other names for the same file. Unrelated plans remain independent.
+static ACTIVE: Mutex<Vec<ActivePlan>> = Mutex::new(Vec::new());
+static AVAILABLE: Condvar = Condvar::new();
+
+struct ActivePlan {
+    path: PathBuf,
+    #[cfg(unix)]
+    inode: Option<(u64, u64)>,
+}
+
+impl ActivePlan {
+    fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            #[cfg(unix)]
+            inode: path.metadata().ok().map(|meta| {
+                use std::os::unix::fs::MetadataExt as _;
+                (meta.dev(), meta.ino())
+            }),
+        }
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        if self.path == other.path {
+            return true;
+        }
+        // Keep the original inode protected even if another program moves it.
+        #[cfg(unix)]
+        if let (Some(a), Some(b)) = (self.inode, other.inode) {
+            return a == b;
+        }
+        super::sqlite::same_file_on_disk(&self.path, &other.path)
+    }
+}
+
+struct PlanFileGuard(PathBuf);
+
+impl PlanFileGuard {
+    fn acquire(path: &Path) -> Self {
+        let mut active = ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loop {
+            let plan = ActivePlan::new(path);
+            if !active.iter().any(|other| other.conflicts(&plan)) {
+                active.push(plan);
+                return Self(path.to_owned());
+            }
+            active = AVAILABLE
+                .wait(active)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    #[cfg(unix)]
+    fn record_creation(&self) {
+        let mut active = ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(plan) = active.iter_mut().find(|plan| plan.path == self.0) {
+            *plan = ActivePlan::new(&self.0);
+        }
+    }
+}
+
+impl Drop for PlanFileGuard {
+    fn drop(&mut self) {
+        let mut active = ACTIVE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active.retain(|plan| plan.path != self.0);
+        AVAILABLE.notify_all();
+    }
+}
+
 pub struct PlnxStore {
+    // Drop order matters. Close SQLite before removing the copy or releasing the guard.
     conn: Connection,
+    _copy: Option<probe::PrivateCopy>,
+    _guard: Option<PlanFileGuard>,
 }
 
 impl PlnxStore {
@@ -60,14 +141,23 @@ impl PlnxStore {
     /// [`ensure_identity`](Self::ensure_identity).
     pub fn open(path: &Path) -> Result<Self> {
         let (path, flags) = probe::writable_path(path)?;
+        let guard = PlanFileGuard::acquire(&path);
         check_writable_header(&path)?;
         vet_sidecars(&path)?;
         let conn = connect_vetted(&path, flags)?;
+        #[cfg(unix)]
+        if flags.contains(OpenFlags::SQLITE_OPEN_CREATE) {
+            guard.record_creation();
+        }
         check_file_not_newer(&conn)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            _copy: None,
+            _guard: Some(guard),
+        };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
@@ -77,16 +167,20 @@ impl PlnxStore {
     /// table is created and no version stamped, so it works on read-only media
     /// and never syncs the disk. A file without the tables reads as empty.
     pub fn open_readonly(path: &Path) -> Result<Self> {
-        let conn = open_for_reading(path)?;
-        check_file_not_newer(&conn)?;
-        Ok(Self { conn })
+        let store = open_for_reading(path)?;
+        check_file_not_newer(&store.conn)?;
+        Ok(store)
     }
 
     #[cfg(test)]
     pub fn in_memory() -> Result<Self> {
         let conn =
             Connection::open_in_memory().context("Failed to create in-memory dive-plan db")?;
-        let store = Self { conn };
+        let store = Self {
+            conn,
+            _copy: None,
+            _guard: None,
+        };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
@@ -142,8 +236,8 @@ impl PlnxStore {
         if !path.exists() {
             return Ok(None);
         }
-        let conn = open_for_reading(path)?;
-        match conn.query_row(
+        let store = open_for_reading(path)?;
+        match store.conn.query_row(
             "SELECT project_created_at FROM plnx_meta WHERE id = 1",
             [],
             |row| row.get::<_, Option<String>>(0),
@@ -363,10 +457,12 @@ fn check_file_not_newer(conn: &Connection) -> Result<()> {
 }
 
 fn vet_sidecars(path: &Path) -> Result<()> {
-    probe::vet_before_open(path, probe::Limits::default(), |conn| {
-        check_plan_schema(conn)?;
-        check_file_not_newer(conn)
-    })
+    probe::vet_before_open(path, probe::Limits::default(), check_compatible)
+}
+
+fn check_compatible(conn: &Connection) -> Result<()> {
+    check_plan_schema(conn)?;
+    check_file_not_newer(conn)
 }
 
 /// A connection for reading the existing `.plnx` at `path`, its schema vetted.
@@ -375,18 +471,37 @@ fn vet_sidecars(path: &Path) -> Result<()> {
 /// only a writable connection can roll back, and until it is, nothing can read
 /// the file. That one reopens writable, so SQLite finishes the rollback any
 /// later open would make, and writes nothing else.
-fn open_for_reading(path: &Path) -> Result<Connection> {
+fn open_for_reading(path: &Path) -> Result<PlnxStore> {
     let path = probe::existing_path(path)?;
-    let path = path.as_path();
-    vet_sidecars(path)?;
-    let read_only = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
-    match read_only {
-        Err(error) if needs_a_rollback(&error) => {
-            check_writable_header(path)?;
-            connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+    let guard = PlanFileGuard::acquire(&path);
+    // Even reads can require a writable WAL index. Keep it on the vetted
+    // copy so a checkpointed file also works on read-only media.
+    let copy = match probe::inspect_files(&path)? {
+        probe::DatabaseFiles::Wal => Some(probe::vet_copy(
+            &path,
+            probe::Limits::default(),
+            check_compatible,
+        )?),
+        probe::DatabaseFiles::WithJournal => {
+            probe::vet_copy(&path, probe::Limits::default(), check_compatible)?;
+            None
         }
-        result => result,
-    }
+        probe::DatabaseFiles::Standalone => None,
+        probe::DatabaseFiles::Missing => anyhow::bail!("missing dive-plan file"),
+    };
+    let source = copy.as_ref().map_or(&path, |copy| &copy.path);
+    let conn = match connect_vetted(source, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(error) if needs_a_rollback(&error) => {
+            check_writable_header(source)?;
+            connect_vetted(source, OpenFlags::SQLITE_OPEN_READ_WRITE)?
+        }
+        result => result?,
+    };
+    Ok(PlnxStore {
+        conn,
+        _copy: copy,
+        _guard: Some(guard),
+    })
 }
 
 fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
@@ -644,7 +759,7 @@ mod tests {
     }
 
     /// A `.plnx` holding one plan of payload version `plan_version`.
-    fn plan_file(dir: &tempfile::TempDir, plan_version: i32) -> (std::path::PathBuf, i64) {
+    fn plan_file(dir: &tempfile::TempDir, plan_version: i32) -> (PathBuf, i64) {
         let path = dir.path().join("cave.plnx");
         let store = PlnxStore::open(&path).unwrap();
         store
@@ -794,7 +909,8 @@ mod tests {
         let mode = |path: &Path, mode| {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         };
-        std::fs::write(path.with_extension("plnx-journal"), b"").unwrap();
+        let journal = path.with_extension("plnx-journal");
+        std::fs::write(&journal, [0; 4096]).unwrap();
         mode(&path, 0o444);
         mode(dir.path(), 0o555);
 
@@ -807,6 +923,94 @@ mod tests {
         mode(dir.path(), 0o755);
         assert_eq!(identity.unwrap().as_deref(), Some("2026-05-05T00:00:00Z"));
         assert!(read.unwrap().is_some());
+        assert_eq!(std::fs::read(journal).unwrap(), [0; 4096]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn checkpointed_wal_plans_list_on_read_only_media() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, _) = plan_file(&dir, 1);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("PRAGMA journal_mode=WAL")
+            .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = PlnxStore::open_readonly(&path).and_then(|store| store.list());
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(result.unwrap().len(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn standalone_wal_refusal_leaves_no_plan_sidecars() {
+        for sql in ["CREATE VIEW hostile AS SELECT 1", "PRAGMA user_version=2"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (path, _) = plan_file(&dir, 1);
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+            conn.execute_batch(sql).unwrap();
+            drop(conn);
+            let before = std::fs::read(&path).unwrap();
+            assert_eq!(before[18..20], [2, 2]);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            for (name, result) in every_open(&path) {
+                let error = result.unwrap_err();
+                assert!(
+                    error.is::<RefusedSchemaObject>() || error.is::<NewerSchema>(),
+                    "{name}: {error:#}"
+                );
+            }
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_plan_probes_preserve_sqlite_process_locks() {
+        const CHILD_PATH: &str = "STALAGMIGHT_TEST_PLAN_LOCK_PATH";
+        if let Some(path) = std::env::var_os(CHILD_PATH) {
+            let other = Connection::open(path).unwrap();
+            other.busy_timeout(Duration::ZERO).unwrap();
+            let error = other.execute_batch("BEGIN IMMEDIATE").unwrap_err();
+            assert_eq!(
+                error.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy)
+            );
+            return;
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, _) = plan_file(&dir, 1);
+        let alias = dir.path().join("alias.plnx");
+        std::fs::hard_link(&path, &alias).unwrap();
+        let writer = PlnxStore::open(&path).unwrap();
+        writer.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let original = alias.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            started.send(()).unwrap();
+            PlnxStore::probe_stored_project_created_at(&alias).unwrap()
+        });
+        ready.recv().unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD_PATH, &original)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{stdout}"
+        );
+        assert!(!reader.is_finished());
+        drop(writer);
+        assert!(reader.join().unwrap().is_some());
     }
 
     #[test]

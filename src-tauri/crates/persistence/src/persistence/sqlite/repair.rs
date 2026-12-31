@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection, Transaction};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::newer_schema::SQLITE_HEADER;
 use super::probe::{self, PrivateCopy};
@@ -381,7 +381,7 @@ impl Database {
     /// of the snapshot, so the follow-up rename stays on one filesystem (a
     /// cross-device rename fails with `EXDEV`) and so the space it needs is the same
     /// space the snapshot itself already occupies - never a small `/tmp`.
-    fn vacuum_temp_path(snapshot: &Path) -> std::path::PathBuf {
+    fn vacuum_temp_path(snapshot: &Path) -> PathBuf {
         let mut name = snapshot
             .file_name()
             .unwrap_or_else(|| std::ffi::OsStr::new("snapshot"))
@@ -411,9 +411,6 @@ impl Database {
 
         let path = probe::existing_path(path)?;
         let path = path.as_path();
-        if !probe::regular_file_exists(path)? {
-            anyhow::bail!("File does not exist");
-        }
         super::newer_schema::check_header_not_newer(path)?;
         super::open::vet_readonly(path)?;
         let mut conn = Connection::open_with_flags(
@@ -443,14 +440,14 @@ impl Database {
     /// the file's own index expressions and constraints.
     ///
     /// Returns `(backup_path, integrity_ok)`.
-    pub fn attempt_repair(path: &Path) -> Result<(std::path::PathBuf, bool)> {
+    pub fn attempt_repair(path: &Path) -> Result<(PathBuf, bool)> {
         tracing::info!("Attempting repair of: {:?}", path);
 
         let (resolved, _) = probe::writable_path(path)?;
         let path = resolved.as_path();
         super::newer_schema::check_header_not_newer(path)?;
         let original = repair_inputs(path)?;
-        let mut copy = PrivateCopy::new(path, probe::Limits::repair())?;
+        let mut copy = PrivateCopy::for_repair(path)?;
         let compacted = Self::vacuum_temp_path(&copy.path);
         let backup = copy.run(|conn| {
             anyhow::ensure!(
@@ -611,10 +608,7 @@ impl Database {
     }
 
     /// Create a numbered backup: file.stalx.backup, .backup.1, .backup.2, etc.
-    pub(super) fn create_numbered_backup(
-        path: &Path,
-        settled: &Path,
-    ) -> Result<std::path::PathBuf> {
+    pub(super) fn create_numbered_backup(path: &Path, settled: &Path) -> Result<PathBuf> {
         for i in 0..100 {
             let backup = if i == 0 {
                 path.with_extension("stalx.backup")
@@ -710,6 +704,7 @@ fn stage_backup(backup: &Path, mut input: impl std::io::Read) -> Result<()> {
         .unwrap_or(Path::new("."));
     let mut staged = tempfile::Builder::new()
         .prefix(".stalagmight-backup-")
+        .suffix(".tmp")
         .tempfile_in(parent)?;
     std::io::copy(&mut input, staged.as_file_mut())?;
     staged.as_file().sync_all()?;
@@ -769,6 +764,15 @@ fn repair_inputs(path: &Path) -> Result<Vec<Option<RepairInput>>> {
         .collect()
 }
 
+fn restore_parked_sidecars(moved: Vec<(PathBuf, PathBuf)>) -> std::io::Result<()> {
+    // One blocked name must not prevent recovery of the remaining files.
+    let mut result = Ok(());
+    for (source, target) in moved {
+        result = result.and(std::fs::rename(target, source));
+    }
+    result
+}
+
 // The backup is self-contained. Park the old sidecars until the replacement
 // succeeds so SQLite cannot replay the outgoing WAL into the repaired file.
 fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
@@ -782,6 +786,12 @@ fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
     }
     file.sync_all()?;
     drop(file);
+    #[cfg(unix)]
+    let parent = fs::File::open(
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
     let parked = copy.dir.path().join("sidecars");
     fs::create_dir(&parked)?;
     let mut moved = Vec::new();
@@ -794,21 +804,31 @@ fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
                 moved.push((source, target));
             }
         }
+        #[cfg(unix)]
+        if !moved.is_empty() {
+            fs::File::open(&parked)?.sync_all()?;
+            fs::File::open(copy.dir.path())?.sync_all()?;
+            parent.sync_all()?;
+        }
         fs::rename(&copy.path, path)?;
         Ok(())
     })();
-    if result.is_err() {
-        for (source, target) in moved {
-            if let Err(error) = fs::rename(&target, &source) {
-                let dir = copy.dir.keep();
-                anyhow::bail!(
-                    "could not restore the project sidecars from {}: {error}",
-                    dir.display()
-                );
-            }
+    if let Err(install_error) = result {
+        if let Err(error) = restore_parked_sidecars(moved) {
+            let dir = copy.dir.keep();
+            anyhow::bail!(
+                "repair failed ({install_error}), could not restore the project sidecars from {}: {error}",
+                dir.display()
+            );
         }
+        #[cfg(unix)]
+        parent.sync_all()?;
+        return Err(install_error);
     }
-    result
+    // A failed sync after the rename must never restore old journals over new data.
+    #[cfg(unix)]
+    parent.sync_all()?;
+    Ok(())
 }
 
 /// Whether the file at `path` starts with SQLite's header. A cheap filter for
@@ -878,18 +898,48 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_restore_leaves_only_the_obstructed_sidecar_parked() {
+        let dir = tempfile::tempdir().expect("directory");
+        let parked = tempfile::tempdir_in(dir.path()).expect("parking");
+        let mut moved = Vec::new();
+        for name in ["journal", "wal", "shm"] {
+            let path = parked.path().join(name);
+            std::fs::write(&path, name).expect("parked sidecar");
+            moved.push((dir.path().join(name), path));
+        }
+        std::fs::create_dir(dir.path().join("journal")).expect("obstruction");
+        assert!(super::restore_parked_sidecars(moved).is_err());
+        assert_eq!(
+            std::fs::read(parked.path().join("journal")).expect("retained"),
+            b"journal"
+        );
+        for name in ["wal", "shm"] {
+            assert_eq!(
+                std::fs::read(dir.path().join(name)).expect("restored"),
+                name.as_bytes()
+            );
+        }
+    }
+
+    #[test]
     fn interrupted_backup_never_appears_in_recovery() {
         use std::io::Read as _;
-        struct InterruptedCopy;
-        impl std::io::Read for InterruptedCopy {
+        struct InterruptedCopy<'a>(&'a Path);
+        impl std::io::Read for InterruptedCopy<'_> {
             fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                let entry = self.0.read_dir()?.next().expect("staged backup")?;
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                assert!(name.starts_with(".stalagmight-backup-") && name.ends_with(".tmp"));
                 Err(std::io::Error::other("copy failed"))
             }
         }
         let dir = tempfile::tempdir().expect("directory");
         let project = dir.path().join("synthetic.stalx");
         let backup = project.with_extension("stalx.backup");
-        let input = super::SQLITE_HEADER.as_slice().chain(InterruptedCopy);
+        let input = super::SQLITE_HEADER
+            .as_slice()
+            .chain(InterruptedCopy(dir.path()));
         assert!(super::stage_backup(&backup, input).is_err());
         assert!(!backup.exists());
         assert!(Database::list_backups(&project).is_empty());
