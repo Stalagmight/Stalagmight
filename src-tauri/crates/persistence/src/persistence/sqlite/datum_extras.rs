@@ -67,7 +67,7 @@
 use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::models::{
     validate_gps_accuracy, DatumRole, GpsCoordinates, Project, Section, StationKey, ZeroDatum,
@@ -101,7 +101,7 @@ pub(super) const RECREATE_DATUM_EXTRAS: &str = "DROP TABLE IF EXISTS zero_datum_
 /// Write `zero_datums` (placement datums only) and `zero_datum_extras`. Runs
 /// after the shots are written, so each row's `shot_uuid` is the uuid the file
 /// holds, including one this save minted.
-pub(super) fn write_zero_datums(tx: &Transaction<'_>, project: &Project) -> Result<()> {
+pub(super) fn write_zero_datums(tx: &Connection, project: &Project) -> Result<()> {
     // (station, datum, is a fix), in list order, dangling datums left out.
     let mut saved = Vec::with_capacity(project.zero_datums.len());
     for (datum, role) in project.zero_datums.iter().zip(project.datum_roles()) {

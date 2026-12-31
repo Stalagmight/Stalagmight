@@ -1,12 +1,12 @@
 use anyhow::Result;
 use chrono::Utc;
-use rusqlite::params;
+use rusqlite::{params, Connection};
 
 use crate::models::Project;
 
 use super::datum_extras::{write_zero_datums, CREATE_DATUM_EXTRAS, RECREATE_DATUM_EXTRAS};
 use super::shot_credits::{
-    write_credit_rows, write_recorded_legacy, CREATE_CREDIT_TABLES, RECREATE_CREDIT_TABLES,
+    write_credit_rows, CREATE_CREDIT_TABLES, INSERT_RECORDED_LEGACY, RECREATE_CREDIT_TABLES,
 };
 use super::station_texts::{StationTextTable, CREATE_STATION_NAMES};
 use super::{Database, SCHEMA_VERSION};
@@ -29,14 +29,14 @@ impl Database {
             unknown.len()
         );
 
-        let tx = match self.conn.transaction() {
-            Ok(t) => t,
-            Err(e) => {
-                tracing::error!("Failed to start transaction: {}", e);
-                return Err(e.into());
-            }
-        };
+        self.in_transaction(|tx| Self::write_project(tx, project))?;
+        tracing::debug!("Project written");
+        Ok(())
+    }
 
+    /// [`Self::save_project`]'s writes, inside its transaction. Each statement a
+    /// loop runs is prepared once, before the loop.
+    fn write_project(tx: &Connection, project: &Project) -> Result<()> {
         // `station_names` carries no schema bump (see `station_texts`), so a v18
         // file opened through `ensure_schema_version`'s fast path - the live
         // connection a save can reach, e.g. the SpeleoDB rename path - may not
@@ -101,6 +101,18 @@ impl Database {
             std::collections::HashSet::new();
 
         // Save sections and shots
+        let mut insert_section = tx.prepare(
+            "INSERT INTO sections (id, name, surveyor, date, color, direction, quality, reverse_parity, gauge_shot_uuid, gauge_neighbour_uuid, azimuth_north, azimuth_correction, azimuth_source, azimuth_epoch_year, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+        )?;
+        let mut insert_recorded_legacy = tx.prepare(INSERT_RECORDED_LEGACY)?;
+        let mut insert_shot = tx.prepare(
+            r"INSERT INTO shots (
+                section_id, sequence_order,
+                azimuth_in, azimuth_out, length, depth_in, depth_out,
+                pitch_in, pitch_out, left_distance, right_distance, up_distance, down_distance,
+                comment, kind, marker_index, temperature, uuid
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        )?;
         for section in &project.sections {
             // The legacy columns keep their meaning for every older reader: the
             // distinct NAMES (two people sharing a name appear once), as the
@@ -125,42 +137,35 @@ impl Database {
             // whose " / " the text spells " - ") gets a row.
             let fallback =
                 crate::models::SurveyCredit::from_legacy(legacy_surveyor.as_deref(), first_date);
-            tx.execute(
-                "INSERT INTO sections (id, name, surveyor, date, color, direction, quality, reverse_parity, gauge_shot_uuid, gauge_neighbour_uuid, azimuth_north, azimuth_correction, azimuth_source, azimuth_epoch_year, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                params![
-                    section.id,
-                    section.name,
-                    legacy_surveyor,
-                    legacy_date,
-                    section.color,
-                    section.direction.to_string(),
-                    section.quality,
-                    i64::from(section.reverse_parity),
-                    section.gauge_shot_uuid.as_deref(),
-                    section.gauge_neighbour_uuid.as_deref(),
-                    // All four NULL together mean "no reference recorded" (#438),
-                    // which reads back as `None` - inherit the project default.
-                    section.azimuth_reference.map(|r| r.north.as_str()),
-                    // `applied_correction`, not the raw field: what is stored has
-                    // to be the rotation geometry APPLIED, or a project saved
-                    // with a non-finite correction (which applies as 0) reloads
-                    // as a NaN column and the read path's repair is the only
-                    // thing between it and the walk.
-                    section.azimuth_reference.map(|r| r.applied_correction()),
-                    section.azimuth_reference.map(|r| r.source.as_str()),
-                    section
-                        .azimuth_reference
-                        .and_then(|r| r.source.epoch_year()),
-                    Utc::now().to_rfc3339()
-                ],
-            )?;
+            insert_section.execute(params![
+                section.id,
+                section.name,
+                legacy_surveyor,
+                legacy_date,
+                section.color,
+                section.direction.to_string(),
+                section.quality,
+                i64::from(section.reverse_parity),
+                section.gauge_shot_uuid.as_deref(),
+                section.gauge_neighbour_uuid.as_deref(),
+                // All four NULL together mean "no reference recorded", which
+                // reads back as `None` - inherit the project default.
+                section.azimuth_reference.map(|r| r.north.as_str()),
+                // `applied_correction`, not the raw field: what is stored has
+                // to be the rotation geometry APPLIED, or a project saved
+                // with a non-finite correction (which applies as 0) reloads
+                // as a NaN column and the read path's repair is the only
+                // thing between it and the walk.
+                section.azimuth_reference.map(|r| r.applied_correction()),
+                section.azimuth_reference.map(|r| r.source.as_str()),
+                section
+                    .azimuth_reference
+                    .and_then(|r| r.source.epoch_year()),
+                Utc::now().to_rfc3339()
+            ])?;
             // What this build wrote, so a later open can tell a pair retyped
             // by something else from ours (`shot_credits`).
-            write_recorded_legacy(
-                &tx,
-                section.id,
-                (legacy_surveyor.as_deref(), legacy_date.as_deref()),
-            )?;
+            insert_recorded_legacy.execute(params![section.id, legacy_surveyor, legacy_date])?;
 
             for (seq, shot) in section.shots.iter().enumerate() {
                 // Note: We don't store shot.id - it's regenerated on load based on sequence_order
@@ -181,38 +186,30 @@ impl Database {
                 if shot.credit() != &fallback && credit_keys.insert((section.id, uuid.clone())) {
                     credit_rows.push(((section.id, uuid.clone()), shot.credit().clone()));
                 }
-                tx.execute(
-                    r"INSERT INTO shots (
-                        section_id, sequence_order,
-                        azimuth_in, azimuth_out, length, depth_in, depth_out,
-                        pitch_in, pitch_out, left_distance, right_distance, up_distance, down_distance,
-                        comment, kind, marker_index, temperature, uuid
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                    params![
-                        section.id,
-                        seq as i64,
-                        shot.azimuth_in,
-                        shot.azimuth_out,
-                        shot.length,
-                        shot.depth_in,
-                        shot.depth_out,
-                        shot.pitch_in,
-                        shot.pitch_out,
-                        shot.left,
-                        shot.right,
-                        shot.up,
-                        shot.down,
-                        shot.comment,
-                        i32::from(shot.kind.as_u8()),
-                        shot.marker_index,
-                        shot.temperature,
-                        uuid,
-                    ],
-                )?;
+                insert_shot.execute(params![
+                    section.id,
+                    seq as i64,
+                    shot.azimuth_in,
+                    shot.azimuth_out,
+                    shot.length,
+                    shot.depth_in,
+                    shot.depth_out,
+                    shot.pitch_in,
+                    shot.pitch_out,
+                    shot.left,
+                    shot.right,
+                    shot.up,
+                    shot.down,
+                    shot.comment,
+                    i32::from(shot.kind.as_u8()),
+                    shot.marker_index,
+                    shot.temperature,
+                    uuid,
+                ])?;
             }
         }
 
-        write_credit_rows(&tx, &credit_rows)?;
+        write_credit_rows(tx, &credit_rows)?;
 
         // Save station merges. Cross-references are stored as stable
         // `StationKey` anchors in memory but persisted positionally (resolved
@@ -222,6 +219,9 @@ impl Database {
         // app-layer save gate already blocks this, but the persistence layer must
         // not crash (PK collision) or write a phantom for any path that reaches
         // it directly (salvage).
+        let mut insert_merge = tx.prepare(
+            "INSERT INTO station_merges (station_a_section, station_a_index, station_b_section, station_b_index, merged_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
         for merge in &project.station_merges {
             let (Some(a), Some(b)) = (
                 project.resolve_key(&merge.station_a),
@@ -233,32 +233,32 @@ impl Database {
                 );
                 continue;
             };
-            tx.execute(
-                "INSERT INTO station_merges (station_a_section, station_a_index, station_b_section, station_b_index, merged_at) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    a.section_id,
-                    a.station_index,
-                    b.section_id,
-                    b.station_index,
-                    merge.merged_at.to_rfc3339()
-                ],
-            )?;
+            insert_merge.execute(params![
+                a.section_id,
+                a.station_index,
+                b.section_id,
+                b.station_index,
+                merge.merged_at.to_rfc3339()
+            ])?;
         }
 
         // Save zero datums: placement datums to `zero_datums`, GPS fixes and
         // accuracies to `zero_datum_extras` (`datum_extras`). After the shots,
         // whose written uuids the extras record.
-        write_zero_datums(&tx, project)?;
+        write_zero_datums(tx, project)?;
 
         // Save section offsets
+        let mut insert_section_offset = tx.prepare(
+            "INSERT INTO section_offsets (section_id, offset_x, offset_y) VALUES (?1, ?2, ?3)",
+        )?;
         for (section_id, (offset_x, offset_y)) in &project.section_offsets {
-            tx.execute(
-                "INSERT INTO section_offsets (section_id, offset_x, offset_y) VALUES (?1, ?2, ?3)",
-                params![section_id, offset_x, offset_y],
-            )?;
+            insert_section_offset.execute(params![section_id, offset_x, offset_y])?;
         }
 
         // Save station offsets
+        let mut insert_station_offset = tx.prepare(
+            "INSERT INTO station_offsets (section_id, station_index, offset_x, offset_y, offset_z) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?;
         for (key, (offset_x, offset_y, offset_z)) in &project.station_offsets {
             let Some(sr) = project.resolve_key(key) else {
                 tracing::warn!(
@@ -267,10 +267,13 @@ impl Database {
                 );
                 continue;
             };
-            tx.execute(
-                "INSERT INTO station_offsets (section_id, station_index, offset_x, offset_y, offset_z) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![sr.section_id, sr.station_index, offset_x, offset_y, offset_z],
-            )?;
+            insert_station_offset.execute(params![
+                sr.section_id,
+                sr.station_index,
+                offset_x,
+                offset_y,
+                offset_z
+            ])?;
         }
 
         // Save station comments and names
@@ -278,7 +281,7 @@ impl Database {
             (StationTextTable::Comments, &project.station_comments),
             (StationTextTable::Names, &project.station_names),
         ] {
-            let mut insert = tx.prepare_cached(table.insert_sql())?;
+            let mut insert = tx.prepare(table.insert_sql())?;
             for (key, text) in texts {
                 let Some(sr) = project.resolve_key(key) else {
                     tracing::warn!(
@@ -341,6 +344,9 @@ impl Database {
             )?;
         }
 
+        let mut insert_closure = tx.prepare(
+            "INSERT INTO loop_closures (station_a_section, station_a_index, station_b_section, station_b_index, path_length, misclosure_distance, error_percentage, horizontal_misclosure, vertical_misclosure, closure_id, strategy, is_aligned) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )?;
         for lc in &project.loop_closures {
             let closure_id_i64 = i64::try_from(lc.id)
                 .map_err(|_| anyhow::anyhow!("Closure ID {} exceeds i64 range", lc.id))?;
@@ -354,39 +360,33 @@ impl Database {
                 );
                 continue;
             };
-            tx.execute(
-                "INSERT INTO loop_closures (station_a_section, station_a_index, station_b_section, station_b_index, path_length, misclosure_distance, error_percentage, horizontal_misclosure, vertical_misclosure, closure_id, strategy, is_aligned) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                params![
-                    a.section_id,
-                    a.station_index,
-                    b.section_id,
-                    b.station_index,
-                    lc.path_length,
-                    lc.misclosure_distance,
-                    lc.error_percentage,
-                    lc.horizontal_misclosure,
-                    lc.vertical_misclosure,
-                    closure_id_i64,
-                    lc.strategy.as_str(),
-                    i32::from(lc.is_aligned)
-                ],
-            )?;
+            insert_closure.execute(params![
+                a.section_id,
+                a.station_index,
+                b.section_id,
+                b.station_index,
+                lc.path_length,
+                lc.misclosure_distance,
+                lc.error_percentage,
+                lc.horizontal_misclosure,
+                lc.vertical_misclosure,
+                closure_id_i64,
+                lc.strategy.as_str(),
+                i32::from(lc.is_aligned)
+            ])?;
         }
 
         // Save imported file hashes
+        let mut insert_hash = tx.prepare("INSERT INTO imported_file_hashes (hash) VALUES (?1)")?;
         for hash in &project.imported_file_hashes {
-            tx.execute(
-                "INSERT INTO imported_file_hashes (hash) VALUES (?1)",
-                params![hash],
-            )?;
+            insert_hash.execute(params![hash])?;
         }
 
         // Save imported section hashes
+        let mut insert_hash =
+            tx.prepare("INSERT INTO imported_section_hashes (hash) VALUES (?1)")?;
         for hash in &project.imported_section_hashes {
-            tx.execute(
-                "INSERT INTO imported_section_hashes (hash) VALUES (?1)",
-                params![hash],
-            )?;
+            insert_hash.execute(params![hash])?;
         }
 
         // Per-project validation thresholds (#57) travel in the .stalx.
@@ -474,16 +474,6 @@ impl Database {
                 params![serde_json::to_string(&held_gauges)?],
             )?;
         }
-
-        tx.commit()?;
-        tracing::debug!("Transaction committed");
-
-        // Verify the data was written
-        let verify_count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM project", [], |row| row.get(0))
-            .unwrap_or(0);
-        tracing::debug!("Save verification: project table has {} rows", verify_count);
 
         Ok(())
     }

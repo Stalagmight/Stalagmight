@@ -173,7 +173,7 @@ impl AppState {
         }
 
         // Save to temporary file
-        let mut db = match Database::open(&temp_path) {
+        let mut db = match Database::open_staging(&temp_path) {
             Ok(db) => db,
             Err(e) => {
                 let _ = std::fs::remove_file(&temp_path);
@@ -191,8 +191,15 @@ impl AppState {
         // merged output: it is a fresh artifact with re-derived offsets and
         // reassigned closure ids, so warnings are re-evaluated from scratch.
 
-        // Close database before rename
-        drop(db);
+        // Close the database, its data on disk, before the rename
+        if let Err(e) = db.finish_staging(&temp_path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return save_failure(
+                "Failed to write the merged project to disk",
+                &output_path,
+                &e,
+            );
+        }
 
         // Atomically rename temp file to final destination
         if let Err(e) = std::fs::rename(&temp_path, &output_path) {

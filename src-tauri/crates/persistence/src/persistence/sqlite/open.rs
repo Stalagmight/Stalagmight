@@ -38,8 +38,7 @@ impl Database {
 
         // A brand-new file (did not exist until Connection::open created it) was
         // just built at the CURRENT schema by init_schema (CREATE-IF-NOT-EXISTS),
-        // so stamp it directly -- cheap, and the hot path for every save/import
-        // temp file. An EXISTING file may predate a column-adding migration:
+        // so stamp it directly. An EXISTING file may predate a column-adding migration:
         // init_schema cannot ALTER an existing table, so it must run the real
         // migration chain so e.g. the v9->v10 speleo_link.last_edit_at ALTER
         // actually happens BEFORE the version is stamped -- otherwise

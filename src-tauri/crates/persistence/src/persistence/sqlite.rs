@@ -559,6 +559,7 @@ mod schema;
 mod schema_guard;
 mod settings;
 mod shot_credits;
+mod staging;
 mod station_texts;
 mod undo;
 mod unknown_tables;
@@ -575,6 +576,8 @@ pub(crate) use schema_guard::check_untrusted_schema;
 pub use schema_guard::{
     check_schema, declares_virtual_table, refused_schema_object, RefusedSchemaObject,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use staging::faults::inject_into_next_staging;
 /// How many `resolved_warnings` rows a carry-over will examine (#517). Exported
 /// so a caller's test can size a fixture against the real ceiling instead of
 /// hard-coding a copy of it.
@@ -681,6 +684,13 @@ mod recovery_guard_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod fk_rebuild_tests;
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod staging_tests;
 
 #[cfg(test)]
 #[expect(

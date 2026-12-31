@@ -1,0 +1,107 @@
+//! The file a save builds beside the project and then renames over it.
+//!
+//! Nothing reads it as the project before the rename, so SQLite's own safety
+//! (a rollback journal, a disk sync per commit) protects nothing there and was
+//! most of a save's time. It is written with both off, in one transaction, and
+//! synced to disk once, closed and complete, before the rename.
+//!
+//! The price is that a failed write cannot be rolled back. After ANY error on a
+//! staging connection the file must be deleted, never finished; a save that
+//! wants to go on without the part that failed builds a new one.
+
+use std::path::Path;
+
+use anyhow::{Context, Result};
+use rusqlite::Connection;
+
+use super::{Database, SCHEMA_VERSION};
+
+/// No journal, no syncs, and room for a whole project in memory, so the file is
+/// written about once per page. All of it is per connection: none of it is
+/// stored in the file.
+const STAGING_PRAGMAS: &str = "PRAGMA journal_mode = OFF;
+     PRAGMA synchronous = OFF;
+     PRAGMA cache_size = -64000;
+     PRAGMA temp_store = MEMORY;";
+
+impl Database {
+    /// Create the staging file `path`, an empty project of the current schema,
+    /// with one transaction open on it that every write joins
+    /// ([`Self::in_transaction`]). Refuses a path that exists.
+    ///
+    /// Never use it for a project's own file: an interrupted write would leave
+    /// that file corrupt, with nothing to repair it from.
+    pub fn open_staging(path: &Path) -> Result<Self> {
+        anyhow::ensure!(
+            std::fs::symlink_metadata(path).is_err(),
+            "{} is in the way of the save",
+            path.display()
+        );
+        let conn = Connection::open(path).context("Failed to open database")?;
+        conn.execute_batch(STAGING_PRAGMAS)?;
+        let db = Self { conn };
+        db.enable_foreign_keys()?;
+        db.conn.execute_batch("BEGIN")?;
+        db.init_schema()?;
+        db.set_user_version(SCHEMA_VERSION)?;
+        #[cfg(any(test, feature = "test-support"))]
+        faults::inject(&db.conn)?;
+        Ok(db)
+    }
+
+    /// Commit the staging file, close it, and sync it to disk. `path` is the one
+    /// [`Self::open_staging`] got. Only after this may it be renamed over the
+    /// project: a rename that reaches the disk before the data would leave the
+    /// project's name on a file that is not all there.
+    pub fn finish_staging(self, path: &Path) -> Result<()> {
+        self.conn
+            .execute_batch("COMMIT; PRAGMA journal_mode = DELETE;")?;
+        self.conn.close().map_err(|(_, error)| error)?;
+        // Windows syncs a file only through a handle that may write to it.
+        std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)?
+            .sync_all()?;
+        Ok(())
+    }
+
+    /// Run `write` in a transaction: the one already open on this connection (a
+    /// staging file is one transaction from end to end), or else its own.
+    pub(super) fn in_transaction<T>(
+        &self,
+        write: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        if !self.conn.is_autocommit() {
+            return write(&self.conn);
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let written = write(&tx)?;
+        tx.commit()?;
+        Ok(written)
+    }
+}
+
+/// Failures injected into staging files, for the tests of what a save does when
+/// one of its writes fails.
+#[cfg(any(test, feature = "test-support"))]
+pub(super) mod faults {
+    use std::cell::RefCell;
+
+    thread_local! {
+        static NEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Run `sql` on the next staging file this thread opens, right after its
+    /// tables are created. A trigger that raises makes one later write fail.
+    pub fn inject_into_next_staging(sql: &str) {
+        NEXT.with(|next| *next.borrow_mut() = Some(sql.to_string()));
+    }
+
+    pub(super) fn inject(conn: &rusqlite::Connection) -> anyhow::Result<()> {
+        if let Some(sql) = NEXT.with(|next| next.borrow_mut().take()) {
+            conn.execute_batch(&sql)?;
+        }
+        Ok(())
+    }
+}

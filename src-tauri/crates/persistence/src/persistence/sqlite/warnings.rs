@@ -467,11 +467,10 @@ impl Database {
 
     /// Save multiple resolved warnings to database in a single transaction
     pub fn save_resolved_warnings_bulk(&self, warnings: &[ResolvedWarning]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
-        for warning in warnings {
-            Self::delete_matching_resolved(&tx, warning)?;
-        }
-        {
+        self.in_transaction(|tx| {
+            for warning in warnings {
+                Self::delete_matching_resolved(tx, warning)?;
+            }
             // Conditional upsert (see save_resolved_warning): on a positional
             // collision only the SAME shot's row is overwritten, or a legacy
             // NULL-uuid row at that position is UPGRADED to the new UUID - a
@@ -501,8 +500,7 @@ impl Database {
                     warning.shot_uuid,
                 ])?;
             }
-        }
-        tx.commit()?;
-        Ok(())
+            Ok(())
+        })
     }
 }

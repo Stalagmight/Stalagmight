@@ -82,7 +82,7 @@ use std::collections::HashMap;
 
 use anyhow::Result;
 use chrono::NaiveDate;
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection};
 
 use crate::models::{dedupe_people, Person, SurveyCredit, MAX_PEOPLE_PER_ROLE};
 
@@ -129,10 +129,7 @@ pub(super) type CreditKey = (u32, String);
 
 /// Write one row per `((section, uuid), credit)`, interning people. The caller
 /// passes only the shots that need a row, each key once.
-pub(super) fn write_credit_rows(
-    tx: &Transaction<'_>,
-    rows: &[(CreditKey, SurveyCredit)],
-) -> Result<()> {
+pub(super) fn write_credit_rows(tx: &Connection, rows: &[(CreditKey, SurveyCredit)]) -> Result<()> {
     let mut ids: HashMap<(String, Option<String>), i64> = HashMap::new();
     let mut insert_person =
         tx.prepare("INSERT INTO credit_people (id, name, email) VALUES (?1, ?2, ?3)")?;
@@ -172,18 +169,10 @@ pub(super) fn write_credit_rows(
     Ok(())
 }
 
-/// Record, per section, the legacy pair this save wrote into `sections`.
-pub(super) fn write_recorded_legacy(
-    tx: &Transaction<'_>,
-    section_id: u32,
-    pair: (Option<&str>, Option<&str>),
-) -> Result<()> {
-    tx.execute(
-        "INSERT INTO credit_sections (section_id, surveyor, date) VALUES (?1, ?2, ?3)",
-        params![section_id, pair.0, pair.1],
-    )?;
-    Ok(())
-}
+/// Records, per section, the legacy pair a save wrote into `sections`:
+/// section id, surveyor text, date text.
+pub(super) const INSERT_RECORDED_LEGACY: &str =
+    "INSERT INTO credit_sections (section_id, surveyor, date) VALUES (?1, ?2, ?3)";
 
 /// The legacy pair recorded for each section in `stored` (rows naming no
 /// section of the file are not kept). A missing table means "nothing
