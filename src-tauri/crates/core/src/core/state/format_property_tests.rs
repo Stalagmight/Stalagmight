@@ -922,7 +922,7 @@ fn check_degradation(seed: u32, degradation: &Degradation) -> Option<Vec<String>
             let migrated = canonical_snapshot(&state);
             // The first save after the accepted upgrade writes the file; the
             // v2 file reopens as the same survey.
-            if let Err(e) = state.accept_format_upgrade(true) {
+            if let Err(e) = state.keep_for_upgrade(true) {
                 problems.push(label(&format!("the upgrade was not accepted: {e}")));
             }
             let saved = state.save_project(None);

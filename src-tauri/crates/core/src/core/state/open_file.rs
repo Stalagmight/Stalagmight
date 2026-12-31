@@ -822,6 +822,9 @@ impl AppState {
         self.with_file(|file| {
             file.dirty
                 || file.unsaved_conversion()
+                // SpeleoDB bookkeeping can set `local_pending_asks` on a file
+                // awaiting its upgrade, but its save is refused, so a close
+                // prompt could offer no save; the accept's save writes it.
                 || file.origin == FileOrigin::Legacy
                     && file.local_pending_asks
                     && file.awaiting_upgrade().is_none()
@@ -831,7 +834,8 @@ impl AppState {
     /// A local-only save that must be durable at once on a legacy (SQLite)
     /// file too: a SpeleoDB unlink, which a following open of another file
     /// would otherwise lose (the frontend's Save as unmanaged file closes the
-    /// cache copy right after it; review finding D-migration-upgrade-5). On a
+    /// cache copy right after it; review finding D-migration-upgrade-5). Refused
+    /// while the file waits for the user's Upgrade. On an accepted
     /// legacy-origin project the file is upgraded first, as stripping a
     /// closed copy's link upgrades it (plan N11): the survey AS IT IS ON DISK
     /// (migrated again; the session's unsaved edits and ignores stay unsaved)
@@ -865,6 +869,9 @@ impl AppState {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         };
+        // Never upgrades a file the user has not accepted the upgrade of.
+        self.refuse_while_awaiting_upgrade()
+            .map_err(LocalSaveError::Io)?;
         let mut attempt = 1;
         loop {
             let guard = lock();
@@ -971,11 +978,6 @@ impl AppState {
                     ));
                     file.fingerprint = Some(fingerprint);
                     file.origin = FileOrigin::V2;
-                    // The file on disk is the new format now: nothing is
-                    // left to accept.
-                    if file.awaiting_upgrade().is_some() {
-                        file.extras.read_only = None;
-                    }
                     file.saved_history = History::default();
                     file.history_unread = false;
                     file.persisted_display = extras.local.display;

@@ -447,7 +447,7 @@ fn inspect(
     match open_fresh(destination) {
         Some(state) => {
             if state.format_upgrade_status().is_some() {
-                if let Err(e) = state.accept_format_upgrade(true) {
+                if let Err(e) = state.keep_for_upgrade(true) {
                     problems.push(label(&format!("the upgrade was not accepted: {e}")));
                 }
             }
@@ -1299,10 +1299,11 @@ fn a_write_protected_original_upgrades_whole() {
     }
 }
 
-/// A Recents rename of a closed legacy file goes through the same upgrade:
-/// the survey the open shows, renamed, and the whole original kept.
+/// A Recents rename of a closed legacy file is refused, and a hot original
+/// stays exactly as it was, its journal or WAL beside it: only the user's
+/// Upgrade may finish and replace it.
 #[test]
-fn a_recents_rename_of_a_hot_original_keeps_its_survey() {
+fn a_recents_rename_of_a_hot_original_leaves_it_as_it_was() {
     let _config = isolated_config();
     for kind in [Kind::HotJournal, Kind::Wal] {
         let original = Original::build(9, kind).unwrap();
@@ -1311,35 +1312,16 @@ fn a_recents_rename_of_a_hot_original_keeps_its_survey() {
         let path = original
             .place(dir.path(), &format!("{stem}.stalx"))
             .unwrap();
+        let before = entries(dir.path());
+        let bytes = std::fs::read(&path).unwrap();
         let state = AppState::new().unwrap();
 
         let renamed = state.set_project_name_for_path(path.clone(), "Renamed".to_string());
 
-        assert!(renamed.success, "{}: {:?}", kind.id(), renamed.error);
-        assert_eq!(
-            entries(dir.path()),
-            [format!("{stem}.stalx")],
-            "{}",
-            kind.id()
-        );
-        let decode = |bytes: &[u8]| {
-            stalx_v2::decode(bytes, &DecodeOptions::default())
-                .unwrap()
-                .project
-        };
-        let mut project = decode(&std::fs::read(&path).unwrap());
-        assert_eq!(project.name, "Renamed");
-        project.name = decode(&original.upgraded).name;
-        let found = canonical(&project);
-        assert!(
-            found == original.upgraded_survey,
-            "{}: the renamed file is another survey: {}",
-            kind.id(),
-            first_difference(&original.upgraded_survey, &found)
-        );
-        let kept = kept_originals(&stem);
-        assert_eq!(kept.len(), 1, "{}", kind.id());
-        assert_eq!(opened_as(&kept[0]).as_deref(), Ok(original.survey.as_str()));
+        assert!(!renamed.success, "{}", kind.id());
+        assert_eq!(entries(dir.path()), before, "{}", kind.id());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes, "{}", kind.id());
+        assert!(kept_originals(&stem).is_empty(), "{}", kind.id());
         forget_backups(&stem);
     }
 }

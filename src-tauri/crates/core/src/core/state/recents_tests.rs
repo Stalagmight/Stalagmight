@@ -2,7 +2,8 @@
 //! metadata comes from a file's header (version 2: `summary`, `project`,
 //! `speleodb`; legacy: `migrate::legacy_header`), and renaming a project by
 //! path rewrites a closed version 2 file with every other member verbatim,
-//! upgrades a closed legacy file first, and renames the open project durably.
+//! refuses a closed legacy file (its upgrade waits for the user's Upgrade),
+//! and renames the open project durably.
 //!
 //! All data is synthetic: projects built in memory and saved by this build.
 #![expect(
@@ -20,7 +21,7 @@ use super::AppState;
 use crate::core::Command;
 use crate::models::survey::{LineMeta, Project, StartAt, ZeroDatum};
 use crate::models::{GpsCoordinates, ShotData, ShotKind, ShotUpdates};
-use crate::persistence::stalx_v2::{self, Extras, Format, Mode, SpeleoDbLink};
+use crate::persistence::stalx_v2::{self, Extras, Mode, SpeleoDbLink};
 
 fn shot(length: f64, kind: ShotKind) -> ShotData {
     ShotData {
@@ -332,43 +333,35 @@ fn an_empty_name_is_refused() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
-/// A closed legacy file is upgraded first, as its first save would: the
-/// SQLite original is kept in the app-data backups folder, and the file is
-/// version 2 with the new name and the same survey the open would show.
+/// A closed legacy file is refused, with the way to rename it: renaming
+/// writes the file, which would upgrade it before the user chose Upgrade.
+/// Nothing is written and nothing is kept.
 #[test]
-fn renaming_a_closed_legacy_file_upgrades_it_with_a_backup() {
+fn renaming_a_closed_legacy_file_is_refused_until_it_is_upgraded() {
     crate::app_dirs::init_for_test();
     let dir = TempDir::new().unwrap();
     let stem = format!("rename-legacy-{}", uuid::Uuid::new_v4());
     let path = dir.path().join(format!("{stem}.stalx"));
     legacy_file(&path, "Legacy");
     let original = std::fs::read(&path).unwrap();
-    let opened_before = open(&path).get_project_state().unwrap();
     let state = AppState::new().unwrap();
 
     let r = state.set_project_name_for_path(path.clone(), "Upgraded".to_string());
 
-    assert!(r.success, "{:?}", r.error);
-    let upgraded = std::fs::read(&path).unwrap();
-    assert_eq!(stalx_v2::sniff(&upgraded), Format::V2);
-    let decoded = stalx_v2::decode(&upgraded, &stalx_v2::DecodeOptions::default()).unwrap();
-    assert_eq!(decoded.project.name, "Upgraded");
-    let mut expected = opened_before;
-    expected.name = "Upgraded".to_string();
-    expected.file_path = None;
-    let mut got = decoded.project;
-    got.file_path = None;
-    assert_eq!(got, expected, "the survey the open showed, renamed");
+    assert!(!r.success);
+    let error = r.error.unwrap_or_default();
+    assert!(error.contains("choose Upgrade first"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
     let backups = super::project_io::upgrade_backup_dir().unwrap();
-    let kept: Vec<PathBuf> = std::fs::read_dir(&backups)
-        .unwrap()
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&stem))
-        .collect();
-    assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!(std::fs::read(&kept[0]).unwrap(), original);
-    std::fs::remove_file(&kept[0]).unwrap();
+    let kept = std::fs::read_dir(&backups)
+        .map(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&stem))
+                .count()
+        })
+        .unwrap_or(0);
+    assert_eq!(kept, 0);
 }
 
 /// A legacy file a newer schema wrote is not upgraded, and nothing is

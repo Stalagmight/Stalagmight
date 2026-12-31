@@ -1732,6 +1732,7 @@ pub fn run() {
             commands::project::has_unsaved_changes,
             commands::project::project_read_only_reason,
             commands::project::accept_format_upgrade,
+            commands::project::check_format_upgrade,
             commands::project::project_file_is_legacy,
             commands::project::close_project,
             commands::project::take_unrecognised_shot_kinds,

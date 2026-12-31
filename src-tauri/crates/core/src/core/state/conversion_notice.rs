@@ -55,8 +55,8 @@ pub enum ConversionFile {
     /// keeps the original (Recent Projects, Restore an earlier copy).
     NotYetSaved,
     /// The project file is in the new format, the original kept in the
-    /// backups folder: this session's save, or a Recents rename or a SpeleoDB
-    /// link strip of the closed file before this open.
+    /// backups folder: this session's save, or a SpeleoDB link strip of the
+    /// closed file before this open.
     Saved,
     /// A Save As wrote the new format to another file; the older file is
     /// left as it was.
@@ -643,8 +643,8 @@ impl ConversionNotice {
     }
 
     /// The banner's view. `saved`: the project file is already in the new
-    /// format (a closed file's Recents rename or link strip upgraded it
-    /// before this open); ignored for a downloaded revision.
+    /// format (a closed file's link strip upgraded it before this open);
+    /// ignored for a downloaded revision.
     pub(crate) fn view(&self, saved: bool) -> ConversionNoticeView {
         let mut details = Vec::new();
         let load = load_entries(&self.load);

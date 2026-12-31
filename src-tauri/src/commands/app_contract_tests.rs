@@ -137,12 +137,13 @@ fn test_csp_allows_the_tauri_ipc_origin() {
 /// The `.stalx` version 2 file-status commands the frontend's save-conflict
 /// prompt, read-only and conversion banners, status bar and dirty tracking
 /// call, and the upgrade prompt's accept.
-const FILE_STATUS_COMMANDS: [&str; 7] = [
+const FILE_STATUS_COMMANDS: [&str; 8] = [
     "save_project_overwriting",
     "take_conversion_notice",
     "has_unsaved_changes",
     "project_read_only_reason",
     "accept_format_upgrade",
+    "check_format_upgrade",
     "project_file_is_legacy",
     "reload_project_full_binary",
 ];

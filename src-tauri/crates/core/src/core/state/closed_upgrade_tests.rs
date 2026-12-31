@@ -1,5 +1,5 @@
 //! Writes that upgrade a legacy file other than the open project's first
-//! save. A Recents rename or a SpeleoDB link strip of a closed file owes what
+//! save. A SpeleoDB link strip of a closed file owes what
 //! the upgrading save does: the conversion notice reaches the next open of the
 //! file (review finding D-migration-upgrade-4; the dive-plan half is in
 //! `dive_plan_tests.rs`, `mod legacy`, beside its 0.6.0 pin fixture). A Save
@@ -34,6 +34,17 @@ fn link() -> SpeleoLink {
     }
 }
 
+/// What the managed-file prompt reports for the closed copy at `path`.
+fn managed(path: &Path) -> SpeleoManagedFile {
+    SpeleoManagedFile {
+        path: path.display().to_string(),
+        project_id: ID.to_owned(),
+        project_name: "Linked".to_owned(),
+        endpoint: "http://x/".to_owned(),
+        can_open_remote: true,
+    }
+}
+
 fn is_v2(path: &Path) -> bool {
     stalx_v2::sniff(&std::fs::read(path).unwrap()) == Format::V2
 }
@@ -45,47 +56,11 @@ fn notice_of_open(state: &AppState, path: &Path) -> Option<ConversionNoticeView>
     state.take_conversion_notice()
 }
 
-/// A Recents rename upgrades a closed 0.6.0 file whose conversion moved two
-/// stations: the open of that file later in the session says so, once, even
-/// when another project was opened in between, and says the file is already
-/// saved in the new format (demo issue I-5: never a future save that already
-/// happened). Injection: take the notice with `view(false)` and it promises
-/// the next save.
-#[test]
-fn a_recents_rename_upgrade_keeps_the_conversion_notice_for_the_next_open() {
-    crate::app_dirs::init_for_test();
-    crate::test_helpers::with_isolated_config(|| {
-        let dir = TempDir::new().unwrap();
-        let stem = unique_stem("closed-rename-notice");
-        let drifted = dir.path().join(format!("{stem}.stalx"));
-        write_legacy_drift(&drifted, true);
-        let other = dir.path().join(format!("{stem}-other.stalx"));
-        write_legacy_unchanged(&other);
-        let state = AppState::new().unwrap();
-
-        let renamed = state.set_project_name_for_path(drifted.clone(), "Renamed".to_owned());
-        assert!(renamed.success, "{:?}", renamed.error);
-        assert!(is_v2(&drifted), "the rename upgraded the file");
-
-        assert_eq!(
-            notice_of_open(&state, &other),
-            None,
-            "another file's open neither shows nor drops it"
-        );
-        let notice = notice_of_open(&state, &drifted).expect("the conversion notice");
-        assert_eq!(
-            notice.changes.first().map(String::as_str),
-            Some("2 stations moved by up to 5.00 m"),
-            "{notice:?}"
-        );
-        assert_eq!(notice.file, ConversionFile::Saved, "the rename wrote it");
-        assert_eq!(notice_of_open(&state, &drifted), None, "offered once");
-        forget_backups(&stem);
-    });
-}
-
-/// Stripping a closed 0.6.0 copy's SpeleoDB link upgrades it; the open that
-/// follows (the prompt opens the file next) shows the conversion notice.
+/// Stripping a closed 0.6.0 copy's SpeleoDB link upgrades it; the open of
+/// that file later in the session (the prompt opens it next) shows the
+/// conversion notice, once, even when another file was opened in between,
+/// and says the file is already saved in the new format. Injection: take
+/// the notice with `view(false)` and it promises the next save.
 #[test]
 fn a_link_strip_upgrade_hands_the_conversion_notice_to_the_open_that_follows() {
     crate::app_dirs::init_for_test();
@@ -95,21 +70,20 @@ fn a_link_strip_upgrade_hands_the_conversion_notice_to_the_open_that_follows() {
         let path = dir.path().join(format!("{stem}.stalx"));
         write_legacy_drift(&path, true);
         write_legacy_link_only(&path, &link());
+
+        let other = dir.path().join(format!("{stem}-other.stalx"));
+        write_legacy_unchanged(&other);
         let state = AppState::new().unwrap();
 
         state
-            .speleodb_remove_link_at(
-                path.clone(),
-                SpeleoManagedFile {
-                    path: path.display().to_string(),
-                    project_id: ID.to_owned(),
-                    project_name: "Linked".to_owned(),
-                    endpoint: "http://x/".to_owned(),
-                    can_open_remote: true,
-                },
-            )
+            .speleodb_remove_link_at(path.clone(), managed(&path))
             .unwrap();
         assert!(is_v2(&path), "the strip upgraded the file");
+        assert_eq!(
+            notice_of_open(&state, &other),
+            None,
+            "another file's open neither shows nor drops it"
+        );
 
         let notice = notice_of_open(&state, &path).expect("the conversion notice");
         assert!(
@@ -119,6 +93,7 @@ fn a_link_strip_upgrade_hands_the_conversion_notice_to_the_open_that_follows() {
             "{notice:?}"
         );
         assert_eq!(notice.file, ConversionFile::Saved, "the strip wrote it");
+        assert_eq!(notice_of_open(&state, &path), None, "offered once");
         assert!(state.speleo_link().is_none());
         forget_backups(&stem);
     });
@@ -135,12 +110,11 @@ fn a_legacy_file_back_at_the_path_drops_the_closed_upgrade_notice() {
         let stem = unique_stem("closed-restore-notice");
         let path = dir.path().join(format!("{stem}.stalx"));
         write_legacy_drift(&path, true);
+        write_legacy_link_only(&path, &link());
         let state = AppState::new().unwrap();
-        assert!(
-            state
-                .set_project_name_for_path(path.clone(), "Renamed".to_owned())
-                .success
-        );
+        state
+            .speleodb_remove_link_at(path.clone(), managed(&path))
+            .unwrap();
         // A survey whose conversion changes nothing a line shows, as a 0.6.0
         // file, back at the path.
         std::fs::remove_file(&path).unwrap();
@@ -441,6 +415,7 @@ fn an_unlink_of_an_open_legacy_copy_is_written_at_once() {
         let state = AppState::new().unwrap();
         assert!(state.open_project(path.clone()).success);
         assert!(state.speleo_link().is_some());
+        state.accept_upgrade();
         // An unsaved edit of the session.
         {
             let mut project = state.project.lock().unwrap();
@@ -462,7 +437,7 @@ fn an_unlink_of_an_open_legacy_copy_is_written_at_once() {
             .into_iter()
             .filter(|b| b.path.ends_with(".pre-v2.stalx"))
             .count();
-        assert_eq!(kept, 1, "the 0.6.0 original is kept");
+        assert_eq!(kept, 1, "the 0.6.0 original is kept, once");
         assert!(state.close_project().success);
         assert!(state.open_project(path).success);
         assert!(state.speleo_link().is_none());
@@ -556,6 +531,7 @@ fn an_unlink_whose_file_another_program_changed_meanwhile_is_refused() {
         let path = legacy_linked_project(&dir.path().join(format!("{stem}.stalx")), Some(&link()));
         let state = AppState::new().unwrap();
         assert!(state.open_project(path.clone()).success);
+        state.accept_upgrade();
         state.with_file(|file| file.set_speleo_link(None));
         let adjustment = state.get_config().closure_adjustment;
 
@@ -572,7 +548,7 @@ fn an_unlink_whose_file_another_program_changed_meanwhile_is_refused() {
         assert!(refused.is_err(), "{refused:?}");
         assert_eq!(std::fs::read(&path).unwrap(), changed, "left as it was");
         assert!(!is_v2(&path));
-        assert_eq!(originals_kept(&path), 0);
+        assert_eq!(originals_kept(&path), 1, "only the accept's copy");
         forget_backups(&stem);
     });
 }

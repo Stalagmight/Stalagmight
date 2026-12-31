@@ -1,8 +1,8 @@
 //! The first version 2 write over a legacy (SQLite) `.stalx` (plan 7.2.10):
 //! the original is made whole, kept in the app-data backups folder, and only
 //! then replaced. Every write over a legacy file whose survey exists only on
-//! this computer goes through [`upgrade`]: the first save of an opened one, a
-//! Recents rename and a SpeleoDB link strip of a closed one, and a Save As or
+//! this computer goes through [`upgrade`]: the first save of an opened one,
+//! a SpeleoDB link strip of a closed one, and a Save As or
 //! Save a Copy onto one (the 0.6.0 file it replaces is kept like any other
 //! original).
 //!

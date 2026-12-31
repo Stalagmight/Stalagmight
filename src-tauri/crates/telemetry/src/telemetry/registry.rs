@@ -900,6 +900,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.project_read_only_reason",
     // The user accepted an older-format project's upgrade (docs/plans/2026-12-30_upgrade-gate.md).
     "command.accept_format_upgrade",
+    "command.check_format_upgrade",
     // Whether the open file is still a 0.6.0 file, which the status bar says
     // instead of "Saved" until the first save converts it (demo issue N-6).
     "command.project_file_is_legacy",
@@ -1315,7 +1316,9 @@ mod tests {
         //       accept, and the prompt's dialog set
         //       {action.dialog,dialog-cancel,dwell.dialog,active-dwell.dialog}
         //       .format-upgrade, command.accept_format_upgrade = 776.
-        assert_eq!(EVENT_NAMES.len(), 776);
+        //   + 1 asking the linked SpeleoDB server whether it accepts the new
+        //       format: command.check_format_upgrade = 777.
+        assert_eq!(EVENT_NAMES.len(), 777);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

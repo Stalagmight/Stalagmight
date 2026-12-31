@@ -36,10 +36,17 @@ says so.
    carries `X-Stalagmight-Accepts-Formats`, a comma-separated list of the
    `.stalx` formats the server accepts on upload (`1` is the older SQLite
    format, `2` is version 2), e.g. `1,2`. A linked older-format project may
-   upgrade only when the last response in this session listed `2`. No header,
-   a list without `2`, or no server contact yet this session all mean "wait":
-   the project stays read-only and the banner says why. The value lives in
+   upgrade only when the last successful response from its own server in
+   this session listed `2`. No header, a list without `2`, or no server
+   contact yet this session all mean "wait": the project stays read-only and
+   the banner says why. An error response changes nothing. The value lives in
    memory only, per session, so it is never stale across restarts.
+   - **Asking:** speleodb-api 0.9 drops the headers of the replies it decodes,
+     so the app asks on its own: one authenticated `GET /api/v2/user/` to the
+     linked server (`probe_accepted_formats`), on open and on the banner's
+     re-check, at most once per server per 30 s, and only while signed in to
+     that server. When the answer lets the upgrade through, the prompt opens
+     again.
    - **Why a capability list, not a minimum client version:** a minimum says
      which clients the server refuses, which answers "does it accept version
      2" only if the server drops version 1 the same day. A list lets the server
@@ -81,9 +88,14 @@ accepts. There is no decision step before the session exists.
   The refusal text at `project_io.rs:395` ("made with a newer Stalagmight")
   becomes reason-specific.
 - **Accepting:** a new IPC command, `accept_format_upgrade { acknowledge_mismatch }`,
-  clears the reason. It refuses when the reason has a mismatch and the flag is
-  false, or when the project is held by SpeleoDB. The first save then upgrades
-  exactly as today.
+  keeps the original, clears the reason and saves through the normal save,
+  which upgrades exactly as the first save did. It refuses when the reason has
+  a mismatch and the flag is false, or when the project is held by SpeleoDB. A
+  save that fails leaves the project editable on the old file, with the usual
+  save-failure feedback.
+- **Other writes wait too:** a SpeleoDB unlink of the open file is refused
+  while it waits, and a Recents rename of a closed older-format file is
+  refused with "open it and choose Upgrade first".
 - **Prompt:** the frontend reads the reason with the existing
   `project_read_only_reason` (`projectFileStatusActions.ts:113`) after
   `loadProject` (`projectStore.ts:999`). It shows the dialog on open, and a
@@ -113,3 +125,9 @@ reading each test.
 - Merge and Add read sources through a private copy and never upgrade them
   on disk (since #680; not re-checked on 0.6.0).
 - Writing version 2 files that 0.5 can read (no downgrade path).
+- Stripping the SpeleoDB link of a CLOSED older-format copy
+  (`speleodb_remove_link_at`, the managed-file prompt's "Remove the SpeleoDB
+  link") still upgrades it without a separate ask. Refusing would strand the
+  user: that prompt intercepts the open, so the file cannot be opened locally
+  to choose Upgrade first. The user chose to make it a plain local file, and
+  the original is kept.

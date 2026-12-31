@@ -6,16 +6,19 @@
 //! edit, undo and save is refused with `READ_ONLY_FILE`, as for a file a newer
 //! build made, so nothing is written until the user accepts. Accepting
 //! ([`AppState::accept_format_upgrade`]) keeps the original in the backups
-//! folder at once and clears the reason; the first save then upgrades the
-//! file as it always did, and finds the original already kept.
+//! folder, clears the reason and saves: that save upgrades the file as the
+//! first save always did, and finds the original already kept. A project
+//! linked to SpeleoDB waits until its server lists version 2, which
+//! [`AppState::check_format_upgrade`] asks it.
 
 use serde::Serialize;
 use ts_rs::TS;
 
-use super::open_file::{guard_refusal, FileOrigin, FileState};
+use super::open_file::{guard_refusal, FileOrigin, FileState, READ_ONLY_FILE_CODE};
 use super::AppState;
+use crate::core::CommandResult;
 use crate::persistence::stalx_v2::{AwaitingUpgrade, Fingerprint, ReadOnly, WriteError};
-use crate::speleodb::formats::{server_accepts, FORMAT_V2};
+use crate::speleodb::formats::{probe_due, server_accepts, FORMAT_V2};
 
 /// Coded-failure prefix of an [`AppState::accept_format_upgrade`] refusal.
 pub const UPGRADE_REFUSED_CODE: &str = "UPGRADE_REFUSED";
@@ -46,16 +49,16 @@ pub struct ReadOnlyReasonView {
     pub awaiting_upgrade: Option<FormatUpgradeView>,
 }
 
-/// An accepted upgrade: where the original is kept, and whether the open
-/// project now holds a conversion change no save has written. `kept_path` is
-/// `None` only for an original whose unfinished changes cannot be folded in:
-/// its save refuses to replace it, so there is nothing to keep, and Save As
-/// still works.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, TS)]
-#[ts(export, export_to = "../../bindings/")]
+/// An accepted upgrade: where the original is kept, and the save that wrote
+/// the new format. A failed save leaves the project editable, its file still
+/// the old one. `kept_path` is `None` only for an original whose unfinished
+/// changes cannot be folded in: nothing is kept, and the save says why it
+/// refuses to replace it. Exported only to `src/types/ipc/`, as the
+/// `CommandResult` it holds is.
+#[derive(Debug, Clone, Serialize, TS)]
 pub struct AcceptedFormatUpgrade {
     pub kept_path: Option<String>,
-    pub conversion_unsaved: bool,
+    pub saved: CommandResult,
 }
 
 /// The reason an open older-format file waits with: what the conversion did
@@ -137,17 +140,80 @@ impl AppState {
         })
     }
 
+    /// [`Self::read_only_reason_view`], after asking the linked SpeleoDB
+    /// server whether it accepts version 2 when the open project waits for
+    /// that: signed in to that server only, and at most once per server per
+    /// `PROBE_INTERVAL`. A probe that fails changes nothing.
+    pub fn check_format_upgrade(&self) -> Option<ReadOnlyReasonView> {
+        if let Some(view) = self.format_upgrade_status() {
+            if view.held_by_speleodb && !view.can_upgrade {
+                self.probe_linked_server();
+            }
+        }
+        self.read_only_reason_view()
+    }
+
+    fn probe_linked_server(&self) {
+        let Some(endpoint) = self.speleo_link().map(|link| link.endpoint) else {
+            return;
+        };
+        let Ok((signed_in, token, _)) = self.speleodb_active_account() else {
+            return;
+        };
+        let same = |a: &str| crate::speleodb::auth::normalize_endpoint(a);
+        if same(&signed_in) != same(&endpoint) || !probe_due(&endpoint, std::time::Instant::now()) {
+            return;
+        }
+        let insecure = self.speleodb_insecure_http();
+        if let Err(e) = crate::speleodb::client::probe_accepted_formats(&endpoint, &token, insecure)
+        {
+            tracing::info!(
+                error = %e,
+                purpose = "learn whether SpeleoDB accepts the new format",
+                "speleodb: the formats probe failed; the project keeps waiting"
+            );
+        }
+    }
+
+    /// Refuse a write that would upgrade an older-format file the user has
+    /// not accepted the upgrade of (a SpeleoDB unlink writes at once).
+    pub(super) fn refuse_while_awaiting_upgrade(&self) -> Result<(), String> {
+        if self.with_file(|file| file.awaiting_upgrade().is_none()) {
+            return Ok(());
+        }
+        let clause = self.read_only_clause_now().unwrap_or_default();
+        Err(format!(
+            "{READ_ONLY_FILE_CODE}: {clause}; it is open read-only and cannot be changed"
+        ))
+    }
+
     /// Accept the upgrade of the open older-format project: keep its original
-    /// in the backups folder now, then make it editable. Returns where the
-    /// original is kept. Refused, with nothing written, when the project is
-    /// not waiting for an upgrade, when the conversion left a difference it
-    /// cannot explain and `acknowledge_mismatch` is false, when it is linked
-    /// to SpeleoDB and the server has not listed version 2, or when the file
-    /// is no longer what the open read.
+    /// in the backups folder, make it editable, and save it in the new format
+    /// through the normal save. Refused, with nothing written, as
+    /// [`Self::keep_for_upgrade`] refuses; a save that fails afterwards leaves
+    /// the project editable and says why in `saved`.
     pub fn accept_format_upgrade(
         &self,
         acknowledge_mismatch: bool,
     ) -> Result<AcceptedFormatUpgrade, String> {
+        let kept = self.keep_for_upgrade(acknowledge_mismatch)?;
+        let saved = self.save_project(None);
+        Ok(AcceptedFormatUpgrade {
+            kept_path: kept.map(|kept| kept.display().to_string()),
+            saved,
+        })
+    }
+
+    /// The first half of [`Self::accept_format_upgrade`]: keep the original
+    /// and make the project editable, writing nothing over it. Refused when
+    /// the project is not waiting for an upgrade, when the conversion left a
+    /// difference it cannot explain and `acknowledge_mismatch` is false, when
+    /// it is linked to SpeleoDB and the server has not listed version 2, or
+    /// when the file is no longer what the open read.
+    pub(super) fn keep_for_upgrade(
+        &self,
+        acknowledge_mismatch: bool,
+    ) -> Result<Option<std::path::PathBuf>, String> {
         let guard = self
             .project
             .lock()
@@ -221,10 +287,7 @@ impl AppState {
             .map(|whole| super::legacy_upgrade::keep_original(&path, &whole))
             .transpose()
             .map_err(|e| format!("Can't keep the original before the upgrade: {e}"))?;
-        let conversion_unsaved = self.with_file(|file| {
-            file.extras.read_only = None;
-            file.unsaved_conversion()
-        });
+        self.with_file(|file| file.extras.read_only = None);
         drop(io_guard);
         drop(guard);
         tracing::info!(
@@ -232,17 +295,15 @@ impl AppState {
             purpose = "upgrade an older-format project only when the user says so",
             "The user accepted the upgrade; the original is kept"
         );
-        Ok(AcceptedFormatUpgrade {
-            kept_path: kept.map(|kept| kept.display().to_string()),
-            conversion_unsaved,
-        })
+        Ok(kept)
     }
 }
 
 #[cfg(test)]
 impl AppState {
-    /// What the user's Upgrade does, for a test that opens an older-format
-    /// file to edit or save it: a SpeleoDB-linked one gets its server's
+    /// The user's Upgrade up to its save, for a test that opens an
+    /// older-format file to edit or save it itself (the state a failed save
+    /// of the accept leaves): a SpeleoDB-linked one gets its server's
     /// acceptance first. Returns where the original is kept.
     #[expect(
         clippy::expect_used,
@@ -254,10 +315,8 @@ impl AppState {
         if let Some(endpoint) = endpoint {
             crate::speleodb::formats::note_formats(&endpoint, [1, FORMAT_V2].into());
         }
-        let accepted = self
-            .accept_format_upgrade(true)
-            .expect("the upgrade is accepted");
-        accepted.kept_path.map(std::path::PathBuf::from)
+        self.keep_for_upgrade(true)
+            .expect("the upgrade is accepted")
     }
 
     /// [`Self::accept_upgrade`] when the open project waits for one.

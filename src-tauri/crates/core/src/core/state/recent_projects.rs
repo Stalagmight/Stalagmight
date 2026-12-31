@@ -4,14 +4,13 @@ use crate::core::{CommandResult, ValidationWarning, WarningSeverity};
 use crate::models::{GpsBounds, ProjectMetadata};
 use crate::persistence::migrate::legacy_header;
 use crate::persistence::stalx_v2::{
-    self, decode, encode, probe_path_listing, read_capped, read_v2_or_sniff, rename_project,
-    write_atomic, DecodeOptions, Fingerprint, Format, Guard, Header, History, Mode, SniffedRead,
-    Summary, WriteError, MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
+    self, decode, probe_path_listing, read_capped, read_v2_or_sniff, rename_project, write_atomic,
+    DecodeOptions, Fingerprint, Format, Guard, Header, SniffedRead, Summary, WriteError,
+    MAX_PROJECT_FILE_BYTES, MAX_V2_FILE_BYTES,
 };
 
-use super::legacy_upgrade::{self, UpgradeError};
 use super::open_file::{guard_refusal, FileOrigin, LocalSaveError, SavedV2, READ_ONLY_FILE_CODE};
-use super::project_io::{generator, same_file};
+use super::project_io::same_file;
 use super::speleodb_cache::OpenProjectToken;
 use super::AppState;
 
@@ -844,55 +843,20 @@ impl AppState {
                     Err(e) => rename_write_failure(&e),
                 }
             }
-            SniffedRead::Legacy => self.upgrade_and_rename(path, name),
+            // Renaming writes the file, which upgrades an older-format one:
+            // the user accepts that by opening it and choosing Upgrade.
+            SniffedRead::Legacy => CommandResult::failure(CLOSED_LEGACY_RENAME_REFUSED.to_owned()),
             SniffedRead::Unknown { .. } => CommandResult::failure(
                 "Failed to open project: this is not a Stalagmight project file".to_string(),
             ),
         }
     }
-
-    /// Upgrade a closed legacy file to version 2 the way its first save would
-    /// (plan 7.2.10, `legacy_upgrade`: the original made whole and kept in the
-    /// backups folder before the rename), with `name` as its name.
-    fn upgrade_and_rename(&self, path: &Path, name: &str) -> CommandResult {
-        let opened = match self.read_project_file(path) {
-            Ok(opened) => opened,
-            Err(e) => {
-                return CommandResult::failure(format!("Failed to open project: {}", e.message))
-            }
-        };
-        let Some(expected) = opened.file.fingerprint.clone() else {
-            return CommandResult::failure("Failed to open project: nothing was read".to_string());
-        };
-        let mut project = opened.project;
-        name.clone_into(&mut project.name);
-        let parity = opened.file.legacy_parity;
-        let notice = opened.file.conversion;
-        let mut extras = opened.file.extras;
-        extras.generator = generator();
-        // The legacy history is dropped by the conversion (plan 7.2.8).
-        extras.history = History::default();
-        let bytes = match encode(&project, &extras, Mode::Normal) {
-            Ok(bytes) => bytes,
-            Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
-        };
-        match legacy_upgrade::upgrade(path, &bytes, Guard::Expect(&expected)) {
-            Ok(_) => {
-                tracing::info!(
-                    path = ?path,
-                    purpose = "rename a closed legacy project",
-                    "Upgraded a legacy project to version 2 to rename it"
-                );
-                self.finish_closed_upgrade(path, &project, parity.as_ref(), notice);
-                CommandResult::success().with_no_change()
-            }
-            Err(failure) => match &failure.error {
-                UpgradeError::Write(e) => rename_write_failure(e),
-                e => CommandResult::failure(format!("Failed to rename project: {e}")),
-            },
-        }
-    }
 }
+
+/// Why a Recents rename of a closed older-format file is refused.
+pub(super) const CLOSED_LEGACY_RENAME_REFUSED: &str =
+    "Can't rename this project: it is in an older \
+     format. Open it and choose Upgrade first, then rename it.";
 
 /// A rename's pre-write check failed; preserve the guard's leading error code
 /// (`EXTERNALLY_MODIFIED`, `FILE_MISSING`, `FILE_EXISTS`) so callers classify

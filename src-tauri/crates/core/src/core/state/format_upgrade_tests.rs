@@ -87,10 +87,124 @@ fn an_older_format_file_writes_nothing_until_the_upgrade_is_accepted() {
     });
 }
 
-/// Accepting keeps the original in the backups folder at once and makes the
-/// project editable; the save that converts the file keeps no second copy.
-/// Injection: skip `keep_original` in the accept and the kept path is gone
-/// (the save then keeps the only copy).
+/// Accepting keeps the original in the backups folder and saves the file in
+/// the new format at once, with no edit; it reopens with nothing to accept.
+/// Injection: drop the save from the accept and the file is still the old
+/// format.
+#[test]
+fn the_accept_keeps_the_original_and_upgrades_the_file_at_once() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let stem = unique_stem("gate-accept-saves");
+        let path = dir.path().join(format!("{stem}.stalx"));
+        write_legacy_unchanged(&path);
+        let original = std::fs::read(&path).unwrap();
+        let state = open(&path);
+
+        let accepted = state.accept_format_upgrade(false).expect("accepted");
+        assert!(accepted.saved.success, "{:?}", accepted.saved.error);
+        assert_eq!(accepted.saved.legacy_converted, Some(ConversionFile::Saved));
+        let kept_path = std::path::PathBuf::from(accepted.kept_path.expect("kept"));
+        assert_eq!(std::fs::read(&kept_path).unwrap(), original);
+        assert!(is_v2(&path), "upgraded on disk");
+        assert!(!state.has_unsaved_changes());
+        assert!(state.close_project().success);
+        let state = open(&path);
+        assert_eq!(state.read_only_reason_view(), None, "no prompt on reopen");
+        assert_eq!(kept(&path), vec![kept_path], "no second copy");
+        forget_backups(&stem);
+    });
+}
+
+/// An accept whose save fails leaves the project editable, the file the old
+/// one, and says why; a later save upgrades it, and a close without one
+/// leaves a file the next open asks about again. Root-safe inducer: a
+/// directory squatting the save's temporary path. Injection: leave the
+/// read-only reason set in the keep and the project stays read-only.
+#[test]
+fn an_accept_whose_save_fails_leaves_the_project_editable_and_unsaved() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let stem = unique_stem("gate-accept-fails");
+        let path = dir.path().join(format!("{stem}.stalx"));
+        write_legacy_unchanged(&path);
+        let original = std::fs::read(&path).unwrap();
+        let state = open(&path);
+        let squatter = stalx_v2::temp_path(&path);
+        std::fs::create_dir(&squatter).unwrap();
+
+        let accepted = state.accept_format_upgrade(false).expect("accepted");
+        assert!(!accepted.saved.success, "the save failed");
+        assert!(accepted.saved.error.is_some());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            original,
+            "still the old file"
+        );
+        assert_eq!(state.read_only_reason_view(), None, "editable");
+        assert_eq!(kept(&path).len(), 1, "the original is kept");
+        assert!(state.close_project().success);
+        assert!(open(&path).format_upgrade_status().is_some(), "asked again");
+
+        let state = open(&path);
+        state.keep_for_upgrade(false).expect("accepted");
+        std::fs::remove_dir(&squatter).unwrap();
+        assert!(state.save_project(None).success);
+        assert!(is_v2(&path));
+        forget_backups(&stem);
+    });
+}
+
+/// A SpeleoDB unlink writes the file at once, so it is refused while the
+/// file waits for its upgrade, and the file stays as it was. Injection:
+/// drop the refusal in `speleodb_unlink` and the file is upgraded.
+#[test]
+fn an_unlink_of_a_file_awaiting_its_upgrade_is_refused() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let stem = unique_stem("gate-unlink");
+        let link = SpeleoLink {
+            endpoint: format!("https://{stem}.test/"),
+            project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+            project_name: "Linked".to_owned(),
+            base_commit_sha: Some("abc123".to_owned()),
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        };
+        let path = legacy_linked_project(&dir.path().join(format!("{stem}.stalx")), Some(&link));
+        let original = std::fs::read(&path).unwrap();
+        let state = open(&path);
+        state.with_file(|file| {
+            if let Some(notice) = file.conversion.as_mut() {
+                notice.unexplained = 2;
+            }
+            file.extras.read_only = Some(awaiting_reason(file));
+        });
+        assert!(state.format_upgrade_status().is_some());
+
+        let refused = state.speleodb_unlink().expect_err("refused");
+        assert!(
+            refused.message.contains(READ_ONLY_FILE_CODE),
+            "{}",
+            refused.message
+        );
+        assert!(refused.message.contains("older"), "{}", refused.message);
+        assert_eq!(std::fs::read(&path).unwrap(), original, "never written");
+        assert!(state.speleo_link().is_some(), "still linked");
+        assert_eq!(kept(&path), Vec::<std::path::PathBuf>::new());
+        forget_backups(&stem);
+    });
+}
+
+/// Keeping the original (the accept's first half) makes the project editable;
+/// the save that converts the file keeps no second copy. Injection: skip
+/// `keep_original` and the kept path is gone (the save then keeps the only
+/// copy).
 #[test]
 fn the_accept_keeps_the_original_and_the_save_keeps_no_second_copy() {
     crate::app_dirs::init_for_test();
@@ -102,8 +216,10 @@ fn the_accept_keeps_the_original_and_the_save_keeps_no_second_copy() {
         let original = std::fs::read(&path).unwrap();
         let state = open(&path);
 
-        let accepted = state.accept_format_upgrade(false).expect("accepted");
-        let kept_path = std::path::PathBuf::from(accepted.kept_path.expect("kept"));
+        let kept_path = state
+            .keep_for_upgrade(false)
+            .expect("accepted")
+            .expect("kept");
         assert_eq!(std::fs::read(&kept_path).unwrap(), original);
         assert_eq!(kept(&path), vec![kept_path.clone()]);
         assert_eq!(std::fs::read(&path).unwrap(), original, "not yet converted");

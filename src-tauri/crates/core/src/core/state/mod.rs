@@ -28,6 +28,13 @@ mod format_upgrade;
     clippy::expect_used,
     reason = "test module: panics on a failed assumption are the point"
 )]
+mod format_upgrade_probe_tests;
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test module: panics on a failed assumption are the point"
+)]
 mod format_upgrade_tests;
 mod import_classify;
 mod import_closure_archive;

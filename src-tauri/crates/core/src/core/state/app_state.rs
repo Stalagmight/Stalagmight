@@ -260,8 +260,8 @@ pub struct AppState {
     /// path leaves it.
     pub(super) pending_download_notice:
         Mutex<Option<super::speleodb_cache_install::PendingDownloadNotice>>,
-    /// Legacy files upgraded to version 2 while closed (a Recents rename, a
-    /// SpeleoDB link strip) whose conversion moved something: the notice the
+    /// Legacy files upgraded to version 2 while closed (a SpeleoDB link
+    /// strip) whose conversion moved something: the notice the
     /// next open of that path in this session shows (review finding
     /// D-migration-upgrade-4). Taken by that open's commit.
     pub(super) pending_upgrade_notices:

@@ -1356,13 +1356,14 @@ impl AppState {
                         .project
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    self.speleodb_session_generation() == ff_gen
-                        && self.with_file(|file| file.extras.read_only.is_some())
+                    (self.speleodb_session_generation() == ff_gen)
+                        .then(|| self.read_only_clause_now())
+                        .flatten()
                 };
-                if ff_read_only {
+                if let Some(clause) = ff_read_only {
                     let err = SpeleoDbError::Io(format!(
-                        "{}: The latest revision was made with a newer Stalagmight; \
-                         it is open read-only and cannot be edited",
+                        "{}: The latest revision is open read-only ({clause}) and cannot be \
+                         edited",
                         super::open_file::READ_ONLY_FILE_CODE
                     ));
                     self.speleodb_unwind_unless_kept(
@@ -1443,6 +1444,10 @@ impl AppState {
     /// saved. The conversion opens the file it saved first and then removes this one
     /// (`speleodb_remove_detached_copy`).
     pub fn speleodb_unlink(&self) -> Result<(), SpeleoErrorDto> {
+        // The unlink writes the file at once, which upgrades an older-format
+        // one: never before the user accepts that.
+        self.refuse_while_awaiting_upgrade()
+            .map_err(|e| local_dto(SpeleoDbError::Io(e)))?;
         self.speleodb_release_held_lock_abandoning();
         self.with_file(|file| file.set_speleo_link(None));
         // Durable at once, a legacy file included (upgraded first).

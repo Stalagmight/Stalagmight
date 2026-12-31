@@ -75,12 +75,13 @@ fn open(state: &AppState, path: &Path) -> Option<ConversionNoticeView> {
     state.take_conversion_notice()
 }
 
-/// The user's Upgrade; whether it left a conversion change no save has written.
+/// The user's Upgrade up to its save; whether it left a conversion change no
+/// save has written.
 fn upgrade(state: &AppState) -> bool {
-    let accepted = state.accept_format_upgrade(true);
-    accepted
-        .expect("the upgrade is accepted")
-        .conversion_unsaved
+    state
+        .keep_for_upgrade(true)
+        .expect("the upgrade is accepted");
+    state.with_file(|file| file.unsaved_conversion())
 }
 
 /// `(closures, merged stations)` of the open project.
@@ -274,15 +275,36 @@ fn a_speleodb_copy_says_it_without_being_modified() {
     });
 }
 
-/// A closed file upgraded by a Recents rename is already saved: its next open
-/// says what changed and has nothing left to save.
+/// A closed file upgraded by a SpeleoDB link strip is already saved: its next
+/// open says what changed and has nothing left to save.
 #[test]
 fn a_closed_files_upgrade_leaves_nothing_unsaved() {
     in_isolation(|dir, stem| {
         let path = torn_file(dir, stem, &["Side"]);
+        let link = crate::models::SpeleoLink {
+            endpoint: "http://x/".to_owned(),
+            project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
+            project_name: "Linked".to_owned(),
+            base_commit_sha: None,
+            has_unpushed_edits: false,
+            last_edit_at: None,
+            last_verify_at: None,
+            undo_mode: None,
+        };
+        super::stalx_fixtures::write_legacy_link_only(&path, &link);
         let state = AppState::new().unwrap();
-        let renamed = state.set_project_name_for_path(path.clone(), "Renamed".to_owned());
-        assert!(renamed.success, "{:?}", renamed.error);
+        state
+            .speleodb_remove_link_at(
+                path.clone(),
+                crate::core::loading::SpeleoManagedFile {
+                    path: path.display().to_string(),
+                    project_id: link.project_id,
+                    project_name: link.project_name,
+                    endpoint: link.endpoint,
+                    can_open_remote: true,
+                },
+            )
+            .unwrap();
         let notice = open(&state, &path).expect("the notice waited for the open");
         assert!(notice.merges_opened);
         assert_eq!(notice.file, ConversionFile::Saved);
