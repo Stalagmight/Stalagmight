@@ -578,7 +578,7 @@ pub use schema_guard::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use staging::faults::inject_into_next_staging;
-/// How many `resolved_warnings` rows a carry-over will examine (#517). Exported
+/// How many `resolved_warnings` rows a carry-over will examine. Exported
 /// so a caller's test can size a fixture against the real ceiling instead of
 /// hard-coding a copy of it.
 pub use warnings::MAX_CARRIED_RESOLVED_WARNINGS;

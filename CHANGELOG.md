@@ -7,7 +7,20 @@ Update this file every time a new version is tagged.
 
 ## [Unreleased]
 
-## [0.5.6] - 2026-11-21
+### Changed
+
+- **Saving is faster on small and medium projects** - a save synced the disk again for every step of building the new file. It now writes the file in one go and syncs it once, before it replaces the old one, so the protection against a crash or power loss is the same
+
+### Fixed
+
+- **A project saved by the next version is recognised** - the next version of Stalagmight saves projects in a new format. This version called such a file corrupted and offered to repair it; it now says the file needs a newer version, and Repair, Restore and the salvage export leave it alone. The same goes for a SpeleoDB project a collaborator saved with the next version
+- **Data another version added to a project is not deleted by a save** - if a project file holds data this version does not know, saving over it is refused with an explanation, and Save As writes a copy without it. Until now the save removed that data without a word
+- **A save can no longer lose the ignored warnings or the SpeleoDB link** - if either cannot be read from the project's file or written to the new one, the save now fails and leaves the file as it was, where it used to report success without them. A save after the connection to the file was lost goes to the project's own file again instead of a new `_1` copy that had neither
+- **Undo never skips over a step it cannot read** - when one stored step could not be read, the steps before it were still offered, and undoing them edited a project they did not match. Undo and Redo now go back only as far as the unreadable step, and the banner about discarded history appears
+- **Upgrading a very old project file keeps everything in it** - the upgrade could drop north references, shot identities, the aligned state of loop closures and which shot an ignored warning belongs to, if the file held them
+- **A dive plan saved by a newer version is not loaded with parts missing** - it is refused with a message to update, and cannot be overwritten. Listing and opening plans also works on read-only media now
+- **Repair, salvage and dive plan files refuse a file that carries its own database code** - as opening a project already did
+ - 2026-11-21
 
 ### Added
 

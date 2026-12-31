@@ -556,9 +556,10 @@ impl AppState {
         };
 
         // On the first implicit save (path omitted), avoid overwriting an existing file.
-        // Deferred new projects can reserve a canonical path; if it now exists, auto-rename.
-        let has_open_database = self.database.lock().map(|db| db.is_some()).unwrap_or(false);
-        if is_implicit_save && !has_open_database {
+        // A deferred new project only reserved its path; if a file is there now, it is
+        // someone else's, so auto-rename. Any other project owns the file at its path,
+        // whether or not a connection to it is open.
+        if is_implicit_save && self.initial_save_deferred() {
             let candidate_path = Self::next_available_project_path(&save_path);
             if candidate_path != save_path {
                 tracing::warn!(
@@ -600,6 +601,27 @@ impl AppState {
                     save_path.display()
                 ));
             }
+        }
+
+        // Whether this save replaces the project's own file, the only copy of what
+        // the reads below carry over.
+        let replaces_own_file = is_implicit_save
+            || project
+                .file_path
+                .as_ref()
+                .is_some_and(|own| same_file(own, &save_path));
+        if let Err(reason) = self.reconnect_to_own_file(project) {
+            if replaces_own_file {
+                return would_lose_data(&save_path, &reason, SAVE_AS_REMEDY);
+            }
+            // The original keeps what cannot be read, so a copy elsewhere is safe
+            // and may be the user's only way to keep their edits.
+            tracing::warn!(
+                %reason,
+                path = ?save_path,
+                purpose = "let Save As rescue a project whose file cannot be read",
+                "Saving a copy without the ignored warnings and link of the project's own file"
+            );
         }
 
         // Create a temporary file path in the same directory (for atomic rename)
@@ -848,13 +870,28 @@ impl AppState {
         // would DROP the link entirely - silently un-remoting the project and
         // clearing has_unpushed_edits (exactly the "local save NEVER clears the
         // dirty bit" invariant). Snapshot it here and re-apply to the fresh file
-        // below. base_commit_sha + the dirty bit are carried verbatim.
-        let speleo_link = {
-            let db_guard = self.database.lock().unwrap_or_else(|e| e.into_inner());
-            db_guard
-                .as_ref()
-                .and_then(|db| db.load_speleo_link().ok().flatten())
+        // below. base_commit_sha + the dirty bit are carried verbatim. A link that
+        // cannot be read refuses the save: "cannot tell" is not "not linked".
+        let (speleo_link, unknown_tables) = match self.link_and_unknown_tables() {
+            Ok(read) => read,
+            Err(e) => {
+                let reason = format!(
+                    "whether its file is linked to SpeleoDB could not be read ({}), and saving \
+                     could disconnect it",
+                    crate::core::loading::clamp_quoted_error(&e.to_string())
+                );
+                return would_lose_data(&save_path, &reason, "");
+            }
         };
+        // The file is rebuilt from what this build models, so a table it does not
+        // know would be gone. A copy elsewhere leaves the original as it is.
+        if replaces_own_file && !unknown_tables.is_empty() {
+            return would_lose_data(
+                &save_path,
+                &describe_unknown_tables(&unknown_tables),
+                SAVE_AS_REMEDY,
+            );
+        }
 
         // Save a Copy: an EXPLICIT destination on a SpeleoDB-managed project does
         // not relocate the session - it writes a detached copy WITHOUT the
@@ -937,137 +974,50 @@ impl AppState {
                 }
             };
 
-        // Remove any leftover temp file from previous failed saves
-        if temp_path.exists() {
-            let _ = std::fs::remove_file(&temp_path);
-        }
-
-        // Save to temporary file first
-        let mut db = match Database::open(&temp_path) {
-            Ok(db) => db,
-            Err(e) => {
-                // Clean up temp file on failure
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to create save file", &save_path, &e);
-            }
+        // Build the new file beside the destination, whole and synced to disk. A
+        // detached copy sheds everything that ties this machine to the server: the
+        // link, the Unwind chain position and the inherited-history watermark. A copy
+        // that kept the watermark and was later linked would have its own first push
+        // cut the user's history as "inherited".
+        let mut carried = CarriedRows {
+            display_settings: &display_settings,
+            resolved_warnings: &resolved_warnings,
+            speleo_link: speleo_link.as_ref().filter(|_| !copy_only),
+            speleo_undo_chain: speleo_undo_chain.as_deref(),
+            speleo_undo_watermark: speleo_undo_watermark.as_deref(),
+            history: !marker_preservation_failed,
         };
-
-        if let Err(e) = db.save_project(project) {
-            // Clean up temp file on failure
-            drop(db);
+        let mut history_dropped = marker_preservation_failed;
+        let mut staged = self.stage_save(&temp_path, project, &carried);
+        // The survey is worth saving without its history. A staging file cannot
+        // roll a failed write back, so the save starts a new one without it.
+        if let Err(StagingError::History { markers, error }) = &staged {
+            tracing::warn!(
+                %error,
+                markers,
+                purpose = "save the project without partial undo history",
+                "Could not write the complete Undo and Redo history; saving with both stacks empty"
+            );
+            history_dropped = true;
+            carried.history = false;
+            if *markers {
+                marker_preservation_failed = true;
+                carried.speleo_undo_chain = None;
+                carried.speleo_undo_watermark = None;
+            }
+            staged = self.stage_save(&temp_path, project, &carried);
+        }
+        if let Err(failure) = staged {
             let _ = std::fs::remove_file(&temp_path);
+            let (what, error) = failure.into_parts();
             tracing::error!(
-                error = %e,
+                %error,
+                what,
                 purpose = "persist edits safely",
                 "Save failed; temp file cleaned up"
             );
-            return save_failure("Failed to save project", &save_path, &e);
+            return save_failure(what, &save_path, &error);
         }
-
-        // Copy display settings to the new database
-        for (key, value) in &display_settings {
-            if let Err(e) = db.save_display_setting(key, value) {
-                tracing::warn!(
-                    key = %key,
-                    error = %e,
-                    purpose = "preserve display settings on save",
-                    "Failed to copy display setting"
-                );
-            }
-        }
-
-        // Carry over resolved (ignored) warnings so they survive the save.
-        if !resolved_warnings.is_empty() {
-            if let Err(e) = db.save_resolved_warnings_bulk(&resolved_warnings) {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "preserve resolved warnings on save",
-                    "Failed to copy resolved warnings"
-                );
-            }
-        }
-
-        // [Track B] (#191, D-B13c) Carry the SpeleoDB hand-off link forward so a
-        // local save never un-remotes the project or clears the dirty bit. The
-        // dirty bit is set-only here - only a later server push clears it.
-        // EXCEPT on a copy save, where dropping the row is the whole point: the
-        // copy is a plain unmanaged project.
-        // [#303] The chain position and the inherited-history watermark join the link
-        // under the SAME guard, rather than each carrying their own: all three describe
-        // this machine's relationship to the SERVER, so a copy that has deliberately shed
-        // its link must shed them too. A copy that kept the watermark and was later linked
-        // would have its own first push cut the user's history as "inherited". Grouped
-        // because the per-site version of this rule has already been missed once.
-        if !copy_only {
-            if let Some(link) = &speleo_link {
-                if let Err(e) = db.save_speleo_link(Some(link)) {
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve SpeleoDB hand-off link on save",
-                        "Failed to copy speleo_link onto the fresh save file"
-                    );
-                }
-            }
-            // [#303] ...and the Unwind chain position with it. Only written when one exists:
-            // `None` is already the fresh file's state, and writing it unconditionally would
-            // mean every save of every project touched this table for nothing.
-            if let Some(sha) = &speleo_undo_chain {
-                if let Err(e) = db.save_speleo_undo_chain(Some(sha)) {
-                    marker_preservation_failed = true;
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve the Unwind chain position on save (#303)",
-                        "Failed to copy speleo_undo_chain onto the fresh save file; Undo and \
-                         Redo history will be removed from the saved file"
-                    );
-                }
-            }
-
-            // [#303] Likewise the inherited-history watermark.
-            if let Some(ts) = &speleo_undo_watermark {
-                if let Err(e) = db.save_speleo_undo_watermark(Some(ts)) {
-                    marker_preservation_failed = true;
-                    tracing::warn!(
-                        error = %e,
-                        purpose = "preserve the inherited-history watermark on save (#303)",
-                        "Failed to copy speleo_undo_watermark onto the fresh save file; Undo and \
-                         Redo history will be removed from the saved file"
-                    );
-                }
-            }
-        }
-
-        // Persist history while the file is still staged. A partial undo/redo rewrite
-        // must never be renamed into place: try the pair atomically, and if it fails,
-        // atomically clear both stacks and continue with a visible warning.
-        let mut history_dropped = match self.persist_or_clear_undo_stacks_into(&db) {
-            Ok(dropped) => dropped,
-            Err(e) => {
-                drop(db);
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to finalize undo history", &save_path, &e);
-            }
-        };
-        if marker_preservation_failed {
-            if let Err(e) = db.clear_history_stacks() {
-                drop(db);
-                let _ = std::fs::remove_file(&temp_path);
-                return save_failure("Failed to remove unclassified undo history", &save_path, &e);
-            }
-            history_dropped = true;
-            // Keep the fresh file coherent where possible. History is already empty, so
-            // failure here cannot expose inherited rows and must not turn the selected
-            // continue-saving policy back into a refused save.
-            if let Err(e) = db.save_speleo_undo_chain(None) {
-                tracing::warn!(error = %e, "Could not clear the saved undo-chain pointer");
-            }
-            if let Err(e) = db.save_speleo_undo_watermark(None) {
-                tracing::warn!(error = %e, "Could not clear the saved undo watermark");
-            }
-        }
-
-        // Close the temp database before renaming
-        drop(db);
 
         if copy_only {
             // The destination is provably NOT the live file (refused above), so
@@ -1120,9 +1070,9 @@ impl AppState {
         if let Err(e) = std::fs::rename(&temp_path, &save_path) {
             let _ = std::fs::remove_file(&temp_path);
             // The destination is untouched. If we just closed our live
-            // connection, reopen the previously-open project so subsequent
-            // saves, undo persistence, and the implicit-save overwrite guard
-            // keep working instead of operating with no open database.
+            // connection, reopen the previously-open project so undo
+            // persistence and the other DB-backed actions keep working. If that
+            // fails too, the next save reconnects before it reads anything.
             if closed_open_db {
                 if let Some(prev_path) = project.file_path.clone() {
                     if let Ok(reopened) = Database::open(&prev_path) {
@@ -1251,24 +1201,120 @@ impl AppState {
         }
     }
 
-    pub(super) fn persist_or_clear_undo_stacks_into(&self, db: &Database) -> anyhow::Result<bool> {
-        let undo_stack = self
-            .undo_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (undo_rows, redo_rows) = self.history_rows_to_persist(db, &undo_stack);
-        match db.replace_history_stacks_with_timestamps(undo_rows, redo_rows) {
-            Ok(()) => Ok(false),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "save project without partial undo history",
-                    "Could not persist the complete Undo and Redo history; saving with both stacks empty"
-                );
-                db.clear_history_stacks()?;
-                Ok(true)
-            }
+    /// Reopen the project's own file when the session holds no connection to it: a
+    /// save whose reopen failed leaves none. What only the file holds (the ignored
+    /// warnings, the SpeleoDB link, the view settings) is read through that
+    /// connection, so a save without it would write a file that has lost them.
+    ///
+    /// `Ok` with no connection when there is nothing to lose: a project never
+    /// saved, or whose file is gone or empty. `Err` says, for the refusal, why the
+    /// file that is there cannot be used.
+    fn reconnect_to_own_file(&self, project: &Project) -> Result<(), String> {
+        let mut database = self.database.lock().unwrap_or_else(|e| e.into_inner());
+        if database.is_some() || self.initial_save_deferred() {
+            return Ok(());
         }
+        let Some(own) = project.file_path.as_deref() else {
+            return Ok(());
+        };
+        if !std::fs::metadata(own).is_ok_and(|meta| meta.is_file() && meta.len() > 0) {
+            return Ok(());
+        }
+        let unreadable = |e: anyhow::Error| {
+            format!(
+                "the project's file could not be opened again to keep its ignored warnings and \
+                 SpeleoDB link ({})",
+                crate::core::loading::clamp_quoted_error(&format!("{e:#}"))
+            )
+        };
+        let db = Database::open_existing(own).map_err(unreadable)?;
+        // `created_at` never changes, so it tells this project's file from another
+        // one that took its place while nothing was connected.
+        if db.load_project_created_at().map_err(unreadable)? != project.created_at {
+            return Err("a different project is stored there now".to_owned());
+        }
+        tracing::info!(
+            path = ?own,
+            purpose = "carry what only the file holds across the save",
+            "Reopened the project's file for a save"
+        );
+        *database = Some(db);
+        Ok(())
+    }
+
+    /// The open file's SpeleoDB link and the tables in it this build does not
+    /// know. Nothing for a project with no file open.
+    fn link_and_unknown_tables(
+        &self,
+    ) -> anyhow::Result<(Option<crate::models::SpeleoLink>, Vec<String>)> {
+        let database = self.database.lock().unwrap_or_else(|e| e.into_inner());
+        match database.as_ref() {
+            Some(db) => Ok((db.load_speleo_link()?, db.unknown_tables()?)),
+            None => Ok((None, Vec::new())),
+        }
+    }
+
+    /// Build the complete new `.stalx` at `temp_path`, closed and synced to disk,
+    /// ready to be renamed into place.
+    ///
+    /// Every failure is final for the file: a staging connection keeps no journal,
+    /// so a write that failed cannot be undone. The caller deletes it, or calls
+    /// this again (it starts over) with less to carry.
+    fn stage_save(
+        &self,
+        temp_path: &Path,
+        project: &Project,
+        carried: &CarriedRows<'_>,
+    ) -> Result<(), StagingError> {
+        let fatal = |what: &'static str| move |error| StagingError::Fatal { what, error };
+        // A leftover of a save that was killed, or of a first attempt.
+        if temp_path.exists() {
+            let _ = std::fs::remove_file(temp_path);
+        }
+        let mut db =
+            Database::open_staging(temp_path).map_err(fatal("Failed to create save file"))?;
+        db.save_project(project)
+            .map_err(fatal("Failed to save project"))?;
+        for (key, value) in carried.display_settings {
+            db.save_display_setting(key, value)
+                .map_err(fatal("Failed to save the display settings"))?;
+        }
+        // The user's "Ignore" acknowledgements and the hand-off link exist nowhere
+        // but in the file this one replaces, so a save that cannot write them fails.
+        db.save_resolved_warnings_bulk(carried.resolved_warnings)
+            .map_err(fatal("Failed to save the ignored warnings"))?;
+        if let Some(link) = carried.speleo_link {
+            db.save_speleo_link(Some(link))
+                .map_err(fatal("Failed to save the SpeleoDB link"))?;
+        }
+        // Only written when there is one: `None` is already the new file's state.
+        let markers = |error| StagingError::History {
+            markers: true,
+            error,
+        };
+        if let Some(sha) = carried.speleo_undo_chain {
+            db.save_speleo_undo_chain(Some(sha)).map_err(markers)?;
+        }
+        if let Some(stamp) = carried.speleo_undo_watermark {
+            db.save_speleo_undo_watermark(Some(stamp))
+                .map_err(markers)?;
+        }
+        if carried.history {
+            let undo_stack = self
+                .undo_stack
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let (undo_rows, redo_rows) =
+                self.history_rows_to_persist(carried.speleo_link, &undo_stack);
+            db.replace_history_stacks_with_timestamps(undo_rows, redo_rows)
+                .map_err(|error| StagingError::History {
+                    markers: false,
+                    error,
+                })?;
+        }
+        // Close the temp database before renaming, its data on disk.
+        db.finish_staging(temp_path)
+            .map_err(fatal("Failed to write the save to disk"))
     }
 
     /// Persist an already-locked stack. The confirmed-push path uses this while it
@@ -1284,10 +1330,10 @@ impl AppState {
         // next commit and gives undo its cross-commit reach. Everything else - local
         // projects, Disabled mode - keeps the `undo_persist_limit` window unchanged.
         //
-        // The link is read from the LOCAL `db` handle rather than through
-        // `undo_policy()`: `self.database` still points at the pre-save handle when the
-        // normal save calls this, so asking the AppState would consult the wrong file.
-        let (undo_rows, redo_rows) = self.history_rows_to_persist(db, undo_stack);
+        // The link is read from the `db` handle the caller already holds rather than
+        // through `undo_policy()`, which would lock the same database again.
+        let link = db.load_speleo_link().ok().flatten();
+        let (undo_rows, redo_rows) = self.history_rows_to_persist(link.as_ref(), undo_stack);
         match db.replace_history_stacks_with_timestamps(undo_rows, redo_rows) {
             Ok(()) => true,
             Err(e) => {
@@ -1301,16 +1347,17 @@ impl AppState {
         }
     }
 
+    /// Both stacks as the rows a save writes, for a project linked by `link`.
     fn history_rows_to_persist(
         &self,
-        db: &Database,
+        link: Option<&crate::models::SpeleoLink>,
         undo_stack: &UndoStack,
     ) -> (
         Vec<(String, String, Option<String>)>,
         Vec<(String, String, Option<String>)>,
     ) {
         let count_limit = {
-            let policy = self.undo_policy_for(db.load_speleo_link().ok().flatten().as_ref());
+            let policy = self.undo_policy_for(link);
             if policy.unlimited_depth() {
                 None
             } else {
@@ -1468,6 +1515,83 @@ impl AppState {
         let guard = self.project.lock().unwrap_or_else(|e| e.into_inner());
         guard.as_ref().and_then(|p| p.file_path.clone())
     }
+}
+
+/// What a save carries from the open project's file into the new one, beside the
+/// survey itself.
+struct CarriedRows<'a> {
+    display_settings: &'a std::collections::HashMap<String, String>,
+    resolved_warnings: &'a [crate::persistence::ResolvedWarning],
+    /// `None` for a local project, and for a detached copy of a linked one.
+    speleo_link: Option<&'a crate::models::SpeleoLink>,
+    /// Which revision the copy was unwound to.
+    speleo_undo_chain: Option<&'a str>,
+    /// How far the undo history was inherited from loaded revisions.
+    speleo_undo_watermark: Option<&'a str>,
+    /// Whether to write the undo and redo stacks.
+    history: bool,
+}
+
+/// Why a staging file could not be built.
+enum StagingError {
+    /// The save cannot go on; `what` opens the message it fails with.
+    Fatal {
+        what: &'static str,
+        error: anyhow::Error,
+    },
+    /// The undo history, or (`markers`) the rows that say which of it was
+    /// inherited, could not be written. The survey can be saved without them.
+    History { markers: bool, error: anyhow::Error },
+}
+
+impl StagingError {
+    fn into_parts(self) -> (&'static str, anyhow::Error) {
+        match self {
+            Self::Fatal { what, error } => (what, error),
+            Self::History { error, .. } => ("Failed to finalize undo history", error),
+        }
+    }
+}
+
+/// The way out of a refusal to replace the project's own file.
+const SAVE_AS_REMEDY: &str = " Use Save As to save this project as a new file.";
+
+/// Refuse a save that would drop something the project's file holds. `reason`
+/// completes "Can't save <file>: ".
+fn would_lose_data(save_path: &Path, reason: &str, remedy: &str) -> CommandResult {
+    tracing::error!(
+        path = ?save_path,
+        reason,
+        purpose = "never replace a file with one that holds less",
+        "Refused to save"
+    );
+    let file = save_path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    CommandResult::failure(format!(
+        "{}: Can't save \"{file}\": {reason}. Nothing was written.{remedy}",
+        crate::core::loading::SAVE_WOULD_LOSE_DATA_CODE,
+    ))
+}
+
+/// How many unknown tables a refusal names, and how much of each name. They are
+/// the file's own text.
+const NAMED_UNKNOWN_TABLES: usize = 3;
+const UNKNOWN_TABLE_NAME_CHARS: usize = 40;
+
+fn describe_unknown_tables(tables: &[String]) -> String {
+    let mut names: Vec<String> = tables
+        .iter()
+        .take(NAMED_UNKNOWN_TABLES)
+        .map(|name| crate::core::command::sanitize_display_text(name, UNKNOWN_TABLE_NAME_CHARS))
+        .collect();
+    if tables.len() > NAMED_UNKNOWN_TABLES {
+        names.push(format!("{} more", tables.len() - NAMED_UNKNOWN_TABLES));
+    }
+    format!(
+        "it holds data this version of Stalagmight does not know ({}), which saving would delete",
+        names.join(", ")
+    )
 }
 
 /// Whether two paths denote the same file on disk.

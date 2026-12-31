@@ -4,6 +4,8 @@ import {
   FS_PATH_TOO_LONG,
   FS_PERMISSION_DENIED,
   IGNORES_UNREADABLE,
+  namesItsOwnCause,
+  SAVE_WOULD_LOSE_DATA,
   classifySaveError,
   isPathError,
   isPermissionError,
@@ -49,6 +51,17 @@ describe('classifySaveError', () => {
     expect(classifySaveError(`${IGNORES_UNREADABLE}: could not read the ignore list`)).toBe(
       'ignores-unreadable'
     );
+    expect(classifySaveError(`${SAVE_WOULD_LOSE_DATA}: Can't save "cave.stalx"`)).toBe(
+      'would-lose-data'
+    );
+  });
+
+  it('tells a refusal that names its own cause from one Review & Repair may fix', () => {
+    expect(namesItsOwnCause('ignores-unreadable')).toBe(true);
+    expect(namesItsOwnCause('would-lose-data')).toBe(true);
+    expect(namesItsOwnCause('permission')).toBe(false);
+    expect(namesItsOwnCause('other')).toBe(false);
+    expect(namesItsOwnCause(null)).toBe(false);
   });
 
   // [#517] The marker exists to keep this refusal out of the Review & Repair

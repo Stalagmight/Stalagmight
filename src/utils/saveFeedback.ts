@@ -2,8 +2,10 @@ import { useProjectStore } from '../store/projectStore';
 import { useUIStore } from '../store/uiStore';
 import {
   classifySaveError,
+  namesItsOwnCause,
   stripSaveErrorMarker,
   IGNORES_UNREADABLE,
+  SAVE_WOULD_LOSE_DATA,
   type SaveErrorKind,
 } from './saveErrors';
 import { trackDialogComplete } from './telemetry';
@@ -38,7 +40,7 @@ import type { ToastKind } from '../store/uiStore';
  * "Detach Failed") without leaving the router.
  *
  * The integrity route is SKIPPED for a failure that names its own cause and has
- * no repair in that dialog (#517's unreadable ignore list). `saveProject` runs
+ * no repair in that dialog (`namesItsOwnCause`). `saveProject` runs
  * `checkProjectIntegrity()` on EVERY failure, so a project carrying both
  * problems would otherwise always show Review & Repair - which cannot fix the
  * named one - and the refusal would never render anywhere.
@@ -49,7 +51,7 @@ export function surfaceSaveFailure(
   opts?: { skipIntegrityRouting?: boolean; title?: string },
 ): void {
   const routesToIntegrity =
-    !opts?.skipIntegrityRouting && classifySaveError(error) !== 'ignores-unreadable';
+    !opts?.skipIntegrityRouting && !namesItsOwnCause(classifySaveError(error));
   if (routesToIntegrity && useProjectStore.getState().integritySaveBlocked) {
     useProjectStore.getState().openIntegrityDialog();
     return;
@@ -79,6 +81,8 @@ function saveFailureMessage(kind: SaveErrorKind, error: string): string {
     // Already a full sentence from the backend; only its routing marker comes off.
     case 'ignores-unreadable':
       return stripSaveErrorMarker(error, IGNORES_UNREADABLE);
+    case 'would-lose-data':
+      return stripSaveErrorMarker(error, SAVE_WOULD_LOSE_DATA);
     default:
       return error;
   }
@@ -92,8 +96,8 @@ function saveFailureMessage(kind: SaveErrorKind, error: string): string {
  * banner already tells the "saving is paused, here is the Repair button" story,
  * and docs/notifications.md asks for one surface per event.
  *
- * The exception is a failure Review & Repair cannot fix (#517's unreadable
- * ignore list). That is a DIFFERENT ongoing condition with a different remedy,
+ * The exception is a failure Review & Repair cannot fix (`namesItsOwnCause`).
+ * That is a DIFFERENT ongoing condition with a different remedy,
  * so the integrity banner is not telling its story - it is hiding it, and the
  * user would be left repairing cross-references while every save is refused for
  * an unrelated reason they were never shown.
@@ -105,7 +109,7 @@ export function shouldShowAutosaveBanner(state: {
   integrityIssueCount: number;
 }): boolean {
   if (state.autosaveFailure === null) return false;
-  if (state.autosaveFailureKind === 'ignores-unreadable') return true;
+  if (namesItsOwnCause(state.autosaveFailureKind)) return true;
   return !(state.integritySaveBlocked && state.integrityIssueCount > 0);
 }
 
@@ -124,6 +128,8 @@ export function autosaveFailureMessage(error?: string | null): string {
       return i18n.t('banners.autosave.pathTooLong');
     case 'ignores-unreadable':
       return stripSaveErrorMarker(error ?? '', IGNORES_UNREADABLE);
+    case 'would-lose-data':
+      return stripSaveErrorMarker(error ?? '', SAVE_WOULD_LOSE_DATA);
     default:
       return error ?? i18n.t('banners.autosave.genericFailure');
   }

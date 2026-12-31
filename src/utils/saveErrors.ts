@@ -36,12 +36,22 @@ export const FS_PATH_TOO_LONG = 'FS_PATH_TOO_LONG';
  */
 export const IGNORES_UNREADABLE = 'IGNORES_UNREADABLE';
 
+/**
+ * Marker for a save refused because it would drop something the project's file
+ * holds and the session cannot carry over: its SpeleoDB link, tables another
+ * version added, or a file that cannot be read again. Mirrors
+ * `SAVE_WOULD_LOSE_DATA_CODE` (same file). For routing, like
+ * `IGNORES_UNREADABLE`: Review & Repair cannot fix any of these.
+ */
+export const SAVE_WOULD_LOSE_DATA = 'SAVE_WOULD_LOSE_DATA';
+
 /** What a failed save's `CommandResult.error` says went wrong. */
 export type SaveErrorKind =
   | 'permission'
   | 'path-not-found'
   | 'path-too-long'
   | 'ignores-unreadable'
+  | 'would-lose-data'
   | 'other';
 
 /**
@@ -55,7 +65,17 @@ export function classifySaveError(error?: string | null): SaveErrorKind {
   if (error.startsWith(FS_PATH_NOT_FOUND)) return 'path-not-found';
   if (error.startsWith(FS_PATH_TOO_LONG)) return 'path-too-long';
   if (error.startsWith(IGNORES_UNREADABLE)) return 'ignores-unreadable';
+  if (error.startsWith(SAVE_WOULD_LOSE_DATA)) return 'would-lose-data';
   return 'other';
+}
+
+/**
+ * Whether the backend refused the save for a reason it names in full and Review
+ * & Repair cannot fix. Such a refusal is shown as it is, even while the project
+ * also has integrity problems that would otherwise take the surface.
+ */
+export function namesItsOwnCause(kind: SaveErrorKind | null): boolean {
+  return kind === 'ignores-unreadable' || kind === 'would-lose-data';
 }
 
 /**

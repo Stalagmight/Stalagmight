@@ -145,17 +145,6 @@ impl Database {
         .context("replace the undo and redo history")
     }
 
-    pub fn clear_history_stacks(&self) -> Result<()> {
-        let tx = self
-            .conn
-            .unchecked_transaction()
-            .context("begin undo/redo clear transaction")?;
-        tx.execute("DELETE FROM undo_stack", [])?;
-        tx.execute("DELETE FROM redo_stack", [])?;
-        tx.commit().context("commit undo/redo clear")?;
-        Ok(())
-    }
-
     /// Newest undo timestamp persisted in this database, without decompressing payloads.
     pub fn newest_undo_timestamp(&self) -> Result<Option<DateTime<Utc>>> {
         let raw = self

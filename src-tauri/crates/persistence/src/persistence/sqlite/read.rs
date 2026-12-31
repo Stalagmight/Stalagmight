@@ -14,7 +14,17 @@ use super::station_texts::StationTextTable;
 use super::Database;
 
 impl Database {
-    /// Load a project from the database
+    /// When the project in this file was created. Set once and never changed, so
+    /// it identifies the project whatever its name or path.
+    pub fn load_project_created_at(&self) -> Result<chrono::DateTime<Utc>> {
+        let created_at: String =
+            self.conn
+                .query_row("SELECT created_at FROM project LIMIT 1", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(chrono::DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc))
+    }
+
     /// Load only the metadata needed to populate `ProjectMetadata` - no
     /// per-shot deserialization. Uses SQL COUNT/SUM aggregates and a
     /// single small read of `zero_datums` for GPS info. This replaces the

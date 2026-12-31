@@ -69,6 +69,33 @@ migration path is provided for them.** Migrations exist for the shapes that ship
 a pre-release file that a bump cannot read is expected to be re-imported from its
 source survey, not repaired.
 
+### Files from newer versions
+
+A file a newer Stalagmight saved is refused before anything is written to it, and
+the prompt asks for an update instead of offering a repair. Two checks do it
+(`persistence/sqlite/newer_schema.rs`):
+
+- **The file's first bytes, before SQLite opens it** (`check_header_not_newer`).
+  This recognises the JSON `.stalx` format (`{"format":"stalx","version":...`),
+  which SQLite can only call "not a database", and an SQLite file whose header is
+  stamped above `SCHEMA_VERSION`, whatever its journal or schema objects would make
+  the later checks say.
+- **The open connection**, for files that carry their version only in the project row.
+
+Every way into a file goes through them: opening, merging, SpeleoDB downloads,
+repair, salvage, both sides of a restore, and the `stalx-reader` crate. Recents still
+lists a newer SQLite project; a JSON one it cannot read is left out.
+
+### Tables this version does not know
+
+A side table can be added without raising the schema version (as below), so a file
+stamped v18 can hold tables this build has never heard of. A save rebuilds the file
+from what this build models, and would drop them. Such a file opens and can be
+edited, but a save over it is refused (`SAVE_WOULD_LOSE_DATA`, naming the tables);
+Save As writes a copy without them and leaves the original alone. The list of known
+tables is `KNOWN_TABLES` in `persistence/sqlite/unknown_tables.rs`, checked by a test
+against what `init_schema` creates.
+
 ## Per-shot survey credit
 
 Surveyors, explorers and the survey date are stored per shot, in two side
@@ -169,11 +196,14 @@ back into a loop closure before the offset re-solve (see
 ```
 1. Lock project, resolve save path, ensure .stalx extension, refuse early if the
    destination folder is not reachable (see Failure classification below)
-2. Load display settings from current database or in-memory cache
-3. Write project data to temp file (file.stalx.tmp)
-4. Copy display settings to temp database
+2. Read from the open file what only it holds: display settings, ignored warnings,
+   the SpeleoDB link, the undo-chain markers (see What a save carries over below)
+3. Write project data to temp file (file.stalx.tmp), opened with
+   `Database::open_staging`
+4. Copy what step 2 read into it
 5. Persist undo/redo stacks synchronously into the temp database
-6. Close temp database, atomically rename to final path
+6. Commit, close and sync the temp database (`finish_staging`), atomically rename to
+   final path
 7. Reopen database at final path
 8. Update project.file_path
 9. Swap in the new database handle
@@ -181,7 +211,23 @@ back into a loop closure before the offset re-solve (see
 11. Return CommandResult with saved_path
 ```
 
-Steps 1-6 are the critical path for data safety. Step 5 writes the undo/redo stacks while the file is still staged, so a partial rewrite is never renamed into place.
+Steps 1-6 are the critical path for data safety. Step 5 writes the undo/redo stacks while the file is still staged, so a partial rewrite is never renamed into place. If the history or its markers cannot be written, the save deletes the staged file and builds a new one without them, and reports `UNDO_HISTORY_DROPPED`.
+
+### What a save carries over
+
+The ignored warnings and the SpeleoDB link are not part of the `Project` model, so the
+file being replaced is their only copy. A save that cannot read them, or cannot write
+them into the new file, fails and leaves the old file as it is.
+
+They are read through the session's connection to the file. After a save whose reopen
+failed there is none, so the next save reconnects to the project's own file first
+(`reconnect_to_own_file`). It is refused when that file cannot be opened, or holds a
+different project by then (its `created_at` differs). Save As to another path still
+works, without the carried rows, so the edits are never trapped.
+
+Only a new project whose first save is still pending (`initial_save_deferred`) is given
+another name when its reserved path is taken. Any other implicit save goes to the
+project's own path.
 
 ### `section_offsets` rows are never all-zero
 
@@ -232,10 +278,17 @@ The frontend calls `refreshProjectState()` after a save ONLY when the project en
 All saves use a temp file with atomic rename to prevent data loss on crash or power failure:
 
 1. Write to `file.stalx.tmp` (new SQLite database)
-2. On success: `rename(file.stalx.tmp, file.stalx)` - atomic on POSIX, nearly atomic on Windows
-3. On failure: delete `file.stalx.tmp`, original file untouched
+2. Commit it, close it, and sync it to disk
+3. On success: `rename(file.stalx.tmp, file.stalx)` - atomic on POSIX, nearly atomic on Windows
+4. On failure: delete `file.stalx.tmp`, original file untouched
 
-If a leftover `.stalx.tmp` file exists from a previous failed save, it is removed before starting. Its rollback journal (`.stalx.tmp-journal`) is not, so the next save's fresh temp database can meet an orphaned hot journal - a state the crash-timing gate injects deliberately.
+Nothing reads the temp file as the project before the rename, so it is written with `journal_mode = OFF` and `synchronous = OFF`, in one transaction from the first `CREATE TABLE` to the last history row, and synced once at the end. SQLite's defaults would sync the disk several times for each of the roughly 40 commits it takes to build a file. The sync comes before the rename, so the project's name never points at data that is not on disk; a sync that fails fails the save.
+
+Without a journal a failed write cannot be rolled back. Any error on a staging connection therefore condemns the file: it is deleted, never finished. The project file's own connection keeps SQLite's defaults, because its writes happen in place.
+
+If a leftover `.stalx.tmp` file exists from a previous failed save, it is removed before starting. A save killed by a version that journaled its temp file can also leave a `.stalx.tmp-journal`, which SQLite discards when the next temp database is created at that name - a state the crash-timing gate injects deliberately.
+
+The recovery dialog lists a leftover `.stalx.tmp` as a backup. One left by a killed save is an unfinished file, and the check a restore runs first usually refuses it.
 
 That gate (`src-tauri/crates/core/src/core/state/crash_property_tests.rs`, see [Testing Recipes](testing-recipes.md)) is what holds this promise up: it constructs the exact files a kill at each pipeline boundary would leave and asserts the destination comes back as EXACTLY the old project or EXACTLY the new one, never a blend, and that the next save recovers cleanly.
 
@@ -244,13 +297,15 @@ That gate (`src-tauri/crates/core/src/core/state/crash_property_tests.rs`, see [
 Every failing save goes through `save_failure` (`project_io.rs`), which logs the
 whole `anyhow` chain at WARN and prefixes the `CommandResult.error` with the
 marker that tells the frontend which remediation to show. `src/utils/saveErrors.ts`
-mirrors the three markers; `saveFeedback.ts` turns them into copy.
+mirrors the markers; `saveFeedback.ts` turns them into copy.
 
 | Marker | Means | Surface |
 |---|---|---|
 | `FS_PERMISSION_DENIED` | The OS refuses a destination that IS there | `SavePermissionDialog` (folder-access guidance) |
 | `FS_PATH_NOT_FOUND` | The folder is gone, or its drive is not connected | Error dialog, "the folder no longer exists or the drive is not connected" |
 | `FS_PATH_TOO_LONG` | The path is past what the OS will open (Windows `MAX_PATH`) | Error dialog, "save to a shorter path" |
+| `IGNORES_UNREADABLE` | The file's ignored warnings cannot be read | Error dialog, backend message; never routed to Review & Repair |
+| `SAVE_WOULD_LOSE_DATA` | The file holds something the save cannot carry: an unreadable link, unknown tables, a file that cannot be reopened | Same |
 | (none) | Everything else - disk full, corruption | Error dialog, backend message verbatim |
 
 SQLite reports ALL of these as the same errno-free "unable to open database

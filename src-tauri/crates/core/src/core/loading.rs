@@ -197,6 +197,13 @@ pub const PATH_TOO_LONG_CODE: &str = "FS_PATH_TOO_LONG";
 /// refusal would never reach a surface at all.
 pub const IGNORES_UNREADABLE_CODE: &str = "IGNORES_UNREADABLE";
 
+/// Prefix stamped onto a save `CommandResult` error when the save was refused
+/// because it would drop something the project's file holds and this session
+/// cannot carry over: its SpeleoDB link, tables another build added, or a file
+/// that cannot be read again. For routing, like [`IGNORES_UNREADABLE_CODE`]: the
+/// message behind it is complete, and Review & Repair cannot fix any of these.
+pub const SAVE_WOULD_LOSE_DATA_CODE: &str = "SAVE_WOULD_LOSE_DATA";
+
 /// How much of an underlying error may be quoted into a user-facing message.
 ///
 /// SQLite error text embeds the offending SQL and identifiers, which on a file

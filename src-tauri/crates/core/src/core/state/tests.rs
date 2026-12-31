@@ -16969,6 +16969,7 @@ fn test_save_project_implicit_first_save_autorename_when_target_exists() {
         let project = guard.as_mut().unwrap();
         project.file_path = Some(existing_path.clone());
     }
+    state.set_initial_save_deferred_for_tests(true);
     {
         let mut db_guard = state.database.lock().unwrap();
         *db_guard = None;
@@ -17124,54 +17125,50 @@ fn test_save_project_persists_undo_redo_stacks() {
     assert!(!redo.is_empty(), "redo stack should be persisted");
 }
 
+/// A history that cannot be written whole is left out whole: the save starts the
+/// file over without it, says so, and keeps the session's own Undo.
 #[test]
 fn failed_atomic_history_replacement_falls_back_to_empty_stacks() {
     let temp_dir = TempDir::new().unwrap();
     let path = temp_dir.path().join("history-fallback.stalx");
-    let db = Database::open(&path).unwrap();
-    db.save_undo_stack_with_timestamps(vec![(
-        r#"{"type":"OldUndo"}"#.to_owned(),
-        r#"{"kind":"old"}"#.to_owned(),
-        None,
-    )])
-    .unwrap();
-    db.save_redo_stack_with_timestamps(vec![(
-        r#"{"type":"OldRedo"}"#.to_owned(),
-        r#"{"kind":"old"}"#.to_owned(),
-        None,
-    )])
-    .unwrap();
-
     let state = AppState::new().unwrap();
     state.execute(Command::CreateProject {
         name: "History fallback".to_owned(),
         location: None,
     });
-    state.execute(Command::CreateSection {
-        name: Some("Redo candidate".to_owned()),
-        surveyor: None,
-        date: None,
-        color: "#ff0000".to_owned(),
-        direction: None,
-        shots: vec![test_shot_data(2.0)],
-    });
+    for name in ["Kept", "Redo candidate"] {
+        state.execute(Command::CreateSection {
+            name: Some(name.to_owned()),
+            surveyor: None,
+            date: None,
+            color: "#ff0000".to_owned(),
+            direction: None,
+            shots: vec![test_shot_data(2.0)],
+        });
+    }
     state.undo();
 
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "CREATE TRIGGER reject_redo_insert BEFORE INSERT ON redo_stack \
-             BEGIN SELECT RAISE(FAIL, 'redo rejected'); END;",
-        )
-        .unwrap();
+    // The undo rows are written first, so this fails with half the history in.
+    crate::persistence::inject_into_next_staging(
+        "CREATE TRIGGER reject_redo_insert BEFORE INSERT ON redo_stack \
+         BEGIN SELECT RAISE(FAIL, 'redo rejected'); END;",
+    );
+    let result = state.save_project(Some(path.clone()));
 
-    let dropped = state
-        .persist_or_clear_undo_stacks_into(&db)
-        .expect("the empty-history fallback should succeed");
-
-    assert!(dropped, "the caller must surface the history-loss warning");
+    assert!(result.success, "the survey is saved: {result:?}");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|warning| warning.code == "UNDO_HISTORY_DROPPED"),
+        "the caller must surface the history loss: {result:?}"
+    );
+    let db = Database::open_existing(&path).unwrap();
+    assert_eq!(db.load_project().unwrap().sections.len(), 1);
     assert!(db.load_undo_stack_with_timestamps().unwrap().is_empty());
     assert!(db.load_redo_stack_with_timestamps().unwrap().is_empty());
+    let undo_stack = state.undo_stack.lock().unwrap();
+    assert!(undo_stack.can_undo() && undo_stack.can_redo());
 }
 
 #[test]

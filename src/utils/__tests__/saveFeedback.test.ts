@@ -26,6 +26,7 @@ import {
   FS_PATH_TOO_LONG,
   FS_PERMISSION_DENIED,
   IGNORES_UNREADABLE,
+  SAVE_WOULD_LOSE_DATA,
 } from '../saveErrors';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
@@ -107,6 +108,23 @@ describe('surfaceSaveFailure', () => {
     expect(data.message).toContain('the file on disk is unchanged');
   });
 
+  // Same routing for a save refused to keep what the file holds: repairing
+  // cross-references would not make it go through.
+  it('shows a would-lose-data refusal even when the project is save-blocked', () => {
+    useProjectStore.setState({ integritySaveBlocked: true });
+    const openDialog = vi.fn();
+    const sentence =
+      'Can\'t save "cave.stalx": it holds data this version of Stalagmight does not know (cave_sections), which saving would delete. Nothing was written. Use Save As to save this project as a new file.';
+
+    surfaceSaveFailure(`${SAVE_WOULD_LOSE_DATA}: ${sentence}`, openDialog);
+
+    expect(useProjectStore.getState().integrityDialogOpen).toBe(false);
+    expect(openDialog).toHaveBeenCalledWith(
+      'error',
+      expect.objectContaining({ message: sentence })
+    );
+  });
+
   it('does nothing when there is no error and the project is not save-blocked', () => {
     const openDialog = vi.fn();
 
@@ -184,6 +202,18 @@ describe('shouldShowAutosaveBanner (#517)', () => {
     ).toBe(true);
   });
 
+  it('shows a would-lose-data refusal even behind the integrity banner', () => {
+    expect(
+      shouldShowAutosaveBanner({
+        ...base,
+        autosaveFailure: 'Can\'t save "cave.stalx": a different project is stored there now.',
+        autosaveFailureKind: 'would-lose-data',
+        integritySaveBlocked: true,
+        integrityIssueCount: 2,
+      })
+    ).toBe(true);
+  });
+
   it('shows nothing when there is no autosave failure, whatever the kind', () => {
     expect(
       shouldShowAutosaveBanner({
@@ -222,6 +252,12 @@ describe('autosaveFailureMessage (#429)', () => {
 
     expect(line).not.toContain(IGNORES_UNREADABLE);
     expect(line).toContain('list of ignored warnings could not be read');
+  });
+
+  it('strips the would-lose-data marker instead of rendering it', () => {
+    expect(
+      autosaveFailureMessage(`${SAVE_WOULD_LOSE_DATA}: Can't save "cave.stalx": reason.`)
+    ).toBe('Can\'t save "cave.stalx": reason.');
   });
 
   it('relays an unmarked failure as the backend wrote it', () => {
