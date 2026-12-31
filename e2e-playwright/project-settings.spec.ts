@@ -178,7 +178,6 @@ test.describe('Local settings', () => {
           lockedByOther: false,
           hasUnpushedEdits: false,
           unwound: false,
-          undoMode: 'local',
           remoteState: 'up_to_date',
           noAccess: false,
           serverError: null,

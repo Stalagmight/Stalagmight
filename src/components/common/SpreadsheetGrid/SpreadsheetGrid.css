@@ -450,10 +450,7 @@
   pointer-events: none;
 }
 
-/* The words beside a refused value, and the editor it belongs to. */
-.sg-grid .sg-editor.sg-editor-invalid {
-  border-color: var(--cc-error);
-}
+/* The words beside a refused value. */
 .sg-problem {
   position: absolute;
   z-index: 30;
@@ -838,15 +835,6 @@
 .sg-context-menu .sg-shortcut {
   font-size: 11px;
   opacity: 0.55;
-}
-/* An entry with a second line (what Clear leaves alone). */
-.sg-context-menu .sg-menu-label {
-  max-width: 260px;
-}
-.sg-context-menu .sg-menu-detail {
-  display: block;
-  font-size: 11px;
-  opacity: 0.7;
 }
 .sg-context-menu button:hover .sg-shortcut {
   opacity: 0.85;

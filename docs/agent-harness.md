@@ -618,8 +618,8 @@ covering an arbitrary number of new lines, placements, station comments and
 in-place edits to shots that were already there. That is the widest single
 command in the app - historically a `ProjectSnapshotPair` on the pre-changeset
 engine (the entry family findings 8 and 11 both lived in), and now a single
-multi-line `HistoryEntry` / `Changeset` recorded through `run_recorded`. v3 adds fifteen generators for it
-(`e2e/agent/scenarios/undoRedoFuzzImportActions.ts`), about 24% of a balanced
+multi-line `HistoryEntry` / `Changeset` recorded through `run_recorded`. v3 adds twelve generators for it
+(`e2e/agent/scenarios/undoRedoFuzzImportActions.ts`), about 21% of a balanced
 run's draws:
 
 - **`importLinesSynthetic`** - fully synthetic `ImportLineConfig` batches:
@@ -641,12 +641,7 @@ run's draws:
   `surveyFileSpecs.ts` / `surveyFileCorrupt.ts` - the same writers
   `import-dialog-fuzz` uses, never a fixture.
 - **The cheap probes** - `calculateFileHash`, `checkDuplicateImport`,
-  `checkLineHashes`, `suggestImportPlacement`, `saveAfterImport`.
-- **The motif pair** - `createMotifLine` plants a line whose shots are a
-  motif derived from a small integer key, and `probeSuggestMotif` asks
-  `suggest_import_placement` for that same motif jittered well inside the
-  suggester's cutoffs. Both are pure, so the shrinker can re-derive either half;
-  until they landed, the probe had only ever exercised the empty return.
+  `checkLineHashes`, `saveAfterImport`.
 
 **v1 and v2 draw identically.** The group is filtered out before the weighted
 name array is built, and appended at its END when it is not, so every index
@@ -710,10 +705,10 @@ same `finally` as the save/reload copies. Nothing is lost by deleting them (the
 trace regenerates them), and `pnpm agent:fuzz-shrink` replays this scenario
 hundreds of times per shrink, so leaving them behind is not an option.
 
-Verified end to end: v3 fractal seed 1 x80 recorded with `STALAGMIGHT_FUZZ_TRACE`
-and replayed with `--trace` reproduces the run metric for metric (34 mutations,
-31 undos, 19 redos, 18 rejected, 2 no-ops, depth 15, 66037-byte snapshot) with
-all five `genFile` steps re-materialized.
+A run recorded with `STALAGMIGHT_FUZZ_TRACE` and replayed with `--trace` rebuilds
+every `genFile` step. A v3 seed repeats a run only while the generator catalog is
+unchanged. A trace outlives catalog changes as long as every action it names is
+still replayable; the replayer refuses one that is not.
 
 ##### What v3 does not reach
 

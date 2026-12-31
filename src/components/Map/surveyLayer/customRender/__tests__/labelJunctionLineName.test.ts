@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Map as MaplibreMap } from 'maplibre-gl';
 import { emptySurveyData, type SurveyData } from '../../../../../types/survey-data';
 import type { MapThemeColors } from '../../../../../utils/themeColors';
-import { GlyphAtlas, SDF_BUFFER, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
+import { GlyphAtlas, type GlyphRasterizer, type RasterizedGlyph } from '../glyphAtlas';
 import { LABEL_FLAG, LABEL_KIND } from '../labelShaders';
 import { buildLabelDescriptors, type LabelBuildContext, type LabelDescriptor } from '../labelTessellate';
 import { REVEAL_CEILING, REVEAL_NEVER, shadowedByKind } from '../labelReveal';
@@ -229,8 +229,6 @@ function atlas(): GlyphAtlas {
       data: new Uint8Array(Math.max(0, w * ht)),
       width: w,
       height: ht,
-      glyphWidth: Math.max(0, w - 2 * SDF_BUFFER),
-      glyphHeight: Math.max(0, ht - 2 * SDF_BUFFER),
       glyphTop: 15,
       glyphLeft: 1,
       glyphAdvance: empty ? 6 : 12,

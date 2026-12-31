@@ -11,7 +11,6 @@ import { dedupePeople, personKey, type PersonLike } from './people';
 import { EMPTY_CREDIT } from './lineCredit';
 
 export type CreditRole = 'surveyors' | 'explorers';
-export const CREDIT_ROLES: readonly CreditRole[] = ['surveyors', 'explorers'];
 
 /** `MAX_PERSON_TEXT_CHARS` / `MAX_PEOPLE_PER_ROLE` in `crates/models/src/credit.rs`. */
 const MAX_PERSON_TEXT_CHARS = 256;
@@ -131,11 +130,6 @@ function samePeopleList(a: readonly Person[], b: readonly Person[]): boolean {
 
 function creditsDiffer(a: SurveyCredit, b: SurveyCredit): boolean {
   return a.date !== b.date || !samePeopleList(a.surveyors, b.surveyors) || !samePeopleList(a.explorers, b.explorers);
-}
-
-/** Whether applying `edit` changes `credit` at all. */
-export function editChanges(credit: SurveyCredit, edit: CreditEdit): boolean {
-  return creditsDiffer(applyCreditEdit(credit, edit), credit);
 }
 
 /** A person as a field shows them across `total` shots. */

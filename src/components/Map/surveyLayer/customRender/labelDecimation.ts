@@ -32,33 +32,9 @@ export const DECIM_BAND_MID_ZOOM = 16;
  *  stock `>= 18` boundary. */
 export const DECIM_BAND_FINE_ZOOM = 18;
 
-/**
- * Decimation modulus N for shot / station labels at `zoom`, using the NESTED
- * chain (see the module header - a deliberate break from the non-monotone stock
- * `5 -> 2 -> 1`):
- *   - `[minzoom, 16)` -> 4 (every 4th; nested replacement for the stock 5)
- *   - `[16, 18)`      -> 2 (every 2nd)
- *   - `>= 18`         -> 1 (show all)
- * Below the kind's `minzoom` the kind is hidden (the `u_kind_visible` gate), so
- * the coarse band's modulus (4) is returned there but is moot.
- */
-export function shotStationDecimationModulus(zoom: number): number {
-  if (zoom < DECIM_BAND_MID_ZOOM) return 4;
-  if (zoom < DECIM_BAND_FINE_ZOOM) return 2;
-  return 1;
-}
-
 /** Whether a kind is decimated at all (only shot + station labels are). */
 export function kindDecimates(kind: LabelKind): boolean {
   return kind === LABEL_KIND.SHOT_LABEL || kind === LABEL_KIND.STATION_LABEL;
-}
-
-/**
- * Per-kind decimation modulus at `zoom`. Shot + station labels use the nested
- * zoom bands; line names and comments never decimate (modulus 1 = show all).
- */
-export function decimationModulusForKind(kind: LabelKind, zoom: number): number {
-  return kindDecimates(kind) ? shotStationDecimationModulus(zoom) : 1;
 }
 
 /**
@@ -104,15 +80,3 @@ export function decimationAdmitZoom(
   }
 }
 
-/**
- * Whether a label is thinned OUT by decimation at a given modulus - the CPU
- * predicate the reveal pass and the nested-monotonicity tests share. A
- * first-in-line station label always survives; a modulus <= 1 shows all.
- * (With the nested moduli this is monotone in zoom: as the modulus drops
- * 4 -> 2 -> 1 the kept set only grows.)
- */
-export function isLabelDecimatedOut(ordinal: number, modulus: number, firstInLine: boolean): boolean {
-  if (firstInLine) return false;
-  if (modulus <= 1.5) return false;
-  return ordinal % modulus !== 0;
-}

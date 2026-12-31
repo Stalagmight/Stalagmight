@@ -741,11 +741,6 @@ so a production build stays diagnosable.
 `VITE_DEBUG_MACOS_LOCKUP`. Both are documented in
 [`debug-gates.md`](debug-gates.md).
 
-**`src/hooks/useFpsMonitor.ts` is not running.** It implements a rolling
-`requestAnimationFrame` average with hysteresis thresholds, but it has no
-consumer; the live FPS readout is `useMapDevStats`' own loop. Do not wire
-adaptive work to it without wiring the hook up first.
-
 ## Binary Refresh, Direct Binary Load & Lazy Object Preservation (#844 P1)
 
 **Files:** `src-tauri/crates/core/src/core/load_binary.rs`,
@@ -762,10 +757,8 @@ architecture unifies open, reload, post-edit refresh, and closure-adjusted
 geometry on the same binary, zero-intermediate-wire, lazy-frontend path:
 
 1. **Direct binary packing without intermediate `ProjectWire` / `Vec<Station>` (`load_binary.rs`, `wire/stations.rs`, `project_load.rs`):**
-   - `pack_from_project_precomputed` (with `pack_from_project_with_meta` /
-     `pack_from_project` as convenience/test wrappers) packs
-     shots directly from `&Project` (`ShotPacker`, with lazy credit-buffer
-     allocation so uncredited surveys allocate zero credit bytes) and streams
+   - `pack_from_project_precomputed` packs shots directly from `&Project`
+     (`ShotPacker`, with lazy credit-buffer allocation so uncredited surveys allocate zero credit bytes) and streams
      stations via `Project::visit_stations_wire` into `StationPacker` without
      allocating `ProjectWire` shot clones or a `Vec<Station>`.
    - `AppState::project_state_binary` reuses memoised alignment, frozen shots,

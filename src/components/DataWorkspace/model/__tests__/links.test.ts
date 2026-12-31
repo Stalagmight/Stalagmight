@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { buildDataRows } from '../rows';
-import { buildRail, linkedRowKeys, stationLinks } from '../links';
+import { linkedRowKeys, stationLinks } from '../links';
 import { COLORS, makeCtx, ref } from '../../__tests__/dataFixtures';
 import type { DataRow } from '../../types';
+import { buildRail } from './fixtures';
 
 const ctx = makeCtx();
 const g = (lineId: number, index: number) => {
@@ -30,7 +31,7 @@ describe('stationLinks', () => {
   it('carries the closure partner and its misclosure', () => {
     const c = stationLinks(ctx, 1, 4, g(1, 4));
     expect(c.closures).toEqual([
-      { closureId: '7', partner: ref(3, 3), via: null, transitive: false, misclosure: 0.7, errorPct: 1.25 },
+      { closureId: '7', partner: ref(3, 3), transitive: false, misclosure: 0.7, errorPct: 1.25 },
     ]);
     expect(linkedRowKeys(c)).toEqual(['st:3:3']);
     expect(linkedRowKeys(stationLinks(ctx, 1, 2, g(1, 2)))).toEqual(['st:2:0']);

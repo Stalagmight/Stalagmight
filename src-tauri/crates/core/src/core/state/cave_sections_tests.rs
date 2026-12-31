@@ -893,11 +893,9 @@ fn hidden_sections_are_a_saved_view_setting_not_an_edit() {
     assert_eq!(state.get_undo_stack().len(), depth, "no undo step");
     ok(state.execute(Command::SaveProject { path: None }));
     reopen(&state, &path);
-    let stored = state.load_display_settings().unwrap();
-    assert_eq!(
-        crate::core::loading::DisplaySettings::from_stored(&stored).hidden_sections,
-        [upper]
-    );
+    let key = crate::core::loading::HIDDEN_SECTIONS_KEY;
+    let stored = state.get_display_setting(key).unwrap().unwrap();
+    assert_eq!(stored, format!("[{upper}]"));
 }
 
 /// Section ids are never handed out twice in a timeline: an undone or

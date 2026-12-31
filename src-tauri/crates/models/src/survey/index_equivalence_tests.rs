@@ -188,7 +188,6 @@ fn the_record_index_answers_as_the_records_do() {
     );
     ids.push(p.counters.next_station_id + 7);
     for &id in &ids {
-        assert_eq!(index.native_lines(&p, id), p.native_lines(id), "{id}");
         for line in p.lines().iter().map(|l| l.id).chain([9_999]) {
             let per_node = p.record_naming(id, line);
             assert_eq!(index.record(&p, id, line), per_node, "{id} on {line}");

@@ -163,7 +163,7 @@ describe('Merge Stations keeps one station (RS 4.1)', () => {
   // RS-PROSE: the legend's line and each answer's station and line are
   // pills; the answer says the Station ID in words, so its pill draws none.
   // Each radio's accessible name is still the plain sentence. Injection: the
-  // plain `collisionAnswerText` in the label fails the pill lists.
+  // plain sentence in the label fails the pill lists.
   it('draws a collision row\'s names as pills, its radios named by the plain sentence', () => {
     open(preview());
     const legend = screen.getByTestId('merge-collision-0').querySelector('legend')!;

@@ -317,27 +317,3 @@ export function buildActualMergeSet(
   return keys;
 }
 
-/**
- * Compare two merge sets and return differences.
- */
-export function compareMergeSets(
-  expected: Set<string>,
-  actual: Set<string>
-): { missing: string[]; extra: string[] } {
-  const missing: string[] = [];
-  const extra: string[] = [];
-
-  for (const key of expected) {
-    if (!actual.has(key)) {
-      missing.push(key);
-    }
-  }
-
-  for (const key of actual) {
-    if (!expected.has(key)) {
-      extra.push(key);
-    }
-  }
-
-  return { missing, extra };
-}

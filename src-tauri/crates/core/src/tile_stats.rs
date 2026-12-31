@@ -15,7 +15,6 @@ pub struct TileFetchStats {
     total_errors: AtomicU64,
     /// Cumulative sum of all successful fetch latencies (ms)
     total_latency_ms: AtomicU64,
-    last_latency_ms: AtomicU64,
     in_flight: AtomicU64,
     /// 0 = online (notified / initial); non-zero = last emitted offline cause code.
     /// Re-emits when transitioning from online -> offline OR when the failure
@@ -30,7 +29,6 @@ pub struct TileFetchStatsSnapshot {
     pub total_fetched: u64,
     pub total_errors: u64,
     pub total_latency_ms: u64,
-    pub last_latency_ms: u64,
 }
 
 impl Default for TileFetchStats {
@@ -45,7 +43,6 @@ impl TileFetchStats {
             total_fetched: AtomicU64::new(0),
             total_errors: AtomicU64::new(0),
             total_latency_ms: AtomicU64::new(0),
-            last_latency_ms: AtomicU64::new(0),
             in_flight: AtomicU64::new(0),
             offline_cause_code: AtomicU8::new(0),
         }
@@ -62,7 +59,6 @@ impl TileFetchStats {
         self.total_fetched.fetch_add(1, Ordering::Relaxed);
         self.total_latency_ms
             .fetch_add(latency_ms, Ordering::Relaxed);
-        self.last_latency_ms.store(latency_ms, Ordering::Relaxed);
     }
 
     /// Call after a failed network fetch (all retries exhausted).
@@ -78,7 +74,6 @@ impl TileFetchStats {
             total_fetched: self.total_fetched.load(Ordering::Relaxed),
             total_errors: self.total_errors.load(Ordering::Relaxed),
             total_latency_ms: self.total_latency_ms.load(Ordering::Relaxed),
-            last_latency_ms: self.last_latency_ms.load(Ordering::Relaxed),
         }
     }
 

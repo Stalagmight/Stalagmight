@@ -23,7 +23,7 @@ import { askSpeleoExit, resetSpeleoExitPromptForTests, useSpeleoExitPrompt } fro
 const ok = { success: true, warnings: [], error: null, line_ids: [] };
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: null, lockedByOther: false,
-  hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+  hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date',
   noAccess: false, serverError: null, ...o,
 });
 

@@ -6,10 +6,8 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import {
   isMac,
-  RESERVED_SHORTCUTS,
   normalizeShortcut,
   parseKeyEvent,
-  isReservedShortcut,
   checkReservedConflict,
   findConflict,
   formatShortcut,
@@ -64,49 +62,6 @@ describe('isMac', () => {
       writable: true,
     });
     expect(isMac()).toBe(false);
-  });
-});
-
-describe('RESERVED_SHORTCUTS', () => {
-  it('includes Escape', () => {
-    expect(RESERVED_SHORTCUTS.has('Escape')).toBe(true);
-  });
-
-  it('includes Delete', () => {
-    expect(RESERVED_SHORTCUTS.has('Delete')).toBe(true);
-  });
-
-  it('includes Backspace', () => {
-    expect(RESERVED_SHORTCUTS.has('Backspace')).toBe(true);
-  });
-
-  it('includes Tab', () => {
-    expect(RESERVED_SHORTCUTS.has('Tab')).toBe(true);
-  });
-
-  it('includes Enter', () => {
-    expect(RESERVED_SHORTCUTS.has('Enter')).toBe(true);
-  });
-
-  it('includes Ctrl+A (Select All)', () => {
-    expect(RESERVED_SHORTCUTS.has('Ctrl+A')).toBe(true);
-  });
-
-  it('does NOT include Ctrl+I (now configurable)', () => {
-    expect(RESERVED_SHORTCUTS.has('Ctrl+I')).toBe(false);
-  });
-
-  it('does NOT include Ctrl+E (now configurable)', () => {
-    expect(RESERVED_SHORTCUTS.has('Ctrl+E')).toBe(false);
-  });
-
-  it('includes Ctrl+, (Open Settings)', () => {
-    expect(RESERVED_SHORTCUTS.has('Ctrl+,')).toBe(true);
-  });
-
-  it('has expected number of reserved shortcuts', () => {
-    // Escape, Delete, Backspace, Tab, Enter, Ctrl+A, Ctrl+,
-    expect(RESERVED_SHORTCUTS.size).toBe(7);
   });
 });
 
@@ -371,66 +326,6 @@ describe('parseKeyEvent', () => {
 
   it('parses Ctrl+space', () => {
     expect(parseKeyEvent(createKeyEvent(' ', { ctrlKey: true }))).toBe('Ctrl+Space');
-  });
-});
-
-describe('isReservedShortcut', () => {
-  it('returns true for Escape', () => {
-    expect(isReservedShortcut('Escape')).toBe(true);
-    expect(isReservedShortcut('escape')).toBe(true);
-    expect(isReservedShortcut('esc')).toBe(true);
-  });
-
-  it('returns true for Delete', () => {
-    expect(isReservedShortcut('Delete')).toBe(true);
-    expect(isReservedShortcut('delete')).toBe(true);
-    expect(isReservedShortcut('del')).toBe(true);
-  });
-
-  it('returns true for Backspace', () => {
-    expect(isReservedShortcut('Backspace')).toBe(true);
-    expect(isReservedShortcut('backspace')).toBe(true);
-    expect(isReservedShortcut('back')).toBe(true);
-  });
-
-  it('returns true for Tab', () => {
-    expect(isReservedShortcut('Tab')).toBe(true);
-    expect(isReservedShortcut('tab')).toBe(true);
-  });
-
-  it('returns true for Enter', () => {
-    expect(isReservedShortcut('Enter')).toBe(true);
-    expect(isReservedShortcut('enter')).toBe(true);
-    expect(isReservedShortcut('return')).toBe(true);
-  });
-
-  it('returns true for Ctrl+A', () => {
-    expect(isReservedShortcut('Ctrl+A')).toBe(true);
-    expect(isReservedShortcut('ctrl+a')).toBe(true);
-  });
-
-  it('returns false for Ctrl+I (now configurable)', () => {
-    expect(isReservedShortcut('Ctrl+I')).toBe(false);
-    expect(isReservedShortcut('ctrl+i')).toBe(false);
-    expect(isReservedShortcut('Meta+I')).toBe(false);
-  });
-
-  it('returns false for Ctrl+E (now configurable)', () => {
-    expect(isReservedShortcut('Ctrl+E')).toBe(false);
-    expect(isReservedShortcut('ctrl+e')).toBe(false);
-    expect(isReservedShortcut('Meta+E')).toBe(false);
-  });
-
-  it('returns false for non-reserved shortcuts', () => {
-    expect(isReservedShortcut('S')).toBe(false);
-    expect(isReservedShortcut('Ctrl+S')).toBe(false);
-    expect(isReservedShortcut('Ctrl+Z')).toBe(false);
-    expect(isReservedShortcut('F1')).toBe(false);
-  });
-
-  it('returns false for invalid shortcuts', () => {
-    expect(isReservedShortcut('')).toBe(false);
-    expect(isReservedShortcut('A+B')).toBe(false);
   });
 });
 

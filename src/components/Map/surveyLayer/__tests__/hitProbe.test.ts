@@ -3,8 +3,6 @@ import {
   toXY,
   isBoxGeometry,
   padProbeBox,
-  probePad,
-  PROBE_EPSILON,
 } from '../hitProbe';
 
 describe('hitProbe.toXY', () => {
@@ -50,37 +48,3 @@ describe('hitProbe.padProbeBox', () => {
   });
 });
 
-describe('hitProbe.probePad', () => {
-  it('restores the old axis reach: pad + visibleHalf === reach (+ epsilon)', () => {
-    // Default shot config: hitbox line width 8 -> reach 4; visible line width 2
-    // -> visibleHalf 1. pad = 4 - 1 = 3, plus the boundary epsilon.
-    const reach = 4;
-    const visibleHalf = 1;
-    const pad = probePad(reach, visibleHalf);
-    expect(pad).toBe(reach - visibleHalf + PROBE_EPSILON);
-    // The padded box reaches at least `reach` px along each axis, so no
-    // candidate within the old tolerance is ever lost.
-    expect(pad + visibleHalf).toBeGreaterThanOrEqual(reach);
-  });
-
-  it('restores the station reach: radius-based reach', () => {
-    // Default station config: hitbox radius 10 -> reach 10; visible radius 4.
-    const reach = 10;
-    const visibleHalf = 4;
-    const pad = probePad(reach, visibleHalf);
-    expect(pad).toBeCloseTo(6 + PROBE_EPSILON);
-    expect(pad + visibleHalf).toBeGreaterThanOrEqual(reach);
-  });
-
-  it('clamps to >= 0 (+ epsilon) when the visible mark already exceeds the reach', () => {
-    // A visible mark wider than the old hitbox must never shrink the box below
-    // the probe point.
-    const pad = probePad(2, 5);
-    expect(pad).toBe(PROBE_EPSILON);
-  });
-
-  it('honors a custom epsilon', () => {
-    expect(probePad(4, 1, 0)).toBe(3);
-    expect(probePad(4, 1, 2)).toBe(5);
-  });
-});

@@ -1182,8 +1182,8 @@ fn unlink(path: &Path) {
 /// The pre-PR finding: the listing drops an unlinked `.stalx`, but the purge
 /// walked every cache directory, read the unlinked file as "known clean" and
 /// trashed it (and removed its folder), even with `discard_unpushed = false`. It
-/// now reaches exactly the copies the listing shows; Home's single removal and
-/// sign-out's Discard refuse such a file too, whatever the consent.
+/// now reaches exactly the copies the listing shows; Home's single removal
+/// refuses such a file too, whatever the consent.
 #[test]
 fn an_unlinked_copy_is_never_purged_or_removed() {
     crate::test_helpers::with_isolated_config(|| {
@@ -1222,12 +1222,6 @@ fn an_unlinked_copy_is_never_purged_or_removed() {
                 assert!(path.exists(), "Home's removal leaves it");
             }
         }
-
-        let state = AppState::new().expect("state");
-        sign_in(&state, SERVER, ME);
-        let refused = state.speleodb_discard_cached_copy_in(root, MINE, true);
-        assert!(!refused.success, "sign-out's Discard leaves it");
-        assert!(path.exists() && root.join(MINE).is_dir());
     });
 }
 
@@ -1257,10 +1251,6 @@ fn a_copy_opened_after_the_check_is_refused_not_closed_and_trashed() {
         );
         assert!(path.exists() && still_open(), "nothing was done");
 
-        let refused = state.discard_cached_copy_files(root, MINE);
-        assert!(!refused.success, "sign-out's Discard refuses");
-        assert_eq!(refused.session_closed, None, "the session was not closed");
-        assert!(path.exists() && still_open());
         assert!(
             super::recent_projects::take_trashed_for_tests().is_empty(),
             "nothing reached the trash"
@@ -1301,13 +1291,6 @@ fn a_symlinked_project_directory_is_never_followed() {
             0
         );
 
-        let state = AppState::new().expect("state");
-        sign_in(&state, SERVER, ME);
-        assert!(
-            !state
-                .speleodb_discard_cached_copy_in(cache.path(), MINE, true)
-                .success
-        );
         assert!(users_file.exists(), "the user's file is untouched");
         assert!(
             std::fs::symlink_metadata(cache.path().join(MINE))

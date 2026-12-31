@@ -195,18 +195,6 @@ impl AppState {
         }
     }
 
-    /// The effective mode for the open project, for the status/IPC surface.
-    ///
-    /// Deliberately NOT `undo_policy().mode`: that reports `Full` for an unlinked
-    /// project, because a local project is exempt from the hybrid rules rather than
-    /// following them, and rendering that as the control's value would show a
-    /// setting the global default disagrees with. This answers the narrower question
-    /// the control asks - which value is in force for this project's undo history.
-    pub(crate) fn undo_mode_status(&self) -> UndoMode {
-        let stored_mode = self.speleo_link().and_then(|l| l.undo_mode);
-        self.effective_undo_mode(stored_mode)
-    }
-
     /// Materialize a legacy NULL undo mode using this machine's global default.
     ///
     /// NULL is only an initialization marker. Once a linked project is opened, its
@@ -400,30 +388,14 @@ mod tests {
         });
     }
 
-    /// With no linked project open, status reports the application default.
     #[test]
-    fn undo_mode_status_reports_the_global_value_without_a_project() {
-        with_isolated_config(|| {
-            let state = state();
-            state.config.lock().expect("config lock").speleodb.undo_mode = UndoMode::Disabled;
-
-            // No project open at all: the GLOBAL default, and not overridden. Not
-            // `UndoPolicy::local()`'s Full - that answers "is this project exempt
-            // from the hybrid rules", which is a different question from "what
-            // value is in force", and conflating them showed the control a value
-            // the global setting disagreed with.
-            assert_eq!(state.undo_mode_status(), UndoMode::Disabled);
-        });
-    }
-
-    #[test]
-    fn poisoned_file_lock_preserves_the_project_override_status() {
+    fn poisoned_file_lock_preserves_the_project_undo_mode() {
         with_isolated_config(|| {
             let state = state();
             state.set_speleo_link_for_tests(Some(&link_with(Some(UndoMode::Disabled))));
             poison_mutex(&state.file);
 
-            assert_eq!(state.undo_mode_status(), UndoMode::Disabled);
+            assert_eq!(state.undo_policy().mode, UndoMode::Disabled);
         });
     }
 

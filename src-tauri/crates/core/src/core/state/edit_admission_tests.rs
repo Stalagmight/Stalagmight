@@ -172,12 +172,6 @@ fn calls(state: &AppState) -> Vec<Call> {
                 Vec::new(),
             )
         }),
-        command("track_imported_file", |s| {
-            s.track_imported_file("hash".to_string())
-        }),
-        command("track_line_hashes", |s| {
-            s.track_line_hashes(vec!["hash".to_string()])
-        }),
         command("set_project_name_for_path", move |s| {
             s.set_project_name_for_path(path.clone(), "Renamed".to_string())
         }),
@@ -485,33 +479,6 @@ fn a_refused_undo_can_be_undone_after_resuming() {
         assert!(undone.success, "{undone:?}");
         assert_eq!(state.get_redo_stack().len(), 1);
     });
-}
-
-/// A preview neither uses up the one report of a lost lock nor asks the server.
-#[test]
-fn a_preview_leaves_the_check_to_the_edit() {
-    with_isolated_config(|| {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let state = editing_session(dir.path(), OFFLINE);
-        let line = calls_line(&state);
-        let _ = state.split_line_preview(line, split_at(), &split_names());
-        assert!(!is_pending(&state), "a preview starts no check");
-
-        queue_loss(&state);
-        let _ = state.split_line_preview(line, split_at(), &split_names());
-        assert!(is_pending(&state), "a preview leaves the verdict");
-        let split = state.execute_split_line(line, split_at(), split_names());
-        assert!(
-            code_is(split.error.as_ref(), EDIT_REVERIFY_DIVERGED_CODE),
-            "{split:?}"
-        );
-    });
-}
-
-fn calls_line(state: &AppState) -> crate::models::LineId {
-    let guard = state.project.lock().expect("project");
-    let project = guard.as_ref().expect("open");
-    project.lines().first().expect("line").id
 }
 
 #[test]

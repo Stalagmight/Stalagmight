@@ -208,11 +208,6 @@ export function resetUpdateRestartForTests(): void {
   updateRestartArmed = false;
 }
 
-/** Saved local work that has not reached SpeleoDB. This does not require an exit prompt. */
-export function hasUnpushedSpeleoWork(link: SpeleoLinkState | null): boolean {
-  return link?.hasUnpushedEdits === true;
-}
-
 export function holdsWriteLock(link: SpeleoLinkState | null): boolean {
   return link?.editState === 'editing';
 }

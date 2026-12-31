@@ -27,10 +27,6 @@ export type ProbeGeometry = ProbePoint | [ProbePoint, ProbePoint];
 /** `[[minX, minY], [maxX, maxY]]` - a MapLibre `queryRenderedFeatures` box. */
 export type ProbeBox = [[number, number], [number, number]];
 
-/** Small guard against subpixel rasterization at the exact tolerance boundary
- *  (err on the side of a slightly larger box, never smaller). */
-export const PROBE_EPSILON = 0.5;
-
 export function toXY(p: ProbePoint): [number, number] {
   return Array.isArray(p) ? [p[0], p[1]] : [p.x, p.y];
 }
@@ -70,13 +66,3 @@ export function padProbeBox(geometry: ProbeGeometry, pad: number): ProbeBox {
   ];
 }
 
-/**
- * Padding that makes a box query on the thin visible mark reproduce the old
- * hitbox `reach`. `visibleHalf` is the visible mark's half extent (line
- * width / 2 or circle radius). Result: `pad + visibleHalf === reach` along each
- * axis (before the epsilon), clamped to >= 0 so a visible mark already wider
- * than the old hitbox never shrinks the box.
- */
-export function probePad(reach: number, visibleHalf: number, eps: number = PROBE_EPSILON): number {
-  return Math.max(0, reach - visibleHalf) + eps;
-}

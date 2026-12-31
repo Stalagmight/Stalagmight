@@ -350,7 +350,7 @@ fn a_first_save_that_found_a_file_at_its_path_says_so() {
 /// file opens (`project_file_reload_refusal`), closed the session, then loaded
 /// the file: three reads a sync client could write between, and a load the
 /// frontend could still refuse after the close had dropped the edits. It is
-/// one backend operation now (`do_reload_project_full`): the file is read and
+/// one backend operation now (`do_reload_project_full_binary`): the file is read and
 /// decoded once, and only a read that opened replaces the session. A load
 /// that fails keeps the session and its edits. Injection: closing the session
 /// before the read (the old order) drops the edits on the failed reloads.
@@ -366,12 +366,12 @@ fn use_the_files_version_replaces_the_session_only_with_a_read_that_opened() {
     // Not a project any more, or gone: refused, the edits are kept.
     let ours = std::fs::read(&path).unwrap();
     std::fs::write(&path, b"not a project").unwrap();
-    let refused = state.do_reload_project_full().err().unwrap();
+    let refused = state.do_reload_project_full_binary().err().unwrap();
     assert_eq!(refused.code, "CORRUPT", "{refused:?}");
     assert!(state.has_unsaved_changes());
     assert_eq!(length(&state), 11.25);
     std::fs::remove_file(&path).unwrap();
-    let refused = state.do_reload_project_full().err().unwrap();
+    let refused = state.do_reload_project_full_binary().err().unwrap();
     assert_eq!(refused.code, "NOT_FOUND", "{refused:?}");
     assert!(state.has_unsaved_changes());
     assert_eq!(length(&state), 11.25);
@@ -393,8 +393,7 @@ fn use_the_files_version_replaces_the_session_only_with_a_read_that_opened() {
     let theirs_path = write_v2(dir.path(), &theirs, &Extras::default());
     assert_eq!(theirs_path, path);
     assert_ne!(std::fs::read(&path).unwrap(), ours);
-    let reloaded = state.do_reload_project_full().ok().unwrap();
-    assert_eq!(reloaded.project.lines[0].shots[0].length, 7.5);
+    assert!(state.do_reload_project_full_binary().is_ok());
     assert!(!state.has_unsaved_changes());
     assert_eq!(length(&state), 7.5);
     assert!(state.execute(Command::SaveProject { path: None }).success);

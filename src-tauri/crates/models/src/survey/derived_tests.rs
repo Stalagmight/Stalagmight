@@ -1,4 +1,4 @@
-//! Rigid groups, anchored lines and immovable stations against the legacy
+//! Rigid groups and anchored lines against the legacy
 //! model, on equivalent surveys built with the frozen 0.6.0 model
 //! (`legacy_convert`); frozen shots on a hand-checked fixture; and the
 //! derived views' independence of the line order.
@@ -10,13 +10,13 @@
 //! keep their unit tests and the K goldens (C18), which dump both per
 //! scenario.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 
 use stalagmight_legacy::models as old;
 
-use crate::{LineId, StationRef};
+use crate::LineId;
 
-use super::legacy_convert::{convert, data, live, old_line, random_legacy_survey, Mix, Old};
+use super::legacy_convert::{convert, data, old_line, random_legacy_survey, Mix, Old};
 
 fn surveys() -> Vec<(String, Old)> {
     let mixes = [
@@ -81,70 +81,6 @@ fn rigid_groups_and_anchored_lines_match_the_legacy_model() {
             "{what}: anchored lines"
         );
     }
-}
-
-/// The documented rule of today's frontend `computeImmovableStationKeys` on
-/// the legacy model: from every datum slot, across merges and ALIGNED
-/// closures. (The frontend itself walks `closures_with`, whose chain-transitive
-/// entries carry the FAR closure's id, so an unaligned closure followed by an
-/// aligned one also counts there; the station graph keeps the documented rule.)
-fn legacy_immovable(old: &Old) -> BTreeSet<StationRef> {
-    let stations = old.compute_station_coordinates();
-    let by_ref: std::collections::BTreeMap<StationRef, usize> = stations
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (live(s.station_ref), i))
-        .collect();
-    let mut aligned_ends: std::collections::BTreeMap<StationRef, Vec<StationRef>> =
-        std::collections::BTreeMap::new();
-    for c in old.loop_closures.iter().filter(|c| c.is_aligned) {
-        if let (Some(a), Some(b)) = (
-            old.resolve_key(&c.station_a).map(live),
-            old.resolve_key(&c.station_b).map(live),
-        ) {
-            aligned_ends.entry(a).or_default().push(b);
-            aligned_ends.entry(b).or_default().push(a);
-        }
-    }
-    let mut out: BTreeSet<StationRef> = BTreeSet::new();
-    let mut queue: VecDeque<StationRef> = stations
-        .iter()
-        .filter(|s| s.is_zero_datum)
-        .map(|s| live(s.station_ref))
-        .collect();
-    while let Some(slot) = queue.pop_front() {
-        if !out.insert(slot) {
-            continue;
-        }
-        let Some(&i) = by_ref.get(&slot) else {
-            continue;
-        };
-        queue.extend(stations[i].merged_with.iter().copied().map(live));
-        queue.extend(aligned_ends.get(&slot).into_iter().flatten().copied());
-    }
-    out
-}
-
-#[test]
-fn immovable_stations_match_the_legacy_move_tools() {
-    let mut immovable = 0;
-    for (what, old) in surveys() {
-        let conv = convert(&old);
-        let p = &conv.project;
-        let aligned = p.closure_alignment(&p.raw_positions());
-        let ties = p.tie_groups(&aligned);
-        let expected: BTreeSet<_> = legacy_immovable(&old)
-            .into_iter()
-            .map(|slot| conv.station(slot))
-            .collect();
-        let actual: BTreeSet<_> = p.immovable_stations(&ties).into_iter().collect();
-        assert_eq!(actual, expected, "{what}: immovable stations");
-        immovable += actual.len();
-    }
-    assert!(
-        immovable > 100,
-        "the generator must make immovable stations ({immovable})"
-    );
 }
 
 #[test]
@@ -239,13 +175,12 @@ fn derived_views_ignore_the_line_order_bit_for_bit() {
                 .map(|(_, d)| d.to_bits())
                 .collect();
             let gaps: Vec<(usize, u64)> = q
-                .gps_fix_gaps()
+                .gps_fix_gaps_from(&raw)
                 .iter()
                 .map(|(d, g)| (*d, g.gap_m.to_bits()))
                 .collect();
             let groups = q.rigid_groups(&aligned);
             let anchored = q.anchored_lines(&groups);
-            let immovable = q.immovable_stations(&q.tie_groups(&aligned));
             let skipped: Vec<(u64, (LineId, usize))> = q
                 .closures_across_one_shot_with(&aligned)
                 .iter()
@@ -259,7 +194,6 @@ fn derived_views_ignore_the_line_order_bit_for_bit() {
                 pen,
                 gaps,
                 anchored,
-                immovable,
                 skipped,
                 stats.penetration_distance.to_bits(),
                 stats.max_depth.to_bits(),

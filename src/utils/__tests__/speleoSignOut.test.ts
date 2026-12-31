@@ -25,7 +25,7 @@ const localState = (o: Partial<SpeleoLocalProjectState> = {}): SpeleoLocalProjec
 });
 const link = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: ME, lockedByOther: false,
-  hasUnpushedEdits: false, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+  hasUnpushedEdits: false, unwound: false, remoteState: 'up_to_date',
   noAccess: false, serverError: null, ...o,
 });
 
@@ -111,7 +111,6 @@ describe('surveySignOut', () => {
     });
     const survey = await surveySignOut();
     expect(survey.unuploaded.map((p) => [p.summary.id, p.holdsLock])).toEqual([['a', true], ['b', false], ['c', true]]);
-    expect(survey.unuploaded[0]?.lastEditAt).toBe('2026-11-09T10:00:00Z');
     expect(survey.releasable).toEqual([]);
     // Their changes are kept either way; only a lock this run claims is handed
     // back with them, and these were never claimed here.
@@ -217,7 +216,7 @@ describe('releaseSignOutLocks', () => {
       if (command === 'speleodb_release_lock' && args.projectId === 'b') throw new Error('Synthetic: offline');
       return null;
     });
-    const projects = [summary('a', ME), summary('b', ME)].map((s) => ({ summary: s, holdsLock: true, claimedHere: true, lastEditAt: null }));
+    const projects = [summary('a', ME), summary('b', ME)].map((s) => ({ summary: s, holdsLock: true, claimedHere: true }));
     const failed = await releaseSignOutLocks(projects);
     expect(failed.map((p) => p.summary.id)).toEqual(['b']);
     expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_release_lock', { projectId: 'a' }, expect.anything());
@@ -228,7 +227,7 @@ describe('releaseSignOutLocks', () => {
     vi.useFakeTimers();
     try {
       invokeIpcMock.mockImplementation(() => new Promise(() => {}));
-      const pending = releaseSignOutLocks([{ summary: summary('a', ME), holdsLock: true, claimedHere: true, lastEditAt: null }]);
+      const pending = releaseSignOutLocks([{ summary: summary('a', ME), holdsLock: true, claimedHere: true }]);
       await vi.advanceTimersByTimeAsync(25_000);
       expect((await pending).map((p) => p.summary.id)).toEqual(['a']);
     } finally {
@@ -244,7 +243,7 @@ it('Try again joins a release still in flight instead of sending a second one (#
     invokeIpcMock.mockImplementation((command: string) => command === 'speleodb_release_lock'
       ? new Promise((resolve) => { land = () => resolve(null); })
       : Promise.resolve(null));
-    const project = { summary: summary('slow', ME), holdsLock: true, claimedHere: true, lastEditAt: null };
+    const project = { summary: summary('slow', ME), holdsLock: true, claimedHere: true };
     const first = releaseSignOutLocks([project]);
     await vi.advanceTimersByTimeAsync(25_000);
     expect(await first).toEqual([project]);

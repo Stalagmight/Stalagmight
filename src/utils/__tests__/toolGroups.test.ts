@@ -2,9 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   TOOL_GROUPS,
   getGroupForTool,
-  isGroupedTool,
   isNavigationTool,
-  getStandaloneTools,
 } from '../toolGroups';
 
 // ---------------------------------------------------------------------------
@@ -65,26 +63,6 @@ describe('getGroupForTool', () => {
 });
 
 // ---------------------------------------------------------------------------
-// isGroupedTool
-// ---------------------------------------------------------------------------
-
-describe('isGroupedTool', () => {
-  it('returns true for grouped tools', () => {
-    expect(isGroupedTool('pan')).toBe(true);
-    expect(isGroupedTool('zoom')).toBe(true);
-    expect(isGroupedTool('move_segment')).toBe(true);
-    expect(isGroupedTool('move_shot')).toBe(true);
-    expect(isGroupedTool('move_station')).toBe(true);
-  });
-
-  it('returns false for standalone tools', () => {
-    expect(isGroupedTool('select')).toBe(false);
-    expect(isGroupedTool('merge')).toBe(false);
-    expect(isGroupedTool('measure')).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
 // isNavigationTool (#409)
 // ---------------------------------------------------------------------------
 
@@ -102,33 +80,5 @@ describe('isNavigationTool', () => {
     // is the distinction the toolbar filter hangs on.
     expect(isNavigationTool('move_station')).toBe(false);
     expect(isNavigationTool('comment')).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------------
-// getStandaloneTools
-// ---------------------------------------------------------------------------
-
-describe('getStandaloneTools', () => {
-  it('excludes all grouped tools', () => {
-    const standalone = getStandaloneTools();
-    expect(standalone).not.toContain('pan');
-    expect(standalone).not.toContain('zoom');
-    expect(standalone).not.toContain('move_segment');
-    expect(standalone).not.toContain('move_shot');
-    expect(standalone).not.toContain('move_station');
-  });
-
-  it('includes standalone tools', () => {
-    const standalone = getStandaloneTools();
-    expect(standalone).toContain('select');
-    expect(standalone).toContain('merge');
-    expect(standalone).toContain('measure');
-  });
-
-  it('returns consistent results on repeated calls', () => {
-    const first = getStandaloneTools();
-    const second = getStandaloneTools();
-    expect(first).toEqual(second);
   });
 });

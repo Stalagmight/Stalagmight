@@ -365,4 +365,3 @@ export function MapAttribution({
   );
 }
 
-export default MapAttribution;

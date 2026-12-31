@@ -147,11 +147,3 @@ export function stripUndoHistory(stalxPath: string): StripUndoHistoryResult {
   return { format, cleared, missing };
 }
 
-/** Materialize a fixture into `destinationDir` and drop its inherited undo history. */
-export function materializeFixtureWithoutHistory(
-  name: string,
-  destinationDir: string,
-): { path: string; stripped: StripUndoHistoryResult } {
-  const materialized = materializeFixture(name, destinationDir);
-  return { path: materialized, stripped: stripUndoHistory(materialized) };
-}

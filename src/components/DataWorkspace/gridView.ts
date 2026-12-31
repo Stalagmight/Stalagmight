@@ -33,11 +33,6 @@ export function rowsPerPage(el: HTMLElement | null): number {
   return el?.clientHeight ? Math.max(1, Math.floor((el.clientHeight - HEADER_HEIGHT) / ROW_HEIGHT)) : Infinity;
 }
 
-/** The scroll position that puts a row in the middle of the grid. */
-export function centredTop(el: HTMLElement, row: number): number {
-  return Math.max(0, row * ROW_HEIGHT - (el.clientHeight - HEADER_HEIGHT - ROW_HEIGHT) / 2);
-}
-
 /** The displayed columns that are whole on screen with the grid scrolled to
  *  `left`; all of them before the first layout, the first one when none fits. */
 export function columnsInView<C extends { key: string }>(

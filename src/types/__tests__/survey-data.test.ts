@@ -14,7 +14,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   emptySurveyData,
-  findShotGlobalIndex,
   findStationGlobalIndex,
   getShot,
   getStation,
@@ -22,6 +21,7 @@ import {
   surveyDataFromLegacy as soaFromLegacy,
   SHOT_MARKER_NULL,
 } from '../survey-data';
+import { findShotGlobalIndex } from '../survey-index';
 import type { Shot } from '../ipc/Shot';
 import type { Station } from '../ipc/Station';
 import type { Line } from '../ipc/Line';

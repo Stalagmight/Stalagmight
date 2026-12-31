@@ -146,11 +146,6 @@ export async function selectDropdownOptionAt(trigger: Locator, value: string): P
   await trigger.page().locator(`[data-testid="${testId}-option-${encodeURIComponent(value)}"]`).click();
 }
 
-export async function waitForDialogClosed(page: Page, testId: string): Promise<void> {
-  const dialog = page.getByTestId(testId);
-  await expect(dialog).toBeHidden();
-}
-
 export async function waitForNoDialogs(page: Page): Promise<void> {
   const visibleDialogs = page.locator('[role="dialog"]:visible, [role="alertdialog"]:visible');
   await expect(visibleDialogs).toHaveCount(0);
@@ -233,16 +228,6 @@ export async function seedProjectWithLines(page: Page, lines: LineSeed[]): Promi
     }).__E2E_TEST__;
     return (e2e?.projectStore.getState().project?.lines?.length ?? 0) >= expectedCount;
   }, lines.length);
-}
-
-export async function clickFirstVisible(locators: Locator[]): Promise<void> {
-  for (const locator of locators) {
-    if (await locator.isVisible()) {
-      await locator.click();
-      return;
-    }
-  }
-  throw new Error('No matching locator was visible');
 }
 
 /** Open the hamburger application menu (same trigger in global and in-project views). */
@@ -408,81 +393,6 @@ export async function proceedToDmpImportWizard(page: Page): Promise<void> {
 // Backward-compatible alias used by older specs.
 export async function proceedToDmpSectionConfig(page: Page): Promise<void> {
   await proceedToDmpImportWizard(page);
-}
-
-export async function placeAllLines(page: Page): Promise<void> {
-  await ensureDmpNewImportDialogVisible(page);
-
-  for (let attempt = 0; attempt < 80; attempt += 1) {
-    const wizard = page.getByTestId('dmp-new-import-dialog');
-    const confirm = page.getByTestId('confirm-button');
-    const skip = page.getByTestId('skip-button');
-    const segmentPlace = page.getByTestId('segment-place-button');
-    const segmentDiscard = page.getByTestId('segment-mode-discard');
-    const placeOnMap = page.getByTestId('segment-place-on-map-button');
-
-    if (!(await wizard.isVisible())) {
-      const placementIndicator = page.getByTestId('placement-mode-indicator');
-      if (await placementIndicator.isVisible()) {
-        await page.keyboard.press('Escape');
-        await expect(wizard).toBeVisible({ timeout: 10000 });
-      } else {
-        return;
-      }
-      continue;
-    }
-
-    if (await confirm.isVisible() && await confirm.isEnabled()) {
-      await confirm.click();
-      continue;
-    }
-
-    if (await skip.isVisible() && await skip.isEnabled()) {
-      await skip.click();
-      continue;
-    }
-
-    if (await segmentPlace.isVisible() && await segmentPlace.isEnabled()) {
-      await segmentPlace.click();
-      continue;
-    }
-
-    if (await segmentDiscard.isVisible() && await segmentPlace.isVisible()) {
-      await segmentDiscard.click();
-      if (await segmentPlace.isEnabled()) {
-        await segmentPlace.click();
-        continue;
-      }
-    }
-
-    if (await placeOnMap.isVisible() && await placeOnMap.isEnabled()) {
-      await placeOnMap.click();
-      const mapCanvas = page.getByTestId('map-canvas');
-      await expect(mapCanvas).toBeVisible({ timeout: 10000 });
-      const mapBounds = await mapCanvas.boundingBox();
-      if (mapBounds) {
-        await page.mouse.click(
-          mapBounds.x + mapBounds.width * 0.5,
-          mapBounds.y + mapBounds.height * 0.5
-        );
-      }
-      continue;
-    }
-
-    if (await page.getByTestId('wizard-all-placed').isVisible()) {
-      break;
-    }
-
-    await page.waitForTimeout(100);
-  }
-
-  const wizard = page.getByTestId('dmp-new-import-dialog');
-  if (await wizard.isVisible()) {
-    await page.getByTestId('cancel-button').click();
-    await expect(page.getByTestId('cancel-confirm-dialog')).toBeVisible({ timeout: 5000 });
-    await page.getByTestId('confirm-cancel-button').click();
-    await expect(wizard).toBeHidden({ timeout: 10000 });
-  }
 }
 
 /**

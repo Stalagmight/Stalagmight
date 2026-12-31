@@ -51,9 +51,9 @@ runs one post-edit anchor algorithm (`Project::settle_anchors`) and
 | `survey/append.rs` | Add .stalx / Merge Projects. |
 | `survey/closures.rs` | Closure alignment per closure, the across-one-shot knot rule (skip set, `CLOSURE_ACROSS_ONE_SHOT` data), tie groups. |
 | `survey/metrics.rs` | Closure metrics from raw positions (`closure_metrics`, `closures_metrics`), path length along shots. |
-| `survey/lsq.rs`, `survey/adjust.rs` | The Closures Computed View (`adjusted_positions`, `AdjustedPositions`, failures, `adjustment_report`, `solve_hold`). |
+| `survey/lsq.rs`, `survey/adjust.rs` | The Closures Computed View (`adjusted_positions`, `AdjustedPositions`, failures, `solve_hold`). |
 | `survey/roles.rs` | Datum roles, the entrance rule with `via`, GPS-fix gaps, far fixes, the GPS-gap warning data. |
-| `survey/frozen.rs`, `survey/rigid.rs`, `survey/stats.rs` | Frozen shots, rigid groups / anchored lines / immovable stations / merge pairs, survey stats. |
+| `survey/frozen.rs`, `survey/rigid.rs`, `survey/stats.rs` | Frozen shots, rigid groups / anchored lines / merge pairs, survey stats. |
 | `survey/graph.rs` | The survey graph (stations, shots, zero-cost closures), Dijkstra, penetration, the distance field, the ruler. |
 | `survey/gas.rs`, `survey/gas/` | The Plan-mode gas engine on the station graph (`gas_reach`, `GasReach`, `gas_reach_field_wire`). |
 | `survey/changeset.rs`, `survey/changeset/` | The undo engine (stream U): `Changeset`, `capture`, `undo` / `redo`, history entries, the preview digest, the shared test kit. See [Undo engine](#undo-engine-changeset). |
@@ -284,8 +284,8 @@ Shared cores (one copy each):
 | `edit/layout_change.rs` | `layout_change(before, after, &SlotShift)` -> `LayoutChange`: where a delete's dry run leaves the stations, for the previews' `DeleteOutcome`. The stations that move, one entry per vector with their slots as runs, and the stations whose depth changes. Stations are matched by slot, not id: a delete may give a station back an archived identity or join two into one. Positions are compared on the map, through each state's frame datum: a delete that takes the first zero datum changes every number, not the stations. |
 | `edit/junction_leave.rs` | What every delete (shot, range shift or split) does with the closure ends its line's slot carried at a junction it leaves (0.6.0's member rules, plan S13): a `Tie` (a demoted 0.6.0 merge) leaves with the slot unless its ends were co-located and the edit leaves them in different pieces (0.6.0's replacement merge: the sweep promotes it, nothing moves, the junction keeps its id); any other closure stays, and if the sweep promotes it the junction's side moves (unless held by a datum), these closures judged first. |
 | `edit/reverse.rs` | `reverse_line(line, swap_lr)`: the chain reversed and every shot flipped; positions do not move. |
-| `edit/split.rs` | `split_line(line, SplitAt, &SplitOptions)` and `preview_split_line`: the halves share the split station; the hand move is copied. |
-| `edit/combine.rs`, `edit/combine/` | `combine_candidate_for_lines`, `combine_candidate_joining`, `combine_candidate(s)` and `combine_candidates_at_point` (station queries), `combine_refusal`, `preview_combine`, `combine_lines(kept, other, &CombineLinesOptions)` -> `CombineReport` (moving side, torn ties, closures removed or replaced, renames). The preview and the command return the same report. A closure join is a loop closure between the two ends' `Tie` groups (each station and the stations `Tie`s join it to: 0.6.0's merge group), so a shot-less line whose one station reaches the closure through a demoted merge is offered the closure join, as in 0.6.0. |
+| `edit/split.rs` | `split_line(line, SplitAt, &SplitOptions)`: the halves share the split station; the hand move is copied. |
+| `edit/combine.rs`, `edit/combine/` | `combine_candidate_for_lines`, `combine_candidate_joining`, `combine_candidate(s)` and `combine_candidates_at_point` (station queries), `combine_refusal`, `combine_lines(kept, other, &CombineLinesOptions)` -> `CombineReport` (moving side, torn ties, closures removed or replaced, renames). A closure join is a loop closure between the two ends' `Tie` groups (each station and the stations `Tie`s join it to: 0.6.0's merge group), so a shot-less line whose one station reaches the closure through a demoted merge is offered the closure join, as in 0.6.0. |
 
 ### Topology, closures, datums, move tools, Add (stream M2)
 
@@ -294,10 +294,10 @@ Shared cores (one copy each):
 | `ops.rs` | `OpError`, `OpOutcome`, `run_op`, `station_of_slot`, `station_text`. |
 | `ops_merge.rs` | `merge_stations(a, b, keep, renames)` (plan 5.1/4.2, kept-stations 4.1: geometry as `merge_direction` says, then the kept identity shown on every line, the other archived; a collision `renames` do not answer refuses with `NameTaken`; a closure-forced keep wins and is reported), `merge_stations_auto` (rule L, no dialog), `merge_keeping_stationary` (the command until it carries the dialog's keep), `merge_preview(a, b, keep)` (both candidates, default and forced keep, lines that change name, collisions with rule-L suggestions, what is hidden), `merge_default_keep`, `forced_merge_keep`, `merge_refusal`, `merge_direction`, `merge_datum_shift`, `merge_check` (today's `check_merge_connectivity`), `piece_lines`, `placement_datum_of`; the `merge_ids` core. |
 | `ops_detach.rs` | `detach_line(station, line, renames, rest_keep)` and `detach_line_auto`, `unmerge_station_pair(a, b)` (detaches `b`'s line), `unmerge_station(slot)` (no-op off a junction), `detach_naming` (what comes back, its comment, the lines that come off together, the rest-keep choices, the collisions, for the dialog), `detach_keeps`; the `detach_ids` core. |
-| `ops_closures.rs` | `create_closure(a, a_via, b, b_via, strategy)` (reports `closure_metrics_via` of the picked slots), `create_closure_at(slot, slot, strategy)`, `remove_closure(id)`, `closure_refusal`, `closure_preview`, `closure_between`. |
+| `ops_closures.rs` | `create_closure(a, a_via, b, b_via, strategy)` (reports `closure_metrics_via` of the picked slots), `create_closure_at(slot, slot, strategy)`, `remove_closure(id)`, `closure_refusal`, `closure_between`. |
 | `sweep.rs` | `sweep_orphan_closures() -> SweepReport` (plan 5.5): one pass in list order; `a == b` removed; a sole bridge promoted by a merge (end `a`'s piece moves unless it is placed and `b`'s is not), kept between two placed pieces. `sweep_orphan_closures_moving(ends)` (the deletes): the named closures first, the named end's piece moving. |
-| `ops_datums.rs` | `set_datum(station, via, gps, accuracy)` / `set_datum_at(slot, ...)` (append, accuracy-only edit, or GPS edit through the anchor algorithm), `remove_datum(index)` / `remove_datum_at(slot)` (sweeps), `set_datum_entrance`, `datum_entrance`, `datum_index_for(station, via)` (the datum a slot has), `preview_zero_datum`. |
-| `ops_move.rs` | `move_segment(line, offset)` / `move_line` (translates every placement of the rigid group; refused with a datum in it), `move_station(station, offset)` (rewrites every incident shot on every line, folds the station's hand moves, moves its placement). The sets the move tools read are derived views (`rigid_groups`, `tie_groups`, `anchored_lines`, `immovable_stations`). |
+| `ops_datums.rs` | `set_datum(station, via, gps, accuracy)` / `set_datum_at(slot, ...)` (append, accuracy-only edit, or GPS edit through the anchor algorithm), `remove_datum(index)` / `remove_datum_at(slot)` (sweeps), `set_datum_entrance`, `datum_index_for(station, via)` (the datum a slot has), `preview_zero_datum`. |
+| `ops_move.rs` | `move_segment(line, offset)` / `move_line` (translates every placement of the rigid group; refused with a datum in it), `move_station(station, offset)` (rewrites every incident shot on every line, folds the station's hand moves, moves its placement). The sets the move tools read are derived views (`rigid_groups`, `tie_groups`, `anchored_lines`). |
 | `append.rs` | `append_project(source) -> AppendSummary` (Add .stalx / Merge Projects: ids offset or re-minted, Sections and line names made unique, colliding uuids re-minted, the copy moved by `place_by_datum`'s vector with placements translated and corrections recomputed). |
 
 ## Derived views (stream M3)
@@ -312,11 +312,11 @@ form for the wire. Most take the alignment of this state,
 | Skip set | `closures_across_one_shot()`, `..._with(&aligned)`, `closure_spans_one_shot(a, b)` | Today's knot rule over the closures that tie in the solve (eligible `Batch`/`LeastSquaresWeighted`/`Tie`, aligned snaps), list order, transitive. `ClosureAcrossOneShot::to_wire` gives today's `SkippedClosure`. |
 | Tie groups | `tie_groups(&aligned) -> TieGroups` | Stations joined by aligned closures (depth, Move tools). |
 | Metrics | `closure_metrics(a, b)`, `closure_metrics_via(..)`, `closures_metrics(&raw)` | Misclosures from raw positions (slot z on the `via` line); `path_length` along shots only (0 between two pieces). |
-| Computed View | `adjusted_positions(&config) -> AdjustedPositions`; `adjustment_report(Some(&adj))` | One unknown per constraint group, gauge = the `Placement` station, hard/soft GPS fixes, spurs, failures rolled back to raw. |
+| Computed View | `adjusted_positions(&config) -> AdjustedPositions` | One unknown per constraint group, gauge = the `Placement` station, hard/soft GPS fixes, spurs, failures rolled back to raw. |
 | Solve hold | `solve_hold(station) -> SolveHold { anchor, datum, solved }` | The solve component's held station (first placement datum, else its lowest piece's `Placement` station) and whether the view solves it; edits that must not shift the view (Combine) read it. |
-| Roles, entrances, gaps | `datum_roles`, `datum_entrances`, `entrance_stations`, `datum_gap`, `gps_fix_gaps`, `far_gps_fixes`, `gps_gap_warnings` | Entrance default: first or last station of the `via` line, else of the station's first line. Survey distance along shots only. |
+| Roles, entrances, gaps | `datum_roles`, `datum_entrances`, `entrance_stations`, `datum_gap`, `gps_fix_gaps_from`, `far_gps_fixes_from`, `gps_gap_warnings_from` | Entrance default: first or last station of the `via` line, else of the station's first line. Survey distance along shots only. |
 | Frozen shots | `frozen_shots(&aligned)`, `is_shot_frozen(line, index)` | Tarjan bridges over shots and aligned closures; positional output. |
-| Rigid groups | `rigid_groups(&aligned)` (`group_of`, `lines`, `has_datum`, `tied`), `rigid_lines_of`, `anchored_lines`, `immovable_stations(&ties)`, `merge_pairs()`; co-located stations are `tie_groups(&aligned).group(s)` | Fixes count as anchors for Move Segment and Move Station, as today (D15). |
+| Rigid groups | `rigid_groups(&aligned)` (`group_of`, `lines`, `has_datum`, `tied`), `rigid_lines_of`, `anchored_lines`, `merge_pairs()`; co-located stations are `tie_groups(&aligned).groups()` | Fixes count as anchors for Move Segment and Move Station, as today (D15). |
 | Stats | `survey_stats(&raw, include_reference) -> SurveyStats` | `station_count` (distinct, as the file summary counts), `slot_count` (0.6.0's station count) and `junction_count`; `to_project_stats` sends the distinct and junction counts. |
 | Survey graph | `survey_distances_from`, `penetration_distances`, `penetration`, `distance_field`, `along_line_between` | Junction = one node, closures zero-cost, reference ties infinite unless opted in; shots in line-id order. |
 | Gas | `gas_reach(..) -> GasReach`, `GasReach::to_wire`, `gas_reach_field_wire(..)` | Today's engine on stations; the route has no merge hops. |
@@ -507,13 +507,11 @@ one the user sees.
 | `Project` in `LoadProjectFullResult` / `CreateProjectFullResult` | `project_wire()`, `project_wire_with(&raw)` | |
 | `load_project_full_binary` | `load_envelope_input(include_reference_legs)` -> `LoadEnvelopeInput { state, station_offsets, station_comments_map }` | See "Binary load envelope". |
 | `get_adjusted_stations` -> `Station[]` | `adjusted_stations_wire(&adjusted)` | Same slots and relations as the raw list. |
-| `get_adjustment_report` | `adjustment_report_wire(&config)` (or M3's `adjustment_report(Some(&adjusted))`) | |
+| `get_adjustment_report` | `adjustment_report_from(&raw, Some(&adjusted))` | |
 | `check_merge_connectivity` | `check_merge_connectivity_wire(a, b)` | Today's refusal words; the preview reads each end's depth on the picked slot's line. `connectivity_wire(&MergeCheck)`, `merge_datum_shift_wire(..)` map M2's structs. |
-| closure dialog figures | `closure_preview_at(a, b)` | |
 | `preview_zero_datum` | `preview_zero_datum_at(slot, &gps)` | |
 | `preview_delete_shot` -> `DeleteShotImpact` | `delete_shot_impact(&preview)` | From M1's `DeleteShotPreview`: one `DeleteOutcome` per choice (`shift`, `split`), absent when it is not offered. |
 | `preview_delete_shot_range` -> `DeleteShotRangeImpact` | `delete_range_impact(&preview)` | From M1's `DeleteRangePreview`, likewise, with the zero datums that block the shift. |
-| `split_line_preview` -> `SplitPreview` | `split_preview_wire(&preview)` | Nothing moves and nothing becomes a merge: the halves share the split station. |
 | `combine_candidate*` -> `CombineCandidate` | `combine_candidate_wire(&candidate)` | Both plans included. |
 | a combine's `CombinePlan` (preview or result) | `combine_plan_wire(&report)` | Call it on the pre-combine state. |
 | `get_line_relationships` | `line_relationships(line)` | Plan 9.3; see below. |
@@ -786,8 +784,7 @@ The deviations each package made from the plan are in the plan's "Deviations
   resolution for many nodes), `lines_shown_on(identity)`, `nodes_showing`.
 - `set_shown_name(node, name)`: a rename of the identity the node shows
   (every line it is shown on).
-- `name_conflicts(node)`, `conflicts_with_name(node, name)`,
-  `names_around(node)`: the names the native slots of the lines the identity
+- `conflicts_with_name(node, name)`, `names_around(node)`: the names the native slots of the lines the identity
   is native on show their other identities by (RS-FX5, below).
 - `native_lines`, `is_native`, `record_naming(node, line)`, `home_line`,
   `is_foreign_slot`: a slot is foreign when its line is not a native line of
@@ -837,7 +834,7 @@ The deviations each package made from the plan are in the plan's "Deviations
 | `adjust_precision_tests.rs` | The solve's precision (plan Deviations D21): a part held by one 100 km shot, with zero-length shots weighing 1e14 more, stays where its weak link puts it and moves only by its own misclosure. |
 | `adjust_floor_tests.rs` | The per-axis sigma floor (`ShotSigmas`, plan Deviations G9): its value, that no shot at least `sigma_len` long is floored (20,000 random shots keep 0.6.0's sigmas bit for bit), and that a zero-length connector on a grid axis keeps its two ends together in the Computed View. |
 | `gama_tests.rs` | The GNU Gama gold standard (`src-tauri/tests/fixtures/gama_golden.json`) on networks built directly on the new model. |
-| `derived_tests.rs` | Rigid groups, anchored lines and immovable stations against the legacy model; frozen shots on a hand-checked fixture; derived views bit-identical under shuffled lines. The frozen-shot and stats comparisons were retired with `models::project` (the frozen crate has no such queries); the K goldens dump both. |
+| `derived_tests.rs` | Rigid groups and anchored lines against the legacy model; frozen shots on a hand-checked fixture; derived views bit-identical under shuffled lines. The frozen-shot and stats comparisons were retired with `models::project` (the frozen crate has no such queries); the K goldens dump both. |
 | `gas/tests.rs`, `gas/differential_tests.rs` | The 116 ported gas-engine tests (expectations set by the 0.6.0 engine, fixtures built with the frozen model), and determinism: 12 random surveys with their lines and closures reordered give bit-identical results for every rig. The old-vs-new differential run was retired with `models::project` (the frozen crate has no gas engine). |
 | `edit/shots_tests.rs`, `shots_closure_promotion_tests.rs`, `lines_tests.rs`, `ranges_tests.rs`, `reverse_tests.rs`, `split_tests.rs`, `combine_tests.rs` | Each line and shot operation: names, uuids and ids, which side stays, refusals in today's words, junctions kept, datums / comments / closures leaving with a station, promotions, #737 removals, previews. The junction member rules (S13), the range shift's anchored walk and the `Tie`-group closure join are also checked against the same survey built with the frozen 0.6.0 model (`stalagmight-legacy`). Delete Shot's closure decisions after an earlier promotion (#776) are `shots_closure_promotion_tests.rs`. |
 | `edit/combine_join_hand_tests.rs` | Whose legacy hand move the joined station of a combine keeps, for everything that can hold the survey (datum, GPS fix, placement), every pairing of ends and branches at the join: nothing else moves, in the Raw Data View or the Closures Computed View. |

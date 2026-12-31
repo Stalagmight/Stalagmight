@@ -76,12 +76,12 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
         throw new Error('File not found: the specified file does not exist');
       }
 
-      if (errorMode === 'dmp_parse_error' && (cmd === 'import_dmp' || cmd === 'parse_dmp')) {
+      if (errorMode === 'dmp_parse_error' && cmd === 'import_dmp') {
         console.log('[Mock IPC] Simulating DMP parse error');
         throw new Error('Invalid DMP header: expected version 2-5, got invalid data');
       }
 
-      if (errorMode === 'dmp_truncated' && (cmd === 'import_dmp' || cmd === 'parse_dmp')) {
+      if (errorMode === 'dmp_truncated' && cmd === 'import_dmp') {
         console.log('[Mock IPC] Simulating truncated DMP file error');
         throw new Error('Truncated DMP file: unexpected end of data');
       }
@@ -198,7 +198,6 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
           return { success: true };
         }
 
-        case 'get_project':
         case 'get_project_state': {
           const mockStations: Array<{
             station_ref: { line_id: number; station_index: number };
@@ -408,8 +407,7 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
           return { success: true, line };
         }
 
-        case 'import_dmp':
-        case 'parse_dmp': {
+        case 'import_dmp': {
           return {
             version: 5,
             lines: [
@@ -453,9 +451,6 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
 
         case 'can_redo':
           return true;
-
-        case 'get_undo_state':
-          return { can_undo: true, can_redo: true };
 
         case 'get_config':
           return {
@@ -581,16 +576,11 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
             },
           };
 
-        case 'get_recent_projects':
         case 'list_recent_projects':
           return [];
 
-        case 'get_warnings':
         case 'get_project_warnings':
           return [];
-
-        case 'load_display_settings':
-          return {};
 
         case 'save_display_setting':
           return null;
@@ -598,9 +588,6 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
         case 'plugin:window|set_title':
         case 'plugin:window|current':
           return { label: 'main' };
-
-        case 'get_stations':
-          return [];
 
         case 'plugin:dialog|open':
           return '/mock./fixtures/coverage-survey.dmp';
@@ -775,7 +762,6 @@ test.describe('Error Handling', () => {
 
       await setIpcOverrides(page, {
         import_dmp: { __throw: 'Invalid DMP header: expected version 2-5, got invalid data' },
-        parse_dmp: { __throw: 'Invalid DMP header: expected version 2-5, got invalid data' },
       });
 
       await page.keyboard.press('Control+i');
@@ -797,7 +783,6 @@ test.describe('Error Handling', () => {
 
       await setIpcOverrides(page, {
         import_dmp: { __throw: 'Truncated DMP file: unexpected end of data' },
-        parse_dmp: { __throw: 'Truncated DMP file: unexpected end of data' },
       });
 
       await page.keyboard.press('Control+i');

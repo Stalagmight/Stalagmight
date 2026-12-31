@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { hexColorFor } from '../SectionsPanel';
+import { hexColorFor } from '../SectionsPanelRows';
 
 /**
  * The line color dot seeds a native color input, which can only hold

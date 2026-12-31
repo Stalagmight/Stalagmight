@@ -181,26 +181,6 @@ impl SurveyCredit {
             date: self.date,
         }
     }
-
-    /// The same credit with every list deduplicated and invalid people dropped.
-    #[must_use]
-    pub fn normalized(mut self) -> Self {
-        self.surveyors = dedupe_people(self.surveyors);
-        self.explorers = dedupe_people(self.explorers);
-        self
-    }
-
-    /// The surveyors' names joined with `", "`, or `None` when there are none.
-    /// What the plain-text exports carry (the legacy `sections.surveyor`
-    /// column is [`legacy_credit_text`]).
-    pub fn surveyor_names(&self) -> Option<String> {
-        join_names(&self.surveyors)
-    }
-
-    /// The explorers' names joined with `", "`, or `None` when there are none.
-    pub fn explorer_names(&self) -> Option<String> {
-        join_names(&self.explorers)
-    }
 }
 
 /// The names of `people` joined with `", "`, or `None` for an empty list.
@@ -215,24 +195,6 @@ pub fn join_names(people: &[Person]) -> Option<String> {
             .collect::<Vec<_>>()
             .join(", "),
     )
-}
-
-/// The names of `people` joined with `", "`, each DISPLAY name once (compared
-/// as [`Person::name_key`] compares them, the first spelling kept), or `None`
-/// for an empty list.
-///
-/// For the legacy `sections.surveyor` text ([`legacy_credit_text`]), which
-/// older builds and SpeleoDB show as-is: two different people sharing a name
-/// (different emails) are one name there, not "Jo Diver, Jo Diver". The
-/// per-shot tables still keep both people.
-pub fn join_distinct_names(people: &[Person]) -> Option<String> {
-    let mut seen = HashSet::new();
-    let names: Vec<&str> = people
-        .iter()
-        .filter(|p| seen.insert(p.name_key()))
-        .map(|p| p.name.as_str())
-        .collect();
-    (!names.is_empty()).then(|| names.join(", "))
 }
 
 /// The legacy `sections.surveyor` text of a line's people: the only credit
@@ -322,17 +284,6 @@ pub fn contains_person(list: &[Person], person: &Person) -> bool {
     list.iter().any(|p| p.identity() == identity)
 }
 
-/// Append `person` to `list` unless it is already there, invalid, or the list
-/// already holds [`MAX_PEOPLE_PER_ROLE`] people. Returns whether the list
-/// changed.
-pub fn add_person(list: &mut Vec<Person>, person: Person) -> bool {
-    if list.len() >= MAX_PEOPLE_PER_ROLE || !person.is_valid() || contains_person(list, &person) {
-        return false;
-    }
-    list.push(person);
-    true
-}
-
 /// The people of `lists`, in order, each once (by identity, the first
 /// spelling kept), sanitized ([`Person::sanitized`]) and never more than
 /// [`MAX_PEOPLE_PER_ROLE`]. Linear: one hash set of identities, and it stops
@@ -346,14 +297,6 @@ pub fn merge_people(lists: impl IntoIterator<Item = Vec<Person>>) -> Vec<Person>
         role.push_person(&person);
     }
     role.people
-}
-
-/// Drop every entry of `list` that is [`Person::same_as`] `person`. Returns
-/// whether the list changed.
-pub fn remove_person(list: &mut Vec<Person>, person: &Person) -> bool {
-    let before = list.len();
-    list.retain(|p| !p.same_as(person));
-    list.len() != before
 }
 
 /// `list` in order with duplicates (by identity) and invalid people removed;

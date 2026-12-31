@@ -9,18 +9,16 @@
 
 use std::collections::BTreeSet;
 
-use crate::config::ClosureAdjustmentConfig;
 use crate::{
-    AdjustmentReport, AlongLineResult, ClosurePair, ClosurePreview, ConnectivityResult,
-    DeleteOutcome, DeleteShotImpact, DeleteShotRangeImpact, DistanceField, GpsCoordinates, LineId,
-    LineRelationships, RulerEndpoint, SplitPreview, StationId, StationMergeWire, StationPair,
-    StationRef, ZeroDatumPreview,
+    AlongLineResult, ClosurePair, ConnectivityResult, DeleteOutcome, DeleteShotImpact,
+    DeleteShotRangeImpact, DistanceField, GpsCoordinates, LineId, LineRelationships, RulerEndpoint,
+    StationId, StationMergeWire, StationPair, StationRef, ZeroDatumPreview,
 };
 
 use super::super::{
     DeleteRangePreview, DeleteShotPreview, DeleteSplitPreview, IdentityReport, LayoutChange,
     LoopClosure, MergeCheck, MergeDatumShift, OpError, Project, Promotion, RawPositions,
-    RulerPoint, SplitLinePreview, StationPositions,
+    RulerPoint, StationPositions,
 };
 
 /// What a [`DeleteOutcome`] is made of, for either way of deleting shots.
@@ -160,20 +158,6 @@ impl Project {
             .into_iter()
             .filter_map(|s| topology.slot_on(s, line))
             .collect()
-    }
-
-    /// `split_line_preview`'s answer, from M1's [`SplitLinePreview`]. The
-    /// halves stay joined at their shared station, so no closure becomes a
-    /// merge to hold them and nothing moves; only the orphan sweep the split
-    /// ends in can report anything (never in a valid model).
-    pub fn split_preview_wire(&self, preview: &SplitLinePreview) -> SplitPreview {
-        SplitPreview {
-            closures_to_merges: preview.promoted_closures.len() as u32,
-            moved_side: None,
-            moved_m: 0.0,
-            removed_closures: self.closure_pairs(&preview.swept_closures),
-            removed_already_one_point: Vec::new(),
-        }
     }
 
     /// `check_merge_connectivity` on two slots, with today's refusals and
@@ -347,18 +331,6 @@ impl Project {
         }
     }
 
-    /// The closure dialog's figures for two picked slots (each end's depth
-    /// on its slot's line), or why there are none.
-    pub fn closure_preview_at(
-        &self,
-        a: StationRef,
-        b: StationRef,
-    ) -> Result<ClosurePreview, OpError> {
-        let (sa, sb) = self.resolve_slot_pair(a, b)?;
-        self.closure_metrics_via((sa.station, Some(sa.line)), (sb.station, Some(sb.line)))
-            .ok_or(OpError::UnknownSlot(a))
-    }
-
     /// `preview_zero_datum` on a slot (M2's preview, attached via the slot's
     /// line). `None` for a slot that names no station.
     pub fn preview_zero_datum_at(
@@ -492,12 +464,6 @@ impl Project {
                 path_stations: Vec::new(),
             },
         }
-    }
-
-    /// `get_adjustment_report` with the Computed View solved here.
-    pub fn adjustment_report_wire(&self, config: &ClosureAdjustmentConfig) -> AdjustmentReport {
-        let adjusted = self.adjusted_positions(config);
-        self.adjustment_report(Some(&adjusted))
     }
 
     /// A delete preview's identity notice, read on the state before the

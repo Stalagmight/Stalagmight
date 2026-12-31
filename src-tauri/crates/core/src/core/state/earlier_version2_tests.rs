@@ -230,12 +230,13 @@ fn an_earlier_revision_is_converted_on_install() {
             )
             .unwrap();
         state
-            .replace_cache_for_session(
+            .replace_cache_as_agreed(
                 prepared,
                 &dest,
                 FIXTURE_ID,
                 LocalEditsPolicy::Discard,
                 generation,
+                None,
             )
             .unwrap();
         assert!(requires_feature(&dest), "the cache copy is converted");

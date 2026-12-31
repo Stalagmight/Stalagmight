@@ -47,7 +47,7 @@ vi.mock('../../../utils/ipc', () => ({
 
 import DmpNewImportDialog, { type SavedManualPlacingState } from '../DmpNewImportDialog';
 import type { ZeroDatumConfigResult } from '../ZeroDatumConfigDialog';
-import { convertToEditableShots } from '../../../hooks/useImportState';
+import { convertToEditableShots } from '../../../utils/dmpImportShots';
 import { useSpeleoStore } from '../../../store/speleoStore';
 import { useUIStore } from '../../../store/uiStore';
 
@@ -226,7 +226,6 @@ describe('DMP wizard receipt carry across manual placement', () => {
         directPlacements: [
           {
             anchorLineIndex: 0,
-            anchorStationIndex: 0,
             placement: { type: 'manual', align_station_index: 0, offset: { x: 0, y: 0, z: 0 } },
           },
         ],
@@ -266,7 +265,6 @@ describe('DMP wizard receipt carry across manual placement', () => {
         directPlacements: [
           {
             anchorLineIndex: 0,
-            anchorStationIndex: 0,
             placement: { type: 'manual', align_station_index: 0, offset: { x: 0, y: 0, z: 0 } },
           },
         ],

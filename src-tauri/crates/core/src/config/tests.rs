@@ -3104,65 +3104,6 @@ fn test_chosen_selection_widths_are_kept() {
 }
 
 // ========================================================================
-// Config.next_line_color Tests
-// ========================================================================
-
-#[test]
-fn test_next_line_color_returns_first_unused() {
-    let mut config = Config::default();
-    config.line_colors.palette = vec![
-        "#ff0000".to_string(),
-        "#00ff00".to_string(),
-        "#0000ff".to_string(),
-    ];
-    let used = vec!["#ff0000".to_string()];
-    assert_eq!(config.next_line_color(&used), "#00ff00");
-}
-
-#[test]
-fn test_next_line_color_skips_multiple_used() {
-    let mut config = Config::default();
-    config.line_colors.palette = vec![
-        "#ff0000".to_string(),
-        "#00ff00".to_string(),
-        "#0000ff".to_string(),
-    ];
-    let used = vec!["#ff0000".to_string(), "#00ff00".to_string()];
-    assert_eq!(config.next_line_color(&used), "#0000ff");
-}
-
-#[test]
-fn test_next_line_color_all_used_wraps_to_first() {
-    let mut config = Config::default();
-    config.line_colors.palette = vec!["#ff0000".to_string(), "#00ff00".to_string()];
-    let used = vec!["#ff0000".to_string(), "#00ff00".to_string()];
-    // All used → returns first color
-    assert_eq!(config.next_line_color(&used), "#ff0000");
-}
-
-#[test]
-fn test_next_line_color_empty_palette_returns_hardcoded() {
-    let mut config = Config::default();
-    config.line_colors.palette = vec![];
-    assert_eq!(config.next_line_color(&[]), "#4ecdc4");
-}
-
-#[test]
-fn test_next_line_color_no_used_returns_first() {
-    let mut config = Config::default();
-    config.line_colors.palette = vec!["#aabbcc".to_string(), "#ddeeff".to_string()];
-    assert_eq!(config.next_line_color(&[]), "#aabbcc");
-}
-
-#[test]
-fn test_next_line_color_used_colors_not_in_palette_ignored() {
-    let mut config = Config::default();
-    config.line_colors.palette = vec!["#ff0000".to_string(), "#00ff00".to_string()];
-    let used = vec!["#999999".to_string()]; // not in palette
-    assert_eq!(config.next_line_color(&used), "#ff0000");
-}
-
-// ========================================================================
 // Syntactic Highlighting Tests
 // ========================================================================
 

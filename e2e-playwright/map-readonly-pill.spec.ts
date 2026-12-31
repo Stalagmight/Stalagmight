@@ -113,7 +113,7 @@ test.describe('Closures Computed View pill', () => {
       const w = window as unknown as { __E2E_TEST__: { speleoStore: { setState: (s: unknown) => void } } };
       w.__E2E_TEST__.speleoStore.setState({ session: null, link: {
         permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null, lockedByOther: false,
-        hasUnpushedEdits: false, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+        hasUnpushedEdits: false, unwound: false, remoteState: 'up_to_date',
         noAccess: false, serverError: null,
       } });
     });
@@ -213,7 +213,7 @@ async function showSpeleoPill(page: Page, signedIn: boolean): Promise<Locator> {
       session: signedIn ? { loggedIn: true, userEmail: 'me@example.com', endpoint: 'https://example.com' } : null,
       link: {
         permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null, lockedByOther: false,
-        hasUnpushedEdits: false, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+        hasUnpushedEdits: false, unwound: false, remoteState: 'up_to_date',
         noAccess: false, serverError: null,
       },
     });

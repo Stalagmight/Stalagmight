@@ -49,7 +49,7 @@ async function editRemote(page: Page, lost: string[]): Promise<void> {
       is_remote: true, edit_enabled: editing,
       permission: 'READ_AND_WRITE', lock_holder: editing ? 'me@example.com' : 'other@example.com',
       has_unpushed_edits: true, unwound: false, remote_state: 'up_to_date',
-      access_denied: false, server_error: null, exclude_geojson: false, undo_mode: 'full',
+      access_denied: false, server_error: null, exclude_geojson: false,
       project_id: 'remote',
     }) });
     w.__MOCK_IPC_OVERRIDES__ = overrides;

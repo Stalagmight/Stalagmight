@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, screen } from '@testing-library/react';
 
-import Dock from '../Dock';
+import { Dock } from '../Dock';
 import type { PanelReveal } from '../usePanelReveal';
 
 /**

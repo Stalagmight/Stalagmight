@@ -13,9 +13,9 @@ use serde::{Deserialize, Serialize};
 use crate::config::ValidationConfig;
 use crate::shot::horizontal_length_from_slope;
 use crate::{
-    average_azimuth_of, AzimuthReference, GpsCoordinates, LineData, LineId, SectionId, ShotData,
-    ShotId, ShotKind, StationId, SurveyCredit, SurveyDirection, DEFAULT_GPS_ACCURACY_M,
-    FEATURE_ID_STRIDE, HARD_FIX_ACCURACY_M,
+    average_azimuth_of, AzimuthReference, GpsCoordinates, LineId, SectionId, ShotData, ShotId,
+    ShotKind, StationId, SurveyCredit, SurveyDirection, DEFAULT_GPS_ACCURACY_M, FEATURE_ID_STRIDE,
+    HARD_FIX_ACCURACY_M,
 };
 
 use super::ClosureEnd;
@@ -235,20 +235,6 @@ impl Line {
             .unwrap_or([0.0, 0.0, 0.0])
     }
 
-    /// The line's metadata (everything but the chain and the hand moves).
-    pub fn meta(&self) -> LineMeta {
-        LineMeta {
-            name: self.name.clone(),
-            color: self.color.clone(),
-            direction: self.direction,
-            quality: self.quality,
-            azimuth_reference: self.azimuth_reference,
-            section_id: self.section_id,
-            legacy_surveyor: self.legacy_surveyor.clone(),
-            legacy_date: self.legacy_date,
-        }
-    }
-
     /// Hand out the next session [`ShotId`] for a new shot on this line.
     pub fn mint_shot_id(&mut self) -> ShotId {
         let id = self.next_shot_id;
@@ -287,22 +273,6 @@ impl Default for LineMeta {
             color: String::new(),
             direction: SurveyDirection::In,
             quality: 1.0,
-            azimuth_reference: None,
-            section_id: None,
-            legacy_surveyor: None,
-            legacy_date: None,
-        }
-    }
-}
-
-impl LineMeta {
-    /// The metadata half of a legacy [`LineData`] (its shots are not read).
-    pub fn from_line_data(data: &LineData) -> Self {
-        Self {
-            name: data.name.clone(),
-            color: data.color.clone(),
-            direction: data.direction.unwrap_or_default(),
-            quality: data.quality,
             azimuth_reference: None,
             section_id: None,
             legacy_surveyor: None,
@@ -402,8 +372,7 @@ impl Shot {
         horizontal_length_from_slope(self.length, self.depth_out - self.depth_in)
     }
 
-    /// The true-north bearing this shot walks, in radians: today's
-    /// [`crate::Shot::average_azimuth_true_rad`].
+    /// The true-north bearing this shot walks, in radians.
     pub fn average_azimuth_true_rad(&self, reference: AzimuthReference) -> f64 {
         reference
             .to_true(average_azimuth_of(self.azimuth_in, self.azimuth_out))
@@ -572,14 +541,6 @@ impl LoopClosure {
             ClosureEnd::B => Some((self.b, self.a)),
         }
     }
-
-    /// The station at `end`.
-    pub fn end(&self, end: ClosureEnd) -> StationId {
-        match end {
-            ClosureEnd::A => self.a,
-            ClosureEnd::B => self.b,
-        }
-    }
 }
 
 /// How a loop closure is treated (plan 3.6).
@@ -611,27 +572,6 @@ pub enum ClosureStrategy {
 }
 
 impl ClosureStrategy {
-    /// The stored spelling.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ProportionalByLength => "ProportionalByLength",
-            Self::EqualDistribution => "EqualDistribution",
-            Self::Batch => "Batch",
-            Self::LeastSquaresWeighted => "LeastSquaresWeighted",
-            Self::Move => "Move",
-            Self::Tie => "Tie",
-        }
-    }
-
-    /// Parse a stored spelling (legacy aliases included), defaulting to
-    /// `Batch` like the shared enum.
-    pub fn from_str_lossy(s: &str) -> Self {
-        match s {
-            "Tie" => Self::Tie,
-            other => crate::ClosureStrategy::from_str_lossy(other).into(),
-        }
-    }
-
     /// The shared enum's variant, or `None` for [`Self::Tie`], which has none.
     pub fn to_shared(self) -> Option<crate::ClosureStrategy> {
         match self {

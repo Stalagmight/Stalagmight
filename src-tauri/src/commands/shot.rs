@@ -3,7 +3,7 @@ use tauri::State;
 use crate::core::{AppState, Command, CommandResult};
 use crate::models::{
     CreditEdit, CreditTargets, DeleteShotImpact, DeleteShotRangeImpact, LineId, ShotData, ShotId,
-    ShotKind, ShotUpdates, SplitAt, SplitLineOptions, SplitPreview,
+    ShotKind, ShotUpdates, SplitAt, SplitLineOptions,
 };
 
 /// Create a new shot
@@ -148,29 +148,6 @@ pub(crate) fn split_line_impl(
     options: SplitLineOptions,
 ) -> CommandResult {
     state.execute_split_line(line_id, at, options)
-}
-
-/// What Split Line Here would do beyond the cut, without doing it: how many
-/// loop closures it would turn into merges, and how far that moves a half. The
-/// dialog shows it before the user confirms; a refused split returns its
-/// reason.
-#[tauri::command]
-pub fn split_line_preview(
-    state: State<AppState>,
-    line_id: LineId,
-    at: SplitAt,
-    options: SplitLineOptions,
-) -> Result<SplitPreview, String> {
-    split_line_preview_impl(state.inner(), line_id, at, &options)
-}
-
-pub(crate) fn split_line_preview_impl(
-    state: &AppState,
-    line_id: LineId,
-    at: SplitAt,
-    options: &SplitLineOptions,
-) -> Result<SplitPreview, String> {
-    state.split_line_preview(line_id, at, options)
 }
 
 /// Insert a station mid-shot by splitting a shot at a given distance

@@ -123,7 +123,6 @@ describe('projectStore executeCommand failure handling (#191 read-only gate)', (
       edit_enabled: false,
       has_unpushed_edits: false,
       unwound: false,
-      undo_mode: 'full',
       permission: 'READ_AND_WRITE',
       lock_holder: null,
       remote_state: 'up_to_date',

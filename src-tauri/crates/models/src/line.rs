@@ -139,24 +139,6 @@ pub struct LineUpdates {
     pub quality: Option<f64>,
 }
 
-/// Line statistics (computed, not stored)
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct LineStats {
-    pub shot_count: usize,
-    /// Surveyed length: the sum of every shot's length except
-    /// [`ShotKind::Reference`]. A Reference shot is a survey tie duplicating
-    /// passage already surveyed, so counting it would double-count length
-    /// (#689). [`ShotKind::Jump`] counts: it is a swum, surveyed shortcut
-    /// (#27 q7). This is the one length every readout shows.
-    pub total_length: f64,
-    /// Count of [`ShotKind::Jump`] shots.
-    pub jump_shot_count: usize,
-    /// Count of [`ShotKind::Reference`] shots. Before #27 this counted every
-    /// virtual shot; it is now the Reference half only, with jumps in
-    /// [`jump_shot_count`](Self::jump_shot_count).
-    pub reference_shot_count: usize,
-}
-
 /// Shot-line geometry for a single line within a segment.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../bindings/")]
@@ -486,23 +468,5 @@ mod tests {
         assert_eq!(deserialized.name, Some(Some("Updated Name".to_string())));
         assert_eq!(deserialized.color, Some("#aabbcc".to_string()));
         assert!(deserialized.surveyor.is_none());
-    }
-
-    #[test]
-    fn test_line_stats_serde() {
-        let stats = LineStats {
-            shot_count: 5,
-            total_length: 42.5,
-            jump_shot_count: 2,
-            reference_shot_count: 1,
-        };
-
-        let json = serde_json::to_string(&stats).unwrap();
-        let deserialized: LineStats = serde_json::from_str(&json).unwrap();
-
-        assert_eq!(deserialized.shot_count, 5);
-        assert_eq!(deserialized.total_length, 42.5);
-        assert_eq!(deserialized.jump_shot_count, 2);
-        assert_eq!(deserialized.reference_shot_count, 1);
     }
 }

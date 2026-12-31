@@ -64,8 +64,7 @@ identical and is never rewritten again.
 
 Removed strategies (legacy strings still read): `Sequential` maps to
 `LeastSquaresWeighted`; `KeepRaw` and `ManualAdjustment` map to `Batch`
-(`ClosureStrategy::from_str_lossy` and serde aliases). An unknown strategy in a
-version 2 file opens the project read-only with the fail-closed fallback `batch`
+(serde aliases). An unknown strategy in a version 2 file opens the project read-only with the fail-closed fallback `batch`
 (file format F7).
 
 ## Create Loop Closure

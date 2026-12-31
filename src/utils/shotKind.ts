@@ -43,11 +43,6 @@ export function nextShotKind(kind: ShotKind, direction: 1 | -1 = 1): ShotKind {
   return SHOT_KIND_CYCLE[next] ?? 'Normal';
 }
 
-/** True for the two virtual kinds. Mirrors Rust's `ShotKind::is_virtual`. */
-export function isVirtualShotKind(kind: ShotKind): boolean {
-  return kind !== 'Normal';
-}
-
 /**
  * True when a shot's length counts toward survey length. A Reference shot is a
  * survey tie repeating passage already surveyed, so counting it would

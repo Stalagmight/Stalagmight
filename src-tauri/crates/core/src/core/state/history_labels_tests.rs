@@ -1536,7 +1536,11 @@ fn an_entry_reads_the_same_from_its_persisted_text() {
     let held = stack.undo_entries().next().unwrap();
     let text = encode_entry(held.entry()).unwrap();
     let back = decode_entry(&text, &EntryLimits::default()).unwrap();
-    let item = |e| crate::core::undo::history_item::history_item(0, e);
+    let item = |e| {
+        let preview =
+            crate::core::undo::history_item::preview_cached(e, &std::sync::OnceLock::new());
+        crate::core::undo::history_item::history_item_with_preview(0, e, preview)
+    };
     assert_eq!(shown(&item(held.entry())), shown(&item(&back)));
     assert_eq!(back.label, "Merge Side / 0 into Main / 4 (keeps 4)");
     assert!(back.refs.lines.contains(&SIDE) && back.refs.lines.contains(&MAIN));

@@ -55,8 +55,8 @@ pub use azimuth_reference::*;
 pub use credit::*;
 pub use dive_plan::*;
 pub use gas::{
-    CylRole, Cylinder, Diver, GasReachField, PlanMode, PlanSegment, RouteLeg, RouteProfilePoint,
-    TankMaterial, Team, MAX_SEGMENT_SPEED_M_PER_MIN, MIN_SEGMENT_SPEED_M_PER_MIN,
+    CylRole, Cylinder, Diver, GasReachField, PlanSegment, RouteLeg, RouteProfilePoint,
+    TankMaterial, MAX_SEGMENT_SPEED_M_PER_MIN, MIN_SEGMENT_SPEED_M_PER_MIN,
 };
 pub use geo::*;
 pub use id_stride::*;
@@ -72,7 +72,7 @@ pub use project_info::*;
 pub use prose::{ProseLine, ProsePart, ProseShot, ProseShotEnd, ProseStation};
 pub use section::*;
 pub use shot::*;
-pub use shot_reverse::{reverse_shots, reversed_azimuths, shot_run_displacement};
+pub use shot_reverse::{reverse_shots, reversed_azimuths};
 pub use shot_uuid::*;
 pub use speleo_link::*;
 pub use station::ClosureStrategy;

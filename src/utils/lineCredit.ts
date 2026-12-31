@@ -28,17 +28,6 @@ export function shotCredit(shot: Pick<Shot, 'credit'>): SurveyCredit {
   return shot.credit ?? EMPTY_CREDIT;
 }
 
-/** True when a credit names nobody and no date. */
-export function isCreditEmpty(credit: SurveyCredit | undefined | null): boolean {
-  return !credit || (credit.surveyors.length === 0 && credit.explorers.length === 0 && credit.date === null);
-}
-
-/**
- * Person identity lives in `utils/people` (one implementation, the backend's
- * `Person::same_as`); re-exported so credit code keeps one import.
- */
-export { dedupePeople, personKey, samePerson } from './people';
-
 /** Aggregate a run of shot credits; mirrors `LineCreditSummary::from_credits`. */
 export function summarizeCredits(credits: Iterable<SurveyCredit>): LineCreditSummary {
   const surveyors = new Map<string, CreditedPerson>();
@@ -87,31 +76,11 @@ export function lineCreditSummary(line: Pick<Line, 'shots'>): LineCreditSummary 
   return summarizeCredits(line.shots.map(shotCredit));
 }
 
-/** Names of `people` (or credited people) joined with `separator`; '' for none. */
-export function formatPeople(
-  people: readonly Person[] | readonly CreditedPerson[],
-  separator = ', ',
-): string {
-  return people
-    .map((p) => ('person' in p ? p.person.name : p.name))
-    .join(separator);
-}
-
 /** A summary's date as text: one day, `first - last`, or null when undated. */
 export function formatCreditDateRange(summary: Pick<LineCreditSummary, 'date_min' | 'date_max'>): string | null {
   if (!summary.date_min) return null;
   if (!summary.date_max || summary.date_max === summary.date_min) return summary.date_min;
   return `${summary.date_min} - ${summary.date_max}`;
-}
-
-/**
- * The line's surveyors as ONE editable line for the legacy free-text
- * Surveyor inputs, joined with `"; "` so the backend's legacy splitter reads
- * the same people back (a `", "` join of two one-word names would read as one
- * `Last, First` person). Empty when no shot names a surveyor.
- */
-export function lineSurveyorText(line: Pick<Line, 'shots'>): string {
-  return formatPeople(lineCreditSummary(line).surveyors, '; ');
 }
 
 /** The line's earliest survey date (ISO), or '' when no shot has one. */

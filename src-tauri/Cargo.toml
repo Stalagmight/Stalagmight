@@ -174,8 +174,6 @@ serde = { workspace = true, features = ["derive"] }
 # parsing only.
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["json", "env-filter"] }
-tracing-appender = { workspace = true }
 chrono = { workspace = true, features = ["serde"] }
 ts-rs = { workspace = true, features = ["no-serde-warnings"] }
 anyhow = { workspace = true }

@@ -113,7 +113,6 @@ function findLabel(options: SelectOption[] | SelectOptionGroup[], value: string)
  */
 interface FlattenedOption extends SelectOption {
   groupLabel?: string;
-  isFirstInGroup?: boolean;
 }
 
 function flattenOptions(options: SelectOption[] | SelectOptionGroup[]): FlattenedOption[] {
@@ -127,7 +126,6 @@ function flattenOptions(options: SelectOption[] | SelectOptionGroup[]): Flattene
           value: opt.value,
           label: opt.label,
           groupLabel: group.label,
-          isFirstInGroup: i === 0,
         };
         if (opt.disabled !== undefined) {
           flatOpt.disabled = opt.disabled;

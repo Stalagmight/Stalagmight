@@ -9,7 +9,7 @@
  * synthetic.
  */
 import { describe, it, expect } from 'vitest';
-import { convertToEditableShots, mnemoStationNumber } from '../../hooks/useImportState';
+import { convertToEditableShots, mnemoStationNumber } from '../dmpImportShots';
 import { buildZeroDatumLineConfig, stationNamesForEmittedShots } from '../importLineConfig';
 import { isEmittedShot } from '../../components/common/emittedShots';
 import { blankEditableShot, type EditableShot } from '../../components/common/editableShot';

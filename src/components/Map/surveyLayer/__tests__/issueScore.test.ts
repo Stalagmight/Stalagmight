@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { computeIssueScores, resolveIssueRender, type IssueRenderInput } from '../issueScore';
-import { computeShotQualityMetrics, METRIC_AZ, METRIC_INCL_DEPTH, METRIC_LENGTH, METRIC_PITCH } from '../shotQuality';
+import { computeShotQualityMetrics } from '../shotQuality';
 import type { ProjectWarning } from '../../../../types/commands';
 import type { LoopClosure } from '../../../../types/project';
 import type { SurveyData } from '../../../../types/survey-data';
-import { issueScaleFrom, type IssueThresholds } from '../issueScale';
+import { issueScaleFrom, METRIC_AZ, METRIC_INCL_DEPTH, METRIC_LENGTH, METRIC_PITCH, type IssueThresholds } from '../issueScale';
 import { buildSurveyData, warn, type ShotReadings } from './surveyQualityFixture';
 
 const T = { azimuthDiff: 20, pitchDiff: 10, inclinationDepthDiff: 15 };

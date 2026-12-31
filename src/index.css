@@ -1294,22 +1294,6 @@ tr[data-selected="true"]:hover {
   background-color: var(--cc-accent-20);
 }
 
-/* Selection indicator gradient bar */
-.selected-cell-indicator {
-  position: relative;
-}
-
-.selected-cell-indicator::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 8px;
-  background: linear-gradient(to right, var(--cc-selection-gradient), transparent);
-  pointer-events: none;
-}
-
 /* React DatePicker theme styles */
 .react-datepicker {
   background-color: var(--cc-background) !important;
@@ -1567,13 +1551,6 @@ tr[data-selected="true"]:hover {
 }
 .duotone .arrow {
   stroke-width: 1.6;
-}
-.duotone .mvc-line {
-  fill: none;
-  stroke: color-mix(in oklab, var(--o) 55%, transparent);
-  stroke-width: 1;
-  stroke-dasharray: 1.6 1;
-  stroke-linecap: round;
 }
 /* delete badge */
 .duotone .badge-bg {

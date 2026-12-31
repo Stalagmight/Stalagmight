@@ -467,24 +467,7 @@ impl AppState {
         }
     }
 
-    /// Install a prepared download at `dest` without opening it (the pull: the
-    /// frontend opens the cache path afterwards). Network and validation happen
-    /// before this commit. A newer open or login invalidates the download
-    /// (`generation`); a pending native reader excludes replacement too. When
-    /// `dest` is the open project it is closed, under the same `project`
-    /// acquisition as the write, so nothing can land between the two.
-    pub(super) fn replace_cache_for_session(
-        &self,
-        prepared: PreparedDownload,
-        dest: &Path,
-        project_id: &str,
-        policy: LocalEditsPolicy,
-        generation: u64,
-    ) -> Result<(), SpeleoDbError> {
-        self.replace_cache_as_agreed(prepared, dest, project_id, policy, generation, None)
-    }
-
-    /// [`Self::replace_cache_for_session`] for a discard, refused when the copy, or
+    /// Install a download over the cached copy, refused when the copy, or
     /// the project open from it, is no longer what the user `agreed` to lose: it was
     /// saved or edited again while SpeleoDB was answering.
     pub(super) fn replace_cache_as_agreed(
@@ -668,12 +651,13 @@ mod tests {
                 &DecodeOptions::default(),
             )
             .expect("prepare");
-        let result = state.replace_cache_for_session(
+        let result = state.replace_cache_as_agreed(
             prepared,
             &dest,
             crate::core::state::stalx_fixtures::FIXTURE_ID,
             LocalEditsPolicy::Discard,
             state.speleodb_session_generation(),
+            None,
         );
         assert!(result.is_err());
         assert_eq!(std::fs::read(&dest).expect("unchanged"), before);

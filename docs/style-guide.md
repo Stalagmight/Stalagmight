@@ -67,7 +67,7 @@ This guide captures the current UI conventions and design tokens for Stalagmight
 - Use `SpreadsheetGrid` for tabular survey data, read-only or editable (the
   in-house grid; see `src/components/common/SpreadsheetGrid/README.md`).
   `ShotTableEditor` is the shot table embedded in dialogs.
-- Selection uses a persistent indicator (`selected-cell-indicator`) and a `bg-accent-20` row tint.
+- Selection uses a `bg-accent-20` row tint.
 - Hover states should be lighter (`bg-accent-10`) than selection.
 - Red means a value is missing or wrong: a required cell without one
   (`sg-cell-missing`), and the open editor of a required cell left empty or of a

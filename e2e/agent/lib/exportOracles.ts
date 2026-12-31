@@ -51,18 +51,6 @@ export class ExportOracleError extends Error {
  */
 export type ExportFormat = 'csv' | 'json' | 'tml' | 'tmlu' | 'png' | 'svg' | 'pdf' | 'preview' | 'diveProfile';
 
-/** Formats that end in a file on disk. */
-export const WRITING_FORMATS: readonly ExportFormat[] = [
-  'csv',
-  'json',
-  'tml',
-  'tmlu',
-  'png',
-  'svg',
-  'pdf',
-  'diveProfile',
-];
-
 /** Formats the `data` half of `ExportControls` offers. */
 export const DATA_FORMATS: readonly ExportFormat[] = ['csv', 'json', 'tml', 'tmlu'];
 /** Formats the `image` half offers. */

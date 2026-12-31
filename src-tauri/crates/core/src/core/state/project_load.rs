@@ -75,7 +75,7 @@ pub(crate) struct Opened {
     /// for the load's notice; empty for a version 2 file.
     pub(crate) unrecognised_shot_kinds: Vec<crate::models::UnrecognisedShotKind>,
     /// A reload of the open project's own file
-    /// ([`AppState::do_reload_project_full`]): the session (generation) it
+    /// ([`AppState::do_reload_project_full_binary`]): the session (generation) it
     /// replaces. The commit refuses it, with nothing committed, when that
     /// session is no longer the open one or the open project no longer has
     /// this path. `None` for every other open.
@@ -104,7 +104,7 @@ impl Opened {
 /// commit; the last read is committed whatever the file holds by then.
 const OPEN_ATTEMPTS: usize = 3;
 
-/// The load error code of a reload [`AppState::do_reload_project_full`]
+/// The load error code of a reload [`AppState::do_reload_project_full_binary`]
 /// refuses for a reason of its own (no file, a SpeleoDB copy, a session that
 /// moved); a file that does not open refuses with the load's own code.
 pub(crate) const RELOAD_REFUSED_CODE: &str = "RELOAD_REFUSED";
@@ -484,7 +484,7 @@ impl AppState {
         } = opened;
         // A pull that migrated a legacy revision into this cache path left its
         // conversion notice for the open of the copy it installed
-        // (`replace_cache_for_session`). An open of that path takes it, and
+        // (`replace_cache_as_agreed`). An open of that path takes it, and
         // shows it only when it read exactly the installed bytes: a later
         // install or rewrite at the path (a fast-forward, a revision swap, a
         // reload of a version 2 revision) describes other content. An open of
@@ -815,41 +815,7 @@ impl AppState {
             .map_err(|e| LoadError::internal(format!("encode binary: {e}")))
     }
 
-    /// Open the open project's own file again as it is on disk now, in place
-    /// of the session (the `reload_project_full_binary` IPC: the save
-    /// prompt's "Use the file's version", plan 6.5), discarding the session's
-    /// unsaved changes as the user chose. ONE operation: the file is read and
-    /// decoded (or converted, for a 0.6.0 file) exactly as a load reads it,
-    /// and only a read that succeeded replaces the session, in the commit a
-    /// load makes; the result is the load's. A file that is gone, unreadable
-    /// or no longer a project, a session that moved during the read, or a
-    /// cancel refuses with the session and its unsaved changes untouched.
-    ///
-    /// It used to be a check (`project_file_reload_refusal`), a close and a
-    /// load: three reads of a file a sync client could rewrite between them,
-    /// and a load the frontend could still refuse after the close had
-    /// dropped the edits (pre-PR delta review finding 2). A SpeleoDB copy is
-    /// refused: its reload belongs to the sync.
-    pub fn do_reload_project_full(&self) -> Result<LoadProjectFullResult, LoadError> {
-        let (sink, path, session) = self.prepare_reload()?;
-        let cancel_token = self.start_new_load();
-        let mut progress = ProgressEmitter::new_for_open(sink, Arc::clone(&cancel_token));
-        let result = self
-            .load_full(&path, &mut progress, Some(session), LoadFormat::Wire)
-            .and_then(LoadedOutput::into_wire);
-        self.clear_active_load(&cancel_token);
-        if let Err(e) = &result {
-            tracing::warn!(
-                code = %e.code,
-                purpose = "never drop unsaved changes for a reload that would fail",
-                "The open project's file was not opened again: {}",
-                e.message
-            );
-        }
-        result
-    }
-
-    /// Binary counterpart to [`Self::do_reload_project_full`] (the
+    /// Open the project's own file again, replacing the session (the
     /// `reload_project_full_binary` IPC): packs directly from the reloaded
     /// `Project` and its raw layout without building intermediate
     /// `ProjectWire` / `Vec<Station>` copies.

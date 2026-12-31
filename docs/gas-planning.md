@@ -431,7 +431,5 @@ each pins a rule that reads like an implementation detail and is not.
   (noted on `DpvRig`).
   `stressed_rmv_multiplier` and the two `reserve_profile.recalc_hold_*` pressures
   are still carried in the config for later phases; nothing computes with them.
-- `Team` and `PlanMode` (open-circuit vs CCR bailout) exist in
-  `crates/models/src/gas.rs` so the multi-diver and CCR phases need no
-  migration, but the entry point takes one diver and its cylinders. Everything
-  shipped is single-diver open-circuit.
+- The entry point takes one diver and its cylinders. Everything shipped is
+  single-diver open-circuit.

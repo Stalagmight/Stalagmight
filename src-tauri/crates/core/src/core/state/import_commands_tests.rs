@@ -1287,65 +1287,6 @@ fn an_overlap_update_between_two_anchors_is_kept_and_reported() {
 // ============================================================================
 
 #[test]
-fn test_import_tracking_happy_path() {
-    let state = new_state();
-    let hash = "abc123deadbeef".to_string();
-    assert!(!state.check_duplicate_import(&hash).unwrap());
-    assert!(state.track_imported_file(hash.clone()).success);
-    assert!(state.check_duplicate_import(&hash).unwrap());
-    // A recorded edit: one undo forgets it.
-    assert_eq!(state.get_undo_stack().len(), 1);
-    assert!(state.undo().success);
-    assert!(!state.check_duplicate_import(&hash).unwrap());
-}
-
-#[test]
-fn test_import_tracking_idempotent() {
-    let state = new_state();
-    let hash = "deadbeef".to_string();
-    state.track_imported_file(hash.clone());
-    state.track_imported_file(hash);
-    let p = project(&state);
-    assert_eq!(
-        p.imported_file_hashes
-            .iter()
-            .filter(|h| h.as_str() == "deadbeef")
-            .count(),
-        1
-    );
-    assert_eq!(
-        state.get_undo_stack().len(),
-        1,
-        "a no-op track records nothing"
-    );
-}
-
-#[test]
-fn test_line_hash_tracking_batch() {
-    let state = new_state();
-    let hashes = vec!["h1".to_string(), "h2".to_string(), "h3".to_string()];
-    assert_eq!(
-        state.check_line_hashes(&hashes).unwrap(),
-        vec![false, false, false]
-    );
-    state.track_line_hashes(vec!["h1".to_string(), "h3".to_string()]);
-    assert_eq!(
-        state.check_line_hashes(&hashes).unwrap(),
-        vec![true, false, true]
-    );
-    state.track_line_hashes(hashes);
-    let p = project(&state);
-    assert_eq!(
-        p.imported_line_hashes
-            .iter()
-            .filter(|h| h.as_str() == "h1")
-            .count(),
-        1,
-        "h1 must not be duplicated"
-    );
-}
-
-#[test]
 fn test_import_tracking_no_project_returns_false() {
     let state = AppState::new().unwrap();
     let result = state.check_duplicate_import("somehash");
@@ -1353,10 +1294,33 @@ fn test_import_tracking_no_project_returns_false() {
     assert!(!result.unwrap());
 }
 
+/// Importing the same file again, or a batch that repeats a line hash, records
+/// each hash once.
 #[test]
-fn test_track_imported_file_no_project_fails() {
-    let state = AppState::new().unwrap();
-    assert!(!state.track_imported_file("hash".to_string()).success);
+fn a_repeated_import_records_each_hash_once() {
+    let state = new_state();
+    let import = |line_hashes: &[&str]| {
+        let r = state.execute_import_lines(
+            vec![config(
+                0,
+                "A",
+                vec![test_shot_data(5.0)],
+                ImportPlacement::Origin,
+            )],
+            Vec::new(),
+            Some("file-hash".to_string()),
+            line_hashes.iter().map(ToString::to_string).collect(),
+            Vec::new(),
+            VirtualShotMode::Auto,
+        );
+        assert!(r.success, "{:?}", r.error);
+    };
+    import(&["sec-a", "sec-a"]);
+    import(&["sec-a", "sec-b"]);
+
+    let project = project(&state);
+    assert_eq!(project.imported_file_hashes, ["file-hash"]);
+    assert_eq!(project.imported_line_hashes, ["sec-a", "sec-b"]);
 }
 
 /// Withdrawing an import forgets its dedup bookkeeping in the SAME undo
@@ -1605,10 +1569,6 @@ fn every_import_door_is_gated_on_a_read_only_remote_project() {
         ),
     );
     disabled(
-        "track_imported_file",
-        &state.track_imported_file("hash".to_string()),
-    );
-    disabled(
         "untrack_import",
         &state.execute(Command::UntrackImport {
             file_hashes: vec!["hash".to_string()],
@@ -1721,11 +1681,6 @@ fn orphans_are_counted_and_offered_onto_anchored_lines() {
     );
     // Nothing newly imported, nothing offered.
     assert!(state.suggest_orphan_placements(&[]).unwrap().is_empty());
-
-    let placements = state
-        .suggest_import_placement(&[shot(80.0, 6.0), shot(150.0, 9.0)], None)
-        .unwrap();
-    assert!(!placements.is_empty(), "an overlap with existing survey");
 }
 
 // ============================================================================

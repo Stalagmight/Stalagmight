@@ -803,10 +803,6 @@ export class SurveyGeometryIndex {
     return { stations, shots };
   }
 
-  /** Whether every shot touching the station is a reference shot (the
-   *  station is filtered out while reference shots are hidden). Stations
-   *  with no feature-producing shots at all also count as all-reference,
-   *  mirroring the builder's `allShotsReference` property. */
   /** Whether the station is currently DRAWN under `visible`, i.e. hit-testable.
    *  The public form of the per-kind rule the resolvers use internally, so
    *  callers outside the index cannot drift from the circle shader (#27). */
@@ -814,12 +810,6 @@ export class SurveyGeometryIndex {
     if (this.hiddenLines.has(ref.line_id)) return false;
     this.ensureBuilt();
     return this.isStationVisible(ref.line_id, ref.station_index, visible);
-  }
-
-  isAllReferenceStation(ref: StationRef): boolean {
-    if (this.hiddenLines.has(ref.line_id)) return false;
-    this.ensureBuilt();
-    return (this.stationKindMask(ref.line_id).get(ref.station_index) ?? 3) !== 0;
   }
 
   /** Line metadata by id (color lookup for overlay styling), or undefined if hidden. */

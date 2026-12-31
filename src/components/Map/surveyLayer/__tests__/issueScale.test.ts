@@ -20,12 +20,18 @@ import {
   validLevels,
   withMetricLevels,
 } from '../issueScale';
-import { metricScore } from '../shotQuality';
 
 const T = { azimuthDiff: 5, pitchDiff: 10, inclinationDepthDiff: 15 };
 
 describe('levelScore', () => {
   const l = { min: 1, warn: 4, max: 10 };
+  it('with the default levels is min(|v| / threshold, 3)', () => {
+    const az = defaultIssueLevels(T).azimuth;
+    for (const v of [0, 0.3, 2.5, 5, 5.0001, 7.5, 10, 14.99, 15, 40, -12]) {
+      expect(levelScore(v, az)).toBeCloseTo(Math.min(Math.abs(v) / T.azimuthDiff, 3), 12);
+    }
+  });
+
   it('is 0 at or below Min, 1 at Warn, 3 at or above Max, linear between', () => {
     expect(levelScore(0, l)).toBe(0);
     expect(levelScore(1, l)).toBe(0);
@@ -38,14 +44,6 @@ describe('levelScore', () => {
   it('ignores the sign and reads NaN as agreement', () => {
     expect(levelScore(-7, l)).toBeCloseTo(2, 10);
     expect(levelScore(NaN, l)).toBe(0);
-  });
-  it('with the default levels is the original score, min(|v| / threshold, 3)', () => {
-    const az = defaultIssueLevels(T).azimuth;
-    for (const v of [0, 0.3, 2.5, 5, 5.0001, 7.5, 10, 14.99, 15, 40, -12]) {
-      const original = Math.min(Math.abs(v) / T.azimuthDiff, 3);
-      expect(levelScore(v, az)).toBeCloseTo(original, 12);
-      expect(metricScore(v, T.azimuthDiff)).toBeCloseTo(original, 12);
-    }
   });
   it('a zero threshold makes any disagreement the maximum', () => {
     const zero = defaultIssueLevels({ ...T, azimuthDiff: 0 }).azimuth;

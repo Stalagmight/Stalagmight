@@ -26,7 +26,7 @@ type TestWindow = Window & {
 const LINK_STATUS = {
   is_remote: true, project_id: 'synthetic-upload', edit_enabled: true, permission: 'READ_AND_WRITE',
   has_unpushed_edits: true, unwound: false, remote_state: 'up_to_date', lock_holder: 'test@example.com',
-  access_denied: false, server_error: null, exclude_geojson: false, undo_mode: 'full',
+  access_denied: false, server_error: null, exclude_geojson: false,
 };
 
 /** A remote project held for editing with un-uploaded work; `push` answers the Save. */
@@ -56,7 +56,7 @@ async function editingRemoteProject(page: Page, push: 'without_history' | 'too_l
       session: { loggedIn: true, userEmail: 'test@example.com', endpoint: 'https://speleodb.example' },
       projectLinkKind: 'remote', remoteProjectId: 'synthetic-upload',
       link: { permission: 'READ_AND_WRITE', editState: 'editing', hasUnpushedEdits: true,
-        lockHolder: 'test@example.com', lockedByOther: false, unwound: false, undoMode: 'full',
+        lockHolder: 'test@example.com', lockedByOther: false, unwound: false,
         remoteState: 'up_to_date', noAccess: false, serverError: null },
     });
   }, { push, linkStatus: LINK_STATUS });
@@ -124,7 +124,7 @@ test.describe('revision times', () => {
         speleodb_start_editing: { kind: 'editing' },
         speleodb_link_status: { is_remote: true, edit_enabled: true, permission: 'READ_AND_WRITE', lock_holder: 'me@example.com',
           has_unpushed_edits: false, unwound: false, remote_state: 'up_to_date', access_denied: false, server_error: null,
-          exclude_geojson: false, undo_mode: 'full', project_id: 'remote' },
+          exclude_geojson: false, project_id: 'remote' },
       };
       await (w.__E2E_TEST__.speleoStore.getState().refreshSession as () => Promise<void>)();
       await (w.__E2E_TEST__.projectStore.getState().loadProject as (p: string) => Promise<unknown>)('/projects/cave-alpha.stalx');

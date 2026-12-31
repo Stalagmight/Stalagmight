@@ -480,11 +480,9 @@ test.describe('Sections (groups of lines)', () => {
     await expect(page.getByTestId(`line-row-${ids.Upper}`)).toHaveAttribute('data-hidden-on-map', 'true');
     await expect(page.getByTestId(`section-toggle-visibility-${upper}`)).toHaveAttribute('aria-pressed', 'true');
     // Saved as the per-project display setting the backend reads back on load.
-    const stored = await page.evaluate(async () => {
-      const invoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (c: string) => Promise<Record<string, string>> } })
-        .__TAURI_INTERNALS__.invoke;
-      return (await invoke('load_display_settings')).hiddenSections;
-    });
+    const stored = await page.evaluate(() =>
+      (window as unknown as { __MOCK_GET_DISPLAY_SETTINGS__: () => Record<string, string> })
+        .__MOCK_GET_DISPLAY_SETTINGS__().hiddenSections);
     expect(JSON.parse(stored ?? '[]')).toEqual([upper]);
 
     // Selecting a hidden line in the panel shows just that line until the

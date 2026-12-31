@@ -715,12 +715,13 @@ fn speleodb_cache_replace_serializes_with_background_display_writer() {
         .unwrap();
     let gen = state.speleodb_session_generation();
     state
-        .replace_cache_for_session(
+        .replace_cache_as_agreed(
             prepared,
             &path,
             &link.project_id,
             LocalEditsPolicy::Discard,
             gen,
+            None,
         )
         .unwrap();
     toggle_thread.join().unwrap();

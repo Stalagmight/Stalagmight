@@ -135,10 +135,6 @@ async function extendMocksWithUndoRedo(page: Page, config: Partial<MockUndoRedoC
           return cfg.mutating ? cfg.undoStack.length > 0 : cfg.canUndo;
         case 'can_redo':
           return cfg.mutating ? cfg.redoStack.length > 0 : cfg.canRedo;
-        case 'get_undo_state':
-          return cfg.mutating
-            ? { can_undo: cfg.undoStack.length > 0, can_redo: cfg.redoStack.length > 0 }
-            : { can_undo: cfg.canUndo, can_redo: cfg.canRedo };
         case 'get_undo_stack':
           return cfg.undoStack;
         case 'get_redo_stack':

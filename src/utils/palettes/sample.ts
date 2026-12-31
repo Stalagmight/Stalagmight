@@ -23,7 +23,6 @@ export type Rgb = readonly [r: number, g: number, b: number];
 export interface ResolvedPalette {
   /** Equal keys mean byte-identical colours for every `t`. */
   readonly key: string;
-  readonly isTheme: boolean;
   /** Band count for a discrete palette (drawn with hard stops), else null. */
   readonly bands: number | null;
   /** `#rrggbb` at palette position `t` (0..1), or null when unusable
@@ -105,7 +104,6 @@ function themeDepth(endpoints: ThemeRampEndpoints, reversed: boolean): ResolvedP
   const hex = (t: number): string | null => (a && b ? hslRampAt(t, a, b) : null);
   return {
     key: `theme-depth|${start}|${end}`,
-    isTheme: true,
     bands: null,
     hex,
     rgb: (t) => {
@@ -128,7 +126,6 @@ function themeDistance(reversed: boolean): ResolvedPalette {
   };
   return {
     key: `theme-distance|${reversed ? 1 : 0}`,
-    isTheme: true,
     bands: null,
     hex: (t) => {
       const c = rgb(t);
@@ -155,7 +152,6 @@ function themeIssues(reversed: boolean): ResolvedPalette {
   };
   return {
     key: `theme-issues|${reversed ? 1 : 0}`,
-    isTheme: true,
     bands: null,
     hex,
     rgb: (t) => parseHexRgb(hex(t)),
@@ -169,7 +165,6 @@ function dataPalette(palette: Palette, reversed: boolean): ResolvedPalette {
   const rgb = (t: number): Rgb => sample(palette.data, reversed ? 1 - t : t);
   return {
     key: `${palette.id}|${reversed ? 1 : 0}`,
-    isTheme: false,
     bands: discrete ? palette.data.length / 3 : null,
     hex: (t) => {
       const c = rgb(t);

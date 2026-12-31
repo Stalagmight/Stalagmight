@@ -97,7 +97,7 @@ async function openRemote(page: Page, opts: { editing: boolean; behind?: boolean
       permission: 'READ_AND_WRITE', lock_holder: held ? 'me@example.com' : null,
       has_unpushed_edits: unpushed, unwound: false,
       remote_state: conflict ? 'conflict' : ahead ? 'remote_ahead' : 'up_to_date',
-      access_denied: false, server_error: null, exclude_geojson: false, undo_mode: 'full',
+      access_denied: false, server_error: null, exclude_geojson: false,
       project_id: 'remote',
     }) });
     w.__MOCK_IPC_OVERRIDES__ = overrides;

@@ -487,4 +487,3 @@ function DockComponent({
 // and their PanelOpenerTab subtrees skip reconciliation on unrelated ticks.
 export const Dock = memo(DockComponent);
 
-export default Dock;

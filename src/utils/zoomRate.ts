@@ -66,11 +66,6 @@ export function wheelZoomRateForLevels(levels: number): number {
   return -Math.log(ratio) / WHEEL_NOTCH_PX;
 }
 
-/** MapLibre's own sigmoid: the levels a 100 px notch moves at `rate`. */
-export function levelsPerNotchForWheelZoomRate(rate: number): number {
-  return Math.log2(MAX_SCALE_PER_FRAME / (1 + Math.exp(-Math.abs(WHEEL_NOTCH_PX * rate))));
-}
-
 /**
  * Wrap MapLibre's `scrollZoom.wheel` handler so ordinary wheel scrolling is
  * inverted while trackpad pinch-to-zoom (`e.ctrlKey === true`) keeps its

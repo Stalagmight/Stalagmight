@@ -1,13 +1,10 @@
 //! Pure gas-planning physics - no graph, no config, no I/O. Golden-tested in
 //! `super::tests`.
 //!
-//! Ported from the legacy model's gas physics unchanged. The two constructor primitives
-//! (`sac_to_rmv`, `cylinder_gas_volume`) live beside the constructors in `crate::gas`.
 //! Canonical SI throughout: depth in metres (positive-down), RMV in
 //! L/min, pressure in bar, gas volume in litres. These are plain `f64` functions; the
 //! finite/positive guards live in the `model` constructors (RMV, cylinders) and in
-//! `GasConfig::normalize` (speeds/multipliers), so callers pass validated inputs (mirrors the
-//! `Coordinates::new` / `new_checked` split).
+//! `GasConfig::normalize` (speeds/multipliers), so callers pass validated inputs.
 
 /// Ambient pressure in atmospheres-absolute at depth `depth_m` metres (positive-down).
 /// 10 msw ≈ 1 bar, so `ata = 1 + max(depth, 0)/10`; above the surface clamps to 1 ATA.

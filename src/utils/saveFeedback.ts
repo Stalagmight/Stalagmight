@@ -4,8 +4,6 @@ import {
   classifySaveError,
   isFileExistsError,
   isFileMissingError,
-  stripSaveErrorMarker,
-  IGNORES_UNREADABLE,
   type SaveErrorKind,
 } from './saveErrors';
 import { trackDialogComplete } from './telemetry';
@@ -203,9 +201,6 @@ function saveFailureMessage(kind: SaveErrorKind, error: string): string {
       return i18n.t('dialogs.saveFailure.pathTooLong');
     case 'read-only-file':
       return i18n.t('dialogs.saveFailure.readOnlyFile');
-    // Already a full sentence from the backend; only its routing marker comes off.
-    case 'ignores-unreadable':
-      return stripSaveErrorMarker(error, IGNORES_UNREADABLE);
     default:
       return error;
   }
@@ -234,8 +229,6 @@ export function autosaveFailureMessage(error?: string | null): string {
       return externallyModifiedLine(error ?? '');
     case 'read-only-file':
       return i18n.t('banners.autosave.readOnlyFile');
-    case 'ignores-unreadable':
-      return stripSaveErrorMarker(error ?? '', IGNORES_UNREADABLE);
     default:
       return error ?? i18n.t('banners.autosave.genericFailure');
   }

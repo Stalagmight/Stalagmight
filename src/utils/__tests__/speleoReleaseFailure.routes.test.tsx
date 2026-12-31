@@ -57,7 +57,7 @@ const failed = (error = 'The SpeleoDB lock could not be handed back: SpeleoDB re
 
 const editing: SpeleoLinkState = {
   permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: 'me@example.com', lockedByOther: false,
-  hasUnpushedEdits: false, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+  hasUnpushedEdits: false, unwound: false, remoteState: 'up_to_date',
   noAccess: false, serverError: null,
 };
 

@@ -8,7 +8,7 @@ import { useSpeleoStore, type SpeleoLinkState } from '../../../store/speleoStore
 const LINK: SpeleoLinkState = {
   permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null,
   lockedByOther: false, hasUnpushedEdits: false, unwound: false,
-  undoMode: 'full', remoteState: 'up_to_date', noAccess: false, serverError: null,
+  remoteState: 'up_to_date', noAccess: false, serverError: null,
 };
 beforeEach(() => {
   useProjectStore.setState({ project: { name: 'Synthetic cave', file_path: '/synthetic.stalx' } as never });

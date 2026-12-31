@@ -72,7 +72,7 @@ struct DownloadOptions {
     limits: DecodeOptions,
     agreed: Option<AgreedDiscard>,
     /// The session generation the download was reserved under. The install refuses
-    /// once a newer open or login has moved it (`replace_cache_for_session`).
+    /// once a newer open or login has moved it (`replace_cache_as_agreed`).
     generation: u64,
 }
 impl DownloadOptions {

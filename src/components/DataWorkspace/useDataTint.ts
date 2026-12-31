@@ -3,10 +3,9 @@
  * the Survey Issues scale + palette, the depth palette + Levels and data
  * extent, and the along-cave distance field (fetched with the map's IPC,
  * `get_station_distances_from`, only while the distance tint is on). Provides
- * `colorOf(row)` for the grid and the legend for the toolbar's tint menu
- * (`useDataTintLegend`).
+ * `colorOf(row)` for the grid and the legend for the toolbar's tint menu.
  */
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useProjectStore } from '../../store/projectStore';
 import { useUIStore } from '../../store/uiStore';
@@ -35,16 +34,6 @@ export interface DataTint {
 }
 
 export const DataTintContext = createContext<DataTint | null>(null);
-
-/** The current tint's legend (min / max labels + stops), for the tint menu. */
-export function useDataTintLegend(): TintLegend | null {
-  return useContext(DataTintContext)?.legend ?? null;
-}
-
-/** The current tint (mode, per-row colour, legend). */
-export function useDataTintContext(): DataTint | null {
-  return useContext(DataTintContext);
-}
 
 export function useDataTint(model: DataModel | null): DataTint {
   const { t } = useTranslation();

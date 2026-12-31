@@ -19,14 +19,12 @@ interface UseOnboardingResult {
   next: () => void;
   back: () => void;
   skip: () => void;
-  resetProgress: () => void;
-  startFlow: (flowId: string) => void;
   /**
    * Forgets every remembered interrupted-flow step (#368) - and ONLY that:
    * no config write, no touch to `completedFlowIds` or the active flow. See
    * `useOnboardingRestart.ts` for why Settings > General > Restart onboarding
-   * needs this distinct from `resetProgress` (which does write config, live,
-   * outside Settings' staged Save/Cancel).
+   * needs exactly this: a config write here would bypass Settings' staged
+   * Save/Cancel.
    */
   clearRememberedProgress: () => void;
 }
@@ -199,28 +197,8 @@ export function useOnboarding(context: OnboardingContext, options: UseOnboarding
     closeActiveFlow(true);
   }, [closeActiveFlow]);
 
-  const resetProgress = useCallback(() => {
-    setCompletedFlowIds([]);
-    onCompletedFlowIdsChange?.([]);
-    rememberedStepRef.current.clear();
-    setActiveFlowId(null);
-    setStepIndex(0);
-  }, [onCompletedFlowIdsChange]);
-
   const clearRememberedProgress = useCallback(() => {
     rememberedStepRef.current.clear();
-  }, []);
-
-  const startFlow = useCallback((flowId: string) => {
-    const flow = ONBOARDING_FLOWS.find((candidate) => candidate.id === flowId);
-    if (!flow) {
-      return;
-    }
-    // An explicit start (e.g. "Restart onboarding") always begins at step 0,
-    // never resuming a stale interrupted run.
-    rememberedStepRef.current.delete(flowId);
-    setActiveFlowId(flowId);
-    setStepIndex(0);
   }, []);
 
   useEffect(() => {
@@ -295,8 +273,6 @@ export function useOnboarding(context: OnboardingContext, options: UseOnboarding
     next,
     back,
     skip,
-    resetProgress,
-    startFlow,
     clearRememberedProgress,
   };
 }

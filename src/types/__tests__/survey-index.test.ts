@@ -8,15 +8,15 @@ import {
   STATION_FLAG_IS_GPS_FIX,
   STATION_FLAG_IS_ZERO_DATUM,
   emptySurveyData,
-  findShotGlobalIndex,
   findStationGlobalIndex,
   lazyStationArray,
-  surveyDataWithAdjustedStations,
+  surveyDataWithAdjustedCoords,
   withGpsFixFlags,
   type SurveyData,
 } from '../survey-data';
 import {
   findLineById,
+  findShotGlobalIndex,
   findShotIndexInSurvey,
   isFrozenShotInList,
 } from '../survey-index';
@@ -321,7 +321,10 @@ describe('survey-index: plain arrays, adjusted geometry, and switched projects',
 
     // SurveyData adjusted helper builds an independent station index
     const baseData = buildSyntheticSurvey(10, 9);
-    const adjData = surveyDataWithAdjustedStations(baseData, adjusted);
+    const adjData = surveyDataWithAdjustedCoords(
+      baseData,
+      Float64Array.from(adjusted.flatMap((s) => [s.coordinates.x, s.coordinates.y, s.coordinates.z])),
+    );
     const adjLazy = lazyStationArray(adjData);
     expect(findStation(adjLazy, 10, 9)?.coordinates.x).toBe(9 * 5 + 12.5);
     expect(findStation(lazyStationArray(baseData), 10, 9)?.coordinates.x).toBe(9 * 5);

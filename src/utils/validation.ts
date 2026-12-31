@@ -3,7 +3,7 @@
  * Validates shots against configurable thresholds and returns validation issues.
  */
 
-import type { DmpShot, ProjectWarning } from '../types/commands';
+import type { ProjectWarning } from '../types/commands';
 import { type ValidationConfig, defaultConfig } from '../types/config';
 import i18n from '../i18n';
 import { formatFixed } from '../i18n/format';
@@ -78,37 +78,6 @@ export function isValidationConfigValid(v: ValidationConfig): boolean {
   return Object.values(validateValidationConfig(v)).every((e) => e === null);
 }
 
-/**
- * Severity levels for validation issues.
- * - error: Blocks import
- * - warning: Can be bypassed with acknowledgement
- */
-export type ValidationSeverity = 'error' | 'warning';
-
-/**
- * A single validation issue for a shot.
- */
-export interface ValidationIssue {
-  /** The field with the issue (for cell highlighting) */
-  field: 'length' | 'azimuth' | 'depth' | 'lrud' | 'general';
-  /** Severity level */
-  severity: ValidationSeverity;
-  /** Human-readable message for tooltip */
-  message: string;
-}
-
-/**
- * Maximum LRUD passage dimension (meters) - exceeding this is a warning.
- * Note: This is a preview-only warning not present in backend validation.
- * It catches unusually large passage dimensions that may indicate data entry errors.
- * The backend only validates that LRUD values are non-negative.
- */
-const LRUD_MAX = 50.0;
-
-function formatMeters(value: number, precision: number = 1): string {
-  return `${formatFixed(value, undefined, precision)}${i18n.t('common.units.meters')}`;
-}
-
 function formatDegrees(value: number, precision: number = 1): string {
   return `${formatFixed(value, undefined, precision)}°`;
 }
@@ -154,207 +123,6 @@ export function hasPitchDiscrepancy(
 }
 
 /**
- * Validate a single shot and return all issues.
- *
- * @param shot The DMP shot to validate
- * @param lineShots All shots in the line (for context like previous shot)
- * @param shotIndex The index of this shot in the line
- * @param config Validation thresholds
- * @returns Array of validation issues (empty if valid)
- */
-export function validateShot(
-  shot: DmpShot,
-  _lineShots: DmpShot[],
-  _shotIndex: number,
-  config: ValidationConfig = DEFAULT_VALIDATION_CONFIG
-): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
-
-  // Only validate Standard shots
-  if (shot.shot_type !== 'Standard') {
-    return issues;
-  }
-
-  // Missing required fields (error) - length is required for Standard shots
-  // Check this first to avoid double-flagging with "too short" warning
-  if (shot.length === 0 || !Number.isFinite(shot.length)) {
-    issues.push({
-      field: 'length',
-      severity: 'error',
-      message: i18n.t('validation.shot.lengthRequired'),
-    });
-    // Skip threshold warnings if length is invalid/missing
-  } else {
-    // Shot length too short (warning) - only if length is positive
-    if (shot.length < config.warn_shot_length_min) {
-      issues.push({
-        field: 'length',
-        severity: 'warning',
-        message: i18n.t('validation.shot.lengthTooShort', {
-          length: formatMeters(shot.length),
-          min: formatMeters(config.warn_shot_length_min),
-        }),
-      });
-    }
-
-    // Shot length too long (warning)
-    if (shot.length > config.warn_shot_length_max) {
-      issues.push({
-        field: 'length',
-        severity: 'warning',
-        message: i18n.t('validation.shot.lengthTooLong', {
-          length: formatMeters(shot.length),
-          max: formatMeters(config.warn_shot_length_max),
-        }),
-      });
-    }
-  }
-
-  // Azimuth out of range [0, 360) (error) - matches backend validation.rs:79
-  const azimuthIn = shot.heading_in ?? 0;
-  const azimuthOut = shot.heading_out ?? 0;
-  if (azimuthIn < 0 || azimuthIn >= 360) {
-    issues.push({
-      field: 'azimuth',
-      severity: 'error',
-      message: i18n.t('validation.shot.azimuthInRange', {
-        value: formatDegrees(azimuthIn),
-      }),
-    });
-  }
-  if (azimuthOut < 0 || azimuthOut >= 360) {
-    issues.push({
-      field: 'azimuth',
-      severity: 'error',
-      message: i18n.t('validation.shot.azimuthOutRange', {
-        value: formatDegrees(azimuthOut),
-      }),
-    });
-  }
-
-  // Azimuth in/out difference (both forward readings, should be similar)
-  if (azimuthIn >= 0 && azimuthIn < 360 && azimuthOut >= 0 && azimuthOut < 360) {
-    if (hasAzimuthDiscrepancy(azimuthIn, azimuthOut, config.azimuth_diff_threshold)) {
-      let diff = Math.abs(azimuthIn - azimuthOut);
-      if (diff > 180) diff = 360 - diff;
-      issues.push({
-        field: 'azimuth',
-        severity: 'warning',
-        message: i18n.t('validation.shot.azimuthDiff', {
-          diff: formatDegrees(diff),
-          threshold: formatDegrees(config.azimuth_diff_threshold, 0),
-        }),
-      });
-    }
-  }
-
-  // Depth change exceeds threshold (warning)
-  const depthIn = shot.depth_in ?? 0;
-  const depthOut = shot.depth_out ?? 0;
-  const depthChange = Math.abs(depthOut - depthIn);
-  if (depthChange > config.warn_depth_change_per_shot_max) {
-    issues.push({
-      field: 'depth',
-      severity: 'warning',
-      message: i18n.t('validation.shot.depthChange', {
-        change: formatMeters(depthChange),
-        max: formatMeters(config.warn_depth_change_per_shot_max),
-      }),
-    });
-  }
-
-  // LRUD validation - matches backend validation.rs:119-157
-  const lrudFields: Array<{ name: string; value: number | undefined }> = [
-    { name: 'Left', value: shot.left },
-    { name: 'Right', value: shot.right },
-    { name: 'Up', value: shot.up },
-    { name: 'Down', value: shot.down },
-  ];
-
-  for (const { name, value } of lrudFields) {
-    if (value != null) {
-      // Negative LRUD is an error (matches backend)
-      if (value < 0) {
-        issues.push({
-          field: 'lrud',
-          severity: 'error',
-          message: i18n.t('validation.shot.lrudNegative', {
-            name,
-            value: formatMeters(value),
-          }),
-        });
-      } else if (value > LRUD_MAX) {
-        // Exceeds passage max is a warning
-        issues.push({
-          field: 'lrud',
-          severity: 'warning',
-          message: i18n.t('validation.shot.lrudTooLarge', {
-            name,
-            value: formatMeters(value),
-            max: formatMeters(LRUD_MAX),
-          }),
-        });
-      }
-    }
-  }
-
-  return issues;
-}
-
-/**
- * Validate all shots in a line and return issues keyed by shot index.
- *
- * @param shots All shots in the line
- * @param config Validation thresholds
- * @returns Map of shot index to array of validation issues
- */
-export function validateLine(
-  shots: DmpShot[],
-  config: ValidationConfig = DEFAULT_VALIDATION_CONFIG
-): Map<number, ValidationIssue[]> {
-  const issuesByShot = new Map<number, ValidationIssue[]>();
-
-  // Check for duplicate marker indices within the line
-  // In DMP format, marker_index is a station number (0, 1, 2...) assigned during survey.
-  // All values including 0 are valid station markers. null/undefined means no marker assigned.
-  // Duplicate marker indices within a line indicate potential data entry errors.
-  const markerCounts = new Map<number, number[]>();
-  shots.forEach((shot, index) => {
-    if (shot.shot_type === 'Standard' && shot.marker_index != null) {
-      const indices = markerCounts.get(shot.marker_index) ?? [];
-      indices.push(index);
-      markerCounts.set(shot.marker_index, indices);
-    }
-  });
-
-  // Add duplicate marker warnings
-  for (const [marker, indices] of markerCounts) {
-    if (indices.length > 1) {
-      for (const index of indices) {
-        const existing = issuesByShot.get(index) ?? [];
-        existing.push({
-          field: 'general',
-          severity: 'warning',
-          message: i18n.t('validation.section.duplicateMarker', { marker }),
-        });
-        issuesByShot.set(index, existing);
-      }
-    }
-  }
-
-  // Validate each shot individually
-  shots.forEach((shot, index) => {
-    const issues = validateShot(shot, shots, index, config);
-    if (issues.length > 0) {
-      const existing = issuesByShot.get(index) ?? [];
-      issuesByShot.set(index, [...existing, ...issues]);
-    }
-  });
-
-  return issuesByShot;
-}
-
-/**
  * The project's unresolved errors: what the Warnings tab badge counts in red, and
  * what an upload to SpeleoDB would publish as it is. Errors cannot be ignored, so
  * `isResolved` only guards against a row the backend should never send.
@@ -379,44 +147,6 @@ export function unresolvedErrorsKey(warnings: readonly ProjectWarning[]): string
     .join('|');
 }
 
-/**
- * Get the highest severity from a list of issues.
- *
- * @param issues Array of validation issues
- * @returns 'error' if any errors, 'warning' if only warnings, undefined if empty
- */
-export function getHighestSeverity(issues: ValidationIssue[]): ValidationSeverity | undefined {
-  if (issues.length === 0) return undefined;
-  return issues.some((i) => i.severity === 'error') ? 'error' : 'warning';
-}
-
-/**
- * Count issues by severity across all lines.
- *
- * @param issuesByLineAndShot Map of line index to shot index to issues
- * @returns Object with error and warning counts
- */
-export function countIssues(
-  issuesByLineAndShot: Map<number, Map<number, ValidationIssue[]>>
-): { errors: number; warnings: number } {
-  let errors = 0;
-  let warnings = 0;
-
-  for (const shotIssues of issuesByLineAndShot.values()) {
-    for (const issues of shotIssues.values()) {
-      for (const issue of issues) {
-        if (issue.severity === 'error') {
-          errors++;
-        } else {
-          warnings++;
-        }
-      }
-    }
-  }
-
-  return { errors, warnings };
-}
-
 // ============================================================================
 // Import-specific Error Types and Validation
 // ============================================================================
@@ -436,14 +166,6 @@ export interface ImportError {
   shotIndex?: number;
   field?: string;
   message: string;
-}
-
-/**
- * Errors for a single line.
- */
-export interface LineErrors {
-  lineIndex: number;
-  errors: ImportError[];
 }
 
 /**
@@ -512,66 +234,3 @@ export function validateEditableShot(
   return errors;
 }
 
-/**
- * Validate placement for a line.
- * Checks if line has been placed.
- *
- * @param isPlaced Whether the line has been placed
- * @param lineIndex The line index
- * @returns ImportError if not placed, null otherwise
- */
-export function validatePlacement(
-  isPlaced: boolean,
-  lineIndex: number
-): ImportError | null {
-  if (!isPlaced) {
-    return {
-      type: 'missingPlacement',
-      lineIndex,
-      message: i18n.t('validation.import.sectionNotPlaced'),
-    };
-  }
-  return null;
-}
-
-/**
- * Validate merge target exists.
- * For "fromExisting" placement, the target line must exist.
- *
- * @param placementType The type of placement
- * @param targetLineId The target line ID for fromExisting placement
- * @param existingLineIds Set of existing line IDs in the project
- * @param placedLineIds Set of line IDs that have been placed in this import
- * @param lineIndex The current line index
- * @returns ImportError if merge target doesn't exist, null otherwise
- */
-export function validateMergeTarget(
-  placementType: string,
-  targetLineId: number | undefined,
-  existingLineIds: Set<number>,
-  placedLineIds: Set<number>,
-  lineIndex: number
-): ImportError | null {
-  if (placementType !== 'fromExisting') {
-    return null;
-  }
-
-  if (targetLineId === undefined) {
-    return {
-      type: 'mergeConflict',
-      lineIndex,
-      message: i18n.t('validation.import.mergeTargetMissing'),
-    };
-  }
-
-  // Check if target exists in project or in already-placed lines
-  if (!existingLineIds.has(targetLineId) && !placedLineIds.has(targetLineId)) {
-    return {
-      type: 'mergeConflict',
-      lineIndex,
-      message: i18n.t('validation.import.mergeTargetNotFound'),
-    };
-  }
-
-  return null;
-}

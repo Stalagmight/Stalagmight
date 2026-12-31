@@ -1,8 +1,5 @@
 //! Reserve strategies, the penetration budget and the cylinder gauges (PRD §5.1) - pure
 //! arithmetic over the rig, no graph.
-//!
-//! Copied from `models/src/project/gas.rs` (`required_stages` .. `usable_oc_gas`, the tail of that
-//! file) unchanged for the station-graph engine (`survey::gas`).
 
 use crate::config::{ReservePreset, ReserveProfile};
 use crate::gas::{CylRole, Cylinder};
@@ -231,7 +228,7 @@ pub(super) fn cylinder_usable_bars(
                     CylRole::BackGas | CylRole::Stage => free_usable_bar(c, conservative),
                     _ => 0.0,
                 },
-                // Thirds counts back gas AND stages at ⅓ (both are in `usable_oc_gas`), less the
+                // Thirds counts back gas AND stages at ⅓ (the budget credits both), less the
                 // safety margin - expressed as bar so the column equals what the budget credits.
                 ReservePreset::AllThirds => match c.role {
                     CylRole::BackGas | CylRole::Stage => {
@@ -368,33 +365,4 @@ pub(super) fn stage_in_gas(c: &Cylinder, reserve_bar: f64, conservative: bool) -
     let drop = (0.5 * (basis + reserve_bar)).clamp(0.0, basis);
     let held = deliverable_gas(drop, c.water_volume_l, c.rated_pressure_bar, conservative);
     (full - held).max(0.0)
-}
-
-/// Total usable **open-circuit** breathing gas (litres) across the diver's back-gas + stage
-/// cylinders. Dil-out / bailout / deco roles are excluded (CCR / deco, not OC penetration gas,
-/// §5.3/§5.5). Every cylinder is Z-derated via [`deliverable_gas`] (real-gas correction is
-/// always applied); `conservative` additionally caps an overfilled tank to its rated capacity
-/// (the "call-it-an-80" community convention, §5.3). Retained as a tested building block - the
-/// All-thirds budget now sums per-cylinder `all_thirds_usable_litres` (to fold in the safety margin),
-/// so this is exercised only by tests.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "tested building block; budget now sums per-cylinder"
-    )
-)]
-pub(super) fn usable_oc_gas(cylinders: &[Cylinder], conservative: bool) -> f64 {
-    cylinders
-        .iter()
-        .filter(|c| matches!(c.role, CylRole::BackGas | CylRole::Stage))
-        .map(|c| {
-            deliverable_gas(
-                c.fill_bar,
-                c.water_volume_l,
-                c.rated_pressure_bar,
-                conservative,
-            )
-        })
-        .sum()
 }

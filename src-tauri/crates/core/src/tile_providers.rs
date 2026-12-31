@@ -28,9 +28,6 @@ pub const ESRI_PROVIDER: &str = imagery_services::ESRI.id;
 /// Id of the built-in Mapbox Satellite provider.
 pub const MAPBOX_PROVIDER: &str = imagery_services::MAPBOX.id;
 
-/// Id of the built-in TomTom Satellite provider.
-pub const TOMTOM_PROVIDER: &str = imagery_services::TOMTOM.id;
-
 /// The provider a fresh config uses, and the one an unknown
 /// `map.satellite_provider` falls back to.
 pub const DEFAULT_PROVIDER: &str = ESRI_PROVIDER;
@@ -194,11 +191,6 @@ impl TileProvider {
         self.problem.is_none()
     }
 
-    /// The HTTP header the key travels in, when it does not go in the URL.
-    pub fn key_header(&self) -> Option<&'static str> {
-        self.service.and_then(|s| s.key_header)
-    }
-
     /// The header to send the key in, with the key, when the provider has both
     /// and its tiles come from the service's own endpoint. Normalising a preset
     /// entry already rewrites its endpoint to the service's; this holds even for
@@ -222,7 +214,7 @@ impl TileProvider {
     /// as its terms allow, so its users spend as little of the app's quota as
     /// they can; `cache.providers.<id>.ttl_days` can only lower that. A custom
     /// entry keeps them for its own setting
-    /// ([`CustomTileProviderConfig::cache_days`]).
+    /// ([`custom_cache_days`](crate::config::custom_cache_days)).
     pub fn cache_days(&self, cache: &CacheConfig) -> u32 {
         let max = self.cache_limit().max_days();
         if self.custom {
@@ -557,14 +549,6 @@ pub fn is_known(name: &str, custom: &[CustomTileProviderConfig]) -> bool {
     }
 }
 
-/// Every provider id that resolves: the built-ins and each custom entry.
-pub fn known_names(custom: &[CustomTileProviderConfig]) -> Vec<String> {
-    let mut names: Vec<String> = registry().keys().cloned().collect();
-    names.sort();
-    names.extend(custom.iter().map(|c| c.id.clone()));
-    names
-}
-
 /// Every cache namespace a tile request can read: the built-ins' names and each
 /// custom entry's current [`CustomTileProviderConfig::tile_namespace`], unless
 /// its caching is off.
@@ -742,7 +726,8 @@ mod tests {
     #[test]
     fn esri_mapbox_and_tomtom_are_built_in_and_esri_is_the_default() {
         assert_eq!(DEFAULT_PROVIDER, ESRI_PROVIDER);
-        let names = known_names(&[]);
+        let mut names: Vec<&str> = registry().keys().map(String::as_str).collect();
+        names.sort_unstable();
         assert_eq!(names, ["esri", "mapbox", "tomtom"]);
         let p = builtin("mapbox").unwrap();
         assert_eq!(p.display_label, "Mapbox Satellite");

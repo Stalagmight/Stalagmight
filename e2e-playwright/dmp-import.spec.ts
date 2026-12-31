@@ -616,14 +616,6 @@ test.describe('DMP Import Dialog - Hash Tracking', () => {
       ]);
     });
 
-    // Reset tracking call counter
-    await page.evaluate(() => {
-      const reset = (window as unknown as Record<string, unknown>).__MOCK_RESET_TRACK_IMPORTED_FILE_CALLS__ as
-        | (() => void)
-        | undefined;
-      if (reset) reset();
-    });
-
     // Capture import_lines arguments for fileHash verification
     await page.evaluate(() => {
       const tauri = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
@@ -974,21 +966,13 @@ test.describe('DMP Import Dialog - Hash Tracking', () => {
    * When importing a line with validation errors, the import cannot proceed,
    * so import_lines should not be called.
    */
-  test('should not call track_imported_file when import has errors', async ({ page }) => {
+  test('should not call import_lines when import has errors', async ({ page }) => {
     await createProject(page, 'Hash Track Error');
     await page.evaluate(() => {
       const resetSuggestions = (window as unknown as Record<string, unknown>).__MOCK_RESET_IMPORT_PLACEMENT_SUGGESTIONS__;
       if (typeof resetSuggestions === 'function') {
         (resetSuggestions as () => void)();
       }
-    });
-
-    // Reset tracking call counter
-    await page.evaluate(() => {
-      const reset = (window as unknown as Record<string, unknown>).__MOCK_RESET_TRACK_IMPORTED_FILE_CALLS__ as
-        | (() => void)
-        | undefined;
-      if (reset) reset();
     });
 
     // Capture import_lines arguments to confirm no import occurs

@@ -51,7 +51,7 @@ async function seedCleanLock(page: Page): Promise<void> {
       busy: false,
       link: {
         permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: me, lockedByOther: false,
-        hasUnpushedEdits: false, unwound: false, undoMode: 'full', remoteState: 'up_to_date',
+        hasUnpushedEdits: false, unwound: false, remoteState: 'up_to_date',
         noAccess: false, serverError: null,
       },
     });

@@ -14,7 +14,7 @@
 import type { EditableShot } from '../components/common/editableShot';
 import { isEmittedShot, toEmittedStationIndex, visibleShotCount } from '../components/common/emittedShots';
 import type { CrossLineSuggestion } from '../types/commands';
-import { mnemoStationNumber } from '../hooks/useImportState';
+import { mnemoStationNumber } from './dmpImportShots';
 import { formatStationLabel } from './formatters';
 import { stationNamesForEmittedShots } from './importLineConfig';
 import { lineDisplayName, type IdentityLabels } from './stationIdentity';

@@ -4,8 +4,6 @@
  */
 import type { GridColumn } from './types';
 
-export const PRINTABLE = /^.$/u;
-
 /** Full-precision, group-free, locale-decimal string for editing/converting -
  *  must round-trip through parseLocaleNumber. */
 export const formatEditValue = (value: unknown, locale: string): string => {

@@ -88,4 +88,3 @@ export function AboutMapImagery({ provider }: { provider?: string }) {
   );
 }
 
-export default AboutMapImagery;

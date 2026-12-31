@@ -10,7 +10,7 @@
 import { describe, expect, it } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { FULLSCREEN_TOP, publishChromeMetrics } from '../chromeMetrics';
-import Dock from '../Dock';
+import { Dock } from '../Dock';
 import type { PanelReveal } from '../usePanelReveal';
 
 function box(el: HTMLElement, top: number, height: number) {

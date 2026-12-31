@@ -15,7 +15,7 @@
 //! (`speleodb_cache_install::PreparedDownload`): a version 2 file is decoded, a
 //! legacy one migrated, and the link, the undo policy and the history rule are
 //! settled there, before any lock is taken. The pull then installs it through
-//! `replace_cache_for_session`, the fast-forward and the revision swap through
+//! `replace_cache_as_agreed`, the fast-forward and the revision swap through
 //! the prepared reload (`open_project_download`). Each install handles all
 //! three hazards, so no call site can forget one. Both run under the
 //! session's locks and refuse once a newer open or login has moved it, so a
@@ -436,12 +436,13 @@ mod tests {
             undo,
             &DecodeOptions::default(),
         )?;
-        state.replace_cache_for_session(
+        state.replace_cache_as_agreed(
             prepared,
             dest,
             ID,
             policy,
             state.speleodb_session_generation(),
+            None,
         )
     }
 

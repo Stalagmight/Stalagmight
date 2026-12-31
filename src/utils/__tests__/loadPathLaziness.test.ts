@@ -22,7 +22,6 @@ import {
   lineShotCount,
   shotMaterialization,
   surveyDataWithAdjustedCoords,
-  surveyDataWithAdjustedStations,
   getStation,
 } from '../../types/survey-data';
 import { beforeSurveyEdit, applyEditAftermath } from '../reverseAftermath';
@@ -212,12 +211,8 @@ describe('load-path laziness', () => {
     const gas = buildGasReachFeatureState(surveyData, gasFieldFor(env));
     expect(gas.shots.size).toBe(50 * 6);
 
-    // Closure-adjusted view: rebuild from measured SoA + a fresh station set
-    // (materialize the Station objects via getStation, which is SoA-only).
-    const adjustedStations = Array.from({ length: surveyData.stationCount }, (_v, i) =>
-      getStation(surveyData, i),
-    );
-    const adjusted = surveyDataWithAdjustedStations(surveyData, adjustedStations);
+    // Closure-adjusted view: the measured SoA with the solve's coordinates.
+    const adjusted = surveyDataWithAdjustedCoords(surveyData, surveyData.stationCoords.slice());
     expect(adjusted.shotCount).toBe(surveyData.shotCount);
     // Shot columns are shared with the measured set (no rebuild).
     expect(adjusted.shotIds).toBe(surveyData.shotIds);

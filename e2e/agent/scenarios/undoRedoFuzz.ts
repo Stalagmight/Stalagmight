@@ -350,11 +350,11 @@
  *
  * ## v3: the import group, opt-in
  *
- * `STALAGMIGHT_FUZZ_STREAM=v3` is v2 PLUS the fifteen generators in
+ * `STALAGMIGHT_FUZZ_STREAM=v3` is v2 PLUS the twelve generators in
  * `undoRedoFuzzImportActions.ts`: synthetic `ImportLineConfig` batches across
  * all six placement variants, the null-in-a-required-f64 family, the DMP
  * wizard's `existing_shot_updates`, the four file importers on files built by
- * `surveyFileSpecs.ts`, and the cheap read-only probes. About 22% of a balanced
+ * `surveyFileSpecs.ts`, and the cheap read-only probes. About 21% of a balanced
  * run's draws; see that file's header for what each one is for.
  *
  * v1 AND v2 DRAW IDENTICALLY, which is the property the table above depends on.
@@ -434,10 +434,10 @@
  * the trace regenerates them - and `pnpm agent:fuzz-shrink` replays this
  * scenario hundreds of times per shrink, so leaving them behind is not an option.
  *
- * Verified end to end: v3 fractal seed 1 x80 recorded with
- * `STALAGMIGHT_FUZZ_TRACE`, then replayed with `--trace`, reproduces the run
- * metric for metric (34 mutations, 31 undos, 19 redos, 18 rejected, 2 no-ops,
- * depth 15, 66037-byte snapshot) with all five `genFile` steps re-materialized.
+ * A run recorded with `STALAGMIGHT_FUZZ_TRACE` and replayed with `--trace`
+ * rebuilds every `genFile` step. A v3 SEED repeats a run only while the generator
+ * catalog is unchanged. A TRACE outlives catalog changes as long as every action
+ * it names is still in `REPLAYABLE_MUTATIONS`; the replayer refuses one that is not.
  *
  * ## What v3 does NOT reach, and why
  *
@@ -452,12 +452,6 @@
  * empty return - are `screen:wiz-suggest` and `screen:orphan-placement`. See the
  * fuller note in `undoRedoFuzzImportActions.ts`, which records what the corpus
  * campaign actually measured.
- *
- * `suggest_import_placement` is a store action and IS reached, including its
- * non-empty return: `createMotifLine` plants a run and `probeSuggestMotif`
- * asks for a placement using a jittered copy of it. Both are appended at the END
- * of the v3 group, so v1 and v2 arrays are unchanged; the metric-for-metric v3
- * replay record above predates them.
  *
  * There is no Rust-tier analogue of this group in
  * `src-tauri/src/core/state/fuzz_undo_tests.rs`, and adding one is a design

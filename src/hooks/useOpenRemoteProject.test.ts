@@ -63,7 +63,6 @@ const openLink = (o: Partial<SpeleoLinkState> = {}): SpeleoLinkState => ({
   hasUnpushedEdits: false,
   unwound: false,
 
-  undoMode: 'full',
   remoteState: 'up_to_date',
   noAccess: false,
   serverError: null,
@@ -365,7 +364,6 @@ describe('useOpenRemoteProject (#218)', () => {
       hasUnpushedEdits: true,
       unwound: false,
 
-      undoMode: 'full' as const,
       remoteState: 'up_to_date' as const,
       noAccess: false,
       serverError: null,

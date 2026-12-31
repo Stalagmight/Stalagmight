@@ -46,13 +46,6 @@ export function binaryPathFor(mode: AgentBuildMode): string {
 }
 
 /**
- * Absolute path to the built DEBUG binary.
- *
- * Still a constant because the original WDIO consumer had no
- * release mode. The agent harness calls `binaryPathFor(agentBuildMode())`.
- */
-export const binaryPath = binaryPathFor('debug');
-/**
  * macOS wrapper that delays the `[webdriver]` port announcement by 500ms so the
  * Tauri window exists before tauri-wd creates a session. Resolved against the
  * repo root (not this file's dir).
@@ -63,8 +56,7 @@ export const macWrapperPath = path.join(repoRoot, 'e2e', 'mac-app-wrapper.mjs');
  * Build the environment-variable map for an isolated app profile rooted at
  * `root`, creating the backing directories. Does NOT mutate `process.env`: the
  * caller decides whether to apply it to its own process or hand
- * it to a child `spawn()` (the agent's tauri-driver). This is the key
- * difference from `applyWorkerEnv` and the reason the two are split.
+ * it to a child `spawn()` (the agent's tauri-driver).
  */
 export function isolatedEnv(root: string): Record<string, string> {
   if (isWindows) {
@@ -104,18 +96,6 @@ export function isolatedEnv(root: string): Record<string, string> {
     TEMP: tmp,
     TMP: tmp,
   };
-}
-
-/**
- * Apply an isolated profile to the CURRENT process's environment. Thin wrapper
- * over `isolatedEnv` (behavior-identical to the old
- * inline `applyWorkerEnv`).
- */
-export function applyWorkerEnv(root: string): void {
-  const env = isolatedEnv(root);
-  for (const [key, value] of Object.entries(env)) {
-    process.env[key] = value;
-  }
 }
 
 /**

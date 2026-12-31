@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { packCssColor, writeCssColor } from '../colorPack';
+import { packCssColor } from '../colorPack';
 import { SurveyCustomLayer, type CustomRenderData } from '../surveyCustomLayer';
 import { mat4Multiply, composeAnchorMatrix, computeMercatorAnchor, pixelsPerMeter } from '../mercator';
 import {
@@ -99,11 +99,6 @@ describe('colorPack', () => {
     expect(packCssColor('#12345')).toEqual([255, 0, 255, 255]);
   });
 
-  it('writes into a Uint8Array at an offset', () => {
-    const out = new Uint8Array(8);
-    writeCssColor(out, 4, '#010203');
-    expect(Array.from(out)).toEqual([0, 0, 0, 0, 1, 2, 3, 255]);
-  });
 });
 
 describe('mat4 + anchor matrix', () => {

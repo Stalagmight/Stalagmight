@@ -642,9 +642,10 @@ mod tests {
                  (an `exclusive` row in speleoNetworkCommands.ts)"
             );
         }
-        // The exit / sign-out actions in project.rs are among them.
-        for name in ["close_project", "speleodb_discard_cached_copy"] {
-            assert!(held.contains(&name), "{name} holds the exit");
-        }
+        // The exit / sign-out action in project.rs is among them.
+        assert!(
+            held.contains(&"close_project"),
+            "close_project holds the exit"
+        );
     }
 }

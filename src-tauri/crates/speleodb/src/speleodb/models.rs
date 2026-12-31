@@ -669,8 +669,6 @@ pub struct SpeleoLinkStatus {
     /// dialog explaining what SpeleoDB said, instead of silently degrading to
     /// `Unknown`. `None` on success / offline / the handled auth cases.
     pub server_error: Option<SpeleoErrorDto>,
-    /// [#303] The project's undo-history policy - what its next push will carry.
-    pub undo_mode: crate::models::UndoMode,
     /// [#218] The open remote project's SpeleoDB project id, so the in-project menu
     /// can open the revision-history view for it (the FE otherwise has no way to name
     /// which remote project is open). `None` for a local project / none open.
@@ -948,7 +946,6 @@ mod tests {
             remote_state: RemoteState::RemoteAhead,
             access_denied: false,
             server_error: None,
-            undo_mode: crate::models::UndoMode::Full,
             project_id: Some("11111111-1111-1111-1111-111111111111".to_owned()),
             lock_lost: Some(true),
         })

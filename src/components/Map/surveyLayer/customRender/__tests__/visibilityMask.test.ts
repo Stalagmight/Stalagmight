@@ -238,8 +238,6 @@ function makeFakeAtlas(): GlyphAtlas {
     data: new Uint8ClampedArray(30 * 30),
     width: 30,
     height: 30,
-    glyphWidth: 14,
-    glyphHeight: 18,
     glyphTop: 14,
     glyphLeft: 0,
     glyphAdvance: 14,

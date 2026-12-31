@@ -389,7 +389,9 @@ fn two_placement_datums_tied_by_a_closure_fail_and_stay_measured() {
     assert_eq!(adjusted.failures()[0].anchor_slot, old_failures[0]);
     assert_eq!(adjusted.failures()[0].lines, vec![a, b]);
     assert_adjusted_match("two datums", &conv, &expected, &adjusted);
-    let report = conv.project.adjustment_report(Some(&adjusted));
+    let report = conv
+        .project
+        .adjustment_report_from(&conv.project.raw_positions(), Some(&adjusted));
     let old_report_reason =
         old.compute_adjusted_stations(&relive(&config)).failures[0].user_reason();
     assert_eq!(report.failures[0].reason, old_report_reason);

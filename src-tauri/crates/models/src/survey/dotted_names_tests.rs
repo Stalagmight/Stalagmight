@@ -365,8 +365,7 @@ fn prose_parts_word_a_slot_as_its_plain_text_does() {
     assert_eq!(shot.context, Some(p.line_label_of(br)));
 
     let marked = format!(
-        "Detach line {} from {} at {}",
-        p.line_marked(br, true),
+        "Detach from {} at {}",
         p.station_marked(m12, Some(br)),
         p.shot_marked(br, 0)
     );
@@ -374,13 +373,12 @@ fn prose_parts_word_a_slot_as_its_plain_text_does() {
     assert_eq!(
         text,
         format!(
-            "Detach line \"{}\" from {} at {}",
-            p.line_label_of(br),
+            "Detach from {} at {}",
             p.station_text(m12, Some(br)),
             p.shot_text(br, 0)
         )
     );
-    assert_eq!(parts.iter().filter(|part| part.is_name()).count(), 3);
+    assert_eq!(parts.iter().filter(|part| part.is_name()).count(), 2);
     let mut texts = super::SlotTexts::new(&p);
     assert_eq!(
         texts.station_marked(m12, Some(br)),

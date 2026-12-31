@@ -926,14 +926,6 @@ fn distance_field_from_origin_over_appstate() {
     assert!(field.max_reachable > 0.0);
 }
 
-#[test]
-fn coordinates_new_checked_rejects_non_finite() {
-    assert!(Coordinates::new_checked(1.0, 2.0, 3.0).is_ok());
-    assert!(Coordinates::new_checked(f64::NAN, 0.0, 0.0).is_err());
-    assert!(Coordinates::new_checked(0.0, f64::INFINITY, 0.0).is_err());
-    assert!(Coordinates::new_checked(0.0, 0.0, f64::NEG_INFINITY).is_err());
-}
-
 // === Merges across closures ===
 
 /// 0.6.0: a merge across an inert (unaligned) closure is the first rigid

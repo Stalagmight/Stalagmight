@@ -19,7 +19,7 @@ import { useSpeleoReadOnlyNotice } from '../../utils/autoAcquireSpeleoLock';
 const LINK: SpeleoLinkState = {
   permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null,
   lockedByOther: false, hasUnpushedEdits: false, unwound: false,
-  undoMode: 'full', remoteState: 'up_to_date', noAccess: false, serverError: null,
+  remoteState: 'up_to_date', noAccess: false, serverError: null,
 };
 const SESSION = { loggedIn: true, userEmail: 'me@example.com', endpoint: 'https://synthetic.example' };
 const base = { focused: false, onFitOrExitFocus: vi.fn(), showSpeleoReadOnly: false, showClosureReadOnly: false, showClosureComputing: false };

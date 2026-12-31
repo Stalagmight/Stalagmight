@@ -22,7 +22,7 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('maplibre-gl', () => ({ default: {} }));
 
 import { computeStationsFromDmpShots } from '../../components/Dialogs/LinePreview';
-import { convertToEditableShots } from '../../hooks/useImportState';
+import { convertToEditableShots } from '../dmpImportShots';
 import { editableShotsToDmpSection } from '../shotConversion';
 import { blankEditableShot } from '../../components/common/editableShot';
 import { isEmittedShot } from '../../components/common/emittedShots';

@@ -40,11 +40,10 @@ import type { SurveyDirection } from './ipc/SurveyDirection';
 import { displayStationName } from '../utils/formatters';
 import { f32 } from '../utils/f32';
 import {
-  findShotGlobalIndex,
   findStationGlobalIndex,
   registerLazyStationArray,
 } from './survey-index';
-export { findShotGlobalIndex, findStationGlobalIndex };
+export { findStationGlobalIndex };
 
 /** Line metadata kept as small structured objects. ~14k items for
  *  92.stalx; total memory is tiny compared to the shot payload. The
@@ -659,75 +658,6 @@ export function surveyDataFromLegacy(
   });
 
   return data;
-}
-
-/**
- * Build a `SurveyData` for the closure-adjusted geometry view by reusing the
- * measured `base`'s shot columns + line metadata verbatim and rebuilding
- * only the station columns from `adjustedStations`.
- *
- * Closure adjustment moves station *coordinates* only; shot ids, angles,
- * lengths, line shape and offsets are identical to the measured set. So the
- * adjusted view can share the base's (large) shot typed-arrays and just swap the
- * station arrays - an O(stations) pass that never touches the lazy
- * `line.shots` getters. The previous `surveyDataFromLegacy(project.lines,
- * adjusted)` walked every line's shots to rebuild shot columns it already had,
- * force-materializing ~75k `Shot` objects the moment the closure-adjusted mode
- * was entered (or restored from persisted UI state) on load.
- */
-export function surveyDataWithAdjustedStations(
-  base: SurveyData,
-  adjustedStations: import('./ipc/Station').Station[],
-): SurveyData {
-  const SN = adjustedStations.length;
-  const stationLineIds = new Uint32Array(SN);
-  const stationIndices = new Uint32Array(SN);
-  const stationCoords = new Float64Array(SN * 3);
-  const stationFlags = new Uint8Array(SN);
-  const stationGps = new Map<number, GpsCoordinates>();
-  const stationMergedWith = new Map<number, StationRef[]>();
-  const stationClosuresWith = new Map<number, ClosureRef[]>();
-  const stationComments = new Map<number, string>();
-  const stationNames = new Map<number, string>();
-  const stationIds = new Uint32Array(SN);
-  const stationArchived = new Map<number, ArchivedStation[]>();
-  const stationShown = new Map<number, ShownSlot>();
-
-  adjustedStations.forEach((s, i) => {
-    stationLineIds[i] = s.station_ref.line_id;
-    stationIndices[i] = s.station_ref.station_index;
-    stationCoords[i * 3] = s.coordinates.x;
-    stationCoords[i * 3 + 1] = s.coordinates.y;
-    stationCoords[i * 3 + 2] = s.coordinates.z;
-    stationFlags[i] = s.is_zero_datum ? STATION_FLAG_IS_ZERO_DATUM : 0;
-    if (s.gps_coordinates) stationGps.set(i, s.gps_coordinates);
-    const mergedWith = s.merged_with;
-    if (mergedWith && mergedWith.length > 0) stationMergedWith.set(i, mergedWith);
-    const closuresWith = s.closures_with;
-    if (closuresWith && closuresWith.length > 0) stationClosuresWith.set(i, closuresWith);
-    if (s.comment) stationComments.set(i, s.comment);
-    if (s.name) stationNames.set(i, s.name);
-    stationIds[i] = s.id ?? 0;
-    if (s.archived && s.archived.length > 0) stationArchived.set(i, s.archived);
-    if (s.shown) stationShown.set(i, s.shown);
-  });
-
-  return {
-    ...base,
-    stationCount: SN,
-    stationLineIds,
-    stationIndices,
-    stationCoords,
-    stationFlags,
-    stationGps,
-    stationMergedWith,
-    stationClosuresWith,
-    stationComments,
-    stationNames,
-    stationIds,
-    stationArchived,
-    stationShown,
-  };
 }
 
 /**

@@ -14,7 +14,6 @@ import '../../../i18n';
 import {
   answeredName,
   collisionAnswerProse,
-  collisionAnswerText,
   recordIdentity,
   StickyDialogFooter,
   useCollisionAnswers,
@@ -25,7 +24,6 @@ import { proseParts, proseToPlain } from '../../../utils/prose';
 
 const MAIN = 1;
 const SIDE = 2;
-const lineName = (id: number) => (id === MAIN ? 'Main' : 'Side');
 
 /** Side / 0 comes back (Station ID 15) where Side's own 0 (29) stands. */
 const collision: NameCollision = {
@@ -35,13 +33,17 @@ const collision: NameCollision = {
   alternative: { station: { id: 29, name: '0', home_line: SIDE }, to: '0a' },
 };
 
-describe('collisionAnswerText', () => {
+describe('collisionAnswerProse words', () => {
+  const prose = keptProse({ lines: [{ id: MAIN, name: 'Main' }, { id: SIDE, name: 'Side' }] });
+  const words = (...[suggestion, of, subject]: [Parameters<typeof collisionAnswerProse>[0], NameCollision, Parameters<typeof collisionAnswerProse>[2]]) =>
+    proseToPlain(collisionAnswerProse(suggestion, of, subject, prose));
+
   it('names the dialog station by its role and the other by its line, both with Station IDs', () => {
     const comesBack = { id: 15, role: 'comesBack' as const };
-    expect(collisionAnswerText(collision.letter, collision, comesBack, lineName)).toBe(
+    expect(words(collision.letter, collision, comesBack)).toBe(
       'Rename the station that comes back (Side / 0, Station ID 15) to 0a',
     );
-    expect(collisionAnswerText(collision.alternative, collision, comesBack, lineName)).toBe(
+    expect(words(collision.alternative, collision, comesBack)).toBe(
       "Rename the 0 that is on Side now (Station ID 29) to 0a",
     );
   });
@@ -53,41 +55,28 @@ describe('collisionAnswerText', () => {
       letter: { station: { id: 27, name: '12', home_line: SIDE }, to: '12a' },
       alternative: { station: { id: 12, name: '12', home_line: MAIN }, to: '12a' },
     };
-    expect(collisionAnswerText(merge.alternative, merge, { id: 12, role: 'kept' }, lineName)).toBe(
+    expect(words(merge.alternative, merge, { id: 12, role: 'kept' })).toBe(
       'Rename the kept station (Main / 12, Station ID 12) to 12a',
     );
-    expect(collisionAnswerText(merge.alternative, merge, undefined, lineName)).toBe('Rename Main / 12 (Station ID 12) to 12a');
+    expect(words(merge.alternative, merge, undefined)).toBe('Rename Main / 12 (Station ID 12) to 12a');
   });
 
   it('never words the two answers of one collision alike', () => {
     for (const subject of [undefined, { id: 15, role: 'comesBack' as const }, { id: 29, role: 'kept' as const }]) {
-      expect(collisionAnswerText(collision.letter, collision, subject, lineName)).not.toBe(
-        collisionAnswerText(collision.alternative, collision, subject, lineName),
+      expect(words(collision.letter, collision, subject)).not.toBe(
+        words(collision.alternative, collision, subject),
       );
     }
   });
 });
 
 /**
- * RS-PROSE: the prose variant words an answer exactly as the plain one, its
- * station and the collision's line as parts; the Station ID the words say is
- * not drawn again, and the new name stays words. Injection: word the prose
- * variant apart from `answerWords` (a copy that drifts) fails the first case.
+ * RS-PROSE: the answer's station and the collision's line are parts; the Station ID the
+ * words say is not drawn again, and the new name stays words.
  */
 describe('collisionAnswerProse', () => {
   const src = { lines: [{ id: MAIN, name: 'Main' }, { id: SIDE, name: 'Side' }] };
   const prose = keptProse(src);
-  const subjects = [undefined, { id: 15, role: 'comesBack' as const }, { id: 29, role: 'kept' as const }];
-
-  it('says the same words as collisionAnswerText', () => {
-    for (const subject of subjects) {
-      for (const which of ['letter', 'alternative'] as const) {
-        expect(proseToPlain(collisionAnswerProse(collision[which], collision, subject, prose))).toBe(
-          collisionAnswerText(collision[which], collision, subject, lineName),
-        );
-      }
-    }
-  });
 
   it("names the station and the line as parts, without the Station ID the words say", () => {
     const own = proseParts(collisionAnswerProse(collision.alternative, collision, { id: 15, role: 'comesBack' }, prose));

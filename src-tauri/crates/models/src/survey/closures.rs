@@ -17,8 +17,7 @@
 //!   nothing a later closure sees). The lowest `(line id, shot index)` is the
 //!   collapsed shot reported. Transitive through other closures and snaps.
 //! - **Tie groups**: stations joined by aligned closures, transitively: what
-//!   depth co-location, the Move tools' co-located sets and the immovable
-//!   stations read.
+//!   depth co-location and the Move tools' co-located sets read.
 
 use std::collections::BTreeMap;
 
@@ -62,43 +61,13 @@ impl ClosureAcrossOneShot {
 /// Stations joined by aligned closures (transitively), per state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TieGroups {
-    stations: Vec<StationId>,
-    group_of: Vec<usize>,
     members: Vec<Vec<StationId>>,
 }
 
 impl TieGroups {
-    /// The group of `station` (every member, ascending; the station alone
-    /// when it has no aligned closure). Empty for a station on no line.
-    pub fn group(&self, station: StationId) -> &[StationId] {
-        match self.stations.binary_search(&station) {
-            Ok(d) => &self.members[self.group_of[d]],
-            Err(_) => &[],
-        }
-    }
-
     /// Every group, by lowest member (including single-station groups).
     pub fn groups(&self) -> impl Iterator<Item = &[StationId]> {
         self.members.iter().map(Vec::as_slice)
-    }
-
-    /// Every group of two or more stations, by lowest member.
-    pub fn nontrivial(&self) -> impl Iterator<Item = &[StationId]> {
-        self.members
-            .iter()
-            .filter(|m| m.len() > 1)
-            .map(Vec::as_slice)
-    }
-
-    /// Whether two stations are in one group.
-    pub fn tied(&self, a: StationId, b: StationId) -> bool {
-        match (
-            self.stations.binary_search(&a),
-            self.stations.binary_search(&b),
-        ) {
-            (Ok(x), Ok(y)) => self.group_of[x] == self.group_of[y],
-            _ => false,
-        }
     }
 }
 
@@ -209,10 +178,9 @@ impl Project {
                 }
             }
         }
-        let mut group_of = vec![0; n];
         let mut members: Vec<Vec<StationId>> = Vec::new();
         let mut index_of_root: Vec<usize> = vec![usize::MAX; n];
-        for (d, slot) in group_of.iter_mut().enumerate() {
+        for (d, &station) in topology.stations().iter().enumerate() {
             let root = find(&mut parent, d);
             let mut g = index_of_root[root];
             if g == usize::MAX {
@@ -220,14 +188,9 @@ impl Project {
                 index_of_root[root] = g;
                 members.push(Vec::new());
             }
-            *slot = g;
-            members[g].push(topology.stations()[d]);
+            members[g].push(station);
         }
-        TieGroups {
-            stations: topology.stations().to_vec(),
-            group_of,
-            members,
-        }
+        TieGroups { members }
     }
 }
 

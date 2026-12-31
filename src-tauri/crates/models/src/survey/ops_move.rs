@@ -15,7 +15,7 @@
 //!   when a rewritten shot would have no length.
 //!
 //! The sets the frontend's move tools read (rigid groups, anchored lines,
-//! co-located and immovable stations) are derived views (`rigid.rs`,
+//! co-located stations) are derived views (`rigid.rs`,
 //! `closures.rs`).
 
 use crate::{average_azimuth_of, normalize_azimuth, LineId, StationId};

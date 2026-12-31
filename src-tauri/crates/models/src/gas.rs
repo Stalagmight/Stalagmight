@@ -1,16 +1,7 @@
 //! Gas-planning domain model: divers, cylinders, teams, and the wire shapes of the
 //! Plan-mode gas engine (`survey::gas`). Canonical SI (L/min, L, bar, m).
-//! Constructors guard non-finite / non-positive inputs at the ingest boundary (mirroring
-//! `Coordinates::new_checked`), so a NaN RMV or zero cylinder can never poison the gas
-//! field downstream. The persisted/per-plan `GasConfig` (units, reserve preset, speeds)
+//! The persisted/per-plan `GasConfig` (units, reserve preset, speeds)
 //! lives in `crate::config` - these are the per-dive, ephemeral parts.
-
-// The types/fields are `pub` (re-exported to `models` for IPC + ts-rs), so they are NOT dead;
-// but the guarding constructors (`new` / `from_sac` / `gas_volume_l`) are exercised only by
-// tests until the Phase-1.3 command uses them for input validation - dead in the lib build
-// until then, so the expectation is scoped to the non-test build (matches `models/shot.rs`;
-// `#[allow]` is denied crate-wide).
-#![cfg_attr(not(test), expect(dead_code))]
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -46,19 +37,9 @@ pub enum CylRole {
     Deco,
 }
 
-/// Open-circuit vs CCR bailout planning. CCR is not gas-limited on penetration; its
-/// constraint is the bailout volume to exit (§5.5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-#[ts(rename_all = "snake_case")]
-pub enum PlanMode {
-    OpenCircuit,
-    CcrBailout,
-}
-
-/// A diver identified by RMV - the canonical, persisted gas-rate. SAC is a *constructor*
-/// concern only (see [`Diver::from_sac`]); it is never stored, so an inconsistent
-/// SAC/reference pair can't linger in the model.
+/// A diver identified by RMV - the canonical, persisted gas-rate. SAC is an input
+/// form only; it is never stored, so an inconsistent SAC/reference pair can't linger in
+/// the model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 pub struct Diver {
     pub rmv_l_per_min: f64,
@@ -77,26 +58,6 @@ impl Diver {
             rmv_l_per_min,
             label,
         })
-    }
-
-    /// Construct from a SAC (bar/min) measured against a reference cylinder's water
-    /// volume. The SAC is consumed here and discarded; only the derived RMV is kept.
-    pub(crate) fn from_sac(
-        sac_bar_per_min: f64,
-        ref_cyl_water_volume_l: f64,
-        label: Option<String>,
-    ) -> Result<Self, String> {
-        if !sac_bar_per_min.is_finite() || sac_bar_per_min <= 0.0 {
-            return Err(format!(
-                "SAC must be finite and positive, got {sac_bar_per_min}"
-            ));
-        }
-        if !ref_cyl_water_volume_l.is_finite() || ref_cyl_water_volume_l <= 0.0 {
-            return Err(format!(
-                "Reference cylinder volume must be finite and positive, got {ref_cyl_water_volume_l}"
-            ));
-        }
-        Self::new(sac_to_rmv(sac_bar_per_min, ref_cyl_water_volume_l), label)
     }
 }
 
@@ -157,23 +118,6 @@ impl Cylinder {
             usable_gas_bar: 0.0,
         })
     }
-
-    /// Ideal free-gas volume (litres) at the current fill. Ideal-gas (see the §5.3
-    /// real-gas caveat - the conservative derate / Z correction is applied by the engine,
-    /// not baked in here).
-    pub(crate) fn gas_volume_l(&self) -> f64 {
-        cylinder_gas_volume(self.fill_bar, self.water_volume_l)
-    }
-}
-
-/// A team of divers, each with their own cylinders, planned in one [`PlanMode`]. Phase 1
-/// collapses to one diver / one cylinder; the `Vec` shape exists from day one so CCR
-/// (§5.5) and the team feature (Phase 5) add no migrations.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
-pub struct Team {
-    pub divers: Vec<Diver>,
-    pub cylinders_per_diver: Vec<Vec<Cylinder>>,
-    pub mode: PlanMode,
 }
 
 /// One span of the planned route, with the pace and propulsion the diver plans to use on it (#317).
@@ -423,18 +367,3 @@ pub const MIN_SEGMENT_SPEED_M_PER_MIN: f64 = 0.1;
 /// ceiling is the floor's mirror - it keeps the reciprocal off the denormal end - and 1000 m/min is
 /// roughly ten times the fastest DPV, so it cannot exclude a real plan either.
 pub const MAX_SEGMENT_SPEED_M_PER_MIN: f64 = 1000.0;
-
-/// Convert a surface air consumption (bar/min, measured on a reference
-/// cylinder) to a volumetric RMV (L/min): `rmv = sac × reference_water_volume`.
-/// SAC is a constructor concern only - never stored (see [`Diver::from_sac`]).
-pub(crate) fn sac_to_rmv(sac_bar_per_min: f64, ref_cyl_water_volume_l: f64) -> f64 {
-    sac_bar_per_min * ref_cyl_water_volume_l
-}
-
-/// Ideal free-gas volume (litres) a cylinder holds at `fill_bar`: `fill × water_volume`.
-/// Ideal-gas relation - at typical 200-232 bar fills real compressibility (Z) over-states this
-/// by ~4-6%, rising to ~12% at 300 bar (the unsafe direction). This is the raw ideal primitive;
-/// the usable-gas paths of the engine divide by the real-gas Z factor instead.
-pub(crate) fn cylinder_gas_volume(fill_bar: f64, water_volume_l: f64) -> f64 {
-    fill_bar * water_volume_l
-}

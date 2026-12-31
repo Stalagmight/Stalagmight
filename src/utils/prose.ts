@@ -264,13 +264,6 @@ export function linePartOf(src: IdentitySource, lineId: number, quoted = false):
   return { kind: 'line', text: quoted ? `"${name}"` : name, line_id: lineId, name };
 }
 
-/** A line no longer in the project (or never in it) by its name: a neutral line part. */
-export function namedLinePart(name: string, lineId?: number | null): ProsePart {
-  const part: ProsePart = { kind: 'line', text: name, name };
-  if (lineId !== null && lineId !== undefined) part.line_id = lineId;
-  return part;
-}
-
 /**
  * The shot at 0-based `shotIndex` of line `lineId` as a shot part: the words
  * of `shotLabelAt`, each end's bare name with its home line and loop end (its tooltip).

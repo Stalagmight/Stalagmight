@@ -36,8 +36,6 @@ function fakeRasterizer(spec: (c: string) => ReturnType<typeof specFor> = specFo
       data: new Uint8Array(Math.max(0, s.w * s.h)),
       width: s.w,
       height: s.h,
-      glyphWidth: Math.max(0, s.w - 2 * SDF_BUFFER),
-      glyphHeight: Math.max(0, s.h - 2 * SDF_BUFFER),
       // Inverted so GlyphInfo.left === s.left and GlyphInfo.top === s.top.
       glyphTop: s.top - SDF_BUFFER,
       glyphLeft: s.left + SDF_BUFFER,
@@ -276,8 +274,6 @@ describe('ShapeCache', () => {
           data: new Uint8Array(Math.max(0, s.w * s.h)),
           width: s.w,
           height: s.h,
-          glyphWidth: Math.max(0, s.w - 2 * SDF_BUFFER),
-          glyphHeight: Math.max(0, s.h - 2 * SDF_BUFFER),
           glyphTop: s.top - SDF_BUFFER,
           glyphLeft: s.left + SDF_BUFFER,
           glyphAdvance: s.advance,

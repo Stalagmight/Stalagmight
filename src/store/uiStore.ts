@@ -30,12 +30,12 @@ import { displaySettingStorageKey } from './displaySettingKeys';
 import { createSectionsViewSlice, type SectionsViewSlice } from './sectionsViewSlice';
 
 // Import tool utilities for internal use and re-export for convenience
-import { NON_INTERACTIVE_TOOLS, isNonInteractiveTool } from '../utils/toolUtils';
+import { isNonInteractiveTool } from '../utils/toolUtils';
 import { MAX_VISIBLE_TOASTS, clampToastCapacity } from '../utils/toastCapacity';
 import { isInlineToast } from '../utils/inlineToasts';
 import { getGroupForTool } from '../utils/toolGroups';
 import { persistPanelLayout, persistPanelSize } from './configPanelsSync';
-export { NON_INTERACTIVE_TOOLS, isNonInteractiveTool };
+export { isNonInteractiveTool };
 
 export type ResolvedTheme = 'dark' | 'light' | 'cave' | 'dracula' | 'one_dark' | 'solarized_light' | 'catppuccin_latte' | 'nord' | 'catppuccin_mocha';
 
@@ -117,7 +117,7 @@ export type DetailPanelTab = 'details' | 'warnings';
 
 // The single-select colour mode lives in ./colorMode (shared with the display
 // selectors without an import cycle); re-exported so existing imports keep working.
-export { colorModeOf, colorModeFlags, type ColorMode, type ColorOverlayFlags } from './colorMode';
+export { type ColorMode } from './colorMode';
 import { colorModeFlags, type ColorMode } from './colorMode';
 import { visitColorPatch, visitEndPatch, visitErrorsPatch } from './warningsVisit';
 

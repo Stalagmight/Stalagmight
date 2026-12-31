@@ -15,7 +15,6 @@ import type {
   SpeleoRevision,
   SpeleoSessionStatus,
   StartEditingResult,
-  UndoMode,
   UpdateResult,
 } from '../types/ipc.generated';
 import { invokeIpc } from '../utils/ipc';
@@ -227,8 +226,6 @@ export interface SpeleoLinkState {
   hasUnpushedEdits: boolean;
   /** A history step moved this copy away from the server tip. */
   unwound: boolean;
-  /** [#303] This project's explicit undo-history policy. */
-  undoMode: UndoMode;
   /** The local copy's relationship to the server tip (drives the button, T2c). */
   remoteState: RemoteState;
   /**
@@ -1083,10 +1080,6 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
           lockedByOther: false,
           hasUnpushedEdits: false,
           unwound: false,
-
-          // [#303] Placeholder until the first status reply supplies the project's
-          // explicit value.
-          undoMode: 'full',
           remoteState: 'unknown',
           noAccess: false,
           serverError: null,
@@ -1417,9 +1410,6 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
         ...(editState === 'editing' ? { lockedByOther: false } : {}),
         hasUnpushedEdits: s.has_unpushed_edits,
         unwound: s.unwound,
-
-        // [#303] Backend-resolved explicit project policy.
-        undoMode: s.undo_mode,
         remoteState: s.remote_state,
         noAccess: s.access_denied,
         serverError: s.server_error,
@@ -1463,8 +1453,6 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
         hasUnpushedEdits,
         // A fresh pull is at the server tip, so no chain step has walked it anywhere.
         unwound: false,
-
-        undoMode: 'full',
         // A pull just took the server tip, so up-to-date is true by construction -
         // but only for a pull. A seed that already knows the copy holds un-pushed
         // edits, or an offline cache, has no confirmed server tip; claim nothing until a refresh

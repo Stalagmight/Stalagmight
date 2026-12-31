@@ -19,7 +19,7 @@
  * undo does not restore the project it replaced fails at the next comparison,
  * whatever the format it came from.
  *
- * The weights keep this group a MINORITY of the draws (about 22% of the balanced
+ * The weights keep this group a MINORITY of the draws (about 21% of the balanced
  * total). The scenario's value is undo/redo over mutations; imports are an
  * addition to that space, not a new centre of gravity.
  *
@@ -105,10 +105,6 @@
  * together give the wizard something to suggest. The counters that hold the
  * claim honest are `screen:wiz-suggest` and `screen:orphan-placement`; if either
  * goes back to zero, this note is wrong again.
- *
- * `suggest_import_placement` DOES have a store action, and its non-empty return
- * is reached from here - see `createMotifLine` / `probeSuggestMotif` at the
- * end of the catalog.
  */
 import type { ScenarioContext } from './framework';
 import type { TargetingDigest } from '../lib/fuzzOracleCore';
@@ -615,8 +611,8 @@ export function mustBeRejected(action: string, args: readonly unknown[]): string
 }
 
 /**
- * The v3 group. Weights sum to 40 against the v1+v2 total of 140, so imports are
- * about 22% of a balanced run's draws - a minority, by design.
+ * The v3 group. Weights sum to 38 against the v1+v2 total of 140, so imports are
+ * about 21% of a balanced run's draws - a minority, by design.
  */
 export const IMPORT_ACTION_GENERATORS: readonly ActionGenerator[] = [
   {
@@ -812,16 +808,6 @@ export const IMPORT_ACTION_GENERATORS: readonly ActionGenerator[] = [
     },
   },
   {
-    name: 'probeSuggestPlacement',
-    weight: 2,
-    since: 'v3',
-    build(ctx) {
-      const count = ctx.randInt(1, 4);
-      const shots = Array.from({ length: count }, () => randomShotData(ctx));
-      return { action: 'suggestImportPlacement', args: [shots], label: `suggestImportPlacement(n=${count})` };
-    },
-  },
-  {
     name: 'probeSaveAfterImport',
     weight: 2,
     since: 'v3',
@@ -838,128 +824,9 @@ export const IMPORT_ACTION_GENERATORS: readonly ActionGenerator[] = [
       return { action: 'saveAfterImport', args: [], label: 'saveAfterImport()' };
     },
   },
-  // --- the two below are APPENDED, and that is load-bearing -----------------
-  //
-  // A v1 or v2 run filters every `since: 'v3'` entry out before it builds the
-  // weighted array, so both of those streams are byte-identical to what they
-  // were. A v3 run's array grows at the END, which is the same discipline v3
-  // itself followed when it joined v2 - see `streamV3` in
-  // `undoRedoFuzzActions.ts`. The v3 metric-for-metric replay record in
-  // `undoRedoFuzz.ts`'s header predates these two.
-  {
-    /**
-     * Create a line whose shots are a MOTIF the suggestion probe can match.
-     *
-     * `probeSuggestPlacement` feeds `suggest_import_placement` freshly random
-     * shots, and the suggester matches shot-for-shot inside hard cutoffs - 25
-     * degrees of azimuth, `max(3% of length, 0.4 m)` of length, 0.30 m of depth
-     * per point, over a 0.45 aggregate floor. Independently random shots clear
-     * none of that, so that probe has only ever exercised the EMPTY return: the
-     * scoring loop, the merge-offset search and the crossing-clearance guard
-     * behind it have never once run at the store tier.
-     *
-     * This half plants the target. The motif is derived from a small integer
-     * `key` so its partner can rebuild the same run without any shared state -
-     * generators have to stay pure, because the shrinker re-derives every step.
-     */
-    name: 'createMotifLine',
-    weight: 2,
-    since: 'v3',
-    build(ctx) {
-      const key = ctx.randInt(0, MOTIF_KEYS - 1);
-      const shots = motifShots(key, 0);
-      return {
-        action: 'createLine',
-        args: [
-          {
-            name: `motif-${key}`,
-            surveyor: null,
-            date: '2026-01-01',
-            color: '#3388ff',
-            direction: 'in',
-            quality: 3,
-            shots,
-          },
-        ],
-        label: `createLine(motif=${key}, shots=${shots.length})`,
-      };
-    },
-  },
-  {
-    /**
-     * Ask for a placement using a motif some `createMotifLine` may have
-     * planted, jittered well inside the cutoffs above.
-     *
-     * Returns an empty list until its partner has run, which is fine and is the
-     * same contract every other probe here keeps: the value is that on the runs
-     * where both fired, the command has something to find.
-     */
-    name: 'probeSuggestMotif',
-    weight: 2,
-    since: 'v3',
-    build(ctx) {
-      const key = ctx.randInt(0, MOTIF_KEYS - 1);
-      const drift = ctx.randInt(-2, 2);
-      const shots = motifShots(key, drift);
-      return {
-        action: 'suggestImportPlacement',
-        args: [shots],
-        label: `suggestImportPlacement(motif=${key}, drift=${drift}, n=${shots.length})`,
-      };
-    },
-  },
 ];
 
 /** Names in this group, for the allowlist test and for documentation. */
 export function importGeneratorNames(): string[] {
   return IMPORT_ACTION_GENERATORS.map((generator) => generator.name);
-}
-
-// ---------------------------------------------------------------------------
-// Motifs: a target the suggestion probe can actually match
-// ---------------------------------------------------------------------------
-
-/** How many distinct motifs `createMotifLine` and `probeSuggestMotif` share. */
-export const MOTIF_KEYS = 4;
-
-/**
- * The shots of motif `key`, optionally drifted by `drift` tenths of a unit.
- *
- * PURE and closed over nothing but its two integers, so the planting generator
- * and the probing generator produce the same run without any shared state -
- * which they must, because the shrinker re-derives every step from the trace and
- * a generator that remembered something between calls would derive a different
- * one. It also consumes NO draws, so neither caller's position in the stream
- * depends on the motif it picked.
- *
- * `drift` moves azimuth by 0.2 degrees, length by 1 cm and depth by 1 cm per
- * step, over a range of +/-2 - far inside the suggester's 25 degree / 0.4 m /
- * 0.30 m cutoffs, so the match survives while the values are not identical.
- */
-export function motifShots(key: number, drift: number): Record<string, unknown>[] {
-  const azimuth0 = 20 + key * 37;
-  const out: Record<string, unknown>[] = [];
-  for (let i = 0; i < 4; i++) {
-    const azimuth = Number((((azimuth0 + i * 11 + drift * 0.2) % 360) + 360).toFixed(1)) % 360;
-    const depthIn = Number((3 + key * 0.5 + i * 0.9 + drift * 0.01).toFixed(2));
-    const depthOut = Number((depthIn + 0.9).toFixed(2));
-    out.push({
-      azimuth_in: azimuth,
-      azimuth_out: azimuth,
-      length: Number((5 + key * 0.3 + i * 0.7 + drift * 0.01).toFixed(2)),
-      depth_in: depthIn,
-      depth_out: depthOut,
-      pitch_in: null,
-      pitch_out: null,
-      left: null,
-      right: null,
-      up: null,
-      down: null,
-      comment: null,
-      kind: 'Normal',
-      marker_index: null,
-      temperature: null,
-    });
-  }
-  return out;
 }

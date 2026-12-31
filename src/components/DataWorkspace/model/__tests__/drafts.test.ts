@@ -6,9 +6,10 @@ import { draftCellText, draftCellValue, draftCellEditable } from '../draftCells'
 import {
   draftRowOf, draftShotData, editDraft, isBlank, lineShotsOf, missingColumns, openRowBefore, requiredColumns, resolvePlace, showsCarriedDepth, withDrafts,
 } from '../drafts';
-import { buildRail, railCellAt } from '../links';
+import { railCellAt } from '../links';
 import { buildDataRows } from '../rows';
 import { buildDataView, type DataViewInput } from '../view';
+import { buildRail } from './fixtures';
 
 const ctx = makeCtx();
 let n = 0;

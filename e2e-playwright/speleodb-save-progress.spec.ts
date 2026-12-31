@@ -23,7 +23,7 @@ for (const entry of ['menu', 'Control+s', 'Meta+s']) {
         speleodb_link_status: { is_remote: true, project_id: 'shared-upload', edit_enabled: true,
           permission: 'READ_AND_WRITE', has_unpushed_edits: true, unwound: false,
           remote_state: 'up_to_date', lock_holder: 'test@example.com', access_denied: false,
-          server_error: null, undo_mode: 'full' },
+          server_error: null },
       };
       Object.defineProperty(overrides, 'speleodb_push', { get: () => { w.__uploadCalls += 1; return pending; } });
       w.__MOCK_IPC_OVERRIDES__ = overrides;
@@ -31,7 +31,7 @@ for (const entry of ['menu', 'Control+s', 'Meta+s']) {
         session: { loggedIn: true, userEmail: 'test@example.com', endpoint: 'https://speleodb.example' },
         projectLinkKind: 'remote', remoteProjectId: 'shared-upload',
         link: { permission: 'READ_AND_WRITE', editState: 'editing', hasUnpushedEdits: true,
-          lockHolder: 'test@example.com', lockedByOther: false, unwound: false, undoMode: 'full',
+          lockHolder: 'test@example.com', lockedByOther: false, unwound: false,
           remoteState: 'up_to_date', noAccess: false, serverError: null },
       });
     });

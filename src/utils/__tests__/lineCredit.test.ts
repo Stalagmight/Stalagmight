@@ -1,19 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import type { Person, Shot, SurveyCredit } from '../../types/ipc.generated';
 import {
-  EMPTY_CREDIT,
-  dedupePeople,
   formatCreditDateRange,
-  formatPeople,
-  isCreditEmpty,
   legacyPeople,
-  samePerson,
   splitRoles,
   lineCreditSummary,
   lineFirstDate,
-  lineSurveyorText,
-  shotCredit,
 } from '../lineCredit';
+import { dedupePeople, samePerson } from '../people';
 
 const p = (name: string, email?: string): Person => (email === undefined ? { name } : { name, email });
 const credit = (surveyors: string[], explorers: string[] = [], date: string | null = null): SurveyCredit => ({
@@ -25,12 +19,6 @@ const shot = (c?: SurveyCredit): Pick<Shot, 'credit'> => (c === undefined ? {} :
 const names = (list: Person[]): string[] => list.map((x) => x.name);
 
 describe('lineCredit', () => {
-  it('reads an absent credit as empty', () => {
-    expect(shotCredit(shot())).toBe(EMPTY_CREDIT);
-    expect(isCreditEmpty(shotCredit(shot()))).toBe(true);
-    expect(isCreditEmpty(credit(['A']))).toBe(false);
-  });
-
   it('matches people on casefolded name and lowercased email', () => {
     expect(samePerson(p('John  Doe'), p(' john doe '))).toBe(true);
     expect(samePerson(p('John'), p('John', 'j@x.org'))).toBe(false);
@@ -55,12 +43,9 @@ describe('lineCredit', () => {
     expect(summary.explorers).toHaveLength(1);
     expect(summary.date_min).toBe('2023-12-30');
     expect(summary.date_max).toBe('2024-01-05');
-    expect(formatPeople(summary.surveyors)).toBe('B, A');
     expect(formatCreditDateRange(summary)).toBe('2023-12-30 - 2024-01-05');
     expect(formatCreditDateRange({ date_min: '2024-01-01', date_max: '2024-01-01' })).toBe('2024-01-01');
     expect(formatCreditDateRange({ date_min: null, date_max: null })).toBeNull();
-    // The editable legacy line joins with "; " so the splitter reads two people back.
-    expect(lineSurveyorText(line)).toBe('B; A');
     expect(lineFirstDate(line)).toBe('2023-12-30');
     expect(lineFirstDate({ shots: [] })).toBe('');
   });

@@ -59,7 +59,8 @@ pub struct HistoryCut {
 pub struct ValidatedProject<'a>(&'a Project);
 
 impl<'a> ValidatedProject<'a> {
-    /// Validate `project` once and return a proof token for [`encode_validated`].
+    /// Validate `project` once and return a proof token for
+    /// [`encode_validated_with_layout`].
     pub fn validate(project: &'a Project) -> Result<Self, Vec<Violation>> {
         let violations = project.validate();
         if violations.is_empty() {
@@ -112,17 +113,7 @@ pub fn encode_with_report(
     encode_validated_with_report(validated, extras, mode)
 }
 
-/// Encode an already-validated project without running [`Project::validate`] a
-/// second time.
-pub fn encode_validated(
-    validated: ValidatedProject<'_>,
-    extras: &Extras,
-    mode: Mode,
-) -> Result<Vec<u8>, EncodeError> {
-    encode_validated_with_report(validated, extras, mode).map(|(bytes, _)| bytes)
-}
-
-/// [`encode_validated`], also returning the byte-span [`EncodedLayout`] so the
+/// Encode a validated project, returning the byte-span [`EncodedLayout`] so the
 /// caller can cache the written bytes for zero-copy local rewrites.
 pub fn encode_validated_with_layout(
     validated: ValidatedProject<'_>,
@@ -222,7 +213,7 @@ pub fn encode_validated_with_layout(
     Ok((out, report, layout))
 }
 
-/// [`encode_validated`], also reporting what was left out.
+/// Encode a validated project, reporting what was left out.
 pub fn encode_validated_with_report(
     validated: ValidatedProject<'_>,
     extras: &Extras,

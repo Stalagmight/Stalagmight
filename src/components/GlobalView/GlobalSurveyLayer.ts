@@ -2,7 +2,7 @@ import type { Map as MaplibreMap } from 'maplibre-gl';
 import type * as maplibregl from 'maplibre-gl';
 import { GlobalCustomController } from './customRender/globalController';
 import { onStyleRestored } from '../Map/surveyLayer/customRender/styleRestore';
-import { generateSystemColor, type SystemGeometry } from './systemColor';
+import type { SystemGeometry } from './systemColor';
 import { getMapThemeColors, type MapThemeColors } from '../../utils/themeColors';
 import { watchDevicePixelRatio } from '../../utils/dprWatcher';
 import { attachLongPressTouch } from '../../utils/longPressTouch';
@@ -67,9 +67,7 @@ export default class GlobalSurveyLayer {
   private hoveredSystemId: string | null = null;
   private selectedSystemIds: Set<string> = new Set();
 
-  // Per-system colors, kept so getSystemColor / hasData work; the custom
-  // renderer resolves its own colors from generateSystemColor.
-  private systemColors: Map<string, string> = new Map();
+  private hasSystems = false;
 
   // We keep no copy of the input systems here: globalViewStore.geometryData
   // remains the single retained copy of inputs, and the custom renderer holds the
@@ -278,27 +276,12 @@ export default class GlobalSurveyLayer {
    * which draws every system and owns interaction hit-testing.
    */
   update(systems: SystemGeometry[]): void {
-    // Rebuild the per-system color map (kept for getSystemColor / hasData); the
-    // custom renderer resolves its own colors from generateSystemColor.
-    this.systemColors.clear();
-    for (const system of systems) {
-      this.systemColors.set(system.metadata.file_path, generateSystemColor(system.metadata.file_path));
-    }
-
+    this.hasSystems = systems.length > 0;
     this.tooltipContent = null;
     this.customRender?.sync(systems);
     // Re-resolve hover against the freshly rebuilt system-index map (selection is
     // baked into the rebuilt buffers by sync()).
     this.customRender?.setHover(this.hoveredSystemId);
-  }
-
-  /**
-   * Set the selected system for highlighting (single selection).
-   * For backwards compatibility - calls setSelectedSystems internally.
-   */
-  setSelectedSystem(filePath: string | null): void {
-    const newSet = filePath ? new Set([filePath]) : new Set<string>();
-    this.setSelectedSystems(newSet);
   }
 
   /**
@@ -352,17 +335,10 @@ export default class GlobalSurveyLayer {
   }
 
   /**
-   * Get the color assigned to a system.
-   */
-  getSystemColor(filePath: string): string {
-    return this.systemColors.get(filePath) ?? generateSystemColor(filePath);
-  }
-
-  /**
    * Check if the layer has any data loaded.
    */
   hasData(): boolean {
-    return this.systemColors.size > 0;
+    return this.hasSystems;
   }
 
   /**

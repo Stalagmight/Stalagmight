@@ -663,7 +663,7 @@ fn entrances(p: &Project, line: LineId) -> Vec<(usize, bool)> {
                 .iter()
                 .position(|&s| s == p.datums[i].station)
                 .unwrap();
-            (index, p.datum_entrance(i).unwrap())
+            (index, p.datum_entrances()[i].unwrap())
         })
         .collect()
 }
@@ -730,12 +730,12 @@ fn a_fix_on_a_junction_follows_its_via_line_for_the_default() {
     let junction = at(&p, a, 3);
     let b = branch(&mut p, junction, run(90.0, 2, 10.0));
     let via_a = fix(&mut p, a, 3, None);
-    assert_eq!(p.datum_entrance(via_a), Some(false));
+    assert_eq!(p.datum_entrances()[via_a], Some(false));
     p.datums[via_a].via = Some(b);
-    assert_eq!(p.datum_entrance(via_a), Some(true));
+    assert_eq!(p.datum_entrances()[via_a], Some(true));
     p.datums[via_a].via = None;
     assert_eq!(
-        p.datum_entrance(via_a),
+        p.datum_entrances()[via_a],
         Some(false),
         "no via: the first line, A"
     );

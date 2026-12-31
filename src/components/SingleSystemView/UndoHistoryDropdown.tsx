@@ -83,22 +83,6 @@ interface UndoHistoryDropdownProps {
   /** Tighten the trigger's padding at the toolbar's final condensation stage. */
   compact?: boolean;
   /**
-   * [#303] Let HOVER (and ArrowDown) open the panel even while `disabled` - the case being
-   * an empty undo stack on a linked project, where the panel's only content is the Unwind
-   * entry that continues the walk past the commit boundary.
-   *
-   * The BUTTON stays inert either way: Undo / Ctrl+Z on an empty stack must keep doing
-   * nothing, and the Unwind is deliberately reachable only through its own entry plus a
-   * confirmation. This opens the panel; it never performs anything. Together with a held
-   * write lock it also drops the DOM `disabled` attribute, so the trigger keeps a tab stop
-   * - without one the entry had no keyboard route at all - and `handleButtonClick` holds
-   * the "performs nothing" line.
-   *
-   * The toolbar passes it for the undo trigger unless something else (placement mode)
-   * is the reason for `disabled` - that reason must still suppress the panel.
-   */
-  hoverableWhenEmpty?: boolean;
-  /**
    * Why the button is `disabled`, when a read-only file turned it off (demo
    * finding V-5): the button is then `aria-disabled` instead, shows the reason
    * in `DisabledReason` on hover, as the menu rows do, and a click shows it as
@@ -681,8 +665,6 @@ export default function UndoHistoryDropdown({
 
   // Open dropdown with delay
   const openDropdown = useCallback(() => {
-    // [#303] `hoverableWhenEmpty` is the one waiver: an empty undo stack disables the
-
     if (disabledRef.current) return;
 
     // Clear any pending leave timeout
@@ -884,13 +866,10 @@ export default function UndoHistoryDropdown({
     }
 
     // Arrow Down opens dropdown and focuses first item.
-    // [#303] `hoverableWhenEmpty` lets it through while `disabled` too - that is the state
-
-    // entry landed. The button still performs nothing; this only opens the panel.
     if (
       event.key === 'ArrowDown' &&
       !isOpen &&
-      (!disabledRef.current)
+      !disabledRef.current
     ) {
       event.preventDefault();
       // Fetch stack and open

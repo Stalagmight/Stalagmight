@@ -11,8 +11,7 @@
  * `RELOAD_RESOLVED_GEOMETRY`). On the station-graph model both families are
  * EMPTY: a v2 save never heals and a v2 load is pure, so anything a save or a
  * reload changes fails the run. The attribution seam is kept, with
- * `isNumericMove` and `maxNumericDelta`, for a family that is narrowed by SHAPE
- * rather than by magnitude.
+ * `maxNumericDelta`, for a family that is added later.
  *
  * ## No known-bug classifiers live here any more
  *
@@ -65,8 +64,8 @@ export interface KnownAsymmetry {
    * "the save filled in an anchor that was null" from "an anchor the app had
    * was LOST", nor "a reload re-solved an offset" from "an offset entry
    * appeared or vanished" - and in each pair only the first is the documented,
-   * intended behaviour. `isNumericMove` and the per-rule `accepts` below are
-   * what draw that line; a difference on an attributable path that fails them
+   * intended behaviour. The per-rule `accepts` below draws
+   * that line; a difference on an attributable path that fails them
    * is not attributed, and still fails the run.
    */
   accepts?(diff: SnapshotDiff): boolean;
@@ -370,19 +369,6 @@ function numbersIn(text: string): number[] {
     return out;
   }
   return [];
-}
-
-/**
- * Is this diff a number (or a tuple of numbers) MOVING to another one?
- *
- * The re-derived-geometry families are about a value being recomputed. A path
- * in one of them that appears, disappears, or changes type is a structural
- * change wearing a geometry path, and must not be absorbed as a re-solve.
- */
-export function isNumericMove(diff: SnapshotDiff): boolean {
-  const before = numbersIn(diff.expected);
-  const after = numbersIn(diff.actual);
-  return before.length > 0 && before.length === after.length;
 }
 
 /**

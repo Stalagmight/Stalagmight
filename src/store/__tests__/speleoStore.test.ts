@@ -47,9 +47,6 @@ const status = (o: Partial<SpeleoLinkStatus> = {}): SpeleoLinkStatus => ({
   remote_state: 'up_to_date',
   access_denied: false,
   server_error: null,
-  // [#303] The hybrid undo stack's policy pair: Full, from the global default.
-  undo_mode: 'full',
-
   project_id: null,
   ...o,
 });
@@ -586,7 +583,6 @@ describe('speleoStore', () => {
         hasUnpushedEdits: false,
         unwound: false,
 
-        undoMode: 'full',
         remoteState: 'up_to_date',
         noAccess: false,
         serverError: null,
@@ -1321,7 +1317,6 @@ describe('speleoStore', () => {
           hasUnpushedEdits: true,
           unwound: false,
 
-          undoMode: 'full',
           remoteState: 'unknown',
           noAccess: false,
           serverError: null,

@@ -476,18 +476,6 @@ fn split_refuses_a_taken_or_empty_half_name_like_a_rename() {
         refusal("Main", "Main\u{202E}"),
         "A line name cannot contain control or invisible formatting characters (U+202E)"
     );
-    // The preview refuses exactly what the split would.
-    assert_eq!(
-        state
-            .split_line_preview(
-                main,
-                SplitAt::Station { station_index: 2 },
-                &split_options("Main", "Side"),
-            )
-            .err()
-            .as_deref(),
-        Some("A line named \"Side\" already exists")
-    );
     assert_eq!(project(&state).lines().len(), 2, "nothing changed");
     // The line's own name is no collision: it is the line being replaced.
     let (_, second) = split(&state, main, 2, " Main ", "Main B");

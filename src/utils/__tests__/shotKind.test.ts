@@ -3,7 +3,6 @@ import type { ShotKind } from '../../types/ipc/ShotKind';
 import {
   SHOT_KIND_CYCLE,
   countsTowardLength,
-  isVirtualShotKind,
   nextShotKind,
   shotKindGlyph,
   surveyedLength,
@@ -43,11 +42,6 @@ describe('shot kind cycle (#27)', () => {
     expect(shotKindGlyph('Reference')).toBe('R');
   });
 
-  it('treats both virtual kinds as virtual', () => {
-    expect(isVirtualShotKind('Normal')).toBe(false);
-    expect(isVirtualShotKind('Jump')).toBe(true);
-    expect(isVirtualShotKind('Reference')).toBe(true);
-  });
 });
 
 describe('shot kind binary flag encoding (#27)', () => {

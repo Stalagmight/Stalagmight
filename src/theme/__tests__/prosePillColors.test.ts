@@ -23,7 +23,8 @@ import { describe, expect, it } from 'vitest';
 import { yieldBetweenTests } from '../../test/yieldBetweenTests';
 import { themeTokens } from '../tokens';
 import { CSS_COLOR_NAMES, hexOfOklch, oklchOfHex } from '../cssColor';
-import { COMMENT_PALETTE, LIGHT_LINE_COLORS, LINE_COLORS, contrastRatio } from '../../utils/colors';
+import { COMMENT_PALETTE, LIGHT_LINE_COLORS, LINE_COLORS } from '../../utils/colors';
+import { contrastRatio } from '../../test/contrastRatio';
 import {
   HOME_DOT_MIN,
   PILL_DOT_MIN,

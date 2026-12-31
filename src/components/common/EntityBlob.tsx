@@ -210,4 +210,3 @@ export function StationBlob({
   );
 }
 
-export default EntityBlob;

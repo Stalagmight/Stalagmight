@@ -151,8 +151,9 @@ fn a_merge_keeps_the_dialogs_station_and_answers_its_collisions() {
         .iter()
         .find(|s| s.station_ref == slot(a, 2))
         .unwrap();
-    assert_eq!(at.shown_id(), b0);
-    assert!(at.is_foreign());
+    let shown = at.shown.as_ref().unwrap();
+    assert_eq!(shown.id, b0);
+    assert!(shown.foreign);
     assert_eq!(at.archived.as_ref().map(Vec::len), Some(1));
 }
 

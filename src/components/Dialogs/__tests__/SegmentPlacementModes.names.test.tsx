@@ -10,7 +10,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import '../../../i18n';
 import { SegmentPlacementModes, type SegmentPlacementModesProps } from '../SegmentPlacementModes';
 import { useProjectStore } from '../../../store/projectStore';
-import { convertToEditableShots } from '../../../hooks/useImportState';
+import { convertToEditableShots } from '../../../utils/dmpImportShots';
 import type { CrossLineSuggestion, DmpShot } from '../../../types/commands';
 import type { DmpSection } from '../../../types/ipc/DmpSection';
 import type { Line } from '../../../types/project';

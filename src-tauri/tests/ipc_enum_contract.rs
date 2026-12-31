@@ -42,9 +42,9 @@ use stalagmight_lib::models::placement_suggest::{
 use stalagmight_lib::models::{
     ClosureEndWire, ClosureStrategy, CombineJoinKind, CombinePick, CombineRemovedKind,
     CombineRenameReason, CombineReplacedKind, CorrectionSource, CreditTargets, CylRole, DatumRole,
-    ImportPlacement, KeepRefusalReason, KeptMovesReason, LineEnd, NorthReference, PlanMode,
-    ProsePart, RangeDeleteKind, ShotKind, SplitAt, SplitSide, SurfaceEstimate, SurveyDirection,
-    TankMaterial, TornTieKind, TornTieReason, UndoMode,
+    ImportPlacement, KeepRefusalReason, KeptMovesReason, LineEnd, NorthReference, ProsePart,
+    RangeDeleteKind, ShotKind, SplitAt, SurfaceEstimate, SurveyDirection, TankMaterial,
+    TornTieKind, TornTieReason, UndoMode,
 };
 use stalagmight_lib::parsers::dmp::{DmpDirection, DmpShotType};
 use stalagmight_lib::parsers::tml::{TmlRootPlacement, TmlShotType, TmlUnit};
@@ -222,7 +222,6 @@ fn checked() -> Vec<Check> {
         NorthReference,
         OverlapMode,
         Permission,
-        PlanMode,
         ProsePart,
         PushResult,
         RangeDeleteKind,
@@ -235,7 +234,6 @@ fn checked() -> Vec<Check> {
         SpeleoDbAction,
         SpeleoReadOnlyOpen,
         SplitAt,
-        SplitSide,
         StartEditingResult,
         SuggestionConfidence,
         SurfaceEstimate,

@@ -9,9 +9,6 @@ import en from '../locales/en.json';
  */
 const NAME = 'Local settings';
 
-/** Names the project's settings on the SpeleoDB server, not this dialog (nothing draws it today). */
-const OTHER_PLACES = ['speleodb.projectDialog.open'];
-
 function strings(node: unknown, path: string): [string, string][] {
   if (typeof node === 'string') return [[path, node]];
   if (typeof node !== 'object' || node === null) return [];
@@ -30,7 +27,7 @@ describe('the Local settings dialog has one name', () => {
   );
 
   it('no string calls it "Project Settings"', () => {
-    const stale = strings(en, '').filter(([key, text]) => /project settings/i.test(text) && !OTHER_PLACES.includes(key));
+    const stale = strings(en, '').filter(([, text]) => /project settings/i.test(text));
     expect(stale).toEqual([]);
   });
 });

@@ -8,15 +8,10 @@
       "dismiss": "Dismiss notification: {{message}}"
     },
     "actions": {
-      "add": "Add",
-      "apply": "Apply",
       "back": "Back",
       "cancel": "Cancel",
-      "clear": "Clear",
       "close": "Close",
-      "confirm": "Confirm",
       "continue": "Continue",
-      "copy": "Copy",
       "delete": "Delete",
       "dismiss": "Dismiss",
       "done": "Done",
@@ -25,27 +20,14 @@
       "help": "Help",
       "import": "Import",
       "next": "Next",
-      "open": "Open",
-      "remove": "Remove",
       "reset": "Reset",
       "retry": "Retry",
       "save": "Save",
-      "select": "Select",
-      "show": "Show",
-      "submit": "Submit",
-      "update": "Update",
       "undo": "Undo",
       "redo": "Redo"
     },
     "labels": {
-      "date": "Date",
-      "depth": "Depth",
-      "description": "Description",
-      "location": "Location",
-      "name": "Name",
-      "notes": "Notes",
-      "status": "Status",
-      "section": "Line"
+      "name": "Name"
     },
     "list": {
       "two": "{{first}} and {{last}}",
@@ -53,8 +35,6 @@
       "more": "{{head}} and {{count}} more"
     },
     "states": {
-      "disabled": "Disabled",
-      "enabled": "Enabled",
       "loading": "Loading",
       "none": "None",
       "unknown": "Unknown"
@@ -251,7 +231,6 @@
       "title": "Appearance",
       "theme": {
         "title": "Theme",
-        "label": "Application theme",
         "mode": "Theme mode",
         "help": "Choose how Stalagmight looks",
         "aria": "Application theme",
@@ -267,49 +246,38 @@
           "description": "This theme will be active when your system is set to \"dark mode\""
         },
         "caveCard": {
-          "title": "Cave",
-          "description": "Brand-inspired dark theme with warm cave-earth tones"
+          "title": "Cave"
         },
         "draculaCard": {
-          "title": "Dracula",
-          "description": "Popular dark theme with purple accents"
+          "title": "Dracula"
         },
         "oneDarkCard": {
-          "title": "One Dark",
-          "description": "Atom-inspired dark theme with blue accents"
+          "title": "One Dark"
         },
         "solarizedLightCard": {
-          "title": "Solarized Light",
-          "description": "Warm light theme with precise color relationships"
+          "title": "Solarized Light"
         },
         "catppuccinLatteCard": {
-          "title": "Catppuccin Latte",
-          "description": "Pastel light theme with blue accents"
+          "title": "Catppuccin Latte"
         },
         "nordCard": {
-          "title": "Nord",
-          "description": "Arctic dark theme with cool blue tones"
+          "title": "Nord"
         },
         "catppuccinMochaCard": {
-          "title": "Catppuccin Mocha",
-          "description": "Pastel dark theme with blue accents"
+          "title": "Catppuccin Mocha"
         },
         "kaleidoEinkCard": {
-          "title": "Kaleido E-Ink",
-          "description": "High-contrast theme for color e-ink displays"
+          "title": "Kaleido E-Ink"
         },
         "options": {
           "dark": {
-            "label": "Dark",
-            "description": "Dark backgrounds with light text, optimized for low-light environments"
+            "label": "Dark"
           },
           "light": {
-            "label": "Light",
-            "description": "Light backgrounds with dark text, optimized for bright environments"
+            "label": "Light"
           },
           "auto": {
-            "label": "Auto",
-            "description": "Follows your operating system appearance preference"
+            "label": "Auto"
           }
         }
       }
@@ -447,9 +415,6 @@
           "help": "Latitude, longitude (0-6)",
           "aria": "GPS decimal precision"
         }
-      },
-      "validation": {
-        "decimalPrecision": "Decimal precision must be between 0 and 6"
       }
     },
     "display": {
@@ -720,13 +685,6 @@
           "label": "Base depth sigma",
           "help": "Baseline standard deviation for depth change (meters)",
           "aria": "Base depth sigma in meters"
-        },
-        "sequentialDistribution": {
-          "label": "Sequential distribution",
-          "help": "Default distribution used when running sequential closure",
-          "aria": "Sequential distribution method",
-          "proportional": "Proportional by length",
-          "equal": "Equal distribution"
         }
       },
       "placementSuggestion": {
@@ -1099,7 +1057,6 @@
           "aria": "Satellite imagery provider"
         },
         "providerUnavailable": "{{provider}} (unavailable)",
-        "providerIncomplete": "{{provider}} cannot be used yet: {{reason}}",
         "enabled": {
           "label": "Enable satellite",
           "help": "Show satellite imagery by default",
@@ -1631,7 +1588,6 @@
       "confirm": "Confirm",
       "skip": "Skip",
       "noSuggestions": "No more automatic connections found.",
-      "handoffMessage": "{{count}} lines will be configured manually.",
       "placing_one": "Placing {{count}} line...",
       "placing_other": "Placing {{count}} lines...",
       "allPlaced": "All lines placed!",
@@ -1667,22 +1623,17 @@
       "manualPlacing": {
         "segmentHeader": "Segment {{current}} of {{total}}",
         "sections": "Lines",
-        "selectAnchor": "Click a station in the preview to set the anchor point",
         "placementMode": "Placement method",
         "suggestion": "Suggested connection",
-        "zeroDatum": "Zero Datum (GPS)",
         "fromExisting": "From existing station",
         "manual": "Manual placement",
         "placeOnMap": "Place on map",
         "placeSegment": "Place segment",
         "skip": "Skip (place later)",
-        "gpsLat": "Latitude",
-        "gpsLng": "Longitude",
         "importStation": "Import station",
         "section": "Line",
         "station": "Station",
         "stationNamed": "Station {{name}}",
-        "targetSection": "Target line",
         "targetStation": "Target station",
         "noSections": "No existing lines available",
         "doNotPlace": "Do not place",
@@ -2300,19 +2251,10 @@
     "processing": "Processing...",
     "singleAction": "Single action"
   },
-  "status": {
-    "saved": "Project saved",
-    "saving": "Saving..."
-  },
   "dataTable": {
     "title": "Data table",
-    "toggle": {
-      "collapse": "Collapse data table",
-      "expand": "Expand data table"
-    },
     "columns": {
       "warningsShort": "!",
-      "idShort": "ID",
       "length": "Len ({{unit}})",
       "azimuthShort": "Az",
       "azimuthInShort": "Az In",
@@ -2356,7 +2298,6 @@
     },
     "viewShots": "Shots",
     "viewStations": "Stations",
-    "empty": "No shots in this line.",
     "stationsEmpty": "No stations in this line.",
     "frozen": "Geometry locked - part of adjusted network",
     "viewSaveFailed": "Could not save the table layout. Your column widths and visibility may not be restored next time.",
@@ -2387,7 +2328,6 @@
       "negativeLrud": "Passage dimension cannot be negative"
     },
     "selectSection": "Select a line to view shots.",
-    "selectSectionPill": "Select this line on the map",
     "sectionMenu": "Choose line",
     "rawTableMenu": "Choose a part of the saved file",
     "removeDraft_one": "Remove draft row",
@@ -2396,10 +2336,7 @@
     "shotNoun_other": "shots",
     "stationNoun_one": "station",
     "stationNoun_other": "stations",
-    "shotCount": "{{countFormatted}} shots",
-    "stationCount": "{{countFormatted}} stations",
     "stationColumns": {
-      "index": "Stn",
       "name": "Name",
       "homeQualifier": "({{line}})",
       "loopEndQualifier": "(loop end)",
@@ -2551,7 +2488,6 @@
     },
     "addLine": "+ Add line",
     "scrollBar": "Scroll the columns sideways",
-    "title": "Data",
     "rowNoun_one": "row",
     "rowNoun_other": "rows",
     "columns": {
@@ -2628,18 +2564,15 @@
     },
     "rowType": {
       "station": "Station",
-      "shot": "Shot",
-      "line": "Line"
+      "shot": "Shot"
     },
     "links": {
       "zeroDatum": "Zero datum",
       "sharedWith": "Shared with {{name}}",
       "closesTo": "Closes to {{name}}",
-      "joins": "Joins {{name}}",
       "mergeTitle": "The same station, on {{name}} too. Its name and comment are the same on every line. Click to go to it on {{name}}.",
       "closureTitle": "Loop closure to {{name}} - click to go there",
       "continuesFromTitle": "This line starts at {{name}} - click to go there",
-      "joinsTitle": "This line ends at {{name}} - click to go there",
       "misclosureTitle": "Misclosure {{distance}} m, {{percent}} % of the loop",
       "zeroDatumTitle": "Zero datum: the survey's fixed GPS anchor",
       "moreAria_one": "{{count}} more link",
@@ -2663,7 +2596,6 @@
       "editedMisplaced": "The edited row keeps its place until you reapply the sort."
     },
     "hover": {
-      "line": "Line",
       "station": "Station",
       "shot": "Shot",
       "belongsTo": "Belongs to",
@@ -2683,9 +2615,6 @@
       "issueLevelNone": "None",
       "issueLevelWarning": "Warning",
       "issueLevelError": "Error",
-      "measurements": "Length {{length}} m · Az {{azimuth}} · Depth {{depthIn}} → {{depthOut}}",
-      "inclination": "Inclination {{value}}",
-      "lrud": "LRUD {{left}} / {{right}} / {{up}} / {{down}}",
       "warnings": "Warnings",
       "ignored": "ignored",
       "frozen": "Frozen",
@@ -2741,7 +2670,6 @@
       "saving": "saving",
       "required": "req",
       "rowTitle": "{{name}}: not saved yet",
-      "columnShown": "Shown while a new shot needs it",
       "surveyOrder": "Back to survey order to add the shot.",
       "lost": "The new shot was discarded: the shots beside it are gone.",
       "aboveFirst": "Save the new shot above it first.",
@@ -2784,7 +2712,6 @@
     },
     "readOnly": {
       "closure": "Closures Computed View - read-only.",
-      "speleo": "Read-only",
       "generic": "This view is read-only."
     },
     "empty": {
@@ -2947,8 +2874,6 @@
       "descending": "Sort by {{column}}, descending",
       "clear": "Clear sort by {{column}}"
     },
-    "rowNoun_one": "row",
-    "rowNoun_other": "rows",
     "columnNoun_one": "column",
     "columnNoun_other": "columns",
     "editCellAria": "Edit {{column}} row {{row}}",
@@ -2983,7 +2908,6 @@
       "openReplace": "Replace...",
       "closeReplace": "Hide replace",
       "options": "Search options",
-      "scopeBadge": "Searching hidden rows or columns too",
       "rowsHeading": "Rows",
       "rowsVisible": "Only rows the filters show",
       "rowsAll": "All rows - temporarily show hidden matches",
@@ -3479,8 +3403,7 @@
       "color": "Color",
       "mapElements": "Map elements",
       "overlays": "Overlays",
-      "commentsLabels": "Comments & Labels",
-      "developer": "Developer"
+      "commentsLabels": "Comments & Labels"
     },
     "items": {
       "section": "Line",
@@ -3500,8 +3423,7 @@
       "satellite": "Satellite",
       "depthGradient": "Depth",
       "distanceGradient": "Distance",
-      "issueSeverity": "Survey Issues",
-      "devStats": "Dev stats"
+      "issueSeverity": "Survey Issues"
     },
     "warningsVisit": {
       "note": "Survey Issues and Errors are on while the Warnings tab is open. Changes here last until you leave the tab.",
@@ -3525,8 +3447,7 @@
       "satellite": "Show satellite imagery",
       "depthGradient": "Color by depth",
       "distanceGradient": "Color by along-cave distance from the entrance (click a station to re-root)",
-      "issueSeverity": "Color shots and stations by how far their readings disagree: green agrees, yellow is at a warning threshold, red is an error or 3x the threshold",
-      "devStats": "Show developer stats overlay"
+      "issueSeverity": "Color shots and stations by how far their readings disagree: green agrees, yellow is at a warning threshold, red is an error or 3x the threshold"
     }
   },
   "globalView": {
@@ -3551,8 +3472,7 @@
     "speleoRefresh": {
       "label": "Refresh SpeleoDB",
       "loading": "Refreshing projects...",
-      "title": "Refresh SpeleoDB projects",
-      "aria": "Refresh SpeleoDB projects"
+      "title": "Refresh SpeleoDB projects"
     },
     "tabs": {
       "map": "Map",
@@ -3663,8 +3583,6 @@
       "errorLoading": "Error loading {{name}}",
       "fitAll": "Fit all",
       "fitAllTitle": "Fit all systems",
-      "reducedDetail": "Reduced detail",
-      "reducedDetailTitle": "Reduced detail for performance",
       "systemCount": "Systems: {{countFormatted}}"
     },
     "metadata": {
@@ -3696,8 +3614,7 @@
         "editAria": "Rename {{name}}",
         "inputAria": "Project name",
         "save": "Save name",
-        "cancel": "Cancel rename",
-        "failed": "Failed to rename project"
+        "cancel": "Cancel rename"
       },
       "renameConflict": {
         "changed": "Another program changed this project file while renaming it. Nothing was changed - try again.",
@@ -4264,12 +4181,9 @@
       "color": "Change line color",
       "colorReadOnly": "This view is read-only, so the line color cannot be changed.",
       "colorReadOnlyProject": "This project is open read-only, so the line color cannot be changed.",
-      "delete": "Delete line",
       "focus": "Focus this line",
       "zoom": "Click to select, Shift+click to select up to here, Ctrl+click to add or remove · Double-click to zoom to this line"
     },
-    "ariaList": "Lines list",
-    "confirmDelete": "Delete this line?",
     "empty": {
       "action": "Add line",
       "message": "No lines yet."
@@ -4362,32 +4276,17 @@
     "unassignedHint": "The lines in no section. Drag a line here to take it out of its section · Shift+click to select up to here, Ctrl+click to add or remove its lines"
   },
   "shotTable": {
-    "actions": {
-      "delete": "Delete shot"
-    },
-    "add": "Add shot",
-    "azimuthTitle": "In: {{inValue}} / Out: {{outValue}}",
     "columns": {
       "azimuth": "Az",
       "comment": "Comment",
       "depthIn": "Depth In",
       "depthOut": "Depth Out",
       "downShort": "D",
-      "idShort": "ID",
       "leftShort": "L",
       "length": "Len",
       "rightShort": "R",
-      "upShort": "U",
-      "warnings": "Warnings"
+      "upShort": "U"
     },
-    "contextMenu": {
-      "delete": "Delete",
-      "insertAfter": "Insert after",
-      "insertBefore": "Insert before"
-    },
-    "empty": "No shots.",
-    "emptyWithAction": "No shots yet. Click Add to create one.",
-    "header": "{{countFormatted}} shots",
     "warnings": {
       "azimuthDiff": "Azimuth in/out differs by more than {{threshold}}.",
       "error": "Error",
@@ -4423,7 +4322,6 @@
       "unpin": "Unpin (hover mode)"
     },
     "status": {
-      "depthRange": "Depth range: {{min}} - {{max}}",
       "summary": "Lines: {{sections}} | Shots: {{shots}} | Length: {{length}}",
       "focusedSection": "Focused: {{name}}",
       "saved": "Saved",
@@ -4528,7 +4426,6 @@
       "advancedCancel": "Cancel"
     },
     "tanks": {
-      "label": "Tanks",
       "bar": "bar",
       "psi": "psi",
       "removeAria": "Remove {{tank}}",
@@ -4620,8 +4517,6 @@
     "dpv": {
       "title": "DPV",
       "enabled": {
-        "label": "DPV",
-        "help": "A rig is a primary scooter plus a mandatory backup - a scootered dive with no backup is not planned at all. Off (default): no scooter, penetration is limited by gas alone.",
         "aria": "Enable a DPV for route planning"
       },
       "primarySpeed": {
@@ -4729,9 +4624,6 @@
   },
   "toolbar": {
     "groupAria": "{{group}} tools",
-    "gasPlan": {
-      "tooltip": "Gas & route planning"
-    },
     "groups": {
       "move": "Move",
       "comment": "Comment",
@@ -4899,9 +4791,7 @@
         "fitTitle": "Fit to View",
         "fitDescription": "Use Fit to View to frame the full survey quickly.",
         "zoomTitle": "Zoom Controls",
-        "zoomDescription": "Use + and - controls to adjust zoom level.",
         "scaleTitle": "Scale Bar",
-        "scaleDescription": "Use the scale bar to estimate map distances at current zoom.",
         "contextTitle": "Context Menu",
         "contextDescription": "Right-click to open a context menu with additional options.",
         "rightClick": "Right click"
@@ -4956,52 +4846,6 @@
     "map": {
       "readOnlyBadge": "SpeleoDB · read-only"
     },
-    "serverError": {
-      "title": "SpeleoDB error",
-      "fallback": "SpeleoDB returned an unexpected error while checking this project."
-    },
-    "menu": {
-      "title": "SpeleoDB",
-      "lock": "Resume editing",
-      "unlock": "Release editing lock",
-      "push": "Upload changes",
-      "refresh": "Refresh from SpeleoDB",
-      "discardChanges": "Discard changes…"
-    },
-    "close": {
-      "title": "Close SpeleoDB project",
-      "message": "You still hold the SpeleoDB write lock. Release it so others can edit?",
-      "dirtyMessage": "You have unpushed changes and still hold the SpeleoDB write lock. Push your changes and release it before closing?",
-      "release": "Release & close",
-      "pushRelease": "Push, release & close",
-      "unwoundMessage": "This copy is at an older version of the survey - you stepped back through its history and have not changed anything. Uploading it would record that older survey over the newer one for everyone.",
-      "pushOlderVersion": "Push this older version…",
-      "saveLocally": "Save changes locally before closing",
-      "savedLocallyNote": "Your changes are saved locally - they just haven't been uploaded to SpeleoDB yet.",
-      "messageNoLock": "You have changes that have not been uploaded to SpeleoDB, and you no longer hold the write lock - so they cannot be uploaded right now. They stay on this computer and will still be here next time you open the project.",
-      "closeAnyway": "Close anyway",
-      "thenOpen": "Once this project is closed, the project you chose opens.",
-      "thenNew": "Once this project is closed, the new-project dialog opens.",
-      "releaseWithoutUpload": "Release & close without uploading"
-    },
-    "quit": {
-      "title": "Quit with changes not on SpeleoDB",
-      "message": "You still hold the SpeleoDB write lock, and you have changes that have not been uploaded to SpeleoDB yet.",
-      "messageNoLock": "You have changes that have not been uploaded to SpeleoDB, and you no longer hold the write lock - so they cannot be uploaded right now. They stay on this computer and will still be here next time you open the project.",
-      "unwoundMessage": "This copy is at an older version of the survey - you stepped back through its history and have not changed anything. Uploading it would record that older survey over the newer one for everyone.",
-      "quitAnyway": "Quit anyway",
-      "saveLocally": "Save changes locally before quitting",
-      "savedLocallyNote": "Your changes are saved locally - they just haven't been uploaded to SpeleoDB yet.",
-      "pushRelease": "Push, release & quit",
-      "pushOlderVersion": "Push this older version…",
-      "discardRelease": "Discard & release the write lock",
-      "discardWarning": "Releasing the write lock without uploading leaves your changes on this computer only, and lets anyone else start editing from the older version on SpeleoDB. Quit anyway?",
-      "discardWarningUnwound": "Releasing the write lock lets anyone else start editing straight away. Nothing of yours is lost - this copy is an older version you stepped back to, not work you made. Quit anyway?",
-      "discardConfirm": "Yes, release & quit",
-      "releaseWithoutUploadHint": "Your changes can stay on this computer. Leaving without uploading releases the lock so others can edit the server version.",
-      "releaseWithoutUploadHintUnwound": "Leaving without uploading releases the lock. The newer survey on SpeleoDB stays unchanged, and this older copy stays on this computer.",
-      "releaseWithoutUpload": "Release & quit without uploading"
-    },
     "divergence": {
       "title": "Resolve SpeleoDB conflict",
       "description": "Your local changes and the version on SpeleoDB have diverged. Choose how to resolve it.",
@@ -5035,13 +4879,9 @@
       "loginFailed": "Could not connect to SpeleoDB",
       "openFailed": "Unable to open the project",
       "listFailed": "Could not load projects",
-      "openBlockedUnpushed": "Hand the open project back to SpeleoDB first - it still has work that has not been uploaded, and opening {{name}} would close it and leave that work only on this computer.",
-      "openBlockedUnsaved": "Save or discard the changes in the open project first - opening {{name}} would close it and lose them.",
-      "saveFailedTitle": "Save Failed",
-      "saveFailedMessage": "Failed to save project"
+      "openBlockedUnsaved": "Save or discard the changes in the open project first - opening {{name}} would close it and lose them."
     },
     "revisions": {
-      "title": "Revision history",
       "loading": "Loading revisions…",
       "empty": "This project has no revisions yet.",
       "failed": "Could not load the revision history",
@@ -5101,18 +4941,7 @@
       "failedTitle": "Could not get the latest version",
       "failedMessage": "The local copy was left as it was."
     },
-    "undoMode": {
-      "title": "Undo history in SpeleoDB",
-      "description": "Whether this project's edit history is stored with each revision, so undo can continue past a commit. It is a project setting: it travels with the file, so it applies to everyone who edits this project once pushed.",
-      "full": "Full undo history",
-      "fullHint": "Each revision stores the operations that produced it, so undo reaches back through the project's whole history.",
-      "disabled": "No undo history",
-      "disabledHint": "Undo works locally but is stripped before every push. For very large projects, where storing whole-survey snapshots in each revision is not worth the repository growth.",
-      "lockRequired": "Start editing to change this - it is stored in the project file and applies to everyone once pushed.",
-      "failed": "Could not change the undo-history setting."
-    },
     "revert": {
-      "awaitingChoice": "Revision {{sha}} holds more than one openable file, so the write lock was handed back while you choose. Nothing was changed. Pick a file and the revert runs again from the start.",
       "action": "Revert",
       "title": "Revert to revision {{sha}}",
       "body": "This takes the write lock on \"{{name}}\", replaces the working copy with revision {{sha}}, uploads it as a new revision, and releases the write lock again.",
@@ -5149,14 +4978,12 @@
       "someone": "someone else",
       "toasts": {
         "editing": "You now hold the write lock - editing enabled.",
-        "lockedBy": "Could not take the write lock right now - the project is being edited by {{email}}. Please try again later.",
         "upToDate": "Already up to date.",
         "released": "Changes uploaded and the write lock released.",
         "releasedNothingToUpload": "Write lock released. Nothing to upload.",
         "pushed": "Changes pushed to SpeleoDB.",
         "pushedWithoutHistory": "Changes pushed without undo history: the project is over the SpeleoDB size limit.",
         "releasedWithoutHistory": "Changes uploaded without undo history (the project is over the SpeleoDB size limit) and the write lock released.",
-        "startFailed": "Could not start editing",
         "updateFailed": "Could not update",
         "doneFailed": "Could not finish editing",
         "pushFailed": "Could not push changes",
@@ -5164,9 +4991,7 @@
         "takeRemoteFailed": "Could not take the SpeleoDB version",
         "notEditing": "Nothing was uploaded - you are not editing this project right now. Start editing again (connecting to SpeleoDB first if needed) to upload your changes.",
         "lateUploadFailed": "The upload you left running did not reach SpeleoDB. Your changes are still on this computer."
-      },
-      "push": "Save Changes",
-      "unlock": "Switch to Read Only Mode"
+      }
     },
     "done": {
       "title": "Finish editing",
@@ -5288,7 +5113,6 @@
       "releaseFailed": "Could not release the write locks"
     },
     "localEdits": {
-      "titleSuffix": "These changes are only on this computer - SpeleoDB does not have them yet.",
       "heldLocks": {
         "hasLocalChanges": "Has changes only on this computer",
         "continueEditing": "Continue editing",
@@ -5441,32 +5265,11 @@
       "noAccess": "NO ACCESS",
       "lockedBy": "Currently being edited by {{email}}",
       "readOnly": "Read-only",
-      "readOnlyWarning": "This project will open read-only. Uploading changes requires write access and the project lock.",
-      "lockedWarning": "This project is currently being edited by {{email}}. It will open read-only.",
       "open": "Open",
       "refresh": "Refresh",
-      "signedInAs": "Connected as {{email}}",
-      "listFailed": "Could not load projects",
-      "openFailed": "Could not open project"
-    },
-    "projectDialog": {
-      "title": "SpeleoDB project",
-      "open": "SpeleoDB project settings",
-      "notRemote": "This project is not linked to SpeleoDB.",
-      "projectChanged": "Closed the SpeleoDB project window - another project was opened, so any details you had not saved were discarded.",
-      "tabs": {
-        "general": "General",
-        "history": "History",
-        "admin": "Admin"
-      },
-      "stub": {
-        "note": "This project is managed by SpeleoDB.",
-        "detail": "Its metadata and revision history live on SpeleoDB.",
-        "open": "Open SpeleoDB settings"
-      }
+      "signedInAs": "Connected as {{email}}"
     },
     "web": {
-      "openProject": "Open project on the web",
       "openRevisions": "Revision History on SpeleoDB",
       "unavailable": "Connect to SpeleoDB to open this project on the web.",
       "failed": "Could not open your browser"
@@ -5483,7 +5286,6 @@
       "noCountries": "No countries match your search.",
       "submit": "Publish",
       "submitting": "Publishing…",
-      "success": "Project published to SpeleoDB.",
       "failed": "Could not publish to SpeleoDB",
       "recentCleanupFailed": "Converted to SpeleoDB, but the local shortcut could not be removed from Recent Projects. You can remove it manually; the original file is unchanged.",
       "reloadFailed": "The project was created on SpeleoDB, but a fresh server copy could not be reopened. Use Reload Project to retry.",
@@ -5515,10 +5317,6 @@
       "continue": "Continue read-only"
     },
     "release": {
-      "title": "Release editing lock",
-      "unsavedMessage": "This project has unsaved changes. Discard them and release the editing lock? Changes already saved on this computer will be kept and will not be uploaded.",
-      "discard": "Discard changes",
-      "released": "Editing lock released. This project is now read-only.",
       "failed": "Could not release editing lock"
     },
     "exit": {

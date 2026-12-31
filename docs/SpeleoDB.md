@@ -1069,12 +1069,7 @@ with the cause in plain words from the start (Try again / Disconnect anyway).
 Every answer hands this run's locks back and then disconnects, with Try again /
 Disconnect anyway (same footer row) when a release fails. There is no keep-the-lock
 answer for them.
-The backend still guards `speleodb_discard_cached_copy` (which the sign-out no
-longer calls): it needs the explicit `discard_unpushed` consent for a copy with
-un-uploaded or unreadable work, and refuses a copy the signed-in account is not the
-owner of whatever the flag says (owner recorded as another account or instance; an
-owner-less copy from the signed-in instance counts as the account's, as on the home
-screen). Keep on this computer is the non-destructive answer when the upload is not
+Keep on this computer is the non-destructive answer when the upload is not
 possible: unsaved edits of the open project are saved first, the copy keeps its
 edits, its un-uploaded mark and its recents row, and its lock is handed back
 through the explicit per-project release (`speleodb_release_lock`). Confirming the

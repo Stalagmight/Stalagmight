@@ -1,16 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   computeShotQualityMetrics,
-  metricScore,
-  SCORE_MAX,
   shotMetricScore,
-  METRIC_AZ,
-  METRIC_INCL_DEPTH,
-  METRIC_LENGTH,
-  METRIC_PITCH,
 } from '../shotQuality';
-import { surveyDataWithAdjustedStations } from '../../../../types/survey-data';
-import { issueScaleFrom } from '../issueScale';
+import { surveyDataWithAdjustedCoords } from '../../../../types/survey-data';
+import { issueScaleFrom, levelScore, SCORE_MAX, METRIC_AZ, METRIC_INCL_DEPTH, METRIC_LENGTH, METRIC_PITCH } from '../issueScale';
 import { buildSurveyData, oneShot, type ShotReadings } from './surveyQualityFixture';
 
 const metricsOf = (r: ShotReadings) => {
@@ -23,7 +17,13 @@ const metricsOf = (r: ShotReadings) => {
   };
 };
 
-describe('metricScore', () => {
+/** One metric against its threshold with the default levels (Max at 3x). */
+const metricScore = (value: number, threshold: number) => {
+  const warn = Math.max(threshold, 0);
+  return levelScore(value, { min: 0, warn, max: 3 * warn });
+};
+
+describe('levelScore with the default levels', () => {
   it('is 0 for agreement, 1 at the threshold, capped at 3', () => {
     expect(metricScore(0, 20)).toBe(0);
     expect(metricScore(10, 20)).toBe(0.5);
@@ -156,7 +156,7 @@ describe('computeShotQualityMetrics', () => {
         { lineId: 1, stationIndex: 1 },
       ],
     });
-    const adjusted = surveyDataWithAdjustedStations(data, []);
+    const adjusted = surveyDataWithAdjustedCoords(data, new Float64Array(data.stationCoords.length));
     expect(computeShotQualityMetrics(adjusted)).toBe(computeShotQualityMetrics(data));
   });
 });

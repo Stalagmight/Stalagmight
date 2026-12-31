@@ -87,18 +87,6 @@ impl Project {
         slot_part_of(self, None, slot, shows, with_line)
     }
 
-    /// [`Self::slot_part`] marked for a `format!` (`prose::mark`); the
-    /// plain words when the slot does not exist.
-    pub fn slot_marked(&self, slot: StationRef, with_line: bool) -> String {
-        match self.slot_part(slot, with_line) {
-            Some(part) => prose::mark(&part),
-            None if with_line => self
-                .slot_text(slot)
-                .unwrap_or_else(|| slot.station_index.to_string()),
-            None => self.slot_name_text(slot),
-        }
-    }
-
     /// The shot from chain index `index` of `line` as a prose part
     /// ([`Self::shot_text`]'s words).
     pub fn shot_part(&self, line: LineId, index: usize) -> ProsePart {
@@ -122,16 +110,6 @@ impl Project {
             Some(part) => prose::mark(&part),
             None => self.station_text(station, line),
         }
-    }
-
-    /// Line `line` as a marked prose part, by [`Self::line_label_of`], in
-    /// quotes when `quoted` (`line "Main"`).
-    pub fn line_marked(&self, line: LineId, quoted: bool) -> String {
-        prose::mark(&prose::line_part(
-            self.line(line).map(|_| line),
-            &self.line_label_of(line),
-            quoted,
-        ))
     }
 }
 

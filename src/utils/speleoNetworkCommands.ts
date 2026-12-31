@@ -53,12 +53,10 @@ const KINDS: Readonly<Record<string, SpeleoNetworkKind>> = {
   // the project afterwards, when the server says the account holds it.
   speleodb_remove_cached_copy: 'exclusive',
   speleodb_purge_cached_copies: 'exclusive',
-  // Not SpeleoDB calls of their own, but the backend's exit waits for both, so the
-  // quit gate counts them: closing a project hands its lock back first (or keeps
-  // it, or discards the copy, per the exit prompt's answer), and sign-out's
-  // Discard removes a cached copy before the account goes.
+  // Not a SpeleoDB call of its own, but the backend's exit waits for it, so the
+  // quit gate counts it: closing a project hands its lock back first (or keeps
+  // it, or discards the copy, per the exit prompt's answer).
   close_project: 'exclusive',
-  speleodb_discard_cached_copy: 'exclusive',
 };
 
 /** The network kind of one IPC call, or `null` when it never reaches SpeleoDB. */

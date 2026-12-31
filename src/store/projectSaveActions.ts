@@ -78,8 +78,8 @@ export function createSaveProjectAction(
         const project = get().project;
         // Only mint a new project object when the path ACTUALLY changed (first
         // save / Save As). A successful save always echoes `saved_path` (Rust
-        // `CommandResult::success().with_path(...)`), so an autosave to the same
-        // path would otherwise re-spread the project on every debounced write.
+        // `CommandResult`), so an autosave to the same path would otherwise
+        // re-spread the project on every debounced write.
         // That changes the project's identity, and MapCanvas's republish
         // useLayoutEffect keys on it - a no-op save would trigger a full survey
         // rebuild + republish, briefly blanking all geometry (#mem).

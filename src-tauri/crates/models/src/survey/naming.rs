@@ -179,15 +179,6 @@ impl Project {
         out
     }
 
-    /// The stations sharing the name `node` shows, on a line its identity is
-    /// native on, by line (list order), then chain order.
-    pub fn name_conflicts(&self, node: StationId) -> Vec<NameConflict> {
-        match self.shown_station(node) {
-            Some(s) => self.conflicts_with_name(node, &s.name),
-            None => Vec::new(),
-        }
-    }
-
     /// What renaming the identity `node` shows to `name` would collide with
     /// (N8, RS-FX5): the other identities native slots show by `name` on a
     /// line that identity is native on. A rename through a foreign slot or a

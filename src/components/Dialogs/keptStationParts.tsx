@@ -209,30 +209,9 @@ function answerWords(
 }
 
 /**
- * One answer's words (RS-FX6, P1-1): both stations of a collision have one
- * name, so each answer says which it renames, by its role and Station ID.
- * The dialog's own station by its role ("the station that comes back", "the
- * kept station"), a station of the collision's line as the one on that line
- * now ("the 0 that is on Side now": "Side's own 0" fit the station coming
- * back too, RS-FX8 N5), any other by its home line.
- */
-export function collisionAnswerText(
-  suggestion: RenameSuggestion,
-  collision: NameCollision,
-  subject: CollisionSubject | undefined,
-  lineName: (lineId: number) => string,
-): string {
-  return answerWords(suggestion, collision, subject, {
-    identity: (identity) => identityLabelOf(identity, lineName),
-    line: lineName,
-    own: (identity) => displayStationName(identity.name),
-  });
-}
-
-/**
- * {@link collisionAnswerText} as prose (RS-PROSE): the same words, the
- * station it renames and the collision's line as pills. The new name stays
- * text, and so does the Station ID, which the words say.
+ * What an answer to a collision does, as prose: the station it renames and the
+ * collision's line as pills. The new name stays text, and so does the Station
+ * ID, which the words say.
  */
 export function collisionAnswerProse(
   suggestion: RenameSuggestion,

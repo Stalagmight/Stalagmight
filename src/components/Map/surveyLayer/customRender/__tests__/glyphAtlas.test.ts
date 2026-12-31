@@ -27,8 +27,6 @@ function fakeGlyph(
     data,
     width: w,
     height: h,
-    glyphWidth: Math.max(0, w - 2 * SDF_BUFFER),
-    glyphHeight: Math.max(0, h - 2 * SDF_BUFFER),
     glyphTop: opts.glyphTop ?? Math.max(0, h - 2 * SDF_BUFFER),
     glyphLeft: opts.glyphLeft ?? 0,
     glyphAdvance: opts.advance ?? Math.max(0, w - 2 * SDF_BUFFER),

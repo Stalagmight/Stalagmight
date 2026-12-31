@@ -23,8 +23,8 @@ use std::collections::BTreeSet;
 use crate::MIN_SPLIT_CHILD_LENGTH_M;
 use crate::{LineId, SplitAt, StationId};
 
-use super::super::{EditContext, Line, LoopClosure, Project};
-use super::{EditError, Edited, Epilogue, Promotion};
+use super::super::{EditContext, Line, Project};
+use super::{EditError, Edited, Epilogue};
 
 /// The choices of the Split Line Here dialog: today's `SplitLineOptions`
 /// without the comment and datum sides (the halves share the split station).
@@ -36,30 +36,6 @@ pub struct SplitOptions {
     pub color_a: String,
     /// `#rrggbb`.
     pub color_b: String,
-}
-
-/// What Split Line Here would do, for the dialog (replaces today's
-/// `SplitPreview`, whose closure promotions and moved half cannot happen any
-/// more: the halves stay connected at their shared station).
-#[derive(Debug, Clone, PartialEq)]
-pub struct SplitLinePreview {
-    /// The station the halves will share: `None` when the cut inserts a new
-    /// station inside a shot.
-    pub station: Option<StationId>,
-    /// The cut's chain index on the line (after the inserted station).
-    pub station_index: usize,
-    /// The id the second half will get.
-    pub new_line: LineId,
-    /// How many shots each half keeps.
-    pub shots_a: usize,
-    pub shots_b: usize,
-    /// The split station carries a hand move on the line, copied to the
-    /// second half.
-    pub hand_move_copied: bool,
-    /// What the orphan sweep the split ends in would do (nothing in a valid
-    /// model).
-    pub promoted_closures: Vec<Promotion>,
-    pub swept_closures: Vec<LoopClosure>,
 }
 
 /// Where a validated split cuts.
@@ -145,39 +121,6 @@ impl Project {
         self.apply_edit_no_identities(|p| {
             let second = p.split_line_in_place(line, cut, (name_a, name_b), options)?;
             Ok((second, split_epilogue(line)))
-        })
-    }
-
-    /// What [`Self::split_line`] would do (see [`SplitLinePreview`]): refused
-    /// exactly as the split is, else the split run on a copy.
-    pub fn preview_split_line(
-        &self,
-        line: LineId,
-        at: SplitAt,
-        options: &SplitOptions,
-    ) -> Result<SplitLinePreview, EditError> {
-        let (cut, name_a, name_b) = self.split_cut(line, at, options)?;
-        let l = self.line_or_refuse(line)?;
-        let (station, station_index) = match cut {
-            Cut::Station(k) => (l.station(k), k),
-            Cut::InShot { index, .. } => (None, index + 1),
-        };
-        let hand_move_copied = station.is_some_and(|s| l.hand_moves.contains_key(&s));
-        let total = l.shots.len() + usize::from(matches!(cut, Cut::InShot { .. }));
-        let mut copy = self.clone();
-        let edited = copy.run_edit(self, |p| {
-            let second = p.split_line_in_place(line, cut, (name_a, name_b), options)?;
-            Ok((second, split_epilogue(line)))
-        })?;
-        Ok(SplitLinePreview {
-            station,
-            station_index,
-            new_line: edited.value,
-            shots_a: station_index,
-            shots_b: total - station_index,
-            hand_move_copied,
-            promoted_closures: edited.report.sweep.promoted,
-            swept_closures: edited.report.sweep.removed,
         })
     }
 

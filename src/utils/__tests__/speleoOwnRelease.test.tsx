@@ -38,7 +38,7 @@ const PATH = '/synthetic/cache/p1/project.stalx';
 const status = (o: Partial<SpeleoLinkStatus> = {}): SpeleoLinkStatus => ({
   is_remote: true, edit_enabled: true, has_unpushed_edits: false, unwound: false,
   permission: 'READ_AND_WRITE', lock_holder: ME, remote_state: 'up_to_date',
-  access_denied: false, server_error: null, undo_mode: 'full', project_id: 'p1', ...o,
+  access_denied: false, server_error: null, project_id: 'p1', ...o,
 });
 /** What a status says once the lock is back on SpeleoDB: no holder, editing off. */
 const RELEASED = status({ edit_enabled: false, lock_holder: null });
@@ -48,7 +48,7 @@ const RELEASED = status({ edit_enabled: false, lock_holder: null });
 it('a sign-out release that lands after the switch does not end the next account\'s edit session', async () => {
   let land!: () => void;
   routes.speleodb_release_lock = () => new Promise((resolve) => { land = () => resolve(null); });
-  const project = { summary: { id: 'p1' } as never, holdsLock: true, claimedHere: true, lastEditAt: null };
+  const project = { summary: { id: 'p1' } as never, holdsLock: true, claimedHere: true };
   const releasing = releaseSignOutLocks([project]);
   await flush();
   useSpeleoStore.getState().setSessionFromLogin({ user_email: 'second@example.com', endpoint: 'https://speleodb.example' });
@@ -257,7 +257,7 @@ describe('a release this session starts is never "Editing stopped"', () => {
     routes.speleodb_release_lock = () => null;
     const project = {
       summary: { id: 'p1', name: 'Synthetic cave', permission: 'READ_AND_WRITE', lock_holder: ME, type_tag: 'stalx', latest_commit_sha: null },
-      holdsLock: true, claimedHere: true, lastEditAt: null,
+      holdsLock: true, claimedHere: true,
     } as const;
     await act(async () => {
       expect(await releaseSignOutLocks([project])).toEqual([]);
@@ -276,7 +276,7 @@ describe('a release this session starts is never "Editing stopped"', () => {
       routes.speleodb_release_lock = () => new Promise<null>((resolve) => { land = () => resolve(null); });
       const project = {
         summary: { id: 'p1', name: 'Synthetic cave', permission: 'READ_AND_WRITE', lock_holder: ME, type_tag: 'stalx', latest_commit_sha: null },
-        holdsLock: true, claimedHere: true, lastEditAt: null,
+        holdsLock: true, claimedHere: true,
       } as const;
       const pending = releaseSignOutLocks([project]);
       await vi.advanceTimersByTimeAsync(25_000);

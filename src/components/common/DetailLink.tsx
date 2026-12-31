@@ -393,4 +393,3 @@ export function DetailLink({
   );
 }
 
-export default DetailLink;

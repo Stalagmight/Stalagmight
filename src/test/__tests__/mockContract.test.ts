@@ -171,10 +171,7 @@ function parseRegisteredRustCommands(source: string): string[] {
  * `switch (table)` inside the `get_raw_table` case) are excluded: they are
  * masked out before the case-label scan runs.
  *
- * Deliberately scopes to only the FIRST `switch (cmd)` block in the file.
- * The file also defines a second, unused legacy helper
- * (`setupTauriMocksWithProject`) with its own tiny `switch (cmd)` that no
- * spec calls into; it is not "the mock" this tripwire is about.
+ * Scopes to the first `switch (cmd)` block in the file.
  */
 function parseMockedCommands(source: string): string[] {
   const switchMatch = /switch\s*\(\s*cmd\s*\)\s*\{/.exec(source);
@@ -279,29 +276,12 @@ const UNMOCKED_COMMAND_REASONS: Record<string, string> = {
   fetch_tile: 'no e2e spec drives a real tile fetch (map tiles are mocked at the layer level)',
   get_tile_fetch_stats: 'no e2e spec drives a real tile fetch (map tiles are mocked at the layer level)',
 
-  // Line-graph / relationship queries: no
-  // frontend caller reaches these from any mocked e2e flow today.
+  // Line-graph / relationship queries and the harness's log reader.
   get_rigid_connected_line_ids:
     'LineAdjustDialog calls it (line-adjust-dialog.spec.ts) but no spec asserts on the derived connected count; a null response is swallowed by the dialog\'s own .catch()',
   get_line_relationships:
     'ConfirmDialog calls it when deleting a line, but no seeded e2e project has merges/closures/offsets on the deleted line, so a null fallback renders identically to a real empty response',
-  get_recent_logs_since: 'no frontend caller (only get_recent_logs, the unbounded variant, is used)',
-};
-
-// ----------------------------------------------------------------------------
-// Allowlist: mock `case` labels in the shared switch with no matching
-// registered Rust command. Most are deliberate legacy-name fallthrough
-// aliases grouped with a real command; a few are stale/dead pre-existing
-// mock cases with no Rust command and no frontend caller.
-// ----------------------------------------------------------------------------
-const STALE_MOCK_CASE_REASONS: Record<string, string> = {
-  get_project: 'fallthrough alias for get_project_state (legacy command name kept for compat)',
-  get_recent_projects: 'fallthrough alias for list_recent_projects (legacy command name kept for compat)',
-  get_warnings: 'fallthrough alias for get_project_warnings (legacy command name kept for compat)',
-  parse_dmp: 'fallthrough alias for import_dmp (legacy command name kept for compat)',
-  get_stations: 'stale pre-existing dead mock case; no matching Rust command and no frontend caller',
-  get_undo_state: 'stale pre-existing dead mock case; no matching Rust command and no frontend caller',
-  move_shot: 'stale pre-existing dead mock case; the move_shot tool dispatches the move_station IPC command',
+  get_recent_logs_since: 'called by the agent harness (e2e/agent/lib/logs.ts), not by the frontend',
 };
 
 describe('mock contract tripwire (#275)', () => {
@@ -328,17 +308,16 @@ describe('mock contract tripwire (#275)', () => {
     }
   });
 
-  it('every mock case corresponds to a registered command or an allowlist reason', () => {
+  it('every mock case corresponds to a registered command', () => {
     const registered = new Set(parseRegisteredRustCommands(libRsSource));
     const mocked = parseMockedCommands(mockTsSource);
 
-    const orphaned = mocked.filter((cmd) => !registered.has(cmd) && !(cmd in STALE_MOCK_CASE_REASONS));
+    const orphaned = mocked.filter((cmd) => !registered.has(cmd));
 
     if (orphaned.length > 0) {
       throw new Error(
         `${orphaned.length} mock case(s) in e2e-playwright/mocks/tauri-ipc.ts have no matching registered ` +
-          `#[tauri::command] and no allowlist entry: ${orphaned.join(', ')}. ` +
-          'Add a mock case in tauri-ipc.ts or allowlist with a reason.'
+          `#[tauri::command]: ${orphaned.join(', ')}. Remove them.`
       );
     }
   });
@@ -375,17 +354,6 @@ describe('mock contract tripwire (#275)', () => {
       '}',
     ].join('\n');
     expect(parseMockedCommands(tsSource)).toEqual(['real_case']);
-  });
-
-  it('STALE_MOCK_CASE_REASONS has no stale entries', () => {
-    const registered = new Set(parseRegisteredRustCommands(libRsSource));
-    const mocked = new Set(parseMockedCommands(mockTsSource));
-
-    const stale = Object.keys(STALE_MOCK_CASE_REASONS).filter(
-      (cmd) => registered.has(cmd) || !mocked.has(cmd)
-    );
-
-    expect(stale, 'these allowlist entries no longer need an exemption; remove them').toEqual([]);
   });
 });
 

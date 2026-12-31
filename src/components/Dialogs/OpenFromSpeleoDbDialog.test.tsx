@@ -245,7 +245,6 @@ describe('OpenFromSpeleoDbDialog with work at risk in the open project (#270)', 
         hasUnpushedEdits: true,
         unwound: false,
 
-        undoMode: 'full',
         remoteState: 'unknown',
         noAccess: false,
         serverError: null,

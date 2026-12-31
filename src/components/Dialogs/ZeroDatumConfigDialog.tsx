@@ -13,7 +13,7 @@ import { ShotTableEditor, type EditableShot } from '../common/ShotTableEditor';
 import { parseGps, detectFormat, looksTransposed, looksTransposedRawDD, type GpsFormat } from '../../utils/gps';
 import { MAX_DEPTH_REFERENCE_M } from '../../utils/gpsBounds';
 import { formatFixed } from '../../i18n/format';
-import { convertToEditableShots } from '../../hooks/useImportState';
+import { convertToEditableShots } from '../../utils/dmpImportShots';
 import { useDecimalPrecision } from '../../hooks/useDecimalPrecision';
 import { editableShotsToDmpSection } from '../../utils/shotConversion';
 import { importLineStationNames } from '../../utils/importStationNames';
@@ -362,9 +362,9 @@ export default function ZeroDatumConfigDialog({
   // GPS input state. Re-entered as DECIMAL DEGREES whatever the user originally
   // typed: `gps` is the already-parsed pair, and the source text (a UTM grid
   // reference, a maps URL) cannot be re-derived from it. Interpolated plainly
-  // rather than through `formatGpsCoordinates`, because this string has to PARSE
-  // again on the next confirm and that formatter is locale-aware - a comma
-  // decimal separator would not round-trip through `parseDD`.
+  // rather than through a locale-aware formatter, because this string has to PARSE
+  // again on the next confirm - a comma decimal separator would not round-trip
+  // through `parseDD`.
   //
   // `gpsInputText` (#534) carries the raw box text straight through when it
   // never parsed - a wizard-carried `ZeroDatumConfigResult` has no such text

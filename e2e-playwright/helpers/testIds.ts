@@ -1,15 +1,11 @@
 import type { Page } from '@playwright/test';
 
 export {
-  gasCylinderRowTestId,
   missingSystemCardRemoveTestId,
   missingSystemCardTestId,
   missingSystemRowTestId,
-  recoveryBackupItemTestId,
   systemCardTestId,
   systemRowTestId,
-  warningMessageTestId,
-  warningOpenShotTestId,
   warningResolveTestId,
   warningUndoResolveTestId,
 } from '../../src/utils/testId';

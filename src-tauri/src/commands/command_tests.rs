@@ -1508,26 +1508,6 @@ fn test_get_display_setting_missing_returns_none() {
     assert_eq!(value, None);
 }
 
-#[test]
-fn test_load_display_settings_empty_default() {
-    let app = app_with_state();
-    let values = config::load_display_settings(state(&app)).unwrap();
-    assert!(values.is_empty());
-}
-
-#[test]
-fn test_load_display_settings_returns_all() {
-    let app = app_with_state();
-    config::save_display_setting_impl(state(&app).inner(), "k1".to_string(), "v1".to_string())
-        .unwrap();
-    config::save_display_setting_impl(state(&app).inner(), "k2".to_string(), "v2".to_string())
-        .unwrap();
-    let values = config::load_display_settings(state(&app)).unwrap();
-    assert_eq!(values.len(), 2);
-    assert_eq!(values.get("k1").cloned(), Some("v1".to_string()));
-    assert_eq!(values.get("k2").cloned(), Some("v2".to_string()));
-}
-
 // === History commands ===
 
 #[test]
@@ -5009,32 +4989,6 @@ fn test_check_duplicate_import_false_no_project() {
     let app = app_with_state();
     let result = import::check_duplicate_import(state(&app), "hash1".to_string()).unwrap();
     assert!(!result);
-}
-
-#[test]
-fn test_track_imported_file_fails_no_project() {
-    let app = app_with_state();
-    let result = import::track_imported_file(state(&app), "hash1".to_string());
-    assert_failure_contains(&result, "No project open");
-}
-
-#[test]
-fn test_track_imported_file_then_check_true() {
-    let app = app_with_state();
-    create_project(&app);
-    let _ = import::track_imported_file(state(&app), "hash1".to_string());
-    let result = import::check_duplicate_import(state(&app), "hash1".to_string()).unwrap();
-    assert!(result);
-}
-
-#[test]
-fn test_track_imported_file_idempotent() {
-    let app = app_with_state();
-    create_project(&app);
-    let _ = import::track_imported_file(state(&app), "hash1".to_string());
-    let _ = import::track_imported_file(state(&app), "hash1".to_string());
-    let project_state = get_project_state(&app).unwrap();
-    assert_eq!(project_state.project.imported_file_hashes.len(), 1);
 }
 
 #[test]

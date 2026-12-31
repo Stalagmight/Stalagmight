@@ -5,7 +5,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { markCellClass, splitMarks } from '../gridMarks';
-import { cellApplies, columnApplies, isGroupRow } from '../gridApplicable';
+import { columnApplies, isGroupRow } from '../gridApplicable';
 import { tabTargetWhere } from '../gridGeometry';
 import { fillExtent } from '../gridAutoFit';
 import { nextSortDir } from '../GridSortButton';
@@ -82,12 +82,10 @@ describe('applicability', () => {
     expect(isGroupRow(() => 0, row, 0)).toBe(true);
   });
 
-  it('a column applies by default; a group row has no applicable cell', () => {
+  it('a column applies by default', () => {
     const plain: GridColumn<R> = { key: 'p', header: 'P', getValue: () => 1 };
     expect(columnApplies(plain, { kind: 'station', v: null }, 0)).toBe(true);
     expect(columnApplies(col, { kind: 'station', v: null }, 0)).toBe(false);
-    expect(cellApplies(plain, { kind: 'group', v: null }, 0, (r) => (r.kind === 'group' ? 'G' : undefined))).toBe(false);
-    expect(cellApplies(col, { kind: 'shot', v: 1 }, 0, (r) => (r.kind === 'group' ? 'G' : undefined))).toBe(true);
   });
 });
 

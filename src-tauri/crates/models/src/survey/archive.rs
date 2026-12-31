@@ -64,11 +64,6 @@ impl ShownIndex {
         self.kept_of.contains_key(&node)
     }
 
-    /// The kept end of the closure archiving `node`.
-    pub fn kept_end(&self, node: StationId) -> Option<StationId> {
-        self.kept_of.get(&node).copied()
-    }
-
     /// The node whose identity `node` shows, following kept ends; `None`
     /// when the chain cycles (invariant C2 broken).
     pub fn resolve(&self, node: StationId) -> Option<StationId> {
@@ -331,17 +326,6 @@ impl RecordIndex {
     ) -> Option<&'p ArchivedStation> {
         let &i = self.at.get(&(node, line))?;
         project.stations.get(&node)?.archived.get(i)
-    }
-
-    /// The native lines of `node`, in the model's line order
-    /// ([`Project::native_lines`]).
-    pub fn native_lines(&self, project: &Project, node: StationId) -> Vec<LineId> {
-        project
-            .topology()
-            .lines_of(node)
-            .into_iter()
-            .filter(|&line| !self.names(node, line))
-            .collect()
     }
 
     /// The home line of `node` (its first native line in the model's line

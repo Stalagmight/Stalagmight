@@ -25,7 +25,7 @@ import { describe, expect, it } from 'vitest';
 import { yieldBetweenTests } from '../../test/yieldBetweenTests';
 import { themeTokens } from '../tokens';
 import { hexOfOklch, oklchOfHex } from '../cssColor';
-import { contrastRatio } from '../../utils/colors';
+import { contrastRatio } from '../../test/contrastRatio';
 import {
   blendBackdrops,
   bridgeBackdrops,

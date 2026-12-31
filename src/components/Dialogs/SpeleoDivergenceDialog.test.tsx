@@ -30,7 +30,7 @@ beforeEach(() => {
     divergence: 'push',
     link: {
       permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: 'diver@example.com', lockedByOther: false,
-      hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'conflict', noAccess: false,
+      hasUnpushedEdits: true, unwound: false, remoteState: 'conflict', noAccess: false,
       serverError: null,
     },
   });

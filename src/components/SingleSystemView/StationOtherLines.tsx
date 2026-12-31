@@ -9,17 +9,8 @@ import { hasStation } from '../../utils/findStation';
 import { detachLineAsking } from '../../utils/keptStationActions';
 import { setSource, trackContextMenuAction } from '../../utils/telemetry';
 import type { Station, StationRef } from '../../types/project';
-import type { ArchivedStation } from '../../types/ipc/ArchivedStation';
 import { DetailLink } from '../common/DetailLink';
 import { LinkOffIcon } from '../common/icons';
-
-/**
- * The record of a node that names a line (RS 3: at most one does): that
- * line's own station, which a merge archived and Detach gives back.
- */
-export function lineRecord(records: ReadonlyArray<ArchivedStation> | undefined, lineId: number): ArchivedStation | undefined {
-  return records?.find((record) => record.lines.includes(lineId));
-}
 
 /**
  * The Station details' other lines through a junction, "Also on" (demo

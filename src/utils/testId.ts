@@ -29,10 +29,6 @@ export function missingSystemRowTestId(filePath: string): string {
  *  construction rather than by two copies of the same string. */
 export const GAS_CYLINDER_GRID_PREFIX = 'gas-cylinder';
 
-export function gasCylinderRowTestId(index: number): string {
-  return `${GAS_CYLINDER_GRID_PREFIX}-row-${index}`;
-}
-
 export function recoveryBackupItemTestId(index: number): string {
   return `recovery-backup-item-${index}`;
 }

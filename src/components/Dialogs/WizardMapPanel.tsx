@@ -33,17 +33,11 @@ import { useResizeHandle } from '../SingleSystemView/useResizeHandle';
 import { useUIStore } from '../../store/uiStore';
 import { clampRound } from '../../utils/clamp';
 import {
-  WIZARD_MAP_PANEL_DEFAULT_WIDTH,
   WIZARD_MAP_PANEL_MIN_WIDTH,
   WIZARD_MAP_PANEL_MAX_WIDTH,
   WIZARD_SETTINGS_MIN_WIDTH,
 } from '../SingleSystemView/layoutConstants';
 
-/** Starting width, and the bounds the divider clamps to. Defined in
- *  `layoutConstants` (the width is persisted, so the numbers sit with the other
- *  panel bounds and under the Rust/TS bounds mirror) and re-exported here under
- *  the names this panel's callers already use. */
-export const MAP_PANEL_DEFAULT_WIDTH = WIZARD_MAP_PANEL_DEFAULT_WIDTH;
 export const MAP_PANEL_MIN_WIDTH = WIZARD_MAP_PANEL_MIN_WIDTH;
 export const MAP_PANEL_MAX_WIDTH = WIZARD_MAP_PANEL_MAX_WIDTH;
 

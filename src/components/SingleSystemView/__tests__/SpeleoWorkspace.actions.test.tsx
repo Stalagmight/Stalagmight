@@ -20,7 +20,7 @@ import { useUIStore } from '../../../store/uiStore';
 const LINK: SpeleoLinkState = {
   permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null,
   lockedByOther: false, hasUnpushedEdits: false, unwound: false,
-  undoMode: 'full', remoteState: 'up_to_date', noAccess: false, serverError: null,
+  remoteState: 'up_to_date', noAccess: false, serverError: null,
 };
 const SESSION = { loggedIn: true, userEmail: 'me@example.com', endpoint: 'https://synthetic.example' };
 

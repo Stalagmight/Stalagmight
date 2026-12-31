@@ -1605,21 +1605,6 @@ impl Config {
         Ok(dirs.config_dir().join("config.toml"))
     }
 
-    /// Get the next line color from the palette
-    pub fn next_line_color(&self, used_colors: &[String]) -> String {
-        for color in &self.line_colors.palette {
-            if !used_colors.contains(color) {
-                return color.clone();
-            }
-        }
-        // If all colors used, start from beginning
-        self.line_colors
-            .palette
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "#4ecdc4".to_string())
-    }
-
     /// Normalize all config values to valid ranges
     /// Handles NaN/inf by falling back to defaults
     pub fn normalize(&mut self) {

@@ -7,7 +7,7 @@ import { useUIStore } from '../../store/uiStore';
 import { invokeIpc } from '../ipc';
 vi.mock('../ipc', () => ({ invokeIpc: vi.fn(), getErrorMessage: String }));
 const link: SpeleoLinkState = { permission: 'READ_AND_WRITE', editState: 'editing', lockHolder: null,
-  lockedByOther: false, hasUnpushedEdits: true, unwound: false, undoMode: 'full', remoteState: 'up_to_date', noAccess: false, serverError: null };
+  lockedByOther: false, hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date', noAccess: false, serverError: null };
 const signedIn = { loggedIn: true, userEmail: 'me@example.com', endpoint: 'https://synthetic.example' };
 beforeEach(() => {
   vi.mocked(invokeIpc).mockReset();

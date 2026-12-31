@@ -21,21 +21,16 @@ export function surveyFrameBounds(data: SurveyData, hidden: ReadonlySet<number>)
   let maxX = -Infinity;
   let minY = Infinity;
   let maxY = -Infinity;
-  let minZ = Infinity;
-  let maxZ = -Infinity;
   let shown = 0;
   for (let i = 0; i < data.stationCount; i++) {
     if (hidden.has(lineIds[i]!)) continue;
     const x = coords[i * 3]!;
     const y = coords[i * 3 + 1]!;
-    const z = coords[i * 3 + 2]!;
     minX = Math.min(minX, x);
     maxX = Math.max(maxX, x);
     minY = Math.min(minY, y);
     maxY = Math.max(maxY, y);
-    minZ = Math.min(minZ, z);
-    maxZ = Math.max(maxZ, z);
     shown++;
   }
-  return shown === 0 ? all : { minX, maxX, minY, maxY, minZ, maxZ };
+  return shown === 0 ? all : { minX, maxX, minY, maxY };
 }

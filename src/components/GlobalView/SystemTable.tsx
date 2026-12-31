@@ -103,7 +103,7 @@ function absolute(dateStr: string): string {
  * double-click to open, right-click for the context menu) and renders missing
  * projects as de-emphasized rows with a remove action.
  */
-export function SystemTable({
+function SystemTable({
   items,
   selectedProjectId,
   multiSelectedIds,
