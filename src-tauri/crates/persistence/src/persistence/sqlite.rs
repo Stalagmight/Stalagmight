@@ -569,6 +569,7 @@ mod write;
 pub use datum_extras::holds_datum_extras;
 #[cfg(any(test, feature = "test-support"))]
 pub use live_scan::LiveScan;
+pub(crate) use newer_schema::file_name_of;
 pub use newer_schema::{check_header_not_newer, NewerSchema};
 pub use repair::same_file_on_disk;
 pub(crate) use schema_guard::check_untrusted_schema;

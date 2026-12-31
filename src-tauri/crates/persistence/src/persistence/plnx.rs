@@ -11,13 +11,30 @@
 //!
 //! The snapshot payload stays an opaque JSON string here; serde/model types live in
 //! the state layer that owns the domain (`core::state::dive_plan`).
+//!
+//! A `.plnx` is exchanged between people like a `.stalx`, so its schema is input:
+//! every open here refuses one that could run SQL the file chose
+//! ([`check_untrusted_schema`]) before it reads a table.
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _};
 use std::path::Path;
+use std::time::Duration;
+
+use super::sqlite::{check_untrusted_schema, file_name_of, RefusedSchemaObject};
+use crate::models::{NewerSchema, DIVE_PLAN_SCHEMA_VERSION};
 
 /// `.plnx` file/table schema version (distinct from the payload schema version).
 const PLNX_SCHEMA_VERSION: i32 = 1;
+
+/// The newest plan payload this build reads (`dive_plans.schema_version`). It
+/// fills fields it does not know with defaults, so a newer plan must be refused:
+/// it would load as a different dive and be saved back without the rest.
+const PLAN_SCHEMA_VERSION: i32 = DIVE_PLAN_SCHEMA_VERSION as i32;
+
+/// Two overlapping commands each open their own connection; wait briefly for the
+/// lock instead of surfacing an immediate `SQLITE_BUSY` as a failed command.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A dive plan's metadata row (no payload) for cheap listing.
 pub struct PlnxMeta {
@@ -43,29 +60,27 @@ impl PlnxStore {
     /// [`ensure_identity`](Self::ensure_identity).
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path).context("Failed to open dive-plan file")?;
-        // A newer Stalagmight's file is refused before the stamp below would
-        // rewrite its version to this build's (#649).
-        let stored: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        if stored > PLNX_SCHEMA_VERSION {
-            return Err(anyhow::Error::new(crate::models::NewerSchema {
-                file: path
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                found: stored,
-                supported: PLNX_SCHEMA_VERSION,
-            }));
-        }
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        // Before the stamp below would rewrite a newer file's version to this
+        // build's.
+        check_file_not_newer(&conn)?;
+        check_untrusted_schema(&conn)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
-        // Two overlapping saves each open their own connection; wait briefly for the lock
-        // instead of surfacing an immediate SQLITE_BUSY as "could not save".
-        let _ = conn.busy_timeout(std::time::Duration::from_secs(5));
         let store = Self { conn };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
+    }
+
+    /// Open the existing `.plnx` at `path` to read plans, writing nothing: no
+    /// table is created and no version stamped, so it works on read-only media
+    /// and never syncs the disk. A file without the tables reads as empty.
+    pub fn open_readonly(path: &Path) -> Result<Self> {
+        let conn = open_for_reading(path)?;
+        check_file_not_newer(&conn)?;
+        Ok(Self { conn })
     }
 
     #[cfg(test)]
@@ -116,21 +131,19 @@ impl PlnxStore {
         }
     }
 
-    /// Read-only identity probe: opens `path` (creating an empty file handle if it does
-    /// not exist yet - `Connection::open` always creates the file, but never a table)
-    /// and reads the stamped project identity WITHOUT calling [`init_schema`](Self::init_schema)
-    /// or [`set_user_version`](Self::set_user_version) - safe to call on a `.plnx` that may
-    /// belong to a different project, since ownership must be resolved BEFORE anything is
-    /// ever allowed to mutate a `Foreign` file (#244 Copilot finding: `open()` unconditionally
-    /// initializes schema/pragma before ownership was checked).
+    /// The project identity stamped into the file at `path`, read without creating
+    /// the file, a table or a version stamp: ownership must be resolved BEFORE
+    /// anything may change a `Foreign` file. Reads a newer Stalagmight's file too;
+    /// the open that follows refuses it.
     ///
-    /// Returns `Ok(None)` when the file has no `plnx_meta` table yet (schema never
-    /// initialized - a pre-schema or brand-new file) or no row 1 in it (a `Fresh` file
-    /// that reached [`init_schema`](Self::init_schema) but not
-    /// [`ensure_identity`](Self::ensure_identity)). Only the "no such table" case is
-    /// swallowed; any other SQLite error (corruption, I/O, permissions) propagates.
+    /// `Ok(None)` when there is no file, no `plnx_meta` table yet, or no row in it
+    /// (a `Fresh` file). Only "no such table" is swallowed; any other error
+    /// (corruption, I/O, permissions, a refused schema) propagates.
     pub fn probe_stored_project_created_at(path: &Path) -> Result<Option<String>> {
-        let conn = Connection::open(path).context("Failed to open dive-plan file")?;
+        if !path.exists() {
+            return Ok(None);
+        }
+        let conn = open_for_reading(path)?;
         match conn.query_row(
             "SELECT project_created_at FROM plnx_meta WHERE id = 1",
             [],
@@ -165,6 +178,9 @@ impl PlnxStore {
 
     /// All plans, newest activity first.
     pub fn list(&self) -> Result<Vec<PlnxMeta>> {
+        if !self.has_plans_table()? {
+            return Ok(Vec::new());
+        }
         let mut stmt = self.conn.prepare(
             "SELECT id, name, created_at, updated_at
                FROM dive_plans ORDER BY updated_at DESC, id DESC",
@@ -182,8 +198,43 @@ impl PlnxStore {
         Ok(rows)
     }
 
-    /// One plan's full row (with snapshot), or `None` if `id` is unknown.
+    /// Whether the file has a `dive_plans` table: a read-only open does not
+    /// create it in a file that never held a plan.
+    fn has_plans_table(&self) -> Result<bool> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dive_plans')",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Refuse plan `id` if a newer Stalagmight saved it. An unknown id passes.
+    fn check_plan_not_newer(&self, id: i64) -> Result<()> {
+        let found: Option<i32> = self
+            .conn
+            .query_row(
+                "SELECT schema_version FROM dive_plans WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match found {
+            Some(found) if found > PLAN_SCHEMA_VERSION => Err(anyhow::Error::new(NewerSchema {
+                file: file_name_of(&self.conn),
+                found,
+                supported: PLAN_SCHEMA_VERSION,
+            })),
+            _ => Ok(()),
+        }
+    }
+
+    /// One plan's full row (with snapshot), or `None` if `id` is unknown. A plan
+    /// a newer Stalagmight saved is refused ([`PLAN_SCHEMA_VERSION`]).
     pub fn get(&self, id: i64) -> Result<Option<PlnxRow>> {
+        if !self.has_plans_table()? {
+            return Ok(None);
+        }
+        self.check_plan_not_newer(id)?;
         match self.conn.query_row(
             "SELECT id, name, created_at, updated_at, snapshot_json
                FROM dive_plans WHERE id = ?1",
@@ -229,7 +280,8 @@ impl PlnxStore {
     }
 
     /// Update an existing plan's name + snapshot, bumping updated_at. Returns the
-    /// refreshed metadata, or `None` if `id` is unknown.
+    /// refreshed metadata, or `None` if `id` is unknown. A plan a newer
+    /// Stalagmight saved is refused and left as it is.
     pub fn update(
         &self,
         id: i64,
@@ -241,10 +293,19 @@ impl PlnxStore {
         let changed = self.conn.execute(
             "UPDATE dive_plans
                 SET name = ?2, updated_at = ?3, schema_version = ?4, snapshot_json = ?5
-              WHERE id = ?1",
-            rusqlite::params![id, name, now, schema_version, snapshot_json],
+              WHERE id = ?1 AND schema_version <= ?6",
+            rusqlite::params![
+                id,
+                name,
+                now,
+                schema_version,
+                snapshot_json,
+                PLAN_SCHEMA_VERSION
+            ],
         )?;
         if changed == 0 {
+            // Unknown, or one the condition above kept from being overwritten.
+            self.check_plan_not_newer(id)?;
             return Ok(None);
         }
         Ok(self.get(id)?.map(|row| row.meta))
@@ -257,6 +318,59 @@ impl PlnxStore {
             .execute("DELETE FROM dive_plans WHERE id = ?1", [id])?;
         Ok(removed > 0)
     }
+}
+
+/// Refuse a `.plnx` whose file format is newer than this build's.
+fn check_file_not_newer(conn: &Connection) -> Result<()> {
+    let stored: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if stored > PLNX_SCHEMA_VERSION {
+        return Err(anyhow::Error::new(NewerSchema {
+            file: file_name_of(conn),
+            found: stored,
+            supported: PLNX_SCHEMA_VERSION,
+        }));
+    }
+    Ok(())
+}
+
+/// A connection for reading the existing `.plnx` at `path`, its schema vetted.
+///
+/// Read-only, with one exception: a save that was cut short leaves a journal
+/// only a writable connection can roll back, and until it is, nothing can read
+/// the file. That one reopens writable, so SQLite finishes the rollback any
+/// later open would make, and writes nothing else.
+fn open_for_reading(path: &Path) -> Result<Connection> {
+    let read_only = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
+    match read_only {
+        Err(error) if needs_a_rollback(&error) => {
+            connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        }
+        result => result,
+    }
+}
+
+fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, access | OpenFlags::SQLITE_OPEN_NO_MUTEX)
+        .context("Failed to open dive-plan file")?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    match check_untrusted_schema(&conn) {
+        Ok(()) => Ok(conn),
+        // An object this build does not know, in a newer file: the remedy is the
+        // update, so say that instead.
+        Err(error) if error.is::<RefusedSchemaObject>() => {
+            check_file_not_newer(&conn)?;
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether a read-only open failed because the file has a journal to roll back.
+fn needs_a_rollback(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(rusqlite::Error::sqlite_error_code)
+        == Some(ErrorCode::ReadOnly)
 }
 
 #[cfg(test)]
@@ -463,8 +577,8 @@ mod tests {
         };
 
         assert_eq!(
-            err.downcast_ref::<crate::models::NewerSchema>(),
-            Some(&crate::models::NewerSchema {
+            err.downcast_ref::<NewerSchema>(),
+            Some(&NewerSchema {
                 file: "cave.plnx".to_owned(),
                 found: PLNX_SCHEMA_VERSION + 1,
                 supported: PLNX_SCHEMA_VERSION,
@@ -479,5 +593,221 @@ mod tests {
                 .as_deref(),
             Some("2026-05-05T00:00:00Z")
         );
+    }
+
+    /// A `.plnx` holding one plan of payload version `plan_version`.
+    fn plan_file(dir: &tempfile::TempDir, plan_version: i32) -> (std::path::PathBuf, i64) {
+        let path = dir.path().join("cave.plnx");
+        let store = PlnxStore::open(&path).unwrap();
+        store
+            .ensure_identity("2026-05-05T00:00:00Z", "Cave")
+            .unwrap();
+        let plan = store
+            .insert("P1", "2026-07-06T10:00:00Z", plan_version, r#"{"x":1}"#)
+            .unwrap();
+        (path, plan.id)
+    }
+
+    /// Every way the store opens a file, by name.
+    fn every_open(path: &Path) -> [(&'static str, Result<()>); 3] {
+        [
+            ("open", PlnxStore::open(path).map(drop)),
+            ("open_readonly", PlnxStore::open_readonly(path).map(drop)),
+            (
+                "probe",
+                PlnxStore::probe_stored_project_created_at(path).map(drop),
+            ),
+        ]
+    }
+
+    const HOSTILE: [&str; 4] = [
+        "CREATE VIEW v AS SELECT 1",
+        "CREATE TRIGGER t AFTER INSERT ON dive_plans BEGIN DELETE FROM dive_plans; END",
+        "CREATE INDEX i ON dive_plans(abs(id))",
+        "CREATE TABLE c (a INTEGER CHECK (a > random()))",
+    ];
+
+    #[test]
+    fn a_plan_file_that_could_run_its_own_sql_is_refused_unchanged() {
+        for ddl in HOSTILE {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (path, _) = plan_file(&dir, 1);
+            Connection::open(&path).unwrap().execute_batch(ddl).unwrap();
+            let before = std::fs::read(&path).unwrap();
+
+            for (what, result) in every_open(&path) {
+                let err = result.unwrap_err();
+                assert!(err.is::<RefusedSchemaObject>(), "{what} ({ddl}): {err:#}");
+            }
+
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{ddl}");
+        }
+    }
+
+    /// The same objects in a newer file are a format this build does not know,
+    /// not an attack.
+    #[test]
+    fn unfamiliar_objects_in_a_newer_plan_file_read_as_newer() {
+        for ddl in HOSTILE {
+            let dir = tempfile::TempDir::new().unwrap();
+            let (path, _) = plan_file(&dir, 1);
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(ddl).unwrap();
+            conn.pragma_update(None, "user_version", PLNX_SCHEMA_VERSION + 1)
+                .unwrap();
+            drop(conn);
+
+            for (what, result) in every_open(&path) {
+                let err = result.unwrap_err();
+                assert!(err.is::<NewerSchema>(), "{what} ({ddl}): {err:#}");
+            }
+        }
+    }
+
+    /// Reading a newer plan would fill what this build does not know with
+    /// defaults, and saving it would write those over the original.
+    #[test]
+    fn a_newer_plan_is_neither_loaded_nor_overwritten() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, id) = plan_file(&dir, PLAN_SCHEMA_VERSION + 1);
+        let refused = NewerSchema {
+            file: "cave.plnx".to_owned(),
+            found: PLAN_SCHEMA_VERSION + 1,
+            supported: PLAN_SCHEMA_VERSION,
+        };
+        let store = PlnxStore::open(&path).unwrap();
+
+        let Err(load) = store.get(id) else {
+            panic!("a newer plan must not load");
+        };
+        assert_eq!(load.downcast_ref::<NewerSchema>(), Some(&refused));
+        let Err(save) = store.update(
+            id,
+            "Mine",
+            "2026-08-01T00:00:00Z",
+            PLAN_SCHEMA_VERSION,
+            "{}",
+        ) else {
+            panic!("a newer plan must not be overwritten");
+        };
+        assert_eq!(save.downcast_ref::<NewerSchema>(), Some(&refused));
+
+        let stored: (String, i32, String) = store
+            .conn
+            .query_row(
+                "SELECT name, schema_version, snapshot_json FROM dive_plans WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            stored,
+            (
+                "P1".to_owned(),
+                PLAN_SCHEMA_VERSION + 1,
+                r#"{"x":1}"#.to_owned()
+            )
+        );
+        // It is still listed, and a plan of this build beside it is not affected.
+        assert_eq!(store.list().unwrap().len(), 1);
+        let own = store
+            .insert("Own", "2026-08-01T00:00:00Z", PLAN_SCHEMA_VERSION, "{}")
+            .unwrap();
+        assert!(store.get(own.id).unwrap().is_some());
+    }
+
+    #[test]
+    fn reading_plans_writes_nothing() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, id) = plan_file(&dir, 1);
+        // A stamp the writing open would "correct" to this build's.
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 0)
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let store = PlnxStore::open_readonly(&path).unwrap();
+        assert!(store.conn.is_readonly(rusqlite::MAIN_DB).unwrap());
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(store.get(id).unwrap().unwrap().snapshot_json, r#"{"x":1}"#);
+        drop(store);
+
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    /// A file and folder nobody may write to, as on a mounted disc image.
+    #[cfg(unix)]
+    #[test]
+    fn plans_on_read_only_media_can_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, id) = plan_file(&dir, 1);
+        let mode = |path: &Path, mode| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(&path, 0o444);
+        mode(dir.path(), 0o555);
+
+        let identity = PlnxStore::probe_stored_project_created_at(&path);
+        let read = PlnxStore::open_readonly(&path).and_then(|store| store.get(id));
+
+        mode(dir.path(), 0o755);
+        assert_eq!(identity.unwrap().as_deref(), Some("2026-05-05T00:00:00Z"));
+        assert!(read.unwrap().is_some());
+    }
+
+    #[test]
+    fn a_file_that_never_held_a_plan_reads_as_empty() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("cave.plnx");
+        std::fs::write(&path, b"").unwrap();
+
+        let store = PlnxStore::open_readonly(&path).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        assert!(store.get(1).unwrap().is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert!(
+            PlnxStore::probe_stored_project_created_at(&dir.path().join("absent.plnx"))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!dir.path().join("absent.plnx").exists());
+    }
+
+    /// A save that was killed leaves a journal, and a read-only connection cannot
+    /// read past one. Without the writable retry the plans would stay unreadable:
+    /// every command probes the file before it may open it for writing.
+    #[test]
+    fn plans_are_readable_after_an_interrupted_save() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, id) = plan_file(&dir, 1);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "PRAGMA cache_size = 1;
+             BEGIN IMMEDIATE;
+             UPDATE dive_plans SET name = 'half written';
+             INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
+                 VALUES ('new', '', '', 1, hex(zeroblob(40000)));",
+        )
+        .unwrap();
+        let journal_path = dir.path().join("cave.plnx-journal");
+        let (interrupted, journal) = (
+            std::fs::read(&path).unwrap(),
+            std::fs::read(&journal_path).unwrap(),
+        );
+        drop(conn);
+        std::fs::write(&path, interrupted).unwrap();
+        std::fs::write(&journal_path, journal).unwrap();
+
+        assert_eq!(
+            PlnxStore::probe_stored_project_created_at(&path)
+                .unwrap()
+                .as_deref(),
+            Some("2026-05-05T00:00:00Z")
+        );
+        let store = PlnxStore::open_readonly(&path).unwrap();
+        assert_eq!(store.get(id).unwrap().unwrap().meta.name, "P1");
+        assert_eq!(store.list().unwrap().len(), 1);
     }
 }

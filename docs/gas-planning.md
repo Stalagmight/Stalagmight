@@ -313,6 +313,15 @@ store is opened for use, so a `.plnx` belonging to another project is never
 written or schema-initialized - the probe reads only the identity row. A project never saved has nowhere to anchor a
 sidecar, so plan persistence is refused until its first real save.
 
+Listing and loading plans open the file read-only (`PlnxStore::open_readonly`), so
+they work on read-only media and never write; the one exception is a file whose last
+save was cut short, which has to be opened writable once to roll that save back. A
+`.plnx` is exchanged between people, so every open refuses one whose schema could run
+SQL of its own, as for a `.stalx`. A plan a newer Stalagmight saved
+(`dive_plans.schema_version` above `DIVE_PLAN_SCHEMA_VERSION`) stays in the list but
+does not load and cannot be overwritten: fields this build does not know would come
+back as defaults.
+
 On disk, station references are stable `StationKey` anchors (`AfterShot(uuid)`),
 not the positional `StationRef` the wire form carries - the invariant merges,
 closures and datums already hold. `Project::key_for_ref` canonicalizes on save and
