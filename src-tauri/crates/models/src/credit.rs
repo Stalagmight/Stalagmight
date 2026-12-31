@@ -7,7 +7,7 @@
 //! People are stored BY VALUE - a name and an optional email, no registry ids -
 //! so a shot copied between projects carries its credit with it.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
@@ -802,19 +802,10 @@ impl LineCreditSummary {
         let mut surveyors = Tally::default();
         let mut explorers = Tally::default();
         let mut summary = Self::default();
-        let mut keyed: std::collections::HashMap<*const SurveyCredit, (Vec<usize>, Vec<usize>)> =
-            std::collections::HashMap::new();
-        for credit in credits {
-            summary.shot_count = summary.shot_count.saturating_add(1);
-            let (surveyed, explored) =
-                keyed.entry(std::ptr::from_ref(credit)).or_insert_with(|| {
-                    (
-                        surveyors.index_shot(&credit.surveyors),
-                        explorers.index_shot(&credit.explorers),
-                    )
-                });
-            surveyors.count(surveyed);
-            explorers.count(explored);
+        for (credit, shots) in credit_counts(credits) {
+            summary.shot_count = summary.shot_count.saturating_add(shots);
+            surveyors.count(&credit.surveyors, shots);
+            explorers.count(&credit.explorers, shots);
             if let Some(date) = credit.date {
                 summary.date_min = Some(summary.date_min.map_or(date, |d| d.min(date)));
                 summary.date_max = Some(summary.date_max.map_or(date, |d| d.max(date)));
@@ -836,45 +827,51 @@ impl LineCreditSummary {
     }
 }
 
+/// Group by allocation in encounter order to preserve each person's first spelling.
+fn credit_counts<'a>(
+    credits: impl IntoIterator<Item = &'a SurveyCredit>,
+) -> Vec<(&'a SurveyCredit, u32)> {
+    let mut positions = HashMap::new();
+    let mut counts = Vec::new();
+    for credit in credits {
+        let i = *positions
+            .entry(std::ptr::from_ref(credit))
+            .or_insert_with(|| {
+                counts.push((credit, 0_u32));
+                counts.len() - 1
+            });
+        counts[i].1 = counts[i].1.saturating_add(1);
+    }
+    counts
+}
+
 /// People counted per shot, in first-appearance order, with their identity
 /// keys alongside so a long line is not re-keyed on every comparison.
 #[derive(Default)]
 struct Tally {
-    keys: std::collections::HashMap<(String, Option<String>), usize>,
+    keys: HashMap<(String, Option<String>), usize>,
     people: Vec<CreditedPerson>,
 }
 
 impl Tally {
-    /// The indices of one shot's people, each once (a person listed twice on
-    /// one shot counts once for it), adding the people not seen yet at the
-    /// end with no shots counted.
-    fn index_shot(&mut self, people: &[Person]) -> Vec<usize> {
-        let mut seen_here: Vec<usize> = Vec::with_capacity(people.len());
+    /// Apply all shots sharing one credit, counting duplicate names once per role.
+    fn count(&mut self, people: &[Person], shots: u32) {
+        let mut seen_here = HashSet::with_capacity(people.len());
         for person in people {
             if !person.is_valid() {
                 continue;
             }
             let next = self.people.len();
             let index = *self.keys.entry(person.identity()).or_insert(next);
-            if seen_here.contains(&index) {
-                continue;
-            }
-            seen_here.push(index);
             if index == next {
                 self.people.push(CreditedPerson {
                     person: person.clone(),
                     shots: 0,
                 });
             }
-        }
-        seen_here
-    }
-
-    /// Count one more shot for each of `indices` ([`Self::index_shot`]).
-    fn count(&mut self, indices: &[usize]) {
-        for &index in indices {
-            if let Some(entry) = self.people.get_mut(index) {
-                entry.shots = entry.shots.saturating_add(1);
+            if seen_here.insert(index) {
+                let entry = &mut self.people[index];
+                entry.shots = entry.shots.saturating_add(shots);
             }
         }
     }

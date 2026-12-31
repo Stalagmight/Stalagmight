@@ -239,6 +239,24 @@ fn display_toggles_are_json_booleans_and_strings_still_read() {
         .any(|n| matches!(n, DecodeNote::LocalDropped { .. })));
 }
 
+#[test]
+fn unknown_features_cover_unresolved_header_and_shot_credit_indices() {
+    let (project, extras) = example();
+    let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+    let newer = text_of(&bytes).replacen(REQUIRES, r#""requires":["future-credit"]"#, 1);
+    for from in [r#""credit":0"#, r#""credit":null"#] {
+        let unresolved = newer.replacen(from, r#""credit":1"#, 1);
+        assert!(
+            matches!(
+                decode(unresolved.as_bytes(), &DecodeOptions::default()),
+                Err(super::DecodeError::NewerFeatures { features, .. })
+                    if features == ["future-credit"]
+            ),
+            "{from}"
+        );
+    }
+}
+
 /// The documented example with a station on no line (an invariant this
 /// version holds, which a future feature could relax).
 fn example_with_an_off_line_station() -> String {

@@ -39,6 +39,11 @@ fn the_floor_is_sigma_len_times_sigma_az() {
     // Quality scales both sigmas, so the floor by its square; a quality
     // that is not a positive number counts as 1, as in 0.6.0.
     let q = ShotSigmas::of(&config, 2.0, 0.0, 0.0);
+    // At twice the scale, the floored lateral axis has 16 times the
+    // variance while the length axis has four times the variance.
+    let base = sigmas(0.0, 0.0);
+    assert_eq!(q.axes[0].powi(2), 16.0 * base.axes[0].powi(2));
+    assert_eq!(q.axes[1].powi(2), 4.0 * base.axes[1].powi(2));
     assert_eq!(
         q.floor,
         (config.base_sigma_length_m * 2.0) * (config.base_sigma_azimuth_deg.to_radians() * 2.0)

@@ -258,6 +258,10 @@ fn commit(project: &mut Project, changes: &Changeset, direction: Direction, plan
     if let Some(counters) = plan.counters {
         project.counters = counters;
     }
+    // Legacy history can restore a deleted line without a recorded line counter.
+    for built in plan.built.values() {
+        project.observe_line_id(built.line.id);
+    }
     let touched_lines = !plan.built.is_empty()
         || !plan.removed.is_empty()
         || plan.order.is_some()

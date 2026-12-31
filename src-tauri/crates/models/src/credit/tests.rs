@@ -431,6 +431,65 @@ fn from_legacy_and_names() {
     assert!(EMPTY_CREDIT.is_empty());
 }
 
+/// Grow the team and the shot count together so both pairwise name scans
+/// and recounting the whole team on each shot would be quadratic.
+#[test]
+fn summarizing_shared_credits_scales_with_people_plus_shots() {
+    crate::linear_time::assert_linear(
+        "shared credit summary",
+        3_000,
+        |n| SurveyCredit {
+            surveyors: (0..n)
+                .map(|i| person(&format!("Diver {i}"), None))
+                .collect(),
+            ..Default::default()
+        },
+        |credit| {
+            let shots = credit.surveyors.len() * 4;
+            let started = std::time::Instant::now();
+            let summary = LineCreditSummary::from_credits(std::iter::repeat_n(credit, shots));
+            let elapsed = started.elapsed();
+            assert_eq!(summary.surveyors.len(), credit.surveyors.len());
+            assert_eq!(summary.shot_count, u32::try_from(shots).unwrap());
+            assert!(summary
+                .surveyors
+                .iter()
+                .all(|p| p.shots == summary.shot_count));
+            elapsed
+        },
+    );
+}
+
+#[test]
+fn shared_teams_count_each_person_once_per_shot_across_long_lines() {
+    let shared = SurveyCredit {
+        surveyors: (0..510)
+            .map(|i| person(&format!("Diver {i}"), None))
+            .collect(),
+        explorers: vec![person("First", None), person("FIRST", None)],
+        date: None,
+    };
+    let other = SurveyCredit {
+        surveyors: vec![person("DIVER 0", None)],
+        ..Default::default()
+    };
+    for shots in [50_000, 99_998] {
+        let credits = std::iter::repeat_n(&shared, shots).chain([&other]);
+        let summary = LineCreditSummary::from_credits(credits.clone());
+        let shots = u32::try_from(shots).unwrap();
+        assert_eq!(credit_counts(credits), [(&shared, shots), (&other, 1)]);
+        assert_eq!(summary.shot_count, shots + 1);
+        assert_eq!(summary.surveyors.len(), 510);
+        let mut team = summary.surveyors.iter();
+        let first = team.next().unwrap();
+        assert_eq!(first.person.name, "Diver 0");
+        assert_eq!(first.shots, shots + 1);
+        assert!(team.all(|p| p.shots == shots));
+        assert_eq!(summary.explorers.len(), 1);
+        assert_eq!(summary.explorers.first().unwrap().shots, shots);
+    }
+}
+
 #[test]
 fn summary_counts_people_per_shot_in_first_appearance_order() {
     let d1 = NaiveDate::from_ymd_opt(2024, 1, 5);

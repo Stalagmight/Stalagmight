@@ -286,6 +286,30 @@ impl CreditTable {
     }
 }
 
+/// A line keeps its shot credits alive during packing. Hash a shared team by
+/// value only once, while still merging equal teams from separate allocations.
+#[derive(Default)]
+struct LineCredits<'a> {
+    by_address: HashMap<*const SurveyCredit, u32>,
+    by_value: HashMap<&'a SurveyCredit, u32>,
+    entries: Vec<CreditBinary>,
+}
+
+impl<'a> LineCredits<'a> {
+    fn index(&mut self, credit: &'a SurveyCredit, table: &mut CreditTable) -> u32 {
+        *self
+            .by_address
+            .entry(std::ptr::from_ref(credit))
+            .or_insert_with(|| {
+                *self.by_value.entry(credit).or_insert_with(|| {
+                    let index = u32::try_from(self.entries.len()).unwrap_or(u32::MAX);
+                    self.entries.push(table.credit(credit));
+                    index
+                })
+            })
+    }
+}
+
 /// Accumulates packed per-shot binary columns in wire order.
 struct ShotPacker {
     shot_count: usize,
@@ -340,8 +364,7 @@ impl ShotPacker {
         kind_u8: u8,
         comment: Option<&str>,
         credit: Option<&'a SurveyCredit>,
-        line_credits: &mut Vec<CreditBinary>,
-        credit_index: &mut HashMap<&'a SurveyCredit, u32>,
+        line_credits: &mut LineCredits<'a>,
     ) {
         match credit.filter(|c| !c.is_empty()) {
             Some(credit) => {
@@ -351,10 +374,7 @@ impl ShotPacker {
                     let prior = self.cursor as usize;
                     self.credits.resize(prior * 4, 0xFF);
                 }
-                let index = *credit_index.entry(credit).or_insert_with(|| {
-                    line_credits.push(self.credit_table.credit(credit));
-                    u32::try_from(line_credits.len() - 1).unwrap_or(u32::MAX)
-                });
+                let index = line_credits.index(credit, &mut self.credit_table);
                 self.credits.extend_from_slice(&index.to_le_bytes());
             }
             None => {
@@ -570,8 +590,7 @@ pub fn pack_from_project_precomputed(
     for line in project.lines() {
         let shot_offset = shot_packer.cursor;
         let line_shot_count = line.shots.len() as u32;
-        let mut credits: Vec<CreditBinary> = Vec::new();
-        let mut credit_index: HashMap<&SurveyCredit, u32> = HashMap::new();
+        let mut credits = LineCredits::default();
         for shot in &line.shots {
             shot_packer.push_shot(
                 line.id,
@@ -593,7 +612,6 @@ pub fn pack_from_project_precomputed(
                 shot.comment.as_deref(),
                 shot.credit.as_deref(),
                 &mut credits,
-                &mut credit_index,
             );
         }
         lines_meta.push(LineHeaderBinary {
@@ -606,7 +624,7 @@ pub fn pack_from_project_precomputed(
             shot_count: line_shot_count,
             next_shot_id: line.next_shot_id,
             azimuth_reference: line.azimuth_reference,
-            credits,
+            credits: credits.entries,
             cave_section_id: line.section_id,
         });
     }
@@ -706,8 +724,7 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
     for line in &project.lines {
         let shot_offset = shot_packer.cursor;
         let line_shot_count = line.shots.len() as u32;
-        let mut credits: Vec<CreditBinary> = Vec::new();
-        let mut credit_index: HashMap<&SurveyCredit, u32> = HashMap::new();
+        let mut credits = LineCredits::default();
         for shot in &line.shots {
             shot_packer.push_shot(
                 line.id,
@@ -729,7 +746,6 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
                 shot.comment.as_deref(),
                 shot.credit.as_deref(),
                 &mut credits,
-                &mut credit_index,
             );
         }
         lines_meta.push(LineHeaderBinary {
@@ -742,7 +758,7 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
             shot_count: line_shot_count,
             next_shot_id: line.next_shot_id,
             azimuth_reference: line.azimuth_reference,
-            credits,
+            credits: credits.entries,
             cave_section_id: line.section_id,
         });
     }
@@ -1119,6 +1135,26 @@ mod tests {
             (names[&1].as_str(), names[&3].as_str()),
             (kept_name, kept_name)
         );
+    }
+
+    #[test]
+    fn packing_caches_shared_team_addresses_and_merges_equal_values() {
+        let team = SurveyCredit {
+            surveyors: (0..512)
+                .map(|i| Person::named(&format!("Diver {i}")).unwrap())
+                .collect(),
+            ..Default::default()
+        };
+        let copy = team.clone();
+        let mut table = CreditTable::default();
+        let mut line = LineCredits::default();
+        for _ in 0..99_998 {
+            assert_eq!(line.index(&team, &mut table), 0);
+        }
+        assert_eq!(line.index(&copy, &mut table), 0);
+        assert_eq!(line.by_address.len(), 2);
+        assert_eq!(line.entries.len(), 1);
+        assert_eq!(table.people.len(), 512);
     }
 
     #[test]

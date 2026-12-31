@@ -7,7 +7,7 @@ use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visit
 
 use crate::models::{Person, SurveyCredit};
 
-use super::super::{DecodeError, Limit, MAX_INTEGER};
+use super::super::{types::MAX_PEOPLE_PER_CREDIT, DecodeError, Limit, MAX_INTEGER};
 use super::{known, parse_date, seen, skip_unknown, value, Ctx, Key, Loc, OtherKeys};
 
 pub(in super::super) struct CreditsSeed<'c, 'l> {
@@ -126,15 +126,16 @@ impl<'de> Visitor<'de> for CreditSeed<'_, '_> {
             seen(ctx, &mut mask, index, &key)?;
             match index {
                 0 | 1 => {
-                    let out = if index == 0 {
-                        &mut credit.surveyors
+                    let (out, other_role) = if index == 0 {
+                        (&mut credit.surveyors, credit.explorers.len())
                     } else {
-                        &mut credit.explorers
+                        (&mut credit.explorers, credit.surveyors.len())
                     };
                     ctx.field = KEYS[index];
                     map.next_value_seed(PeopleSeed {
                         ctx: &mut *ctx,
                         out,
+                        other_role,
                     })?;
                     ctx.field = "";
                 }
@@ -156,6 +157,7 @@ impl<'de> Visitor<'de> for CreditSeed<'_, '_> {
 struct PeopleSeed<'c, 'l> {
     ctx: &'c mut Ctx<'l>,
     out: &'c mut Vec<Person>,
+    other_role: usize,
 }
 
 impl<'de> DeserializeSeed<'de> for PeopleSeed<'_, '_> {
@@ -177,6 +179,12 @@ impl<'de> Visitor<'de> for PeopleSeed<'_, '_> {
         while let Some(person) = seq.next_element_seed(PersonSeed {
             ctx: &mut *self.ctx,
         })? {
+            if self.other_role + self.out.len() >= MAX_PEOPLE_PER_CREDIT {
+                return Err(self.ctx.fail(DecodeError::TooComplex {
+                    limit: Limit::CreditPeople,
+                    max: MAX_PEOPLE_PER_CREDIT,
+                }));
+            }
             self.ctx.count(Limit::CreditPeople, 1)?;
             self.out.push(person);
         }

@@ -427,6 +427,99 @@ fn a_second_save_with_no_new_edit_still_persists_the_undo_history() {
 }
 
 #[test]
+fn legacy_history_rebuilds_the_line_counter_on_undo_delete_and_redo_create() {
+    use crate::models::survey::changeset::capture;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("legacy-counter.stalx");
+    let full = survey("Legacy");
+    let mut empty = full.clone();
+    empty.lines_mut().clear();
+    empty.stations.clear();
+    empty.placements.clear();
+    for undo in [true, false] {
+        let mut ops = if undo {
+            serde_json::json!(capture(&full, &empty))
+        } else {
+            serde_json::json!(capture(&empty, &full))
+        };
+        // The older history format recorded only station, closure and section.
+        ops["counters"] = serde_json::json!([[3, 1, 0], [3, 1, 0]]);
+        let entry = serde_json::json!({
+            "v":2,"t":"2026-03-01T00:00:00Z","k":"line","label":"Line","ops":ops
+        });
+        let mut extras = Extras::default();
+        let stack = if undo {
+            &mut extras.history.undo
+        } else {
+            &mut extras.history.redo
+        };
+        stack.push(stalx_v2::RawJson::parse(&entry.to_string()).unwrap());
+        let encoded = stalx_v2::encode(&empty, &extras, Mode::Normal).unwrap();
+        let text = String::from_utf8(encoded)
+            .unwrap()
+            .replacen(r#","line":1"#, "", 1);
+        std::fs::write(&path, text).unwrap();
+        let reopened = open(&path);
+        assert_eq!(
+            reopened.get_project_state().unwrap().counters.next_line_id,
+            0
+        );
+        let result = if undo {
+            reopened.undo()
+        } else {
+            reopened.redo()
+        };
+        assert!(result.success, "{:?}", result.error);
+        let restored = reopened.get_project_state().unwrap();
+        assert_eq!(restored.lines().len(), 1);
+        assert_eq!(restored.counters.next_line_id, 1);
+        assert!(restored.validate().is_empty());
+    }
+}
+
+#[test]
+fn unsorted_import_history_survives_reload_and_tracking_does_not_duplicate_hashes() {
+    use crate::models::survey::changeset::capture;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("import-order.stalx");
+    let mut before = survey("Imports");
+    before.imported_file_hashes = vec!["z".into()];
+    before.imported_line_hashes = vec!["y".into()];
+    let mut after = before.clone();
+    after.imported_file_hashes.push("a".into());
+    after.imported_line_hashes.push("b".into());
+    let entry = serde_json::json!({
+        "v":2,"t":"2026-03-01T00:00:00Z","k":"import","label":"Import",
+        "ops":capture(&before, &after)
+    });
+    let mut extras = Extras::default();
+    extras
+        .history
+        .undo
+        .push(stalx_v2::RawJson::parse(&entry.to_string()).unwrap());
+    let encoded = stalx_v2::encode(&after, &extras, Mode::Normal).unwrap();
+    let text = String::from_utf8(encoded)
+        .unwrap()
+        .replace("\"a\",\n\"z\"", "\"z\",\n\"a\"")
+        .replace("\"b\",\n\"y\"", "\"y\",\n\"b\"");
+    std::fs::write(&path, text).unwrap();
+    let reopened = open(&path);
+    let mut loaded = reopened.get_project_state().unwrap();
+    assert_eq!(loaded.imported_file_hashes, ["z", "a"]);
+    assert_eq!(loaded.imported_line_hashes, ["y", "b"]);
+    let result = reopened.undo();
+    assert!(result.success, "{:?}", result.error);
+    let undone = reopened.get_project_state().unwrap();
+    assert_eq!(undone.imported_file_hashes, ["z"]);
+    assert_eq!(undone.imported_line_hashes, ["y"]);
+    super::import_funnel::track_hashes(&mut loaded, Some("z"), &[]);
+    assert_eq!(loaded.imported_file_hashes, ["a", "z"]);
+    super::import_funnel::track_hashes(&mut loaded, Some("m"), &["k".into()]);
+    assert_eq!(loaded.imported_file_hashes, ["a", "m", "z"]);
+    assert_eq!(loaded.imported_line_hashes, ["b", "k", "y"]);
+}
+
+#[test]
 fn test_undo_after_reload_restores_exactly_the_edited_field() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("exact.stalx");

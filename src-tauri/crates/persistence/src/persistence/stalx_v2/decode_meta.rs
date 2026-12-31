@@ -701,9 +701,8 @@ pub(super) fn read_imports(
     let mut lists = [Vec::new(), Vec::new()];
     for (key, list) in ["files", "lines"].into_iter().zip(&mut lists) {
         if let Some(value) = f.take(key) {
+            // Persisted undo steps address hashes by their positions in this file.
             *list = read_strings(value, "imports", Limit::ImportHashes, ctx, whole)?;
-            // Import hashes form a set. History records positions in canonical order.
-            list.sort_unstable();
         }
     }
     f.unknown_to(ctx);

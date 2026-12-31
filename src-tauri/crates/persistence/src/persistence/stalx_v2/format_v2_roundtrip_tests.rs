@@ -46,6 +46,28 @@ fn an_empty_project_round_trips() {
 }
 
 #[test]
+fn an_empty_survey_keeps_unknown_body_members_on_their_side_of_the_boundary() {
+    let project = Project::new("Empty", None);
+    let mut extras = Extras::default();
+    extras
+        .preserved
+        .top_header
+        .push(("header_ext".into(), super::RawJson::parse("1").unwrap()));
+    extras
+        .preserved
+        .top_body
+        .push(("body_ext".into(), super::RawJson::parse("2").unwrap()));
+    for with_history in [false, true] {
+        if with_history {
+            extras.history = super::format_v2_doc_tests::example().1.history;
+        }
+        let bytes = assert_round_trip(&project, &extras);
+        assert!(text_of(&bytes).contains("\"header_ext\":1,\n\"stations\":[\n],\n\"body_ext\":2,"));
+        assert_eq!(text_of(&bytes).contains("\"history\":"), with_history);
+    }
+}
+
+#[test]
 fn every_record_is_on_its_own_line() {
     let (p, extras) = generate(7, MEDIUM);
     let bytes = encode(&p, &extras, Mode::Normal).unwrap();

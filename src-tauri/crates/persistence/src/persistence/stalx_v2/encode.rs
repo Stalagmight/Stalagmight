@@ -158,8 +158,10 @@ pub fn encode_validated_with_layout(
     }
     let body_start = out.len();
     write_preserved(&mut out, &extras.preserved.top_header);
+    let records_start = out.len();
     let tail_start = write_body_records(&mut out, project)?;
-    report.ignores_dropped = write_body_tail(&mut out, project, extras, &[undo, redo])?;
+    report.ignores_dropped =
+        write_body_tail(&mut out, records_start, project, extras, &[undo, redo])?;
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
@@ -168,7 +170,8 @@ pub fn encode_validated_with_layout(
                 // Dead ignores kept alive only by undo entries that would be
                 // trimmed must not cause a spurious `TooLarge` refusal.
                 out.truncate(tail_start);
-                report.ignores_dropped = write_body_tail(&mut out, project, extras, &[&[], &[]])?;
+                report.ignores_dropped =
+                    write_body_tail(&mut out, records_start, project, extras, &[&[], &[]])?;
                 base = out.len() + END.len();
                 if base > byte_cap {
                     return Err(EncodeError::TooLarge {
@@ -192,7 +195,7 @@ pub fn encode_validated_with_layout(
                 if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
                     out.truncate(tail_start);
                     report.ignores_dropped =
-                        write_body_tail(&mut out, project, extras, &[kept, &[]])?;
+                        write_body_tail(&mut out, records_start, project, extras, &[kept, &[]])?;
                 }
                 kept
             }
@@ -542,6 +545,7 @@ fn write_body_records(out: &mut Vec<u8>, project: &Project) -> Result<usize, Enc
 /// members. Returns how many ignores were left out.
 fn write_body_tail(
     out: &mut Vec<u8>,
+    records_start: usize,
     project: &Project,
     extras: &Extras,
     history: &[&[RawJson]],
@@ -583,6 +587,10 @@ fn write_body_tail(
         }
         o.close();
         out.extend_from_slice(b",\n");
+    }
+    // A known body member separates these extensions from header extensions.
+    if out.len() == records_start && !extras.preserved.top_body.is_empty() {
+        out.extend_from_slice(b"\"stations\":[\n],\n");
     }
     write_preserved(out, &extras.preserved.top_body);
     Ok(dropped)

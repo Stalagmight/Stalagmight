@@ -118,6 +118,41 @@ fn counts_over_a_cap_are_refused() {
 }
 
 #[test]
+fn a_credit_caps_both_roles_together_in_either_order() {
+    use super::types::MAX_PEOPLE_PER_CREDIT;
+    let (project, extras) = super::format_v2_doc_tests::example();
+    let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+    let text = text_of(&bytes);
+    let people = |n| vec![r#"{"name":"Diver"}"#; n].join(",");
+    for (first, second) in [("surveyors", "explorers"), ("explorers", "surveyors")] {
+        let team = |n| {
+            format!(
+                r#"{{"{first}":[{}],"{second}":[{}]}}"#,
+                people(MAX_PEOPLE_PER_CREDIT / 2),
+                people(n)
+            )
+        };
+        let at_limit = team(MAX_PEOPLE_PER_CREDIT / 2);
+        let over = team(MAX_PEOPLE_PER_CREDIT / 2 + 1);
+        let entry = r#"{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"}"#;
+        assert!(open(&text.replace(entry, &at_limit)).is_ok());
+        for bad in [
+            text.replace(entry, &over),
+            text.replacen(r#""credit":0"#, &format!(r#""credit":{over}"#), 1),
+            text.replace(r#""credit":null"#, &format!(r#""credit":{over}"#)),
+        ] {
+            assert!(matches!(
+                open(&bad),
+                Err(DecodeError::TooComplex {
+                    limit: Limit::CreditPeople,
+                    max: MAX_PEOPLE_PER_CREDIT,
+                })
+            ));
+        }
+    }
+}
+
+#[test]
 fn non_finite_literals_are_refused() {
     let base = small_text(3);
     let (row, _, _) = first_row(&base);

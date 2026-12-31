@@ -483,8 +483,9 @@ fn unknown_members_keep_their_side_of_the_header_across_local_edits_and_renames(
         Mode::Normal,
     )
     .unwrap();
-    extras.local.display.insert("grid".into(), "false".into());
+    extras.local.speleodb.unpushed_edits = false;
     let rewritten = rewrite_local(&bytes, &extras).unwrap();
+    assert_ne!(rewritten, bytes);
     let renamed = rename_project(&rewritten, "New name").unwrap();
     let text = text_of(&renamed);
     let keys = [

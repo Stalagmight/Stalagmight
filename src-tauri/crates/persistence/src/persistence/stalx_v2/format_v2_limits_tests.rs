@@ -35,13 +35,13 @@ fn one_line(shots: usize) -> Project {
     p
 }
 
-/// A header credit naming thousands of people, shared by thousands of shots:
-/// each credit is looked at once, not once per shot.
+/// A maximum-size header credit shared across a full line is indexed once.
 #[test]
 fn a_huge_shared_credit_encodes_in_linear_time() {
-    let mut p = one_line(10_000);
+    use super::types::MAX_PEOPLE_PER_CREDIT;
+    let mut p = one_line(MAX_SHOTS_PER_LINE);
     let crowd = Arc::new(SurveyCredit {
-        surveyors: (0..10_000)
+        surveyors: (0..MAX_PEOPLE_PER_CREDIT)
             .map(|i| Person {
                 name: format!("Diver {i}"),
                 email: None,
@@ -61,7 +61,8 @@ fn a_huge_shared_credit_encodes_in_linear_time() {
         "{:?}",
         started.elapsed()
     );
-    assert_eq!(text_of(&bytes).matches("Diver 9999").count(), 1);
+    let last = format!("Diver {}", MAX_PEOPLE_PER_CREDIT - 1);
+    assert_eq!(text_of(&bytes).matches(&last).count(), 1);
     let started = Instant::now();
     let decoded = decode(&bytes, &DecodeOptions::default()).unwrap();
     let again = encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap();

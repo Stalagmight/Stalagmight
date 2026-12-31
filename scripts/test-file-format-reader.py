@@ -1,0 +1,56 @@
+"""Exercise the published Python reader against the documented v2 example."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SPEC = (Path(__file__).resolve().parents[1] / "docs/file-format.md").read_text(
+    encoding="utf-8"
+)
+READER = SPEC.split("## 10. ", 1)[1].split("```python\n", 1)[1].split("```", 1)[0]
+EXAMPLE = SPEC.split("<!-- example:begin -->", 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
+
+
+class ReaderTest(unittest.TestCase):
+    def setUp(self):
+        namespace = {}
+        exec(READER, namespace)
+        self.read = namespace["read_stalx"]
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "example.stalx"
+
+    def test_complete_example(self):
+        self.path.write_bytes(EXAMPLE.encode())
+        doc, stations, lines, _, read_only = self.read(self.path)
+        self.assertFalse(read_only)
+        self.assertEqual(len(stations), 7)
+        self.assertEqual([len(line["shots"]) for line in lines], [3, 1, 1])
+        self.assertEqual(lines[0]["shots"][0]["credit"], doc["credits"][0])
+        self.assertIsNone(lines[0]["shots"][2]["credit"])
+
+    def test_invalid_credited_person(self):
+        for person in ({}, {"name": None}, {"name": 1}):
+            with self.subTest(person=person):
+                doc = json.loads(EXAMPLE)
+                doc["credits"][0]["surveyors"] = [person]
+                self.path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "name"):
+                    self.read(self.path)
+
+    def test_invalid_line_color(self):
+        for fields in ({}, {"color": None}, {"color": False}):
+            with self.subTest(fields=fields):
+                doc = json.loads(EXAMPLE)
+                header = doc["lines"][0]
+                del header["color"]
+                header.update(fields)
+                self.path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "color"):
+                    self.read(self.path)
+
+
+if __name__ == "__main__":
+    unittest.main()

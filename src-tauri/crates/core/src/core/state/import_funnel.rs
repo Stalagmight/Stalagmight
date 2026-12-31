@@ -1723,12 +1723,11 @@ pub(super) fn extend_hashes(list: &mut Vec<String>, items: &[String]) {
 
 pub(super) fn track_hashes(project: &mut Project, file_hash: Option<&str>, line_hashes: &[String]) {
     if let Some(hash) = file_hash {
-        if let Err(at) = project
-            .imported_file_hashes
-            .binary_search_by(|s| s.as_str().cmp(hash))
-        {
-            project.imported_file_hashes.insert(at, hash.to_string());
+        let files = &mut project.imported_file_hashes;
+        if !files.iter().any(|held| held == hash) {
+            files.push(hash.to_string());
         }
+        files.sort_unstable();
     }
     extend_hashes(&mut project.imported_line_hashes, line_hashes);
 }

@@ -447,9 +447,12 @@ first header is an error.
 | `hand` | array, opt | Legacy hand moves: `[[station, dx, dy, dz], ...]`, ascending station id, metres added to that station's position on this line only. Only converted old files have them. |
 
 Least-squares adjustment multiplies the base length and azimuth sigmas
-by `sigma_scale`. Weight varies inversely with variance, so `2.0` doubles
-standard deviation and gives 1/4 weight, while `0.5` halves it and gives
-4x weight. Zero and negative scales are invalid.
+by `sigma_scale`. Normally weight varies as `1 / sigma_scale^2`, so `2.0`
+gives 1/4 weight and `0.5` gives 4x weight. For short shots near a grid
+axis, the lateral standard deviation can reach the floor
+`sigma_len * sigma_az` (azimuth in radians). While the floor controls an
+axis, its variance scales as `sigma_scale^4` and its weight as
+`1 / sigma_scale^4`. Zero and negative scales are invalid.
 
 **Shot row:** a shot is an edge from the previous station of the chain (the
 line's `start` for the first row) to `to`.
@@ -565,10 +568,11 @@ local file keeps.
 ### 5.14 `imports`
 
 The two optional arrays hold hashes used to warn about repeat imports.
-Write `files` first, then `lines`, each lexicographically sorted and
-deduplicated, one string per physical line. Omit empty arrays. Stalagmight
-deduplicates when tracking imports. The codec sorts each array but retains
-duplicates already present in input.
+Readers preserve the stored order because undo history addresses hashes by
+position. Canonical writers emit `files` first, then `lines`, each sorted
+lexicographically with one string per physical line. Omit empty arrays.
+Stalagmight avoids adding duplicate hashes when tracking imports. The
+writer retains duplicates already present in input.
 
 ```json
 {"files":[
@@ -698,16 +702,18 @@ also add a `requires` feature name.
 Stalagmight writes every file in one canonical form, so the same survey
 always gives the same bytes and an edit changes few lines:
 
-- The members and keys in the order of the tables above; unset optional
-  members and empty lists left out, except for `requires`.
+- Write members and keys in the order of the tables above. Leave out unset
+  optional members and empty lists except for `requires`. If no known body
+  member precedes preserved body extensions, write an empty `stations` array
+  before them to mark the header boundary.
 - No whitespace except newlines: after the first line (which holds
   `format`, `version`, `solver` and `requires`), after each top-level member,
   and around the records of each record list and history list (after the
   opening bracket, between records, before the closing bracket). The file
   ends with `"end":true}` and a newline.
 - Stations in ascending id order, hand moves by station id and ignored
-  warnings by shot and code. Sort and deduplicate `requires` and each
-  `imports` array. Put each hash on its own line (5.14).
+  warnings by shot and code. Sort and deduplicate `requires`. Sort each
+  `imports` array and put each hash on its own line (5.14).
 - Write `credits` in first-appearance order (5.9). The most frequent
   credit on a line becomes its header default, counting absence as a value
   and breaking ties by first occurrence. Omit the header key if absence
@@ -984,6 +990,8 @@ def read_stalx(path):
         for role in ("surveyors", "explorers"):
             for person in rows(obj, role):
                 record(person, "name email")
+                if not isinstance(person.get("name"), str):
+                    raise ValueError("expected a credited person's name string")
         return obj
 
     credits = rows(doc, "credits")
@@ -1005,6 +1013,8 @@ def read_stalx(path):
             record(element, "id name color direction sigma_scale section azimuth "
                             "surveyor date credit start hand")
             integer(element.get("id"))
+            if not isinstance(element.get("color"), str):
+                raise ValueError("expected a line color string")
             previous = integer(element.get("start"))
             if "section" in element:
                 integer(element["section"])
@@ -1066,6 +1076,7 @@ counts while parsing. Limits apply separately unless marked as combined.
 | 50,000 | Closures |
 | 10,100 | Members of a top-level or small record object |
 | 10,000 | Preserved Tier 2 keys and members plus `requires` names, combined |
+| 512 | People per dictionary or inline credit, surveyors and explorers combined (`MAX_PEOPLE_PER_CREDIT`) |
 
 Tier 1 unknown keys count against their object limit only. Preserved
 unknown content deeper than 128 levels and feature names longer than 256

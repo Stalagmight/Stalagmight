@@ -833,6 +833,11 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         })
     })?;
 
+    let lines = std::mem::take(&mut state.lines)
+        .into_iter()
+        .map(|b| b.finish(&state.credits))
+        .collect::<Result<_, _>>()
+        .map_err(|e| state.map_newer(e))?;
     let earlier = state.ctx.seen_aliases;
     state.extras.requires.retain(|f| f != ARCHIVED_STATIONS);
     let unknown_features = std::mem::take(&mut state.early_unknown_features);
@@ -849,11 +854,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         counters: state.counters,
         sections: state.sections,
         stations: state.stations,
-        lines: state
-            .lines
-            .into_iter()
-            .map(|b| b.finish(&state.credits))
-            .collect::<Result<_, _>>()?,
+        lines,
         datums: state.datums,
         placements: state.placements,
         closures: state.closures,
