@@ -63,6 +63,16 @@ impl PlanOwner {
         }
     }
 
+    /// Identity for a legacy project whose in-memory `project.id` is derived
+    /// from `(name, created_at)` rather than persisted on disk. Match by
+    /// `created_at` so a pre-rename legacy file or backup matches its `.plnx`.
+    pub fn of_legacy(project: &crate::models::survey::Project) -> Self {
+        Self {
+            project_id: None,
+            created_at: project.created_at.to_rfc3339(),
+        }
+    }
+
     pub fn matches(&self, other: &Self) -> bool {
         if let (Some(a), Some(b)) = (&self.project_id, &other.project_id) {
             return a == b;
@@ -331,6 +341,11 @@ impl PlnxStore {
         read_owner(&self.conn)
     }
 
+    /// Whether `dive_plans` exists and holds at least one saved plan row.
+    pub fn has_plans(&self) -> Result<bool> {
+        has_plans_conn(&self.conn)
+    }
+
     /// Inspect ownership without initializing or writing to a foreign file.
     /// Missing metadata means the file has no recorded owner.
     pub fn probe_stored_project_created_at(path: &Path) -> Result<Option<String>> {
@@ -342,6 +357,15 @@ impl PlnxStore {
             return Ok(None);
         }
         Self::open_read_only(path)?.owner()
+    }
+
+    /// Inspect both recorded ownership and whether any plans exist, in one open.
+    pub fn probe_owner_status(path: &Path) -> Result<(Option<PlanOwner>, bool)> {
+        if is_absent(path) {
+            return Ok((None, false));
+        }
+        let store = Self::open_read_only(path)?;
+        Ok((store.owner()?, store.has_plans()?))
     }
 
     /// A repair interrupted after moving the plans may have left only a
@@ -544,6 +568,9 @@ impl PlnxStore {
         stamp_project_id: bool,
     ) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
+        if self.owner()?.is_none() && self.has_plans()? {
+            anyhow::bail!("The dive-plan file contains plans with no project identity.");
+        }
         self.ensure_identity(&owner.created_at, name)?;
         let stored = self
             .owner()?
@@ -625,6 +652,37 @@ impl PlnxStore {
         schema_version: i32,
         upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
     ) -> Result<Option<PlanUpgrade>> {
+        Self::upgrade_for_save_inner(path, owner, None, new_id, schema_version, upgrade)
+    }
+
+    /// Reanchor a private copy and rebind its owner to `new_owner` (including
+    /// clearing `project_id` and aligning `project_created_at` when replacing a
+    /// same-lineage cache with an ID-less v2 revision).
+    pub fn upgrade_for_save_owner(
+        path: &Path,
+        owner: &PlanOwner,
+        new_owner: &PlanOwner,
+        schema_version: i32,
+        upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
+    ) -> Result<Option<PlanUpgrade>> {
+        Self::upgrade_for_save_inner(
+            path,
+            owner,
+            Some(new_owner),
+            new_owner.project_id.as_deref(),
+            schema_version,
+            upgrade,
+        )
+    }
+
+    fn upgrade_for_save_inner(
+        path: &Path,
+        owner: &PlanOwner,
+        new_owner: Option<&PlanOwner>,
+        new_id: Option<&str>,
+        schema_version: i32,
+        upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
+    ) -> Result<Option<PlanUpgrade>> {
         // Let SQLite recover any committed work under its own locks before
         // replacing the database. Never replace a file with active sidecars.
         if !stands_alone(path)? {
@@ -647,19 +705,32 @@ impl PlnxStore {
         );
         let original = super::recovery::stage_backup(path, std::fs::File::open(&staged)?, true)?;
         let mut store = Self::open_live(&staged, Some(owner))?;
+        let stored_owner = store.owner()?;
+        let clear_to_created_at = new_owner
+            .filter(|target| target.project_id.is_none())
+            .filter(|target| {
+                stored_owner.as_ref().is_some_and(|stored| {
+                    stored.project_id.is_some() || stored.created_at != target.created_at
+                })
+            });
         let promote = new_id.is_some()
-            && store
-                .owner()?
+            && stored_owner
+                .as_ref()
                 .is_some_and(|stored| stored.project_id.as_deref() != new_id);
         let rewritten = store.upgrade_each_plan(schema_version, upgrade)?;
-        if promote {
+        if let Some(target) = clear_to_created_at {
+            store.conn.execute(
+                "UPDATE plnx_meta SET project_id = NULL, project_created_at = ?1 WHERE id = 1",
+                [&target.created_at],
+            )?;
+        } else if promote {
             store.conn.execute(
                 "UPDATE plnx_meta SET project_id = ?1 WHERE id = 1",
                 [new_id],
             )?;
         }
         drop(store);
-        if rewritten == 0 && !promote {
+        if rewritten == 0 && !promote && clear_to_created_at.is_none() {
             return Ok(None);
         }
         anyhow::ensure!(
@@ -913,19 +984,23 @@ impl PlnxStore {
             return Ok(stored.matches(owner));
         }
         // A new project would adopt unstamped plans, even after its ids changed.
-        if stored_definition(&self.conn, "dive_plans")?.is_some() {
-            let populated: bool =
-                self.conn
-                    .query_row("SELECT EXISTS(SELECT 1 FROM dive_plans)", [], |row| {
-                        row.get(0)
-                    })?;
-            anyhow::ensure!(
-                !populated,
-                "The dive-plan file contains plans with no project identity"
-            );
-        }
+        anyhow::ensure!(
+            !self.has_plans()?,
+            "The dive-plan file contains plans with no project identity"
+        );
         Ok(false)
     }
+}
+
+fn has_plans_conn(conn: &Connection) -> Result<bool> {
+    if stored_definition(conn, "dive_plans")?.is_none() {
+        return Ok(false);
+    }
+    Ok(
+        conn.query_row("SELECT EXISTS(SELECT 1 FROM dive_plans)", [], |row| {
+            row.get(0)
+        })?,
+    )
 }
 
 fn has_project_id(conn: &Connection) -> Result<bool> {
@@ -934,10 +1009,16 @@ fn has_project_id(conn: &Connection) -> Result<bool> {
 
 fn check_owner(conn: &Connection, expected: Option<&PlanOwner>) -> Result<()> {
     if let Some(expected) = expected {
-        anyhow::ensure!(
-            read_owner(conn)?.is_none_or(|stored| stored.matches(expected)),
-            "These dive plans belong to a different project."
-        );
+        match read_owner(conn)? {
+            Some(stored) => anyhow::ensure!(
+                stored.matches(expected),
+                "These dive plans belong to a different project."
+            ),
+            None => anyhow::ensure!(
+                !has_plans_conn(conn)?,
+                "The dive-plan file contains plans with no project identity."
+            ),
+        }
     }
     Ok(())
 }
@@ -1129,7 +1210,7 @@ fn stands_alone(path: &Path) -> Result<bool> {
     super::open_regular_nofollow(path)
         .and_then(|(file, _)| file.take(20).read_to_end(&mut header))
         .context("Failed to read dive-plan file")?;
-    Ok(header.get(18..20) != Some(&[2, 2]))
+    Ok(header.len() < 20 || (header[18] != 2 && header[19] != 2))
 }
 
 /// Refuse a newer Stalagmight's file, before this build's version is stamped
@@ -1937,6 +2018,29 @@ mod tests {
             err.downcast_ref()
         );
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn stands_alone_treats_half_wal_headers_as_wal_mode() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("header.plnx");
+        for (bytes, expected) in [
+            ([1u8, 1], true),
+            ([2, 2], false),
+            ([1, 2], false),
+            ([2, 1], false),
+        ] {
+            let mut header = [0u8; 20];
+            header[..16].copy_from_slice(super::super::stalx_v2::SQLITE_MAGIC);
+            header[18] = bytes[0];
+            header[19] = bytes[1];
+            std::fs::write(&path, header).unwrap();
+            assert_eq!(
+                stands_alone(&path).unwrap(),
+                expected,
+                "format bytes {bytes:?}"
+            );
+        }
     }
 
     #[cfg(unix)]

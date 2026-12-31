@@ -27,7 +27,7 @@ export async function askAboutUnrecognisedShotKinds(loadingId: bigint, stillThis
       { loadingId },
       { purpose: 'resolve unreadable shot kinds' },
     );
-    if (stillThisLoad() && found.length > 0) {
+    if (stillThisLoad() && Array.isArray(found) && found.length > 0) {
       useUIStore.getState().openDialog('unrecognised-shot-kind', { shots: found });
     }
   } catch {

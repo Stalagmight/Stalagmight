@@ -358,6 +358,11 @@ fn commit_lock_degrades_on_enolck_and_serializes_staged_before_commit() {
     assert!(!is_unsupported_lock_error(
         &std::io::Error::from_raw_os_error(libc::ENOENT)
     ));
+    for unset in [None, Some(std::ffi::OsString::new())] {
+        let err = super::atomic::windows_commit_lock_dir(unset).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::Unsupported);
+        assert!(is_unsupported_lock_error(&err));
+    }
 
     let dir = tempfile::tempdir().unwrap();
     let dest = dir.path().join("survey.stalx");

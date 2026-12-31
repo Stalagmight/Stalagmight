@@ -800,7 +800,7 @@ impl AppState {
                 let private = super::project_io::is_under_cache_root(&open_path);
                 if private {
                     if let Some(parent) = open_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                        if let Err(e) = super::project_io::create_private_dir(parent) {
+                        if let Err(e) = super::project_io::create_private_parent_dir(parent) {
                             return CommandResult::failure(format!(
                                 "Failed to rename project: {e}"
                             ));
@@ -902,7 +902,7 @@ impl AppState {
                     let private = super::project_io::is_under_cache_root(path);
                     if private {
                         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                            if let Err(e) = super::project_io::create_private_dir(parent) {
+                            if let Err(e) = super::project_io::create_private_parent_dir(parent) {
                                 return CommandResult::failure(format!(
                                     "Failed to rename project: {e}"
                                 ));
@@ -993,7 +993,7 @@ impl AppState {
         self.while_closed(path, || {
             if private {
                 if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                    if let Err(e) = super::project_io::create_private_dir(parent) {
+                    if let Err(e) = super::project_io::create_private_parent_dir(parent) {
                         return CommandResult::failure(format!("Failed to rename project: {e}"));
                     }
                 }

@@ -108,16 +108,17 @@ pub(super) fn sync_cache_directory(dest: &Path) {
     let _ = dest;
 }
 
-/// The conversion notice of a legacy revision a pull installed, waiting for
-/// the open of that copy (`AppState::pending_download_notice`).
+/// Notifications from a legacy revision a pull installed, waiting for the
+/// subsequent open of that exact cache copy (`AppState::pending_download_notice`).
 #[derive(Debug)]
 pub(super) struct PendingDownloadNotice {
     /// The cache copy the pull installed.
     pub(super) path: PathBuf,
     /// The bytes it installed there: an open of other bytes at the path (a
-    /// later install, any rewrite since) is not the open the notice is for.
+    /// later install, any rewrite since) is not the open these notices are for.
     pub(super) installed: Fingerprint,
-    pub(super) notice: ConversionNotice,
+    pub(super) notice: Option<ConversionNotice>,
+    pub(super) unrecognised_shot_kinds: Vec<crate::models::UnrecognisedShotKind>,
 }
 
 /// A downloaded project, read and checked in memory, ready to install.
@@ -144,6 +145,8 @@ pub(super) struct PreparedDownload {
     /// moved), as a local upgrade raises it (review finding G-speleodb-1), or
     /// an earlier version 2 revision's upgrade notice.
     pub(super) conversion: Option<ConversionNotice>,
+    /// Shots whose stored legacy kind could not be read and became `Reference`.
+    pub(super) unrecognised_shot_kinds: Vec<crate::models::UnrecognisedShotKind>,
     /// The revision whose bytes these are, when the caller named it
     /// ([`Self::holding_revision`]); `None` when it is not known.
     revision: Option<String>,
@@ -236,6 +239,7 @@ impl PreparedDownload {
             mut history_dropped,
             legacy_parity,
             conversion,
+            unrecognised_shot_kinds,
             upgrade_pending,
             ..
         } = self;
@@ -266,7 +270,7 @@ impl PreparedDownload {
             history,
             history_dropped,
             datums_dropped_invalid: 0,
-            unrecognised_shot_kinds: Vec::new(),
+            unrecognised_shot_kinds,
             replacing: None,
         }
     }
@@ -296,99 +300,109 @@ impl AppState {
             })?;
         let mut conversion = None;
         let mut upgrade_pending = false;
-        let (project, mut extras, original, unreadable, legacy_parity) = match read {
-            SniffedRead::V2 { bytes, .. } => {
-                let mut decoded = decode(&bytes, options).map_err(|e| decode_refusal(&e))?;
-                let mut unreadable = decoded
-                    .notes
-                    .iter()
-                    .any(|n| matches!(n, DecodeNote::HistoryDropped { .. }))
-                    .then_some(HistoryDropped::Unreadable);
-                let read_only = decoded.read_only().is_some();
-                if let Some(reason) = decoded.read_only() {
-                    tracing::warn!(
-                        features = ?reason.unknown_features,
-                        unknown_content = reason.unknown_content_total,
-                        purpose = "install a downloaded project",
-                        "speleodb: the download was made with a newer Stalagmight; it opens read-only"
-                    );
-                }
-                let mut original = Some(bytes);
-                if let Some(report) = decoded.upgrade() {
-                    tracing::info!(
-                        records = report.records,
-                        swapped = report.swapped.len(),
-                        closures_archived = report.closures_archived,
-                        read_only,
-                        purpose = "install a downloaded revision an earlier build wrote",
-                        "speleodb: upgraded the revision to kept stations in memory"
-                    );
-                    if read_only {
-                        // Nothing this build does not understand may be lost:
-                        // the copy keeps the earlier bytes, upgraded at open.
-                        upgrade_pending = true;
-                        conversion = ConversionNotice::of_upgrade(&report);
-                    } else {
-                        // Converted on install, as a legacy revision is: the
-                        // cache gets the upgraded survey, and its history (of
-                        // the survey before the upgrade) is dropped.
-                        original = None;
-                        conversion =
-                            ConversionNotice::of_upgrade(&report).map(ConversionNotice::downloaded);
-                        if !decoded.extras.history.is_empty() {
-                            unreadable = Some(HistoryDropped::EarlierVersion);
-                        }
-                        decoded.extras.history = History::default();
-                        decoded.extras.generator = super::project_io::generator();
+        let (project, mut extras, original, unreadable, legacy_parity, unrecognised_shot_kinds) =
+            match read {
+                SniffedRead::V2 { bytes, .. } => {
+                    let mut decoded = decode(&bytes, options).map_err(|e| decode_refusal(&e))?;
+                    let mut unreadable = decoded
+                        .notes
+                        .iter()
+                        .any(|n| matches!(n, DecodeNote::HistoryDropped { .. }))
+                        .then_some(HistoryDropped::Unreadable);
+                    let read_only = decoded.read_only().is_some();
+                    if let Some(reason) = decoded.read_only() {
+                        tracing::warn!(
+                            features = ?reason.unknown_features,
+                            unknown_content = reason.unknown_content_total,
+                            purpose = "install a downloaded project",
+                            "speleodb: the download was made with a newer Stalagmight; it opens read-only"
+                        );
                     }
+                    let mut original = Some(bytes);
+                    if let Some(report) = decoded.upgrade() {
+                        tracing::info!(
+                            records = report.records,
+                            swapped = report.swapped.len(),
+                            closures_archived = report.closures_archived,
+                            read_only,
+                            purpose = "install a downloaded revision an earlier build wrote",
+                            "speleodb: upgraded the revision to kept stations in memory"
+                        );
+                        if read_only {
+                            // Nothing this build does not understand may be lost:
+                            // the copy keeps the earlier bytes, upgraded at open.
+                            upgrade_pending = true;
+                            conversion = ConversionNotice::of_upgrade(&report);
+                        } else {
+                            // Converted on install, as a legacy revision is: the
+                            // cache gets the upgraded survey, and its history (of
+                            // the survey before the upgrade) is dropped.
+                            original = None;
+                            conversion = ConversionNotice::of_upgrade(&report)
+                                .map(ConversionNotice::downloaded);
+                            if !decoded.extras.history.is_empty() {
+                                unreadable = Some(HistoryDropped::EarlierVersion);
+                            }
+                            decoded.extras.history = History::default();
+                            decoded.extras.generator = super::project_io::generator();
+                        }
+                    }
+                    (
+                        decoded.project,
+                        decoded.extras,
+                        original,
+                        unreadable,
+                        None,
+                        Vec::new(),
+                    )
                 }
-                (decoded.project, decoded.extras, original, unreadable, None)
-            }
-            SniffedRead::Legacy => {
-                let config = self.get_config();
-                let migrated = crate::persistence::migrate::migrate_untrusted_path_for_app(
-                    source,
-                    &config.closure_adjustment,
-                    legacy_download_caps(options),
-                )
-                .map_err(|e| migrate_refusal(&e))?;
-                tracing::info!(
-                    stations = migrated.report.stations,
-                    clean = migrated.report.verification.is_clean(),
-                    moved = migrated.report.verification.moved().slots,
-                    purpose = "install a downloaded legacy revision",
-                    "speleodb: migrated a legacy revision in memory; the cache gets version 2"
-                );
-                // The cache copy is version 2 at once and nothing local keeps
-                // the original: the notice points at the server's revision.
-                conversion = ConversionNotice::of_migration(&migrated.report, &migrated.extras)
-                    .map(ConversionNotice::downloaded);
-                let mut project = migrated.project;
-                if !migrated.extras.validation_stored {
-                    project.settings.validation = config.validation;
+                SniffedRead::Legacy => {
+                    let config = self.get_config();
+                    let migrated = crate::persistence::migrate::migrate_untrusted_path_for_app(
+                        source,
+                        &config.closure_adjustment,
+                        legacy_download_caps(options),
+                    )
+                    .map_err(|e| migrate_refusal(&e))?;
+                    tracing::info!(
+                        stations = migrated.report.stations,
+                        clean = migrated.report.verification.is_clean(),
+                        moved = migrated.report.verification.moved().slots,
+                        purpose = "install a downloaded legacy revision",
+                        "speleodb: migrated a legacy revision in memory; the cache gets version 2"
+                    );
+                    // The cache copy is version 2 at once and nothing local keeps
+                    // the original: the notice points at the server's revision.
+                    conversion = ConversionNotice::of_migration(&migrated.report, &migrated.extras)
+                        .map(ConversionNotice::downloaded);
+                    let mut project = migrated.project;
+                    if !migrated.extras.validation_stored {
+                        project.settings.validation = config.validation;
+                    }
+                    let mut file = FileState::default();
+                    file.set_speleo_link(migrated.extras.speleo_link.as_ref());
+                    let mut extras = file.extras;
+                    extras.ignored_warnings = migrated.extras.ignored_warnings;
+                    extras.generator = super::project_io::generator();
+                    let unrecognised_shot_kinds = migrated.extras.unrecognised_shot_kinds;
+                    (
+                        project,
+                        extras,
+                        None,
+                        migrated
+                            .had_history
+                            .then_some(HistoryDropped::EarlierVersion),
+                        Some(migrated.extras.legacy_parity),
+                        unrecognised_shot_kinds,
+                    )
                 }
-                let mut file = FileState::default();
-                file.set_speleo_link(migrated.extras.speleo_link.as_ref());
-                let mut extras = file.extras;
-                extras.ignored_warnings = migrated.extras.ignored_warnings;
-                extras.generator = super::project_io::generator();
-                (
-                    project,
-                    extras,
-                    None,
-                    migrated
-                        .had_history
-                        .then_some(HistoryDropped::EarlierVersion),
-                    Some(migrated.extras.legacy_parity),
-                )
-            }
-            SniffedRead::InvalidVersion { .. } | SniffedRead::Unknown { .. } => {
-                return Err(SpeleoDbError::Parse(
-                    "the downloaded project file was refused: it is not a Stalagmight project"
-                        .to_owned(),
-                ))
-            }
-        };
+                SniffedRead::InvalidVersion { .. } | SniffedRead::Unknown { .. } => {
+                    return Err(SpeleoDbError::Parse(
+                        "the downloaded project file was refused: it is not a Stalagmight project"
+                            .to_owned(),
+                    ))
+                }
+            };
         // [#303] The project's undo policy rides the server copy (it is project
         // state, not machine state), so the downloaded value is the authority; a
         // copy that has none gets this machine's default, made explicit.
@@ -421,6 +435,7 @@ impl AppState {
             history_dropped,
             legacy_parity,
             conversion,
+            unrecognised_shot_kinds,
             revision: None,
             upgrade_pending,
         })
@@ -516,7 +531,13 @@ impl AppState {
             None
         };
         let on_disk_display = on_disk.as_ref().map_or_else(
-            || self.outgoing_display_for_path(dest),
+            || {
+                if std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file()) {
+                    self.outgoing_display_for_path(dest)
+                } else {
+                    BTreeMap::new()
+                }
+            },
             |opened| opened.file.display_settings().clone(),
         );
         // After the wait above, which can span another operation's network calls.
@@ -535,10 +556,11 @@ impl AppState {
             return Err(SpeleoDbError::SessionMoved);
         }
         drop(loading);
-        let replaces_open = project
-            .as_ref()
-            .and_then(|p| p.file_path.as_deref())
-            .is_some_and(|path| super::project_io::same_file(path, dest));
+        let replaces_open = !std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_symlink())
+            && project
+                .as_ref()
+                .and_then(|p| p.file_path.as_deref())
+                .is_some_and(|path| super::project_io::same_file(path, dest));
         if replaces_open {
             let now = self.open_project_token_locked();
             if agreed.is_some_and(|agreed| !agreed.edits.same_edits(now)) {
@@ -612,20 +634,21 @@ impl AppState {
             outgoing,
         )?;
         // The frontend opens the cache path next; the file is version 2 by
-        // then, so the open has nothing to compare: hand it the notice, for
-        // exactly these bytes (any other copy at the path never shows it).
+        // then, so the open has nothing to compare: hand it the notices, for
+        // exactly these bytes (any other copy at the path never shows them).
+        let notice = prepared.conversion.take();
+        let unrecognised_shot_kinds = std::mem::take(&mut prepared.unrecognised_shot_kinds);
         *self
             .pending_download_notice
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            prepared
-                .conversion
-                .take()
-                .map(|notice| PendingDownloadNotice {
-                    path: dest.to_path_buf(),
-                    installed,
-                    notice,
-                });
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (notice.is_some()
+            || !unrecognised_shot_kinds.is_empty())
+        .then(|| PendingDownloadNotice {
+            path: dest.to_path_buf(),
+            installed,
+            notice,
+            unrecognised_shot_kinds,
+        });
         if replaces_open {
             self.close_open_project_under_io_lock(
                 &mut project,
@@ -859,5 +882,134 @@ mod tests {
         assert_eq!(link.undo_mode, Some(crate::models::UndoMode::Disabled));
         assert_eq!(history_counts(&dest), (0, 0));
         assert_eq!(name_at(&dest), "Pushed");
+    }
+
+    #[test]
+    fn legacy_download_surfaces_unrecognised_shot_kinds_on_reload_and_subsequent_open() {
+        use crate::core::state::legacy_fixture_kit::{frozen, old, write_legacy_file, Legacy};
+        use crate::models::ShotData;
+        use std::sync::Arc;
+
+        crate::app_dirs::init_for_test();
+        let dir = tempfile::tempdir().expect("temp");
+        let source = dir.path().join("legacy-download.stalx");
+        let mut legacy = Legacy::new("RemoteKinds".to_string(), None);
+        legacy.add_line(old::LineData {
+            name: Some("Main".to_string()),
+            shots: [5.0, 7.0]
+                .into_iter()
+                .map(|length| {
+                    frozen(&ShotData {
+                        azimuth_in: 90.0,
+                        azimuth_out: 90.0,
+                        length,
+                        depth_in: 5.0,
+                        depth_out: 5.0,
+                        ..Default::default()
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        });
+        write_legacy_file(&source, &legacy);
+        rusqlite::Connection::open(&source)
+            .expect("open legacy")
+            .execute("UPDATE shots SET kind = 7 WHERE sequence_order = 1", [])
+            .expect("set unknown kind");
+
+        let link = fixture_link("https://example.org/", false);
+        let cache = dir.path().join("cache");
+        let _cache_root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+        let dest = cache.join(&link.project_id).join("project.stalx");
+
+        // 1. Pull install -> subsequent open surfaces the warning once.
+        let state = AppState::new().expect("state");
+        state.set_event_sink(Arc::new(super::super::robustness_kit::NullSink));
+        let prepared = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .expect("prepare");
+        assert_eq!(prepared.unrecognised_shot_kinds.len(), 1);
+        state
+            .replace_cache_for_session(
+                prepared,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .expect("replace");
+        let loaded = state
+            .do_load_project_full(dest.clone())
+            .expect("load installed cache");
+        let found = state.take_unrecognised_shot_kinds(loaded.loading_id);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].raw_value, "7");
+        assert_eq!(found[0].line_name.as_deref(), Some("Main"));
+        assert!(state
+            .take_unrecognised_shot_kinds(loaded.loading_id)
+            .is_empty());
+
+        // 2. Fingerprint guard: rewriting dest before open suppresses stale pending warning.
+        assert!(state.close_project().success);
+        let prepared_stale = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .expect("prepare stale");
+        state
+            .replace_cache_for_session(
+                prepared_stale,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .expect("replace stale");
+        write_file(
+            &dest,
+            &line_survey("DifferentBytes"),
+            &extras_for(Some(&link)),
+        );
+        let loaded_different = state
+            .do_load_project_full(dest.clone())
+            .expect("load replaced cache");
+        assert!(
+            state
+                .take_unrecognised_shot_kinds(loaded_different.loading_id)
+                .is_empty(),
+            "fingerprint mismatch must not surface a previous download's shot-kind warning"
+        );
+
+        // 3. In-place reload (`open_project_download`) surfaces the warning under sentinel id 0.
+        let consent = {
+            let _proj = state.project.lock().expect("project lock");
+            state.open_project_token_locked()
+        };
+        let prepared_reload = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .expect("prepare reload");
+        let expected = state
+            .guard_replace(&link.project_id, &dest, LocalEditsPolicy::Discard)
+            .expect("guard");
+        state
+            .open_project_download(prepared_reload, dest, consent, false, expected)
+            .expect("in-place reload");
+        let reload_found = state.take_unrecognised_shot_kinds(0);
+        assert_eq!(reload_found.len(), 1, "{reload_found:?}");
+        assert_eq!(reload_found[0].raw_value, "7");
+        assert!(state.take_unrecognised_shot_kinds(0).is_empty());
     }
 }

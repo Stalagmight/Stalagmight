@@ -6,6 +6,7 @@ import type { ConversionNoticeView } from '../types/ipc/ConversionNoticeView';
 import { useUIStore } from './uiStore';
 import i18n from '../i18n';
 import { TOAST_KEYS } from '../utils/toastKeys';
+import { askAboutUnrecognisedShotKinds } from './unrecognisedShotKinds';
 
 /**
  * What the open project's FILE says about it, beside the survey (`.stalx` v2,
@@ -135,6 +136,7 @@ export function createProjectFileStatusActions(
       } catch (e) {
         console.error('Failed to read the conversion notice:', e);
       }
+      await askAboutUnrecognisedShotKinds(0n, () => !stale());
     },
 
     dismissConversionNotice: () => set({ conversionNotice: null }),

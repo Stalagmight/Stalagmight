@@ -702,7 +702,7 @@ impl AppState {
         let private = super::project_io::is_under_cache_root(&path);
         if private {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                super::project_io::create_private_dir(parent)
+                super::project_io::create_private_parent_dir(parent)
                     .map_err(|e| LocalSaveError::Io(e.to_string()))?;
             }
         }
@@ -941,7 +941,7 @@ impl AppState {
         let private = super::project_io::is_under_cache_root(path);
         if private {
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                super::project_io::create_private_dir(parent)
+                super::project_io::create_private_parent_dir(parent)
                     .map_err(|e| LocalSaveError::Io(e.to_string()))?;
             }
         }

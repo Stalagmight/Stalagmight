@@ -948,3 +948,56 @@ fn demoted_merges_count_as_closures_in_both_formats() {
         ));
     }
 }
+
+#[test]
+fn converted_sqlite_and_json_enforce_identical_station_graph_limits() {
+    let dir = TempDir::new().unwrap();
+    let mut legacy = super::tests::full_project();
+    // Add a datum-less disconnected line so migration emits a Placement too.
+    legacy.add_line(stalagmight_legacy::models::LineData {
+        name: Some("Loose".to_owned()),
+        color: "#112233".to_owned(),
+        shots: vec![stalagmight_legacy::models::ShotData {
+            azimuth_in: 90.0,
+            azimuth_out: 90.0,
+            length: 10.0,
+            depth_in: 5.0,
+            depth_out: 5.0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    legacy.imported_file_hashes.push("hash-a".to_owned());
+    let path = super::tests::save(&dir, &legacy);
+    let migrated = stalagmight_persistence::persistence::migrate::migrate_path(&path).unwrap();
+    assert!(!migrated.project.placements.is_empty());
+    assert!(migrated
+        .project
+        .stations
+        .values()
+        .any(|s| !s.archived.is_empty()));
+    assert!(!migrated.project.imported_file_hashes.is_empty());
+    let v2_bytes = encoded(&migrated.project);
+
+    for (limits, expected) in [
+        (CountLimits::default().placements(0), Limit::Placements),
+        (CountLimits::default().archived(0), Limit::Archived),
+        (CountLimits::default().import_hashes(0), Limit::ImportHashes),
+    ] {
+        let opts = ReadOptions::default().count_limits(limits);
+        for (label, result) in [
+            ("sqlite", read_file_with(&path, &opts)),
+            ("json", read_bytes(&v2_bytes, &opts)),
+        ] {
+            assert!(
+                matches!(result, Err(ReadError::TooComplex { what, .. }) if what == expected),
+                "{label} should refuse {expected:?}: {result:?}"
+            );
+        }
+    }
+
+    let ok_opts = ReadOptions::default();
+    let from_sqlite = read_file_with(&path, &ok_opts).unwrap();
+    let from_json = read_bytes(&v2_bytes, &ok_opts).unwrap();
+    assert_eq!(from_sqlite.sections.len(), from_json.sections.len());
+}

@@ -473,3 +473,39 @@ fn conflict_overwrite_of_earlier_v2_replaced_by_sqlite_wal_settles_and_backs_up_
         super::legacy_upgrade_tests::forget_backups(&stem);
     });
 }
+
+#[cfg(unix)]
+#[test]
+fn saving_an_earlier_v2_alias_upgrades_its_target() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let stem = format!("earlier-alias-{}", uuid::Uuid::new_v4());
+        let target = write_earlier(dir.path(), &stem);
+        let alias = dir.path().join("link.stalx");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+
+        let state = open(&alias);
+        assert!(state.file_is_legacy(), "upgrade must be pending on open");
+        let saved = state.save_project(None);
+        assert!(saved.success, "{:?}", saved.error);
+
+        let originals = kept_originals(&stem);
+        assert_eq!(originals.len(), 1, "original must be kept in Recovery");
+        assert_eq!(
+            originals[0].metadata().unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(alias.is_symlink(), "symlink itself must stay in place");
+        assert!(has_archived_records(&target), "target must be upgraded");
+
+        let reopened = open(&alias);
+        assert!(
+            !reopened.file_is_legacy(),
+            "reopening the symlink must see the upgraded target"
+        );
+        super::legacy_upgrade_tests::forget_backups(&stem);
+    });
+}

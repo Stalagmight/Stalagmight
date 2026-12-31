@@ -268,6 +268,11 @@ fn write_strip(
     fingerprint: &Fingerprint,
 ) -> Result<(), String> {
     let private = super::project_io::is_under_cache_root(path);
+    if private {
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            super::project_io::create_private_parent_dir(parent).map_err(|e| e.to_string())?;
+        }
+    }
     match strip {
         Strip::V2 {
             original,
@@ -1185,5 +1190,72 @@ mod tests {
         assert_eq!(err.code, "SPELEODB_MANAGED");
         assert_eq!(err.speleodb_managed.expect("managed").project_id, ID);
         assert!(!state.has_open_project());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_strip_under_cache_root_tightens_parent_mode_and_refuses_symlink_dir() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::TempDir::new().expect("temp");
+        let cache = temp.path().join("cache");
+        let subdir = cache.join("sub");
+        std::fs::create_dir_all(&subdir).expect("cache subdir");
+        std::fs::set_permissions(&subdir, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen mode");
+        let _root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+
+        let file = subdir.join("project.stalx");
+        seed_linked(&file, ID);
+        let state = AppState::new().expect("state");
+        state
+            .speleodb_remove_link_at(file.clone(), prompted_for(&file, ID))
+            .expect("strip link inside cache");
+        assert_eq!(
+            std::fs::symlink_metadata(&subdir)
+                .expect("subdir meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700,
+            "write_strip must tighten cache parent dir to 0o700"
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&file)
+                .expect("file meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        let real_sub = cache.join("real-sub");
+        std::fs::create_dir_all(&real_sub).expect("real subdir");
+        std::fs::set_permissions(&real_sub, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen real subdir mode");
+        let linked_sub = cache.join("linked-sub");
+        std::os::unix::fs::symlink(&real_sub, &linked_sub).expect("symlink dir");
+        let via_link = linked_sub.join("project.stalx");
+        seed_linked(&via_link, ID);
+        let config = state.get_config();
+        let (_, strip, fp) = read_for_strip(
+            &state,
+            &via_link,
+            &config.closure_adjustment,
+            &config.validation,
+        )
+        .expect("read for strip");
+        let err = write_strip(&state, &via_link, strip, &fp)
+            .expect_err("symlinked parent dir inside cache must be refused by write_strip");
+        assert!(!err.is_empty());
+        assert_eq!(
+            std::fs::symlink_metadata(&real_sub)
+                .expect("real_sub meta")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o755,
+            "symlink target directory permissions must remain unchanged"
+        );
     }
 }

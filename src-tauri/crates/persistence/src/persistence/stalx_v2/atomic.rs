@@ -826,6 +826,21 @@ fn lock_key_for(dest: &Path) -> PathBuf {
     key
 }
 
+#[cfg(any(not(unix), test))]
+pub(super) fn windows_commit_lock_dir(
+    local_app_data: Option<std::ffi::OsString>,
+) -> std::io::Result<PathBuf> {
+    let root = local_app_data
+        .filter(|root| !root.is_empty())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "LOCALAPPDATA is unset; cannot open per-user commit lock",
+            )
+        })?;
+    Ok(PathBuf::from(root).join("Stalagmight"))
+}
+
 /// Lock a stable object across the guard check and rename. Locking the
 /// destination inode would strand waiters on the replaced file.
 fn lock_for_commit(dest: &Path) -> std::io::Result<File> {
@@ -839,11 +854,7 @@ fn lock_for_commit(dest: &Path) -> std::io::Result<File> {
     let file = {
         // Windows cannot lock directories or rename over a locked file.
         let _ = dest;
-        let dir = std::env::var_os("LOCALAPPDATA")
-            .filter(|root| !root.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir)
-            .join("Stalagmight");
+        let dir = windows_commit_lock_dir(std::env::var_os("LOCALAPPDATA"))?;
         std::fs::create_dir_all(&dir)?;
         OpenOptions::new()
             .create(true)

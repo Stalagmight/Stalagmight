@@ -72,6 +72,12 @@ pub(super) enum CacheFile {
 /// Only copies the metadata read cannot handle, such as a hot journal or
 /// a schema whose migration changes view keys, need the full migration.
 pub(super) fn read_cache_file(path: &Path) -> CacheFile {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => {}
+        Ok(_) => return CacheFile::Unreadable,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CacheFile::Absent,
+        Err(_) => return CacheFile::Unreadable,
+    }
     let header = match super::speleodb_base_survey::probe_settled(path) {
         Ok(header) => header,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CacheFile::Absent,
@@ -193,6 +199,9 @@ impl AppState {
         open: Option<&Project>,
         dest: &Path,
     ) -> BTreeMap<String, String> {
+        if !std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file()) {
+            return BTreeMap::new();
+        }
         let is_open = open
             .and_then(|p| p.file_path.as_deref())
             .is_some_and(|path| super::project_io::same_file(path, dest));
@@ -204,6 +213,9 @@ impl AppState {
 
     /// Closed SQLite and v2 copies use the same display identity as a full open.
     pub(super) fn outgoing_display_for_path(&self, dest: &Path) -> BTreeMap<String, String> {
+        if !std::fs::symlink_metadata(dest).is_ok_and(|m| m.is_file()) {
+            return BTreeMap::new();
+        }
         let (id, fallback) = match read_cache_file(dest) {
             CacheFile::Read {
                 project_id,
@@ -1053,5 +1065,67 @@ mod tests {
             ReplaceGuard::capture(ID, &dest),
             Err(SpeleoDbError::WouldDiscardLocalEdits { .. })
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discard_replace_does_not_follow_planted_symlink_at_dest() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let outside = temp.path().join("outside.stalx");
+        write_v2(&outside, "Outside", Some(&fixture_link("https://x", false)));
+        let outside_before = std::fs::read(&outside).expect("outside bytes");
+        let outside_id = crate::persistence::stalx_v2::probe_path(&outside)
+            .expect("probe")
+            .project
+            .expect("project")
+            .id;
+
+        let dest = temp.path().join("project.stalx");
+        std::os::unix::fs::symlink(&outside, &dest).expect("symlink");
+
+        let state = AppState::new().expect("state");
+        state.set_display_dir_for_tests(temp.path().join("store"));
+        let secret_keys = DisplayKeys::for_project(outside_id.as_deref(), Some(&outside));
+        let secret_view = BTreeMap::from([("gridSpacing".to_string(), "999".to_string())]);
+        state
+            .display_store
+            .save(&secret_keys, &secret_view)
+            .expect("save outside view");
+
+        assert_eq!(read_cache_file(&dest), CacheFile::Unreadable);
+        assert!(state.outgoing_display_for_path(&dest).is_empty());
+        assert!(state.outgoing_display(None, &dest).is_empty());
+
+        let source = server_stalx();
+        let incoming_id = crate::persistence::stalx_v2::probe_path(source.path())
+            .expect("probe source")
+            .project
+            .expect("project")
+            .id;
+        install(
+            &state,
+            source.path(),
+            &dest,
+            LocalEditsPolicy::Discard,
+            InheritedUndo::Drop,
+        )
+        .expect("discard replaces symlink");
+
+        assert!(
+            std::fs::symlink_metadata(&dest)
+                .expect("dest meta")
+                .is_file(),
+            "dest must be replaced by a regular file"
+        );
+        assert_eq!(
+            std::fs::read(&outside).expect("outside untouched"),
+            outside_before
+        );
+        let incoming_keys = DisplayKeys::for_project(incoming_id.as_deref(), Some(&dest));
+        assert_eq!(
+            state.display_store.load(&incoming_keys),
+            None,
+            "display preferences from the symlink target must not leak into the new cache"
+        );
     }
 }

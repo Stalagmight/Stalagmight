@@ -208,7 +208,7 @@ impl AppState {
                 let adjustment = self.get_config().closure_adjustment;
                 match crate::persistence::migrate::migrate_path_for_app(staged, &adjustment) {
                     Ok(migrated) => Ok((
-                        crate::persistence::plnx::PlanOwner::of(&migrated.project),
+                        crate::persistence::plnx::PlanOwner::of_legacy(&migrated.project),
                         migrated.project.counters,
                     )),
                     Err(MigrateError::Legacy(LegacyError::NewerSchema { found, supported })) => {

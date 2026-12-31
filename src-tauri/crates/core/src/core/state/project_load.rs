@@ -354,6 +354,15 @@ impl AppState {
                     );
                 }
                 let mut project = decoded.project;
+                // Keep an earlier-v2 upgrading save on the link target, matching
+                // the legacy branch below so `upgrade_v2` reads a regular file.
+                let resolved;
+                let path = if upgrade.is_some() && path.is_symlink() {
+                    resolved = path.canonicalize().map_err(|e| sniff_error(path, &e))?;
+                    resolved.as_path()
+                } else {
+                    path
+                };
                 project.file_path = Some(path.to_path_buf());
                 let bytes: Arc<[u8]> = Arc::from(bytes);
                 let legacy_display = std::mem::take(&mut decoded.extras.local.display);
@@ -490,7 +499,15 @@ impl AppState {
         &self,
         opened: Opened,
         if_changed: IfChanged,
-    ) -> Result<(u64, u64, DisplaySettings), NotCommitted> {
+    ) -> Result<
+        (
+            u64,
+            u64,
+            DisplaySettings,
+            Vec<crate::models::UnrecognisedShotKind>,
+        ),
+        NotCommitted,
+    > {
         if opened.replacing.is_none() {
             self.speleodb_release_held_lock_detached();
         }
@@ -525,7 +542,7 @@ impl AppState {
             );
         }
         let io = CommitOpenIo::flush_outgoing();
-        self.commit_opened_locked(&mut proj_guard, opened, None, io);
+        let unrecognised = self.commit_opened_locked(&mut proj_guard, opened, None, io);
         let stored: HashMap<_, _> = self.with_file(|file| {
             file.display_settings()
                 .iter()
@@ -540,6 +557,7 @@ impl AppState {
             raw_revision,
             gas_revision,
             DisplaySettings::from_stored(&stored),
+            unrecognised,
         ))
     }
 
@@ -556,23 +574,22 @@ impl AppState {
         opened: Opened,
         carry_from: Option<u64>,
         io: CommitOpenIo<'_>,
-    ) {
+    ) -> Vec<crate::models::UnrecognisedShotKind> {
         let Opened {
             project,
             mut file,
             history,
             history_dropped,
             datums_dropped_invalid: _,
-            unrecognised_shot_kinds: _,
+            mut unrecognised_shot_kinds,
             replacing: _,
         } = opened;
         // A pull that migrated a legacy revision into this cache path left its
-        // conversion notice for the open of the copy it installed
-        // (`replace_cache_for_session`). An open of that path takes it, and
-        // shows it only when it read exactly the installed bytes: a later
-        // install or rewrite at the path (a fast-forward, a revision swap, a
-        // reload of a version 2 revision) describes other content. An open of
-        // another project leaves it for the copy's own open.
+        // conversion and shot-kind notices for the open of the copy it installed
+        // (`replace_cache_for_session`). An open of that path takes them, and
+        // shows them only when it read exactly the installed bytes: a later
+        // install or rewrite at the path describes other content. An open of
+        // another project leaves them for the copy's own open.
         {
             let mut pending = self
                 .pending_download_notice
@@ -590,8 +607,13 @@ impl AppState {
                         .fingerprint
                         .as_ref()
                         .is_some_and(|read| read.same_content(&p.installed));
-                    if same_bytes && file.conversion.is_none() {
-                        file.conversion = Some(p.notice);
+                    if same_bytes {
+                        if file.conversion.is_none() {
+                            file.conversion = p.notice;
+                        }
+                        if unrecognised_shot_kinds.is_empty() {
+                            unrecognised_shot_kinds = p.unrecognised_shot_kinds;
+                        }
                     }
                 }
             }
@@ -698,6 +720,7 @@ impl AppState {
         self.note_history_dropped(dropped);
         self.initial_save_deferred
             .store(false, std::sync::atomic::Ordering::Relaxed);
+        unrecognised_shot_kinds
     }
 
     /// Write durable state the commit changed in memory only (a materialized
@@ -856,7 +879,14 @@ impl AppState {
             !written.persisted(),
         );
         let carry_from = editing.then_some(consent.generation);
-        self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);
+        let unrecognised = self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);
+        if !unrecognised.is_empty() {
+            tracing::warn!(
+                count = unrecognised.len(),
+                "Shots with an unreadable kind were loaded as Reference"
+            );
+        }
+        self.set_reload_unrecognised_shot_kinds(unrecognised);
         drop(io_guard);
         drop(proj_guard);
         self.persist_pending_local_state();
@@ -1144,15 +1174,7 @@ impl AppState {
         // land before the seed, and keyed by the revision read now the opened
         // survey's layout would be cached as the edited one's. Keyed by the
         // commit's, it is merely stale then, and never read.
-        let unrecognised = std::mem::take(&mut opened.unrecognised_shot_kinds);
-        if !unrecognised.is_empty() {
-            tracing::warn!(
-                count = unrecognised.len(),
-                "Shots with an unreadable kind were loaded as Reference"
-            );
-        }
-        self.set_unrecognised_shot_kinds(progress.loading_id(), unrecognised);
-        let (raw_revision, gas_revision, committed_display) =
+        let (raw_revision, gas_revision, committed_display, unrecognised) =
             match self.commit_opened(opened, if_changed) {
                 Ok(revisions) => revisions,
                 Err(NotCommitted::ChangedWhileOpening) => return Ok(None),
@@ -1161,6 +1183,13 @@ impl AppState {
                     "the project changed while its file was read again, so nothing was replaced",
                 )),
             };
+        if !unrecognised.is_empty() {
+            tracing::warn!(
+                count = unrecognised.len(),
+                "Shots with an unreadable kind were loaded as Reference"
+            );
+        }
+        self.set_unrecognised_shot_kinds(progress.loading_id(), unrecognised);
         match &mut output {
             LoadedOutput::Wire(result) => result.display_settings = committed_display,
             LoadedOutput::Binary(result) => result.display_settings = committed_display,

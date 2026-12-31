@@ -262,7 +262,7 @@ impl AppState {
                 "no app cache directory available".to_owned(),
             ))
         })?;
-        super::project_io::create_private_dir(&cache_root)
+        super::project_io::create_private_parent_dir(&cache_root)
             .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
 
         // 1. Create the project. `type: stalagmight` + `exclude_geojson: false` are fixed
@@ -291,7 +291,7 @@ impl AppState {
         //    legacy original is left as it was: only the open file's own save upgrades.
         let dest = self.speleodb_cache_path(&project_id).map_err(local_dto)?;
         if let Some(parent) = dest.parent() {
-            super::project_io::create_private_dir(parent)
+            super::project_io::create_private_parent_dir(parent)
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         }
         let save =
@@ -489,7 +489,7 @@ fn rename_on_disk(
     let private = super::project_io::is_under_cache_root(path);
     if private {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            super::project_io::create_private_dir(parent).map_err(|e| e.to_string())?;
+            super::project_io::create_private_parent_dir(parent).map_err(|e| e.to_string())?;
         }
     }
     let written = if private {

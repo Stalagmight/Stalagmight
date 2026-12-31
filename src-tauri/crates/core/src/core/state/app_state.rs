@@ -1170,6 +1170,19 @@ impl AppState {
         *guard = Some((loading_id, found));
     }
 
+    /// Record unrecognised shot kinds for an in-place SpeleoDB reload (which
+    /// commits under the project lock with no `ProgressEmitter` loading id).
+    pub(crate) fn set_reload_unrecognised_shot_kinds(
+        &self,
+        found: Vec<crate::models::UnrecognisedShotKind>,
+    ) {
+        let mut guard = match self.unrecognised_shot_kinds.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *guard = Some((0, found));
+    }
+
     /// Take the recorded set IF it belongs to `loading_id`, leaving the slot
     /// empty. Taking rather than cloning makes the prompt one-shot: the frontend
     /// asks once per load, and a refresh cannot resurrect a dialog the user has

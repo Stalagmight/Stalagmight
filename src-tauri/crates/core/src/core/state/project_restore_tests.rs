@@ -2066,3 +2066,137 @@ fn padded_backup_can_replace_a_file_with_conflicting_versions() {
         .unwrap();
     assert_eq!(std::fs::read(project).unwrap(), padded);
 }
+
+#[test]
+fn restoring_pre_rename_legacy_backup_matches_plans_by_created_at() {
+    use crate::models::{DivePlanSnapshot, StationRef};
+    use crate::persistence::plnx::PlnxStore;
+
+    crate::app_dirs::init_for_test();
+    let dir = TempDir::new().unwrap();
+    let project_path = dir.path().join("cave.stalx");
+    let backup_path = dir.path().join("cave.stalx.backup");
+
+    let mut legacy = stalagmight_legacy::LegacyProject::new("A".to_string(), None);
+    let line_id = legacy
+        .add_line(stalagmight_legacy::models::LineData {
+            name: Some("Main".to_string()),
+            color: "#336699".to_string(),
+            shots: vec![stalagmight_legacy::models::ShotData {
+                azimuth_in: 90.0,
+                azimuth_out: 90.0,
+                length: 10.0,
+                depth_in: 5.0,
+                depth_out: 5.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .id;
+    legacy.ensure_shot_uuids();
+    let bytes_a =
+        stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+            .unwrap();
+    std::fs::write(&backup_path, &bytes_a).unwrap();
+
+    // Same created_at, renamed to "B", then upgraded to v2 with a live dive plan.
+    legacy.name = "B".to_string();
+    let bytes_b =
+        stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+            .unwrap();
+    std::fs::write(&project_path, &bytes_b).unwrap();
+
+    let s = state();
+    assert!(s.open_project(project_path.clone()).success);
+    let upgraded = s.save_project(None);
+    assert!(upgraded.success, "{:?}", upgraded.error);
+    let snap = DivePlanSnapshot {
+        origin: Some(StationRef::new(line_id, 0)),
+        endpoint: Some(StationRef::new(line_id, 1)),
+        waypoints: Vec::new(),
+        diver: crate::models::Diver {
+            rmv_l_per_min: 20.0,
+            label: None,
+        },
+        cylinders: Vec::new(),
+        gas_config: crate::config::GasConfig::default(),
+        stage_drop_overrides: Vec::new(),
+        marked_points: Vec::new(),
+        segments: Vec::new(),
+    };
+    let saved_plan = s
+        .save_dive_plan(None, "Compatible Plan".to_string(), snap)
+        .unwrap();
+    let plnx_path = project_path.with_extension("plnx");
+    assert!(
+        PlnxStore::probe_owner(&plnx_path)
+            .unwrap()
+            .unwrap()
+            .project_id
+            .is_some(),
+        "upgraded v2 project stamps project_id into .plnx"
+    );
+    assert!(s.close_project().success);
+
+    // 1. Compatible restore: plans remain in place and list/load cleanly on restored "A".
+    s.restore_project_from_backup(&project_path, &backup_path)
+        .unwrap();
+    assert!(s.open_project(project_path.clone()).success);
+    let listed = s.list_dive_plans().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, saved_plan.id);
+    assert_eq!(listed[0].name, "Compatible Plan");
+    let loaded = s.load_dive_plan(saved_plan.id).unwrap();
+    assert_eq!(loaded.stale_ref_count, 0);
+    assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_id, 0)));
+
+    // 2. Incompatible restore: add a newer line in v2 and pin it; restoring the
+    //    pre-rename legacy backup must detect the mismatch and back up the .plnx.
+    let upgraded_again = s.save_project(None);
+    assert!(upgraded_again.success, "{:?}", upgraded_again.error);
+    let add = s.execute(crate::core::Command::CreateLine {
+        name: Some("Later".to_string()),
+        color: "#ff0000".to_string(),
+        date: None,
+        surveyor: None,
+        direction: None,
+        shots: Vec::new(),
+        cave_section_id: None,
+        placement: None,
+    });
+    assert!(add.success, "{:?}", add.error);
+    let new_line_id = s
+        .get_project_state()
+        .unwrap()
+        .lines()
+        .iter()
+        .find(|l| l.id != line_id)
+        .unwrap()
+        .id;
+    let newer_snap = DivePlanSnapshot {
+        origin: Some(StationRef::new(new_line_id, 0)),
+        endpoint: None,
+        waypoints: Vec::new(),
+        diver: crate::models::Diver {
+            rmv_l_per_min: 20.0,
+            label: None,
+        },
+        cylinders: Vec::new(),
+        gas_config: crate::config::GasConfig::default(),
+        stage_drop_overrides: Vec::new(),
+        marked_points: Vec::new(),
+        segments: Vec::new(),
+    };
+    s.save_dive_plan(None, "Newer Plan".to_string(), newer_snap)
+        .unwrap();
+    assert!(s.close_project().success);
+
+    let msg = s
+        .restore_project_from_backup(&project_path, &backup_path)
+        .unwrap();
+    assert!(
+        msg.contains("The dive plans were kept in"),
+        "incompatible plans on pre-rename restore must be set aside and reported: {msg}"
+    );
+    assert!(!plnx_path.exists());
+}

@@ -194,7 +194,7 @@ fn write_push_snapshot(dir: &Path, bytes: &[u8]) -> Result<tempfile::NamedTempFi
     use std::io::Write as _;
     let io =
         |e: std::io::Error| SpeleoDbError::Io(format!("could not stage the push snapshot: {e}"));
-    super::project_io::create_private_dir(dir).map_err(io)?;
+    super::project_io::create_private_parent_dir(dir).map_err(io)?;
     let mut file = tempfile::Builder::new()
         .prefix(".speleodb-push-")
         .suffix(".stalx")

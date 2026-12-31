@@ -174,16 +174,19 @@ pub struct CountLimits {
     /// line - `sections` holds the lines). JSON: a line's `section` field,
     /// bounded by `sections`.
     pub cave_section_lines: usize,
-    /// JSON only: archived stations (stations merged into another one and
-    /// not kept), each counted once plus once per line it names.
+    /// Archived stations (stations merged into another one and not kept), each
+    /// counted once plus once per line it names. Applies to decoded JSON files
+    /// and converted SQLite files.
     pub archived: usize,
     /// Per-line hand moves (SQLite: `station_offsets`; JSON: `hand_moves`).
     pub hand_moves: usize,
-    /// JSON only: placements of datum-less pieces.
+    /// Placements of datum-less pieces. Applies to decoded JSON files and
+    /// converted SQLite files.
     pub placements: usize,
     /// JSON only: ignored validator warnings.
     pub ignored_warnings: usize,
-    /// JSON only: file and line import hashes together.
+    /// File and line import hashes together. Applies to decoded JSON files and
+    /// converted SQLite files.
     pub import_hashes: usize,
     /// JSON only: unknown members and keys a newer writer added.
     pub preserved_content: usize,
@@ -208,7 +211,7 @@ impl Default for CountLimits {
             // No more groups than lines, and one membership per line.
             cave_sections: 100_000,
             cave_section_lines: 100_000,
-            // The app's own decoder caps for the JSON-only records.
+            // The app's own decoder caps for station-graph and JSON-only records.
             archived: json.archived,
             hand_moves: json.hand_moves,
             placements: json.placements,

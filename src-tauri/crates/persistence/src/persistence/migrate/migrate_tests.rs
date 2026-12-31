@@ -1737,12 +1737,11 @@ fn legacy_header_includes_gps_fixes_in_bounds_and_budget() {
     let id = line(&mut p, "Main", &[(0., 10.)]);
     p.set_zero_datum(at(id, 0), GpsCoordinates::new(20., -87., 0.).unwrap())
         .unwrap();
+    p.set_zero_datum(at(id, 1), GpsCoordinates::new(21., -86., 0.).unwrap())
+        .unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fix.stalx");
     std::fs::write(&path, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
-    rusqlite::Connection::open(&path).unwrap().execute(
-        "INSERT INTO zero_datum_extras(position,section_id,station_index,in_zero_datums,latitude,longitude,depth_reference)
-         VALUES (1,?1,1,0,21.,-86.,0.)", [id]).unwrap();
     let summary = super::legacy_header(&path).unwrap().summary.unwrap();
     assert_eq!(summary.center, Some([-87., 20.]));
     assert_eq!(summary.bounds, Some([-87., 20., -86., 21.]));
@@ -1793,15 +1792,32 @@ fn adjusted_tie_changes_explain_depth_only_at_the_affected_stations() {
 #[test]
 fn legacy_header_limits_unindexed_fixes_before_sorting() {
     let mut p = project();
-    line(&mut p, "Main", &[(0., 10.)]);
+    let id = line(&mut p, "Main", &[(0., 10.)]);
+    p.ensure_shot_uuids();
+    let shot_uuid = p.lines[0].shots[0].uuid.clone().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fix.stalx");
     std::fs::write(&path, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
-    rusqlite::Connection::open(&path).unwrap().execute_batch(
-        "DROP TABLE zero_datum_extras;
-         CREATE TABLE zero_datum_extras(position INTEGER,latitude REAL,longitude REAL,depth_reference REAL,in_zero_datums INTEGER);
-         INSERT INTO zero_datum_extras VALUES (2,22,-86,0,0),(1,21,-87,0,0);"
-    ).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(&format!(
+            "DROP TABLE zero_datum_extras;
+             CREATE TABLE zero_datum_extras(
+                 position INTEGER,
+                 section_id INTEGER,
+                 station_index INTEGER,
+                 shot_uuid TEXT,
+                 in_zero_datums INTEGER,
+                 latitude REAL,
+                 longitude REAL,
+                 depth_reference REAL,
+                 start_shot_uuid TEXT
+             );
+             INSERT INTO zero_datum_extras VALUES
+                 (2, {id}, 1, '{shot_uuid}', 0, 22, -86, 0, NULL),
+                 (1, {id}, 0, NULL, 0, 21, -87, 0, '{shot_uuid}');"
+        ))
+        .unwrap();
     let read = |max_datums| {
         super::legacy_header_with(
             &path,
@@ -1813,6 +1829,137 @@ fn legacy_header_limits_unindexed_fixes_before_sorting() {
     };
     assert!(read(1).unwrap_err().to_string().contains("exceeds"));
     assert_eq!(read(2).unwrap().summary.unwrap().center, Some([-87., 21.]));
+}
+
+#[test]
+fn legacy_header_ignores_stale_distant_extra_fix_matching_full_migration() {
+    let mut p = project();
+    let id = line(&mut p, "Main", &[(0., 10.), (90., 10.)]);
+    p.set_zero_datum(at(id, 0), GpsCoordinates::new(20., -87., 0.).unwrap())
+        .unwrap();
+    p.set_zero_datum(at(id, 1), GpsCoordinates::new(20.1, -87.1, 0.).unwrap())
+        .unwrap();
+    p.set_zero_datum(at(id, 2), GpsCoordinates::new(-45., 170., 0.).unwrap())
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stale-fix.stalx");
+    std::fs::write(&path, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
+    // Corrupt the distant fix's shot_uuid so full migration drops it as stale.
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE zero_datum_extras SET shot_uuid = 'stale-uuid' WHERE station_index = 2",
+            [],
+        )
+        .unwrap();
+
+    let migrated = super::migrate_path(&path).unwrap();
+    assert_eq!(migrated.project.datums.len(), 2);
+    let summary = super::legacy_header(&path).unwrap().summary.unwrap();
+    assert_eq!(summary.bounds, Some([-87.1, 20., -87., 20.1]));
+
+    // Also verify a missing placement mirror discards the entire extras table.
+    let broken_path = dir.path().join("broken-mirror.stalx");
+    std::fs::copy(&path, &broken_path).unwrap();
+    rusqlite::Connection::open(&broken_path)
+        .unwrap()
+        .execute("DELETE FROM zero_datum_extras WHERE in_zero_datums = 1", [])
+        .unwrap();
+    let migrated_broken = super::migrate_path(&broken_path).unwrap();
+    assert_eq!(migrated_broken.project.datums.len(), 1);
+    let broken_summary = super::legacy_header(&broken_path).unwrap().summary.unwrap();
+    assert_eq!(broken_summary.bounds, Some([-87., 20., -87., 20.]));
+}
+
+#[cfg(unix)]
+#[test]
+fn legacy_header_resolves_symlink_target_sidecars_and_rejects_fifo() {
+    use super::{legacy_header, legacy_header_with, LegacyHeaderOptions};
+
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 10.0)]);
+    let dir = tempfile::tempdir().unwrap();
+    let target_dir = dir.path().join("target");
+    let link_dir = dir.path().join("links");
+    std::fs::create_dir(&target_dir).unwrap();
+    std::fs::create_dir(&link_dir).unwrap();
+
+    let target = target_dir.join("real.stalx");
+    std::fs::write(&target, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
+    {
+        let conn = rusqlite::Connection::open(&target).unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA wal_autocheckpoint = 0;
+             UPDATE project SET name = 'CommittedInWal';
+             INSERT OR REPLACE INTO speleo_link (id, endpoint, project_id, project_name)
+             VALUES (1, 'https://sdb.example', 'proj-wal', 'CommittedInWal');",
+        )
+        .unwrap();
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    }
+    let target_wal = super::sidecar_path(&target, "-wal");
+    assert!(target_wal.exists());
+
+    let alias = link_dir.join("alias.stalx");
+    std::os::unix::fs::symlink(&target, &alias).unwrap();
+
+    // Reading through the symlink must see the target's WAL-committed name and link.
+    let header = legacy_header(&alias).unwrap();
+    assert_eq!(header.project.unwrap().name, "CommittedInWal");
+    assert_eq!(header.speleodb.unwrap().project_id, "proj-wal");
+
+    // And count the target's `-wal` against `max_file_bytes`.
+    let main_len = std::fs::metadata(&target).unwrap().len();
+    let err = legacy_header_with(
+        &alias,
+        &LegacyHeaderOptions {
+            max_file_bytes: main_len,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        stalagmight_legacy::LegacyError::TooLarge { .. }
+    ));
+
+    // Likewise an oversized `-journal` beside the symlink target.
+    let target_j = target_dir.join("journaled.stalx");
+    std::fs::write(&target_j, write_v18(&p, &LegacyExtras::default()).unwrap()).unwrap();
+    let j_len = std::fs::metadata(&target_j).unwrap().len();
+    std::fs::write(super::sidecar_path(&target_j, "-journal"), vec![0u8; 4096]).unwrap();
+    let alias_j = link_dir.join("alias-j.stalx");
+    std::os::unix::fs::symlink(&target_j, &alias_j).unwrap();
+    let j_err = legacy_header_with(
+        &alias_j,
+        &LegacyHeaderOptions {
+            max_file_bytes: j_len,
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        j_err,
+        stalagmight_legacy::LegacyError::TooLarge { .. }
+    ));
+
+    // A FIFO must fail immediately without blocking on open.
+    let fifo = dir.path().join("pipe.stalx");
+    assert!(std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap()
+        .success());
+    let fifo_err = legacy_header(&fifo).unwrap_err();
+    assert!(
+        matches!(fifo_err, stalagmight_legacy::LegacyError::Io(ref e) if e.kind() == std::io::ErrorKind::InvalidInput),
+        "expected InvalidInput on FIFO, got: {fifo_err:?}"
+    );
 }
 
 #[test]

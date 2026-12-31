@@ -42,54 +42,6 @@ thread_local! {
     pub(super) static INSTALLED_CACHE: std::cell::Cell<Option<Fingerprint>> = const { std::cell::Cell::new(None) };
 }
 
-/// Normalize `..` segments in an existing non-canonical cache parent path
-/// without crossing symlinks, missing directories, or climbing out of
-/// `cache_root()`.
-fn normalize_existing_parent_dir(parent: &Path) -> std::io::Result<std::path::PathBuf> {
-    use std::path::Component;
-    if !parent
-        .components()
-        .any(|c| matches!(c, Component::ParentDir))
-    {
-        return Ok(parent.to_path_buf());
-    }
-    let cache_root = super::speleodb_local_state::cache_root();
-    let canon_cache_root = cache_root.as_deref().and_then(|r| r.canonicalize().ok());
-    let mut cur = std::path::PathBuf::new();
-    for component in parent.components() {
-        match component {
-            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
-            Component::RootDir => cur.push(Component::RootDir.as_os_str()),
-            Component::CurDir => {}
-            Component::Normal(seg) => cur.push(seg),
-            Component::ParentDir => {
-                let meta = std::fs::symlink_metadata(&cur)?;
-                if !meta.is_dir() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("{} is not a private directory", cur.display()),
-                    ));
-                }
-                if cache_root.as_deref() == Some(cur.as_path())
-                    || canon_cache_root.as_deref() == Some(cur.as_path())
-                {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("{} escapes the cache root", parent.display()),
-                    ));
-                }
-                if !cur.pop() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        format!("{} contains a disallowed path segment", parent.display()),
-                    ));
-                }
-            }
-        }
-    }
-    Ok(cur)
-}
-
 /// Write `bytes` over the cache file at `dest` (creating its directory),
 /// setting any SQLite sidecar of the outgoing copy aside first. Returns the
 /// new file's fingerprint (the save guard of a project opened from it).
@@ -100,9 +52,7 @@ pub(super) fn install_cache_bytes(
     upgrade: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
 ) -> Result<Fingerprint, SpeleoDbError> {
     if let Some(parent) = dest.parent() {
-        let dir = normalize_existing_parent_dir(parent)
-            .map_err(|e| SpeleoDbError::Io(format!("could not create the cache directory: {e}")))?;
-        super::project_io::create_private_dir(&dir)
+        super::project_io::create_private_parent_dir(parent)
             .map_err(|e| SpeleoDbError::Io(format!("could not create the cache directory: {e}")))?;
     }
     // No handle of ours is ever open on a cache file, so whatever sidecar sits
@@ -177,7 +127,7 @@ impl AppState {
                         dest,
                         outgoing.project,
                         outgoing.parity.as_ref(),
-                        prepared.project.id.as_deref(),
+                        &prepared.project,
                     ) {
                         Ok(Some(plans)) => return Ok(Some(plans)),
                         Ok(None) => {}

@@ -336,8 +336,17 @@ fn pieces_by_line(
         last = Some((line, number));
     }
     // Legacy Stalagmight sequence_order is strictly zero-based: never rebase a
-    // leading gap, so surviving stations keep their exact endpoints.
-    let mut next = 1;
+    // leading gap, so surviving stations keep their exact endpoints. Allocate
+    // split pieces above the highest used line id first so deleted-line holes
+    // are not reused while upper ids remain available.
+    let max_line = i64::from(MAX_LINE_ID);
+    let mut next = used
+        .iter()
+        .copied()
+        .filter(|&id| (0..=max_line).contains(&id))
+        .max()
+        .map_or(1, |max| max.saturating_add(1).max(1));
+    let mut hole_cursor: i64 = 1;
     let mut out = BTreeMap::new();
     for (line, mut pieces) in lines {
         for (i, piece) in pieces.iter_mut().enumerate() {
@@ -345,14 +354,29 @@ fn pieces_by_line(
                 check_deadline(expires)?;
             }
             if i > 0 {
-                while used.contains(&next) {
+                while next <= max_line && used.contains(&next) {
                     next += 1;
                 }
-                piece.line = if next > i64::from(MAX_LINE_ID) && used.insert(0) {
-                    0
+                piece.line = if next <= max_line {
+                    let allocated = next;
+                    next += 1;
+                    used.insert(allocated);
+                    allocated
                 } else {
-                    used.insert(next);
-                    next
+                    while hole_cursor <= max_line && used.contains(&hole_cursor) {
+                        hole_cursor += 1;
+                    }
+                    if hole_cursor <= max_line {
+                        let allocated = hole_cursor;
+                        hole_cursor += 1;
+                        used.insert(allocated);
+                        allocated
+                    } else if used.insert(0) {
+                        0
+                    } else {
+                        next += 1;
+                        next
+                    }
                 };
             }
         }

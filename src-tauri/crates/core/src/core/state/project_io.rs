@@ -71,6 +71,61 @@ pub(super) fn prepare_trusted_root(root: &Path) -> std::io::Result<PathBuf> {
     Ok(canon)
 }
 
+/// Normalize `..` segments in an existing non-canonical cache parent path
+/// without crossing symlinks, missing directories, or climbing out of
+/// `cache_root()`.
+pub(super) fn normalize_existing_parent_dir(parent: &Path) -> std::io::Result<PathBuf> {
+    use std::path::Component;
+    if !parent
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Ok(parent.to_path_buf());
+    }
+    let cache_root = super::speleodb_local_state::cache_root();
+    let canon_cache_root = cache_root.as_deref().and_then(|r| r.canonicalize().ok());
+    let mut cur = PathBuf::new();
+    for component in parent.components() {
+        match component {
+            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
+            Component::RootDir => cur.push(Component::RootDir.as_os_str()),
+            Component::CurDir => {}
+            Component::Normal(seg) => cur.push(seg),
+            Component::ParentDir => {
+                let meta = std::fs::symlink_metadata(&cur)?;
+                if !meta.is_dir() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} is not a private directory", cur.display()),
+                    ));
+                }
+                if cache_root.as_deref() == Some(cur.as_path())
+                    || canon_cache_root.as_deref() == Some(cur.as_path())
+                {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} escapes the cache root", parent.display()),
+                    ));
+                }
+                if !cur.pop() {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{} contains a disallowed path segment", parent.display()),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(cur)
+}
+
+/// Normalize any safe `..` segments in an existing cache parent directory and
+/// create or tighten it as private.
+pub(super) fn create_private_parent_dir(parent: &Path) -> std::io::Result<()> {
+    let dir = normalize_existing_parent_dir(parent)?;
+    create_private_dir(&dir)
+}
+
 pub(super) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     if path
         .components()
@@ -766,10 +821,12 @@ impl AppState {
             && !replaces_link
             && holds_legacy_file(&target);
         let save_as = path.is_some() && !to_open_file;
+        let minted_first_id =
+            !detached && to_open_file && project.id.is_none() && saved_id.is_some();
         let in_cache = is_under_cache_root(&target);
         if in_cache {
             if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-                if let Err(error) = create_private_dir(parent) {
+                if let Err(error) = create_private_parent_dir(parent) {
                     return save_failure(
                         "Failed to prepare cache folder",
                         parent,
@@ -825,13 +882,18 @@ impl AppState {
                     plans => plans,
                 };
             }
-            super::dive_plan::upgrade_dive_plan_anchors_beside(&target, project, parity.as_ref())
-                .map_err(|cause| {
-                    format!(
-                        "Your survey edits were not saved. {cause} Move \"{}\" aside and retry Save.",
-                        super::project_load::file_name(&target_plans)
-                    )
-                })
+            super::dive_plan::prepare_dive_plans_for_save(
+                &target,
+                project,
+                saved_id.as_deref(),
+                parity.as_ref(),
+            )
+            .map_err(|cause| {
+                format!(
+                    "Your survey edits were not saved. {cause} Move \"{}\" aside and retry Save.",
+                    super::project_load::file_name(&target_plans)
+                )
+            })
         };
         let is_legacy_upgrade = (upgrade && is_legacy_origin) || over_legacy;
         let is_v2_upgrade = upgrade && !is_legacy_origin && upgrade_pending;
@@ -841,8 +903,8 @@ impl AppState {
         } else if is_v2_upgrade {
             legacy_upgrade::upgrade_v2(&target, &bytes, guard, private, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
-        } else if save_as || (!detached && parity.is_some()) {
-            // Save As and a migrated download can also write their first v2 file.
+        } else if save_as || (!detached && (parity.is_some() || minted_first_id)) {
+            // Save As, migrated downloads, and first-UUID promotion pair with `.plnx`.
             legacy_upgrade::write_with_plans(&target, &bytes, guard, private, upgrade_plans)
                 .map_err(|error| (error, None))
         } else {

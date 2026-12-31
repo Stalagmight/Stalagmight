@@ -111,6 +111,7 @@ mod wire_equivalence_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use stalagmight_legacy::{LegacySurvey, OpenOptions};
 
@@ -119,7 +120,7 @@ pub use stalagmight_legacy::{GapPieceRange, LegacyError};
 
 use crate::models::config::ClosureAdjustmentConfig;
 use crate::models::survey::{Project, Violation};
-use crate::models::{LineId, SpeleoLink};
+use crate::models::{LineId, SpeleoLink, StationId};
 
 use super::stalx_v2::IgnoredWarning;
 
@@ -183,6 +184,23 @@ pub struct MigratedExtras {
     pub legacy_parity: LegacyParity,
 }
 
+/// Migration-time shot geometry used to resolve legacy dive-plan pins before
+/// the first save even after in-session edits such as line reversals.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyShotSnapshot {
+    pub uuid: String,
+    pub to: StationId,
+    pub length_bits: u64,
+}
+
+/// Migration-time line geometry captured alongside [`LegacyParity`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LegacyLineSnapshot {
+    pub id: LineId,
+    pub start: StationId,
+    pub shots: Vec<LegacyShotSnapshot>,
+}
+
 /// See [`MigratedExtras::legacy_parity`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LegacyParity {
@@ -194,6 +212,8 @@ pub struct LegacyParity {
     pub renamed_shot_uuids: BTreeMap<(LineId, String), String>,
     /// Surviving shot runs for each gap-repaired original line id.
     pub rebased_lines: BTreeMap<LineId, Vec<GapPieceRange>>,
+    /// Migration-time line geometry for resolving legacy pins before first save.
+    pub initial_lines: Option<Arc<[LegacyLineSnapshot]>>,
 }
 
 /// Why a legacy project could not be migrated.
@@ -427,6 +447,26 @@ pub fn migrate(
                 .collect(),
             renamed_shot_uuids,
             rebased_lines: legacy.load.rebased_lines.clone(),
+            initial_lines: Some(Arc::from(
+                built
+                    .project
+                    .lines()
+                    .iter()
+                    .map(|line| LegacyLineSnapshot {
+                        id: line.id,
+                        start: line.start,
+                        shots: line
+                            .shots
+                            .iter()
+                            .map(|shot| LegacyShotSnapshot {
+                                uuid: shot.uuid.clone(),
+                                to: shot.to,
+                                length_bits: shot.length.to_bits(),
+                            })
+                            .collect(),
+                    })
+                    .collect::<Vec<_>>(),
+            )),
         },
     };
 
@@ -565,19 +605,21 @@ pub fn legacy_header_with(
     use rusqlite::OptionalExtension as _;
 
     use super::stalx_v2::{Format, Header, ProjectInfo, SpeleoDbLink, Summary, SQLITE_MAGIC};
-    use crate::models::{GpsCoordinates, UndoMode};
+    use crate::models::UndoMode;
 
-    let mut file = std::fs::File::open(path)?;
-    let mut total_bytes = file.metadata()?.len();
+    let started = Instant::now();
+    let resolved = path.canonicalize()?;
+    let (mut file, meta) = super::open_regular_nofollow(&resolved)?;
+    let mut total_bytes = meta.len();
     let mut wal_exists = false;
     for suffix in ["-wal", "-journal"] {
-        let sidecar = sidecar_path(path, suffix);
-        if suffix == "-wal" && std::fs::symlink_metadata(&sidecar).is_ok() {
-            wal_exists = true;
-        }
-        if let Ok(meta) = std::fs::metadata(&sidecar) {
-            if meta.is_file() {
-                total_bytes = total_bytes.saturating_add(meta.len());
+        let sidecar = sidecar_path(&resolved, suffix);
+        if let Ok(sidecar_meta) = std::fs::symlink_metadata(&sidecar) {
+            if suffix == "-wal" {
+                wal_exists = true;
+            }
+            if sidecar_meta.is_file() {
+                total_bytes = total_bytes.saturating_add(sidecar_meta.len());
             }
         }
     }
@@ -599,7 +641,7 @@ pub fn legacy_header_with(
     }
     let is_wal_mode = read_len >= 20 && (db_header[18] == 2 || db_header[19] == 2);
 
-    let expires = Instant::now().checked_add(opts.sqlite_deadline);
+    let expires = started.checked_add(opts.sqlite_deadline);
     let check_deadline = || -> Result<(), LegacyError> {
         if expires.is_some_and(|deadline| Instant::now() >= deadline) {
             return Err(LegacyError::Corrupt(
@@ -616,23 +658,42 @@ pub fn legacy_header_with(
     // empty `-wal`/`-shm` sidecars in the user's directory during a probe.
     let _private_copy;
     let open_path = if is_wal_mode || wal_exists {
-        let copy = super::legacy_copy::PrivateCopy::of_survey_bounded(path, opts.max_file_bytes)
-            .map_err(|msg| {
-                if msg.contains("file limit") || msg.contains("is larger than") {
-                    LegacyError::TooLarge {
-                        max: opts.max_file_bytes,
+        let copy =
+            super::legacy_copy::PrivateCopy::of_survey_bounded(&resolved, opts.max_file_bytes)
+                .map_err(|msg| {
+                    if msg.contains("file limit") || msg.contains("is larger than") {
+                        LegacyError::TooLarge {
+                            max: opts.max_file_bytes,
+                        }
+                    } else {
+                        LegacyError::Corrupt(msg)
                     }
-                } else {
-                    LegacyError::Corrupt(msg)
-                }
-            })?;
+                })?;
         let copy_path = copy.path();
         _private_copy = Some(copy);
         copy_path
     } else {
         _private_copy = None;
-        path.to_path_buf()
+        resolved
     };
+
+    super::legacy_settle::check_journal_bounds(
+        &open_path,
+        opts.max_file_bytes,
+        started,
+        opts.sqlite_deadline,
+    )
+    .map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("is too large") {
+            LegacyError::TooLarge {
+                max: opts.max_file_bytes,
+            }
+        } else {
+            LegacyError::Corrupt(msg)
+        }
+    })?;
+    check_deadline()?;
 
     let conn = open_legacy_header_connection(&open_path, opts, expires)?;
     if let Some(refused) =
@@ -683,68 +744,12 @@ pub fn legacy_header_with(
         Err(e) if is_missing_schema_error(&e) => 0.0,
         Err(e) => return Err(sql(e)),
     };
-    // The datums' GPS only, for the summary's center and bounds (list order:
-    // the first valid row is the center, as 0.6.0 listed it). Count every
-    // scanned row (valid or invalid) and check the deadline inside the loop so
-    // a crafted table of NULL rows cannot stall or bypass the cap.
-    let mut center: Option<[f64; 2]> = None;
-    let mut south = f64::INFINITY;
-    let mut north = f64::NEG_INFINITY;
-    let mut longitudes: Vec<f64> = Vec::new();
-    let mut scanned_rows = 0usize;
-    for (table, query) in [
-        (
-            "zero_datums",
-            "SELECT 0, latitude, longitude, depth_reference FROM zero_datums LIMIT ?1",
-        ),
-        (
-            "zero_datum_extras",
-            "SELECT position, latitude, longitude, depth_reference FROM zero_datum_extras
-             WHERE in_zero_datums = 0 LIMIT ?1",
-        ),
-    ] {
-        let mut stmt = match conn.prepare(query) {
-            Ok(stmt) => stmt,
-            Err(e) if is_missing_schema_error(&e) => continue,
-            Err(e) => return Err(sql(e)),
-        };
-        let limit = opts
-            .max_datums
-            .saturating_sub(scanned_rows)
-            .saturating_add(1);
-        let mut rows = stmt
-            .query([i64::try_from(limit).unwrap_or(i64::MAX)])
-            .map_err(sql)?;
-        let mut fixes = Vec::new();
-        while let Some(row) = rows.next().map_err(sql)? {
-            scanned_rows = scanned_rows.saturating_add(1);
-            if scanned_rows > opts.max_datums {
-                return Err(LegacyError::Corrupt(format!(
-                    "{table} exceeds the {}-row listing cap",
-                    opts.max_datums
-                )));
-            }
-            if scanned_rows.is_multiple_of(256) {
-                check_deadline()?;
-            }
-            let position: i64 = row.get(0).map_err(sql)?;
-            let (Ok(latitude), Ok(longitude), Ok(depth)) = (row.get(1), row.get(2), row.get(3))
-            else {
-                continue;
-            };
-            if let Ok(gps) = GpsCoordinates::new(latitude, longitude, depth) {
-                fixes.push((position, gps));
-            }
-        }
-        // An unindexed position must never make SQLite sort an unbounded table.
-        fixes.sort_by_key(|(position, _)| *position);
-        for (_, gps) in fixes {
-            center.get_or_insert([gps.longitude, gps.latitude]);
-            south = south.min(gps.latitude);
-            north = north.max(gps.latitude);
-            longitudes.push(gps.longitude);
-        }
-    }
+    // The datums' GPS only, for the summary's center and bounds (matching the
+    // legacy reader's `zero_datum_extras` anchor and placement-mirror rules so
+    // stale distant fixes never expand Recents bounds).
+    let stations_total = shots.saturating_add(lines);
+    let (center, south, north, longitudes) =
+        read_legacy_header_datums(&conn, opts.max_datums, stations_total, &check_deadline)?;
     // A pre-v9 file has no link table: no link. Pre-v16 (v9-v15) files have
     // `speleo_link` without the `undo_mode` column (MECI-04).
     let has_undo_mode = conn
@@ -817,6 +822,300 @@ fn sidecar_path(path: &Path, suffix: &str) -> std::path::PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     std::path::PathBuf::from(name)
+}
+
+/// Read `zero_datums` and validate `zero_datum_extras` against the same
+/// shot-anchor and placement-mirror rules used by the legacy loader.
+fn read_legacy_header_datums(
+    conn: &rusqlite::Connection,
+    max_datums: usize,
+    stations_total: u64,
+    check_deadline: &impl Fn() -> Result<(), LegacyError>,
+) -> Result<(Option<[f64; 2]>, f64, f64, Vec<f64>), LegacyError> {
+    use crate::models::GpsCoordinates;
+
+    let sql = legacy_header_sql_error;
+    let limit = i64::try_from(max_datums.saturating_add(1)).unwrap_or(i64::MAX);
+
+    let mut base: Vec<(Option<(u32, u32)>, Option<GpsCoordinates>)> = Vec::new();
+    match conn.prepare(
+        "SELECT section_id, station_index, latitude, longitude, depth_reference \
+         FROM zero_datums LIMIT ?1",
+    ) {
+        Ok(mut stmt) => {
+            let mut rows = stmt.query([limit]).map_err(sql)?;
+            let mut scanned = 0usize;
+            while let Some(row) = rows.next().map_err(sql)? {
+                scanned = scanned.saturating_add(1);
+                if scanned > max_datums {
+                    return Err(LegacyError::Corrupt(format!(
+                        "zero_datums exceeds the {max_datums}-row listing cap"
+                    )));
+                }
+                if scanned.is_multiple_of(256) {
+                    check_deadline()?;
+                }
+                let key = match (row.get::<_, u32>(0), row.get::<_, u32>(1)) {
+                    (Ok(line_id), Ok(station_index)) => Some((line_id, station_index)),
+                    _ => None,
+                };
+                let gps = match (row.get(2), row.get(3), row.get(4)) {
+                    (Ok(lat), Ok(lon), Ok(depth)) => GpsCoordinates::new(lat, lon, depth).ok(),
+                    _ => None,
+                };
+                base.push((key, gps));
+            }
+        }
+        Err(e) if is_missing_schema_error(&e) => {}
+        Err(e) => return Err(sql(e)),
+    }
+
+    let validated_extras = read_validated_datum_extras(
+        conn,
+        &base,
+        max_datums,
+        stations_total,
+        limit,
+        check_deadline,
+    )?;
+
+    let gps_list: Vec<GpsCoordinates> = match validated_extras {
+        Some(merged) => merged.into_iter().flatten().collect(),
+        None => base.into_iter().filter_map(|(_, gps)| gps).collect(),
+    };
+    let mut center: Option<[f64; 2]> = None;
+    let mut south = f64::INFINITY;
+    let mut north = f64::NEG_INFINITY;
+    let mut longitudes = Vec::with_capacity(gps_list.len());
+    for gps in gps_list {
+        center.get_or_insert([gps.longitude, gps.latitude]);
+        south = south.min(gps.latitude);
+        north = north.max(gps.latitude);
+        longitudes.push(gps.longitude);
+    }
+    Ok((center, south, north, longitudes))
+}
+
+struct HeaderExtraRow {
+    position: i64,
+    line_id: u32,
+    station_index: u32,
+    shot_uuid: Option<String>,
+    start_shot_uuid: Option<String>,
+    gps: Option<crate::models::GpsCoordinates>,
+}
+
+fn read_validated_datum_extras(
+    conn: &rusqlite::Connection,
+    base: &[(Option<(u32, u32)>, Option<crate::models::GpsCoordinates>)],
+    max_datums: usize,
+    stations_total: u64,
+    limit: i64,
+    check_deadline: &impl Fn() -> Result<(), LegacyError>,
+) -> Result<Option<Vec<Option<crate::models::GpsCoordinates>>>, LegacyError> {
+    use std::collections::{HashMap, HashSet};
+
+    use rusqlite::OptionalExtension as _;
+
+    use crate::models::GpsCoordinates;
+
+    let sql = legacy_header_sql_error;
+    let extra_cols: Vec<String> = conn
+        .prepare("PRAGMA table_info('zero_datum_extras')")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .map_err(sql)?;
+    if extra_cols.is_empty() {
+        return Ok(None);
+    }
+    let has_start = extra_cols.iter().any(|c| c == "start_shot_uuid");
+    let start_col = if has_start { "start_shot_uuid" } else { "NULL" };
+    let query = format!(
+        "SELECT position, section_id, station_index, shot_uuid, in_zero_datums, \
+                latitude, longitude, depth_reference, {start_col} \
+         FROM zero_datum_extras LIMIT ?1"
+    );
+    let mut stmt = match conn.prepare(&query) {
+        Ok(stmt) => stmt,
+        Err(e) if is_missing_schema_error(&e) => return Ok(None),
+        Err(e) => return Err(sql(e)),
+    };
+    let mut rows = stmt.query([limit]).map_err(sql)?;
+    let mut scanned = 0usize;
+    let mut decoded: Vec<(i64, Option<HeaderExtraRow>)> = Vec::new();
+    while let Some(row) = rows.next().map_err(sql)? {
+        scanned = scanned.saturating_add(1);
+        if scanned > max_datums {
+            return Err(LegacyError::Corrupt(format!(
+                "zero_datum_extras exceeds the {max_datums}-row listing cap"
+            )));
+        }
+        if scanned.is_multiple_of(256) {
+            check_deadline()?;
+        }
+        let Ok(position) = row.get::<_, i64>(0) else {
+            decoded.push((i64::MAX, None));
+            continue;
+        };
+        let gps = match row.get::<_, i64>(4) {
+            Ok(1) => Some(None),
+            Ok(0) => match (
+                row.get::<_, Option<f64>>(5),
+                row.get::<_, Option<f64>>(6),
+                row.get::<_, Option<f64>>(7),
+            ) {
+                (Ok(Some(lat)), Ok(Some(lon)), Ok(Some(depth))) => {
+                    GpsCoordinates::new(lat, lon, depth).ok().map(Some)
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let entry = match (
+            row.get::<_, u32>(1),
+            row.get::<_, u32>(2),
+            row.get::<_, Option<String>>(3),
+            row.get::<_, Option<String>>(8),
+            gps,
+        ) {
+            (Ok(line_id), Ok(station_index), Ok(shot_uuid), Ok(start_shot_uuid), Some(gps)) => {
+                Some(HeaderExtraRow {
+                    position,
+                    line_id,
+                    station_index,
+                    shot_uuid,
+                    start_shot_uuid,
+                    gps,
+                })
+            }
+            _ => None,
+        };
+        decoded.push((position, entry));
+    }
+    if decoded.is_empty() || u64::try_from(decoded.len()).is_ok_and(|n| n > stations_total) {
+        return Ok(None);
+    }
+    // An unindexed position must never make SQLite sort an unbounded table.
+    decoded.sort_by_key(|(position, _)| *position);
+
+    let has_shots_uuid = conn
+        .prepare("PRAGMA table_info('shots')")
+        .and_then(|mut s| {
+            let cols = s
+                .query_map([], |row| row.get::<_, String>(1))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(cols.iter().any(|c| c == "uuid"))
+        })
+        .unwrap_or(false);
+    let mut has_section = match conn.prepare("SELECT 1 FROM sections WHERE id = ?1 LIMIT 1") {
+        Ok(s) => s,
+        Err(e) if is_missing_schema_error(&e) => return Ok(None),
+        Err(e) => return Err(sql(e)),
+    };
+    let mut first_shot_uuid = if has_shots_uuid {
+        match conn.prepare(
+            "SELECT uuid FROM shots WHERE section_id = ?1 ORDER BY sequence_order ASC LIMIT 1",
+        ) {
+            Ok(s) => Some(s),
+            Err(e) if is_missing_schema_error(&e) => None,
+            Err(e) => return Err(sql(e)),
+        }
+    } else {
+        None
+    };
+    let mut shot_uuid_at = if has_shots_uuid {
+        match conn
+            .prepare("SELECT uuid FROM shots WHERE section_id = ?1 AND sequence_order = ?2 LIMIT 1")
+        {
+            Ok(s) => Some(s),
+            Err(e) if is_missing_schema_error(&e) => None,
+            Err(e) => return Err(sql(e)),
+        }
+    } else {
+        None
+    };
+
+    let index_of: HashMap<(u32, u32), usize> = base
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (key, _))| key.map(|k| (k, i)))
+        .collect();
+    let mut placed: HashSet<usize> = HashSet::new();
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut merged: Vec<Option<GpsCoordinates>> = Vec::with_capacity(decoded.len());
+    for (idx, (_, entry)) in decoded.into_iter().enumerate() {
+        if idx.is_multiple_of(256) {
+            check_deadline()?;
+        }
+        let Some(entry) = entry else {
+            continue;
+        };
+        let _ = entry.position;
+        let section_exists = has_section
+            .query_row([entry.line_id], |_| Ok(()))
+            .optional()
+            .map_err(sql)?
+            .is_some();
+        if !section_exists {
+            continue;
+        }
+        let anchor_holds = match entry.station_index.checked_sub(1) {
+            None => {
+                entry.shot_uuid.is_none()
+                    && match entry.start_shot_uuid.as_deref() {
+                        None => true,
+                        Some(expected) => match first_shot_uuid.as_mut() {
+                            Some(stmt) => stmt
+                                .query_row([entry.line_id], |r| r.get::<_, Option<String>>(0))
+                                .optional()
+                                .map_err(sql)?
+                                .flatten()
+                                .is_some_and(|actual| actual == expected),
+                            None => false,
+                        },
+                    }
+            }
+            Some(seq) => match (entry.shot_uuid.as_deref(), shot_uuid_at.as_mut()) {
+                (Some(expected), Some(stmt)) => stmt
+                    .query_row(rusqlite::params![entry.line_id, seq], |r| {
+                        r.get::<_, Option<String>>(0)
+                    })
+                    .optional()
+                    .map_err(sql)?
+                    .flatten()
+                    .is_some_and(|actual| actual == expected),
+                _ => false,
+            },
+        };
+        if !anchor_holds {
+            continue;
+        }
+        let key = (entry.line_id, entry.station_index);
+        match entry.gps {
+            None => {
+                let Some(&i) = index_of.get(&key) else {
+                    return Ok(None);
+                };
+                if !placed.insert(i) {
+                    continue;
+                }
+                seen.insert(key);
+                merged.push(base[i].1);
+            }
+            Some(gps) => {
+                if index_of.contains_key(&key) || !seen.insert(key) {
+                    continue;
+                }
+                merged.push(Some(gps));
+            }
+        }
+    }
+    if placed.len() != base.len() {
+        return Ok(None);
+    }
+    Ok(Some(merged))
 }
 
 fn legacy_header_sql_error(e: rusqlite::Error) -> LegacyError {

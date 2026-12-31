@@ -266,12 +266,14 @@ fn ctx(path: std::path::PathBuf, created_at: &str) -> PlnxContext {
 #[test]
 fn classify_ownership_reads_fresh_owned_foreign() {
     let unused = || std::path::PathBuf::from("unused.plnx");
-    assert!(classify_ownership(None, &ctx(unused(), "A")) == Ownership::Fresh);
+    assert!(classify_ownership(None, false, &ctx(unused(), "A")) == Ownership::Fresh);
+    assert!(classify_ownership(None, true, &ctx(unused(), "A")) == Ownership::Foreign);
     assert!(
-        classify_ownership(Some(ctx(unused(), "A").owner), &ctx(unused(), "A")) == Ownership::Owned
+        classify_ownership(Some(ctx(unused(), "A").owner), false, &ctx(unused(), "A"))
+            == Ownership::Owned
     );
     assert!(
-        classify_ownership(Some(ctx(unused(), "A").owner), &ctx(unused(), "B"))
+        classify_ownership(Some(ctx(unused(), "A").owner), false, &ctx(unused(), "B"))
             == Ownership::Foreign
     );
 }
@@ -2805,6 +2807,28 @@ mod legacy {
             assert_eq!(project_of(&reopened).line(line).unwrap().start, a);
             let loaded = reopened.load_dive_plan(id).unwrap();
             assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line, 0)));
+
+            // Now perform a successful Save As of the reversed in-session survey:
+            // the legacy LineStart pin must stay on physical station A (now at index 1).
+            let save_as_path = dir.path().join("ab-save-as.stalx");
+            let saved_as = state.execute(Command::SaveProject {
+                path: Some(save_as_path.clone()),
+            });
+            assert!(saved_as.success, "{:?}", saved_as.error);
+            let reopened_as = open(&save_as_path);
+            let proj_as = project_of(&reopened_as);
+            assert_ne!(proj_as.line(line).unwrap().start, a);
+            let loaded_as = reopened_as.load_dive_plan(id).unwrap();
+            assert_eq!(loaded_as.stale_ref_count, 0);
+            assert_eq!(
+                loaded_as.snapshot.origin,
+                Some(StationRef::new(line, 1)),
+                "reversed line must keep legacy LineStart pin on original physical station A"
+            );
+            assert_eq!(
+                proj_as.station_at(loaded_as.snapshot.origin.unwrap()),
+                Some(a)
+            );
         }
     }
 
@@ -3850,6 +3874,16 @@ fn gap_rebased_positional_and_line_start_pins_survive_or_stay_stale_through_save
                     line_id: lead_line,
                     anchor: StationAnchor::Index(2),
                 }),
+                StoredAnchor::Pair(PlanAnchor {
+                    line_id: lead_line,
+                    a: None,
+                    b: None,
+                    after_a: true,
+                    parity: false,
+                    parity_b: None,
+                    terminal_shot_length_bits: None,
+                    station: None,
+                }),
             ],
             diver: default_diver(),
             cylinders: Vec::new(),
@@ -3886,9 +3920,9 @@ fn gap_rebased_positional_and_line_start_pins_survive_or_stay_stale_through_save
             assert_eq!(
                 loaded.snapshot.waypoints,
                 vec![StationRef::new(lead_line, 0), StationRef::new(lead_line, 1),],
-                "original station 0 is stale; stations 1 and 2 remap to 0 and 1"
+                "original station 0 and neighborless Pair are stale; stations 1 and 2 remap to 0 and 1"
             );
-            assert_eq!(loaded.stale_ref_count, 2);
+            assert_eq!(loaded.stale_ref_count, 3);
         };
         check_lead(&lead_state.load_dive_plan(lead_plan_id).unwrap());
         let saved_lead = lead_state.execute(Command::SaveProject { path: None });
@@ -4088,6 +4122,116 @@ fn gap_rebased_positional_and_line_start_pins_survive_or_stay_stale_through_save
         assert!(saved_og.success, "{:?}", saved_og.error);
         let reopened_og = open_file(&one_gap_path);
         check_og(&reopened_og.load_dive_plan(og_plan_id).unwrap());
+
+        // 4. Deleted-line hole: lines [1, 3] with deleted line 2; splitting line 1
+        //    must allocate above max_used (> 3) so a stale LineStart pin on deleted
+        //    line 2 is never hijacked by the split piece.
+        let hole_path = dir.path().join("hole-gap.stalx");
+        let mut hole_legacy = stalagmight_legacy::LegacyProject::new("HoleGap".to_string(), None);
+        let l1 = hole_legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("L1".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![shot_data(10.0), shot_data(11.0), shot_data(12.0)],
+                ..Default::default()
+            })
+            .id;
+        let deleted_line = hole_legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Deleted".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![shot_data(5.0)],
+                ..Default::default()
+            })
+            .id;
+        let l3 = hole_legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("L3".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![shot_data(6.0)],
+                ..Default::default()
+            })
+            .id;
+        hole_legacy.ensure_shot_uuids();
+        let hole_created = hole_legacy.created_at.to_rfc3339();
+        std::fs::write(
+            &hole_path,
+            stalagmight_legacy::write_v18(
+                &hole_legacy,
+                &stalagmight_legacy::LegacyExtras::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        {
+            let conn = rusqlite::Connection::open(&hole_path).unwrap();
+            conn.execute("DELETE FROM shots WHERE section_id = ?1", [deleted_line])
+                .unwrap();
+            conn.execute("DELETE FROM sections WHERE id = ?1", [deleted_line])
+                .unwrap();
+            conn.execute(
+                "DELETE FROM shots WHERE section_id = ?1 AND sequence_order = 1",
+                [l1],
+            )
+            .unwrap();
+        }
+        let hole_plan = PersistedDivePlanSnapshot {
+            origin: Some(StoredAnchor::Legacy(StationKey {
+                line_id: deleted_line,
+                anchor: StationAnchor::LineStart,
+            })),
+            endpoint: Some(StoredAnchor::Legacy(StationKey {
+                line_id: l1,
+                anchor: StationAnchor::Index(3),
+            })),
+            waypoints: Vec::new(),
+            diver: default_diver(),
+            cylinders: Vec::new(),
+            gas_config: GasConfig::default(),
+            stage_drop_overrides: Vec::new(),
+            marked_points: Vec::new(),
+            segments: Vec::new(),
+        };
+        let hole_plan_id = {
+            let store = PlnxStore::open(&hole_path.with_extension("plnx")).unwrap();
+            store.ensure_identity(&hole_created, "HoleGap").unwrap();
+            store
+                .insert(
+                    "Hole pins",
+                    "2026-01-02T03:04:05+00:00",
+                    1,
+                    &crate::models::disk_names::to_disk_string(&hole_plan).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+        let hole_state = open_file(&hole_path);
+        let hole_split = project_of(&hole_state)
+            .lines()
+            .iter()
+            .find(|l| l.id != l1 && l.id != l3)
+            .expect("split piece")
+            .id;
+        assert!(
+            hole_split > l3 && hole_split != deleted_line,
+            "split piece id {hole_split} must allocate above max_used ({l3}), not reuse deleted {deleted_line}"
+        );
+        let check_hole = |loaded: &crate::models::DivePlan| {
+            assert_eq!(
+                loaded.snapshot.origin, None,
+                "stale LineStart on deleted line must stay stale"
+            );
+            assert_eq!(
+                loaded.snapshot.endpoint,
+                Some(StationRef::new(hole_split, 1))
+            );
+            assert_eq!(loaded.stale_ref_count, 1);
+        };
+        check_hole(&hole_state.load_dive_plan(hole_plan_id).unwrap());
+        let saved_hole = hole_state.execute(Command::SaveProject { path: None });
+        assert!(saved_hole.success, "{:?}", saved_hole.error);
+        let reopened_hole = open_file(&hole_path);
+        check_hole(&reopened_hole.load_dive_plan(hole_plan_id).unwrap());
     });
 }
 
@@ -4486,6 +4630,258 @@ fn saving_plan_on_unconverted_legacy_project_survives_external_rename() {
                 .unwrap()
                 .project_id,
             stable_id
+        );
+    });
+}
+
+#[test]
+fn unresolved_parity_dependent_legacy_pair_stays_stale_after_save_and_reopen() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        for save_as in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join("split-terminal.stalx");
+            let mut legacy = stalagmight_legacy::LegacyProject::new("SplitTerm".to_string(), None);
+            // Legacy A-(u1, 10m)->B was reversed to B->A (reverse_parity = true)
+            // and u1 was split into B-(u2, 5m)->M-(u1, 5m)->A.
+            let u1 = "11111111-1111-4111-8111-111111111111".to_string();
+            let u2 = "22222222-2222-4222-8222-222222222222".to_string();
+            let shot = |uuid: String| stalagmight_legacy::models::ShotData {
+                azimuth_in: 270.0,
+                azimuth_out: 270.0,
+                length: 5.0,
+                depth_in: 5.0,
+                depth_out: 5.0,
+                uuid: Some(uuid),
+                ..Default::default()
+            };
+            let line_id = legacy
+                .add_line(stalagmight_legacy::models::LineData {
+                    name: Some("Line 1".to_string()),
+                    color: "#336699".to_string(),
+                    shots: vec![shot(u2), shot(u1.clone())],
+                    ..Default::default()
+                })
+                .id;
+            legacy.lines[0].reverse_parity = true;
+            let created_at = legacy.created_at.to_rfc3339();
+            std::fs::write(
+                &path,
+                stalagmight_legacy::write_v18(
+                    &legacy,
+                    &stalagmight_legacy::LegacyExtras::default(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+
+            // 0.6.0 pin on terminal B before the reverse + split (a = u1, parity = false, len = 10m).
+            let persisted = PersistedDivePlanSnapshot {
+                origin: Some(StoredAnchor::Pair(PlanAnchor {
+                    line_id,
+                    a: Some(u1),
+                    b: None,
+                    after_a: true,
+                    parity: false,
+                    parity_b: None,
+                    terminal_shot_length_bits: Some(10.0_f64.to_bits()),
+                    station: None,
+                })),
+                endpoint: None,
+                waypoints: Vec::new(),
+                diver: default_diver(),
+                cylinders: Vec::new(),
+                gas_config: GasConfig::default(),
+                stage_drop_overrides: Vec::new(),
+                marked_points: Vec::new(),
+                segments: Vec::new(),
+            };
+            let plan_id = {
+                let store = PlnxStore::open(&path.with_extension("plnx")).unwrap();
+                store.ensure_identity(&created_at, "SplitTerm").unwrap();
+                store
+                    .insert(
+                        "Pin B",
+                        "2026-01-02T03:04:05+00:00",
+                        2,
+                        &crate::models::disk_names::to_disk_string(&persisted).unwrap(),
+                    )
+                    .unwrap()
+                    .id
+            };
+
+            let state = open_file(&path);
+            let before_save = state.load_dive_plan(plan_id).unwrap();
+            assert_eq!(before_save.snapshot.origin, None);
+            assert_eq!(before_save.stale_ref_count, 1);
+
+            let reopen_path = if save_as {
+                dir.path().join("split-terminal-copy.stalx")
+            } else {
+                path.clone()
+            };
+            let saved = state.execute(Command::SaveProject {
+                path: save_as.then(|| reopen_path.clone()),
+            });
+            assert!(saved.success, "{:?}", saved.error);
+
+            let reopened = open_file(&reopen_path);
+            assert!(reopened.with_file(|f| f.legacy_parity.is_none()));
+            let after_reopen = reopened.load_dive_plan(plan_id).unwrap();
+            assert_eq!(
+                after_reopen.snapshot.origin, None,
+                "unresolved parity-dependent pair must stay stale instead of binding to opposite end"
+            );
+            assert_eq!(after_reopen.stale_ref_count, 1);
+        }
+    });
+}
+
+#[test]
+fn unstamped_populated_plnx_is_refused_by_all_plan_commands() {
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let (project, line) = one_line(2);
+        let state = saved_state(&dir, project);
+        let plnx = dir.path().join("cave.plnx");
+
+        let plan_id = {
+            let store = PlnxStore::open(&plnx).unwrap();
+            let snap = PersistedDivePlanSnapshot {
+                origin: Some(StoredAnchor::Legacy(StationKey::positional(line, 0))),
+                endpoint: None,
+                waypoints: Vec::new(),
+                diver: default_diver(),
+                cylinders: Vec::new(),
+                gas_config: GasConfig::default(),
+                stage_drop_overrides: Vec::new(),
+                marked_points: Vec::new(),
+                segments: Vec::new(),
+            };
+            store
+                .insert(
+                    "Orphan",
+                    "2026-01-02T03:04:05+00:00",
+                    2,
+                    &crate::models::disk_names::to_disk_string(&snap).unwrap(),
+                )
+                .unwrap()
+                .id
+        };
+        let bytes_before = std::fs::read(&plnx).unwrap();
+
+        assert!(
+            state.list_dive_plans().unwrap().is_empty(),
+            "list must not surface plans from an unstamped populated .plnx"
+        );
+        assert!(state.load_dive_plan(plan_id).is_err());
+        assert!(state
+            .save_dive_plan(None, "New".to_string(), empty_snapshot())
+            .is_err());
+        assert!(state.delete_dive_plan(plan_id).is_err());
+        assert_eq!(
+            std::fs::read(&plnx).unwrap(),
+            bytes_before,
+            "all CRUD commands must leave an unstamped populated .plnx untouched"
+        );
+    });
+}
+
+#[test]
+fn idless_v2_cache_replacement_preserves_plans_through_save_and_reopen() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::stalx_fixtures::{fixture_link, write_v2_project};
+    use crate::persistence::stalx_v2::DecodeOptions;
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        let _cache_root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+        let link = fixture_link("https://example.org/", false);
+        let dest = cache.join(&link.project_id).join("project.stalx");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        let (mut outgoing, line_id) = one_line(2);
+        let id_x = outgoing.id.clone().expect("initial uuid X");
+        write_v2_project(&dest, &outgoing, Some(&link));
+
+        // Save an owned plan stamped with UUID X.
+        let state = open_file(&dest);
+        let mut snap = empty_snapshot();
+        snap.origin = Some(StationRef::new(line_id, 0));
+        snap.endpoint = Some(StationRef::new(line_id, 2));
+        let plan_id = state
+            .save_dive_plan(None, "Cached Plan".to_string(), snap.clone())
+            .unwrap()
+            .id;
+        let plnx = dest.with_extension("plnx");
+        assert_eq!(
+            PlnxStore::probe_owner(&plnx).unwrap().unwrap().project_id,
+            Some(id_x)
+        );
+        assert!(state.close_project().success);
+
+        // Replace same-lineage cache with an ID-less v2 revision (`project.id == None`).
+        let source = dir.path().join("idless-incoming.stalx");
+        outgoing.id = None;
+        write_v2_project(&source, &outgoing, Some(&link));
+        let prepared = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        assert!(prepared.project.id.is_none());
+        state
+            .replace_cache_for_session(
+                prepared,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .unwrap();
+
+        // Open, verify plans load, perform an ordinary save (mints UUID Y), then reopen.
+        let after_replace = open_file(&dest);
+        assert!(project_of(&after_replace).id.is_none());
+        assert_eq!(after_replace.list_dive_plans().unwrap().len(), 1);
+        let loaded_before_save = after_replace.load_dive_plan(plan_id).unwrap();
+        assert_eq!(loaded_before_save.stale_ref_count, 0);
+        assert_eq!(
+            loaded_before_save.snapshot.origin,
+            Some(StationRef::new(line_id, 0))
+        );
+
+        let saved = after_replace.save_project(None);
+        assert!(saved.success, "{:?}", saved.error);
+        let id_y = project_of(&after_replace)
+            .id
+            .expect("ordinary save mints UUID Y");
+        assert_eq!(
+            PlnxStore::probe_owner(&plnx).unwrap().unwrap().project_id,
+            Some(id_y.clone()),
+            "ordinary save must re-stamp owned .plnx with the newly minted project UUID"
+        );
+        assert!(after_replace.close_project().success);
+
+        let reopened = open_file(&dest);
+        assert_eq!(project_of(&reopened).id, Some(id_y));
+        assert_eq!(reopened.list_dive_plans().unwrap().len(), 1);
+        let loaded = reopened.load_dive_plan(plan_id).unwrap();
+        assert_eq!(loaded.stale_ref_count, 0);
+        assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_id, 0)));
+        let second = reopened
+            .save_dive_plan(None, "After Save".to_string(), snap)
+            .unwrap();
+        assert_eq!(reopened.list_dive_plans().unwrap().len(), 2);
+        assert_eq!(
+            reopened.load_dive_plan(second.id).unwrap().meta.name,
+            "After Save"
         );
     });
 }
