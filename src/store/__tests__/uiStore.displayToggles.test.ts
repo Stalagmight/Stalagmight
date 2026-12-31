@@ -64,63 +64,8 @@ const getCleanTestState = () => ({
 
 describe('Display Toggle State', () => {
   describe('Store Uses DISPLAY_DEFAULTS', () => {
-    // These tests verify that the store derives its values from DISPLAY_DEFAULTS.
-    // Since uiStore imports and uses DISPLAY_DEFAULTS for initial state, we verify
-    // the store values match DISPLAY_DEFAULTS at any point after reset.
-    // This catches drift if someone changes one but not the other.
-
-    beforeEach(() => {
-      // Reset to verify the store's resetDisplaySettings uses DISPLAY_DEFAULTS
-      useUIStore.getState().resetDisplaySettings();
-    });
-
-    it('store showStations uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showStations).toBe(DISPLAY_DEFAULTS.showStations);
-    });
-
-    it('store showShots uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showShots).toBe(DISPLAY_DEFAULTS.showShots);
-    });
-
-    it('store showLineNames uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showLineNames).toBe(DISPLAY_DEFAULTS.showLineNames);
-    });
-
-    it('store showStationLabels uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showStationLabels).toBe(DISPLAY_DEFAULTS.showStationLabels);
-    });
-
-    it('store showShotData uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showShotData).toBe(DISPLAY_DEFAULTS.showShotData);
-    });
-
-    it('store showShotErrors uses DISPLAY_DEFAULTS value (off)', () => {
-      expect(useUIStore.getState().showShotErrors).toBe(DISPLAY_DEFAULTS.showShotErrors);
-      expect(DISPLAY_DEFAULTS.showShotErrors).toBe(false);
-    });
-
-    it('store showReferenceShots uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showReferenceShots).toBe(DISPLAY_DEFAULTS.showReferenceShots);
-    });
-
-    it('store showZeroDatum uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showZeroDatum).toBe(DISPLAY_DEFAULTS.showZeroDatum);
-    });
-
-    it('store showGrid uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showGrid).toBe(DISPLAY_DEFAULTS.showGrid);
-    });
-
-    it('store showSatellite uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showSatellite).toBe(DISPLAY_DEFAULTS.showSatellite);
-    });
-
-    it('store showDepthGradient uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().showDepthGradient).toBe(DISPLAY_DEFAULTS.showDepthGradient);
-    });
-
-    it('store gridSpacing uses DISPLAY_DEFAULTS value', () => {
-      expect(useUIStore.getState().gridSpacing).toBe(DISPLAY_DEFAULTS.gridSpacing);
+    it.each(Object.entries(DISPLAY_DEFAULTS))('starts %s at its default (%s)', (key, value) => {
+      expect(useUIStore.getInitialState()[key as keyof typeof DISPLAY_DEFAULTS]).toBe(value);
     });
 
     it('DISPLAY_DEFAULTS contains all expected toggle keys', () => {
@@ -144,46 +89,6 @@ describe('Display Toggle State', () => {
       for (const key of expectedKeys) {
         expect(DISPLAY_DEFAULTS).toHaveProperty(key);
       }
-    });
-  });
-
-  describe('resetDisplaySettings Action', () => {
-    it('resets all display settings to DISPLAY_DEFAULTS', () => {
-      // Modify ALL settings to non-default values
-      useUIStore.setState({
-        showStations: !DISPLAY_DEFAULTS.showStations,
-        showShots: !DISPLAY_DEFAULTS.showShots,
-        showLineNames: !DISPLAY_DEFAULTS.showLineNames,
-        showStationLabels: !DISPLAY_DEFAULTS.showStationLabels,
-        showStationNames: !DISPLAY_DEFAULTS.showStationNames,
-        showShotData: !DISPLAY_DEFAULTS.showShotData,
-        showShotErrors: !DISPLAY_DEFAULTS.showShotErrors,
-        showReferenceShots: !DISPLAY_DEFAULTS.showReferenceShots,
-        showZeroDatum: !DISPLAY_DEFAULTS.showZeroDatum,
-        showGrid: !DISPLAY_DEFAULTS.showGrid,
-        showSatellite: !DISPLAY_DEFAULTS.showSatellite,
-        showDepthGradient: !DISPLAY_DEFAULTS.showDepthGradient,
-        gridSpacing: 99,
-      });
-
-      // Reset
-      useUIStore.getState().resetDisplaySettings();
-
-      // Verify ALL defaults are restored matching DISPLAY_DEFAULTS
-      const state = useUIStore.getState();
-      expect(state.showStations).toBe(DISPLAY_DEFAULTS.showStations);
-      expect(state.showShots).toBe(DISPLAY_DEFAULTS.showShots);
-      expect(state.showLineNames).toBe(DISPLAY_DEFAULTS.showLineNames);
-      expect(state.showStationLabels).toBe(DISPLAY_DEFAULTS.showStationLabels);
-      expect(state.showStationNames).toBe(DISPLAY_DEFAULTS.showStationNames);
-      expect(state.showShotData).toBe(DISPLAY_DEFAULTS.showShotData);
-      expect(state.showShotErrors).toBe(DISPLAY_DEFAULTS.showShotErrors);
-      expect(state.showReferenceShots).toBe(DISPLAY_DEFAULTS.showReferenceShots);
-      expect(state.showZeroDatum).toBe(DISPLAY_DEFAULTS.showZeroDatum);
-      expect(state.showGrid).toBe(DISPLAY_DEFAULTS.showGrid);
-      expect(state.showSatellite).toBe(DISPLAY_DEFAULTS.showSatellite);
-      expect(state.showDepthGradient).toBe(DISPLAY_DEFAULTS.showDepthGradient);
-      expect(state.gridSpacing).toBe(DISPLAY_DEFAULTS.gridSpacing);
     });
   });
 
@@ -970,10 +875,8 @@ describe('Geometry Mode', () => {
     vi.clearAllMocks();
   });
 
-  it('defaults to measured after reset', () => {
-    useUIStore.setState({ geometryMode: 'closureAdjusted' });
-    useUIStore.getState().resetDisplaySettings();
-    expect(useUIStore.getState().geometryMode).toBe('measured');
+  it('starts as measured', () => {
+    expect(useUIStore.getInitialState().geometryMode).toBe('measured');
   });
 
   it('setGeometryMode updates state', () => {

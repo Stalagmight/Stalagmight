@@ -184,13 +184,6 @@ describe('applyDisplaySettings: the station label pair', () => {
     useUIStore.getState().applyDisplaySettings(settingsWith({}));
     expect(pair()).toEqual({ ids: false, names: false });
   });
-
-  it('resetDisplaySettings turns both off', () => {
-    useUIStore.setState({ showStationNames: true });
-    useUIStore.getState().resetDisplaySettings();
-    expect(pair()).toEqual({ ids: DISPLAY_DEFAULTS.showStationLabels, names: DISPLAY_DEFAULTS.showStationNames });
-    expect(pair()).toEqual({ ids: false, names: false });
-  });
 });
 
 describe('getEffectiveStationLabelMode', () => {
