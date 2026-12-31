@@ -97,6 +97,24 @@ export function isEditEmpty(edit: CreditEdit): boolean {
   return Object.keys(edit).length === 0;
 }
 
+// Reserve places for retained members before admitting new names, in input order.
+function replacementRole(current: readonly Person[], set: readonly Person[]): Person[] {
+  const existing = new Set(current.map(personKey));
+  const candidates = set.slice(0, MAX_PEOPLE_PER_ROLE + existing.size)
+    .map(sanitizePerson)
+    .filter((p, i): p is Person => p !== null && (i < MAX_PEOPLE_PER_ROLE || existing.has(personKey(p))));
+  const list = dedupePeople(candidates);
+  if (list.length <= MAX_PEOPLE_PER_ROLE) return list;
+  const retained = list.filter((p) => existing.has(personKey(p))).length;
+  let slots = MAX_PEOPLE_PER_ROLE - retained;
+  return list.filter((p) => {
+    if (existing.has(personKey(p))) return true;
+    if (slots <= 0) return false;
+    slots -= 1;
+    return true;
+  });
+}
+
 function editRole(
   current: readonly Person[],
   set: readonly Person[] | undefined,
@@ -104,9 +122,7 @@ function editRole(
   add: readonly Person[] | undefined,
 ): Person[] {
   if (!set && !remove && !add) return [...current];
-  let list: Person[] = set
-    ? dedupePeople(set.slice(0, MAX_PEOPLE_PER_ROLE).map(sanitizePerson).filter((p): p is Person => p !== null))
-    : [...current];
+  let list = set ? replacementRole(current, set) : [...current];
   if (remove && remove.length > 0) {
     const gone = new Set(remove.slice(0, MAX_PIECES_PER_ROLE).map(personKey));
     list = list.filter((p) => !gone.has(personKey(p)));

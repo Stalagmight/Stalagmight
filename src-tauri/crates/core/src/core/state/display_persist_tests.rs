@@ -407,6 +407,45 @@ fn save_as_copies_preferences_and_isolates_subsequent_toggles() {
 }
 
 #[test]
+fn copies_with_default_settings_mask_stale_destination_preferences() {
+    use super::stalx_fixtures::{extras_for, fixture_link};
+
+    for detached in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        let mut previous = simple_survey("Previous");
+        previous.id = None;
+        let dest = write_v2(dir.path(), "dest.stalx", &previous, &Extras::default());
+        let old = open_with_store(&dest, &store);
+        old.save_display_setting("showGrid", "true").unwrap();
+        let path_only = DisplayKeys::for_project(None, Some(&dest));
+        assert_eq!(
+            old.display_store.load(&path_only).unwrap()["showGrid"],
+            "true"
+        );
+        drop(old);
+
+        let link = detached.then(|| fixture_link("https://example.invalid", false));
+        let original = simple_survey("Source");
+        let source = write_v2(
+            dir.path(),
+            "source.stalx",
+            &original,
+            &extras_for(link.as_ref()),
+        );
+        let state = open_with_store(&source, &store);
+        assert!(state.load_display_settings().unwrap().is_empty());
+        let saved = state.save_project(Some(dest.clone()));
+        assert!(saved.success, "{:?}", saved.error);
+        let copy = stalx_v2::probe_path(&dest).unwrap().project.unwrap();
+        assert_ne!(copy.id, original.id);
+        let id_only = DisplayKeys::for_project(copy.id.as_deref(), None);
+        assert_eq!(state.display_store.load(&id_only), Some(BTreeMap::new()));
+        assert!(read_stored_display(&dest, &store).is_empty());
+    }
+}
+
+#[test]
 fn saving_an_idless_file_promotes_its_display_settings_once() {
     let dir = TempDir::new().unwrap();
     let store_dir = dir.path().join("display-store");
@@ -859,6 +898,67 @@ fn legacy_v2_local_display_seeds_store_on_first_open() {
         from_store.get("gridSpacing").map(String::as_str),
         Some("25")
     );
+}
+
+#[test]
+fn blocked_store_keeps_the_closed_cache_view_until_reopen() {
+    use super::legacy_fixture_kit::{frozen, write_legacy_file_with, Legacy, LegacyExtras};
+    use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use super::stalx_fixtures::{display_at, extras_for, fixture_link, set_display};
+
+    for sqlite in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        std::fs::write(&store, "blocked").unwrap();
+        let link = fixture_link("https://example.invalid", false);
+        let dest = dir.path().join("managed.stalx");
+        if sqlite {
+            let mut extras = LegacyExtras {
+                speleo_link: Some(frozen(&link)),
+                ..Default::default()
+            };
+            extras
+                .display_settings
+                .insert("gridSpacing".into(), "25".into());
+            write_legacy_file_with(&dest, &Legacy::new("Older".into(), None), &extras);
+        } else {
+            write_v2(
+                dir.path(),
+                "managed.stalx",
+                &simple_survey("Older"),
+                &extras_for(Some(&link)),
+            );
+            set_display(&dest, "gridSpacing", "25");
+        }
+        let incoming = simple_survey("Download");
+        let source = write_v2(dir.path(), "source.stalx", &incoming, &Extras::default());
+        set_display(&source, "showGrid", "true");
+        let state = AppState::new().unwrap();
+        state.set_display_dir_for_tests(store.clone());
+        let prepared = state
+            .prepare_download(
+                &source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        state
+            .replace_cache_for_session(
+                prepared,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Protect,
+                state.speleodb_session_generation(),
+            )
+            .unwrap();
+        let expected = BTreeMap::from([("gridSpacing".into(), "25".into())]);
+        assert_eq!(display_at(&dest), expected);
+        std::fs::remove_file(&store).unwrap();
+        assert_eq!(read_stored_display(&dest, &store), expected);
+        let keys = DisplayKeys::for_project(incoming.id.as_deref(), None);
+        assert_eq!(state.display_store.load(&keys), Some(expected));
+    }
 }
 
 #[test]
@@ -1349,7 +1449,7 @@ fn oversized_legacy_display_is_dropped_before_the_first_toggle() {
         &simple_survey("Large"),
         &Extras::default(),
     );
-    super::stalx_fixtures::set_display(&path, "hidden", &"洞".repeat(350_000));
+    super::stalx_fixtures::set_display(&path, "hiddenSections", &"洞".repeat(350_000));
     let bytes = std::fs::read(&path).unwrap();
     let decoded = stalx_v2::decode(&bytes, &DecodeOptions::default()).unwrap();
     assert!(decoded.extras.local.display.is_empty());

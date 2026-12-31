@@ -40,6 +40,33 @@ fn first_row(text: &str) -> (String, String, u32) {
 }
 
 #[test]
+fn preserved_values_limit_object_keys_across_all_nested_objects() {
+    use super::canon::MAX_CANONICAL_KEYS;
+
+    let base = small_text(1);
+    let mut keys = String::new();
+    for i in 0..MAX_CANONICAL_KEYS {
+        write!(keys, r#""\u0030{i}":0,"#).unwrap();
+    }
+    keys.pop();
+    let with_value =
+        |value: &str| base.replacen(r#""end":true"#, &format!(r#""x":{value},"end":true"#), 1);
+    assert!(open(&with_value(&format!("{{{keys}}}"))).is_ok());
+    for value in [
+        format!(r#"{{{keys},"extra":0}}"#),
+        format!(r#"[{{{keys}}},{{"extra":0}}]"#),
+    ] {
+        assert_eq!(
+            open(&with_value(&value)).unwrap_err(),
+            DecodeError::TooComplex {
+                limit: Limit::Preserved,
+                max: MAX_CANONICAL_KEYS,
+            }
+        );
+    }
+}
+
+#[test]
 fn depth_bombs_are_refused_without_overflowing_the_stack() {
     let base = small_text(1);
     let deep = format!("{}1{}", "[".repeat(100_000), "]".repeat(100_000));

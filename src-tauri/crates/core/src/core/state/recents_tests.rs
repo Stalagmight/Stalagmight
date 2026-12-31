@@ -267,6 +267,26 @@ fn unreadable_entries_are_skipped() {
     assert_eq!(names, ["Good", "Legacy"]);
 }
 
+#[test]
+fn a_closed_rename_refuses_oversized_v2_before_reading_the_body() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("large.stalx");
+    write_v2(&path, &survey("Cave"), &Extras::default());
+    let size = stalx_v2::MAX_V2_FILE_BYTES + 1;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
+    let result = AppState::new()
+        .unwrap()
+        .set_project_name_for_path(path.clone(), "Renamed".into());
+    assert!(!result.success);
+    assert!(result.error.unwrap().contains("256 MiB"));
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
+}
+
 /// A closed version 2 file is renamed in the file: `project.name` and
 /// `summary.name` change, every other member is as it was (the history
 /// included), and the next listing shows the new name.

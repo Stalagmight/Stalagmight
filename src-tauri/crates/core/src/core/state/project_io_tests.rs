@@ -483,11 +483,11 @@ fn unsorted_import_history_survives_reload_and_tracking_does_not_duplicate_hashe
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("import-order.stalx");
     let mut before = survey("Imports");
-    before.imported_file_hashes = vec!["z".into()];
-    before.imported_line_hashes = vec!["y".into()];
+    before.imported_file_hashes = vec!["b".into()];
+    before.imported_line_hashes = vec!["b".into()];
     let mut after = before.clone();
     after.imported_file_hashes.push("a".into());
-    after.imported_line_hashes.push("b".into());
+    after.imported_line_hashes.push("a".into());
     let entry = serde_json::json!({
         "v":2,"t":"2026-03-01T00:00:00Z","k":"import","label":"Import",
         "ops":capture(&before, &after)
@@ -497,26 +497,32 @@ fn unsorted_import_history_survives_reload_and_tracking_does_not_duplicate_hashe
         .history
         .undo
         .push(stalx_v2::RawJson::parse(&entry.to_string()).unwrap());
-    let encoded = stalx_v2::encode(&after, &extras, Mode::Normal).unwrap();
-    let text = String::from_utf8(encoded)
-        .unwrap()
-        .replace("\"a\",\n\"z\"", "\"z\",\n\"a\"")
-        .replace("\"b\",\n\"y\"", "\"y\",\n\"b\"");
-    std::fs::write(&path, text).unwrap();
+    write_v2(&path, &after, &extras);
     let reopened = open(&path);
     let mut loaded = reopened.get_project_state().unwrap();
-    assert_eq!(loaded.imported_file_hashes, ["z", "a"]);
-    assert_eq!(loaded.imported_line_hashes, ["y", "b"]);
+    assert_eq!(loaded.imported_file_hashes, ["b", "a"]);
+    assert_eq!(loaded.imported_line_hashes, ["b", "a"]);
+    assert_eq!(reopened.get_undo_stack().len(), 1);
+    assert!(!reopened.has_unsaved_changes());
+
+    assert!(reopened.track_imported_file("a".into()).success);
+    assert!(
+        reopened
+            .track_line_hashes(vec!["b".into(), "a".into()])
+            .success
+    );
+    assert_eq!(reopened.get_project_state().unwrap(), loaded);
+    assert_eq!(reopened.get_undo_stack().len(), 1);
+    assert!(!reopened.can_redo());
+    assert!(!reopened.has_unsaved_changes());
     let result = reopened.undo();
     assert!(result.success, "{:?}", result.error);
     let undone = reopened.get_project_state().unwrap();
-    assert_eq!(undone.imported_file_hashes, ["z"]);
-    assert_eq!(undone.imported_line_hashes, ["y"]);
-    super::import_funnel::track_hashes(&mut loaded, Some("z"), &[]).unwrap();
-    assert_eq!(loaded.imported_file_hashes, ["a", "z"]);
+    assert_eq!(undone.imported_file_hashes, ["b"]);
+    assert_eq!(undone.imported_line_hashes, ["b"]);
     super::import_funnel::track_hashes(&mut loaded, Some("m"), &["k".into()]).unwrap();
-    assert_eq!(loaded.imported_file_hashes, ["a", "m", "z"]);
-    assert_eq!(loaded.imported_line_hashes, ["b", "k", "y"]);
+    assert_eq!(loaded.imported_file_hashes, ["a", "b", "m"]);
+    assert_eq!(loaded.imported_line_hashes, ["a", "b", "k"]);
 }
 
 #[test]

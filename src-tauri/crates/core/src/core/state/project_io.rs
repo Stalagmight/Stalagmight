@@ -539,6 +539,9 @@ impl AppState {
         } else {
             write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
         };
+        let new_display_keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
+        let mask_path_fallback =
+            !to_open_file && self.display_store.has_path_fallback(&new_display_keys);
         let mut file = if written.is_ok() && !detached && !to_open_file {
             self.display_persist.lock_for_rekey()
         } else {
@@ -582,9 +585,11 @@ impl AppState {
             drop(_io_guard);
             drop(proj_guard);
             if let Some(display) = detached_display {
-                if !display.is_empty() {
-                    let keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
-                    if let Err(error) = self.display_persist.save_under_lock(&keys, &display) {
+                if !display.is_empty() || mask_path_fallback {
+                    if let Err(error) = self
+                        .display_persist
+                        .save_under_lock(&new_display_keys, &display)
+                    {
                         tracing::warn!(
                             error = %error,
                             purpose = "seed display settings for detached copy",
@@ -614,13 +619,10 @@ impl AppState {
             file.session_id = next_file_session_id();
         }
         file.path = Some(target.clone());
-        let new_display_keys = DisplayKeys::for_project(project.id.as_deref(), Some(&target));
         let display_primary_changed = file.display_keys.primary() != new_display_keys.primary();
         file.display_keys = new_display_keys;
-        if display_primary_changed && !file.display_settings.is_empty() {
-            if !file.display_needs_seed {
-                file.persisted_display.clear();
-            }
+        if display_primary_changed && (!file.display_settings.is_empty() || mask_path_fallback) {
+            file.display_needs_seed = true;
             file.display_seq = file.display_seq.saturating_add(1);
         }
         file.saved_bytes = Some((fingerprint.clone(), saved_v2));

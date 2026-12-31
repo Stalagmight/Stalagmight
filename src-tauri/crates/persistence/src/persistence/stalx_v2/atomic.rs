@@ -187,7 +187,13 @@ pub fn read_v2_or_sniff(path: &Path, max_bytes: u64) -> std::io::Result<SniffedR
             metadata_len,
             modified,
         } => {
-            let bytes = finish_read_capped(file, prefix, metadata_len, max_bytes)?;
+            // The caller may allow larger legacy files. Check before reserving
+            // the rest of the buffer and bound growth on the same handle.
+            let cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+            if metadata_len > cap {
+                return Err(too_large_error(cap));
+            }
+            let bytes = finish_read_capped(file, prefix, metadata_len, cap)?;
             Ok(SniffedRead::V2 { bytes, modified })
         }
         SniffedOpen::Legacy { .. } => Ok(SniffedRead::Legacy),
@@ -351,11 +357,10 @@ fn finish_read_capped(
         .unwrap_or(0)
         .saturating_sub(bytes.len());
     bytes.reserve(extra);
-    let remaining = max_bytes
-        .saturating_add(1)
-        .saturating_sub(bytes.len() as u64);
+    let remaining = max_bytes.saturating_sub(bytes.len() as u64);
     (&mut file).take(remaining).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
+    // Probe for concurrent growth without expanding a full buffer past the cap.
+    if bytes.len() as u64 == max_bytes && file.read(&mut [0])? != 0 {
         return Err(too_large_error(max_bytes));
     }
     Ok(bytes)

@@ -63,6 +63,15 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
     expect(after).toEqual(credit(team.slice(1)));
   });
 
+  it('reserves places for existing people when replacing a full role', () => {
+    const team = Array.from({ length: 202 }, (_, i) => `P${i}`);
+    const before = credit(team, team.slice(0, 200));
+    expect(applyCreditEdit(before, {
+      set_surveyors: before.surveyors.slice(1),
+      set_explorers: [{ name: 'New' }, ...before.explorers],
+    })).toEqual(credit(team.slice(1), team.slice(0, 200)));
+  });
+
   it('counts both roles and refuses the entire preview when any shot would exceed 512', () => {
     const team = Array.from({ length: 512 }, (_, i) => `P${i}`);
     const full = credit(team);

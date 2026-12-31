@@ -16,7 +16,7 @@ use crate::models::survey::{
 };
 use crate::models::{GpsCoordinates, Section};
 
-use super::canon::{canonical_checked, CanonError};
+use super::canon::canonical_checked;
 use super::decode_records::{AzimuthSeed, Ctx, Loc};
 use super::error::DecodeError;
 use super::scan::{json_error, members, Member, MAX_SMALL_MEMBERS};
@@ -168,15 +168,8 @@ pub(super) fn preserve(
     let mut out = Vec::with_capacity(rest.len());
     for (key, value) in rest {
         ctx.count_typed(Limit::Preserved, 1)?;
-        let text = canonical_checked(value.get()).map_err(|e| match e {
-            CanonError::TooDeep => DecodeError::TooDeep {
-                at: format!("{at}, member {key:?}"),
-            },
-            CanonError::Invalid(message) => DecodeError::BadValue {
-                at: format!("{at}, member {key:?}"),
-                message,
-            },
-        })?;
+        let text = canonical_checked(value.get())
+            .map_err(|e| e.into_decode(format!("{at}, member {key:?}")))?;
         out.push((key.into_owned(), RawJson::from_canonical(text)));
     }
     Ok(out)

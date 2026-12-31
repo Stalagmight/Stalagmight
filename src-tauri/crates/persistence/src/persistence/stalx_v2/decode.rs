@@ -19,7 +19,7 @@ use crate::models::survey::{
 };
 use crate::models::{Section, SurveyCredit};
 
-use super::canon::{canonical_checked, CanonError};
+use super::canon::canonical_checked;
 use super::decode_meta::{
     preserve, read_closure, read_conventions, read_counters, read_datum, read_history, read_ignore,
     read_imports, read_local, read_placement, read_project, read_section, read_settings,
@@ -746,20 +746,9 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         if let Err(e) = st.ctx.count_typed(Limit::Preserved, 1) {
                             return Err(st.ctx.fail(e));
                         }
-                        let canonical = match canonical_checked(raw.get()) {
-                            Ok(c) => c,
-                            Err(CanonError::TooDeep) => {
-                                return Err(st.ctx.fail(DecodeError::TooDeep {
-                                    at: format!("the member {key:?}"),
-                                }));
-                            }
-                            Err(CanonError::Invalid(message)) => {
-                                return Err(st.ctx.fail(DecodeError::BadValue {
-                                    at: format!("the member {key:?}"),
-                                    message,
-                                }));
-                            }
-                        };
+                        let canonical = canonical_checked(raw.get()).map_err(|e| {
+                            st.ctx.fail(e.into_decode(format!("the member {key:?}")))
+                        })?;
                         let members = if st.seen_body {
                             &mut st.extras.preserved.top_body
                         } else {

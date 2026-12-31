@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde_json::value::RawValue;
 
 use super::atomic::{write_atomic_slices, Fingerprint, Guard, WriteError};
-use super::encode::{write_history, write_local, write_speleodb, EncodedLayout};
+use super::encode::{check_file_size, write_history, write_local, write_speleodb, EncodedLayout};
 use super::error::{DecodeError, EncodeError};
 use super::local::{body_members, complete_v2, replace_keys, top_members};
 use super::scan::Member;
@@ -205,6 +205,15 @@ impl CachedV2 {
     /// Prepare the updated [`CachedV2`] for a local-only rewrite without
     /// touching or copying the survey body.
     pub fn with_local(&self, extras: &Extras, keep_history: bool) -> Result<Self, EncodeError> {
+        self.local_with_cap(extras, keep_history, super::MAX_V2_FILE_BYTES as usize)
+    }
+
+    fn local_with_cap(
+        &self,
+        extras: &Extras,
+        keep_history: bool,
+        byte_cap: usize,
+    ) -> Result<Self, EncodeError> {
         let (header, summary_value, project_value) =
             self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
 
@@ -239,7 +248,7 @@ impl CachedV2 {
             }
         };
 
-        Ok(Self {
+        let next = Self {
             header,
             summary_value,
             project_value,
@@ -248,12 +257,18 @@ impl CachedV2 {
             speleodb_local,
             body: self.body.clone(),
             history,
-        })
+        };
+        check_file_size(next.byte_len(), byte_cap)?;
+        Ok(next)
     }
 
     /// Prepare the updated [`CachedV2`] for a project rename without touching
     /// or copying the survey body.
     pub fn with_renamed_project(&self, name: &str) -> Result<Self, EncodeError> {
+        self.rename_with_cap(name, super::MAX_V2_FILE_BYTES as usize)
+    }
+
+    fn rename_with_cap(&self, name: &str, byte_cap: usize) -> Result<Self, EncodeError> {
         match &self.requires {
             RequiresStatus::Known => {}
             RequiresStatus::UnknownFeature(unknown) => {
@@ -269,7 +284,7 @@ impl CachedV2 {
             }
         }
         let (header, summary_value, project_value) = self.header_with_name(name)?;
-        Ok(Self {
+        let next = Self {
             header,
             summary_value,
             project_value,
@@ -278,7 +293,9 @@ impl CachedV2 {
             legacy_display: self.legacy_display.clone(),
             body: self.body.clone(),
             history: self.history.clone(),
-        })
+        };
+        check_file_size(next.byte_len(), byte_cap)?;
+        Ok(next)
     }
 
     /// Write this cached file atomically via [`write_atomic_slices`] in a single
@@ -315,13 +332,7 @@ impl CachedV2 {
         keep_history: bool,
         guard: Guard<'_>,
     ) -> Result<(Fingerprint, Self), CachedWriteError> {
-        let next = self
-            .with_local(extras, keep_history)
-            .map_err(CachedWriteError::Encode)?;
-        let fp = next
-            .write_atomic(dest, guard)
-            .map_err(CachedWriteError::Write)?;
-        Ok((fp, next))
+        Self::write_update(self.with_local(extras, keep_history), dest, guard)
     }
 
     /// Rename `project.name` and `summary.name` and write atomically to `dest`,
@@ -333,9 +344,15 @@ impl CachedV2 {
         name: &str,
         guard: Guard<'_>,
     ) -> Result<(Fingerprint, Self), CachedWriteError> {
-        let next = self
-            .with_renamed_project(name)
-            .map_err(CachedWriteError::Encode)?;
+        Self::write_update(self.with_renamed_project(name), dest, guard)
+    }
+
+    fn write_update(
+        updated: Result<Self, EncodeError>,
+        dest: &Path,
+        guard: Guard<'_>,
+    ) -> Result<(Fingerprint, Self), CachedWriteError> {
+        let next = updated.map_err(CachedWriteError::Encode)?;
         let fp = next
             .write_atomic(dest, guard)
             .map_err(CachedWriteError::Write)?;
@@ -597,6 +614,53 @@ mod tests {
     };
     use crate::persistence::stalx_v2::test_helpers::{generate, SMALL};
     use crate::persistence::stalx_v2::{Mode, SpeleoDbLink};
+
+    #[test]
+    fn growing_a_file_at_the_byte_cap_refuses_rewrites_before_replacement() {
+        use super::super::local::{rename_project_with_cap, rewrite_local_with_cap};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("at-cap.stalx");
+        let (project, mut extras) = generate(1, SMALL);
+        let original = encode(&project, &extras, Mode::Normal).unwrap();
+        let cap = original.len();
+        std::fs::write(&path, &original).unwrap();
+        let cached = CachedV2::parse(Arc::from(original.as_slice())).unwrap();
+        let name = format!("{} extended", project.name);
+        extras.local.speleodb.unwound_from = Some("x".repeat(128));
+
+        let local = |limit| rewrite_local_with_cap(&original, &extras, true, false, limit);
+        let rename = |limit| rename_project_with_cap(&original, &name, limit);
+        let cached_local = |limit| cached.local_with_cap(&extras, true, limit);
+        let cached_rename = |limit| cached.rename_with_cap(&name, limit);
+        for (raw, indexed) in [
+            (local(cap), cached_local(cap)),
+            (rename(cap), cached_rename(cap)),
+        ] {
+            let error = CachedV2::write_update(indexed, &path, Guard::Overwrite).unwrap_err();
+            assert!(matches!(
+                (raw, error),
+                (Err(EncodeError::TooLarge { size, cap: a }),
+                 CachedWriteError::Encode(EncodeError::TooLarge { size: cached_size, cap: b }))
+                    if size > cap && size == cached_size && a == cap && b == cap
+            ));
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert!(!super::super::temp_path(&path).exists());
+        }
+
+        let local_size = rewrite_local_keeping_history(&original, &extras)
+            .unwrap()
+            .len();
+        let rename_size = rename_project(&original, &name).unwrap().len();
+        assert_eq!(
+            local(local_size).unwrap(),
+            cached_local(local_size).unwrap().to_bytes()
+        );
+        assert_eq!(
+            rename(rename_size).unwrap(),
+            cached_rename(rename_size).unwrap().to_bytes()
+        );
+    }
 
     #[test]
     fn cached_v2_matches_rewrite_local_and_rename_byte_for_byte() {

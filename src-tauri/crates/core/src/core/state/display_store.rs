@@ -192,6 +192,15 @@ impl DisplayStore {
             .and_then(|path_key| self.read_key(path_key))
     }
 
+    /// Even a copy with default settings must mask a previous occupant's view.
+    pub(super) fn has_path_fallback(&self, keys: &DisplayKeys) -> bool {
+        let Some(key) = &keys.by_path else {
+            return false;
+        };
+        self.resolve_dir()
+            .is_some_and(|dir| dir.join(format!("{key}.json")).is_file())
+    }
+
     /// A path fallback can still be promoted when the project id is new.
     pub(super) fn load_primary(&self, keys: &DisplayKeys) -> Option<BTreeMap<String, String>> {
         keys.primary().and_then(|key| self.read_key(key))

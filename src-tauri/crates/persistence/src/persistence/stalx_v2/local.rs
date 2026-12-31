@@ -8,7 +8,7 @@
 use serde_json::value::RawValue;
 
 use super::decode::{sniff_detail, Sniffed, INCOMPLETE_IS_TRUNCATED};
-use super::encode::{write_history, write_local, write_speleodb};
+use super::encode::{check_file_size, display_bytes, write_history, write_local, write_speleodb};
 use super::error::{DecodeError, EncodeError};
 use super::scan::{members, Member, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
@@ -67,6 +67,22 @@ fn rewrite_local_with(
     keep_history: bool,
     keep_display: bool,
 ) -> Result<Vec<u8>, EncodeError> {
+    rewrite_local_with_cap(
+        original,
+        extras,
+        keep_history,
+        keep_display,
+        super::MAX_V2_FILE_BYTES as usize,
+    )
+}
+
+pub(super) fn rewrite_local_with_cap(
+    original: &[u8],
+    extras: &Extras,
+    keep_history: bool,
+    keep_display: bool,
+    byte_cap: usize,
+) -> Result<Vec<u8>, EncodeError> {
     let text = complete_v2(original)?;
     let top = top_members(text)?;
     let mut out = Vec::with_capacity(original.len() + 1024);
@@ -82,10 +98,13 @@ fn rewrite_local_with(
     if let Some(link) = &extras.speleodb {
         write_speleodb(&mut out, link, &extras.preserved.speleodb);
     }
+    // Downloads may carry a fallback from this machine, never the uploader's.
+    let fallback =
+        (!keep_display && extras.local.keep_legacy_display).then(|| display_bytes(&extras.local));
     let display = if keep_display {
         legacy_display(&top)
     } else {
-        None
+        fallback.as_deref()
     };
     write_local(&mut out, &extras.local, display);
     write_body(&mut out, &top);
@@ -95,6 +114,7 @@ fn rewrite_local_with(
         write_history(&mut out, &extras.history.undo, &extras.history.redo);
     }
     out.extend_from_slice(b"\"end\":true}\n");
+    check_file_size(out.len(), byte_cap)?;
     Ok(out)
 }
 
@@ -102,6 +122,14 @@ fn rewrite_local_with(
 /// `name`, every other member is copied verbatim (Recents rename, plan 6.5).
 /// Refused when the file requires a feature this build does not know.
 pub fn rename_project(original: &[u8], name: &str) -> Result<Vec<u8>, EncodeError> {
+    rename_project_with_cap(original, name, super::MAX_V2_FILE_BYTES as usize)
+}
+
+pub(super) fn rename_project_with_cap(
+    original: &[u8],
+    name: &str,
+    byte_cap: usize,
+) -> Result<Vec<u8>, EncodeError> {
     let text = complete_v2(original)?;
     let top = top_members(text)?;
     if let Some((_, raw)) = top.iter().find(|(k, _)| k == "requires") {
@@ -144,6 +172,7 @@ pub fn rename_project(original: &[u8], name: &str) -> Result<Vec<u8>, EncodeErro
     write_body(&mut out, &top);
     copy(&mut out, &top, "history");
     out.extend_from_slice(b"\"end\":true}\n");
+    check_file_size(out.len(), byte_cap)?;
     Ok(out)
 }
 

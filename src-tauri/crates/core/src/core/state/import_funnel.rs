@@ -1717,8 +1717,10 @@ pub(super) fn extend_hashes(list: &mut Vec<String>, items: &[String]) {
         .filter(|item| held.insert(item))
         .cloned()
         .collect();
-    list.extend(added);
-    list.sort_unstable();
+    if !added.is_empty() {
+        list.extend(added);
+        list.sort_unstable();
+    }
 }
 
 /// Check the combined count after deduplication, inside the import transaction.
@@ -1731,8 +1733,8 @@ pub(super) fn track_hashes(
         let files = &mut project.imported_file_hashes;
         if !files.iter().any(|held| held == hash) {
             files.push(hash.to_string());
+            files.sort_unstable();
         }
-        files.sort_unstable();
     }
     extend_hashes(&mut project.imported_line_hashes, line_hashes);
     crate::persistence::stalx_v2::check_import_hashes(project).map_err(|e| e.to_string())

@@ -876,6 +876,27 @@ fn large_role_edits_preserve_existing_members_through_save_and_reopen() {
 }
 
 #[test]
+fn replacing_a_large_team_keeps_the_201_remaining_surveyors_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("team.stalx");
+    let (state, line_id) = open_teams(&path, &[202]);
+    let mut expected = credits(&state, line_id);
+    expected[0].surveyors.remove(1);
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            set_surveyors: Some(expected[0].surveyors.clone()),
+            ..Default::default()
+        },
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(credits(&state, line_id), expected);
+    assert!(state.execute(Command::SaveProject { path: None }).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    assert_eq!(credits(&state, line_id), expected);
+}
+
+#[test]
 fn the_combined_credit_limit_refuses_the_whole_selection_before_commit() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("team.stalx");

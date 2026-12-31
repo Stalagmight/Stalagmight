@@ -18,17 +18,16 @@ export const GRID_SPACING_OPTIONS = [1, 5, 10, 25, 50, 100] as const;
 
 const MAX_LINES_PER_AXIS = 10_000;
 
-function* gridPositions(min: number, max: number, spacing: number): Generator<number> {
-  // Keep the grid anchored at zero as the survey grows beyond the line cap.
-  const stride = Math.max(1, Math.ceil((max - min) / (spacing * MAX_LINES_PER_AXIS)));
-  const effectiveSpacing = spacing * stride;
-  const first = stride === 1 ? min : Math.ceil(min / effectiveSpacing) * effectiveSpacing;
-  let position = first;
-  for (let i = 0; i < MAX_LINES_PER_AXIS && position <= max; i++) {
+function* gridPositions(min: number, max: number, spacing: number, stride: number): Generator<number> {
+  // Work in grid indices to keep zero aligned even for fractional spacing.
+  const first = Math.ceil(min / stride) * stride;
+  let previous = -Infinity;
+  for (let i = 0; i < MAX_LINES_PER_AXIS; i++) {
+    const index = first + i * stride;
+    const position = index * spacing;
+    if (index > max || !(position > previous)) break;
     yield position;
-    const next = first + (i + 1) * effectiveSpacing;
-    if (!(next > position)) break;
-    position = next;
+    previous = position;
   }
 }
 
@@ -88,21 +87,22 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
     minY -= padding;
     maxY += padding;
 
-    // Align to grid spacing
-    const gridMinX = Math.floor(minX / gridSpacing) * gridSpacing;
-    const gridMaxX = Math.ceil(maxX / gridSpacing) * gridSpacing;
-    const gridMinY = Math.floor(minY / gridSpacing) * gridSpacing;
-    const gridMaxY = Math.ceil(maxY / gridSpacing) * gridSpacing;
-
-    if (![gridMinX, gridMaxX, gridMinY, gridMaxY].every(Number.isFinite)) {
+    const left = Math.floor(minX / gridSpacing);
+    const right = Math.ceil(maxX / gridSpacing);
+    const bottom = Math.floor(minY / gridSpacing);
+    const top = Math.ceil(maxY / gridSpacing);
+    // Both axes use the same stride for square cells. N lines span N - 1 intervals.
+    const span = Math.max(right - left, top - bottom);
+    const stride = Math.max(1, Math.ceil(span / (MAX_LINES_PER_AXIS - 1)));
+    if (![left, right, bottom, top, stride].every(Number.isFinite)) {
       return { type: 'FeatureCollection', features: [] };
     }
     const features: GeoJSON.Feature[] = [];
 
     // Vertical lines (constant X)
-    for (const x of gridPositions(gridMinX, gridMaxX, gridSpacing)) {
-      const start = metersToMapCoords(x, gridMinY, gpsOrigin);
-      const end = metersToMapCoords(x, gridMaxY, gpsOrigin);
+    for (const x of gridPositions(left, right, gridSpacing, stride)) {
+      const start = metersToMapCoords(x, bottom * gridSpacing, gpsOrigin);
+      const end = metersToMapCoords(x, top * gridSpacing, gpsOrigin);
       features.push({
         type: 'Feature',
         properties: { type: 'grid-line' },
@@ -114,9 +114,9 @@ export default function GridOverlay({ map, gpsOrigin }: GridOverlayProps) {
     }
 
     // Horizontal lines (constant Y)
-    for (const y of gridPositions(gridMinY, gridMaxY, gridSpacing)) {
-      const start = metersToMapCoords(gridMinX, y, gpsOrigin);
-      const end = metersToMapCoords(gridMaxX, y, gpsOrigin);
+    for (const y of gridPositions(bottom, top, gridSpacing, stride)) {
+      const start = metersToMapCoords(left * gridSpacing, y, gpsOrigin);
+      const end = metersToMapCoords(right * gridSpacing, y, gpsOrigin);
       features.push({
         type: 'Feature',
         properties: { type: 'grid-line' },

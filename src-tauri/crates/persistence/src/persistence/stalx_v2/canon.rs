@@ -10,19 +10,35 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use super::write::string;
-use super::MAX_DEPTH;
+use super::{DecodeError, Limit, MAX_DEPTH};
+
+/// Bound the sets used for duplicate detection across one preserved value.
+pub(super) const MAX_CANONICAL_KEYS: usize = 65_536;
 
 /// Why a value could not be canonicalised.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CanonError {
     TooDeep,
+    TooManyKeys,
     Invalid(String),
 }
 
 impl CanonError {
+    pub(super) fn into_decode(self, at: String) -> DecodeError {
+        match self {
+            Self::TooDeep => DecodeError::TooDeep { at },
+            Self::TooManyKeys => DecodeError::TooComplex {
+                limit: Limit::Preserved,
+                max: MAX_CANONICAL_KEYS,
+            },
+            Self::Invalid(message) => DecodeError::BadValue { at, message },
+        }
+    }
+
     pub(super) fn message(&self) -> String {
         match self {
             Self::TooDeep => format!("nested deeper than {MAX_DEPTH} levels"),
+            Self::TooManyKeys => format!("more than {MAX_CANONICAL_KEYS} object keys"),
             Self::Invalid(message) => message.clone(),
         }
     }
@@ -42,6 +58,7 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
 
     let bytes = text.as_bytes();
     let mut stack = Vec::new();
+    let mut key_count = 0;
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while let Some(&b) = bytes.get(i) {
@@ -88,6 +105,10 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                 };
                 if is_key {
                     if let Some(Frame::Object(keys)) = stack.last_mut() {
+                        key_count += 1;
+                        if key_count > MAX_CANONICAL_KEYS {
+                            return Err(CanonError::TooManyKeys);
+                        }
                         if !keys.insert(decoded) {
                             return Err(CanonError::Invalid("duplicate object key".to_string()));
                         }

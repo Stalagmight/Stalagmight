@@ -149,6 +149,14 @@ pub fn encode_validated_with_layout(
     encode_validated_with_cap(validated, extras, mode, super::MAX_V2_FILE_BYTES as usize)
 }
 
+pub(super) fn check_file_size(size: usize, byte_cap: usize) -> Result<(), EncodeError> {
+    let cap = byte_cap.min(super::MAX_V2_FILE_BYTES as usize);
+    if size > cap {
+        return Err(EncodeError::TooLarge { size, cap });
+    }
+    Ok(())
+}
+
 /// Like [`encode_validated_with_layout`], with a possibly tighter limit on
 /// local files. Pushes have their own history trimming and byte budget.
 pub fn encode_validated_with_cap(
@@ -253,12 +261,8 @@ pub fn encode_validated_with_cap(
     let history_end = out.len();
     out.extend_from_slice(END);
     report.size = out.len();
-    let cap = byte_cap.min(super::MAX_V2_FILE_BYTES as usize);
-    if matches!(mode, Mode::Normal | Mode::DetachedCopy) && report.size > cap {
-        return Err(EncodeError::TooLarge {
-            size: report.size,
-            cap,
-        });
+    if matches!(mode, Mode::Normal | Mode::DetachedCopy) {
+        check_file_size(report.size, byte_cap)?;
     }
     let layout = EncodedLayout {
         header_end,
@@ -467,7 +471,7 @@ pub(super) fn write_speleodb(
 
 /// A full save can replace the only copy of legacy preferences if the
 /// app-data store is unavailable. Re-emit that fallback until it is durable.
-fn display_bytes(local: &LocalState) -> Vec<u8> {
+pub(super) fn display_bytes(local: &LocalState) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut obj = Obj::open(&mut bytes);
     for (key, value) in &local.display {

@@ -574,15 +574,24 @@ impl AppState {
         } else {
             (on_disk_display, 0)
         };
-        let bytes = prepared.cache_bytes()?;
-        super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
+        let mut bytes = prepared.cache_bytes()?;
         let same_id = replaces_open
             && project
                 .as_ref()
                 .is_some_and(|p| p.id == prepared.project.id);
-        let (existing, _) =
+        let (existing, persisted) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
+        if !persisted {
+            // The cache will be closed until the next open. Keep the outgoing
+            // view in the same atomic replacement as the downloaded survey.
+            prepared.extras.local.display = display;
+            prepared.extras.local.keep_legacy_display = true;
+            bytes = rewrite_download(&bytes, &prepared.extras, true).map_err(|e| {
+                SpeleoDbError::Io(format!("could not preserve local display settings: {e}"))
+            })?;
+        }
+        super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).

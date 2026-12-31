@@ -802,6 +802,7 @@ impl AppState {
 
     /// The closed file's half of [`Self::set_project_name_for_path`].
     fn rename_closed_project(&self, path: &Path, name: &str) -> CommandResult {
+        // The sniffer applies the tighter v2 limit before buffering the body.
         let read = match read_v2_or_sniff(path, MAX_PROJECT_FILE_BYTES) {
             Ok(read) => read,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

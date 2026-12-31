@@ -586,6 +586,47 @@ fn credit_edit_sets_then_removes_then_adds() {
 }
 
 #[test]
+fn replacement_keeps_existing_people_without_growing_a_full_role() {
+    let team: Vec<_> = (0..202)
+        .map(|i| person(&format!("Diver {i}"), None))
+        .collect();
+    let before = SurveyCredit {
+        surveyors: team[..200].to_vec(),
+        explorers: team.clone(),
+        date: None,
+    };
+    let mut explorers = team[1..].to_vec();
+    explorers.insert(0, person("New", None));
+    let after = CreditEdit {
+        set_surveyors: Some(team[..201].to_vec()),
+        set_explorers: Some(explorers),
+        ..Default::default()
+    }
+    .apply(&before)
+    .unwrap();
+    assert_eq!(after.surveyors, before.surveyors);
+    assert_eq!(after.explorers, team[1..]);
+}
+
+#[test]
+fn replacing_both_roles_checks_the_combined_credit_limit() {
+    let before = SurveyCredit {
+        surveyors: (0..313).map(|i| person(&format!("S{i}"), None)).collect(),
+        ..Default::default()
+    };
+    let replace = |count| {
+        CreditEdit {
+            set_surveyors: Some(before.surveyors.clone()),
+            set_explorers: Some((0..count).map(|i| person(&format!("E{i}"), None)).collect()),
+            ..Default::default()
+        }
+        .apply(&before)
+    };
+    assert_eq!(replace(199).unwrap().people_count(), MAX_PEOPLE_PER_CREDIT);
+    assert!(replace(200).is_err());
+}
+
+#[test]
 fn credit_edit_sanitizes_and_bounds_what_it_stores() {
     let long = "n".repeat(MAX_PERSON_TEXT_CHARS + 50);
     let edit = CreditEdit {

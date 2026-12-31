@@ -53,6 +53,24 @@ class ReaderTest(unittest.TestCase):
                         with self.assertRaisesRegex(ValueError, field):
                             self.read(self.path)
 
+    def test_invalid_settings(self):
+        for settings in (None, 3, [], "azimuth"):
+            with self.subTest(settings=settings):
+                doc = json.loads(EXAMPLE)
+                doc["settings"] = settings
+                self.path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "settings"):
+                    self.read(self.path)
+
+    def test_invalid_hand_move(self):
+        for move in (None, 3, "1234", [1, 2, 3], [1, 2, 3, 4, 5]):
+            with self.subTest(move=move):
+                doc = json.loads(EXAMPLE)
+                doc["lines"][0]["hand"] = [move]
+                self.path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "hand move"):
+                    self.read(self.path)
+
     def test_invalid_line_color(self):
         for fields in ({}, {"color": None}, {"color": False}):
             with self.subTest(fields=fields):

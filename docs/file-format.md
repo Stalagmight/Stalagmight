@@ -324,10 +324,12 @@ Display settings live in `<data_local_dir>/display-settings/<key>.json` on
 each machine. Stalagmight looks up `project.id` first, then the canonical
 file path. Only if neither yields preferences does it use legacy
 `local.display` as a one-time seed, accepting strings and booleans and
-ignoring malformed settings. A read-only open keeps this fallback in memory.
-Stalagmight drops a `local.display` object larger than 1 MiB. Local-only
-rewrites copy the raw object on read-only files and while migration is
-pending. A survey save retains the fallback if the store write fails.
+ignoring malformed settings. Stalagmight ignores unknown display keys
+and checks recognized settings in file order against a 1 MiB budget.
+It skips any key and value that exceed the remaining budget. A read-only
+open keeps this fallback in memory. Local-only rewrites copy the raw object
+on read-only files and while migration is pending. A survey save retains
+the fallback if the store write fails.
 When a project gains an id, Stalagmight
 moves its path-based preferences to that id. Save As gives the new file an
 independent copy of the current preferences.
@@ -931,7 +933,10 @@ def read_stalx(path):
             raise ValueError(f"expected an array for {key}")
         return items
 
-    check_azimuth(doc.get("settings", {}))
+    settings = doc.get("settings", {})
+    if not isinstance(settings, dict):
+        raise ValueError("expected settings to be an object")
+    check_azimuth(settings)
     record(doc.get("imports", {}), "files lines")
     counters = record(doc.get("counters", {}), "station line closure section")
     for key in counters.keys() & {"station", "line", "closure", "section"}:
@@ -1036,6 +1041,8 @@ def read_stalx(path):
             if "section" in element:
                 integer(element["section"])
             for move in rows(element, "hand"):
+                if not isinstance(move, list) or len(move) != 4:
+                    raise ValueError("expected a four-element hand move")
                 station, dx, dy, dz = move
                 integer(station)
                 for offset in (dx, dy, dz):
@@ -1108,8 +1115,11 @@ limits before committing an edit and before saving.
 
 Tier 1 unknown keys count against their object limit only. Preserved
 unknown content deeper than 128 levels and feature names longer than 256
-UTF-8 bytes are refused. Excess unknown `local` keys beyond 10,000 are
-dropped. History exceeding 65,536 entries (undo and redo together) is
+UTF-8 bytes are refused. Each preserved value, unknown `local` value or
+history entry may contain at most 65,536 object keys across all nesting
+levels. A larger value causes a Tier 2 refusal, a dropped local value or
+a dropped history, respectively. Excess unknown `local` keys beyond 10,000
+are dropped. History exceeding 65,536 entries (undo and redo together) is
 dropped as a whole. Servers should set resource caps for their own budgets.
 
 **Stalagmight session limits.** The 100,000-line decode cap bounds work

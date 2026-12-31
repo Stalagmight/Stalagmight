@@ -625,7 +625,7 @@ impl CreditBudget {
     }
 }
 
-/// Most people the editor can set or grow a role to.
+/// Most people a role can hold when adding someone new.
 pub const MAX_PEOPLE_PER_ROLE: usize = 200;
 
 fn clamp_chars(text: &str, max_bytes: usize) -> &str {
@@ -828,26 +828,58 @@ impl CreditEdit {
     }
 }
 
+// A cell edit sends the entire remaining team. Reserve room for everyone
+// already credited, even when a new name precedes them in the replacement.
+fn replacement_role(current: &[Person], set: &[Person]) -> Vec<Person> {
+    let existing: HashSet<_> = current.iter().map(Person::identity).collect();
+    let mut seen = HashSet::new();
+    let mut retained = 0;
+    let mut list = Vec::new();
+    // Bound the IPC input before cleaning names or collapsing duplicates.
+    for (i, raw) in set
+        .iter()
+        .take(MAX_PEOPLE_PER_ROLE + existing.len())
+        .enumerate()
+    {
+        let Some(person) = raw.sanitized() else {
+            continue;
+        };
+        let key = person.identity();
+        let held = existing.contains(&key);
+        if (held || i < MAX_PEOPLE_PER_ROLE) && seen.insert(key) {
+            retained += usize::from(held);
+            list.push(person);
+        }
+    }
+    if list.len() > MAX_PEOPLE_PER_ROLE {
+        let mut slots = MAX_PEOPLE_PER_ROLE.saturating_sub(retained);
+        list.retain(|p| {
+            if existing.contains(&p.identity()) {
+                return true;
+            }
+            if slots == 0 {
+                return false;
+            }
+            slots -= 1;
+            true
+        });
+    }
+    list
+}
+
 fn edit_role(
     current: &[Person],
     set: Option<&[Person]>,
     remove: Option<&[Person]>,
     add: Option<&[Person]>,
 ) -> Vec<Person> {
-    // A file can hold a larger team than the editor accepts for a single role.
-    if set.is_none() && remove.is_none() && add.is_none() {
-        return current.to_vec();
-    }
-    // Every incoming list is cut to what a role can hold BEFORE anything is
-    // sanitized or deduplicated: an IPC payload is not otherwise bounded.
-    let mut list: Vec<Person> = match set {
-        Some(set) => set
-            .iter()
-            .take(MAX_PEOPLE_PER_ROLE)
-            .filter_map(Person::sanitized)
-            .collect(),
+    let mut list = match set {
+        Some(set) => replacement_role(current, set),
         None => current.to_vec(),
     };
+    if remove.is_none() && add.is_none() {
+        return list;
+    }
     let removed: HashSet<(String, Option<String>)> = remove
         .unwrap_or_default()
         .iter()
@@ -860,8 +892,8 @@ fn edit_role(
         if removed.contains(&key) {
             return false;
         }
-        let first = seen.insert(key);
-        set.is_none() || first
+        seen.insert(key);
+        true
     });
     for person in add.unwrap_or_default().iter().take(MAX_PEOPLE_PER_ROLE) {
         if list.len() >= MAX_PEOPLE_PER_ROLE {

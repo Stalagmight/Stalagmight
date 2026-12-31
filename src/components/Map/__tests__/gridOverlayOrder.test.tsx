@@ -107,8 +107,8 @@ describe('GridOverlay spacing and bounds', () => {
     expect(gridLines(1, [makeStation(0, 1e20, 1e20)])).toHaveLength(2);
   });
 
-  it('uniformly thins a 1 m grid across both axes of a 10 km survey', () => {
-    const lines = gridLines(1, [makeStation(0, 0, 0), makeStation(1, 10_000, 10_000)]);
+  function axisPositions(stations: Station[]) {
+    const lines = gridLines(1, stations);
     const positions: number[][] = [[], []];
     for (const { geometry } of lines) {
       if (geometry.type !== 'LineString') throw new Error('Expected a grid line');
@@ -117,18 +117,40 @@ describe('GridOverlay spacing and bounds', () => {
       if (a![0] === b![0]) positions[0]!.push(x);
       else positions[1]!.push(y);
     }
-    for (const axis of positions) {
+    return positions;
+  }
+
+  it('uniformly thins a 1 m grid across both axes of a 10 km survey', () => {
+    for (const axis of axisPositions([makeStation(0, 0, 0), makeStation(1, 10_000, 10_000)])) {
       expect(axis.length).toBeLessThanOrEqual(10_000);
       expect(axis[0]).toBeLessThanOrEqual(0);
       expect(axis[axis.length - 1]).toBeGreaterThanOrEqual(10_000);
-      expect(axis.every((p, i) => Math.abs(p - (axis[0]! + 3 * i)) < 1e-8)).toBe(true);
+      expect(axis.every((p, i) => Math.abs(p - (axis[0]! + 4 * i)) < 1e-8)).toBe(true);
       expect(axis).toContain(0);
+    }
+  });
+
+  it('keeps square grid cells on a 4 km by 100 m survey', () => {
+    for (const axis of axisPositions([makeStation(0, 0, 0), makeStation(1, 4000, 100)])) {
+      expect(axis.length).toBeGreaterThan(1);
+      expect(axis.every((p, i) => Math.abs(p - (axis[0]! + 2 * i)) < 1e-8)).toBe(true);
+    }
+  });
+
+  it('includes both ends of a padded range spanning exactly 10,000 intervals', () => {
+    const stations = [makeStation(0, -1666.5, -1666.5), makeStation(1, 1666.5, 1666.5)];
+    for (const axis of axisPositions(stations)) {
+      expect(axis.length).toBeLessThanOrEqual(10_000);
+      expect(axis).toHaveLength(5001);
+      expect(axis[0]).toBeCloseTo(-5000);
+      expect(axis[axis.length - 1]).toBeCloseTo(5000);
     }
   });
 
   it('bounds the number of grid lines even for a very wide survey', () => {
     const lines = gridLines(0.1, [makeStation(0, 0, 0), makeStation(1, 1e8, 1e8)]);
-    expect(lines).toHaveLength(20_000);
+    expect(lines.length).toBeGreaterThan(19_990);
+    expect(lines.length).toBeLessThanOrEqual(20_000);
   });
 });
 
