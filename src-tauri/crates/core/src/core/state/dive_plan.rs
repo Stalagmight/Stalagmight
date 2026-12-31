@@ -911,46 +911,26 @@ fn upgrade_plnx_rows(
     ctx: &PlnxContext,
     reanchor: impl Fn(PersistedDivePlanSnapshot) -> Result<PersistedDivePlanSnapshot, String>,
 ) -> Result<usize, String> {
-    let store = open_store(&ctx.path)?;
-    let rows = store
-        .list()
-        .map_err(|e| format!("Could not read dive plans: {e}"))?;
-    let mut rewritten = 0;
-    for meta in rows {
-        let Some(row) = store
-            .get(meta.id)
-            .map_err(|e| format!("Could not read the dive plan: {e}"))?
-        else {
-            continue;
-        };
+    let upgrade = |id: i64, json: &str| {
         let persisted: PersistedDivePlanSnapshot = match crate::models::disk_names::from_disk_str(
-            &row.snapshot_json,
+            json,
         ) {
             Ok(p) => p,
             Err(e) => {
-                // Left alone: `load_dive_plan` reports it when the plan is opened.
-                tracing::warn!(plan = meta.id, error = %e, "an unreadable dive plan was not upgraded");
-                continue;
+                // Opening this plan reports the error without blocking the other plans.
+                tracing::warn!(plan = id, error = %e, "an unreadable dive plan was not upgraded");
+                return Ok(None);
             }
         };
         if !persisted.anchors().any(written_by_legacy) {
-            continue;
+            return Ok(None);
         }
-        let upgraded = reanchor(persisted)?;
-        let json = crate::models::disk_names::to_disk_string(&upgraded)
-            .map_err(|e| format!("Could not serialize the dive plan: {e}"))?;
-        store
-            .update(
-                meta.id,
-                &meta.name,
-                &meta.updated_at,
-                DIVE_PLAN_SCHEMA_VERSION as i32,
-                &json,
-            )
-            .map_err(|e| format!("Could not save the dive plan: {e}"))?;
-        rewritten += 1;
-    }
-    Ok(rewritten)
+        let upgraded = reanchor(persisted).map_err(anyhow::Error::msg)?;
+        Ok(Some(crate::models::disk_names::to_disk_string(&upgraded)?))
+    };
+    open_store(&ctx.path)?
+        .upgrade_each_plan(DIVE_PLAN_SCHEMA_VERSION as i32, upgrade)
+        .map_err(|e| format!("Could not upgrade dive plans: {e}"))
 }
 
 /// `p` with every 0.6.0 anchor that places (through `r`) replaced by the anchor of its
@@ -1190,18 +1170,33 @@ impl AppState {
     /// done, the record parity is dropped: every anchor the frontend holds was made by this
     /// build ([`Self::load_dive_plan`] hands out fresh ones).
     pub fn upgrade_dive_plan_anchors(&self) -> Result<usize, String> {
-        if self.with_file(|file| file.legacy_parity.is_none()) {
+        // A combined survey can carry parity for thousands of shots. Share
+        // one snapshot across the migration, releasing the project between rows.
+        let (session, Some(parity)) =
+            self.with_file(|file| (file.session_id, file.legacy_parity.clone()))
+        else {
             return Ok(0);
-        }
+        };
         let Ok(ctx) = self.plnx_context() else {
             return Ok(0);
         };
         let rewritten = if ctx.path.exists() && probe_ownership(&ctx)? == Ownership::Owned {
-            upgrade_plnx_rows(&ctx, |p| self.with_resolver(|r| reanchor_legacy(r, p)))?
+            upgrade_plnx_rows(&ctx, |p| {
+                self.with_project(|project| {
+                    if self.with_file(|file| file.session_id != session) {
+                        return Err("The project changed while upgrading dive plans.".to_owned());
+                    }
+                    Ok(reanchor_legacy(&Resolver::new(project, Some(&parity)), p))
+                })
+            })?
         } else {
             0
         };
-        self.with_file(|file| file.legacy_parity = None);
+        self.with_file(|file| {
+            if file.session_id == session {
+                file.legacy_parity = None;
+            }
+        });
         Ok(rewritten)
     }
 

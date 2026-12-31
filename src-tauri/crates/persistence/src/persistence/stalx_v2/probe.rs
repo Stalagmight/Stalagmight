@@ -1,7 +1,7 @@
 //! Read header metadata for Recents and project link checks without
 //! decoding the survey. Header members precede all survey records, so
-//! probing stops at the first body member. Malformed metadata invalidates
-//! the project and link fields but cannot hide a newer format version.
+//! probing stops at the first body member. Invalid project or link fields
+//! invalidate the metadata without hiding a newer format version.
 
 use std::fmt;
 use std::io::Read as _;
@@ -70,7 +70,7 @@ pub struct Header {
     pub local: Option<LocalState>,
     /// Every header member the file has was seen: the read reached the first
     /// survey body member (`sections` onwards) or the end of the file without
-    /// hitting a malformed or duplicate header member.
+    /// hitting a fatal header error. Unreadable local preferences are dropped.
     pub complete: bool,
 }
 
@@ -119,7 +119,10 @@ pub fn probe_bytes(bytes: &[u8]) -> Header {
 /// Only the feature declaration can explain an unreadable header field.
 /// Keep the ordinary probe strict so it never returns partial project data.
 pub(super) fn required_features(bytes: &[u8]) -> Vec<String> {
-    scan_header(bytes, true).0.requires
+    match scan_header(bytes, true) {
+        (header, ProbeStatus::Complete) => header.requires,
+        _ => Vec::new(),
+    }
 }
 
 fn probe_bytes_status(bytes: &[u8]) -> (Header, ProbeStatus) {
@@ -327,12 +330,9 @@ impl<'de> Visitor<'de> for HeaderVisitor<'_, 'de> {
                 }
                 "local" => {
                     let raw: &RawValue = map.next_value()?;
-                    let (local, dropped) = read_local(raw, &CountLimits::default());
-                    if dropped.is_empty() {
-                        self.header.local = Some(local);
-                    } else {
-                        self.keep_declarations_only();
-                    }
+                    // The decoder drops unreadable preferences independently of the link.
+                    let (local, _) = read_local(raw, &CountLimits::default());
+                    self.header.local = Some(local);
                 }
                 _ => {
                     map.next_value::<IgnoredAny>()?;

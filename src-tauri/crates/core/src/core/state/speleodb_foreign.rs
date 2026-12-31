@@ -615,6 +615,22 @@ mod tests {
         assert!(managed.can_open_remote, "a valid id can be opened remotely");
     }
 
+    #[test]
+    fn a_dropped_display_value_does_not_hide_a_foreign_link() {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let foreign = temp.path().join("copy.stalx");
+        seed_linked(&foreign, ID);
+        let text = std::fs::read_to_string(&foreign)
+            .expect("linked file")
+            .replacen(r#""local":{"#, r#""local":{"display":{"showGrid":1},"#, 1);
+        assert!(text.contains(r#""showGrid":1"#));
+        std::fs::write(&foreign, &text).expect("write preferences");
+        let decoded = stalx_v2::decode(text.as_bytes(), &DecodeOptions::default()).expect("opens");
+        assert_eq!(decoded.extras.speleodb.expect("link").project_id, ID);
+        let managed = refusal(foreign_link_in(Some(temp.path()), &foreign)).expect("refused");
+        assert_eq!(managed.project_id, ID);
+    }
+
     /// The read-only probe is not the last word on whether a LEGACY file is a
     /// second managed copy, because it fails in a state where the file is about
     /// to open perfectly well: a hot rollback journal defeats

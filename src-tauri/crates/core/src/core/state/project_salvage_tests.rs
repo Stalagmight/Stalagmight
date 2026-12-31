@@ -664,6 +664,51 @@ pub(super) fn recycled_with_plans(path: &Path) -> Project {
 }
 
 #[test]
+fn duplicate_shot_ids_isolate_terminal_pins_and_drop_ambiguous_ignores() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pins.stalx");
+    let (original, damaged) = damaged_with_records(
+        r##""stations":[[0,"J"],[1,"A"],[2,"B"]],
+        "lines":[{"id":1,"start":0,"color":"#000"},["shared",1,5,0,0,0,0],
+                 {"id":2,"start":0,"color":"#000"},["shared",2,5,0,0,0,0]],
+        "placements":[{"station":0,"x":0,"y":0}],
+        "ignored_warnings":[{"shot":"shared","code":"short","at":"2026-01-01T00:00:00Z"}]"##,
+    );
+    std::fs::write(&path, &damaged).unwrap();
+    let pin = r#"{"origin":{"line_id":2,"a":"shared","after_a":true}}"#;
+    let id = save_pin(&path, &original.created_at.to_rfc3339(), pin);
+    let (_, report) = stalx_v2::decode_salvage(damaged.as_bytes());
+    assert!(report.recycled_ids);
+    assert!(report.extras.unwrap().ignored_warnings.is_empty());
+
+    let state = state();
+    let result = state.repair_project_file(&path).unwrap();
+    assert!(result.success, "{}", result.message);
+    let backup = dir.path().join("pins.plnx.backup");
+    assert!(!path.with_extension("plnx").exists());
+    assert_eq!(
+        PlnxStore::open(&backup)
+            .unwrap()
+            .get(id)
+            .unwrap()
+            .unwrap()
+            .snapshot_json,
+        pin
+    );
+    let fixed = stalx_v2::decode(
+        &std::fs::read(&path).unwrap(),
+        &stalx_v2::DecodeOptions::default(),
+    )
+    .unwrap();
+    assert_ne!(fixed.project.created_at, original.created_at);
+    assert_eq!(fixed.project.line(1).unwrap().shots[0].uuid, "shared");
+    assert_ne!(fixed.project.line(2).unwrap().shots[0].uuid, "shared");
+    assert!(fixed.extras.ignored_warnings.is_empty());
+    state.do_load_project_full(path).unwrap();
+    assert!(state.list_dive_plans().unwrap().is_empty());
+}
+
+#[test]
 fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
     let (original, damaged) = recycled_survey();
     for owned in [true, false] {

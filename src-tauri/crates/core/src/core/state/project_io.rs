@@ -808,12 +808,9 @@ impl AppState {
 /// Anything unreadable or absent is not one.
 fn holds_legacy_file(path: &Path) -> bool {
     use std::io::Read as _;
-    if !std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file()) {
-        return false;
-    }
     let mut head = Vec::with_capacity(64);
-    std::fs::File::open(path)
-        .and_then(|file| file.take(64).read_to_end(&mut head))
+    crate::persistence::open_regular_nofollow(path)
+        .and_then(|(file, _)| file.take(64).read_to_end(&mut head))
         .is_ok_and(|_| {
             crate::persistence::stalx_v2::sniff(&head)
                 == crate::persistence::stalx_v2::Format::Legacy

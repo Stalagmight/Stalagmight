@@ -537,8 +537,8 @@ pub enum DecodeNote {
     LocalDropped { what: String },
     /// The history was unreadable and was dropped whole.
     HistoryDropped { reason: String },
-    /// Ignored warnings that name no shot of the project, or repeat a
-    /// (shot, code) pair, were dropped.
+    /// Ignored warnings with missing or ambiguous shot identities or
+    /// repeated (shot, code) pairs were dropped.
     IgnoresDropped { count: usize },
 }
 

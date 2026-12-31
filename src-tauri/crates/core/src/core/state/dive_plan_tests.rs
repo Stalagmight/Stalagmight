@@ -2568,6 +2568,41 @@ mod legacy {
         (plnx, id)
     }
 
+    #[test]
+    fn terminal_pins_on_a_reversed_line_upgrade_beyond_the_listing_limit() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let (plnx, first) = plan_on_line_ends(&w, &dir);
+        let conn = rusqlite::Connection::open(&plnx).unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i < 10000)
+             INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
+             SELECT name, created_at, updated_at, schema_version, snapshot_json
+             FROM dive_plans CROSS JOIN n WHERE id = ?1",
+            [first],
+        )
+        .unwrap();
+        drop(conn);
+        assert!(PlnxStore::open(&plnx).unwrap().list().is_err());
+        let state = open(&w.path);
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(saved.success, "{:?}", saved.error);
+        assert!(state.with_file(|f| f.legacy_parity.is_none()));
+        assert_line_end_pins_land(&w, &plnx, first);
+        assert_line_end_pins_land(&w, &plnx, first + 10_000);
+        let conn = rusqlite::Connection::open(&plnx).unwrap();
+        let matching: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM dive_plans WHERE snapshot_json =
+                (SELECT snapshot_json FROM dive_plans WHERE id = ?1)",
+                [first],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(matching, 10_001);
+    }
+
     /// The plan's anchors are in this build's form, and reopened as version 2
     /// (no record parity) both ends land on their stations.
     fn assert_line_end_pins_land(w: &Written, plnx: &Path, id: i64) {

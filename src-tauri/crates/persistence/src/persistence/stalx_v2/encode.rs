@@ -22,21 +22,13 @@ use super::write::{
     boolean, date, float, integer, quoted as string, signed, small, time, Obj, Output,
 };
 use super::{
-    CountLimits, Limit, CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, MAX_V2_FILE_BYTES, PREFIX,
-    SOLVER, VERSION,
+    DecodeOptions, Limit, CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, MAX_V2_FILE_BYTES,
+    PREFIX, SOLVER, VERSION,
 };
 use crate::models::UndoMode;
 
-fn check_count(limit: Limit, count: usize) -> Result<(), EncodeError> {
-    check_count_with_limits(limit, count, &CountLimits::default())
-}
-
-fn check_count_with_limits(
-    limit: Limit,
-    count: usize,
-    limits: &CountLimits,
-) -> Result<(), EncodeError> {
-    let max = limit.cap(limits, MAX_V2_FILE_BYTES);
+fn check_count(limit: Limit, count: usize, options: &DecodeOptions) -> Result<(), EncodeError> {
+    let max = limit.cap(&options.limits, options.max_file_bytes);
     if count > max {
         return Err(EncodeError::TooComplex { limit, max });
     }
@@ -64,6 +56,7 @@ fn check_keys<'a>(
 fn checked_requires<'a>(
     extras: &'a Extras,
     link: Option<&super::SpeleoDbLink>,
+    options: &DecodeOptions,
 ) -> Result<Vec<&'a str>, EncodeError> {
     let mut requires: Vec<&str> = extras.requires.iter().map(String::as_str).collect();
     requires.sort_unstable();
@@ -77,7 +70,7 @@ fn checked_requires<'a>(
         + preserved.settings.len()
         + preserved.validation.len()
         + link.map_or(0, |_| preserved.speleodb.len());
-    check_count(Limit::Preserved, count)?;
+    check_count(Limit::Preserved, count, options)?;
     check_keys(
         "the file",
         &super::local::KNOWN_TOP_KEYS,
@@ -115,10 +108,11 @@ fn checked_requires<'a>(
     Ok(requires)
 }
 
-fn check_local_counts(local: &LocalState) -> Result<(), EncodeError> {
+fn check_local_counts(local: &LocalState, options: &DecodeOptions) -> Result<(), EncodeError> {
     check_count(
         Limit::Preserved,
         local.preserved.len() + local.speleodb.preserved.len(),
+        options,
     )?;
     check_keys("local", &["display", "speleodb"], &local.preserved)?;
     check_keys(
@@ -135,7 +129,7 @@ fn check_local_counts(local: &LocalState) -> Result<(), EncodeError> {
         ],
         &local.speleodb.preserved,
     )?;
-    let max = CountLimits::default().display_settings;
+    let max = options.limits.display_settings;
     if local.keep_legacy_display && local.display.len() > max {
         return Err(EncodeError::MetadataLimit {
             what: "display settings",
@@ -145,8 +139,12 @@ fn check_local_counts(local: &LocalState) -> Result<(), EncodeError> {
     Ok(())
 }
 
-fn check_history_count(undo: &[RawJson], redo: &[RawJson]) -> Result<(), EncodeError> {
-    let max = CountLimits::default().history_entries;
+fn check_history_count(
+    undo: &[RawJson],
+    redo: &[RawJson],
+    options: &DecodeOptions,
+) -> Result<(), EncodeError> {
+    let max = options.limits.history_entries;
     if undo.len() + redo.len() > max {
         return Err(EncodeError::MetadataLimit {
             what: "history entries",
@@ -158,17 +156,22 @@ fn check_history_count(undo: &[RawJson], redo: &[RawJson]) -> Result<(), EncodeE
 
 /// A verbatim history may be unreadable by this build. Only count replacement rows.
 pub(super) fn check_rewrite_counts(extras: &Extras, keep_history: bool) -> Result<(), EncodeError> {
-    checked_requires(extras, extras.speleodb.as_ref())?;
-    check_local_counts(&extras.local)?;
+    let options = DecodeOptions::default();
+    checked_requires(extras, extras.speleodb.as_ref(), &options)?;
+    check_local_counts(&extras.local, &options)?;
     if !keep_history {
-        check_history_count(&extras.history.undo, &extras.history.redo)?;
+        check_history_count(&extras.history.undo, &extras.history.redo, &options)?;
     }
     Ok(())
 }
 
 /// Both import lists draw from the same limit when the file is opened.
 pub fn check_import_hashes(project: &Project) -> Result<(), EncodeError> {
-    check_count(Limit::ImportHashes, import_hash_count(project))
+    check_count(
+        Limit::ImportHashes,
+        import_hash_count(project),
+        &DecodeOptions::default(),
+    )
 }
 
 fn import_hash_count(project: &Project) -> usize {
@@ -181,14 +184,14 @@ fn import_hash_count(project: &Project) -> usize {
 /// A valid graph can still be too large to reopen after a merge.
 /// Validation already bounds expanded credit people and bytes.
 pub fn check_record_counts(project: &Project) -> Result<(), EncodeError> {
-    check_record_counts_with_limits(project, &CountLimits::default())
+    check_record_counts_with_limits(project, &DecodeOptions::default())
 }
 
 fn check_record_counts_with_limits(
     project: &Project,
-    limits: &CountLimits,
+    options: &DecodeOptions,
 ) -> Result<(), EncodeError> {
-    let check = |limit, count| check_count_with_limits(limit, count, limits);
+    let check = |limit, count| check_count(limit, count, options);
     check(Limit::Stations, project.stations.len())?;
     check(Limit::Lines, project.lines().len())?;
     check(Limit::Datums, project.datums.len())?;
@@ -362,23 +365,26 @@ pub fn encode_validated_with_cap(
     }
     .min(MAX_V2_FILE_BYTES as usize);
     let mut bytes = Vec::new();
-    let (report, layout) = match write_validated(validated, extras, mode, cap, Some(&mut bytes)) {
-        Err(EncodeError::TooLarge { .. }) if matches!(mode, Mode::ForPush(_)) => {
-            // Report the smallest upload, including its link and framing but
-            // excluding history. Count the whole file without buffering it.
-            drop(bytes);
-            let bare = Mode::ForPush(PushOptions {
-                keep_undo: false,
-                ..Default::default()
-            });
-            let (report, _) = write_validated(validated, extras, bare, usize::MAX, None)?;
-            return Err(EncodeError::TooLarge {
-                size: report.size,
-                cap,
-            });
-        }
-        result => result?,
-    };
+    let options = DecodeOptions::default();
+    let (report, layout) =
+        match write_validated(validated, extras, mode, cap, &options, Some(&mut bytes)) {
+            Err(EncodeError::TooLarge { .. }) if matches!(mode, Mode::ForPush(_)) => {
+                // Report the smallest upload, including its link and framing but
+                // excluding history. Count the whole file without buffering it.
+                drop(bytes);
+                let bare = Mode::ForPush(PushOptions {
+                    keep_undo: false,
+                    ..Default::default()
+                });
+                let (report, _) =
+                    write_validated(validated, extras, bare, usize::MAX, &options, None)?;
+                return Err(EncodeError::TooLarge {
+                    size: report.size,
+                    cap,
+                });
+            }
+            result => result?,
+        };
     Ok((bytes, report, layout))
 }
 
@@ -389,7 +395,14 @@ pub fn check_validated_with_cap(
     byte_cap: usize,
 ) -> Result<EncodeReport, EncodeError> {
     let cap = byte_cap.min(MAX_V2_FILE_BYTES as usize);
-    let (report, _) = write_validated(validated, extras, Mode::Normal, cap, None)?;
+    let (report, _) = write_validated(
+        validated,
+        extras,
+        Mode::Normal,
+        cap,
+        &DecodeOptions::default(),
+        None,
+    )?;
     Ok(report)
 }
 
@@ -398,12 +411,22 @@ pub fn check_validated_with_cap(
 pub(super) fn check_salvage_output(
     validated: ValidatedProject<'_>,
     extras: &Extras,
-    options: &super::DecodeOptions,
+    options: &DecodeOptions,
 ) -> Result<(), EncodeError> {
-    if options.limits != CountLimits::default() {
-        check_record_counts_with_limits(validated.project(), &options.limits)?;
+    // Model validation covers the default expansion limits. A caller can
+    // also bound expanded credit text through the input byte allowance.
+    if options.limits.credit_people < crate::models::MAX_CREDIT_PEOPLE
+        || options.max_file_bytes < MAX_V2_FILE_BYTES
+    {
+        super::credit_budget::for_decode(options)
+            .check_project(validated.project())
+            .map_err(|error| {
+                let (limit, max) = super::credit_budget::file_limit(error);
+                EncodeError::TooComplex { limit, max }
+            })?;
     }
-    check_validated_with_cap(validated, extras, options.max_file_bytes as usize)?;
+    let cap = options.max_file_bytes.min(MAX_V2_FILE_BYTES) as usize;
+    write_validated(validated, extras, Mode::Normal, cap, options, None)?;
     Ok(())
 }
 
@@ -412,6 +435,7 @@ fn write_validated(
     extras: &Extras,
     mode: Mode,
     cap: usize,
+    options: &DecodeOptions,
     bytes: Option<&mut Vec<u8>>,
 ) -> Result<(EncodeReport, EncodedLayout), EncodeError> {
     if let Some(reason) = &extras.read_only {
@@ -425,7 +449,7 @@ fn write_validated(
         return Err(EncodeError::UnknownFeature { name: name.clone() });
     }
     let project = validated.project();
-    check_record_counts(project)?;
+    check_record_counts_with_limits(project, options)?;
     let link = match mode {
         Mode::DetachedCopy => None,
         Mode::Normal | Mode::ForPush(_) => extras.speleodb.as_ref(),
@@ -442,7 +466,7 @@ fn write_validated(
     } else {
         Output::counting(cap)
     };
-    let (summary_value, project_value) = write_head(&mut out, project, extras, link)?;
+    let (summary_value, project_value) = write_head(&mut out, project, extras, link, options)?;
     let header_end = out.len();
     if let Some(link) = link {
         write_speleodb(&mut out, link, &extras.preserved.speleodb)?;
@@ -450,7 +474,7 @@ fn write_validated(
     let legacy_display = match mode {
         Mode::Normal => {
             let local = &extras.local;
-            check_local_counts(local)?;
+            check_local_counts(local, options)?;
             let display = local.keep_legacy_display.then_some(Display::Settings);
             write_local(&mut out, local, display)?
         }
@@ -459,13 +483,14 @@ fn write_validated(
     let body_start = out.len();
     write_preserved(&mut out, &extras.preserved.top_header)?;
     let records_start = out.len();
-    let tail_start = write_body_records(&mut out, project)?;
-    let tail = write_body_tail(&mut out, records_start, project, extras, &[undo, redo]).and_then(
-        |dropped| {
-            out.check_additional(END.len())?;
-            Ok(dropped)
-        },
-    );
+    let tail_start = write_body_records(&mut out, project, options)?;
+    let write_tail = |out: &mut Output<'_>, history: &[&[RawJson]]| {
+        write_body_tail(out, records_start, project, extras, options, history)
+    };
+    let tail = write_tail(&mut out, &[undo, redo]).and_then(|dropped| {
+        out.check_additional(END.len())?;
+        Ok(dropped)
+    });
     let undo = match mode {
         Mode::ForPush(_) => {
             let retry = !extras.ignored_warnings.is_empty() && !undo.is_empty();
@@ -473,8 +498,7 @@ fn write_validated(
                 // Dead ignores kept alive only by undo entries that would be
                 // trimmed must not cause a spurious `TooLarge` refusal.
                 out.truncate(tail_start);
-                report.ignores_dropped =
-                    write_body_tail(&mut out, records_start, project, extras, &[&[], &[]])?;
+                report.ignores_dropped = write_tail(&mut out, &[&[], &[]])?;
                 report.history.size_cut = undo.len();
                 &[]
             } else {
@@ -491,8 +515,7 @@ fn write_validated(
                         || !project.imported_line_hashes.is_sorted())
                 {
                     out.truncate(tail_start);
-                    report.ignores_dropped =
-                        write_body_tail(&mut out, records_start, project, extras, &[kept, &[]])?;
+                    report.ignores_dropped = write_tail(&mut out, &[kept, &[]])?;
                 }
                 kept
             }
@@ -506,7 +529,7 @@ fn write_validated(
     report.history.undo_kept = undo.len();
 
     // Count only the entries this mode will emit, including any push trimming.
-    check_history_count(undo, redo)?;
+    check_history_count(undo, redo, options)?;
     let history_start = out.len();
     write_history(&mut out, undo, redo)?;
     let history_end = out.len();
@@ -569,13 +592,14 @@ fn write_head(
     project: &Project,
     extras: &Extras,
     link: Option<&super::SpeleoDbLink>,
+    options: &DecodeOptions,
 ) -> Result<(Range<usize>, Range<usize>), EncodeError> {
     out.extend_from_slice(PREFIX.as_bytes())?;
     small(out, VERSION)?;
     out.extend_from_slice(b",\"solver\":")?;
     small(out, SOLVER)?;
     out.extend_from_slice(b",\"requires\":")?;
-    strings(out, checked_requires(extras, link)?)?;
+    strings(out, checked_requires(extras, link, options)?)?;
     out.extend_from_slice(b",\n")?;
 
     string(out, "conventions")?;
@@ -797,7 +821,11 @@ pub(super) fn write_local(
 
 /// Write the survey members (`sections` through `closures`), returning the
 /// offset where `ignored_warnings` and trailing members begin.
-fn write_body_records(out: &mut Output<'_>, project: &Project) -> Result<usize, EncodeError> {
+fn write_body_records(
+    out: &mut Output<'_>,
+    project: &Project,
+    options: &DecodeOptions,
+) -> Result<usize, EncodeError> {
     records(out, "sections", &project.sections, |out, section| {
         let mut o = Obj::open(out)?;
         small(o.key("id")?, u64::from(section.id))?;
@@ -807,7 +835,7 @@ fn write_body_records(out: &mut Output<'_>, project: &Project) -> Result<usize, 
         Ok(())
     })?;
     records_iter(out, "stations", project.stations.values(), write_station)?;
-    write_lines(out, project)?;
+    write_lines(out, project, options)?;
     records(out, "datums", &project.datums, |out, datum| {
         let at = |what: &str| format!("datum at station {} {what}", datum.station);
         let mut o = Obj::open(out)?;
@@ -895,10 +923,11 @@ fn write_body_tail(
     records_start: usize,
     project: &Project,
     extras: &Extras,
+    options: &DecodeOptions,
     history: &[&[RawJson]],
 ) -> Result<usize, EncodeError> {
     let (ignores, dropped) = canonical_ignores(project, &extras.ignored_warnings, history);
-    check_count(Limit::IgnoredWarnings, ignores.len())?;
+    check_count(Limit::IgnoredWarnings, ignores.len(), options)?;
     records(out, "ignored_warnings", &ignores, |out, warning| {
         let mut o = Obj::open(out)?;
         string(o.key("shot")?, &warning.shot)?;
@@ -1008,9 +1037,12 @@ fn records_iter<T>(
 
 /// Charge existing survey records before any repair can multiply a name.
 /// The final encode accounts for the complete header and remaining extras.
-pub(super) fn survey_budget(project: &Project, cap: usize) -> Result<Output<'static>, EncodeError> {
-    let mut out = Output::counting(cap);
-    write_body_records(&mut out, project)?;
+pub(super) fn survey_budget(
+    project: &Project,
+    options: &DecodeOptions,
+) -> Result<Output<'static>, EncodeError> {
+    let mut out = Output::counting(options.max_file_bytes.min(MAX_V2_FILE_BYTES) as usize);
+    write_body_records(&mut out, project, options)?;
     Ok(out)
 }
 
@@ -1076,11 +1108,15 @@ fn write_station(out: &mut Output<'_>, station: &Station) -> Result<(), EncodeEr
     Ok(())
 }
 
-fn write_lines(out: &mut Output<'_>, project: &Project) -> Result<(), EncodeError> {
+fn write_lines(
+    out: &mut Output<'_>,
+    project: &Project,
+    options: &DecodeOptions,
+) -> Result<(), EncodeError> {
     if project.lines().is_empty() {
         return Ok(());
     }
-    let credits = write_credits(out, project)?;
+    let credits = write_credits(out, project, options)?;
     string(out, "lines")?;
     out.extend_from_slice(b":[\n")?;
     for (i, line) in project.lines().iter().enumerate() {
@@ -1262,7 +1298,11 @@ impl CreditIndex {
 
 /// Assign indices before choosing line defaults so a later, more common
 /// team cannot displace the team on the first shot.
-fn write_credits(out: &mut Output<'_>, project: &Project) -> Result<CreditIndex, EncodeError> {
+fn write_credits(
+    out: &mut Output<'_>,
+    project: &Project,
+    options: &DecodeOptions,
+) -> Result<CreditIndex, EncodeError> {
     let mut index = CreditIndex::default();
     let mut values = HashMap::new();
     let mut ordered = Vec::new();
@@ -1277,7 +1317,7 @@ fn write_credits(out: &mut Output<'_>, project: &Project) -> Result<CreditIndex,
             });
         }
     }
-    check_count(Limit::CreditPeople, ordered.len())?;
+    check_count(Limit::CreditPeople, ordered.len(), options)?;
     records_iter(out, "credits", ordered, write_credit)?;
     Ok(index)
 }

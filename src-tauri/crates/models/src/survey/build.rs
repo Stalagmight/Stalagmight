@@ -496,12 +496,14 @@ impl Project {
                 dropped.closure_vias.push((closure.id, ClosureEnd::B));
             }
         }
-        for line in &self.lines {
-            for &station in line.hand_moves.keys() {
-                if !holds(station, line.id) {
+        for line in &mut self.lines {
+            line.hand_moves.retain(|&station, _| {
+                let stays = holds(station, line.id);
+                if !stays {
                     dropped.hand_moves.push((line.id, station));
                 }
-            }
+                stays
+            });
         }
         for (&station, s) in &mut self.stations {
             for record in &mut s.archived {
@@ -519,11 +521,7 @@ impl Project {
             s.settle_record_owners();
         }
         if !dropped.hand_moves.is_empty() {
-            let stale = dropped.hand_moves.clone();
-            for line in self.lines_mut() {
-                line.hand_moves
-                    .retain(|station, _| !stale.contains(&(line.id, *station)));
-            }
+            self.drop_caches();
         }
         dropped
     }

@@ -287,6 +287,25 @@ fn a_line_over_given_stations_can_end_on_a_junction() {
 }
 
 #[test]
+fn a_large_batch_of_stale_hand_moves_keeps_only_the_live_station() {
+    let mut p = project();
+    let id = add(&mut p, StartAt::New, vec![flat(0.0, 1.0)]);
+    let live = at(&p, id, 0);
+    let moves = &mut p.line_mut(id).unwrap().hand_moves;
+    moves.insert(live, [1.0, 0.0, 0.0]);
+    moves.extend((100..20_100).map(|station| (station, [0.0; 3])));
+    let dropped = p.drop_stale_attachments();
+    assert_eq!(dropped.hand_moves.len(), 20_000);
+    assert!(dropped
+        .hand_moves
+        .iter()
+        .all(|&(line, s)| line == id && s != live));
+    let kept = &p.line(id).unwrap().hand_moves;
+    assert_eq!(kept.len(), 1);
+    assert!(kept.contains_key(&live));
+}
+
+#[test]
 fn stale_vias_and_hand_moves_are_dropped_by_the_epilogue_helper() {
     use super::test_helpers::gps;
     let (mut p, [l0, l1, _]) = three_line_junction();

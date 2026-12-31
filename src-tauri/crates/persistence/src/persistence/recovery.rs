@@ -29,7 +29,25 @@ use super::legacy_rebuild::{rebuild, tampering_behind_damage, RebuildError};
 use super::legacy_settle;
 use super::schema_verdict::{bound, describe_refused, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
 use super::stalx_v2::MAX_PROJECT_FILE_BYTES;
-use crate::models::NewerSchema;
+use crate::models::{sanitize_display_text, NewerSchema};
+
+/// How much of an underlying error may be quoted into a user-facing message.
+///
+/// SQLite error text embeds the offending SQL and identifiers, which on a file
+/// of unknown provenance is attacker-chosen and unbounded - it must not be
+/// pasted whole into a dialog, a log line or a telemetry field.
+pub const MAX_QUOTED_ERROR_CHARS: usize = 300;
+
+/// [`MAX_QUOTED_ERROR_CHARS`] worth of `detail`, on a char boundary, with an
+/// ellipsis when something was cut.
+pub fn clamp_quoted_error(detail: &str) -> String {
+    let mut clamped = sanitize_display_text(detail, MAX_QUOTED_ERROR_CHARS + 1);
+    if clamped.chars().count() > MAX_QUOTED_ERROR_CHARS {
+        clamped.pop();
+        clamped.push_str("...");
+    }
+    clamped
+}
 
 /// The newest legacy SQLite schema: what the frozen 0.6.0 reader opens. A
 /// legacy file stamped above it was written by a build this one cannot read.
@@ -155,7 +173,7 @@ pub enum CopyRepair {
 /// the frozen reader. Only hand it a copy whose recovery files are settled.
 pub fn copy_for_repair(path: &Path) -> Result<PrivateCopy, SchemaVerdict> {
     let copy = PrivateCopy::of(path).map_err(SchemaVerdict::TryAgain)?;
-    if copy.copied_sidecars().next().is_some() {
+    if copy.snapshot_sidecars().next().is_some() {
         settle_for_repair(&copy.path())?;
     }
     Ok(copy)
@@ -389,7 +407,11 @@ fn summary_with_deadline(file: &Path, deadline: Duration) -> Result<SalvagedData
     let mut errors = Vec::new();
     let (name, location) = match stmt
         .query_row([], |row| {
-            Ok((text_in(row, "name"), text_in(row, "location")))
+            let label = |column: &str| match row.get_ref(column).ok()? {
+                ValueRef::Text(text) => Some(clamp_quoted_error(&String::from_utf8_lossy(text))),
+                _ => None,
+            };
+            Ok((label("name"), label("location")))
         })
         .optional()
     {
@@ -535,7 +557,7 @@ fn numbered_backup(path: &Path, source: impl Read) -> Result<PathBuf> {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::metadata(path)?.permissions().mode() & 0o777
     };
-    for candidate in numbered_backup_paths(path) {
+    for candidate in numbered_backup_paths(path).filter(|p| legacy_settle::sidecars_absent(p)) {
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -735,6 +757,24 @@ mod tests {
             error.downcast_ref::<RefusedSchemaObject>().unwrap().what,
             "a view"
         );
+    }
+
+    #[test]
+    fn legacy_summary_bounds_project_labels_and_removes_direction_controls() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("summary.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE project (name, location); CREATE TABLE sections (id INTEGER);",
+        )
+        .unwrap();
+        let label = format!("\u{202e}\n{}", "水".repeat(500));
+        conn.execute("INSERT INTO project VALUES (?1, ?1)", [&label])
+            .unwrap();
+        let data = summary(&path).unwrap();
+        let expected = format!("{}...", "水".repeat(300));
+        assert_eq!(data.project_name.as_ref(), Some(&expected));
+        assert_eq!(data.project_location.as_ref(), Some(&expected));
     }
 
     #[test]

@@ -35,6 +35,15 @@ mod journal;
 /// through). The `-shm` is an index SQLite rebuilds; it is never copied.
 pub const SIDECARS: [&str; 2] = ["-journal", "-wal"];
 
+/// A new database must also have a free name for SQLite's shared-memory index.
+pub(super) const ALL_SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
+
+pub(super) fn sidecars_absent(path: &Path) -> bool {
+    ALL_SIDECARS
+        .iter()
+        .all(|suffix| is_absent(&sidecar_of(path, suffix)))
+}
+
 /// `db`'s file name with `suffix` appended, beside it (where SQLite looks).
 pub fn sidecar_of(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
@@ -160,7 +169,7 @@ pub(super) fn settle_with_deadline(copy: &Path, deadline: Duration, max_bytes: u
         std::fs::metadata(copy)?.len() <= max_bytes,
         "The settled database is too large"
     );
-    for suffix in ["-journal", "-wal", "-shm"] {
+    for suffix in ALL_SIDECARS {
         match std::fs::remove_file(sidecar_of(copy, suffix)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

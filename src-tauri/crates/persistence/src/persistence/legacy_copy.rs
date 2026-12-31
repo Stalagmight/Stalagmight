@@ -24,7 +24,7 @@ pub struct PrivateCopy {
     dir: tempfile::TempDir,
     source: PathBuf,
     main: Fingerprint,
-    sidecars: [Option<Fingerprint>; SIDECARS.len()],
+    sidecars: Vec<(&'static str, Option<Fingerprint>)>,
 }
 
 impl PrivateCopy {
@@ -71,12 +71,30 @@ impl PrivateCopy {
                 .map_err(|e| format!("could not read the copy: {e}"))
         };
         let main = print(&copy)?;
-        let mut sidecars = [None, None];
-        for (held, suffix) in sidecars.iter_mut().zip(SIDECARS) {
+        let mut sidecars = Vec::new();
+        for suffix in SIDECARS {
             let sidecar = sidecar_of(&copy, suffix);
-            if sidecar.exists() {
-                *held = Some(print(&sidecar)?);
-            }
+            let held = sidecar
+                .try_exists()
+                .map_err(|e| e.to_string())?
+                .then(|| print(&sidecar))
+                .transpose()?;
+            sidecars.push((suffix, held));
+        }
+        if matches!(database, Database::Plans) {
+            // SQLite rebuilds the index on the private copy. Track the source
+            // index so cleanup can only remove the one in this snapshot.
+            let shm = sidecar_of(source, "-shm");
+            let held = if is_absent(&shm) {
+                None
+            } else {
+                Some(
+                    super::open_regular_nofollow(&shm)
+                        .and_then(|(file, _)| Fingerprint::hash_open_file(file, max_bytes))
+                        .map_err(|e| format!("could not read the dive-plan index: {e}"))?,
+                )
+            };
+            sidecars.push(("-shm", held));
         }
         Ok(Self {
             dir,
@@ -115,12 +133,11 @@ impl PrivateCopy {
 
     /// Sidecars included in this snapshot. Never remove an unrelated file
     /// that appeared after the source was checked.
-    pub(super) fn copied_sidecars(&self) -> impl Iterator<Item = PathBuf> + '_ {
+    pub(super) fn snapshot_sidecars(&self) -> impl Iterator<Item = PathBuf> + '_ {
         self.sidecars
             .iter()
-            .zip(SIDECARS)
-            .filter(|(held, _)| held.is_some())
-            .map(|(_, suffix)| sidecar_of(&self.source, suffix))
+            .filter(|(_, held)| held.is_some())
+            .map(|(suffix, _)| sidecar_of(&self.source, suffix))
     }
 
     /// Whether the sidecars, looked for where `at` says each one is, hold what
@@ -128,8 +145,7 @@ impl PrivateCopy {
     pub fn sidecars_match(&self, at: impl Fn(&str) -> PathBuf) -> bool {
         self.sidecars
             .iter()
-            .zip(SIDECARS)
-            .all(|(held, suffix)| holds(&at(suffix), held.as_ref()))
+            .all(|(suffix, held)| holds(&at(suffix), held.as_ref()))
     }
 }
 

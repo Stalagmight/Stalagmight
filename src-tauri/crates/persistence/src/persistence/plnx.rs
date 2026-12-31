@@ -13,23 +13,19 @@
 //! the state layer that owns the domain (`core::state::dive_plan`).
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
+use rusqlite::{config::DbConfig, Connection, OpenFlags, OptionalExtension as _};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::legacy_copy::{is_absent, PrivateCopy};
-use super::legacy_settle;
+use super::legacy_settle::{self, sidecars_absent, ALL_SIDECARS};
 use super::recovery::RefusedSchemaObject;
 use super::schema_verdict::{bound, SchemaVerdict};
 use super::stalx_v2::{read_capped, write_atomic, Guard};
 
 /// `.plnx` file/table schema version (distinct from the payload schema version).
 const PLNX_SCHEMA_VERSION: i32 = 1;
-
-// SQLite may also write the shared-memory index, even though recovery
-// needs only the journal and WAL to reconstruct committed data.
-const PLAN_SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
 /// The main database and its recovery files each have this much space.
 /// The journal and WAL share the recovery allowance.
@@ -91,9 +87,7 @@ impl PlnxStore {
     pub fn open(path: &Path) -> Result<Self> {
         if is_absent(path) {
             anyhow::ensure!(
-                PLAN_SIDECARS
-                    .iter()
-                    .all(|suffix| is_absent(&legacy_settle::sidecar_of(path, suffix))),
+                sidecars_absent(path),
                 "A recovery file already exists beside the missing dive-plan file"
             );
         } else {
@@ -101,12 +95,20 @@ impl PlnxStore {
             check_file_size(path, MAX_PLNX_FILE_BYTES)?;
             check_sidecars(path)?;
         }
+        Self::open_live(path)
+    }
+
+    fn open_live(path: &Path) -> Result<Self> {
         let mut conn = open_connection(path, OpenFlags::default())?;
+        // The WAL can change after the private check. A rejected connection
+        // must never fold those new frames into the database on close.
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
         check_schema(&mut conn)?;
         check_version(&conn, path)?;
         check_table_definitions(&conn)?;
         // A successful save must leave a file that can be opened again.
         legacy_settle::limit_pages(&conn, MAX_PLNX_FILE_BYTES)?;
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, false)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
@@ -156,6 +158,10 @@ impl PlnxStore {
             .context("Failed to copy the dive-plan file")?;
         let bytes = read_capped(&staged, MAX_PLNX_FILE_BYTES)
             .context("Failed to read the staged dive-plan copy")?;
+        anyhow::ensure!(
+            sidecars_absent(path),
+            "A recovery file already exists beside the dive-plan copy"
+        );
         write_atomic(path, &bytes, Guard::Absent).context("Failed to write the dive-plan copy")?;
         Ok(())
     }
@@ -184,6 +190,7 @@ impl PlnxStore {
         super::recovery::numbered_backup_paths(path)
             .rev()
             .take_while(|_| start.elapsed() < DEADLINE)
+            .filter(|saved| sidecars_absent(saved))
             .find(|saved| {
                 Self::probe_stored_project_created_at(saved)
                     .is_ok_and(|id| id.as_deref() == Some(owner))
@@ -219,8 +226,7 @@ impl PlnxStore {
             let _ = std::fs::remove_file(&backup);
             return Err(error);
         }
-        let shm = legacy_settle::sidecar_of(path, "-shm");
-        remove_sidecars_or_restore(path, &backup, copy.copied_sidecars().chain([shm]))?;
+        remove_sidecars_or_restore(path, &backup, copy.snapshot_sidecars())?;
         Ok(Some(backup))
     }
 
@@ -284,6 +290,54 @@ impl PlnxStore {
             "Listing dive plans took too long"
         );
         Ok(plans)
+    }
+
+    /// Migrate snapshots in one transaction, independent of the UI listing budget.
+    /// A primary-key seek finishes each read before updating that row. The
+    /// connection's SQLite value limit bounds each snapshot in both directions.
+    pub fn upgrade_each_plan(
+        &mut self,
+        schema_version: i32,
+        mut upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
+    ) -> Result<usize> {
+        let started = Instant::now();
+        let tx = self.conn.transaction()?;
+        let mut rewritten = 0;
+        {
+            let mut read = tx.prepare(
+                "SELECT id, snapshot_json FROM dive_plans WHERE id >= ?1 ORDER BY id LIMIT 1",
+            )?;
+            let mut write = tx.prepare(
+                "UPDATE dive_plans SET schema_version = ?2, snapshot_json = ?3 WHERE id = ?1",
+            )?;
+            let mut next = i64::MIN;
+            loop {
+                anyhow::ensure!(
+                    started.elapsed() < DEADLINE,
+                    "Upgrading dive plans took too long"
+                );
+                let mut rows = read.query([next])?;
+                let Some(row) = rows.next()? else {
+                    break;
+                };
+                let id = row.get(0)?;
+                let replacement = upgrade(id, row.get_ref(1)?.as_str()?)?;
+                drop(rows);
+                if let Some(json) = replacement {
+                    rewritten += write.execute(rusqlite::params![id, schema_version, json])?;
+                }
+                let Some(after) = id.checked_add(1) else {
+                    break;
+                };
+                next = after;
+            }
+        }
+        anyhow::ensure!(
+            started.elapsed() < DEADLINE,
+            "Upgrading dive plans took too long"
+        );
+        tx.commit()?;
+        Ok(rewritten)
     }
 
     /// One plan's full row (with snapshot), or `None` if `id` is unknown.
@@ -471,7 +525,7 @@ fn open_connection(path: &Path, flags: OpenFlags) -> Result<Connection> {
 }
 
 fn check_sidecars(path: &Path) -> Result<()> {
-    for suffix in PLAN_SIDECARS {
+    for suffix in ALL_SIDECARS {
         let sidecar = legacy_settle::sidecar_of(path, suffix);
         if !is_absent(&sidecar) {
             anyhow::ensure!(
@@ -541,10 +595,7 @@ fn check_schema(conn: &mut Connection) -> Result<()> {
 /// Whether the file is all there is of the database: nothing SQLite reads or
 /// makes is beside it, and it is not in WAL mode (its two format bytes).
 fn stands_alone(path: &Path) -> Result<bool> {
-    if !PLAN_SIDECARS
-        .iter()
-        .all(|suffix| is_absent(&legacy_settle::sidecar_of(path, suffix)))
-    {
+    if !sidecars_absent(path) {
         return Ok(false);
     }
     let mut header = Vec::new();
@@ -635,7 +686,7 @@ mod tests {
     fn an_absent_plan_file_cannot_inherit_recovery_files() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("missing.plnx");
-        for suffix in PLAN_SIDECARS {
+        for suffix in ALL_SIDECARS {
             let sidecar = legacy_settle::sidecar_of(&path, suffix);
             std::fs::write(&sidecar, b"keep").unwrap();
             let error = PlnxStore::open(&path).err().unwrap();
@@ -737,6 +788,38 @@ mod tests {
             .unwrap();
         let error = store.list().err().unwrap();
         assert!(error.to_string().contains("Too many dive plans"), "{error}");
+    }
+
+    #[test]
+    fn snapshot_upgrades_cover_sparse_ids_and_roll_back_together() {
+        let mut store = PlnxStore::in_memory().unwrap();
+        let ids = [i64::MIN, 42, i64::MAX];
+        for id in ids {
+            store
+                .conn
+                .execute(
+                    "INSERT INTO dive_plans VALUES (?1, 'Plan', 'a', 'b', 1, 'old')",
+                    [id],
+                )
+                .unwrap();
+        }
+        let result = store.upgrade_each_plan(2, |id, _| {
+            anyhow::ensure!(id != i64::MAX, "last plan failed");
+            Ok(Some("new".to_owned()))
+        });
+        assert!(result.is_err());
+        let mut seen = Vec::new();
+        let count = store
+            .upgrade_each_plan(2, |id, snapshot| {
+                assert_eq!(snapshot, "old");
+                seen.push(id);
+                Ok((id != 42).then(|| "new".to_owned()))
+            })
+            .unwrap();
+        assert_eq!(seen, ids);
+        assert_eq!(count, 2);
+        assert_eq!(store.get(42).unwrap().unwrap().snapshot_json, "old");
+        assert_eq!(store.get(i64::MAX).unwrap().unwrap().snapshot_json, "new");
     }
 
     #[test]
@@ -961,8 +1044,78 @@ mod tests {
         );
     }
 
-    /// [#649] A `.plnx` a newer Stalagmight wrote is refused, and `open` does not
-    /// stamp this build's version over it on the way.
+    #[test]
+    fn a_copy_refuses_a_destination_with_a_journal_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("copy.plnx");
+        let journal = legacy_settle::sidecar_of(&path, "-journal");
+        std::fs::create_dir(&journal).unwrap();
+        let store = PlnxStore::in_memory().unwrap();
+        assert!(store.copy_to(&path).is_err());
+        assert!(!path.exists());
+        assert!(journal.is_dir());
+    }
+
+    #[test]
+    fn backup_skips_names_with_existing_recovery_files() {
+        let (dir, path) = tampered("");
+        for (candidate, suffix) in
+            super::super::recovery::numbered_backup_paths(&path).zip(ALL_SIDECARS)
+        {
+            std::fs::write(legacy_settle::sidecar_of(&candidate, suffix), b"keep").unwrap();
+        }
+        let backup = PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z")
+            .unwrap()
+            .unwrap();
+        assert_eq!(backup, dir.path().join("cave.plnx.backup.3"));
+        for (candidate, suffix) in
+            super::super::recovery::numbered_backup_paths(&path).zip(ALL_SIDECARS)
+        {
+            assert!(!candidate.exists());
+            assert_eq!(
+                std::fs::read(legacy_settle::sidecar_of(&candidate, suffix)).unwrap(),
+                b"keep"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plan_snapshot_detects_a_new_or_changed_shared_memory_index() {
+        let (_dir, path) = tampered("");
+        let shm = legacy_settle::sidecar_of(&path, "-shm");
+        let copy = PrivateCopy::of_plans(&path, MAX_PLNX_FILE_BYTES).unwrap();
+        std::fs::write(&shm, b"one").unwrap();
+        assert!(!copy.source_unchanged());
+        assert!(!copy.snapshot_sidecars().any(|p| p == shm));
+        let copy = PrivateCopy::of_plans(&path, MAX_PLNX_FILE_BYTES).unwrap();
+        assert!(copy.source_unchanged());
+        assert!(copy.snapshot_sidecars().any(|p| p == shm));
+        std::fs::write(&shm, b"two").unwrap();
+        assert!(!copy.source_unchanged());
+    }
+
+    #[test]
+    fn rejecting_a_newer_wal_does_not_checkpoint_it_on_close() {
+        let (_dir, path) = tampered("");
+        let wal = legacy_settle::sidecar_of(&path, "-wal");
+        let conn = Connection::open(&path).unwrap();
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA user_version = 2;")
+            .unwrap();
+        drop(conn);
+        let main = std::fs::read(&path).unwrap();
+        let frames = std::fs::read(&wal).unwrap();
+        assert!(!frames.is_empty());
+        // Also simulate the WAL changing between vetting and the live open.
+        for open in [PlnxStore::open, PlnxStore::open_live] {
+            let err = open(&path).err().unwrap();
+            assert!(err.is::<crate::models::NewerSchema>(), "{err:#}");
+            assert_eq!(std::fs::read(&path).unwrap(), main);
+            assert_eq!(std::fs::read(&wal).unwrap(), frames);
+        }
+    }
+
     #[test]
     fn a_newer_plnx_is_refused_and_left_unchanged() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -1213,7 +1366,7 @@ mod tests {
             .ensure_identity("owner", "Pins")
             .unwrap();
         let before = std::fs::read(&path).unwrap();
-        for suffix in PLAN_SIDECARS {
+        for suffix in ALL_SIDECARS {
             let sidecar = legacy_settle::sidecar_of(&path, suffix);
             std::fs::create_dir(&sidecar).unwrap();
             assert!(PlnxStore::move_owned_to_backup(&path, "owner").is_err());

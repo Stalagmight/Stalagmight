@@ -52,7 +52,8 @@ pub fn open_regular(path: &std::path::Path) -> std::io::Result<(std::fs::File, s
     open_regular_with(path, true)
 }
 
-fn open_regular_nofollow(
+/// Read a regular file without following a link in its final path component.
+pub fn open_regular_nofollow(
     path: &std::path::Path,
 ) -> std::io::Result<(std::fs::File, std::fs::Metadata)> {
     open_regular_with(path, false)
@@ -85,6 +86,12 @@ fn open_regular_with(
         // A FIFO swapped in after the metadata check must not block open.
         // Regular files ignore O_NONBLOCK.
         options.custom_flags(libc::O_NONBLOCK | if follow_links { 0 } else { libc::O_NOFOLLOW });
+    }
+    #[cfg(windows)]
+    if !follow_links {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
     let metadata = check(file.metadata()?)?;

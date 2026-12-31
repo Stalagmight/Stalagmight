@@ -482,18 +482,38 @@ fn a_malformed_project_discards_the_whole_header() {
 }
 
 #[test]
-fn malformed_local_discards_partial_metadata() {
-    for local in ["null", "[]", r#"{"display":{},"display":{}}"#] {
+fn malformed_local_keeps_the_link_and_readable_preferences() {
+    for (local, base) in [
+        ("null", None),
+        ("[]", None),
+        (r#"{"display":{},"display":{}}"#, None),
+        (
+            r#"{"display":{"showGrid":1},"speleodb":{"base":"abc"}}"#,
+            Some("abc"),
+        ),
+    ] {
         let text = format!(
             r#"{{"format":"stalx","version":2,"generator":"Test","requires":["future"],
             "speleodb":{{"endpoint":"https://example.org","project":"p","name":"N"}},
             "local":{local},"end":true}}"#
         );
         let h = probe_bytes(text.as_bytes());
-        assert!(!h.complete && h.local.is_none() && h.speleodb.is_none() && h.generator.is_none());
+        assert!(h.complete);
+        assert_eq!(h.local.unwrap().speleodb.base_commit.as_deref(), base);
+        assert_eq!(h.speleodb.unwrap().project_id, "p");
+        assert_eq!(h.generator.as_deref(), Some("Test"));
         assert_eq!(h.version, Some(2));
         assert_eq!(h.requires, ["future"]);
     }
+}
+
+#[test]
+fn a_truncated_header_cannot_establish_newer_features() {
+    let bytes =
+        br#"{"format":"stalx","version":2,"requires":["future"],"conventions":{"length":"ft""#;
+    assert!(super::probe::required_features(bytes).is_empty());
+    let error = super::decode(bytes, &super::DecodeOptions::default()).unwrap_err();
+    assert!(!matches!(error, super::DecodeError::NewerFeatures { .. }));
 }
 
 #[test]

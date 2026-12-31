@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 use ts_rs::TS;
 
 use crate::core::events::EventSink;
-use crate::models::SectionId;
-use crate::models::{sanitize_display_text, NewerSchema};
+use crate::models::{NewerSchema, SectionId};
 use crate::persistence::RefusedSchemaObject;
+pub use crate::persistence::{clamp_quoted_error, MAX_QUOTED_ERROR_CHARS};
 
 // ============================================================================
 // LoadError
@@ -305,24 +305,6 @@ pub const PATH_TOO_LONG_CODE: &str = "FS_PATH_TOO_LONG";
 /// (0.6.0's failure router also needed it to keep this refusal out of the
 /// integrity banner's Review & Repair, which is gone.)
 pub const IGNORES_UNREADABLE_CODE: &str = "IGNORES_UNREADABLE";
-
-/// How much of an underlying error may be quoted into a user-facing message.
-///
-/// SQLite error text embeds the offending SQL and identifiers, which on a file
-/// of unknown provenance is attacker-chosen and unbounded - it must not be
-/// pasted whole into a dialog, a log line or a telemetry field.
-pub const MAX_QUOTED_ERROR_CHARS: usize = 300;
-
-/// [`MAX_QUOTED_ERROR_CHARS`] worth of `detail`, on a char boundary, with an
-/// ellipsis when something was cut.
-pub fn clamp_quoted_error(detail: &str) -> String {
-    let mut clamped = sanitize_display_text(detail, MAX_QUOTED_ERROR_CHARS + 1);
-    if clamped.chars().count() > MAX_QUOTED_ERROR_CHARS {
-        clamped.pop();
-        clamped.push_str("...");
-    }
-    clamped
-}
 
 /// Windows' `MAX_PATH`: the character budget a path gets INCLUDING its
 /// terminating NUL, so 259 usable characters.

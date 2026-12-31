@@ -103,7 +103,10 @@ impl Fingerprint {
 
     /// Stream SHA-256 directly from an already-open `File` without buffering
     /// the whole file in memory (OPT-02 / H6).
-    fn hash_open_file(file: File, max_bytes: u64) -> std::io::Result<Self> {
+    pub(in crate::persistence) fn hash_open_file(
+        file: File,
+        max_bytes: u64,
+    ) -> std::io::Result<Self> {
         let metadata = file.metadata()?;
         if metadata.len() > max_bytes {
             return Err(too_large_error(max_bytes));

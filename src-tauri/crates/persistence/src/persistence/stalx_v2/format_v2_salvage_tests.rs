@@ -548,6 +548,33 @@ fn alias_upgrade_with_a_full_preserved_budget_remains_writable() {
 }
 
 #[test]
+fn repeated_line_in_one_archive_keeps_the_identity_for_detach() {
+    let text = damaged(
+        r##"
+        "stations":[[0,"J",{"archived":[{"id":3,"name":"Old","comment":"low air","lines":[7,7]}]}],
+                    [1,"A"],[2,"B"]],
+        "lines":[{"id":1,"start":0,"color":"#000"},["a",1,5,0,0,0,0],
+                 {"id":7,"start":0,"color":"#000"},["b",2,1,0,0,0,0]],
+        "placements":[{"station":0,"x":0,"y":0}]"##,
+    );
+    let (mut project, repairs) = salvaged(&text);
+    assert_eq!(
+        repairs,
+        [Repair::UnnamedArchivedLine {
+            station: 0,
+            archived: 3,
+            line: 7
+        }]
+    );
+    assert_eq!(project.stations[&0].archived[0].lines, [7]);
+    project.detach_line_auto(0, 7, None).unwrap();
+    assert_eq!(project.line(7).unwrap().start, 3);
+    let restored = &project.stations[&3];
+    assert_eq!(restored.name, "Old");
+    assert_eq!(restored.comment.as_deref(), Some("low air"));
+}
+
+#[test]
 fn recycled_line_ids_do_not_capture_stale_attachments() {
     let text = damaged(
         r##"
@@ -815,6 +842,59 @@ fn repeated_station_names_charge_existing_records_and_json_escapes_before_clonin
         report.repairs.is_empty(),
         "even the first clone exceeds the remaining budget"
     );
+}
+
+#[test]
+fn salvage_charges_the_generated_credit_dictionary_to_the_callers_limit() {
+    let text = damaged(
+        r##""stations":[[0,"A"],[1,"B"]],
+        "lines":[{"id":0,"start":0,"color":"#000","credit":{"date":"2026-03-14"}},
+                 ["a",1,5,0,0,0,0]]"##,
+    );
+    let mut options = DecodeOptions::default();
+    options.limits.credit_people = 0;
+    // The inline credit has no people. Its canonical dictionary still needs a slot.
+    assert!(decode::parse(text.as_bytes(), &options).is_ok());
+    let (project, report) = super::decode_salvage_with_options(text.as_bytes(), &options);
+    assert!(project.is_none());
+    assert!(report
+        .repairs
+        .contains(&Repair::AddedPlacement { station: 0 }));
+    assert_eq!(
+        report.error,
+        Some(DecodeError::TooComplex {
+            limit: super::Limit::CreditPeople,
+            max: 0
+        })
+    );
+    options.limits.credit_people = 1;
+    let (project, report) = super::decode_salvage_with_options(text.as_bytes(), &options);
+    let bytes = encode(&project.unwrap(), &report.extras.unwrap(), Mode::Normal).unwrap();
+    assert!(decode(&bytes, &options).is_ok());
+}
+
+#[test]
+fn salvage_applies_tighter_output_limits_to_retained_metadata() {
+    let text = damaged(
+        r##""extra":true,"stations":[[0,"A"],[1,"B"]],
+        "lines":[{"id":0,"start":0,"color":"#000"},["a",1,5,0,0,0,0]],
+        "ignored_warnings":[{"shot":"a","code":"short","at":"2026-01-01T00:00:00Z"}]"##,
+    );
+    for limit in [super::Limit::IgnoredWarnings, super::Limit::Preserved] {
+        let mut options = DecodeOptions::default();
+        let parsed = decode::parse(text.as_bytes(), &options);
+        if limit == super::Limit::IgnoredWarnings {
+            options.limits.ignored_warnings = 0;
+        } else {
+            options.limits.preserved = 0;
+        }
+        let (project, report) = super::salvage::run_parsed(parsed, &options);
+        assert!(project.is_none());
+        assert_eq!(
+            report.error,
+            Some(DecodeError::TooComplex { limit, max: 0 })
+        );
+    }
 }
 
 #[test]
