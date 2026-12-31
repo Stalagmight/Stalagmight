@@ -1676,7 +1676,6 @@
         "selectAnchor": "Click a station in the preview to set the anchor point",
         "placementMode": "Placement method",
         "suggestion": "Suggested connection",
-        "origin": "Place at center of screen",
         "zeroDatum": "Zero Datum (GPS)",
         "fromExisting": "From existing station",
         "manual": "Manual placement",

@@ -1,7 +1,7 @@
 /** The sketches: what each choice leaves, on one scale, with where things were. */
 import { describe, expect, it } from 'vitest';
 import { identityLabels } from '../../../../utils/stationIdentity';
-import { DRAWING_HEIGHT, DRAWING_WIDTH, deleteDrawing, type DeleteDrawing, type DrawingInput, type Point } from '../deleteDrawing';
+import { DRAWING_HEIGHT, DRAWING_WIDTH, deleteDrawing, type DeleteDrawing, type DrawingInput, type Point } from '../deleteDrawingGeometry';
 import { FAR, LINES, MAIN, NORTH, SHIFT, SPLIT, STATIONS, outcome, ref } from './fixtures';
 
 const labels = identityLabels({ stations: STATIONS as never, lines: LINES });

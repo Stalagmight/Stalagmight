@@ -904,6 +904,7 @@ fn a_second_rigid_tie_through_a_third_line_becomes_a_loop_closure() {
             station: o3,
             slot: StationRef::new(o, 3),
             other_slot: StationRef::new(c, 1),
+            held: None,
             closure: Some(id),
         }]
     );

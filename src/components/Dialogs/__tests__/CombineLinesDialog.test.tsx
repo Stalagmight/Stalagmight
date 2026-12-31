@@ -606,11 +606,18 @@ describe('CombineLinesDialog', () => {
   });
 
   it('across a loop closure, says what moves and which ties become closures, per kept line', async () => {
-    const tie = (a: [number, number], b: [number, number], kind: string, reason = 'loop') => ({
+    const tie = (
+      a: [number, number],
+      b: [number, number],
+      kind: string,
+      reason = 'loop',
+      held?: [number, number]
+    ) => ({
       station_a: { line_id: a[0], station_index: a[1] },
       station_b: { line_id: b[0], station_index: b[1] },
       kind,
       reason,
+      ...(held ? { held: { line_id: held[0], station_index: held[1] } } : {}),
     });
     dialogData = {
       candidate: candidate({
@@ -627,7 +634,7 @@ describe('CombineLinesDialog', () => {
           kept_moves_because: 'zero_datum',
           moved_lines: [5],
           shift_m: 0.42,
-          torn_ties: [tie([2, 0], [9, 0], 'snapped_closure'), tie([5, 2], [8, 0], 'merge', 'zero_datum')],
+          torn_ties: [tie([2, 0], [9, 0], 'snapped_closure'), tie([5, 2], [8, 0], 'merge', 'zero_datum', [8, 0])],
         }),
       }),
     };
@@ -948,20 +955,26 @@ describe('CombineLinesDialog', () => {
   });
 
   /** A tie the plan tears, between `a` and `b`, for `reason`. */
-  const tornTie = (kind: string, a: [number, number], b: [number, number], reason: string) => ({
+  const tornTie = (
+    kind: string,
+    a: [number, number],
+    b: [number, number],
+    reason: string,
+    held?: [number, number]
+  ) => ({
     station_a: { line_id: a[0], station_index: a[1] },
     station_b: { line_id: b[0], station_index: b[1] },
     kind,
     reason,
+    ...(held ? { held: { line_id: held[0], station_index: held[1] } } : {}),
   });
 
   it('on a shift, names the line a zero datum holds for a snap torn for it, and claims no loop (#756)', () => {
     // Zero datums hold both sides and Main-B moves across the loop closure:
     // its merge to Line 9 (D, its datum side) becomes a loop closure, and
     // so does its snap into D, because D's datum keeps D where it is. The
-    // dialog names the end that does not move (D's, here first on the snap,
-    // as the snap dialog stores it). Neither tears to open a loop the combine
-    // closes, so no paragraph says the loop's misclosure moves to it.
+    // dialog names the held end directly. Neither tears to open a loop the
+    // combine closes, so no paragraph says the loop's misclosure moves to it.
     const shift = (kept: number, torn: unknown[]) =>
       quietPlan(kept, {
         moving_line: 5,
@@ -974,11 +987,11 @@ describe('CombineLinesDialog', () => {
       candidate: candidate({
         join_kind: 'closure',
         plan_keeping_a: shift(2, [
-          tornTie('merge', [5, 2], [9, 0], 'zero_datum'),
-          tornTie('snapped_closure', [9, 1], [5, 1], 'zero_datum'),
+          tornTie('merge', [5, 2], [9, 0], 'zero_datum', [9, 0]),
+          tornTie('snapped_closure', [9, 1], [5, 1], 'zero_datum', [9, 1]),
         ]),
         // The snap alone torn for the datum.
-        plan_keeping_b: shift(5, [tornTie('snapped_closure', [9, 1], [5, 1], 'zero_datum')]),
+        plan_keeping_b: shift(5, [tornTie('snapped_closure', [9, 1], [5, 1], 'zero_datum', [9, 1])]),
       }),
     };
     render(<CombineLinesDialog />);
@@ -1010,7 +1023,7 @@ describe('CombineLinesDialog', () => {
           moved_lines: [5],
           shift_m: 11.5,
           torn_ties: [
-            tornTie('snapped_closure', [5, 1], [9, 1], 'zero_datum'),
+            tornTie('snapped_closure', [5, 1], [9, 1], 'zero_datum', [9, 1]),
             tornTie('snapped_closure', [5, 0], [7, 1], 'loop'),
           ],
         }),
@@ -1240,6 +1253,85 @@ describe('CombineLinesDialog', () => {
       'Side is merged at Main-B / 0 and moves 0.0006m with the joined station, so it stays merged to it.'
     );
     expect(screen.getByTestId('combine-note-torn')).toBeInTheDocument();
+  });
+
+  it('names the datum-held line, not a branch moving with the joined station, for a zero-datum snap', () => {
+    lines = [
+      ...creditedLines(),
+      { id: 7, name: 'Branch-T', color: '#f59e0b', direction: 'in', shots: shots(1) },
+      { id: 9, name: 'Datum-D', color: '#ef4444', direction: 'in', shots: shots(2) },
+    ];
+    dialogData = {
+      candidate: candidate({
+        join_kind: 'closure',
+        branches: [7],
+        plan_keeping_a: quietPlan(2, {
+          moving_line: 5,
+          moved_lines: [5],
+          shift_m: 2.0,
+          join_offset_change_m: 0.5,
+          moved_with_joined_station: { station: { line_id: 5, station_index: 0 }, lines: [7], shift_m: 2.5 },
+          torn_ties: [
+            tornTie('merge', [5, 1], [9, 0], 'zero_datum', [9, 0]),
+            tornTie('snapped_closure', [7, 1], [9, 2], 'zero_datum', [9, 2]),
+          ],
+        }),
+        // Keeping Main-B also supplies `held` directly; a tie without `held`
+        // omits the datum-held sentence instead of guessing a moving branch.
+        plan_keeping_b: quietPlan(5, {
+          moving_line: 5,
+          kept_moves_because: 'zero_datum',
+          moved_lines: [5],
+          shift_m: 2.0,
+          join_offset_change_m: 0.5,
+          moved_with_joined_station: { station: { line_id: 5, station_index: 0 }, lines: [7], shift_m: 2.5 },
+          torn_ties: [
+            tornTie('snapped_closure', [7, 1], [9, 2], 'zero_datum', [9, 2]),
+            tornTie('merge', [5, 1], [9, 0], 'zero_datum'),
+          ],
+        }),
+      }),
+    };
+    render(<CombineLinesDialog />);
+    expect(spoken('combine-note-joined-moves')).toHaveTextContent(
+      'Branch-T is merged at Main-B / 0 and moves 2.50m with the joined station, so it stays merged to it.'
+    );
+    expect(screen.getAllByTestId(/^combine-torn-tie-/).map(tieText)).toEqual([
+      'The merge of [line Main-B] [station 1] and [line Datum-D] [station 0] . [line Datum-D] is held by a zero datum and stays where it is.',
+      'The snapped closure between [line Branch-T] [station 1] and [line Datum-D] [station 2] . [line Datum-D] is held by a zero datum and stays where it is.',
+    ]);
+    fireEvent.click(screen.getByTestId('combine-swap-kept'));
+    expect(screen.getAllByTestId(/^combine-torn-tie-/).map(tieText)).toEqual([
+      'The snapped closure between [line Branch-T] [station 1] and [line Datum-D] [station 2] . [line Datum-D] is held by a zero datum and stays where it is.',
+      'The merge of [line Main-B] [station 1] and [line Datum-D] [station 0]',
+    ]);
+  });
+
+  it('uses tie.held directly even when neither endpoint appears in moved_lines or moved_with_joined_station', () => {
+    // When a branch merged at the hand-moved join ends up with zero net shift,
+    // it appears in neither movement list; `tie.held` still identifies Datum-D.
+    lines = [
+      ...creditedLines(),
+      { id: 7, name: 'Branch-T', color: '#f59e0b', direction: 'in', shots: shots(1) },
+      { id: 9, name: 'Datum-D', color: '#ef4444', direction: 'in', shots: shots(2) },
+    ];
+    dialogData = {
+      candidate: candidate({
+        join_kind: 'closure',
+        branches: [7],
+        plan_keeping_a: quietPlan(2, {
+          moving_line: 5,
+          moved_lines: [5],
+          shift_m: 2.0,
+          join_offset_change_m: 2.0,
+          torn_ties: [tornTie('snapped_closure', [7, 1], [9, 2], 'zero_datum', [9, 2])],
+        }),
+      }),
+    };
+    render(<CombineLinesDialog />);
+    expect(screen.getAllByTestId(/^combine-torn-tie-/).map(tieText)).toEqual([
+      'The snapped closure between [line Branch-T] [station 1] and [line Datum-D] [station 2] . [line Datum-D] is held by a zero datum and stays where it is.',
+    ]);
   });
 
   it('folds everything informational under Details, closed until opened', () => {

@@ -224,17 +224,7 @@ fn a_snap_into_a_part_a_zero_datum_holds_tears_for_the_datum() {
     let mut torn: Vec<_> = plan
         .torn_ties
         .iter()
-        .map(|t| {
-            // The end the dialog names as held: the one that does not move.
-            let held = (t.reason == TornTieReason::ZeroDatum)
-                .then(|| {
-                    [t.station_a, t.station_b]
-                        .into_iter()
-                        .find(|at| !plan.moved_lines.contains(&at.line_id))
-                })
-                .flatten();
-            (t.kind, t.reason, held)
-        })
+        .map(|t| (t.kind, t.reason, t.held))
         .collect();
     torn.sort_by_key(|(kind, ..)| *kind == TornTieKind::SnappedClosure);
     assert_eq!(
@@ -291,9 +281,137 @@ fn a_snap_into_a_part_a_zero_datum_holds_tears_for_the_datum() {
     save_close_reopen(state, &opened.path);
     let reopened = project(state);
     assert_eq!(reopened.closures, saved.closures);
-    let (was, now) = (positions(&saved), positions(&reopened));
-    assert_eq!(was.len(), now.len());
-    for ((at, p), (_, q)) in was.into_iter().zip(now) {
-        assert!(apart(p, q) < 1e-9, "the reopen moved {at:?}");
+    let was: std::collections::BTreeMap<_, _> = positions(&saved).into_iter().collect();
+    let now: std::collections::BTreeMap<_, _> = positions(&reopened).into_iter().collect();
+    assert_eq!(
+        was.keys().collect::<Vec<_>>(),
+        now.keys().collect::<Vec<_>>(),
+        "the same slots"
+    );
+    for (at, p) in &was {
+        assert!(apart(*p, now[at]) < 1e-9, "the reopen moved {at:?}");
+    }
+}
+
+/// A branch merged at a hand-moved join station moves with the joined station
+/// rather than with `moved_lines`. When a snapped closure connects that branch
+/// (stored as `station_a`) to a zero-datum-held line (`station_b`), the wire
+/// `TornTie::held` must name the datum-held line, never the moving branch.
+#[test]
+fn a_snap_from_a_branch_moving_with_the_joined_station_names_the_datum_held_end() {
+    let mut p = empty("HandMovedJoinDatumSnap");
+    let k = line_at(&mut p, "Main-A", [0.0, 0.0], vec![shot(90.0, 10.0)]);
+    // Main-B's start s3 is shown at (12.5, 0) with hand move (+0.5, 0), so its
+    // chain position is (12, 0) and Main-B shifts by (-2, 0) while Branch-T
+    // moves with the joined station by (-2.5, 0).
+    let o = line_at(&mut p, "Main-B", [12.5, 0.0], vec![shot(90.0, 12.5)]);
+    let s3 = st(&p, o, 0);
+    p.line_mut(o)
+        .unwrap()
+        .hand_moves
+        .insert(s3, [0.5, 0.0, 0.0]);
+    let t = line_from(&mut p, "Branch-T", s3, vec![shot(0.0, 5.0)]);
+    let s4 = st(&p, o, 1);
+    let d = line_from(
+        &mut p,
+        "Datum-D",
+        s4,
+        vec![shot(0.0, 5.0), shot(270.0, 12.0)],
+    );
+    let (s1, s6) = (st(&p, k, 0), st(&p, d, 1));
+    hold(&mut p, s1, gps(20.0, -87.0));
+    let d_pos = raw(&p, s6);
+    let (lat, lon) =
+        crate::models::geo::local_to_gps(d_pos[0], d_pos[1], &gps(20.0, -87.0)).unwrap();
+    hold(&mut p, s6, gps(lat, lon));
+    close(&mut p, slot(k, 1), slot(o, 0), ClosureStrategy::Batch);
+    // Put Branch-T as station_a so any fallback that misses
+    // `moved_with_joined_station` picks Branch-T instead of Datum-D.
+    let snap = close(&mut p, slot(t, 1), slot(d, 2), ClosureStrategy::Move);
+    assert_eq!(p.closure_alignment(&p.raw_positions()), [false, true]);
+
+    let opened = open(&p);
+    let state = &opened.state;
+    let candidate = state.combine_candidate_for_lines(k, o).unwrap().unwrap();
+    let plan = &candidate.plan_keeping_a;
+    assert_eq!(plan.moving_line, Some(o));
+    assert_eq!(plan.moved_lines, vec![o]);
+    assert!(
+        plan.moved_with_joined_station.is_some(),
+        "Branch-T moves with the joined station"
+    );
+    let joined = plan.moved_with_joined_station.as_ref().unwrap();
+    assert_eq!(joined.lines, vec![t]);
+    assert!((joined.shift_m - 2.5).abs() < 1e-6, "{joined:?}");
+
+    let mut torn: Vec<_> = plan
+        .torn_ties
+        .iter()
+        .map(|tie| (tie.kind, tie.reason, tie.station_a, tie.station_b, tie.held))
+        .collect();
+    torn.sort_by_key(|(kind, ..)| *kind == TornTieKind::SnappedClosure);
+    assert_eq!(
+        torn,
+        [
+            (
+                TornTieKind::Merge,
+                TornTieReason::ZeroDatum,
+                slot(o, 1),
+                slot(d, 0),
+                Some(slot(d, 0)),
+            ),
+            (
+                TornTieKind::SnappedClosure,
+                TornTieReason::ZeroDatum,
+                slot(t, 1),
+                slot(d, 2),
+                Some(slot(d, 2)),
+            ),
+        ]
+    );
+
+    let before = snapshot(state);
+    let result = state.execute_combine_lines(
+        k,
+        o,
+        CombineLinesOptions {
+            name: "Main-A".to_string(),
+            color: "#3b82f6".to_string(),
+            swap_lr: true,
+            comment_pick: CombinePick::Kept,
+            name_pick: CombinePick::Kept,
+            join: Some(CombineJoinEnds {
+                kept: LineEnd::End,
+                other: LineEnd::Start,
+            }),
+        },
+    );
+    assert!(result.success, "{:?}", result.error);
+    let combined = project(state);
+    let torn_snap = combined.closures.iter().find(|c| c.id == snap).unwrap();
+    assert_eq!(torn_snap.strategy, ClosureStrategy::Batch);
+    assert!(
+        combined
+            .closure_alignment(&combined.raw_positions())
+            .iter()
+            .all(|a| !a),
+        "no snap is left"
+    );
+    let after = snapshot(state);
+    assert_undo_redo_exact(state, &before, &after, "hand-moved join datum snap");
+
+    let saved = project(state);
+    save_close_reopen(state, &opened.path);
+    let reopened = project(state);
+    assert_eq!(reopened.closures, saved.closures);
+    let was: std::collections::BTreeMap<_, _> = positions(&saved).into_iter().collect();
+    let now: std::collections::BTreeMap<_, _> = positions(&reopened).into_iter().collect();
+    assert_eq!(
+        was.keys().collect::<Vec<_>>(),
+        now.keys().collect::<Vec<_>>(),
+        "the same slots"
+    );
+    for (at, p) in &was {
+        assert!(apart(*p, now[at]) < 1e-9, "the reopen moved {at:?}");
     }
 }

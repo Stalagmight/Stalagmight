@@ -194,10 +194,7 @@ export function CombinePlanNotes({
             <ul className="list-[circle] pl-5 mt-1 space-y-0.5">
               {plan.torn_ties.map((tie) => {
                 const id = tieId(tie.station_a, tie.station_b);
-                // The datum side is the end that does not move with the moving line.
-                const datumEnd = [tie.station_a, tie.station_b].find(
-                  (s) => !plan.moved_lines.includes(s.line_id)
-                );
+                const datumEnd = tie.held;
                 return (
                   <li key={id} data-testid={`combine-torn-tie-${id}`}>
                     <Trans
