@@ -131,9 +131,22 @@ fn runtime() -> Result<&'static tokio::runtime::Runtime, SpeleoDbError> {
         .map_err(|_| SpeleoDbError::Io("could not initialize the SpeleoDB runtime".into()))
 }
 
+tokio::task_local! {
+    /// The server the running call talks to, for [`note_reply_headers`].
+    static CALL_ENDPOINT: String;
+}
+
+/// Note the formats a reply lists (`formats`) for the server of the running
+/// call. Only replies the SDK hands back whole carry their headers here:
+/// speleodb-api 0.9 drops the headers of a reply it decodes.
+fn note_reply_headers(headers: &reqwest::header::HeaderMap) {
+    let _ = CALL_ENDPOINT.try_with(|endpoint| super::formats::note_reply(endpoint, headers));
+}
+
 struct SdkClient {
     http: HttpClient,
     settings: Settings,
+    endpoint: String,
 }
 impl SdkClient {
     fn new(
@@ -165,7 +178,11 @@ impl SdkClient {
         if let Some(token) = token {
             http = http.with_api_key(token);
         }
-        Ok(Self { http, settings })
+        Ok(Self {
+            http,
+            settings,
+            endpoint: base.to_owned(),
+        })
     }
 
     fn call<T, F, Fut>(
@@ -178,7 +195,7 @@ impl SdkClient {
         F: FnMut() -> Fut,
         Fut: Future<Output = Result<T, SpeleoDbError>>,
     {
-        runtime()?.block_on(async {
+        runtime()?.block_on(CALL_ENDPOINT.scope(self.endpoint.clone(), async {
             let retries = if retry_safe { self.settings.retries } else { 0 };
             for attempt in 0..=retries {
                 if attempt > 0 {
@@ -211,7 +228,7 @@ impl SdkClient {
                 }
             }
             unreachable_result()
-        })
+        }))
     }
 
     fn download(&self, id: &str, revision: Option<&str>) -> Result<NativeFile, SpeleoDbError> {
@@ -559,6 +576,9 @@ fn bounded(text: &str) -> String {
     }
 }
 fn api_error<E: std::fmt::Debug>(error: ApiOpError<E>) -> SpeleoDbError {
+    if let ApiOpError::Api(reply) = &error {
+        note_reply_headers(&reply.headers);
+    }
     match error {
         ApiOpError::Api(error) if (200..300).contains(&error.status) => {
             SpeleoDbError::Parse(contract_mismatch(error.parse_error))
@@ -636,6 +656,7 @@ fn sdk_reply<T: serde::de::DeserializeOwned, E: std::fmt::Debug>(
                     .as_deref()
                     .is_some_and(|e| e.starts_with("failed to deserialize 2xx response body")) =>
         {
+            note_reply_headers(&error.headers);
             let reply = match commit_dates::decode_reply(&error.raw_body) {
                 Some(Ok(reply)) => reply,
                 Some(Err(detail)) => {
