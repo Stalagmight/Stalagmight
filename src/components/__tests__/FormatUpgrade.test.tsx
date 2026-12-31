@@ -35,7 +35,7 @@ const closeDialog = vi.fn();
 const openDialog = vi.fn();
 
 beforeEach(() => {
-  accept.mockReset().mockResolvedValue('/data/backups/cave.pre-v2.stalx');
+  accept.mockReset().mockResolvedValue(true);
   closeDialog.mockReset();
   openDialog.mockReset();
   opener.revealItemInDir.mockReset().mockResolvedValue(undefined);
@@ -59,6 +59,12 @@ describe('FormatUpgradeDialog', () => {
     await userEvent.click(screen.getByTestId('format-upgrade-accept'));
 
     expect(accept).toHaveBeenCalledWith(false);
+  });
+
+  it('gives the dialog slot back when there is nothing left to ask', () => {
+    useProjectStore.setState({ formatUpgrade: null });
+    render(<FormatUpgradeDialog />);
+
     expect(closeDialog).toHaveBeenCalled();
   });
 

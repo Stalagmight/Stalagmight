@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useUIStore } from '../../store/uiStore';
 import { useProjectStore } from '../../store/projectStore';
@@ -15,7 +15,8 @@ import { DialogWrapper } from './DialogWrapper';
  * offers Upgrade or Keep read-only; one the conversion could not fully
  * explain says what differs and offers "Upgrade anyway"; one linked to
  * SpeleoDB before the server accepts the new format only says why it waits.
- * Upgrade keeps the original first, so the prompt names where.
+ * Upgrade keeps the original first, so the prompt names where, then saves the
+ * project in the new format; the store closes the prompt once it is accepted.
  */
 export default function FormatUpgradeDialog() {
   const { t } = useTranslation();
@@ -27,6 +28,12 @@ export default function FormatUpgradeDialog() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Nothing left to ask (accepted, or the project closed or switched): never
+  // leave the dialog slot held by a prompt that renders nothing.
+  useEffect(() => {
+    if (upgrade === null && useUIStore.getState().activeDialog === FORMAT_UPGRADE_DIALOG) closeDialog();
+  }, [upgrade, closeDialog]);
+
   if (upgrade === null) return null;
   const waits = !upgrade.can_upgrade;
   const mismatch = upgrade.mismatch;
@@ -37,7 +44,6 @@ export default function FormatUpgradeDialog() {
     try {
       await acceptFormatUpgrade(mismatch !== null);
       trackDialogComplete(FORMAT_UPGRADE_DIALOG);
-      closeDialog();
     } catch (e) {
       setError(t('dialogs.formatUpgrade.failed', { error: getErrorMessage(e, '') }));
     } finally {

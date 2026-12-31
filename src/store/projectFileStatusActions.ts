@@ -7,7 +7,10 @@ import type { ConversionSource } from '../types/ipc/ConversionSource';
 import type { FormatUpgradeView } from '../types/ipc/FormatUpgradeView';
 import type { ReadOnlyReasonView } from '../types/ipc/ReadOnlyReasonView';
 import type { AcceptedFormatUpgrade } from '../types/ipc/AcceptedFormatUpgrade';
-import { setReadOnlyFileAwaitingUpgrade } from '../utils/readOnlyFileKind';
+import { registerReadOnlyFileAwaitingUpgrade } from '../utils/readOnlyFileKind';
+import { projectIdentityKey } from '../utils/projectIdentity';
+import { surfaceSaveFailure } from '../utils/saveFeedback';
+import { finishSave } from './projectSaveActions';
 import { useUIStore } from './uiStore';
 import i18n from '../i18n';
 import { TOAST_KEYS } from '../utils/toastKeys';
@@ -81,14 +84,17 @@ export interface ProjectFileStatusActions {
    *  whether it is still a 0.6.0 file (peeks), and the conversion notice
    *  (taken once). */
   checkFileStatus: () => Promise<void>;
-  /** Read the read-only reason again (the upgrade banner, while SpeleoDB has
-   *  not said it accepts the new format). */
+  /** Read the read-only reason again after the backend asks the linked
+   *  SpeleoDB server whether it accepts the new format (on open and from the
+   *  upgrade banner, while the project waits for that). When the answer lets
+   *  the upgrade through, the prompt opens again. */
   refreshReadOnlyReason: () => Promise<void>;
   /** Accept the open older-format project's upgrade: the backend keeps the
-   *  original and makes it editable. Resolves with the kept path (null when
-   *  the original's unfinished changes cannot be folded in, so its own save
-   *  refuses to replace it); rejects with the backend's refusal. */
-  acceptFormatUpgrade: (acknowledgeMismatch: boolean) => Promise<string | null>;
+   *  original, makes the project editable and saves it in the new format.
+   *  Resolves with whether that save succeeded (its failure is surfaced as
+   *  any save's is, and the project stays editable on the old file); rejects
+   *  with the backend's refusal. */
+  acceptFormatUpgrade: (acknowledgeMismatch: boolean) => Promise<boolean>;
   /** Hide the banner that names the kept original. */
   dismissFormatUpgradeKept: () => void;
   /** Hide the conversion notice for the open project. */
@@ -96,7 +102,8 @@ export interface ProjectFileStatusActions {
   /** A save converted the open project from a 0.6.0 file
    *  (`CommandResult.legacy_converted`, demo issue I-5): the banner, when it
    *  shows, now says it was saved; with none showing, a toast says so (one
-   *  event, one surface: docs/notifications.md). */
+   *  event, one surface: docs/notifications.md). The upgrade's kept banner
+   *  says it for the save an accepted upgrade runs. */
   noteLegacyConverted: (file: ConversionFile, from?: ConversionSource) => void;
 }
 
@@ -118,15 +125,21 @@ export const FORMAT_UPGRADE_DIALOG = 'format-upgrade';
 
 /** The store fields a read-only reason sets. */
 function readOnlyFields(view: ReadOnlyReasonView | null | undefined) {
-  const formatUpgrade = view?.awaiting_upgrade ?? null;
-  setReadOnlyFileAwaitingUpgrade(formatUpgrade !== null);
-  return { fileReadOnlyReason: view?.text ?? null, formatUpgrade };
+  return { fileReadOnlyReason: view?.text ?? null, formatUpgrade: view?.awaiting_upgrade ?? null };
+}
+
+/** Whether `view` waits for SpeleoDB to accept the new format. */
+function waitsForSpeleoDb(view: FormatUpgradeView | null | undefined): boolean {
+  return view?.held_by_speleodb === true && !view.can_upgrade;
 }
 
 export function createProjectFileStatusActions(
   set: StoreApi<ProjectStore>['setState'],
   get: StoreApi<ProjectStore>['getState'],
 ): ProjectFileStatusActions {
+  registerReadOnlyFileAwaitingUpgrade(() => get().formatUpgrade !== null);
+  /** The open project's identity, for dropping a reply after a switch. */
+  const identity = () => `${projectIdentityKey(get().project)}|${get().projectOpenGeneration}`;
   return {
     checkFileStatus: async () => {
       // Correlated with the project open when the check STARTED, exactly as
@@ -158,6 +171,11 @@ export function createProjectFileStatusActions(
           if (fields.formatUpgrade !== null && !asked && ui.activeDialog === null) {
             ui.openDialog(FORMAT_UPGRADE_DIALOG);
           }
+          // Ask the linked server now rather than at the banner's first
+          // re-check.
+          if (waitsForSpeleoDb(fields.formatUpgrade)) {
+            get().refreshReadOnlyReason().catch((e: unknown) => console.error('Failed to check the upgrade:', e));
+          }
         }
       } catch (e) {
         console.error('Failed to read the project read-only reason:', e);
@@ -183,31 +201,51 @@ export function createProjectFileStatusActions(
     },
 
     refreshReadOnlyReason: async () => {
-      const pathAtStart = get().project?.file_path ?? null;
-      const readOnly = await invokeIpc<ReadOnlyReasonView | null>('project_read_only_reason', undefined, {
+      const atStart = identity();
+      const readOnly = await invokeIpc<ReadOnlyReasonView | null>('check_format_upgrade', undefined, {
         purpose: 'learn whether SpeleoDB now accepts the upgrade of the open older-format project',
       });
-      if ((get().project?.file_path ?? null) === pathAtStart) set(readOnlyFields(readOnly));
+      if (identity() !== atStart) return;
+      const waited = waitsForSpeleoDb(get().formatUpgrade);
+      const fields = readOnlyFields(readOnly);
+      set(fields);
+      // SpeleoDB now accepts it: ask again, as the open did.
+      const ui = useUIStore.getState();
+      if (waited && fields.formatUpgrade?.can_upgrade === true && ui.activeDialog === null) {
+        ui.openDialog(FORMAT_UPGRADE_DIALOG);
+      }
     },
 
     acceptFormatUpgrade: async (acknowledgeMismatch) => {
+      const issued = get();
+      const atStart = identity();
       const accepted = await invokeIpc<AcceptedFormatUpgrade>(
         'accept_format_upgrade',
         { acknowledgeMismatch },
-        { purpose: 'upgrade an older-format project the user chose to upgrade' },
+        { purpose: 'upgrade an older-format project the user chose to upgrade, and save it in the new format' },
       );
-      setReadOnlyFileAwaitingUpgrade(false);
+      if (identity() !== atStart) return false;
       const notice = get().conversionNotice;
       set({
         fileReadOnlyReason: null,
         formatUpgrade: null,
-        formatUpgradeKept: accepted.kept_path,
-        conversionUnsaved: accepted.conversion_unsaved,
-        // Shown while read-only, the notice said nothing would be saved; now
-        // the next save writes the new format.
+        // The kept banner says the file was upgraded and where the original
+        // is, so it is set before the save's result says so too; never for
+        // a save that failed.
+        formatUpgradeKept: accepted.saved.success ? accepted.kept_path : null,
+        // Shown while read-only, the notice said nothing would be saved; a
+        // failed save leaves that to the next one.
         ...(notice?.file === 'read_only' ? { conversionNotice: { ...notice, file: 'not_yet_saved' as const } } : {}),
       });
-      return accepted.kept_path;
+      // The prompt has done its part; closed first, so a save failure's
+      // dialog is not the one a later close takes down.
+      const ui = useUIStore.getState();
+      if (ui.activeDialog === FORMAT_UPGRADE_DIALOG) ui.closeDialog();
+      // As `saveProject`: its result handling, with a permission denial's
+      // guidance dialog; the other failures as a manual save's caller shows them.
+      const saved = await finishSave(set, get, issued, accepted.saved, false);
+      if (!saved.success && identity() === atStart) surfaceSaveFailure(saved.error, ui.openDialog);
+      return saved.success;
     },
 
     dismissFormatUpgradeKept: () => set({ formatUpgradeKept: null }),
@@ -217,17 +255,18 @@ export function createProjectFileStatusActions(
     noteLegacyConverted: (file, from) => {
       // Either way the open project now lives in a version 2 file.
       set({ legacyFileOnDisk: false });
-      // An earlier 0.6 file's own build cannot open what this save wrote: the
-      // toast says so even when the banner follows the save.
-      const earlier = from === 'earlier_version_2' && file === 'saved';
+      // The banner, when it shows, says it (also that an earlier 0.6 build
+      // cannot open the file now); otherwise one toast does.
       const notice = get().conversionNotice;
-      if (notice !== null) set({ conversionNotice: { ...notice, file } });
-      if (earlier) {
-        useUIStore.getState().showToast(i18n.t('saveNotices.earlierVersion2Upgraded'), TOAST_KEYS.LEGACY_CONVERTED, 'success');
+      if (notice !== null) {
+        set({ conversionNotice: { ...notice, file } });
         return;
       }
-      if (notice !== null) return;
-      const key = file === 'saved_as_new_file' ? 'saveNotices.legacyConvertedNewFile' : 'saveNotices.legacyConverted';
+      if (get().formatUpgradeKept !== null) return;
+      const earlier = from === 'earlier_version_2' && file === 'saved';
+      const key = earlier
+        ? 'saveNotices.earlierVersion2Upgraded'
+        : file === 'saved_as_new_file' ? 'saveNotices.legacyConvertedNewFile' : 'saveNotices.legacyConverted';
       useUIStore.getState().showToast(i18n.t(key), TOAST_KEYS.LEGACY_CONVERTED, 'success');
     },
   };

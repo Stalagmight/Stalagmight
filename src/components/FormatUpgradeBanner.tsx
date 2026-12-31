@@ -13,9 +13,10 @@ export const SPELEODB_RECHECK_MS = 30_000;
  * The banner of an older-format project (docs/plans/2026-12-30_upgrade-gate.md).
  * While it is read-only, it says so and keeps an Upgrade button, since "Keep
  * read-only" is not remembered; a project linked to SpeleoDB says why it waits
- * and re-reads the reason now and then, since any reply from the server may
- * say it now accepts the new format. Once upgraded, it names the kept original
- * with a Show button until dismissed.
+ * and asks again every {@link SPELEODB_RECHECK_MS} (the backend asks the
+ * server, when signed in to it); once the server accepts the new format the
+ * prompt opens again and the banner offers Upgrade. Once upgraded and saved,
+ * it names the kept original with a Show button until dismissed.
  */
 export function FormatUpgradeBanner() {
   const { t } = useTranslation();
