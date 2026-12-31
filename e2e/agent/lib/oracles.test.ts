@@ -26,6 +26,7 @@ describe('isLeftoverTempName', () => {
     'cave.stalx-wal.set-aside',
     'cave.stalx-shm.set-aside',
     'snapshot.stalx.vacuum.tmp',
+    '.survey.tml.345b589ef59c4088b145704ac9c151c8.stalagmight-export.tmp',
   ])('detects an interrupted operation at %s', (name) => {
     expect(isLeftoverTempName(name)).toBe(true);
   });

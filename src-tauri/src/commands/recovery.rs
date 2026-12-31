@@ -137,6 +137,24 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn newer_backup_refusal_sanitizes_its_filename() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = project_file(dir.path(), "cave\n\"\u{202e}.stalx", SCHEMA_VERSION);
+        let backup = project_file(
+            dir.path(),
+            "cave\n\"\u{202e}.stalx.backup",
+            SCHEMA_VERSION + 1,
+        );
+        let error = restore_from_backup(project, backup).unwrap_err();
+        assert!(
+            error.contains("\"cave.stalx.backup\" was saved by a newer version"),
+            "{error}"
+        );
+        assert!(!error.contains(['\n', '\u{202e}']));
+    }
+
     /// [#649] The roles swapped: a backup a newer Stalagmight saved is not put
     /// over a project this build can open, and the refusal names the backup.
     #[test]

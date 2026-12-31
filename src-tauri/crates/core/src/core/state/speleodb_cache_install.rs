@@ -64,10 +64,7 @@ pub(super) fn stage_download(
     // no SQLite database at all, and the remedy the user needs is the update.
     Database::check_not_newer_at(&staged).map_err(|newer| {
         SpeleoDbError::NewerSchema(crate::persistence::NewerSchema {
-            file: dest
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or_default(),
+            file: crate::persistence::display_file_name(dest),
             ..newer
         })
     })?;
@@ -106,6 +103,8 @@ impl AppState {
             self.guard_local_edits(project_id, dest)?;
         }
         let staged = stage_download(source, dest, undo, sync_staged_file)?;
+        #[cfg(test)]
+        super::project_io::before_replace::run(dest);
         let _lock_ops = self.speleodb_lock_ops_guard();
         let mut project = self
             .project
@@ -127,11 +126,14 @@ impl AppState {
                 .database
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let link = database
+            let mut link = database
                 .as_ref()
                 .ok_or_else(|| SpeleoDbError::Io("open cache has no database".into()))?
                 .load_speleo_link()
                 .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+            if let (Some(link), Some(at)) = (&mut link, self.disconnected_edit_at()) {
+                super::speleodb_session::apply_pending_edit(link, &at);
+            }
             if link.as_ref().is_none_or(|link| link.has_unpushed_edits) {
                 return Err(SpeleoDbError::WouldDiscardLocalEdits {
                     project_id: project_id.into(),

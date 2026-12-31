@@ -127,6 +127,7 @@ impl AppState {
             .filter(|bound| {
                 current.is_none_or(|link| {
                     link.project_id != bound.project_id
+                        || link.base_commit_sha != bound.base_commit_sha
                         || normalize_endpoint(&link.endpoint) != normalize_endpoint(&bound.endpoint)
                 })
             })

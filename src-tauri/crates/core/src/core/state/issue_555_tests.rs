@@ -369,8 +369,5 @@ fn a_merge_past_the_id_space_is_refused_and_writes_no_output() {
         !output_path.exists(),
         "a refused merge must leave no output file"
     );
-    assert!(
-        !output_path.with_extension("stalx.tmp").exists(),
-        "nor a temp file"
-    );
+    crate::test_helpers::assert_no_save_staging(&output_path);
 }

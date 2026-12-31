@@ -62,10 +62,15 @@ export function newOracleState(): OracleState {
 /**
  * A crash can strand a staged save, a private SQLite probe directory or
  * a parked sidecar beside the project. Downloads and snapshot compaction
- * also stage beside the destination. Exports write directly to their target,
- * which exportOracles checks separately.
+ * also stage beside the destination. Exports use write_atomic, which
+ * stages a hidden sibling ending in .stalagmight-export.tmp.
  */
-const LEFTOVER_TEMP_SUFFIXES = ['.stalx.tmp', '.download.tmp', '.vacuum.tmp'] as const;
+const LEFTOVER_TEMP_SUFFIXES = [
+  '.stalx.tmp',
+  '.download.tmp',
+  '.vacuum.tmp',
+  '.stalagmight-export.tmp',
+] as const;
 
 /** Whether a directory entry is a leftover write-staging file. */
 export function isLeftoverTempName(name: string): boolean {

@@ -110,7 +110,7 @@ impl AppState {
                 // A backup a newer Stalagmight saved would put a file this
                 // build cannot open in the project's place (#649).
                 let newer = crate::persistence::NewerSchema {
-                    file: name(backup),
+                    file: crate::persistence::display_file_name(backup),
                     ..newer
                 };
                 format!("Not restored: {newer}")

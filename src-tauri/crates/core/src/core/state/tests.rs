@@ -6516,8 +6516,7 @@ fn test_save_project_failure_does_not_change_existing_file() {
     let project_after = state.get_project_state().unwrap();
     assert_eq!(project_after.file_path, Some(original_path));
 
-    let temp_path = blocked_path.with_extension("stalx.tmp");
-    assert!(!temp_path.exists());
+    crate::test_helpers::assert_no_save_staging(&blocked_path);
 }
 
 // ── #39: macOS lost-folder-access detection ──────────────────────────────
@@ -17008,7 +17007,7 @@ fn test_save_project_adds_stalx_extension() {
 }
 
 #[test]
-fn test_save_project_cleans_up_temp_on_reopen_failure() {
+fn test_save_project_cleans_up_staging_after_reopen() {
     let temp_dir = TempDir::new().unwrap();
     let state = AppState::new().unwrap();
     state.execute(Command::CreateProject {
@@ -17029,12 +17028,7 @@ fn test_save_project_cleans_up_temp_on_reopen_failure() {
     let result = state.save_project(Some(save_path.clone()));
     assert!(result.success);
 
-    // Verify temp file was cleaned up
-    let temp_path = save_path.with_extension("stalx.tmp");
-    assert!(
-        !temp_path.exists(),
-        "temp file should be cleaned up after save"
-    );
+    crate::test_helpers::assert_no_save_staging(&save_path);
 
     // Verify the project file_path was updated
     let project = state.get_project_state().unwrap();
@@ -17072,6 +17066,18 @@ fn test_save_project_atomic_rename_preserves_original_on_temp_failure() {
         direction: None,
         shots: vec![test_shot_data(4.0)],
     });
+
+    let original = std::fs::read(&save_path).unwrap();
+    crate::persistence::inject_into_next_staging(
+        "CREATE TRIGGER fault BEFORE INSERT ON shots BEGIN SELECT RAISE(FAIL, 'injected'); END;",
+    );
+    let failed = state.save_project(None);
+    assert!(failed
+        .error
+        .as_deref()
+        .is_some_and(|e| e.contains("injected")));
+    assert_eq!(std::fs::read(&save_path).unwrap(), original);
+    crate::test_helpers::assert_no_save_staging(&save_path);
 
     // Save again - should succeed and update the file
     let result = state.save_project(Some(save_path.clone()));

@@ -117,6 +117,12 @@ fn probe_destination_dir(dir: &Path) -> DirProbe {
 /// Distinguishes concurrent probes in the same process.
 static PROBE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+pub(super) fn save_exceeds_path_limit(target: &Path) -> bool {
+    use crate::core::loading::over_legacy_path_limit;
+    over_legacy_path_limit(target)
+        || over_legacy_path_limit(&target.with_file_name(".stalagmight-XXXXXX.tmp"))
+}
+
 /// Classify a failed save of `target`.
 ///
 /// Three signals, in order:
@@ -141,7 +147,7 @@ fn classify_save_failure(target: &Path, err: &anyhow::Error) -> SaveFailureKind 
     if !crate::core::loading::mentions_unopenable_database(err) {
         return SaveFailureKind::Other;
     }
-    if cfg!(windows) && crate::core::loading::over_legacy_path_limit(target) {
+    if cfg!(windows) && save_exceeds_path_limit(target) {
         return SaveFailureKind::PathTooLong;
     }
     let Some(dir) = target.parent().filter(|p| !p.as_os_str().is_empty()) else {
@@ -683,6 +689,9 @@ impl AppState {
             );
         }
 
+        let display_generation = self
+            .display_settings_gen
+            .load(std::sync::atomic::Ordering::Relaxed);
         let display_settings = self.load_display_settings().unwrap_or_else(|_| {
             self.display_settings_cache
                 .lock()
@@ -964,7 +973,7 @@ impl AppState {
             speleo_link: speleo_link.as_ref().filter(|_| !copy_only),
             speleo_undo_chain: speleo_undo_chain
                 .as_deref()
-                .filter(|_| disconnected_edit.is_none()),
+                .filter(|_| !self.disconnected_forward_edit()),
             speleo_undo_watermark: speleo_undo_watermark.as_deref(),
             history: !marker_preservation_failed,
         };
@@ -1010,7 +1019,7 @@ impl AppState {
             // place, list the copy, and report it via `unlinked_copy_path` -
             // deliberately NOT `saved_path`, which the frontend treats as "the
             // open project now lives here".
-            if let Err(e) = install_save(temp_path, &save_path) {
+            if let Err(e) = install_save(temp_path, &save_path, allow_cache_slot) {
                 tracing::error!(
                     error = %e,
                     purpose = "write a detached unlinked copy",
@@ -1053,7 +1062,7 @@ impl AppState {
             }
         }
 
-        // Retain the latest BASE and edit timestamp across a failed reopen.
+        // Retain the latest edit timestamp across a failed reopen.
         if let Some(link) = &speleo_link {
             let mut bound = self
                 .bound_speleo_link
@@ -1076,16 +1085,20 @@ impl AppState {
         // only bit Windows. We reopen below - at save_path on success (existing
         // logic), or at the prior path here if the rename fails - so the
         // session keeps a working connection either way.
-        let closed_open_db = self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .is_some();
+        let closed_open_db = match self.close_for_save(display_generation) {
+            Ok(closed) => closed,
+            Err(error) => {
+                return save_failure(
+                    "Failed to preserve changed display settings",
+                    &save_path,
+                    &error,
+                )
+            }
+        };
 
         // Atomically rename temp file to final destination
         // This is safe: if rename fails, original file is untouched
-        if let Err(e) = install_save(temp_path, &save_path) {
+        if let Err(e) = install_save(temp_path, &save_path, allow_cache_slot) {
             // The destination is untouched. If we just closed our live
             // connection, reopen the previously-open project so undo
             // persistence and the other DB-backed actions keep working. If that
@@ -1179,10 +1192,7 @@ impl AppState {
         project.file_path = Some(save_path.clone());
 
         // Publish the reopened handle before a replacement project can take the slot.
-        if let Ok(mut database) = self.database.lock() {
-            *database = Some(db);
-        }
-        self.clear_display_settings_cache();
+        self.reopen_after_save(db, &display_settings);
         drop(proj_guard);
 
         self.invalidate_adjusted_cache();
@@ -1230,7 +1240,7 @@ impl AppState {
 
     /// A disconnected session must verify ownership before a writable open
     /// can run any migration on the file now occupying its path.
-    fn reconnect_to_own_file(&self, project: &Project) -> anyhow::Result<()> {
+    pub(super) fn reconnect_to_own_file(&self, project: &Project) -> anyhow::Result<()> {
         let mut database = self
             .database
             .lock()
@@ -1245,14 +1255,12 @@ impl AppState {
             anyhow::ensure!(!is_cache_slot(own), "the managed SpeleoDB file is missing");
             return Ok(());
         };
-        if self.disconnected_edit_at().is_some() {
-            self.verify_pending_link(
-                probe
-                    .load_speleo_link()
-                    .map_err(unreadable_project)?
-                    .as_ref(),
-            )?;
-        }
+        self.verify_bound_link(
+            probe
+                .load_speleo_link()
+                .map_err(unreadable_project)?
+                .as_ref(),
+        )?;
         drop(probe);
         let db = Database::open_existing(own).map_err(unreadable_project)?;
         if db.load_project_created_at().map_err(unreadable_project)? != project.created_at {
@@ -1264,13 +1272,10 @@ impl AppState {
 
     // A reconnect can leave a handle open across a failed staging attempt.
     // Recheck the binding on retries before committing the pending edit.
-    fn verify_pending_link(
-        &self,
-        current: Option<&crate::models::SpeleoLink>,
-    ) -> anyhow::Result<()> {
+    fn verify_bound_link(&self, current: Option<&crate::models::SpeleoLink>) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.unmatched_bound_link(current).is_none(),
-            "the managed SpeleoDB link changed while disconnected"
+            "the managed SpeleoDB link changed since this project was opened"
         );
         Ok(())
     }
@@ -1286,10 +1291,8 @@ impl AppState {
             return Ok((None, Vec::new()));
         };
         let link = db.load_speleo_link().map_err(unreadable_link)?;
-        if self.disconnected_edit_at().is_some() {
-            self.verify_pending_link(link.as_ref())
-                .map_err(|error| error.to_string())?;
-        }
+        self.verify_bound_link(link.as_ref())
+            .map_err(|error| error.to_string())?;
         Ok((link, read_unknown_tables(db)?))
     }
 
@@ -1653,9 +1656,31 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 
 /// No connection may still be open on the destination. A journal belongs
 /// to the outgoing file, even though SQLite locates it solely by name.
-pub(super) fn install_save(staged: tempfile::TempPath, dest: &Path) -> anyhow::Result<()> {
+pub(super) fn install_save(
+    staged: tempfile::TempPath,
+    dest: &Path,
+    new_only: bool,
+) -> anyhow::Result<()> {
     #[cfg(unix)]
     Database::apply_save_permissions(&staged, dest)?;
+    if new_only {
+        // Even an orphaned journal could be replayed into the new file.
+        for suffix in ["-wal", "-journal", "-shm"] {
+            let path = super::speleodb_sidecars::sidecar_path(dest, suffix);
+            match path.symlink_metadata() {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(_) => anyhow::bail!("the destination already has SQLite sidecars"),
+            }
+        }
+        #[cfg(test)]
+        before_replace::run(dest);
+        staged
+            .persist_noclobber(dest)
+            .map_err(|error| error.error)?;
+        super::speleodb_cache_install::sync_cache_directory(dest);
+        return Ok(());
+    }
     let sidecars = super::speleodb_sidecars::SetAsideSidecars::take(dest)?;
     if let Err(error) = staged.persist(dest) {
         sidecars.restore();
@@ -1790,7 +1815,7 @@ fn verify_before_replace(
             .map_err(unreadable_project)?;
         anyhow::ensure!(
             current == warnings,
-            "the ignored warnings changed while saving"
+            "the ignored warnings changed while saving. Try saving again"
         );
         let current = db.load_speleo_link().map_err(unreadable_project)?;
         anyhow::ensure!(
@@ -1804,15 +1829,19 @@ fn verify_before_replace(
 #[cfg(test)]
 pub(super) mod before_replace {
     use std::{cell::Cell, path::Path};
+    type Hook = Box<dyn FnOnce(&Path)>;
     thread_local! {
-        static NEXT: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+        static NEXT: Cell<Option<Hook>> = const { Cell::new(None) };
     }
-    pub(super) fn run(path: &Path) {
+    pub(in crate::core::state) fn run(path: &Path) {
         if let Some(change) = NEXT.take() {
             change(path);
         }
     }
     pub(in crate::core::state) fn inject(change: fn(&Path)) {
-        NEXT.set(Some(change));
+        inject_once(change);
+    }
+    pub(in crate::core::state) fn inject_once(change: impl FnOnce(&Path) + 'static) {
+        NEXT.set(Some(Box::new(change)));
     }
 }

@@ -72,6 +72,12 @@ fn adjusted_config_hash(ca: &ClosureAdjustmentConfig) -> u64 {
     h.finish()
 }
 
+#[derive(Default)]
+struct DisconnectedEdits {
+    last_edit_at: Option<String>,
+    forward_edit: bool,
+}
+
 /// Application state managed by Tauri
 pub struct AppState {
     /// Current project (if any)
@@ -86,7 +92,7 @@ pub struct AppState {
     /// persist it exactly once (#92 / PR #104).
     pub(super) initial_save_deferred: AtomicBool,
     /// Edits made without a database cannot stamp the link until the next save.
-    disconnected_remote_edit_at: Mutex<Option<String>>,
+    disconnected_edits: Mutex<DisconnectedEdits>,
     /// Whether the open project's shot UUIDs a file held in more than one
     /// section were renamed (`Project::make_shot_uuids_project_unique`), by its
     /// load or by a Repair. Until a save re-keys them, ignored warnings can be
@@ -127,6 +133,7 @@ pub struct AppState {
     pub(super) bound_speleo_link: Mutex<Option<crate::models::SpeleoLink>>,
     /// In-memory display settings cache (used when no DB is open, e.g., new unsaved project)
     pub(super) display_settings_cache: Mutex<HashMap<String, String>>,
+    pub(super) display_settings_gen: AtomicU64,
     /// The SpeleoDB collaborator listings already fetched, per (endpoint,
     /// account, project) - survey-credit suggestions (`speleodb_collaborators`).
     /// A leaf lock.
@@ -273,7 +280,7 @@ impl AppState {
             project: Mutex::new(None),
             database: Mutex::new(None),
             initial_save_deferred: AtomicBool::new(false),
-            disconnected_remote_edit_at: Mutex::new(None),
+            disconnected_edits: Mutex::default(),
             load_renamed_shots: AtomicBool::new(false),
             undo_stack: Mutex::new(UndoStack::new_with_limit(undo_limit)),
             config: Mutex::new(config),
@@ -283,6 +290,7 @@ impl AppState {
             // Nothing open: unmanaged, so editing never waits on a lock (#191).
             bound_speleo_link: Mutex::default(),
             display_settings_cache: Mutex::new(HashMap::new()),
+            display_settings_gen: AtomicU64::new(0),
             speleodb_collaborators: Mutex::new(HashMap::new()),
             command_lock: Mutex::new(()),
             tile_cache: Arc::new(Mutex::new(tile_cache)),
@@ -429,15 +437,21 @@ impl AppState {
     /// mutation (not idempotent) because guardrail-7 compares it to push-start to
     /// decide whether a landed-by-ancestry push may clear the dirty bit.
     pub(super) fn mark_remote_dirty(&self) {
+        self.record_remote_edit(false);
+    }
+
+    fn record_remote_edit(&self, forward: bool) {
         let Ok(db_guard) = self.database.lock() else {
             return;
         };
         let Some(db) = db_guard.as_ref() else {
-            *self
-                .disconnected_remote_edit_at
+            let mut pending = self
+                .disconnected_edits
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(chrono::Utc::now().to_rfc3339());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            pending.last_edit_at = Some(chrono::Utc::now().to_rfc3339());
+            // Walking history cannot undo an earlier forward edit's invalidation.
+            pending.forward_edit |= forward;
             return;
         };
         // One targeted UPDATE: set the dirty bit + refresh last_edit_at (the g7
@@ -457,17 +471,25 @@ impl AppState {
     /// Keep the edit time so a pre-upload save cannot make an earlier edit
     /// appear to have happened after the upload started.
     pub(super) fn disconnected_edit_at(&self) -> Option<String> {
-        self.disconnected_remote_edit_at
+        self.disconnected_edits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .last_edit_at
             .clone()
+    }
+
+    pub(super) fn disconnected_forward_edit(&self) -> bool {
+        self.disconnected_edits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .forward_edit
     }
 
     pub(super) fn clear_disconnected_edits(&self) {
         *self
-            .disconnected_remote_edit_at
+            .disconnected_edits
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = DisconnectedEdits::default();
     }
 
     /// Record a successful forward mutation of the open project.
@@ -476,7 +498,7 @@ impl AppState {
     /// position. Keep the two operations behind one verb so a new direct command path
     /// cannot leave real work classified as disposable chain state.
     pub(super) fn mark_remote_forward_edit(&self) {
-        self.mark_remote_dirty();
+        self.record_remote_edit(true);
         self.speleodb_forget_unwind_position();
     }
 

@@ -187,7 +187,7 @@ impl AppState {
         }
 
         // Atomically rename temp file to final destination
-        if let Err(e) = super::project_io::install_save(temp_path, &output_path) {
+        if let Err(e) = super::project_io::install_save(temp_path, &output_path, true) {
             return save_failure("Failed to finalize save", &output_path, &e);
         }
 

@@ -257,7 +257,7 @@ impl AppState {
             return Ok(DoneResult::NotEditing);
         }
 
-        self.speleodb_guard_older_version_push(&link, accept_older_version)?;
+        self.speleodb_guard_older_version_push(generation, &link, accept_older_version)?;
 
         let (endpoint, token, email) = self.speleodb_active_account().map_err(local_dto)?;
         let insecure_http = self.speleodb_insecure_http();
@@ -386,7 +386,7 @@ impl AppState {
         if !self.edit_enabled() {
             return Ok(PushResult::NotEditing);
         }
-        self.speleodb_guard_older_version_push(&link, accept_older_version)?;
+        self.speleodb_guard_older_version_push(generation, &link, accept_older_version)?;
         if !link.has_unpushed_edits {
             return Ok(PushResult::Pushed {
                 undo_history_omitted: None,
@@ -423,10 +423,23 @@ impl AppState {
 
     fn speleodb_guard_older_version_push(
         &self,
+        generation: u64,
         link: &crate::models::SpeleoLink,
         acknowledged: bool,
     ) -> Result<(), SpeleoErrorDto> {
-        if link.has_unpushed_edits && self.speleodb_unwound_from().is_some() && !acknowledged {
+        if acknowledged || !link.has_unpushed_edits {
+            return Ok(());
+        }
+        // Push can be the first command after a disconnected history step.
+        // Recover the chain pointer before deciding whether to ask for consent.
+        let project = self.speleodb_push_project_guard(generation)?;
+        if self.disconnected_edit_at().is_some() && !self.disconnected_forward_edit() {
+            if let Some(open) = project.as_ref() {
+                self.reconnect_to_own_file(open)
+                    .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
+            }
+        }
+        if self.speleodb_unwound_from().is_some() {
             return Err(local_dto(SpeleoDbError::Io(
                 "uploading an older unwound revision must be confirmed".to_owned(),
             )));
@@ -759,11 +772,14 @@ impl AppState {
                 let _project = self.speleodb_push_project_guard(generation)?;
                 self.speleodb_mutate_link(|l| {
                     l.base_commit_sha = tip.clone();
-                    l.has_unpushed_edits = false;
-                    l.last_edit_at = None;
+                    if let Some(at) = self.disconnected_edit_at() {
+                        super::speleodb_session::apply_pending_edit(l, &at);
+                    } else {
+                        l.has_unpushed_edits = false;
+                        l.last_edit_at = None;
+                    }
                 })
                 .map_err(local_dto)?;
-                self.clear_disconnected_edits();
                 return Ok(landed);
             }
             // A stranger's commit, OR a server inconsistency (non-linear / multi-root
@@ -782,6 +798,33 @@ impl AppState {
             true,
             generation,
         )
+    }
+
+    // The project guard keeps the session fixed until the link write commits.
+    // A failed save can leave a live handle and a newer edit only in memory.
+    fn confirm_upload(
+        &self,
+        push_start: &str,
+        new_base: Option<String>,
+    ) -> Result<(), SpeleoDbError> {
+        let mut captured = false;
+        self.speleodb_mutate_link(|link| {
+            if new_base.is_some() {
+                link.base_commit_sha = new_base;
+            }
+            if let Some(at) = self.disconnected_edit_at() {
+                super::speleodb_session::apply_pending_edit(link, &at);
+            }
+            captured = sync::edits_captured_by_push(link.last_edit_at.as_deref(), Some(push_start));
+            if captured {
+                link.has_unpushed_edits = false;
+                link.last_edit_at = None;
+            }
+        })?;
+        if captured {
+            self.clear_disconnected_edits();
+        }
+        Ok(())
     }
 
     /// Build the upload (VACUUM snapshot with the dirty bit cleared in the copy +
@@ -971,41 +1014,16 @@ impl AppState {
                 );
                 let new_base = pushed.latest_commit.as_ref().map(|c| c.id.clone());
                 let _project = self.speleodb_push_project_guard(generation)?;
-                self.speleodb_mutate_link(|l| {
-                    // NEVER let a successful push move BASE BACKWARD. A None BASE
-                    // over a dirty copy fences straight to Diverged, then walks the
-                    // whole history to the service-account creation root and calls
-                    // that a stranger's commit; the user gets a divergence prompt
-                    // against their own just-landed push. Keeping the previous BASE
-                    // instead costs at most one redundant ancestry recovery on the
-                    // next push, which is exactly what that machinery is for. Mirrors
-                    // the same guard the revision-restore path already applies.
-                    //
-                    // Presence is a sufficient test only because
-                    // the SDK upload response now populates `latest_commit`
-                    // SOLELY from the 200 envelope's authoritative top-level
-                    // `hexsha`. It used to fall back to the response's own
-                    // eventually-consistent `latest_commit`, which is documented (and
-                    // was observed live) still pointing at the PRIOR tip right after
-                    // a push - a stale ancestor that sails through this check and
-                    // moves BASE backward past every intervening commit, which is the
-                    // exact failure the guard is here to prevent.
-                    if new_base.is_some() {
-                        l.base_commit_sha = new_base;
-                    } else {
-                        tracing::warn!(
-                            project_id,
-                            "upload 200 carried no commit sha; keeping the previous BASE \
-                             rather than resetting it to the empty-repo sentinel"
-                        );
-                    }
-                    if sync::edits_captured_by_push(l.last_edit_at.as_deref(), Some(&push_start)) {
-                        self.clear_disconnected_edits();
-                        l.has_unpushed_edits = false;
-                        l.last_edit_at = None;
-                    }
-                })
-                .map_err(local_dto)?;
+                // Only an authoritative commit id may advance BASE. A missing
+                // id leaves ancestry recovery to the next push.
+                if new_base.is_none() {
+                    tracing::warn!(
+                        project_id,
+                        "upload 200 carried no commit sha, keeping the previous BASE"
+                    );
+                }
+                self.confirm_upload(&push_start, new_base)
+                    .map_err(local_dto)?;
                 self.speleodb_clear_undo_after_push(&undo_cutoff);
                 Ok(landed)
             }
@@ -1030,17 +1048,7 @@ impl AppState {
                         server_kind.as_deref(),
                     );
                     let _project = self.speleodb_push_project_guard(generation)?;
-                    self.speleodb_mutate_link(|l| {
-                        if sync::edits_captured_by_push(
-                            l.last_edit_at.as_deref(),
-                            Some(&push_start),
-                        ) {
-                            self.clear_disconnected_edits();
-                            l.has_unpushed_edits = false;
-                            l.last_edit_at = None;
-                        }
-                    })
-                    .map_err(local_dto)?;
+                    self.confirm_upload(&push_start, None).map_err(local_dto)?;
                     self.speleodb_clear_undo_after_push(&undo_cutoff);
                     return Ok(landed);
                 }

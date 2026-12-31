@@ -1628,9 +1628,17 @@ impl AppState {
             .load_speleo_link()
             .map_err(|e| SpeleoDbError::Io(e.to_string()))?
             .ok_or(SpeleoDbError::NoRemoteProject)?;
+        if self.unmatched_bound_link(Some(&link)).is_some() {
+            return Err(SpeleoDbError::SessionMoved);
+        }
         f(&mut link);
         db.save_speleo_link(Some(&link))
             .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+        // A confirmed push can advance BASE without reopening the project.
+        *self
+            .bound_speleo_link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(link);
         Ok(())
     }
 

@@ -161,7 +161,10 @@ fn read_request(stream: &mut std::net::TcpStream) -> String {
 /// the edit gate open and this process's lock claim recorded: an edit session.
 /// The config names the same instance, so a Settings save can change it.
 fn editing_session(dir: &Path, endpoint: &str) -> AppState {
-    let path = dir.join("remote.stalx");
+    editing_session_at(dir.join("remote.stalx"), endpoint)
+}
+
+fn editing_session_at(path: std::path::PathBuf, endpoint: &str) -> AppState {
     let mut db = Database::open(&path).expect("open db");
     db.save_project(&Project::new("Remote".to_owned(), None))
         .expect("save project");
@@ -695,5 +698,95 @@ fn a_reverify_verdict_does_not_outlive_the_gate_it_was_taken_under() {
             "a fresh lock must not be refused by the old verdict: {next:?}"
         );
         assert!(state.edit_enabled());
+    });
+}
+
+#[test]
+fn delayed_upload_confirmation_keeps_a_disconnected_edit_after_a_failed_save() {
+    use super::speleodb_local_state::{cache_path_in, TestCacheRoot};
+    with_isolated_config(|| {
+        for status in [200, 304] {
+            let dir = tempfile::tempdir().expect("cache root");
+            let _cache = TestCacheRoot::set(dir.path());
+            let path = cache_path_in(dir.path(), ID);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("cache slot");
+            let sha = "a".repeat(40);
+            let project = sdk_fixture(&project_held_by(ME));
+            let body = if status == 200 {
+                format!(
+                    r#"{{"project":{project},"hexsha":"{sha}","files":["project.stalx"],"message":"Saved","browser_url":null}}"#
+                )
+            } else {
+                String::new()
+            };
+            let server = ScriptedServer::start(vec![reply(status, &body, true)]);
+            let state = editing_session_at(path.clone(), &server.url);
+            state.mark_remote_dirty();
+            let link = state.speleodb_open_link().expect("link");
+            let config = ConfigHandoff::capture();
+            let at = std::thread::scope(|scope| {
+                let url = &server.url;
+                let upload = scope.spawn(|| {
+                    let _config = config.adopt();
+                    let _cache = TestCacheRoot::set(dir.path());
+                    state
+                        .speleodb_upload(
+                            url,
+                            "tok-1",
+                            true,
+                            &link,
+                            None,
+                            false,
+                            state.speleodb_session_generation(),
+                        )
+                        .expect("response")
+                });
+                let request = server.wait_for_held_request();
+                assert!(request.contains("upload"), "{request}");
+                state.database.lock().expect("db").take();
+                assert!(state.execute(an_edit("Offline")).success);
+                let at = state.disconnected_edit_at().expect("pending edit");
+                crate::persistence::inject_into_next_staging(
+                    "CREATE TRIGGER fault BEFORE INSERT ON sections BEGIN SELECT RAISE(FAIL, 'injected'); END;",
+                );
+                assert!(!state.save_project(None).success);
+                assert!(state.database.lock().expect("db").is_some());
+                server.let_it_answer();
+                let result = upload.join().expect("worker");
+                assert!(
+                    matches!(result, super::speleodb_push::PushOutcome::Confirmed { .. }),
+                    "{result:?}"
+                );
+                at
+            });
+            server.finish();
+            assert_eq!(state.disconnected_edit_at().as_ref(), Some(&at));
+            let stored = Database::open_for_metadata(&path)
+                .expect("database")
+                .load_speleo_link()
+                .expect("link")
+                .expect("row");
+            assert!(stored.has_unpushed_edits);
+            assert_eq!(stored.last_edit_at, Some(at));
+            assert_eq!(
+                stored.base_commit_sha.as_deref(),
+                Some(if status == 200 {
+                    sha.as_str()
+                } else {
+                    "abc123"
+                })
+            );
+            assert!(
+                state.save_project(None).success,
+                "the session follows its own confirmed BASE"
+            );
+            assert!(state.disconnected_edit_at().is_none());
+            assert!(
+                state
+                    .speleodb_open_link()
+                    .expect("after save")
+                    .has_unpushed_edits
+            );
+        }
     });
 }

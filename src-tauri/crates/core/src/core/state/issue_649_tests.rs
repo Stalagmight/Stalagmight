@@ -158,7 +158,7 @@ fn a_merge_with_a_newer_source_writes_nothing() {
         result.error
     );
     assert!(!output.exists(), "no merged file");
-    assert!(!output.with_extension("stalx.tmp").exists(), "no temp file");
+    crate::test_helpers::assert_no_save_staging(&output);
     // `archive_originals` must not have moved either source.
     assert_eq!(bytes(&current), current_before);
     assert_eq!(bytes(&newer), newer_before);

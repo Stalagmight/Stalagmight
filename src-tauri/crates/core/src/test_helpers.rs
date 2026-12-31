@@ -352,6 +352,23 @@ pub fn real_config_resolution() -> RealConfigResolution {
     }
 }
 
+/// # Panics
+/// Panics if the project directory is unreadable or still contains staging files.
+pub fn assert_no_save_staging(project: &Path) {
+    let directory = project.parent().unwrap_or_else(|| Path::new("."));
+    let clean = std::fs::read_dir(directory).and_then(|mut entries| {
+        entries.try_fold(true, |clean, entry| {
+            let name = entry?.file_name();
+            Ok(clean && !name.to_string_lossy().starts_with(".stalagmight-"))
+        })
+    });
+    assert!(
+        matches!(clean, Ok(true)),
+        "unexpected staging file in {}",
+        directory.display()
+    );
+}
+
 #[cfg(test)]
 #[expect(
     clippy::expect_used,

@@ -1837,8 +1837,7 @@ fn test_save_project_fails_when_output_is_directory() {
             let result = project::save_project(state(&app), Some(blocked.clone()), None);
             assert_failure_contains(&result, "Failed to finalize save");
 
-            let temp_path = blocked.with_extension("stalx.tmp");
-            assert!(!temp_path.exists());
+            crate::test_helpers::assert_no_save_staging(&blocked);
 
             let project_state = state(&app).inner().get_project_state().unwrap();
             assert!(project_state.file_path.is_none());

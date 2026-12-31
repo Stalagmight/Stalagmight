@@ -506,10 +506,7 @@ fn a_save_is_refused_when_the_ignore_list_cannot_be_read_at_all() {
         1,
         "the refused save must leave the old rows in place"
     );
-    assert!(
-        !path.with_extension("stalx.tmp").exists(),
-        "a refused save must not leave a temp file behind"
-    );
+    crate::test_helpers::assert_no_save_staging(&path);
 }
 
 /// The probe itself failing is the other structural arm, and it is not
