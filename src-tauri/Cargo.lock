@@ -4640,12 +4640,14 @@ name = "stalagmight"
 version = "0.5.6"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "chrono",
  "directories",
  "http",
  "hyper",
  "image",
  "libc",
+ "minisign-verify",
  "reqwest 0.13.5",
  "rustls",
  "semver",

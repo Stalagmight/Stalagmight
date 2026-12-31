@@ -522,11 +522,29 @@ jobs:
     # Only a tag publishes. A workflow_dispatch rehearsal stops after `build`.
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
+    # The updater key signs the manifests this job publishes, and it lives in
+    # the `release` environment (see the build job), so this job needs the
+    # environment too - and with it a second approval per tag.
+    environment: release
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
+      # Nothing in this job uses git credentials (`gh` reads GITHUB_TOKEN from
+      # each step's env), so none are left on disk next to the signing key.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # `tauri signer sign` (the signer that already signs every bundle) comes
+      # from the locked @tauri-apps/cli. Installed first so the preflight below
+      # can prove the key signs before anything is public. No install scripts:
+      # the signer is the CLI's prebuilt binary and needs none.
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       # Which manifests this tag publishes, and with which version: the same
       # scripts/release-channel.sh the verify job used to pick what the build
       # legs baked, so the two cannot disagree about a tag shape. This job
@@ -615,6 +633,28 @@ jobs:
               echo "No latest-beta.json on the 'updater' release yet; this candidate starts the Beta track."
             fi
           fi
+      # The app trusts a manifest only with a signature that verifies against
+      # its embedded key, so a key that cannot sign, or does not match the
+      # committed pubkey, would fail every check by a verifying install.
+      # Prove both on a probe while nothing is public yet. The key is in this
+      # step's env and the signing step's only.
+      - name: Preflight updater signing key
+        if: >-
+          steps.updater.outputs.on == 'true' &&
+          (steps.channel.outputs.kind == 'final' || steps.channel.outputs.kind == 'candidate')
+        shell: bash
+        env:
+          # `tauri signer sign` reads these names, not the TAURI_SIGNING_*
+          # ones `tauri build` reads. An unset password secret arrives empty,
+          # which is what a key without a password needs.
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          PROBE="$RUNNER_TEMP/signing-probe/probe.json"
+          mkdir -p "$(dirname "$PROBE")"
+          printf 'updater signing preflight for %s\n' "$GITHUB_REF_NAME" > "$PROBE"
+          pnpm tauri signer sign "$PROBE" >/dev/null
+          node scripts/gen-updater-manifest.mjs --verify-signature "$PROBE"
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
           path: release-artifacts
@@ -713,9 +753,6 @@ jobs:
             --notes-file "$RUNNER_TEMP/release-body.md" \
             "${PRERELEASE[@]}" \
             release-artifacts/*
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version-file: .nvmrc
       # Updater manifests (#579, #650): the rolling `updater` GitHub release
       # carries latest-stable.json and latest-beta.json, plus latest-weekly.json
       # as a byte-for-byte mirror of the beta one (the weekly track is retired,
@@ -726,8 +763,13 @@ jobs:
       # candidate vX.Y.Z-rc.N publishes Beta and the mirror; any other tag
       # (the old -rcN shape included) publishes none. See docs/releasing.md
       # (Updater manifests) for the full flow, including how to repoint or
-      # roll one back.
+      # roll one back. Each manifest goes up with its signature,
+      # `<name>.sig`, which the app verifies before trusting the manifest.
+      # Three steps: this one decides and writes the files into
+      # $RUNNER_TEMP/updater-manifests, the next signs them (the only step
+      # besides the preflight that holds the key), the last uploads them.
       - name: Publish updater manifest
+        id: manifests
         shell: bash
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -895,18 +937,51 @@ jobs:
                 ;;
             esac
           fi
-          FILES=()
+          # Each copy keeps its published name, so its signature (made next)
+          # names that file and the app can refuse it under any other name.
+          DIR="$RUNNER_TEMP/updater-manifests"
+          mkdir -p "$DIR"
           for name in "${MANIFESTS[@]}"; do
-            cp "$OUT" "release-artifacts/$name"
-            FILES+=("release-artifacts/$name")
+            cp "$OUT" "$DIR/$name"
           done
-          if [ "${#FILES[@]}" -gt 0 ]; then
-            gh release upload updater "${FILES[@]}" --clobber
-            echo "Published ${MANIFESTS[*]} to the 'updater' release ($CHANNEL_KIND, manifest version $CHANNEL_MANIFEST_VERSION)."
+          if [ "${#MANIFESTS[@]}" -gt 0 ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
           else
             echo "No updater manifest written for $TAG: no track it could publish to would move forward."
           fi
+          echo "names=${MANIFESTS[*]}" >> "$GITHUB_OUTPUT"
           if [ "${#UNREADABLE[@]}" -gt 0 ]; then
-            echo "::error::could not compare $CHANNEL_MANIFEST_VERSION with the version in ${UNREADABLE[*]}, so that track was left alone. The GitHub release for $TAG is published${MANIFESTS[*]:+, and so is ${MANIFESTS[*]}}. Check the file, then repoint the track by hand (docs/releasing.md, Rollback / repoint runbook) if it should take this final."
+            echo "unreadable=${UNREADABLE[*]}" >> "$GITHUB_OUTPUT"
+          fi
+      # Each file is signed under its own name (Tauri's signer records it in
+      # the signed trusted comment) and checked against the committed pubkey.
+      - name: Sign updater manifests
+        if: steps.manifests.outputs.publish == 'true'
+        shell: bash
+        env:
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for f in "$RUNNER_TEMP"/updater-manifests/*.json; do
+            pnpm tauri signer sign "$f" >/dev/null
+            node scripts/gen-updater-manifest.mjs --verify-signature "$f"
+          done
+      - name: Upload updater manifests
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PUBLISH: ${{ steps.manifests.outputs.publish }}
+          NAMES: ${{ steps.manifests.outputs.names }}
+          UNREADABLE: ${{ steps.manifests.outputs.unreadable }}
+          CHANNEL_KIND: ${{ steps.channel.outputs.kind }}
+          CHANNEL_MANIFEST_VERSION: ${{ steps.channel.outputs.manifest_version }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$PUBLISH" = "true" ]; then
+            gh release upload updater "$RUNNER_TEMP"/updater-manifests/* --clobber
+            echo "Published $NAMES and their signatures to the 'updater' release ($CHANNEL_KIND, manifest version $CHANNEL_MANIFEST_VERSION)."
+          fi
+          if [ -n "$UNREADABLE" ]; then
+            echo "::error::could not compare $CHANNEL_MANIFEST_VERSION with the version in $UNREADABLE, so that track was left alone. The GitHub release for $TAG is published${NAMES:+, and so is $NAMES}. Check the file, then repoint the track by hand (docs/releasing.md, Rollback / repoint runbook) if it should take this final."
             exit 1
           fi

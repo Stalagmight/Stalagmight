@@ -13,7 +13,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { buildManifest, parseArgs } from './gen-updater-manifest.mjs';
+import { buildManifest, committedPubkey, parseArgs, verifySignature } from './gen-updater-manifest.mjs';
 
 const GENERATOR = path.join(path.dirname(fileURLToPath(import.meta.url)), 'gen-updater-manifest.mjs');
 
@@ -437,6 +437,129 @@ test('parseArgs: --include-darwin rejects anything but true/false', () => {
     () => parseArgs(['--version', '0.5.1', '--tag', 'v0.5.1', '--dir', 'd', '--out', 'o.json', '--include-darwin', 'yes']),
     /must be "true" or "false"/,
   );
+});
+
+// ── --verify-signature: the manifest's own signature ───────────────────────
+//
+// A throwaway keypair made with `tauri signer generate` (private half
+// discarded); SIGNED_SIG is `tauri signer sign` over SIGNED_MANIFEST. The
+// same vector pins the app's check (src-tauri/src/commands/update_manifest.rs),
+// so the two verifiers agree with each other and with Tauri's real signer.
+const TEST_PUBKEY =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDlFMkM0MzFEQTcxMDAyQTYKUldTbUFoQ25IVU1zbnZEQ0h5MDhWVHVxMW42dXZZSjZoek04NmovRGRBUlpkZUY0TFl5SWNZME0K';
+const OTHER_PUBKEY =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMzQTY4RUZBNzk1MUVGQUEKUldTcTcxRjUrbzZtTS9jOGFqNUgvaUs4c2Y4Y2NLcVE4T29SZXdQTlIvaWExRWVibWl5bW5hTUMK';
+const SIGNED_MANIFEST =
+  '{"version":"0.6.1","notes":"Synthetic manifest for signature tests.",' +
+  '"pub_date":"2026-12-30T00:00:00.000Z","platforms":{"linux-x86_64":{' +
+  '"url":"https://github.com/Stalagmight/Stalagmight/releases/download/v0.6.1/Stalagmight_0.6.1_amd64.AppImage",' +
+  '"signature":"c3ludGhldGlj"}}}\n';
+const SIGNED_SIG =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbUFoQ25IVU1zbnBLOTRMUG9TNjZFTzRuWU9JM0xieHFwSitxZDQvVHFKRXhKTXcwQmE5SmJWa0JYY2RpMlA1UjcrNXdEa2VWQWFDYkVBeVA0YlFoY0dYQnRvT1gwWlFvPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAwNDc2CWZpbGU6bGF0ZXN0LXN0YWJsZS5qc29uCktwQ3J0NUF4QjlCQmI1d3lYOXBtK1djQUVyV1JFank5SkRsVmx2NXFvODRKcnltU2d4K3gwRGk4SmFIOHNlc0ZpeWNVVW90QjlreUZyMnllMXBKdER3PT0K';
+const RELABELLED = SIGNED_MANIFEST.replace('"version":"0.6.1"', '"version":"9.9.9"');
+const STABLE = 'latest-stable.json';
+// The same bytes signed as latest-beta.json by the same throwaway key.
+const BETA_SIG =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVTbUFoQ25IVU1zbnA0c1VKSlpERjBnWEV6ZmI1NDRveW96YjJwaW0xZ1RzY2pYNU5nMXV0b1lUb1p6OW0reU4zVWI0WnB6T2U1TmdKVEFrWStDMU8rb09yTGxaaHZ6T3c0PQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAzMDg2CWZpbGU6bGF0ZXN0LWJldGEuanNvbgpRemFwQkcwcElXYUR4VWRvTDdjaHY3SGNXKzVkTDQxb0M4dzh1dFpWYlo1MEQ3MFRaTDJnaGxwNDF1OUZzQlBCdzRNMWNsK01EcHh0MDJsVmQvaWhEUT09Cg==';
+// A second throwaway key (Node's Ed25519) and a legacy, non-prehashed "Ed"
+// signature over the same bytes, signed as latest-stable.json.
+const LEGACY_PUBKEY =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEE0Qjc5Q0EyNThDM0NGNDkKUldSSno4TllvcHkzcE1qaUhPVlFoMXBDWGFIaTlIZzRKazViQ2E3UXFsMExpeFZRL2lUb3BCZjAK';
+const LEGACY_SIG =
+  'dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUldSSno4TllvcHkzcEJtOFl3ZlY2VjJrbTBQaUJBalhmZytwd0EveGJhbEgwTGlrSFovc2Z0Y3VaSkpBWmFBWWUycDBNSi83L0NSeEpmKzUyN0l5R3hOZksvUWo2VC9zOHdBPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk4NzAwNDc2CWZpbGU6bGF0ZXN0LXN0YWJsZS5qc29uClZOMzlZV0sxR2ZoMmRjeFZjTzJ4TkpMQ1MvOGdZallGdGMwbnBwKzdJZUl0RnRjT21QOUg3OUEzWHMxQ01MZEp6bkl4RnBxQU9iSWR4aWlJYTFmOUNRPT0K';
+
+test('verifySignature: a manifest signed by the key verifies', () => {
+  verifySignature(Buffer.from(SIGNED_MANIFEST), SIGNED_SIG, TEST_PUBKEY, STABLE);
+});
+
+test('verifySignature: a manifest whose version was edited after signing fails', () => {
+  assert.notEqual(RELABELLED, SIGNED_MANIFEST);
+  assert.throws(
+    () => verifySignature(Buffer.from(RELABELLED), SIGNED_SIG, TEST_PUBKEY, STABLE),
+    /does not match the data/,
+  );
+});
+
+test('verifySignature: a signature from another key fails', () => {
+  assert.throws(
+    () => verifySignature(Buffer.from(SIGNED_MANIFEST), SIGNED_SIG, OTHER_PUBKEY, STABLE),
+    /different key/,
+  );
+});
+
+test('verifySignature: an edited trusted comment fails its global signature', () => {
+  const text = Buffer.from(SIGNED_SIG, 'base64')
+    .toString('utf8')
+    .replace('timestamp:1798700476', 'timestamp:1798700477');
+  assert.throws(
+    () =>
+      verifySignature(
+        Buffer.from(SIGNED_MANIFEST),
+        Buffer.from(text).toString('base64'),
+        TEST_PUBKEY,
+        STABLE,
+      ),
+    /trusted comment/,
+  );
+});
+
+test('verifySignature: a signature made for another file name fails', () => {
+  assert.throws(
+    () => verifySignature(Buffer.from(SIGNED_MANIFEST), BETA_SIG, TEST_PUBKEY, STABLE),
+    /another file/,
+  );
+  verifySignature(Buffer.from(SIGNED_MANIFEST), BETA_SIG, TEST_PUBKEY, 'latest-beta.json');
+});
+
+test('verifySignature: a legacy non-prehashed signature fails', () => {
+  assert.throws(
+    () => verifySignature(Buffer.from(SIGNED_MANIFEST), LEGACY_SIG, LEGACY_PUBKEY, STABLE),
+    /prehashed/,
+  );
+});
+
+test('verifySignature: an empty or malformed signature fails', () => {
+  for (const sig of ['', 'not base64', minisignSig('filler')]) {
+    assert.throws(
+      () => verifySignature(Buffer.from(SIGNED_MANIFEST), sig, TEST_PUBKEY, STABLE),
+      Error,
+      sig,
+    );
+  }
+});
+
+test('committedPubkey: reads plugins.updater.pubkey and refuses an empty one', () => {
+  const dir = makeDir();
+  write(dir, 'conf.json', JSON.stringify({ plugins: { updater: { pubkey: TEST_PUBKEY } } }));
+  assert.equal(committedPubkey(path.join(dir, 'conf.json')), TEST_PUBKEY);
+  write(dir, 'empty.json', JSON.stringify({ plugins: { updater: { pubkey: ' ' } } }));
+  assert.throws(() => committedPubkey(path.join(dir, 'empty.json')), /no plugins.updater.pubkey/);
+});
+
+function verifyCli(file) {
+  try {
+    execFileSync(process.execPath, [GENERATOR, '--verify-signature', file], { stdio: 'pipe' });
+    return { status: 0, stderr: '' };
+  } catch (e) {
+    return { status: e.status, stderr: e.stderr.toString() };
+  }
+}
+
+test('--verify-signature fails without a .sig next to the file', () => {
+  const dir = makeDir();
+  write(dir, 'latest-stable.json', SIGNED_MANIFEST);
+  const { status, stderr } = verifyCli(path.join(dir, 'latest-stable.json'));
+  assert.equal(status, 1);
+  assert.match(stderr, /no signature next to it/);
+});
+
+test('--verify-signature fails for a key other than the committed one', () => {
+  const dir = makeDir();
+  write(dir, 'latest-stable.json', SIGNED_MANIFEST);
+  write(dir, 'latest-stable.json.sig', SIGNED_SIG);
+  const { status, stderr } = verifyCli(path.join(dir, 'latest-stable.json'));
+  assert.equal(status, 1);
+  assert.match(stderr, /different key/);
 });
 
 if (failures.length > 0) {

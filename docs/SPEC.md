@@ -290,9 +290,16 @@ See [TESTING.md](TESTING.md) for the tiers and which one a test belongs in, and
   candidates, then the final they lead to). A build from a release candidate starts
   on Beta. The retired Weekly track's setting is read as Beta. See
   [releasing.md](releasing.md#updater-manifests)
-  - **Trust:** the manifest is fetched over https and is not signed itself. The
-    bundle it points at is minisign-verified against the public key built into the
-    running app before anything installs it.
+  - **Trust:** the manifest is fetched over https together with its signature,
+    `<manifest>.sig`, and the update it offers is used only once that signature
+    verifies against the public key built into the running app and names that
+    manifest's file. A missing or wrong signature fails the check like a network
+    error and is logged, so an edited manifest cannot relabel an older signed
+    build as newer, nor can one track's manifest stand in for another's. An older
+    signed manifest of the same track can still be served again; it cannot
+    downgrade an install, which only takes a strictly newer version, but it can
+    hold a newer release back. The bundle it points at is minisign-verified
+    against the same key before anything installs it.
   - **When it checks:** about 10 seconds after launch, then every 4 hours while the
     app is open (a 5-minute timer compares wall-clock time, so a machine waking from
     sleep catches up within minutes), when About's "Check for updates" is pressed,

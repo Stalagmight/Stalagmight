@@ -1,10 +1,11 @@
 // Updater manifest generator (issue #579).
 //
-// Builds one Tauri v2 updater manifest (a static JSON, not signed itself -
-// each platform entry carries its own minisign signature) from a directory of
-// release artifacts. Two tracks exist, `latest-stable.json` and
-// `latest-beta.json`, plus `latest-weekly.json` as a copy of the beta one for
-// installs still set to the retired Weekly track (#650). This script emits ONE
+// Builds one Tauri v2 updater manifest (a static JSON; each platform entry
+// carries its bundle's minisign signature, and the release workflow signs
+// each published manifest file itself afterwards) from a directory of release
+// artifacts. Two tracks exist, `latest-stable.json` and `latest-beta.json`,
+// plus `latest-weekly.json` as a copy of the beta one for installs still set
+// to the retired Weekly track (#650). This script emits ONE
 // manifest per invocation; the release workflow picks the file name via
 // `--out`, copies it to the other names the tag publishes
 // (scripts/release-channel.sh decides which), and uploads them to the rolling
@@ -36,11 +37,20 @@
 //   - darwin-aarch64: *.app.tar.gz      + *.app.tar.gz.sig (only when
 //                                                            --include-darwin true)
 //
+// `--verify-signature <file>` is a second mode: it checks `<file>.sig` (what
+// `tauri signer sign` writes) over `<file>` against the updater public key
+// committed in src-tauri/tauri.conf.json, exactly as the app checks a manifest
+// before trusting its version, including that the signature was made for a
+// file named like `<file>`. The workflows run it after signing, so a key
+// that does not match the committed one fails the job instead of leaving
+// every check by a new install failing.
+//
 // Deterministic key order, so a manifest diff is reviewable: version, notes,
 // pub_date, platforms (in the fixed order above). `pub_date` is always "now",
 // UTC, RFC 3339 - it stamps when the manifest was generated, not when the
 // artifacts were built.
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
@@ -94,6 +104,108 @@ function strictBase64(s) {
   if (!BASE64_LINE_RE.test(s)) return null;
   const bytes = Buffer.from(s, 'base64');
   return bytes.toString('base64') === s ? bytes : null;
+}
+
+// Parses a Tauri .sig (see the shape notes above), throwing a message naming
+// `what` and `where_` for the first thing wrong with it.
+function parseTauriSignature(sig, what, where_) {
+  const outer = strictBase64(sig);
+  if (outer === null) {
+    throw new Error(`${what} is not a single base64 line (Tauri's .sig format): ${where_}`);
+  }
+  const notMinisign = (why) =>
+    new Error(`${what} does not decode to a minisign signature (${why}): ${where_}`);
+  const lines = outer.toString('utf8').split('\n');
+  if (!MINISIGN_COMMENT_RE.test(lines[0] ?? '')) {
+    throw notMinisign('missing "untrusted comment:" header');
+  }
+  const signature = strictBase64((lines[1] ?? '').trim());
+  if (signature === null) {
+    throw notMinisign('second line is not base64');
+  }
+  if (
+    signature.length !== SIGNATURE_LINE_BYTES ||
+    !SIGNATURE_ALGORITHMS.has(signature.subarray(0, 2).toString('latin1'))
+  ) {
+    throw notMinisign(`second line is not a ${SIGNATURE_LINE_BYTES}-byte Ed25519 signature`);
+  }
+  if (!(lines[2] ?? '').startsWith(TRUSTED_COMMENT_PREFIX)) {
+    throw notMinisign('missing "trusted comment:" line');
+  }
+  const global = strictBase64((lines[3] ?? '').trim());
+  if (global === null || global.length !== GLOBAL_SIGNATURE_BYTES) {
+    throw notMinisign(`fourth line is not a ${GLOBAL_SIGNATURE_BYTES}-byte global signature`);
+  }
+  return {
+    algorithm: signature.subarray(0, 2).toString('latin1'),
+    keyId: signature.subarray(2, 10),
+    signature: signature.subarray(10),
+    trustedComment: lines[2].slice(TRUSTED_COMMENT_PREFIX.length),
+    global,
+  };
+}
+
+// A minisign public key line: "Ed", an 8-byte key id, the 32-byte key.
+const PUBLIC_KEY_BYTES = 42;
+
+// Verifies `data` against a Tauri .sig and the base64 public key from
+// `plugins.updater.pubkey`, the same checks minisign-verify makes in the app:
+// the key ids match, the prehashed signature ("ED", over BLAKE2b-512 of the
+// data) holds, and the global signature over signature + trusted comment
+// holds. Only "ED" is accepted, as the app refuses the legacy algorithm for a
+// manifest. The trusted comment must name `fileName` (`file:<fileName>`, as
+// Tauri's signer writes it), since the app refuses a signature made for
+// another track's file. Throws naming the first failure.
+export function verifySignature(data, sig, pubkey, fileName) {
+  const parsed = parseTauriSignature(sig.trim(), 'the signature', 'given text');
+  const keyText = strictBase64(pubkey.trim());
+  const keyLine =
+    keyText === null ? null : strictBase64((keyText.toString('utf8').split('\n')[1] ?? '').trim());
+  if (
+    keyLine === null ||
+    keyLine.length !== PUBLIC_KEY_BYTES ||
+    keyLine.subarray(0, 2).toString('latin1') !== 'Ed'
+  ) {
+    throw new Error('the public key is not a base64 minisign Ed25519 public key');
+  }
+  if (parsed.algorithm !== 'ED') {
+    throw new Error(
+      `the signature uses algorithm "${parsed.algorithm}", not the prehashed "ED" Tauri's signer writes`,
+    );
+  }
+  if (!parsed.trustedComment.split('\t').includes(`file:${fileName}`)) {
+    throw new Error(
+      `the signature was made for another file than ${fileName} (${parsed.trustedComment})`,
+    );
+  }
+  if (!parsed.keyId.equals(keyLine.subarray(2, 10))) {
+    throw new Error('the signature was made by a different key than the committed public key');
+  }
+  const key = crypto.createPublicKey({
+    key: { kty: 'OKP', crv: 'Ed25519', x: keyLine.subarray(10).toString('base64url') },
+    format: 'jwk',
+  });
+  const digest = crypto.createHash('blake2b512').update(data).digest();
+  if (!crypto.verify(null, digest, key, parsed.signature)) {
+    throw new Error('the signature does not match the data');
+  }
+  const signedComment = Buffer.concat([
+    parsed.signature,
+    Buffer.from(parsed.trustedComment, 'utf8'),
+  ]);
+  if (!crypto.verify(null, signedComment, key, parsed.global)) {
+    throw new Error('the trusted comment does not match its global signature');
+  }
+}
+
+// The committed updater public key, as the app embeds it.
+export function committedPubkey(confPath = path.join(REPO_ROOT, 'src-tauri', 'tauri.conf.json')) {
+  const conf = JSON.parse(fs.readFileSync(confPath, 'utf8'));
+  const key = conf?.plugins?.updater?.pubkey;
+  if (typeof key !== 'string' || key.trim() === '') {
+    throw new Error(`no plugins.updater.pubkey in ${confPath}`);
+  }
+  return key;
 }
 
 // Order here is the order platforms appear in the emitted manifest.
@@ -151,35 +263,7 @@ function readSig(dir, artifactFile, label) {
   if (sig.length === 0) {
     throw new Error(`${label} update signature is empty: ${sigPath}`);
   }
-  const outer = strictBase64(sig);
-  if (outer === null) {
-    throw new Error(
-      `${label} update signature is not a single base64 line (Tauri's .sig format): ${sigPath}`,
-    );
-  }
-  const notMinisign = (why) =>
-    new Error(`${label} update signature does not decode to a minisign signature (${why}): ${sigPath}`);
-  const lines = outer.toString('utf8').split('\n');
-  if (!MINISIGN_COMMENT_RE.test(lines[0] ?? '')) {
-    throw notMinisign('missing "untrusted comment:" header');
-  }
-  const signature = strictBase64((lines[1] ?? '').trim());
-  if (signature === null) {
-    throw notMinisign('second line is not base64');
-  }
-  if (
-    signature.length !== SIGNATURE_LINE_BYTES ||
-    !SIGNATURE_ALGORITHMS.has(signature.subarray(0, 2).toString('latin1'))
-  ) {
-    throw notMinisign(`second line is not a ${SIGNATURE_LINE_BYTES}-byte Ed25519 signature`);
-  }
-  if (!(lines[2] ?? '').startsWith(TRUSTED_COMMENT_PREFIX)) {
-    throw notMinisign('missing "trusted comment:" line');
-  }
-  const global = strictBase64((lines[3] ?? '').trim());
-  if (global === null || global.length !== GLOBAL_SIGNATURE_BYTES) {
-    throw notMinisign(`fourth line is not a ${GLOBAL_SIGNATURE_BYTES}-byte global signature`);
-  }
+  parseTauriSignature(sig, `${label} update signature`, sigPath);
   return sig;
 }
 
@@ -227,8 +311,33 @@ function resolveNotes(opts) {
   }
 }
 
+function verifyMain(file) {
+  try {
+    const sigPath = `${file}.sig`;
+    if (!fs.existsSync(sigPath)) throw new Error(`no signature next to it (${sigPath})`);
+    verifySignature(
+      fs.readFileSync(file),
+      fs.readFileSync(sigPath, 'utf8'),
+      committedPubkey(),
+      path.basename(file),
+    );
+  } catch (e) {
+    console.error(`Error: ${file}: ${e.message}`);
+    process.exit(1);
+  }
+  console.log(`${file}: signature verifies against the committed updater public key`);
+}
+
 function main() {
   const argv = process.argv.slice(2);
+  if (argv[0] === '--verify-signature') {
+    if (argv.length !== 2) {
+      console.error('Usage: node scripts/gen-updater-manifest.mjs --verify-signature <file>');
+      process.exit(1);
+    }
+    verifyMain(argv[1]);
+    return;
+  }
   let opts;
   try {
     opts = parseArgs(argv);

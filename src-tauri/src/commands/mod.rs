@@ -25,6 +25,7 @@ pub mod speleodb_cache;
 pub mod station;
 pub mod survey_geometry;
 pub mod telemetry;
+pub mod update_manifest;
 pub mod validation;
 
 #[cfg(test)]
