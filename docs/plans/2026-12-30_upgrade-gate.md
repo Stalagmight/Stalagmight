@@ -1,6 +1,6 @@
 # Ask before upgrading an older-format project
 
-Issue: #970. Status: design, decisions 1-6 made, open questions below. Code
+Issue: #970. Status: design, decisions 1-7 made, one open question below. Code
 references are to `release/0.6.0` at `36d1409ce`.
 
 ## Problem
@@ -29,6 +29,9 @@ says so.
    earlier 0.6 build (`upgrade_pending`, `project_load.rs:350`) stays editable;
    after its first save a notice says it was upgraded and that earlier 0.6
    builds can't open it. 0.5 can't open it either way.
+7. **Keep the original at Upgrade.** Accepting the upgrade writes the backup
+   at once, before any save, so the notice can name and reveal the exact file
+   and the copy exists even if the app stops before saving.
 
 ## Behaviour by case
 
@@ -70,9 +73,10 @@ accepts. There is no decision step before the session exists.
   banner while the project stays read-only. The conversion notice
   (`ConversionNoticeBanner.tsx:79`) supplies "what differs".
 - **Showing the original:** `revealItemInDir` (`@tauri-apps/plugin-opener`,
-  already used at `GlobalView.tsx:558`). The kept file is only written at the
-  first save (`keep`), so before that the prompt can name the backups folder,
-  not the file (open Q3).
+  already used at `GlobalView.tsx:558`). `accept_format_upgrade` calls `keep`
+  (`legacy_upgrade.rs:480`) and returns the kept path; the save's own `keep`
+  then finds it already kept (`already_kept`) and writes no second copy. Before
+  Upgrade, the prompt names the backups folder.
 
 ## Tests that pin the silent upgrade
 
@@ -89,8 +93,6 @@ reading each test.
 
 ## Open questions
 
-- **Q3: when to keep the original.** Keep it at Upgrade, so the prompt and the
-  notice can show the exact file, or at first save, as today.
 - **Q4: the SpeleoDB signal.** The client has no server-version or format
   handshake (`speleodb.rs:454`; the only capability is permission ordering,
   `crates/speleodb/src/speleodb/models.rs:17`). Options: a build constant
