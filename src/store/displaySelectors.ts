@@ -2,7 +2,7 @@
  * Display toggle defaults and selectors for computing effective display values.
  *
  * DISPLAY_DEFAULTS is the SINGLE SOURCE OF TRUTH for display toggle default values.
- * It is used by uiStore for both initial state and resetDisplaySettings.
+ * uiStore takes its initial state from it.
  *
  * The effective value selectors compute the "effective" visibility of dependent toggles,
  * which depends on both the toggle's own state and its parent toggle's state.
@@ -14,7 +14,6 @@ import { colorModeOf, type ColorMode } from './colorMode';
 
 /**
  * Display toggle defaults. This is the SINGLE SOURCE OF TRUTH for default values.
- * Used by uiStore for initial state and resetDisplaySettings.
  */
 export const DISPLAY_DEFAULTS = {
   showStations: true,

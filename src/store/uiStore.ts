@@ -591,7 +591,6 @@ export interface UIStore extends SectionsViewSlice {
   toggleDisplay: (key: DisplayToggleKey) => void;
   setGridSpacing: (spacing: number) => void;
   saveDisplaySetting: (key: DisplayToggleKey, value: boolean) => Promise<void>;
-  resetDisplaySettings: () => void;
   /** Apply display settings from backend (merges with existing state using ??) */
   applyDisplaySettings: (settings: DisplaySettings) => void;
 
@@ -2051,32 +2050,6 @@ export const useUIStore = create<UIStore>((set) => ({
     } catch (e) {
       console.warn('Failed to save display setting:', e);
     }
-  },
-  resetDisplaySettings: () => {
-    // Reset all display toggles to their default values (from DISPLAY_DEFAULTS - single source of truth)
-    set({
-      showStations: DISPLAY_DEFAULTS.showStations,
-      showShots: DISPLAY_DEFAULTS.showShots,
-      showLineNames: DISPLAY_DEFAULTS.showLineNames,
-      showStationLabels: DISPLAY_DEFAULTS.showStationLabels,
-      showStationNames: DISPLAY_DEFAULTS.showStationNames,
-      showShotData: DISPLAY_DEFAULTS.showShotData,
-      showShotErrors: DISPLAY_DEFAULTS.showShotErrors,
-      showReferenceShots: DISPLAY_DEFAULTS.showReferenceShots,
-      showJumps: DISPLAY_DEFAULTS.showJumps,
-      showZeroDatum: DISPLAY_DEFAULTS.showZeroDatum,
-      showGrid: DISPLAY_DEFAULTS.showGrid,
-      showSatellite: DISPLAY_DEFAULTS.showSatellite,
-      showDepthGradient: DISPLAY_DEFAULTS.showDepthGradient,
-  showStationComments: DISPLAY_DEFAULTS.showStationComments,
-      showShotComments: DISPLAY_DEFAULTS.showShotComments,
-      showDevStats: DISPLAY_DEFAULTS.showDevStats,
-      showMemoryStats: DISPLAY_DEFAULTS.showMemoryStats,
-      showMapStats: DISPLAY_DEFAULTS.showMapStats,
-      showZoomStats: DISPLAY_DEFAULTS.showZoomStats,
-      gridSpacing: DISPLAY_DEFAULTS.gridSpacing,
-      geometryMode: GEOMETRY_MODE_DEFAULT,
-    });
   },
 
   applyDisplaySettings: (settings: DisplaySettings) => {
