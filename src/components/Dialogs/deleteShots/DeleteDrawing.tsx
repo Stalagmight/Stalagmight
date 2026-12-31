@@ -1,5 +1,5 @@
-import type { DeleteDrawing as Drawing, Point } from './deleteDrawing';
-import { DRAWING_HEIGHT, DRAWING_WIDTH } from './deleteDrawing';
+import type { DeleteDrawing as Drawing, Point } from './deleteDrawingGeometry';
+import { DRAWING_HEIGHT, DRAWING_WIDTH } from './deleteDrawingGeometry';
 
 const round = (n: number) => Math.round(n * 10) / 10;
 const pathOf = (points: readonly Point[]) => points.map(([x, y], i) => `${i === 0 ? 'M' : 'L'}${round(x)} ${round(y)}`).join('');
@@ -12,7 +12,7 @@ function headOf(from: Point, to: Point): string {
 }
 
 /**
- * The sketch of one delete choice (`deleteDrawing.ts`), on the map's own
+ * The sketch of one delete choice (`deleteDrawingGeometry.ts`), on the map's own
  * background, where the line colours were picked to read. Hidden from screen
  * readers: the rows under it say what it shows.
  */
