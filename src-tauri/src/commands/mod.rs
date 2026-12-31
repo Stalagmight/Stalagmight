@@ -1,6 +1,7 @@
 pub mod app_update;
 pub mod cache;
 pub mod cave_section;
+pub mod close_ack;
 pub mod config;
 pub mod debug;
 pub mod dive_plan;

@@ -932,7 +932,11 @@ close too (`app_menu.rs`). So do the Dock's Quit, logging out, shutting down and
 AppleScript `quit` (`quit_guard.rs`): the app cancels macOS's terminate request
 and requests a window close instead, so a logout or shutdown is always cancelled (even
 with nothing to ask) and the user starts it again once the app has quit. A terminate request that
-arrives after the exit hook has let the exit through is not cancelled (#640). For
+arrives after the exit hook has let the exit through is not cancelled (#640). The close
+listener acknowledges every close request (`ack_close_request`) before it asks
+anything; a macOS quit from the routes above whose request nobody acknowledges within 5 seconds (no listener
+yet, a blank or crashed webview) exits through the backend exit hook below
+(`commands/close_ack.rs`), so the app can always be quit. For
 the routes that request a close:
 
 - With nothing in flight the quit goes on as before.

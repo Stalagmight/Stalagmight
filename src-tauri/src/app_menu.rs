@@ -9,9 +9,13 @@
 //!
 //! Windows and Linux get no menu bar from Tauri, so this is macOS-only.
 
+use std::time::Duration;
 use tauri::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, HELP_SUBMENU_ID};
+
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tauri_plugin_opener::OpenerExt;
+
+use crate::commands::close_ack::{after_timeout, AfterTimeout, CloseAck, CLOSE_ACK_TIMEOUT};
 
 /// The user guide (`docs/user-guide/`), read on GitHub while the website does
 /// not publish it (#792). Point back at the website's `/docs/` once it does.
@@ -72,7 +76,7 @@ fn guard_quit<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<(
                 continue;
             };
             let label = predefined.text()?;
-            if !label.starts_with("Quit") {
+            if !is_quit_label(&label) {
                 continue;
             }
             let ours = MenuItem::with_id(app, ID_QUIT, &label, true, Some("CmdOrCtrl+Q"))?;
@@ -87,19 +91,56 @@ fn guard_quit<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<(
     Ok(())
 }
 
+/// The predefined Quit's label: "Quit" and the app's name.
+fn is_quit_label(label: &str) -> bool {
+    label == "Quit" || label.starts_with("Quit ")
+}
+
 /// Quits the way the window's close button does: the close is prevented and
 /// handed to the frontend, which runs every exit guard and then closes the
 /// window, which ends the app. The window is raised first so a guard's prompt
 /// is not asked in a minimized window. With no window there is nothing left to
-/// guard, and `exit` still runs the exit hook.
+/// guard, and `exit` still runs the exit hook. A close request the frontend
+/// never acknowledges exits anyway (see `commands::close_ack`).
 pub(crate) fn quit<R: Runtime>(app: &AppHandle<R>) {
+    quit_then(app, CLOSE_ACK_TIMEOUT, |app| app.exit(0));
+}
+
+/// [`quit`], with the unanswered-request exit passed in so tests can run it.
+fn quit_then<R: Runtime>(
+    app: &AppHandle<R>,
+    timeout: Duration,
+    exit: impl FnOnce(&AppHandle<R>) + Send + 'static,
+) {
     let Some(window) = app.get_webview_window("main") else {
-        app.exit(0);
+        exit(app);
         return;
     };
+    let request = app.try_state::<CloseAck>().map(|ack| ack.begin());
     crate::commands::launch::focus_main_window(app);
     if let Err(error) = window.close() {
         tracing::error!(%error, "Could not ask the window to close for Quit");
+    }
+    let app = app.clone();
+    let spawned = std::thread::Builder::new()
+        .name("quit-ack-wait".into())
+        .spawn(move || {
+            std::thread::sleep(timeout);
+            let acknowledged = request
+                .zip(app.try_state::<CloseAck>())
+                .is_some_and(|(request, ack)| ack.acknowledged(request));
+            if after_timeout(acknowledged, crate::quit_guard::exit_under_way())
+                == AfterTimeout::Exit
+            {
+                tracing::warn!(
+                    timeout_secs = timeout.as_secs(),
+                    "Nothing answered the close request for Quit; exiting"
+                );
+                exit(&app);
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::error!(%error, "Could not wait for the close request's answer");
     }
 }
 
@@ -129,6 +170,37 @@ fn open_in_browser<R: Runtime>(app: &AppHandle<R>, url: &str) {
 #[expect(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use crate::commands::close_ack::ack_close_request;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    fn app_with_window() -> tauri::App<tauri::test::MockRuntime> {
+        let app = tauri::test::mock_app();
+        app.manage(CloseAck::default());
+        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
+            .build()
+            .unwrap();
+        app
+    }
+
+    /// Ends a mock run after a few loop turns (about a second each), so a
+    /// regression fails its assertion instead of hanging the test.
+    fn end_after_turns<R: Runtime>(app: &AppHandle<R>, turns: &AtomicUsize, limit: usize) {
+        if turns.fetch_add(1, Ordering::SeqCst) + 1 >= limit {
+            if let Some(window) = app.get_webview_window("main") {
+                window.destroy().unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_quit_item_is_matched() {
+        assert!(is_quit_label("Quit Stalagmight"));
+        assert!(is_quit_label("Quit"));
+        assert!(!is_quit_label("Hide Stalagmight"));
+        assert!(!is_quit_label("Quitter"));
+        assert!(!is_quit_label("About Stalagmight"));
+    }
 
     /// The menu's Quit must raise the window's `CloseRequested`, the event the
     /// app's close handler turns into the frontend's exit guards. Building the
@@ -136,32 +208,90 @@ mod tests {
     /// mock runtime reports window events only through the run loop.
     #[test]
     fn quit_asks_the_window_to_close() {
-        let app = tauri::test::mock_app();
-        tauri::WebviewWindowBuilder::new(&app, "main", tauri::WebviewUrl::default())
-            .build()
-            .unwrap();
-
-        let close_requested = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let seen = std::sync::Arc::clone(&close_requested);
+        let app = app_with_window();
+        let close_requested = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&close_requested);
+        let turns = AtomicUsize::new(0);
         app.run(move |app, event| match event {
             tauri::RunEvent::Ready => on_event(app, &MenuEvent { id: ID_QUIT.into() }),
             tauri::RunEvent::WindowEvent {
                 event: tauri::WindowEvent::CloseRequested { .. },
                 ..
-            } => seen.store(true, std::sync::atomic::Ordering::SeqCst),
-            // A Quit that never asked the window to close: end the run so the
-            // assertion below reports it instead of the test hanging.
-            tauri::RunEvent::MainEventsCleared => {
-                if let Some(window) = app.get_webview_window("main") {
-                    window.destroy().unwrap();
-                }
+            } => {
+                seen.store(true, Ordering::SeqCst);
+                // Answer as the frontend listener does, so the unanswered-quit
+                // exit stays out of this test.
+                ack_close_request(app.state::<CloseAck>());
             }
+            tauri::RunEvent::MainEventsCleared => end_after_turns(app, &turns, 1),
             _ => {}
         });
 
         assert!(
-            close_requested.load(std::sync::atomic::Ordering::SeqCst),
+            close_requested.load(Ordering::SeqCst),
             "Quit ended the app without asking the window to close"
+        );
+    }
+
+    /// The backend prevents every close and waits for the frontend. With no
+    /// listener to answer, Quit must still end the app.
+    #[test]
+    fn an_unanswered_quit_exits() {
+        let app = app_with_window();
+        let exited = Arc::new(AtomicBool::new(false));
+        let turns = AtomicUsize::new(0);
+        let on_ready = Arc::clone(&exited);
+        app.run(move |app, event| match event {
+            tauri::RunEvent::Ready => {
+                let exited = Arc::clone(&on_ready);
+                quit_then(app, Duration::from_millis(50), move |app| {
+                    exited.store(true, Ordering::SeqCst);
+                    app.get_webview_window("main").unwrap().destroy().unwrap();
+                });
+            }
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } => api.prevent_close(),
+            tauri::RunEvent::MainEventsCleared => end_after_turns(app, &turns, 4),
+            _ => {}
+        });
+
+        assert!(
+            exited.load(Ordering::SeqCst),
+            "nobody answered, and Quit stayed"
+        );
+    }
+
+    /// An answered close request may be the user's unsaved-changes prompt: Quit
+    /// must not exit behind it.
+    #[test]
+    fn an_answered_quit_waits_for_the_user() {
+        let app = app_with_window();
+        let exited = Arc::new(AtomicBool::new(false));
+        let turns = AtomicUsize::new(0);
+        let on_ready = Arc::clone(&exited);
+        app.run(move |app, event| match event {
+            tauri::RunEvent::Ready => {
+                let exited = Arc::clone(&on_ready);
+                quit_then(app, Duration::from_millis(50), move |_| {
+                    exited.store(true, Ordering::SeqCst);
+                });
+            }
+            tauri::RunEvent::WindowEvent {
+                event: tauri::WindowEvent::CloseRequested { api, .. },
+                ..
+            } => {
+                api.prevent_close();
+                ack_close_request(app.state::<CloseAck>());
+            }
+            tauri::RunEvent::MainEventsCleared => end_after_turns(app, &turns, 3),
+            _ => {}
+        });
+
+        assert!(
+            !exited.load(Ordering::SeqCst),
+            "Quit exited behind an answered close"
         );
     }
 }

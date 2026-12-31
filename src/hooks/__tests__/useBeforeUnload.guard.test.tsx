@@ -85,7 +85,43 @@ beforeEach(() => {
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
+/** IPC calls other than the close acknowledgement every close request sends. */
+const callsBesidesAck = () => invokeIpcMock.mock.calls.filter(([command]) => command !== 'ack_close_request');
+
+/** Rejects the next install; every other call (the close acknowledgement) resolves. */
+function rejectNextInstall(error: unknown): void {
+  let pending = true;
+  invokeIpcMock.mockImplementation((command: string) => {
+    if (pending && command === 'install_app_update_and_restart') {
+      pending = false;
+      return Promise.reject(error);
+    }
+    return Promise.resolve(undefined);
+  });
+}
+
 describe('useBeforeUnload - the in-app exit guard', () => {
+  // The backend exits on its own when a quit's close request goes unanswered,
+  // so every request is acknowledged at once, before any question, including
+  // one that joins an attempt already asking.
+  it('acknowledges every close request before asking anything', async () => {
+    let answer: (tookOver: boolean) => void = () => {};
+    const guard = vi.fn(() => new Promise<boolean>((resolve) => { answer = resolve; }));
+    render(<Harness shouldBlock={false} guard={guard} />);
+    await flush();
+
+    const first = pressWindowX();
+    await flush();
+    expect(invokeIpcMock).toHaveBeenCalledWith('ack_close_request', undefined, expect.any(Object));
+    expect(invokeIpcMock.mock.calls[0]?.[0]).toBe('ack_close_request');
+
+    await pressWindowX();
+    expect(invokeIpcMock.mock.calls.filter(([command]) => command === 'ack_close_request')).toHaveLength(2);
+
+    answer(true);
+    await first;
+  });
+
   it('destroys the window when nothing needs guarding', async () => {
     const guard = vi.fn(() => false);
     render(<Harness shouldBlock={false} guard={guard} />);
@@ -409,7 +445,7 @@ describe('useBeforeUnload - the armed update restart (#579)', () => {
     await armRestart();
     await pressWindowX();
 
-    expect(invokeIpcMock).not.toHaveBeenCalled();
+    expect(callsBesidesAck()).toEqual([]);
     expect(destroyMock).not.toHaveBeenCalled();
 
     // The dialog's own action re-issues the close, pre-confirmed - the still-armed
@@ -529,7 +565,7 @@ describe('useBeforeUnload - the armed update restart (#579)', () => {
     useUpdateStore.getState().setReady('9.9.9');
 
     await armRestart();
-    invokeIpcMock.mockRejectedValueOnce(new Error('disk full'));
+    rejectNextInstall(new Error('disk full'));
     await pressWindowX();
 
     expect(destroyMock).not.toHaveBeenCalled();
@@ -560,7 +596,7 @@ describe('useBeforeUnload - the armed update restart (#579)', () => {
     useUpdateStore.getState().setReady('9.9.9');
 
     await armRestart();
-    invokeIpcMock.mockRejectedValueOnce({ kind: 'transfer_in_flight', message: 'a SpeleoDB transfer is still running' });
+    rejectNextInstall({ kind: 'transfer_in_flight', message: 'a SpeleoDB transfer is still running' });
     await pressWindowX();
     err.mockRestore();
 

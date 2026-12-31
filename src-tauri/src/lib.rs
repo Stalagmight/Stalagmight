@@ -1449,6 +1449,8 @@ pub fn run() {
         .manage(commands::app_update::AppUpdateState::default())
         // Exit never cuts an in-flight SpeleoDB operation (lock#6): see `exit_wait`.
         .manage(commands::exit_wait::ExitWait::default())
+        // Whether the frontend answered a close request: see `close_ack`.
+        .manage(commands::close_ack::CloseAck::default())
         // One Import-from-MNemo pull at a time, and its cancel flag (#725).
         .manage(commands::mnemo::MnemoPullState::default())
         .plugin(tauri_plugin_fs::init())
@@ -1931,6 +1933,7 @@ pub fn run() {
             commands::app_update::unarm_app_update_restart,
             commands::exit_wait::arm_forced_exit,
             commands::exit_wait::disarm_forced_exit,
+            commands::close_ack::ack_close_request,
             commands::app_update::install_app_update_and_restart,
             commands::run_location::get_run_location,
             // Recovery (SPEC 14.4)

@@ -47,6 +47,11 @@ pub(crate) fn approve_exit() {
     EXIT_APPROVED.store(true, Ordering::SeqCst);
 }
 
+/// Whether the exit hook has let the exit go ahead.
+pub(crate) fn exit_under_way() -> bool {
+    EXIT_APPROVED.load(Ordering::SeqCst)
+}
+
 /// Guards every later `terminate:`. Call once, on the main thread, after the
 /// event loop has set up the app delegate (the `setup` hook).
 pub(crate) fn install(app: &AppHandle) {
@@ -62,10 +67,10 @@ pub(crate) fn install(app: &AppHandle) {
     }
 }
 
-/// What the added method does. Never panics: it runs inside AppKit.
+/// What the added method does.
 fn should_terminate() -> Reply {
     let app = APP.get();
-    let reply = decide(EXIT_APPROVED.load(Ordering::SeqCst), app.is_some());
+    let reply = decide(exit_under_way(), app.is_some());
     let (Reply::CancelAndQuit, Some(app)) = (&reply, app) else {
         return Reply::Now;
     };
@@ -112,9 +117,15 @@ mod sys {
         _cmd: Sel,
         _sender: *mut AnyObject,
     ) -> usize {
-        match super::should_terminate() {
-            Reply::Now => TERMINATE_NOW,
-            Reply::CancelAndQuit => TERMINATE_CANCEL,
+        answer(super::should_terminate)
+    }
+
+    /// The reply AppKit gets. A panic must not unwind through AppKit's frames:
+    /// it is caught, and the app then quits as macOS asked.
+    fn answer(decide: impl FnOnce() -> Reply + std::panic::UnwindSafe) -> usize {
+        match std::panic::catch_unwind(decide) {
+            Ok(Reply::CancelAndQuit) => TERMINATE_CANCEL,
+            Ok(Reply::Now) | Err(_) => TERMINATE_NOW,
         }
     }
 
@@ -162,10 +173,22 @@ mod sys {
     }
 
     #[cfg(test)]
-    #[expect(clippy::unwrap_used)]
+    #[expect(clippy::unwrap_used, clippy::panic)]
     mod tests {
         use super::*;
         use objc2::runtime::ClassBuilder;
+
+        /// AppKit's `NSTerminateCancel` is 0 and `NSTerminateNow` is 1.
+        #[test]
+        fn replies_are_appkits_values() {
+            assert_eq!(answer(|| Reply::CancelAndQuit), 0);
+            assert_eq!(answer(|| Reply::Now), 1);
+        }
+
+        #[test]
+        fn a_panic_lets_macos_quit() {
+            assert_eq!(answer(|| panic!("a bug in the guard")), 1);
+        }
 
         /// The added method answers through `should_terminate`. No app is
         /// installed in tests, so its answer is to terminate.
@@ -187,7 +210,7 @@ mod sys {
             let reply: usize = unsafe {
                 msg_send![delegate, applicationShouldTerminate: std::ptr::null_mut::<AnyObject>()]
             };
-            assert_eq!(reply, TERMINATE_NOW);
+            assert_eq!(reply, 1, "NSTerminateNow");
         }
     }
 }

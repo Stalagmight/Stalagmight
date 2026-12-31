@@ -216,6 +216,10 @@ pub fn on_exit_requested(app: &AppHandle, code: Option<i32>, api: &tauri::ExitRe
     };
     let wait = app.state::<ExitWait>();
     let step = wait.step(code);
+    // Invariant: both steps let this exit through. Neither calls
+    // `prevent_exit`, and nothing after this hook in `RunEvent::ExitRequested`
+    // does, so once approved the process always ends and the quit guard may let
+    // a later terminate through.
     #[cfg(target_os = "macos")]
     if matches!(step, ExitStep::Proceed | ExitStep::ReleaseAndExit) {
         crate::quit_guard::approve_exit();

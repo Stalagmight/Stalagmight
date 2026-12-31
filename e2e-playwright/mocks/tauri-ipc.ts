@@ -8377,6 +8377,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
           case 'get_run_location':
             return 'installed';
 
+          case 'ack_close_request':
+            // The close listener's receipt; the backend's unanswered-quit exit
+            // is covered in Rust.
+            return null;
           case 'arm_forced_exit':
             // The explicit "Quit now" past a running SpeleoDB transfer: the
             // backend half (cut instead of wait) is covered in Rust.
