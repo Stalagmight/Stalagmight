@@ -47,13 +47,13 @@ impl AppState {
 
     // Display writes take the database lock but do not wait for a project save.
     // Carry writes to the outgoing handle into the same cache used while offline.
-    pub(super) fn close_for_save(&self, generation: u64) -> Result<bool> {
-        let mut database = self
-            .database
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    pub(super) fn preserve_display_changes(
+        &self,
+        database: Option<&Database>,
+        generation: u64,
+    ) -> Result<()> {
         if self.display_settings_gen.load(Ordering::Relaxed) != generation {
-            if let Some(db) = database.as_ref() {
+            if let Some(db) = database {
                 let latest = db.load_display_settings()?;
                 let mut cache = self
                     .display_settings_cache
@@ -64,7 +64,7 @@ impl AppState {
                 }
             }
         }
-        Ok(database.take().is_some())
+        Ok(())
     }
 
     // Include toggles made while the handle was closed. Failed writes stay in

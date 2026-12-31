@@ -317,10 +317,11 @@ fn a_save_without_a_connection_never_replaces_a_file_it_cannot_vouch_for() {
 /// A project whose file is simply gone has nothing left to carry: it is written
 /// again where it was.
 #[test]
-fn a_save_after_the_file_was_deleted_writes_it_again() {
+fn a_local_save_after_the_file_was_deleted_writes_it_again() {
     let _config = crate::test_helpers::isolated_config();
     let dir = TempDir::new().unwrap();
     let path = linked_file(&dir);
+    alter(&path, "DELETE FROM speleo_link");
     let state = open(&path);
     *state.database.lock().unwrap() = None;
     std::fs::remove_file(&path).unwrap();
@@ -364,7 +365,15 @@ fn a_file_with_tables_this_build_does_not_know_is_not_saved_over() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 
     let copy = dir.path().join("copy.stalx");
-    assert!(state.save_project(Some(copy.clone())).success);
+    let saved = state.save_project(Some(copy.clone()));
+    assert!(saved.success);
+    let warning = saved
+        .warnings
+        .iter()
+        .find(|w| w.code == "UNKNOWN_TABLES_DROPPED")
+        .unwrap();
+    assert!(warning.message.contains("cave_sections"));
+    assert!(!warning.message.contains(['\u{202e}', '\n']));
     assert_eq!(std::fs::read(&path).unwrap(), before, "the original stays");
     assert!(Database::open_existing(&copy)
         .unwrap()
@@ -918,11 +927,12 @@ fn save_preserves_sharing_and_save_as_uses_the_directory_defaults() {
     let path = linked_file(&dir);
     alter(&path, "DELETE FROM speleo_link");
     let state = open(&path);
-    for expected in [0o640, 0o664, 0o600] {
+    for expected in [0o640, 0o664, 0o600, 0o444] {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(expected)).unwrap();
         let result = state.save_project(None);
         assert!(result.success, "{:?}", result.error);
-        assert_eq!(mode(&path), expected);
+        assert_eq!(mode(&path), expected | 0o200);
+        state.save_display_setting("showGrid", "true").unwrap();
     }
     let copy = dir.path().join("new.stalx");
     assert!(state.save_project(Some(copy.clone())).success);
@@ -1521,5 +1531,175 @@ fn legacy_undo_prefix_remains_readable_after_edit_save_and_reopen() {
                 .as_deref(),
             expected
         );
+    }
+}
+
+#[test]
+fn a_committed_save_as_reports_the_new_path_even_when_reopen_fails() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let source = linked_file(&dir);
+    alter(&source, "DELETE FROM speleo_link");
+    let state = open(&source);
+    let dest = dir.path().join("moved.stalx");
+    assert!(rename_section(&state, "Moved").success);
+    super::project_io::FAIL_NEXT_REOPEN.set(true);
+    let saved = state.save_project(Some(dest.clone()));
+    assert!(saved.success);
+    assert_eq!(saved.saved_path.as_deref(), dest.to_str());
+    assert_eq!(state.open_project_path().as_ref(), Some(&dest));
+    assert!(saved
+        .warnings
+        .iter()
+        .any(|w| w.code == "DATABASE_NOT_REOPENED"));
+    assert!(state.database.lock().unwrap().is_none());
+    assert_eq!(
+        Database::open_existing(&dest)
+            .unwrap()
+            .load_project()
+            .unwrap()
+            .sections[0]
+            .name
+            .as_deref(),
+        Some("Moved")
+    );
+    assert!(state.save_project(None).success);
+}
+
+#[test]
+fn a_dirty_save_without_a_reopened_database_keeps_the_claim_on_close() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+    let path = managed_file(&dir);
+    alter(&path, "UPDATE speleo_link SET has_unpushed_edits=0");
+    let state = open(&path);
+    state.database.lock().unwrap().take();
+    assert!(rename_section(&state, "Pending").success);
+    let edit = state.disconnected_edit_at().unwrap();
+    super::project_io::FAIL_NEXT_REOPEN.set(true);
+    let saved = state.save_project(None);
+    assert!(saved.success);
+    assert!(saved
+        .warnings
+        .iter()
+        .any(|w| w.code == "DATABASE_NOT_REOPENED"));
+    assert!(state.database.lock().unwrap().is_none());
+    assert!(state.disconnected_edit_at().is_none());
+    let bound = state.speleodb_open_link().unwrap();
+    assert!(bound.has_unpushed_edits);
+    assert_eq!(bound.last_edit_at, Some(edit));
+    assert!(!state.speleodb_claim_is_kept(&bound.project_id));
+    assert!(state.speleodb_close_releasing_lock().success);
+    assert!(state.speleodb_claim_is_kept(&bound.project_id));
+}
+
+#[test]
+fn a_missing_linked_file_outside_the_cache_cannot_be_recreated_unlinked() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    let state = open(&path);
+    super::project_io::FAIL_NEXT_REOPEN.set(true);
+    assert!(state.save_project(None).success);
+    let parked = dir.path().join("parked.stalx");
+    std::fs::rename(&path, &parked).unwrap();
+    for _ in 0..2 {
+        assert_refused(
+            &state.save_project(None),
+            "managed SpeleoDB file is missing",
+        );
+        assert!(!path.exists());
+        assert_eq!(
+            state.speleodb_open_link().unwrap().project_id,
+            link().project_id
+        );
+    }
+    std::fs::rename(parked, &path).unwrap();
+    for _ in 0..2 {
+        assert!(state.save_project(None).success);
+        assert_still_carried(&path);
+    }
+}
+
+#[test]
+fn a_concurrent_shot_save_preserves_the_other_writers_version() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    let state = open(&path);
+    assert!(rename_section(&state, "First save").success);
+    assert!(state.save_project(None).success);
+    assert!(rename_section(&state, "Unsaved").success);
+    super::project_io::before_replace::inject(|path| {
+        alter(
+            path,
+            "UPDATE shots SET length=42;
+                     UPDATE project SET modified_at='2025-02-01T00:00:00Z';",
+        );
+    });
+    for _ in 0..2 {
+        assert_refused(
+            &state.save_project(None),
+            "another save changed the project",
+        );
+        let project = Database::open_existing(&path)
+            .unwrap()
+            .load_project()
+            .unwrap();
+        assert!((project.sections[0].shots[0].length - 42.0).abs() < f64::EPSILON);
+        assert_eq!(project.sections[0].name.as_deref(), Some("First save"));
+        assert_still_carried(&path);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn protected_install_checks_the_current_disk_file_even_when_a_clean_handle_is_open() {
+    use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::speleodb::SpeleoDbError;
+    let _config = crate::test_helpers::isolated_config();
+    for opened in [false, true] {
+        for json in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+            let dest = managed_file(&dir);
+            alter(&dest, "UPDATE speleo_link SET has_unpushed_edits=0");
+            let source = linked_file(&dir);
+            let state = if opened {
+                open(&dest)
+            } else {
+                AppState::new().unwrap()
+            };
+            let replacement = dir.path().join("replacement.stalx");
+            if json {
+                replace_with_json(&replacement);
+            } else {
+                std::fs::copy(&source, &replacement).unwrap();
+                alter(&replacement, "UPDATE project SET name='External edits'");
+            }
+            let before = std::fs::read(&replacement).unwrap();
+            super::project_io::before_replace::inject_once(move |path| {
+                std::fs::rename(replacement, path).unwrap();
+            });
+            let result = state.replace_cache_for_session(
+                &source,
+                &dest,
+                &link().project_id,
+                LocalEditsPolicy::Protect,
+                InheritedUndo::Keep,
+                state.speleodb_session_generation(),
+            );
+            if json {
+                assert!(matches!(result, Err(SpeleoDbError::NewerSchema(_))));
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(SpeleoDbError::WouldDiscardLocalEdits { .. })
+                ));
+            }
+            assert_eq!(state.database.lock().unwrap().is_some(), opened);
+            assert_eq!(std::fs::read(&dest).unwrap(), before);
+        }
     }
 }

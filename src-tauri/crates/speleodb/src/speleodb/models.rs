@@ -322,6 +322,14 @@ pub struct SpeleoPublishResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub undo_history_omitted: Option<bool>,
+    /// The created name when it differs from the submitted name on a retry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub project_name: Option<String>,
+    /// Details of tables present only in the original local project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unknown_tables_warning: Option<String>,
 }
 
 /// Result of pulling + extracting a project, returned to the webview. The
@@ -931,6 +939,8 @@ mod tests {
             endpoint: "https://speleodb.example".to_owned(),
             local_path: "/cache/project.stalx".to_owned(),
             undo_history_omitted,
+            project_name: None,
+            unknown_tables_warning: None,
         };
         let quiet = serde_json::to_value(publish(None)).expect("serialize");
         assert!(quiet.get("undo_history_omitted").is_none());

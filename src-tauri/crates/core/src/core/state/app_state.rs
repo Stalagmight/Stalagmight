@@ -84,6 +84,10 @@ pub struct AppState {
     pub(super) project: Mutex<Option<Project>>,
     /// Database connection (if project is open)
     pub(super) database: Mutex<Option<Database>>,
+    /// The file's timestamp before any load-time heals or unsaved edits.
+    disk_modified_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
+    /// A successful remote create awaiting a local link. A leaf lock.
+    pub(super) pending_publish: Mutex<Option<super::speleodb_project::PendingPublish>>,
     /// True while the open project's initial save is still deferred - created with
     /// no save path and never written to disk, so it has no `.stalx` and no Recent
     /// Projects entry yet. Tracked explicitly rather than inferred from
@@ -289,6 +293,8 @@ impl AppState {
             speleodb: Mutex::new(super::speleodb::SpeleoDbSession::default()),
             // Nothing open: unmanaged, so editing never waits on a lock (#191).
             bound_speleo_link: Mutex::default(),
+            disk_modified_at: Mutex::default(),
+            pending_publish: Mutex::default(),
             display_settings_cache: Mutex::new(HashMap::new()),
             display_settings_gen: AtomicU64::new(0),
             speleodb_collaborators: Mutex::new(HashMap::new()),
@@ -483,6 +489,20 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .forward_edit
+    }
+
+    pub(super) fn disk_modified_at(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        *self
+            .disk_modified_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn record_disk_modified_at(&self, stamp: Option<chrono::DateTime<chrono::Utc>>) {
+        *self
+            .disk_modified_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = stamp;
     }
 
     pub(super) fn clear_disconnected_edits(&self) {

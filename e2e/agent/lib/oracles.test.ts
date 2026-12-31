@@ -21,6 +21,7 @@ describe('isLeftoverTempName', () => {
 
   it.each([
     '.stalagmight-wY50en.tmp',
+    '.speleodb-Xa7fL9.tmp',
     '.stalagmight-probe-FW6vC2',
     'cave.stalx-journal.set-aside',
     'cave.stalx-wal.set-aside',

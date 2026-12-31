@@ -35,6 +35,10 @@ export function createSaveProjectAction(set: StoreApi<ProjectStore>['setState'],
       if (dropped) {
         useUIStore.getState().showToast(dropped.message, TOAST_KEYS.UNDO_HISTORY_DROPPED, 'warning');
       }
+      const tables = result.warnings?.find((warning) => warning.code === 'UNKNOWN_TABLES_DROPPED');
+      if (tables) {
+        useUIStore.getState().showToast(tables.message, TOAST_KEYS.UNKNOWN_TABLES_DROPPED, 'warning');
+      }
       // A detached copy was written; the OPEN project was not saved. Do not
       // re-point file_path and do not clear isDirty (see CommandResult).
       if (result.unlinked_copy_path) {

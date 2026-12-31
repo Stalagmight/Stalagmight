@@ -84,6 +84,13 @@ fn build_create_body(params: &SpeleoPublishParams) -> serde_json::Value {
     serde_json::Value::Object(body)
 }
 
+pub(super) struct PendingPublish {
+    created_at: chrono::DateTime<chrono::Utc>,
+    email: String,
+    link: crate::models::SpeleoLink,
+    unknown_tables_warning: Option<String>,
+}
+
 impl AppState {
     /// Fold an SDB-authoritative project name into the OPEN local `.stalx` WITHOUT
     /// setting the dirty bit ([#206]/[#216]): update the in-memory project, persist it
@@ -195,7 +202,7 @@ impl AppState {
                 "a project name is required to publish".to_owned(),
             )));
         }
-        let generation = {
+        let (generation, created_at, pending) = {
             let proj_guard = self
                 .project
                 .lock()
@@ -213,25 +220,69 @@ impl AppState {
                         .to_owned(),
                 )));
             }
-            self.speleodb_session_generation()
+            let pending = self
+                .pending_publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .filter(|record| {
+                    record.created_at == project.created_at
+                        && record.link.endpoint == endpoint
+                        && record.email.eq_ignore_ascii_case(&email)
+                })
+                .map(|record| record.link.clone());
+            (
+                self.speleodb_session_generation(),
+                project.created_at,
+                pending,
+            )
         };
 
-        // 1. Create the project. `type: stalagmight` + `exclude_geojson: false` are fixed
-        //    (the repo-layout contract, [#208]); lat/long are both-or-neither;
-        //    `created_by` is injected server-side. Runs once (create is
-        //    non-idempotent) so a mid-response failure can't double-submit.
-        let payload = build_create_body(&params).to_string();
-
-        let created = self
-            .speleodb_handle_auth(
-                Endpoint::CreateProject,
-                client::create_project_with(&endpoint, &token, insecure_http, &payload),
-            )
-            .map_err(|e| dto_for_error(Endpoint::CreateProject, &e))?;
-
-        let project_id = created.id.clone();
-        // Validate the server-issued id before it reaches a cache-path join.
-        validate_project_id(&project_id).map_err(local_dto)?;
+        // Remember the server's response before any local filesystem operation.
+        // A retry can complete this same publish even if the form has changed.
+        let retry = pending.is_some();
+        let mut link = if let Some(link) = pending {
+            link
+        } else {
+            let payload = build_create_body(&params).to_string();
+            let created = self
+                .speleodb_handle_auth(
+                    Endpoint::CreateProject,
+                    client::create_project_with(&endpoint, &token, insecure_http, &payload),
+                )
+                .map_err(|e| dto_for_error(Endpoint::CreateProject, &e))?;
+            validate_project_id(&created.id).map_err(local_dto)?;
+            let link = crate::models::SpeleoLink {
+                endpoint: endpoint.clone(),
+                project_id: created.id,
+                project_name: created.name,
+                base_commit_sha: created.latest_commit.map(|commit| commit.id),
+                has_unpushed_edits: true,
+                last_edit_at: Some(chrono::Utc::now().to_rfc3339()),
+                last_verify_at: None,
+                undo_mode: None,
+            };
+            let project = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.speleodb_session_generation() != generation
+                || project.as_ref().map(|p| p.created_at) != Some(created_at)
+            {
+                return Err(local_dto(SpeleoDbError::SessionMoved));
+            }
+            *self
+                .pending_publish
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(PendingPublish {
+                created_at,
+                email: email.clone(),
+                link: link.clone(),
+                unknown_tables_warning: None,
+            });
+            link
+        };
+        let project_id = link.project_id.clone();
 
         // 2. Relocate the open project's working copy into the SpeleoDB cache. A remote
         //    project's canonical file lives at `speleodb_cache_path` (open/fast-forward
@@ -243,7 +294,13 @@ impl AppState {
             std::fs::create_dir_all(parent)
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
         }
-        let save = self.save_project_at_generation(Some(dest.clone()), Some(generation), true);
+        // The rename may have committed before reopening or stamping the link failed.
+        let relocated = retry && self.open_project_path().as_ref() == Some(&dest);
+        let save = if relocated {
+            self.save_project_at_generation(None, Some(generation), false)
+        } else {
+            self.save_project_at_generation(Some(dest.clone()), Some(generation), true)
+        };
         if !save.success {
             return Err(local_dto(SpeleoDbError::Io(format!(
                 "failed to write project into the SpeleoDB cache: {}",
@@ -253,31 +310,8 @@ impl AppState {
 
         verify_relocation(&save, &dest).map_err(local_dto)?;
 
-        // 3. Stamp a fresh hand-off link onto the cached file. BASE = the create
-        //    response's latest_commit (None for a brand-new empty repo); dirty = true
-        //    (the local content is not on the server yet). New sanctioned stamp site.
-        let link = crate::models::SpeleoLink {
-            endpoint: endpoint.clone(),
-            project_id: project_id.clone(),
-            project_name: params.name.clone(),
-            base_commit_sha: created.latest_commit.as_ref().map(|c| c.id.clone()),
-            has_unpushed_edits: true,
-            last_edit_at: Some(chrono::Utc::now().to_rfc3339()),
-            last_verify_at: None,
-            // [#303] A new link materializes the application default immediately.
-            // Re-publishing a detached managed copy preserves its explicit project value.
-            undo_mode: Some({
-                let db_guard = self.database.lock().map_err(|_| {
-                    local_dto(SpeleoDbError::Io("database lock poisoned".to_owned()))
-                })?;
-                let db = db_guard.as_ref().ok_or_else(|| {
-                    local_dto(SpeleoDbError::Io(
-                        "no open database after writing the cache file".to_owned(),
-                    ))
-                })?;
-                self.effective_undo_mode(super::speleodb_cache::preserved_undo_mode(db))
-            }),
-        };
+        // Stamp the new link only on the relocated file in this same session.
+        let unknown_tables_warning;
         {
             let project = self
                 .project
@@ -287,6 +321,25 @@ impl AppState {
                 || project.as_ref().and_then(|p| p.file_path.as_ref()) != Some(&dest)
             {
                 return Err(local_dto(SpeleoDbError::SessionMoved));
+            }
+            // Only the first relocation sees the original file's extra tables.
+            // Retain its warning through a retry that starts in the cache.
+            {
+                let mut pending = self
+                    .pending_publish
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let record = pending
+                    .as_mut()
+                    .ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
+                if let Some(warning) = save
+                    .warnings
+                    .into_iter()
+                    .find(|warning| warning.code == "UNKNOWN_TABLES_DROPPED")
+                {
+                    record.unknown_tables_warning = Some(warning.message);
+                }
+                unknown_tables_warning = record.unknown_tables_warning.clone();
             }
             let db_guard = self
                 .database
@@ -304,6 +357,8 @@ impl AppState {
             {
                 return Err(local_dto(SpeleoDbError::SessionMoved));
             }
+            link.undo_mode =
+                Some(self.effective_undo_mode(super::speleodb_cache::preserved_undo_mode(db)));
             db.save_speleo_link(Some(&link))
                 .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
             // Conversion has crossed into a managed project. Initial upload is
@@ -313,7 +368,7 @@ impl AppState {
         }
         // The new cached copy belongs to the account that created the project.
         if let Some(email) = self.speleodb_my_email() {
-            self.speleodb_record_cache_owner(&dest, &endpoint, &email, &params.name);
+            self.speleodb_record_cache_owner(&dest, &endpoint, &email, &link.project_name);
         }
 
         // 4. Initial push (BEST-EFFORT): acquire the lock (we are the creator/ADMIN, so
@@ -340,7 +395,7 @@ impl AppState {
                     &token,
                     insecure_http,
                     &link,
-                    params.message.clone(),
+                    params.message,
                     // Skip the #216 name fold: the project was just created with this
                     // exact name, so the fold GET would be a guaranteed no-op.
                     false,
@@ -417,6 +472,8 @@ impl AppState {
             endpoint,
             local_path: dest.to_string_lossy().into_owned(),
             undo_history_omitted,
+            project_name: (link.project_name != params.name).then_some(link.project_name),
+            unknown_tables_warning,
         })
     }
 }
@@ -539,7 +596,7 @@ mod tests {
     }
 
     #[test]
-    fn refused_publish_relocation_leaves_the_source_unlinked() {
+    fn retry_after_refused_publish_reuses_the_remote_and_preserves_the_source() {
         use crate::core::state::{
             speleodb_cached_tests, speleodb_local_state::TestCacheRoot, tests_support::sdk_fixture,
             AppState,
@@ -553,10 +610,17 @@ mod tests {
             .expect("database")
             .save_project(&crate::models::Project::new("Local".to_owned(), None))
             .expect("save");
+        rusqlite::Connection::open(&source)
+            .expect("open")
+            .execute_batch("CREATE TABLE extra_survey_data (name TEXT);")
+            .expect("extra table");
         let state = AppState::new().expect("state");
         assert!(state.open_project(source.clone()).success);
         let before = std::fs::read(&source).expect("source");
-        let (endpoint, seen) = speleodb_cached_tests::loopback(|_| {
+        let (endpoint, seen) = speleodb_cached_tests::loopback(|line| {
+            if !line.starts_with("POST /api/v2/projects/ ") {
+                return (403, r#"{"detail":"unavailable"}"#.to_owned());
+            }
             (
                 201,
                 sdk_fixture(
@@ -569,16 +633,17 @@ mod tests {
         inject_into_next_staging(
             "CREATE TRIGGER fault BEFORE INSERT ON project BEGIN SELECT RAISE(FAIL, 'relocation refused'); END;"
         );
+        let mut params = SpeleoPublishParams {
+            message: None,
+            name: "Published".to_owned(),
+            description: "Synthetic".to_owned(),
+            country: "US".to_owned(),
+            visibility: Visibility::Private,
+            latitude: None,
+            longitude: None,
+        };
         let error = state
-            .speleodb_publish(SpeleoPublishParams {
-                message: None,
-                name: "Published".to_owned(),
-                description: "Synthetic".to_owned(),
-                country: "US".to_owned(),
-                visibility: Visibility::Private,
-                latitude: None,
-                longitude: None,
-            })
+            .speleodb_publish(params.clone())
             .expect_err("relocation must fail");
         assert!(
             error.message.contains("relocation refused"),
@@ -594,5 +659,46 @@ mod tests {
             .expect("link")
             .is_none());
         assert_eq!(std::fs::read(&source).expect("unchanged source"), before);
+        params.name = "Changed on retry".into();
+        crate::core::state::project_io::FAIL_NEXT_REOPEN.set(true);
+        let error = state
+            .speleodb_publish(params.clone())
+            .expect_err("reopen failed");
+        assert!(
+            error.message.contains("no open database"),
+            "{}",
+            error.message
+        );
+        assert_ne!(state.open_project_path().as_ref(), Some(&source));
+        let published = state.speleodb_publish(params).expect("complete relocation");
+        assert_eq!(published.project_id, "11111111-1111-1111-1111-111111111111");
+        assert_eq!(published.endpoint, endpoint);
+        assert_eq!(published.project_name.as_deref(), Some("Published"));
+        assert!(published
+            .unknown_tables_warning
+            .expect("warning")
+            .contains("extra_survey_data"));
+        assert_eq!(
+            state.speleodb_open_link().expect("link").project_name,
+            "Published"
+        );
+        assert!(state.pending_publish.lock().expect("pending").is_none());
+        assert_eq!(
+            seen.lock()
+                .expect("requests")
+                .iter()
+                .filter(|line| line.starts_with("POST /api/v2/projects/ "))
+                .count(),
+            1
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&published.local_path)
+                .expect("published cache")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }

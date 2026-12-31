@@ -7,6 +7,27 @@ use crate::models::{Project, SectionId, ShotId};
 /// the entry records one, and the in-session id it was recorded with.
 type ShotTarget<'a> = (SectionId, Option<&'a str>, ShotId);
 
+type SequencedRow = (i64, String, String, Option<String>);
+type TimestampedRow = (String, String, Option<String>);
+
+/// The depth cap can hide an older prefix, so only gaps between rows in the
+/// window break the chain. Validate timestamps only within the surviving run.
+fn contiguous_suffix(rows: Vec<SequencedRow>, stack: PersistStack) -> (Vec<TimestampedRow>, bool) {
+    let skip = rows
+        .windows(2)
+        .rposition(|pair| pair[0].0.checked_add(1) != Some(pair[1].0))
+        .map_or(0, |index| index + 1);
+    if skip > 0 {
+        UndoStack::warn_truncated(stack, rows.len() - skip, rows.len());
+    }
+    let run = rows
+        .into_iter()
+        .skip(skip)
+        .map(|(_, command, undo, stamp)| (command, undo, stamp))
+        .collect();
+    (run, skip > 0)
+}
+
 /// Whether a load brought back every history entry the file holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryRestore {
@@ -408,7 +429,7 @@ impl UndoStack {
             kept,
             stored,
             purpose = "never replay a history with a gap in it",
-            "Restored only the history newer than an entry that could not be read"
+            "Restored only the contiguous, readable end of the history"
         );
     }
 
@@ -425,6 +446,21 @@ impl UndoStack {
         self.push_restored_undo(run);
         self.enforce_depth_limit();
         outcome
+    }
+
+    pub(crate) fn load_sequenced_history(
+        &mut self,
+        undo: Vec<SequencedRow>,
+        redo: Vec<SequencedRow>,
+    ) -> HistoryRestore {
+        let (undo, undo_gap) = contiguous_suffix(undo, PersistStack::Undo);
+        let (redo, redo_gap) = contiguous_suffix(redo, PersistStack::Redo);
+        let restored = self.load_from_persisted_with_timestamps(undo, redo);
+        if undo_gap || redo_gap {
+            HistoryRestore::Truncated
+        } else {
+            restored
+        }
     }
 
     /// Load persisted undo and redo data with timestamps.

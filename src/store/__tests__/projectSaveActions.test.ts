@@ -105,3 +105,21 @@ it('explains a rescue copy without assuming the unreadable file was managed', as
   expect(useProjectStore.getState().isDirty).toBe(true);
   expect(useProjectStore.getState().project?.file_path).toBe('/a.stalx');
 });
+
+it('adopts the saved path after reopen fails and warns about excluded tables', async () => {
+  const showToast = vi.fn();
+  useUIStore.setState({ showToast });
+  ipc.mockResolvedValue({
+    success: true,
+    saved_path: '/new.stalx',
+    warnings: [
+      { code: 'DATABASE_NOT_REOPENED', message: 'Reopen failed', severity: 'warning' },
+      { code: 'UNKNOWN_TABLES_DROPPED', message: 'Keep the original file', severity: 'warning' },
+    ],
+  });
+  await save('/new.stalx');
+  expect(showToast).toHaveBeenCalledWith('Keep the original file', 'unknown-tables-dropped', 'warning');
+  expect(useProjectStore.getState().project?.file_path).toBe('/new.stalx');
+  expect(useProjectStore.getState().databaseOpen).toBe(false);
+  expect(useProjectStore.getState().isDirty).toBe(false);
+});

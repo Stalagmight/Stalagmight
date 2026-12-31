@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import { publishProjectAndReopen } from './publishProjectAndReopen';
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
+import { useUIStore } from '../store/uiStore';
 import type { SpeleoPublishParams } from '../types/ipc.generated';
 const mock = vi.hoisted(() => ({ ipc: vi.fn(), acquire: vi.fn() }));
 vi.mock('./ipc', () => ({ invokeIpc: mock.ipc, getErrorMessage: String }));
@@ -147,4 +148,13 @@ it.each(['pending', 'failed', 'stale'])('conversion keeps the local recent refer
   if (outcome === 'stale') mock.acquire.mockImplementation(async () => useSpeleoStore.setState({ sessionGeneration: 1 }));
   expect((await publishProjectAndReopen(params)).outcome).not.toBe('opened');
   expect(removeRecent).not.toHaveBeenCalled();
+});
+
+it('warns about excluded tables when the published cache becomes the working copy', async () => {
+  const toast = vi.spyOn(useUIStore.getState(), 'showToast').mockImplementation(() => {});
+  mock.ipc.mockResolvedValueOnce({ ...published, project_name: 'Created name', unknown_tables_warning: 'Keep the original file' });
+  expect((await publishProjectAndReopen(params)).outcome).toBe('opened');
+  expect(mock.ipc).toHaveBeenLastCalledWith('speleodb_open_project', expect.objectContaining({ projectName: 'Created name' }));
+  expect(toast).toHaveBeenCalledWith('Keep the original file', 'unknown-tables-dropped', 'warning');
+  toast.mockRestore();
 });

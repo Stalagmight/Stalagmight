@@ -148,6 +148,7 @@ impl AppState {
             }
         };
 
+        let disk_modified_at = project.modified_at;
         project.file_path = Some(path.clone());
 
         // Same legacy-seeding as do_load_project_full: a project with no stored
@@ -244,10 +245,7 @@ impl AppState {
         let history_budget = Database::load_history_budget();
         let undo_entries =
             match db.load_undo_stack_with_timestamps_within(history_row_cap, &history_budget) {
-                Ok(loaded) => loaded
-                    .into_iter()
-                    .map(|(_, cmd, undo, ts)| (cmd, undo, ts))
-                    .collect::<Vec<_>>(),
+                Ok(loaded) => loaded,
                 Err(e) => {
                     if expected.is_some() {
                         return Err(super::speleodb::local_dto(
@@ -265,10 +263,7 @@ impl AppState {
             };
         let redo_entries =
             match db.load_redo_stack_with_timestamps_within(history_row_cap, &history_budget) {
-                Ok(loaded) => loaded
-                    .into_iter()
-                    .map(|(_, cmd, undo, ts)| (cmd, undo, ts))
-                    .collect::<Vec<_>>(),
+                Ok(loaded) => loaded,
                 Err(e) => {
                     if expected.is_some() {
                         return Err(super::speleodb::local_dto(
@@ -391,6 +386,7 @@ impl AppState {
         // An add's pending ignores (#674) belong to the project that just left.
         self.clear_pending_ignores();
         self.clear_disconnected_edits();
+        self.record_disk_modified_at(Some(disk_modified_at));
         // [#473] Under the SAME acquisition that commits the project, so the flag can
         // only ever describe the project in the slot. Unconditional, so a clean load
         // clears the previous project's verdict.
@@ -435,8 +431,7 @@ impl AppState {
             if undo_entries.is_empty() && redo_entries.is_empty() {
                 undo_stack.clear();
             } else {
-                let restored =
-                    undo_stack.load_from_persisted_with_timestamps(undo_entries, redo_entries);
+                let restored = undo_stack.load_sequenced_history(undo_entries, redo_entries);
                 if restored == HistoryRestore::Truncated {
                     // On top of the verdict committed with the project above:
                     // the rows decompressed, and one of them does not parse.
@@ -676,6 +671,7 @@ impl AppState {
                 early_return_err!(LoadError::new("DATABASE", e.to_string()));
             }
         };
+        let disk_modified_at = project.modified_at;
         project.file_path = Some(path.clone());
         // Legacy projects (saved before #57) have no persisted `validation` row;
         // load_project() filled `project.validation` with the hardcoded default.
@@ -972,10 +968,7 @@ impl AppState {
         let history_budget = Database::load_history_budget();
         let undo_entries =
             match db.load_undo_stack_with_timestamps_within(history_row_cap, &history_budget) {
-                Ok(loaded) => loaded
-                    .into_iter()
-                    .map(|(_, cmd, undo, ts)| (cmd, undo, ts))
-                    .collect::<Vec<_>>(),
+                Ok(loaded) => loaded,
                 Err(e) => {
                     tracing::warn!(
                         error = %e,
@@ -988,10 +981,7 @@ impl AppState {
             };
         let redo_entries =
             match db.load_redo_stack_with_timestamps_within(history_row_cap, &history_budget) {
-                Ok(loaded) => loaded
-                    .into_iter()
-                    .map(|(_, cmd, undo, ts)| (cmd, undo, ts))
-                    .collect::<Vec<_>>(),
+                Ok(loaded) => loaded,
                 Err(e) => {
                     tracing::warn!(
                         error = %e,
@@ -1076,6 +1066,7 @@ impl AppState {
         // An add's pending ignores (#674) belong to the project that just left.
         self.clear_pending_ignores();
         self.clear_disconnected_edits();
+        self.record_disk_modified_at(Some(disk_modified_at));
         // [#473] Under the SAME acquisition that commits the project - a cancelled load
         // never reaches this finalize section, so it cannot leave its verdict on the
         // project the user actually opened.
@@ -1118,8 +1109,7 @@ impl AppState {
             if undo_entries.is_empty() && redo_entries.is_empty() {
                 undo_stack.clear();
             } else {
-                let restored =
-                    undo_stack.load_from_persisted_with_timestamps(undo_entries, redo_entries);
+                let restored = undo_stack.load_sequenced_history(undo_entries, redo_entries);
                 if restored == HistoryRestore::Truncated {
                     // On top of the verdict committed with the project above:
                     // the rows decompressed, and one of them does not parse.

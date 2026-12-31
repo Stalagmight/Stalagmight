@@ -35,6 +35,7 @@ src-tauri/target/
 # User must commit and push/PR all fixtures manually.
 *.stalx
 .stalagmight-*.tmp
+.speleodb-*.tmp
 .stalagmight-probe-*
 *.stalx-*.set-aside
 *.tml

@@ -158,6 +158,11 @@ impl AppState {
         link: Option<&SpeleoLink>,
         carry_from: Option<u64>,
     ) {
+        // A new project or a completed link transition ends any partial publish.
+        self.pending_publish
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let open = OpenProjectGate::for_link(link);
         let now = self.speleodb_session_generation();
         let (endpoint, email) = (session.endpoint.clone(), session.email.clone());

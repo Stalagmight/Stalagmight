@@ -689,6 +689,19 @@ impl AppState {
             );
         }
 
+        let warn_if_tables_dropped = |result: &mut CommandResult| {
+            if !unknown_tables.is_empty() {
+                result.warnings.push(crate::core::ValidationWarning {
+                    code: "UNKNOWN_TABLES_DROPPED".to_owned(),
+                    message: format!(
+                        "The saved copy excludes tables this version cannot read ({}). Keep the original file to retain that data.",
+                        unknown_table_names(&unknown_tables)
+                    ),
+                    severity: crate::core::WarningSeverity::Warning,
+                });
+            }
+        };
+
         let display_generation = self
             .display_settings_gen
             .load(std::sync::atomic::Ordering::Relaxed);
@@ -1045,55 +1058,58 @@ impl AppState {
             }
             Self::warn_history_dropped(&mut result, history_dropped);
             Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
+            warn_if_tables_dropped(&mut result);
             return result;
         }
 
-        // Keep the live connection available for Save As if the file changed.
+        #[cfg(test)]
         if replaces_own_file {
-            if let Err(error) = verify_before_replace(
-                project,
-                &save_path,
-                deferred,
-                &source_warnings,
-                source_link.as_ref(),
-                fallback,
-            ) {
-                return overwrite_failure(&save_path, &error);
-            }
+            before_replace::run(&save_path);
         }
-
-        // Retain the latest edit timestamp across a failed reopen.
-        if let Some(link) = &speleo_link {
-            let mut bound = self
-                .bound_speleo_link
+        // Keep database-backed edits out of the interval between checking
+        // the staged snapshot and retiring the live handle for the rename.
+        let closed_open_db = {
+            let mut database = self
+                .database
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if bound
-                .as_ref()
-                .is_some_and(|old| old.project_id == link.project_id)
+            if let Err(error) = self.preserve_display_changes(database.as_ref(), display_generation)
             {
-                *bound = Some(link.clone());
-            }
-        }
-
-        // Close our own persistent connection to the destination BEFORE the
-        // rename. Windows refuses to rename a file over a destination that
-        // still has an open handle: SQLite's Connection opens the file without
-        // FILE_SHARE_DELETE, so MoveFileEx(REPLACE_EXISTING) fails with
-        // "Access is denied" (os error 5). Unix renames over an open file fine
-        // (the live handle keeps pointing at the old inode), which is why this
-        // only bit Windows. We reopen below - at save_path on success (existing
-        // logic), or at the prior path here if the rename fails - so the
-        // session keeps a working connection either way.
-        let closed_open_db = match self.close_for_save(display_generation) {
-            Ok(closed) => closed,
-            Err(error) => {
                 return save_failure(
                     "Failed to preserve changed display settings",
                     &save_path,
                     &error,
-                )
+                );
             }
+            if replaces_own_file {
+                if let Err(error) = verify_before_replace(
+                    project,
+                    &save_path,
+                    deferred,
+                    &source_warnings,
+                    source_link.as_ref(),
+                    fallback,
+                    self.disk_modified_at(),
+                ) {
+                    return overwrite_failure(&save_path, &error);
+                }
+            }
+
+            // Close and quit still need the latest dirty bit if the reopen fails.
+            if let Some(link) = &speleo_link {
+                let mut bound = self
+                    .bound_speleo_link
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if bound
+                    .as_ref()
+                    .is_some_and(|old| old.project_id == link.project_id)
+                {
+                    *bound = Some(link.clone());
+                }
+            }
+            // Windows requires closing the destination handle before rename.
+            database.take().is_some()
         };
 
         // Atomically rename temp file to final destination
@@ -1142,6 +1158,8 @@ impl AppState {
         // session's own file did not receive them.
         self.clear_pending_ignores();
         self.clear_disconnected_edits();
+        self.record_disk_modified_at(Some(project.modified_at));
+        project.file_path = Some(save_path.clone());
 
         // The installed file deliberately has no history because its chain metadata
         // could not be classified safely. Drop the live mirror at the same commit point:
@@ -1156,59 +1174,25 @@ impl AppState {
             undo_stack.set_inherited_through(None);
         }
 
-        // Reopen the database at the final path
-        let db = match Database::open(&save_path) {
-            Ok(db) => db,
-            Err(e) => {
-                tracing::error!(
-                    error = %e,
-                    purpose = "reopen saved project for continued editing",
-                    "Failed to reopen saved database (file was saved successfully)"
-                );
-                // File was saved but can't be reopened - subsequent operations
-                // (undo persistence, display settings) will fail. Clear the stale
-                // database handle so callers don't use it.
-                project.file_path = Some(save_path.clone());
-                if let Ok(mut database) = self.database.lock() {
-                    *database = None;
-                }
-                drop(proj_guard);
-                // Distinct code (not the generic "SYSTEM") so the frontend can keep
-                // databaseOpen=false and leave DB-backed actions (e.g. Ignore)
-                // disabled until the project is reopened (issue #57 / Codex).
-                let mut result = CommandResult::success();
-                Self::warn_history_dropped(&mut result, history_dropped);
-                Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
-                result.warnings.push(crate::core::ValidationWarning {
-                    code: "DATABASE_NOT_REOPENED".to_string(),
-                    message: "File saved, but database could not be reopened. Some features may not work until the project is reopened.".to_string(),
-                    severity: crate::core::WarningSeverity::Warning,
-                });
-                return result;
-            }
-        };
-
-        // Update file path after successful save
-        project.file_path = Some(save_path.clone());
-
-        // Publish the reopened handle before a replacement project can take the slot.
-        self.reopen_after_save(db, &display_settings);
-        drop(proj_guard);
-
-        self.invalidate_adjusted_cache();
-
-        // Add to recent projects and persist to config
-        self.note_recent_project(&save_path);
-
-        let save_path_str = save_path.display().to_string();
-        tracing::info!(
-            path = ?save_path,
-            purpose = "persist edits safely",
-            "Project saved successfully"
-        );
-        let mut result = CommandResult::success().with_path(save_path_str);
+        let mut result = CommandResult::success().with_path(save_path.display().to_string());
         Self::warn_history_dropped(&mut result, history_dropped);
         Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
+        warn_if_tables_dropped(&mut result);
+        match reopen_saved_file(&save_path) {
+            Ok(db) => self.reopen_after_save(db, &display_settings),
+            Err(error) => {
+                tracing::error!(%error, "Could not reopen the saved project");
+                result.warnings.push(crate::core::ValidationWarning {
+                    code: "DATABASE_NOT_REOPENED".to_owned(),
+                    message: "File saved, but database could not be reopened. Some features may not work until the project is reopened.".to_owned(),
+                    severity: crate::core::WarningSeverity::Warning,
+                });
+            }
+        }
+        drop(proj_guard);
+        self.invalidate_adjusted_cache();
+        self.note_recent_project(&save_path);
+        tracing::info!(path = ?save_path, "Project saved successfully");
         result
     }
 
@@ -1252,7 +1236,10 @@ impl AppState {
             return Ok(());
         };
         let Some(probe) = probe_own_file(project, own)? else {
-            anyhow::ensure!(!is_cache_slot(own), "the managed SpeleoDB file is missing");
+            anyhow::ensure!(
+                self.unmatched_bound_link(None).is_none() && !is_cache_slot(own),
+                "the managed SpeleoDB file is missing"
+            );
             return Ok(());
         };
         self.verify_bound_link(
@@ -1496,6 +1483,7 @@ impl AppState {
     pub(super) fn close_open_project_locked(&self, project: &mut Option<Project>) -> CommandResult {
         tracing::debug!("close_project: dropping project");
         *project = None;
+        self.record_disk_modified_at(None);
         // A session boundary: the caller holds the `project` guard (it passed it
         // in), which is the bump rule (`speleodb_session`). Covers close, delete
         // and the project switch, which all route through here.
@@ -1620,7 +1608,7 @@ fn would_lose_data(save_path: &Path, reason: &str, remedy: &str) -> CommandResul
 const NAMED_UNKNOWN_TABLES: usize = 3;
 const UNKNOWN_TABLE_NAME_CHARS: usize = 40;
 
-fn describe_unknown_tables(tables: &[String]) -> String {
+fn unknown_table_names(tables: &[String]) -> String {
     let mut names: Vec<String> = tables
         .iter()
         .take(NAMED_UNKNOWN_TABLES)
@@ -1629,9 +1617,13 @@ fn describe_unknown_tables(tables: &[String]) -> String {
     if tables.len() > NAMED_UNKNOWN_TABLES {
         names.push(format!("{} more", tables.len() - NAMED_UNKNOWN_TABLES));
     }
+    names.join(", ")
+}
+
+fn describe_unknown_tables(tables: &[String]) -> String {
     format!(
         "it holds data this version of Stalagmight does not know ({}), which saving would delete",
-        names.join(", ")
+        unknown_table_names(tables)
     )
 }
 
@@ -1662,7 +1654,9 @@ pub(super) fn install_save(
     new_only: bool,
 ) -> anyhow::Result<()> {
     #[cfg(unix)]
-    Database::apply_save_permissions(&staged, dest)?;
+    if !is_cache_slot(dest) {
+        Database::apply_save_permissions(&staged, dest)?;
+    }
     if new_only {
         // Even an orphaned journal could be replayed into the new file.
         for suffix in ["-wal", "-journal", "-shm"] {
@@ -1806,10 +1800,15 @@ fn verify_before_replace(
     warnings: &[crate::persistence::ResolvedWarning],
     link: Option<&crate::models::SpeleoLink>,
     fallback: chrono::DateTime<chrono::Utc>,
+    disk_modified_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> anyhow::Result<()> {
-    #[cfg(test)]
-    before_replace::run(path);
     if let Some(db) = verify_overwrite(project, path, deferred)? {
+        if let Some(stamp) = disk_modified_at {
+            anyhow::ensure!(
+                db.load_project_modified_at().map_err(unreadable_project)? == stamp,
+                "another save changed the project on disk since it was opened"
+            );
+        }
         let current = db
             .load_resolved_warnings_for_save(fallback)
             .map_err(unreadable_project)?;
@@ -1824,6 +1823,19 @@ fn verify_before_replace(
         );
     }
     Ok(())
+}
+
+fn reopen_saved_file(path: &Path) -> anyhow::Result<Database> {
+    #[cfg(test)]
+    if FAIL_NEXT_REOPEN.take() {
+        anyhow::bail!("injected reopen failure");
+    }
+    Database::open(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_NEXT_REOPEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 #[cfg(test)]

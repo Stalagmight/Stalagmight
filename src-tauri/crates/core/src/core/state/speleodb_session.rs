@@ -1625,10 +1625,9 @@ mod tests {
                 continue;
             }
             let src = std::fs::read_to_string(entry.path()).expect("read source");
-            // Production code only: this tree keeps test modules at the bottom of
-            // the file, so truncating at the first test gate is enough for a
-            // tripwire (fixtures write the slot freely and legitimately).
-            let src = &src[..src.find("#[cfg(test)]").unwrap_or(src.len())];
+            // Only a top-level test gate starts the test section. An inline
+            // fault injection can precede a production session boundary.
+            let src = &src[..src.find("\n#[cfg(test)]").unwrap_or(src.len())];
             if src.contains("self.bump_speleodb_session()") {
                 bumping.push(name.clone());
             }
@@ -1746,13 +1745,13 @@ mod tests {
                 "project_load.rs",
                 "fn open_project_prepared_inner",
                 " = Some(db);",
-                "load_from_persisted_with_timestamps(",
+                "load_sequenced_history(",
             ),
             (
                 "project_load.rs",
                 "pub fn do_load_project_full",
                 " = Some(db);",
-                "load_from_persisted_with_timestamps(",
+                "load_sequenced_history(",
             ),
             (
                 "project_create.rs",

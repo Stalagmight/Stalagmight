@@ -145,6 +145,7 @@ impl AppState {
 
         if let Ok(mut proj) = self.project.lock() {
             *proj = Some(project);
+            self.record_disk_modified_at(None);
             // A session boundary (a project committed into the slot), bumped under
             // the guard per the `speleodb_session` rule.
             self.bump_speleodb_session();
@@ -512,6 +513,7 @@ impl AppState {
 
         // Commit 1: Project state mutation
         *proj_guard = Some(project.clone());
+        self.record_disk_modified_at(db.as_ref().map(|_| project.modified_at));
         // A session boundary (a project committed into the slot), bumped under
         // the guard per the `speleodb_session` rule.
         self.bump_speleodb_session();

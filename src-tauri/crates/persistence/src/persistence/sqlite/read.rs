@@ -25,6 +25,15 @@ impl Database {
         Ok(chrono::DateTime::parse_from_rfc3339(&created_at)?.with_timezone(&Utc))
     }
 
+    pub fn load_project_modified_at(&self) -> Result<chrono::DateTime<Utc>> {
+        let stamp: String =
+            self.conn
+                .query_row("SELECT modified_at FROM project LIMIT 1", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(chrono::DateTime::parse_from_rfc3339(&stamp)?.with_timezone(&Utc))
+    }
+
     /// Load only the metadata needed to populate `ProjectMetadata` - no
     /// per-shot deserialization. Uses SQL COUNT/SUM aggregates and a
     /// single small read of `zero_datums` for GPS info. This replaces the

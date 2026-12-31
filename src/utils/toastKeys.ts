@@ -15,6 +15,7 @@ export const TOAST_KEYS = {
   COMMAND_FAILED: 'command-failed',
   UNDO_FAILED: 'undo-failed',
   UNDO_HISTORY_DROPPED: 'undo-history-dropped',
+  UNKNOWN_TABLES_DROPPED: 'unknown-tables-dropped',
   REDO_FAILED: 'redo-failed',
 
   // Map

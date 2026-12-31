@@ -367,9 +367,8 @@ impl Database {
     /// costs no history - and stops a table with a million rows in it from being
     /// gunzipped into memory first.
     ///
-    /// Dropping the oldest rows cannot corrupt sequence bookkeeping: the returned
-    /// sequences are discarded by both load paths, and every save renumbers the table
-    /// 0..n (`save_undo_stack_with_timestamps`).
+    /// The restore checks adjacent sequence numbers within the window, so the
+    /// first row may have any sequence number.
     /// [#473] NOT for production use - see [`Self::load_undo_stack`]. Production opens use
     /// [`Self::load_undo_stack_with_timestamps_within`] and share the open's budget.
     pub fn load_undo_stack_with_timestamps_capped(

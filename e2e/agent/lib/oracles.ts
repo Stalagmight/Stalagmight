@@ -76,7 +76,7 @@ const LEFTOVER_TEMP_SUFFIXES = [
 export function isLeftoverTempName(name: string): boolean {
   return (
     LEFTOVER_TEMP_SUFFIXES.some((suffix) => name.endsWith(suffix)) ||
-    (name.startsWith('.stalagmight-') && name.endsWith('.tmp')) ||
+    ((name.startsWith('.stalagmight-') || name.startsWith('.speleodb-')) && name.endsWith('.tmp')) ||
     name.startsWith('.stalagmight-probe-') ||
     (name.includes('.stalx-') && name.endsWith('.set-aside'))
   );

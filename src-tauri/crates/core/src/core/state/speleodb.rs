@@ -1288,7 +1288,7 @@ impl AppState {
             Some(db) => db
                 .load_speleo_link()
                 .map_err(|e| SpeleoDbError::Io(e.to_string())),
-            None => Ok(None),
+            None => Ok(self.unmatched_bound_link(None)),
         };
         let Some(edited_at) = self.disconnected_edit_at() else {
             return current?.ok_or(SpeleoDbError::NoRemoteProject);

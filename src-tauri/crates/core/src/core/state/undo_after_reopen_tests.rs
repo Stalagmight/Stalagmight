@@ -381,3 +381,50 @@ fn a_history_with_an_unreadable_entry_loads_only_what_is_newer() {
         }
     }
 }
+
+#[test]
+fn missing_middle_rows_truncate_both_stacks_on_both_load_paths() {
+    use crate::core::undo::HistoryRestore;
+    use crate::core::PersistStack;
+    let _config = crate::test_helpers::isolated_config();
+    let dir = tempfile::TempDir::new().unwrap();
+    let path = dir.path().join("gap.stalx");
+    let mut db = Database::open(&path).unwrap();
+    db.save_project(&Project::new("Cave".into(), None)).unwrap();
+    let rows = vec![
+        stored_row("first"),
+        stored_row("middle"),
+        stored_row("last"),
+    ];
+    db.replace_history_stacks_with_timestamps(rows.clone(), rows)
+        .unwrap();
+    drop(db);
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM undo_stack WHERE sequence = 1; DELETE FROM redo_stack WHERE sequence = 1;",
+        )
+        .unwrap();
+
+    for full in [false, true] {
+        let state = AppState::new().unwrap();
+        if full {
+            state.set_event_sink(std::sync::Arc::new(NullSink));
+            state.do_load_project_full(path.clone()).unwrap();
+        } else {
+            assert!(state.open_project(path.clone()).success);
+        }
+        assert!(state.history_discarded());
+        let mut stack = state.undo_stack.lock().unwrap();
+        for kind in [PersistStack::Undo, PersistStack::Redo] {
+            let kept = stack.rows_to_persist(kind, None);
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].1, stored_row("last").1);
+        }
+        let db = Database::open_for_metadata(&path).unwrap();
+        assert_eq!(
+            stack.load_sequenced_history(db.load_undo_stack_with_timestamps().unwrap(), Vec::new()),
+            HistoryRestore::Truncated
+        );
+    }
+}

@@ -1,5 +1,7 @@
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
+import { useUIStore } from '../store/uiStore';
+import { TOAST_KEYS } from './toastKeys';
 import type { SpeleoLinkStatus, SpeleoOpenResult, SpeleoPublishParams, SpeleoPublishResult } from '../types/ipc.generated';
 import { autoAcquireSpeleoLock } from './autoAcquireSpeleoLock';
 import { invokeIpc } from './ipc';
@@ -46,6 +48,9 @@ async function publishAndReopen(
     const published = await invokeIpc<SpeleoPublishResult>('speleodb_publish', { params });
     if (!current()) return 'stale';
     created = true;
+    if (published.unknown_tables_warning) {
+      useUIStore.getState().showToast(published.unknown_tables_warning, TOAST_KEYS.UNKNOWN_TABLES_DROPPED, 'warning');
+    }
     notes.undoHistoryOmitted = published.undo_history_omitted === true;
     // Creation is irreversible. Converge on the linked cache immediately, even
     // when upload or the following network download needs a later retry.
@@ -63,7 +68,7 @@ async function publishAndReopen(
     useProjectStore.setState({ isDirty: false });
     if (status.has_unpushed_edits) return 'upload_pending';
     const downloaded = await invokeIpc<SpeleoOpenResult>('speleodb_open_project', {
-      projectId: published.project_id, projectName: params.name, latestCommitSha: null,
+      projectId: published.project_id, projectName: published.project_name ?? params.name, latestCommitSha: null,
     });
     if (!current()) return 'stale';
     // An offline cached open cannot satisfy a fresh-from-server conversion.

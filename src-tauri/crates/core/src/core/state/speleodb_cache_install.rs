@@ -121,35 +121,50 @@ impl AppState {
             .as_ref()
             .and_then(|p| p.file_path.as_deref())
             .is_some_and(|path| super::project_io::same_file(path, dest));
-        if replaces_open && policy == LocalEditsPolicy::Protect {
-            let database = self
-                .database
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut link = database
-                .as_ref()
-                .ok_or_else(|| SpeleoDbError::Io("open cache has no database".into()))?
-                .load_speleo_link()
-                .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-            if let (Some(link), Some(at)) = (&mut link, self.disconnected_edit_at()) {
-                super::speleodb_session::apply_pending_edit(link, &at);
-            }
-            if link.as_ref().is_none_or(|link| link.has_unpushed_edits) {
-                return Err(SpeleoDbError::WouldDiscardLocalEdits {
-                    project_id: project_id.into(),
-                    local_path: dest.to_string_lossy().into_owned(),
-                    last_edit_at: link.and_then(|link| link.last_edit_at),
-                });
+        let view = preserved_display_settings(dest);
+        if policy == LocalEditsPolicy::Protect {
+            // The live handle can still describe a clean inode after an external
+            // replacement. Read the actual destination without relocking project.
+            use super::speleodb_local_state::{read_cached_link, CachedLink};
+            Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?;
+            let refuse = |last_edit_at| SpeleoDbError::WouldDiscardLocalEdits {
+                project_id: project_id.into(),
+                local_path: dest.to_string_lossy().into_owned(),
+                last_edit_at,
+            };
+            match read_cached_link(dest) {
+                CachedLink::Unreadable => return Err(refuse(None)),
+                CachedLink::Linked(link) if link.has_unpushed_edits => {
+                    return Err(refuse(link.last_edit_at));
+                }
+                CachedLink::Linked(_) | CachedLink::NotManaged => {}
             }
         }
-        let view = preserved_display_settings(dest);
         // Windows needs the file handle closed before rename. Retain the in-memory
         // project and undo stack until rename succeeds, so failure needs no reload.
         if replaces_open {
-            self.database
+            let mut database = self
+                .database
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .take();
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if policy == LocalEditsPolicy::Protect {
+                let mut link = database
+                    .as_ref()
+                    .ok_or_else(|| SpeleoDbError::Io("open cache has no database".into()))?
+                    .load_speleo_link()
+                    .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+                if let (Some(link), Some(at)) = (&mut link, self.disconnected_edit_at()) {
+                    super::speleodb_session::apply_pending_edit(link, &at);
+                }
+                if link.as_ref().is_none_or(|link| link.has_unpushed_edits) {
+                    return Err(SpeleoDbError::WouldDiscardLocalEdits {
+                        project_id: project_id.into(),
+                        local_path: dest.to_string_lossy().into_owned(),
+                        last_edit_at: link.and_then(|link| link.last_edit_at),
+                    });
+                }
+            }
+            database.take();
         }
         let reopen_original = || -> Result<(), SpeleoDbError> {
             if replaces_open {
