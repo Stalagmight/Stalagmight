@@ -297,3 +297,205 @@ fn the_heading_part_is_the_shift_of_a_constant_heading_error() {
         }
     }
 }
+
+/// A weight no real survey has leaves the ring's shots pulling on nothing, so
+/// no GPS reaches the station and its error would read as none.
+#[test]
+fn a_station_no_gps_reaches_in_the_solve_has_no_radius() {
+    let (mut p, corner, _) = looped(&loop_shots());
+    p.lines[0].quality = 1e160;
+    assert_eq!(raw_estimate(&p, corner), SurfaceEstimate::NotSolved);
+}
+
+/// The errors a synthetic survey is made with, 1-sigma.
+#[derive(Clone, Copy)]
+struct Errors {
+    /// Constant heading error in degrees.
+    heading: f64,
+    /// Whether each line has its own heading error, not one for the survey.
+    per_line: bool,
+    gps: f64,
+}
+
+/// What the estimate assumes.
+const ASSUMED: Errors = Errors {
+    heading: HEADING_SIGMA_DEG,
+    per_line: false,
+    gps: UNSTATED_GPS_SIGMA_M,
+};
+
+/// The `(azimuth, length)` of `count` equal shots from `a` to `b`.
+fn shots_between(a: [f64; 2], b: [f64; 2], count: usize) -> Vec<(f64, f64)> {
+    let (x, y) = (b[0] - a[0], b[1] - a[1]);
+    let azimuth = x.atan2(y).to_degrees().rem_euclid(360.0);
+    vec![(azimuth, x.hypot(y) / count as f64); count]
+}
+
+/// The positions along `shots` from `start`, the start included.
+fn walk(start: [f64; 2], shots: &[(f64, f64)]) -> Vec<[f64; 2]> {
+    let mut out = vec![start];
+    let mut at = start;
+    for (azimuth, length) in shots {
+        let (sin, cos) = azimuth.to_radians().sin_cos();
+        at = [at[0] + length * sin, at[1] + length * cos];
+        out.push(at);
+    }
+    out
+}
+
+/// How often a hidden entrance is inside its estimate's circle, over
+/// `trials` surveys of one cave made with `errors`: a winding 720 m passage
+/// from entrance A to B, a side loop on it, and a 300 m branch to C. The
+/// entrances in `known` have a GPS; `hidden` is the one searched for. Also
+/// the mean radius.
+fn coverage(known: &[usize], hidden: usize, errors: Errors, trials: u32) -> (f64, f64) {
+    let config = ClosureAdjustmentConfig::default();
+    let main: Vec<(f64, f64)> = (0..60)
+        .map(|i| (90.0 + 40.0 * (f64::from(i) / 7.0).sin(), 12.0))
+        .collect();
+    let passage = walk([0.0, 0.0], &main);
+    let branch = vec![(20.0, 12.0); 25];
+    let detour = [passage[15][0], passage[15][1] - 60.0];
+    let mut side = shots_between(passage[10], detour, 6);
+    side.extend(shots_between(detour, passage[20], 6));
+    let truth = [
+        passage[0],
+        passage[60],
+        *walk(passage[30], &branch).last().unwrap(),
+    ];
+
+    let mut normal = Normal(20_261_230);
+    let (mut inside, mut radii) = (0u32, 0.0);
+    for _ in 0..trials {
+        let survey_heading = errors.heading * normal.draw();
+        let mut measure = |shots: &[(f64, f64)]| -> Vec<ShotData> {
+            let heading = if errors.per_line {
+                errors.heading * normal.draw()
+            } else {
+                survey_heading
+            };
+            shots
+                .iter()
+                .map(|&(azimuth, length)| {
+                    flat(
+                        (azimuth + heading + config.base_sigma_azimuth_deg * normal.draw())
+                            .rem_euclid(360.0),
+                        length + config.base_sigma_length_m * normal.draw(),
+                    )
+                })
+                .collect()
+        };
+        let (main, side, branch) = (measure(&main), measure(&side), measure(&branch));
+        let mut p = project();
+        let a = add(&mut p, StartAt::New, main);
+        let (from, back, fork) = (at(&p, a, 10), at(&p, a, 20), at(&p, a, 30));
+        let s = add(&mut p, StartAt::Station(from), side);
+        let c = add(&mut p, StartAt::Station(fork), branch);
+        let entrances = [at(&p, a, 0), at(&p, a, 60), at(&p, c, 25)];
+        for &k in known {
+            let [x, y] = truth[k];
+            let gps = gps_at(
+                x + errors.gps * normal.draw(),
+                y + errors.gps * normal.draw(),
+            );
+            p.push_datum(ZeroDatum::new(entrances[k], gps));
+        }
+        let end = at(&p, s, 12);
+        p.push_closure(end, None, back, None, ClosureStrategy::Batch);
+        let SurfaceEstimate::Estimated {
+            latitude,
+            longitude,
+            radius_m,
+            ..
+        } = raw_estimate(&p, entrances[hidden])
+        else {
+            panic!("no estimate");
+        };
+        let (x, y) = crate::gps_to_local(&gps(latitude, longitude), &gps(LAT, LON));
+        let miss = (x - truth[hidden][0]).hypot(y - truth[hidden][1]);
+        inside += u32::from(miss <= radius_m);
+        radii += radius_m;
+    }
+    (
+        f64::from(inside) / f64::from(trials),
+        radii / f64::from(trials),
+    )
+}
+
+#[test]
+fn a_hidden_entrance_is_inside_its_circle_about_95_percent_of_the_time() {
+    for (known, hidden) in [
+        (&[0][..], 1),
+        (&[0][..], 2),
+        (&[0, 1][..], 2),
+        (&[0, 2][..], 1),
+        (&[1, 2][..], 0),
+    ] {
+        let (inside, _) = coverage(known, hidden, ASSUMED, 500);
+        // The circle encloses the error ellipse, so it holds more than 95%
+        // when the error is mostly one way, never much less.
+        assert!(
+            (0.93..=1.0).contains(&inside),
+            "known {known:?} hidden {hidden}: {inside}"
+        );
+    }
+}
+
+/// What the radius is worth when the survey is worse than assumed; run with
+/// `--ignored --nocapture`.
+#[test]
+#[ignore = "prints a table, asserts nothing"]
+#[expect(clippy::print_stdout, reason = "the table is the point")]
+fn coverage_when_the_assumptions_are_wrong() {
+    for (what, errors) in [
+        ("as assumed", ASSUMED),
+        (
+            "heading 0.5 deg",
+            Errors {
+                heading: 0.5,
+                ..ASSUMED
+            },
+        ),
+        (
+            "heading 2 deg",
+            Errors {
+                heading: 2.0,
+                ..ASSUMED
+            },
+        ),
+        (
+            "heading 3 deg",
+            Errors {
+                heading: 3.0,
+                ..ASSUMED
+            },
+        ),
+        (
+            "heading 1 deg per line",
+            Errors {
+                per_line: true,
+                ..ASSUMED
+            },
+        ),
+        (
+            "GPS 10 m",
+            Errors {
+                gps: 10.0,
+                ..ASSUMED
+            },
+        ),
+        (
+            "heading 2 deg, GPS 10 m",
+            Errors {
+                heading: 2.0,
+                gps: 10.0,
+                ..ASSUMED
+            },
+        ),
+    ] {
+        for (known, hidden) in [(&[0][..], 1), (&[0, 1][..], 2), (&[0, 2][..], 1)] {
+            let (inside, radius) = coverage(known, hidden, errors, 500);
+            println!("{what:26} known {known:?} hidden {hidden}: {inside:.3} inside, mean radius {radius:.1} m");
+        }
+    }
+}
