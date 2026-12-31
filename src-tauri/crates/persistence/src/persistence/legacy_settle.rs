@@ -28,7 +28,7 @@ use rusqlite::{config::DbConfig, Connection, OpenFlags};
 use super::legacy_copy::is_absent;
 use super::schema_verdict::{bound, MAX_SURVEY_VALUE_BYTES};
 
-mod journal;
+pub(super) mod journal;
 
 /// The sidecars that can hold part of a database's committed state, as the
 /// frozen reader copies them: a `-journal` (rolled back) and a `-wal` (read

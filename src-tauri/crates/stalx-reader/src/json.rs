@@ -164,7 +164,9 @@ pub(crate) fn decode_error(e: DecodeError) -> ReadError {
         DecodeError::NotStalx | DecodeError::Legacy => {
             ReadError::invalid(InvalidKind::NotSqlite, detail)
         }
-        DecodeError::TooLarge { max, .. } => ReadError::TooLarge { max },
+        DecodeError::TooLarge { max, .. } | DecodeError::RepairedTooLarge { max } => {
+            ReadError::TooLarge { max }
+        }
         DecodeError::NewerVersion { found, supported } => {
             ReadError::NewerFormat { found, supported }
         }

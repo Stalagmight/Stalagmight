@@ -19,6 +19,8 @@ pub enum DecodeError {
     ByteOrderMark,
     /// Larger than [`super::DecodeOptions::max_file_bytes`].
     TooLarge { size: u64, max: u64 },
+    /// Encoding a repaired copy would exceed the output budget.
+    RepairedTooLarge { max: u64 },
     /// Written by a newer Stalagmight (a higher major version).
     NewerVersion { found: u64, supported: u64 },
     /// A version this build never wrote (below 2, or not an integer).
@@ -75,6 +77,9 @@ impl fmt::Display for DecodeError {
             }
             Self::TooLarge { size, max } => {
                 write!(f, "the file is {size} bytes, over the {max}-byte limit")
+            }
+            Self::RepairedTooLarge { max } => {
+                write!(f, "the repaired file would exceed the {max}-byte limit")
             }
             Self::NewerVersion { found, supported } => write!(
                 f,

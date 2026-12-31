@@ -151,7 +151,7 @@ impl AppState {
         };
         let checked = self.check_opens(&staged.path, backup);
         remove_sidecars_of(&staged.path);
-        checked?;
+        let created = checked?;
 
         let project_slot = self
             .project
@@ -165,18 +165,19 @@ impl AppState {
         // changed, while the backup was being copied.
         files.refuse_busy(open_path(project_slot.as_ref()), loading.is_some())?;
         files.check()?;
-        let result = files.replace(staged);
+        let mut message = files.replace(staged)?;
+        if let Some(plans) = super::dive_plan::restore_dive_plans(project, &created) {
+            message.push(' ');
+            message.push_str(&plans);
+        }
         drop(loading);
         drop(project_slot);
-        result
+        Ok(message)
     }
 
-    /// Whether the staged copy of `backup` opens the way a load opens a
-    /// project: the version 2 decode (format, version, conventions, limits,
-    /// invariants), or, for a legacy file, the frozen 0.6.0 open and the
-    /// conversion. A backup a newer Stalagmight saved would put a file this
-    /// build cannot open in the project's place (#649).
-    pub(super) fn check_opens(&self, staged: &Path, backup: &Path) -> Result<(), String> {
+    /// Open the staged backup with the same checks as a load. Use the
+    /// validated project's creation time to identify its dive plans.
+    pub(super) fn check_opens(&self, staged: &Path, backup: &Path) -> Result<String, String> {
         // Bounded as an open is: the staging already refused a larger backup,
         // and nothing larger is read into memory here either. Sniff the header
         // first so legacy and unknown backups never buffer the whole file.
@@ -189,7 +190,7 @@ impl AppState {
         match read {
             stalx_v2::SniffedRead::V2 { bytes, .. } => {
                 match stalx_v2::decode(&bytes, &DecodeOptions::default()) {
-                    Ok(_) => Ok(()),
+                    Ok(decoded) => Ok(decoded.project.created_at.to_rfc3339()),
                     Err(DecodeError::NewerVersion { found, supported }) => {
                         Err(newer_refusal(backup, found, supported))
                     }
@@ -199,7 +200,7 @@ impl AppState {
             stalx_v2::SniffedRead::Legacy => {
                 let adjustment = self.get_config().closure_adjustment;
                 match crate::persistence::migrate::migrate_path_for_app(staged, &adjustment) {
-                    Ok(_) => Ok(()),
+                    Ok(migrated) => Ok(migrated.project.created_at.to_rfc3339()),
                     Err(MigrateError::Legacy(LegacyError::NewerSchema { found, supported })) => {
                         Err(format!(
                             "Not restored: {}",

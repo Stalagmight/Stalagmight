@@ -680,10 +680,14 @@ fn duplicate_shot_ids_isolate_terminal_pins_and_drop_ambiguous_ignores() {
     let (_, report) = stalx_v2::decode_salvage(damaged.as_bytes());
     assert!(report.recycled_ids);
     assert!(report.extras.unwrap().ignored_warnings.is_empty());
+    let loss = "dropped 1 ignored warning for duplicate shot IDs";
+    let export = AppState::salvage_project_file(&path).unwrap();
+    assert!(export.errors.iter().any(|message| message.contains(loss)));
 
     let state = state();
     let result = state.repair_project_file(&path).unwrap();
     assert!(result.success, "{}", result.message);
+    assert!(result.message.contains(loss), "{}", result.message);
     let backup = dir.path().join("pins.plnx.backup");
     assert!(!path.with_extension("plnx").exists());
     assert_eq!(
@@ -706,6 +710,121 @@ fn duplicate_shot_ids_isolate_terminal_pins_and_drop_ambiguous_ignores() {
     assert!(fixed.extras.ignored_warnings.is_empty());
     state.do_load_project_full(path).unwrap();
     assert!(state.list_dive_plans().unwrap().is_empty());
+}
+
+#[test]
+fn discarded_references_above_inferred_counters_cannot_rebind_pins_on_the_next_edit() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pins.stalx");
+    let (original, damaged) = damaged_with_records(
+        r##""stations":[[0,"A"]],"lines":[{"id":0,"start":0,"color":"#000"}],
+        "placements":[{"station":0,"x":1,"y":1}],
+        "datums":[{"station":1,"via":1,"lat":1,"lon":2}]"##,
+    );
+    std::fs::write(&path, damaged).unwrap();
+    let id = save_pin(
+        &path,
+        &original.created_at.to_rfc3339(),
+        r#"{"origin":{"line_id":1,"station":1}}"#,
+    );
+    let state = state();
+    assert!(state.repair_project_file(&path).unwrap().success);
+    state.do_load_project_full(path.clone()).unwrap();
+    let result = state.execute(Command::CreateLine {
+        name: Some("New".into()),
+        surveyor: None,
+        date: None,
+        color: "#111111".into(),
+        direction: None,
+        shots: Vec::new(),
+        cave_section_id: None,
+        placement: None,
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(state.get_project_state().unwrap().line(1).unwrap().start, 1);
+    assert!(state.list_dive_plans().unwrap().is_empty());
+    std::fs::copy(
+        dir.path().join("pins.plnx.backup"),
+        path.with_extension("plnx"),
+    )
+    .unwrap();
+    assert!(state
+        .load_dive_plan(id)
+        .unwrap_err()
+        .contains("different project"));
+}
+
+#[test]
+fn repair_resets_embedded_and_path_based_views_only_for_the_new_identity() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("pins.stalx");
+    let (original, damaged) = recycled_survey();
+    let damaged = damaged.replace(
+        r#""counters":"#,
+        r#""local":{"display":{"showGrid":true}},"counters":"#,
+    );
+    std::fs::write(&path, damaged).unwrap();
+    let state = state();
+    state.set_display_dir_for_tests(dir.path().join("store"));
+    let path_only = super::display_store::DisplayKeys::for_project(None, Some(&path));
+    let old_id = super::display_store::DisplayKeys::for_project(original.id.as_deref(), None);
+    let settings = std::collections::BTreeMap::from([("showGrid".into(), "true".into())]);
+    state.display_store.save(&path_only, &settings).unwrap();
+    state.display_store.save(&old_id, &settings).unwrap();
+    let assert_reset = |bytes: &[u8]| {
+        let doc: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert!(doc.pointer("/local/display").is_none());
+    };
+    let export = AppState::salvage_project_file(&path).unwrap();
+    assert_reset(export.full_project_json.unwrap().as_bytes());
+    assert_eq!(state.display_store.load(&path_only), Some(settings.clone()));
+    assert!(state.repair_project_file(&path).unwrap().success);
+    assert_reset(&std::fs::read(&path).unwrap());
+    assert_eq!(state.display_store.load(&old_id), Some(settings));
+    assert!(state.display_store.load(&path_only).is_none());
+    state.do_load_project_full(path).unwrap();
+    assert!(state.get_display_setting("showGrid").unwrap().is_none());
+}
+
+#[test]
+fn restoring_the_pre_damage_survey_recovers_its_matching_plans_without_overwriting_files() {
+    for blocker in [None, Some("cave.plnx"), Some("cave.plnx-wal")] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cave.stalx");
+        let plans = path.with_extension("plnx");
+        let original = recycled_with_plans(&path);
+        let backup = dir.path().join("cave.stalx.backup");
+        let bytes = stalx_v2::encode(&original, &Extras::default(), Mode::Normal).unwrap();
+        std::fs::write(&backup, &bytes).unwrap();
+        let saved = dir.path().join("cave.plnx.backup");
+        let state = state();
+        assert!(state.repair_project_file(&path).unwrap().success);
+        assert!(saved.exists() && !plans.exists());
+        let before = std::fs::read(&saved).unwrap();
+        // A later numbered backup for a different survey must not be selected.
+        save_pin(&path, "other survey", PIN);
+        PlnxStore::move_owned_to_backup(&plans, "other survey")
+            .unwrap()
+            .unwrap();
+        if let Some(name) = blocker {
+            std::fs::write(dir.path().join(name), b"keep").unwrap();
+        }
+        let message = state.restore_project_from_backup(&path, &backup).unwrap();
+        assert!(message.contains("cave.plnx.backup"), "{message}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(std::fs::read(&saved).unwrap(), before);
+        if let Some(name) = blocker {
+            assert!(message.contains("Could not restore"), "{message}");
+            assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), b"keep");
+        } else {
+            assert_eq!(std::fs::read(&plans).unwrap(), before);
+            state.do_load_project_full(path).unwrap();
+            let list = state.list_dive_plans().unwrap();
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].name, "Old pin");
+            assert_eq!(state.load_dive_plan(list[0].id).unwrap().stale_ref_count, 0);
+        }
+    }
 }
 
 #[test]
@@ -820,6 +939,7 @@ fn reusing_a_section_id_keeps_the_survey_and_its_pins_together() {
     let plans = path.with_extension("plnx");
     let (original, damaged) = damaged_with_records(
         r##""counters":{"section":2147483648},
+        "local":{"display":{"hiddenSections":"[0]","showGrid":true}},
         "sections":[{"id":7,"name":"A","color":"#fff"},{"id":7,"name":"B","color":"#fff"}],
         "stations":[[0,"A"]],"lines":[{"id":0,"start":0,"color":"#000"}]"##,
     );
@@ -827,7 +947,25 @@ fn reusing_a_section_id_keeps_the_survey_and_its_pins_together() {
     let id = save_pin(&path, &original.created_at.to_rfc3339(), PIN);
     let before = std::fs::read(&plans).unwrap();
     let state = state();
+    state.set_display_dir_for_tests(dir.path().join("store"));
+    let keys = super::display_store::DisplayKeys::for_project(original.id.as_deref(), Some(&path));
+    state
+        .display_store
+        .save(
+            &keys,
+            &std::collections::BTreeMap::from([
+                ("hiddenSections".into(), "[0]".into()),
+                ("showGrid".into(), "true".into()),
+            ]),
+        )
+        .unwrap();
     assert!(state.repair_project_file(&path).unwrap().success);
+    let settings = state.display_store.load(&keys).unwrap();
+    assert!(!settings.contains_key("hiddenSections"));
+    assert_eq!(settings["showGrid"], "true");
+    let embedded = super::stalx_fixtures::display_at(&path);
+    assert!(!embedded.contains_key("hiddenSections"));
+    assert_eq!(embedded["showGrid"], "true");
     assert_eq!(std::fs::read(&plans).unwrap(), before);
     assert!(!dir.path().join("pins.plnx.backup").exists());
     state.do_load_project_full(path).unwrap();
@@ -841,8 +979,14 @@ fn reusing_a_section_id_keeps_the_survey_and_its_pins_together() {
 }
 
 #[test]
-fn allocations_with_a_damaged_counter_isolate_even_pins_above_live_ids() {
+fn ambiguous_line_ids_and_damaged_counters_isolate_pins_even_above_live_ids() {
     for (records, pin) in [
+        (
+            r##""counters":{"line":20,"station":30},"stations":[[0,"A"],[1,"B"]],
+            "lines":[{"id":7,"start":0,"color":"#000"},{"id":7,"start":1,"color":"#000"}],
+            "placements":[{"station":0,"x":1,"y":1},{"station":1,"x":2,"y":2}]"##,
+            r#"{"origin":{"line_id":7,"station":1}}"#,
+        ),
         (
             r##""counters":{"line":2,"station":2},"stations":[[0,"A"],[1,"B"],[2,"Orphan"]],
             "lines":[{"id":0,"start":0,"color":"#000"},["a",1,1,0,0,0,0],

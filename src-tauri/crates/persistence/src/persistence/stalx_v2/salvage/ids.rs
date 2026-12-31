@@ -43,6 +43,10 @@ where
         }
     }
 
+    pub(super) fn would_reuse(&self, next: T) -> bool {
+        self.used.iter().any(|&id| id >= next)
+    }
+
     pub(super) fn take(&mut self) -> Option<T> {
         let free = |id: &T| !self.used.contains(id);
         self.fresh.find(free).or_else(|| self.holes.find(free))
@@ -187,14 +191,26 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
     for line in p.lines() {
         *counts.entry(line.id).or_insert(0usize) += 1;
     }
+    // A pin outside the file cannot distinguish physical lines with the
+    // same id. Inside it, a station can identify a single incident line.
+    repairs.recycled_ids |= counts.values().any(|&count| count > 1);
+    let mut junctions = HashMap::new();
+    let mut known = |station, id| match counts.get(&id) {
+        None => false,
+        Some(1) => true,
+        Some(_) => {
+            junctions.insert((id, station), None);
+            true
+        }
+    };
     // Clear stale hints before an exhausted id space can force their reuse.
     let mut removed = 0;
-    for via in p.datums.iter_mut().map(|d| &mut d.via).chain(
+    for (station, via) in p.datums.iter_mut().map(|d| (d.station, &mut d.via)).chain(
         p.closures
             .iter_mut()
-            .flat_map(|c| [&mut c.a_via, &mut c.b_via]),
+            .flat_map(|c| [(c.a, &mut c.a_via), (c.b, &mut c.b_via)]),
     ) {
-        if via.is_some_and(|id| !counts.contains_key(&id)) {
+        if via.is_some_and(|id| !known(station, id)) {
             *via = None;
             removed += 1;
         }
@@ -203,7 +219,7 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
         let mut lost_owner = false;
         for record in &mut s.archived {
             let before = record.lines.len();
-            record.lines.retain(|id| counts.contains_key(id));
+            record.lines.retain(|&id| known(station, id));
             removed += before - record.lines.len();
             if before != 0 && record.lines.is_empty() {
                 lost_owner = true;
@@ -223,6 +239,20 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
             hand_moves: 0,
         });
     }
+    // Only index pairs actually named by an attachment. Repeated visits
+    // on one line count once. A shared junction keeps the original hint.
+    let mut observe = |line: &crate::models::survey::Line, to| {
+        if !junctions.is_empty() && counts.get(&line.id) != Some(&1) {
+            for station in line.stations() {
+                if let Some(owner) = junctions.get_mut(&(line.id, station)) {
+                    *owner = Some(match *owner {
+                        Some(previous) if previous != to => line.id,
+                        _ => to,
+                    });
+                }
+            }
+        }
+    };
     let mut stale = 0..=MAX_LINE_ID;
     let mut next = p.counters.next_line_id;
     let mut seen = HashSet::new();
@@ -230,6 +260,7 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
     p.lines_mut().retain_mut(|line| {
         let from = line.id;
         if from <= MAX_LINE_ID && seen.insert(from) {
+            observe(line, from);
             return true;
         }
         let Some(to) = ids.take_for_anchor(repairs).or_else(|| {
@@ -243,6 +274,8 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
         };
         if counts.get(&from) == Some(&1) {
             remap.insert(from, to);
+        } else {
+            observe(line, to);
         }
         line.id = to;
         line.assign_session_shot_ids();
@@ -255,19 +288,25 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
         true
     });
     p.counters.next_line_id = next;
-    if !remap.is_empty() {
-        let to = |id| remap.get(&id).copied().unwrap_or(id);
+    if !remap.is_empty() || !junctions.is_empty() {
+        let to = |station, id| {
+            remap
+                .get(&id)
+                .copied()
+                .or_else(|| junctions.get(&(id, station)).copied().flatten())
+                .unwrap_or(id)
+        };
         for d in &mut p.datums {
-            d.via = d.via.map(to);
+            d.via = d.via.map(|id| to(d.station, id));
         }
         for c in &mut p.closures {
-            c.a_via = c.a_via.map(to);
-            c.b_via = c.b_via.map(to);
+            c.a_via = c.a_via.map(|id| to(c.a, id));
+            c.b_via = c.b_via.map(|id| to(c.b, id));
         }
-        for s in p.stations.values_mut() {
+        for (&station, s) in &mut p.stations {
             for r in &mut s.archived {
                 for line in &mut r.lines {
-                    *line = to(*line);
+                    *line = to(station, *line);
                 }
             }
         }
@@ -294,6 +333,7 @@ fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
                 }
                 section.id = to;
                 p.counters.next_section_id = p.counters.next_section_id.max(to + 1);
+                repairs.renumbered_sections = true;
                 repairs.push(Repair::RenumberedSection { from, to });
             }
         }

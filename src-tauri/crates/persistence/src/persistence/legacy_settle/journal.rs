@@ -1,7 +1,7 @@
 //! A hot rollback journal can resize the file on the first schema read,
-//! before SQLite accepts a page limit. Check its destinations on the copy.
+//! before SQLite accepts a page limit. Check its destinations before opening SQLite.
 
-use std::io::{BufReader, Read as _};
+use std::io::{BufReader, Read as _, Seek as _, SeekFrom};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -29,7 +29,7 @@ fn database_page_size(copy: &Path) -> Result<u32> {
     Ok(size)
 }
 
-pub(super) fn check_bounds(
+pub(in crate::persistence) fn check_bounds(
     copy: &Path,
     max_bytes: u64,
     started: Instant,
@@ -39,8 +39,17 @@ pub(super) fn check_bounds(
     if is_absent(&path) {
         return Ok(());
     }
-    let (file, metadata) = open_regular_nofollow(&path)?;
+    let (mut file, metadata) = open_regular_nofollow(&path)?;
     let len = metadata.len();
+    // A super-journal can direct SQLite to another file. Stalagmight only
+    // writes single-database transactions, so even a suspect footer is refused.
+    if len >= 28 {
+        file.seek(SeekFrom::End(-8))?;
+        let mut tail = [0; 8];
+        file.read_exact(&mut tail)?;
+        anyhow::ensure!(&tail != MAGIC, "Unexpected SQLite super-journal pointer");
+        file.rewind()?;
+    }
     let mut journal = BufReader::with_capacity(64 * 1024, file);
     let mut offset = 0;
     let mut sector = 0;

@@ -86,7 +86,13 @@ impl AppState {
             SniffedRead::V2 { bytes, modified } => {
                 let fingerprint = Fingerprint::of(&bytes, modified);
                 let _not_open = self.hold_closed(path)?;
-                repair_v2(path, &bytes, &fingerprint, &salvage_options())
+                repair_v2(
+                    path,
+                    &bytes,
+                    &fingerprint,
+                    &salvage_options(),
+                    &self.display_persist,
+                )
             }
             SniffedRead::Legacy => self.repair_legacy(path),
             SniffedRead::InvalidVersion { found } => Err(format!(
@@ -191,6 +197,11 @@ fn repaired_bytes(project: &Project, report: &SalvageReport) -> Result<Vec<u8>, 
     let mut extras: Extras = report.extras.clone().unwrap_or_default();
     extras.generator = generator();
     extras.read_only = None;
+    if report.recycled_ids {
+        extras.local.display.clear();
+    } else if report.renumbered_sections {
+        extras.local.display.remove("hiddenSections");
+    }
     // The first writable open will migrate these preferences into app data.
     extras.local.keep_legacy_display = !extras.local.display.is_empty();
     if extras.speleodb.is_some() {
@@ -256,6 +267,7 @@ fn repair_v2(
     bytes: &[u8],
     fingerprint: &Fingerprint,
     options: &DecodeOptions,
+    display: &super::display_persist::DisplayPersistHandle,
 ) -> Result<RepairResult, String> {
     let (project, report) = decode_salvage_with_options(bytes, options);
     if report
@@ -279,7 +291,7 @@ fn repair_v2(
             ));
         }
     }
-    let Some(project) = project else {
+    let Some(mut project) = project else {
         tracing::warn!(
             repairs = report.repair_count(),
             remaining = report.remaining.len(),
@@ -302,15 +314,26 @@ fn repair_v2(
             message: "The project opens normally: nothing needed repairing.".to_string(),
         });
     }
-    install_repaired_v2(
+    let mut result = install_repaired_v2(
         path,
         bytes,
         fingerprint,
-        project,
+        &mut project,
         &report,
         options.deadline,
         write_atomic_keeping_temps,
-    )
+    )?;
+    if report.recycled_ids || report.renumbered_sections {
+        let keys =
+            super::display_store::DisplayKeys::for_project(project.id.as_deref(), Some(path));
+        if let Err(error) = display.reset_after_repair(&keys, report.recycled_ids) {
+            tracing::warn!(%error, "Could not reset view settings after repair");
+            result
+                .message
+                .push_str(" Some saved view settings could not be reset.");
+        }
+    }
+    Ok(result)
 }
 
 // A restored plan file identifies the survey by its creation instant alone.
@@ -331,7 +354,7 @@ fn install_repaired_v2(
     path: &Path,
     bytes: &[u8],
     fingerprint: &Fingerprint,
-    mut project: Project,
+    project: &mut Project,
     report: &SalvageReport,
     deadline: Option<Instant>,
     write: impl FnOnce(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, stalx_v2::WriteError>,
@@ -339,11 +362,11 @@ fn install_repaired_v2(
     project.file_path = None;
     let old_created = project.created_at.to_rfc3339();
     if report.recycled_ids {
-        rotate_identity(&mut project);
+        rotate_identity(project);
     } else {
         project.touch();
     }
-    let repaired = repaired_bytes(&project, report).map_err(|e| format!("Repair failed: {e}"))?;
+    let repaired = repaired_bytes(project, report).map_err(|e| format!("Repair failed: {e}"))?;
     if deadline.is_some_and(|end| Instant::now() >= end) {
         return Err("Repair took too long. Nothing was changed.".into());
     }
@@ -372,14 +395,12 @@ fn install_repaired_v2(
             tracing::warn!(error = %cleanup, path = ?backup, "could not remove the unused repair backup");
         }
         if let Some((original, saved)) = plans {
-            // Restore the original name only if nobody has created a new file.
-            if std::fs::hard_link(&saved, &original).is_err() {
+            if crate::persistence::plnx::PlnxStore::rollback_backup(&original, &saved).is_err() {
                 return Err(format!(
                     "Repair failed: {e}. Your dive plans are backed up as {}.",
                     name(&saved)
                 ));
             }
-            let _ = std::fs::remove_file(saved);
         }
         return Err(format!("Repair failed: {e}"));
     }
@@ -783,14 +804,14 @@ mod tests {
         let bytes = std::fs::read(&path)?;
         let fingerprint = Fingerprint::of(&bytes, None);
         let (project, report) = decode_salvage_with_options(&bytes, &salvage_options());
-        let project = project.ok_or("salvage should succeed before the deadline")?;
+        let mut project = project.ok_or("salvage should succeed before the deadline")?;
         assert!(!report.repairs.is_empty());
         let expired = Instant::now();
         let result = install_repaired_v2(
             &path,
             &bytes,
             &fingerprint,
-            project,
+            &mut project,
             &report,
             Some(expired),
             write_atomic_keeping_temps,
@@ -813,7 +834,7 @@ mod tests {
             &path,
             &bytes,
             &fingerprint,
-            project.ok_or("salvage failed")?,
+            &mut project.ok_or("salvage failed")?,
             &report,
             None,
             |dest, contents, guard| {
@@ -843,7 +864,7 @@ mod tests {
             &path,
             &bytes,
             &fingerprint,
-            project.ok_or("salvage failed")?,
+            &mut project.ok_or("salvage failed")?,
             &report,
             None,
             |dest, contents, guard| {

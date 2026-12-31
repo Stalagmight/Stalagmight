@@ -395,6 +395,34 @@ fn duplicate_line_ids_are_resolved_before_shot_uuids() {
 }
 
 #[test]
+fn a_duplicate_line_unique_at_a_junction_keeps_its_attachments_on_detach() {
+    let text = damaged(
+        r##""counters":{"line":20,"station":30},
+        "stations":[[0,"J",{"archived":[{"id":3,"name":"Old","comment":"low air","lines":[7]}]}],
+                    [1,"A"],[2,"B"],[4,"C"]],
+        "lines":[{"id":7,"start":1,"color":"#000"},["a",4,5,0,0,0,0],
+                 {"id":1,"start":0,"color":"#000"},["b",1,5,0,0,0,0],
+                 {"id":7,"start":0,"color":"#000"},["c",2,1,0,0,0,0]],
+        "datums":[{"station":0,"via":7,"lat":1,"lon":2}],
+        "closures":[{"id":1,"a":0,"b":4,"a_via":7,"b_via":7}]"##,
+    );
+    let (project, report) = decode_salvage(text.as_bytes());
+    assert!(report.recycled_ids);
+    let mut project = project.unwrap();
+    assert_eq!(project.line(7).unwrap().start, 1);
+    assert_eq!(project.line(20).unwrap().start, 0);
+    assert_eq!(project.datums[0].via, Some(20));
+    assert_eq!(project.closures[0].a_via, Some(20));
+    assert_eq!(project.closures[0].b_via, Some(7));
+    assert_eq!(project.stations[&0].archived[0].lines, [20]);
+    project.detach_line_auto(0, 20, None).unwrap();
+    assert_eq!(project.line(20).unwrap().start, 3);
+    assert_eq!(project.datums[0].station, 3);
+    assert_eq!(project.stations[&3].name, "Old");
+    assert_eq!(project.stations[&3].comment.as_deref(), Some("low air"));
+}
+
+#[test]
 fn a_unique_line_renumber_preserves_every_attachment() {
     let text = damaged(
         r##"
@@ -523,7 +551,9 @@ fn salvage_cannot_return_a_project_over_the_closure_or_byte_limit() {
     let small = damaged(r##""lines":[{"id":0,"color":"#000","start":42}]"##);
     let (p, report) = super::salvage::run_with_cap(small.as_bytes(), small.len());
     assert!(p.is_none());
-    assert!(matches!(report.error, Some(DecodeError::TooLarge { .. })));
+    let error = report.error.unwrap();
+    assert!(matches!(error, DecodeError::RepairedTooLarge { .. }));
+    assert!(error.to_string().contains("the repaired file would exceed"));
 }
 
 #[test]
@@ -793,14 +823,14 @@ fn missing_archived_line_promotes_children_to_the_surviving_owner() {
 }
 
 #[test]
-fn only_allocations_below_the_high_water_mark_are_recycled() {
-    for (counter, highest, id, recycled) in [
-        (42_947, 42_948, 0, true),
-        (42_948, 42_948, 0, true),
-        (42_949, 42_948, 0, true),
-        (7, 7, 8, true),
-        (8, 7, 8, false),
-        (10, 7, 10, false),
+fn duplicate_lines_are_ambiguous_even_when_renumbered_above_the_high_water_mark() {
+    for (counter, highest, id) in [
+        (42_947, 42_948, 0),
+        (42_948, 42_948, 0),
+        (42_949, 42_948, 0),
+        (7, 7, 8),
+        (8, 7, 8),
+        (10, 7, 10),
     ] {
         let text = damaged(&format!(
             r##""counters":{{"line":{counter}}},
@@ -809,7 +839,7 @@ fn only_allocations_below_the_high_water_mark_are_recycled() {
         ));
         let (project, report) = decode_salvage(text.as_bytes());
         assert_eq!(project.unwrap().lines()[1].id, id);
-        assert_eq!(report.recycled_ids, recycled);
+        assert!(report.recycled_ids);
     }
     let text = damaged(
         r##""counters":{"station":2147483648},"stations":[[1,"A"]],
@@ -835,7 +865,7 @@ fn repeated_station_names_charge_existing_records_and_json_escapes_before_clonin
     let (project, report) = super::decode_salvage_with_options(text.as_bytes(), &options);
     assert!(project.is_none());
     assert!(
-        matches!(report.error, Some(DecodeError::TooLarge { max, .. }) if max == options.max_file_bytes)
+        matches!(report.error, Some(DecodeError::RepairedTooLarge { max }) if max == options.max_file_bytes)
     );
     assert_eq!(report.passes, 1);
     assert!(
@@ -923,7 +953,7 @@ fn caller_limits_apply_to_generated_stations_placements_and_final_bytes() {
     assert!(project.is_none());
     assert!(report.repairs.contains(&Repair::CreatedStation { id: 42 }));
     assert!(
-        matches!(report.error, Some(DecodeError::TooLarge { max, .. }) if max == options.max_file_bytes)
+        matches!(report.error, Some(DecodeError::RepairedTooLarge { max }) if max == options.max_file_bytes)
     );
 }
 

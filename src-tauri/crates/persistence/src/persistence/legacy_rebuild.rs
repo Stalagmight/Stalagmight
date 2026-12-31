@@ -9,7 +9,7 @@
 //! read, and only stored columns of ordinary tables are, past every index.
 
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::config::DbConfig;
 use rusqlite::types::{Value, ValueRef};
@@ -20,9 +20,6 @@ use stalagmight_legacy::models::MAX_LINE_ID;
 use super::legacy_gaps::cut_at_missing_shots;
 use super::recovery::RefusedSchemaObject;
 use super::schema_verdict::{bound, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
-
-/// How long the whole read may take.
-const DEADLINE: Duration = Duration::from_mins(5);
 
 /// What a row costs in the file beside its text and blobs, at the least: its
 /// cell pointer, size and record header.
@@ -485,8 +482,16 @@ pub(super) fn rebuild(
     damaged: &Path,
     rebuilt: &Path,
     whole_schema: bool,
+    deadline: Duration,
 ) -> Result<Vec<String>, RebuildError> {
-    let from = open_damaged(damaged, whole_schema)?;
+    let started = Instant::now();
+    let remaining = || {
+        deadline
+            .checked_sub(started.elapsed())
+            .filter(|left| !left.is_zero())
+            .ok_or_else(|| RebuildError::Failed("rebuilding the survey took too long".into()))
+    };
+    let from = open_damaged(damaged, whole_schema, remaining()?)?;
     let stamped: i32 = from
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap_or(0);
@@ -497,11 +502,13 @@ pub(super) fn rebuild(
     };
     let mut budget = Budget::of(damaged);
 
-    let to = Connection::open(rebuilt)?;
+    let mut to = Connection::open(rebuilt)?;
+    bound(&mut to, i32::MAX, remaining()?)?;
     to.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA synchronous = OFF; BEGIN;")?;
     let mut notes = Vec::new();
     let mut shots_lost = false;
     for table in TABLES {
+        remaining()?;
         let columns = if table.copied {
             readable_columns(&from, table.name)?
         } else {
@@ -529,6 +536,7 @@ pub(super) fn rebuild(
     to.execute("UPDATE project SET schema_version = ?1", [version])?;
     let stamp = if stamped > 0 { version } else { 0 };
     to.pragma_update(None, "user_version", stamp)?;
+    remaining()?;
     to.execute_batch("COMMIT;")?;
     Ok(notes)
 }
@@ -587,12 +595,16 @@ fn version_of(from: &Connection, stamped: i32) -> Result<i32, RebuildError> {
 
 /// Open the damaged file read-only, checked so that reading its tables runs
 /// nothing of its own.
-fn open_damaged(path: &Path, whole_schema: bool) -> Result<Connection, RebuildError> {
+fn open_damaged(
+    path: &Path,
+    whole_schema: bool,
+    deadline: Duration,
+) -> Result<Connection, RebuildError> {
     let mut conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, DEADLINE)?;
+    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
     if whole_schema {
         return match SchemaVerdict::of(&conn) {
             SchemaVerdict::Clean => Ok(conn),
@@ -613,7 +625,7 @@ fn open_damaged(path: &Path, whole_schema: bool) -> Result<Connection, RebuildEr
 /// never creates, if anything: tampering that the usual check, which fails on
 /// such a file, can only report as damage. `None` when nothing else is known.
 pub(super) fn tampering_behind_damage(path: &Path) -> Option<RefusedSchemaObject> {
-    match open_damaged(path, false) {
+    match open_damaged(path, false, Duration::from_mins(5)) {
         Err(RebuildError::Hostile(refused)) => Some(refused),
         Ok(_) | Err(RebuildError::Failed(_)) => None,
     }

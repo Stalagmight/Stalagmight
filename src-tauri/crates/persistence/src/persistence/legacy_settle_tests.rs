@@ -250,6 +250,28 @@ fn settling_checks_the_deadline_even_for_short_statements() {
 }
 
 #[test]
+fn a_super_journal_pointer_is_refused_before_rollback() {
+    let dir = tempfile::tempdir().expect("temp");
+    let (_, main, mut hot) = hot_pair(dir.path());
+    let magic: [u8; 8] = hot[..8].try_into().expect("magic");
+    let name = b"copy.db-mj000000900";
+    let checksum: u32 = name.iter().copied().map(u32::from).sum();
+    hot.extend_from_slice(name);
+    hot.extend(u32::try_from(name.len()).expect("length").to_be_bytes());
+    hot.extend(checksum.to_be_bytes());
+    hot.extend(magic);
+    let copy = place(dir.path(), "copy.db", &main, &[("-journal", &hot)]);
+    let error = settle_with_deadline(&copy, std::time::Duration::from_secs(30), main.len() as u64)
+        .expect_err("super-journal pointer");
+    assert!(error.to_string().contains("super-journal"), "{error}");
+    assert_eq!(std::fs::read(&copy).expect("unchanged"), main);
+    assert_eq!(
+        std::fs::read(sidecar_of(&copy, "-journal")).expect("journal"),
+        hot
+    );
+}
+
+#[test]
 fn rollback_refuses_oversized_database_and_page_numbers_before_writing() {
     let dir = tempfile::tempdir().expect("temp");
     let (_, main, journal) = hot_pair(dir.path());

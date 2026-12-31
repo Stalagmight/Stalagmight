@@ -198,7 +198,9 @@ pub(super) fn sniff_error(path: &Path, error: &std::io::Error) -> LoadError {
 pub(super) fn decode_error(path: &Path, error: &DecodeError) -> LoadError {
     let details = path_text(path);
     match error {
-        DecodeError::TooLarge { .. } => LoadError::too_large(&error.to_string(), &details),
+        DecodeError::TooLarge { .. } | DecodeError::RepairedTooLarge { .. } => {
+            LoadError::too_large(&error.to_string(), &details)
+        }
         DecodeError::TooComplex { limit, max } => {
             LoadError::too_complex(&format!("The file holds more than {max} {limit}"), &details)
         }

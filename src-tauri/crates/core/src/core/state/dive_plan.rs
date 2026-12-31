@@ -860,12 +860,27 @@ pub(super) fn previous_dive_plan_backup(stalx: &Path, old_created: &str) -> Opti
     PlnxStore::previous_backup(&PlnxContext::path_beside(stalx), old_created)
 }
 
+/// A successful survey restore stands even when a plan file cannot be installed.
+pub(super) fn restore_dive_plans(stalx: &Path, created: &str) -> Option<String> {
+    let saved = previous_dive_plan_backup(stalx, created)?;
+    let path = PlnxContext::path_beside(stalx);
+    let name = file_name(&saved);
+    Some(match PlnxStore::restore_backup(&path, &saved, created) {
+        Ok(()) => format!("Restored the matching dive plans from {name}."),
+        Err(error) => format!(
+            "The matching dive plans are still in {name}. Could not restore them to {} ({}).",
+            file_name(&path),
+            crate::core::loading::clamp_quoted_error(&error.to_string())
+        ),
+    })
+}
+
 /// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.
 /// Nothing to do when there are none, or the `.plnx` is another project's. Refused
 /// when a `.plnx` is beside `to` already: its plans are never overwritten.
 pub(super) fn copy_dive_plans(from: &Path, to: &Path, project: &Project) -> Result<(), String> {
     let source = PlnxContext::beside(from, project);
-    if !source.path.exists() || probe_ownership(&source)? != Ownership::Owned {
+    if probe_ownership(&source)? != Ownership::Owned {
         return Ok(());
     }
     let store = open_store(&source.path)?;
@@ -898,7 +913,7 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
     parity: &LegacyParity,
 ) -> Result<usize, String> {
     let ctx = PlnxContext::beside(stalx, project);
-    if !ctx.path.exists() || probe_ownership(&ctx)? != Ownership::Owned {
+    if probe_ownership(&ctx)? != Ownership::Owned {
         return Ok(0);
     }
     let resolver = Resolver::new(project, Some(parity));
@@ -1180,7 +1195,7 @@ impl AppState {
         let Ok(ctx) = self.plnx_context() else {
             return Ok(0);
         };
-        let rewritten = if ctx.path.exists() && probe_ownership(&ctx)? == Ownership::Owned {
+        let rewritten = if probe_ownership(&ctx)? == Ownership::Owned {
             upgrade_plnx_rows(&ctx, |p| {
                 self.with_project(|project| {
                     if self.with_file(|file| file.session_id != session) {

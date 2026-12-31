@@ -103,6 +103,9 @@ pub enum Repair {
     UnarchivedClosure {
         id: ClosureId,
     },
+    DroppedIgnoredWarnings {
+        count: usize,
+    },
     ReMintedShotUuid {
         line: LineId,
         index: usize,
@@ -220,6 +223,10 @@ impl fmt::Display for Repair {
             Self::UnarchivedClosure { id } => {
                 write!(f, "closure {id} no longer shows one end as the other")
             }
+            Self::DroppedIgnoredWarnings { count } => {
+                let plural = if *count == 1 { "" } else { "s" };
+                write!(f, "dropped {count} ignored warning{plural} for duplicate shot IDs")
+            }
             Self::ReMintedShotUuid { line, index, uuid } => {
                 write!(f, "shot {index} of line {line} has the new uuid {uuid}")
             }
@@ -274,11 +281,13 @@ impl fmt::Display for Repair {
 pub struct SalvageReport {
     /// Why the file could not be read at all (no project then).
     pub error: Option<DecodeError>,
-    /// The first repairs, in order. Progress uses the full count.
+    /// The first repairs, with lost warning preferences given priority.
     pub repairs: Vec<Repair>,
     pub omitted_repairs: usize,
     /// A plan anchor may name a reused station, line or shot identity.
     pub recycled_ids: bool,
+    /// Hidden Sections may refer to a different Section after renumbering.
+    pub renumbered_sections: bool,
     #[cfg(test)]
     pub(super) passes: usize,
     /// Violations left when salvage gave up (no project then).
@@ -297,10 +306,19 @@ impl SalvageReport {
     }
 
     pub(super) fn push(&mut self, repair: Repair) {
-        if self.repairs.len() < MAX_REPAIRS {
-            self.repairs.push(repair);
-        } else {
+        // Keep lost warning preferences visible even when earlier repairs fill the dialog.
+        let priority = matches!(repair, Repair::DroppedIgnoredWarnings { .. });
+        if self.repairs.len() == MAX_REPAIRS {
             self.omitted_repairs += 1;
+            if !priority {
+                return;
+            }
+            self.repairs.pop();
+        }
+        if priority {
+            self.repairs.insert(0, repair);
+        } else {
+            self.repairs.push(repair);
         }
     }
 }
@@ -358,10 +376,6 @@ pub(super) fn run_parsed(
         return (None, report);
     }
     let ids = ids::AnchorIds::new(&doc);
-    // Removing a record can hide a low saved counter from validation.
-    // The next edit could then issue that id even without a repair allocation.
-    report.recycled_ids = (doc.counters.station.is_some() && ids.stations.damaged_counter)
-        || (doc.counters.line.is_some() && ids.lines.damaged_counter);
     let earlier = doc.earlier;
     let (mut project, mut extras, notes) = match doc.assemble(Some(&mut report)) {
         Ok(parts) => parts,
@@ -370,6 +384,10 @@ pub(super) fn run_parsed(
             return (None, report);
         }
     };
+    // Compare both saved and inferred counters against all references,
+    // including the ones a repair will discard before the next edit.
+    report.recycled_ids = ids.stations.would_reuse(project.counters.next_station_id)
+        || ids.lines.would_reuse(project.counters.next_line_id);
     report.notes = notes;
     // The old undo entries describe the damaged graph and cannot be replayed.
     extras.history = super::History::default();
@@ -444,10 +462,7 @@ fn repair(
 fn output_error(error: EncodeError) -> DecodeError {
     match error {
         EncodeError::TooComplex { limit, max } => DecodeError::TooComplex { limit, max },
-        EncodeError::TooLarge { size, cap } => DecodeError::TooLarge {
-            size: size as u64,
-            max: cap as u64,
-        },
+        EncodeError::TooLarge { cap, .. } => DecodeError::RepairedTooLarge { max: cap as u64 },
         other => DecodeError::BadValue {
             at: "the repaired survey".into(),
             message: other.to_string(),
@@ -708,14 +723,16 @@ impl Plan {
             }
             Stage::Metadata => {
                 if self.letter {
-                    for l in
-                        p.letter_collisions_with_deadline(BTreeSet::new, &|| options.in_time())?
-                    {
-                        repairs.push(Repair::RenamedStation {
-                            id: l.station,
-                            name: display_name(&l.to),
-                        });
-                    }
+                    p.visit_letter_collisions(
+                        BTreeSet::new,
+                        &|| options.in_time(),
+                        |id, _, _, _, to| {
+                            repairs.push(Repair::RenamedStation {
+                                id,
+                                name: display_name(to),
+                            });
+                        },
+                    )?;
                 }
                 if self.sections {
                     fix_sections(p, repairs);
@@ -866,6 +883,7 @@ fn remint(
         let count = before - extras.ignored_warnings.len();
         if count > 0 {
             repairs.notes.push(DecodeNote::IgnoresDropped { count });
+            repairs.push(Repair::DroppedIgnoredWarnings { count });
         }
     }
     for line in p.lines_mut() {

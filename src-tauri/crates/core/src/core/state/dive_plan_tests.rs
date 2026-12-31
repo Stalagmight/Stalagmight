@@ -2569,6 +2569,37 @@ mod legacy {
     }
 
     #[test]
+    fn a_blob_snapshot_does_not_undo_the_upgrade_of_a_reversed_line() {
+        crate::app_dirs::init_for_test();
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let (plnx, first) = plan_on_line_ends(&w, &dir);
+        rusqlite::Connection::open(&plnx).unwrap().execute(
+            "INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
+             VALUES ('Unreadable', 'a', 'b', 2, X'FF')", [],
+        ).unwrap();
+        let state = open(&w.path);
+        let saved = state.execute(Command::SaveProject { path: None });
+        assert!(saved.success, "{:?}", saved.error);
+        assert_line_end_pins_land(&w, &plnx, first);
+        let store = PlnxStore::open(&plnx).unwrap();
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert!(store.get(first + 1).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_plan_symlink_keeps_parity_for_an_upgrade_retry() {
+        let dir = TempDir::new().unwrap();
+        let w = write_legacy(&dir);
+        let state = open(&w.path);
+        std::os::unix::fs::symlink("missing.plnx", w.path.with_extension("plnx")).unwrap();
+        let error = state.upgrade_dive_plan_anchors().unwrap_err();
+        assert!(error.contains("symbolic link"), "{error}");
+        assert!(state.with_file(|f| f.legacy_parity.is_some()));
+    }
+
+    #[test]
     fn terminal_pins_on_a_reversed_line_upgrade_beyond_the_listing_limit() {
         crate::app_dirs::init_for_test();
         let dir = TempDir::new().unwrap();

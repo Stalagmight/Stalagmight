@@ -86,10 +86,16 @@ impl PlnxStore {
     /// save back into it.
     pub fn open(path: &Path) -> Result<Self> {
         if is_absent(path) {
-            anyhow::ensure!(
-                sidecars_absent(path),
-                "A recovery file already exists beside the missing dive-plan file"
-            );
+            for suffix in ALL_SIDECARS {
+                let sidecar = legacy_settle::sidecar_of(path, suffix);
+                if !is_absent(&sidecar) {
+                    let file = sidecar.file_name().unwrap_or_default().to_string_lossy();
+                    anyhow::bail!(
+                        "Move the recovery file \"{}\" to another folder before saving dive plans. The .plnx file is missing.",
+                        super::recovery::clamp_quoted_error(&file)
+                    );
+                }
+            }
         } else {
             Vetted::open(path)?;
             check_file_size(path, MAX_PLNX_FILE_BYTES)?;
@@ -103,6 +109,7 @@ impl PlnxStore {
         // The WAL can change after the private check. A rejected connection
         // must never fold those new frames into the database on close.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
+        legacy_settle::journal::check_bounds(path, MAX_PLNX_FILE_BYTES, Instant::now(), DEADLINE)?;
         check_schema(&mut conn)?;
         check_version(&conn, path)?;
         check_table_definitions(&conn)?;
@@ -183,18 +190,35 @@ impl PlnxStore {
     /// A repair interrupted after moving the plans may have left only a
     /// numbered backup. Identify it without reopening it for writing.
     pub fn previous_backup(path: &Path, owner: &str) -> Option<PathBuf> {
-        if !is_absent(path) {
-            return None;
-        }
         let start = Instant::now();
         super::recovery::numbered_backup_paths(path)
             .rev()
             .take_while(|_| start.elapsed() < DEADLINE)
-            .filter(|saved| sidecars_absent(saved))
+            .filter(|saved| !is_absent(saved) && sidecars_absent(saved))
             .find(|saved| {
                 Self::probe_stored_project_created_at(saved)
                     .is_ok_and(|id| id.as_deref() == Some(owner))
             })
+    }
+
+    /// Restore a standalone plan backup without consuming it. Check ownership
+    /// on the exact bytes being installed and never inherit a stray sidecar.
+    pub fn restore_backup(path: &Path, backup: &Path, owner: &str) -> Result<()> {
+        anyhow::ensure!(is_absent(path), "A dive-plan file already exists");
+        let copy =
+            PrivateCopy::of_plans(backup, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            copy.snapshot_sidecars().next().is_none()
+                && Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
+            "The dive-plan backup changed during restore"
+        );
+        let bytes = read_capped(&copy.path(), MAX_PLNX_FILE_BYTES)?;
+        anyhow::ensure!(
+            sidecars_absent(path),
+            "A dive-plan recovery file already exists"
+        );
+        super::stalx_v2::write_atomic_keeping_temps(path, &bytes, Guard::Absent)?;
+        Ok(())
     }
 
     /// Keep a standalone backup before a survey repair reuses deleted ids.
@@ -228,6 +252,11 @@ impl PlnxStore {
         }
         remove_sidecars_or_restore(path, &backup, copy.snapshot_sidecars())?;
         Ok(Some(backup))
+    }
+
+    /// Undo a move during a failed repair, consuming the backup on success.
+    pub fn rollback_backup(path: &Path, backup: &Path) -> std::io::Result<()> {
+        restore_name(path, backup, std::fs::hard_link(backup, path))
     }
 
     /// Stamp the file's project identity if it is not stamped yet (a no-op once set,
@@ -321,7 +350,13 @@ impl PlnxStore {
                     break;
                 };
                 let id = row.get(0)?;
-                let replacement = upgrade(id, row.get_ref(1)?.as_str()?)?;
+                let replacement = match row.get_ref(1)?.as_str() {
+                    Ok(json) => upgrade(id, json)?,
+                    Err(error) => {
+                        tracing::warn!(plan = id, %error, "Skipping unreadable dive plan snapshot");
+                        None
+                    }
+                };
                 drop(rows);
                 if let Some(json) = replacement {
                     rewritten += write.execute(rusqlite::params![id, schema_version, json])?;
@@ -538,6 +573,21 @@ fn check_sidecars(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn restore_name(path: &Path, backup: &Path, linked: std::io::Result<()>) -> std::io::Result<()> {
+    match linked {
+        Ok(()) => {
+            let _ = std::fs::remove_file(backup);
+            Ok(())
+        }
+        // Some volumes do not support hard links. Recheck the destination
+        // without following links before falling back to a same-directory move.
+        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists && is_absent(path) => {
+            std::fs::rename(backup, path)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 fn remove_sidecars_or_restore(
     path: &Path,
     backup: &Path,
@@ -548,15 +598,13 @@ fn remove_sidecars_or_restore(
             if error.kind() == std::io::ErrorKind::NotFound {
                 continue;
             }
-            // Never replace a new file created under the original name.
-            std::fs::hard_link(backup, path).with_context(|| {
+            PlnxStore::rollback_backup(path, backup).with_context(|| {
                 format!(
                     "Could not remove {} ({error}) or restore the dive plans. The backup is at {}",
                     sidecar.display(),
                     backup.display()
                 )
             })?;
-            let _ = std::fs::remove_file(backup);
             return Err(error).with_context(|| {
                 format!(
                     "Could not remove {}. The dive-plan file was restored",
@@ -690,7 +738,12 @@ mod tests {
             let sidecar = legacy_settle::sidecar_of(&path, suffix);
             std::fs::write(&sidecar, b"keep").unwrap();
             let error = PlnxStore::open(&path).err().unwrap();
-            assert!(error.to_string().contains("recovery file"), "{error}");
+            let message = error.to_string();
+            assert!(message.contains("Move the recovery file"), "{message}");
+            assert!(
+                message.contains(&format!("missing.plnx{suffix}")),
+                "{message}"
+            );
             assert!(!path.exists());
             assert_eq!(std::fs::read(&sidecar).unwrap(), b"keep");
             std::fs::remove_file(sidecar).unwrap();
@@ -1095,6 +1148,26 @@ mod tests {
     }
 
     #[test]
+    fn live_open_checks_the_hot_journal_before_reading_the_schema() {
+        let (_dir, path) = tampered("");
+        interrupt_a_write(&path);
+        let journal = legacy_settle::sidecar_of(&path, "-journal");
+        let mut hot = std::fs::read(&journal).unwrap();
+        let size = u32::from_be_bytes(hot[24..28].try_into().unwrap());
+        let pages = u32::try_from(MAX_PLNX_FILE_BYTES / u64::from(size)).unwrap() + 1;
+        hot[16..20].copy_from_slice(&pages.to_be_bytes());
+        std::fs::write(&journal, &hot).unwrap();
+        let main = std::fs::read(&path).unwrap();
+        let error = PlnxStore::open_live(&path).err().unwrap();
+        assert!(
+            error.to_string().contains("rollback database is too large"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), main);
+        assert_eq!(std::fs::read(&journal).unwrap(), hot);
+    }
+
+    #[test]
     fn rejecting_a_newer_wal_does_not_checkpoint_it_on_close() {
         let (_dir, path) = tampered("");
         let wal = legacy_settle::sidecar_of(&path, "-wal");
@@ -1390,6 +1463,22 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(shm.is_symlink());
         assert_eq!(std::fs::read(target).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn rollback_without_hard_links_renames_only_to_an_absent_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cave.plnx");
+        let backup = dir.path().join("cave.plnx.backup");
+        std::fs::write(&backup, b"saved").unwrap();
+        std::fs::write(&path, b"new").unwrap();
+        let restore = || restore_name(&path, &backup, Err(std::io::ErrorKind::Unsupported.into()));
+        assert!(restore().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        std::fs::remove_file(&path).unwrap();
+        restore().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"saved");
+        assert!(!backup.exists());
     }
 
     #[test]

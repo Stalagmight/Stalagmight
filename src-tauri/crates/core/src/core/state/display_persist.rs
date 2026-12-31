@@ -241,6 +241,31 @@ impl DisplayPersistHandle {
         self.store.save(keys, display).map(|_| ())
     }
 
+    /// Only after installing a repair can its new id supersede a path
+    /// fallback. A Section renumber alone leaves unrelated preferences intact.
+    pub(super) fn reset_after_repair(
+        &self,
+        keys: &DisplayKeys,
+        new_identity: bool,
+    ) -> Result<(), String> {
+        let _io = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut display = BTreeMap::new();
+        if new_identity {
+            if !self.store.has_path_fallback(keys) {
+                return Ok(());
+            }
+        } else {
+            (display, _) = self.store.load_with_legacy_fallback(keys, &display);
+            if display.remove("hiddenSections").is_none() {
+                return Ok(());
+            }
+        }
+        self.store.save(keys, &display).map(|_| ())
+    }
+
     /// Reuse an existing target view when a download names a different
     /// project. Only a replacement of the same open id owns that view.
     /// Return the existing view, if any, and whether the store is up to date.

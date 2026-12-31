@@ -92,7 +92,7 @@ fn class(e: &DecodeError) -> &'static str {
         DecodeError::NotStalx => "not-stalx",
         DecodeError::Legacy => "legacy",
         DecodeError::ByteOrderMark => "bom",
-        DecodeError::TooLarge { .. } => "too-large",
+        DecodeError::TooLarge { .. } | DecodeError::RepairedTooLarge { .. } => "too-large",
         DecodeError::NewerVersion { .. } => "newer-version",
         DecodeError::UnsupportedVersion { .. } => "unsupported-version",
         DecodeError::Conventions { .. } => "conventions",

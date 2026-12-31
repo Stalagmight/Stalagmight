@@ -284,9 +284,25 @@ pub fn export_salvageable(path: &Path) -> Result<LegacySalvage> {
 }
 
 fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<LegacySalvage> {
+    let started = Instant::now();
+    export_with_budget(copy, max_bytes, || {
+        deadline.saturating_sub(started.elapsed())
+    })
+}
+
+fn export_with_budget(
+    copy: PrivateCopy,
+    max_bytes: u64,
+    mut budget: impl FnMut() -> Duration,
+) -> Result<LegacySalvage> {
+    let mut remaining = || -> Result<Duration> {
+        let left = budget();
+        anyhow::ensure!(!left.is_zero(), "Exporting the survey took too long");
+        Ok(left)
+    };
     // Only damage permits a read-only rebuild. Never give an unsettled WAL
     // to the frozen reader, which opens its own copy read-write.
-    let settled = match legacy_settle::settle_with_deadline(&copy.path(), deadline, max_bytes) {
+    let settled = match legacy_settle::settle_with_deadline(&copy.path(), remaining()?, max_bytes) {
         Ok(()) => true,
         Err(e) => match verdict_of_failure(&e) {
             SchemaVerdict::Unreadable(_) => false,
@@ -297,7 +313,7 @@ fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<
     };
     let whole_schema = {
         let mut conn = Connection::open_with_flags(copy.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
+        bound(&mut conn, MAX_SURVEY_VALUE_BYTES, remaining()?)?;
         let whole = match SchemaVerdict::of(&conn) {
             SchemaVerdict::Clean => true,
             SchemaVerdict::Unreadable(why) => {
@@ -311,7 +327,7 @@ fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<
         whole
     };
 
-    let opens = |file: &Path| {
+    let opens = |file: &Path, deadline| {
         let options = stalagmight_legacy::OpenOptions {
             max_file_bytes: max_bytes,
             sqlite_deadline: deadline,
@@ -320,20 +336,23 @@ fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<
         };
         stalagmight_legacy::open_path(file, &options).map(drop)
     };
-    if settled && whole_schema && opens(&copy.path()).is_ok() {
+    if settled && whole_schema && opens(&copy.path(), remaining()?).is_ok() {
         let file = copy.path();
+        let data = summary_with_deadline(&file, remaining()?)?;
+        remaining()?;
         return Ok(LegacySalvage {
-            data: summary(&file)?,
+            data,
             project_file: Some(file),
             _copy: copy,
         });
     }
 
     let rebuilt = copy.file("rebuilt.stalx");
-    let mut notes = rebuild(&copy.path(), &rebuilt, whole_schema).map_err(|e| match e {
-        RebuildError::Hostile(refused) => anyhow::anyhow!(unsafe_to_read(&refused)),
-        RebuildError::Failed(why) => anyhow::anyhow!(not_read(&why)),
-    })?;
+    let mut notes =
+        rebuild(&copy.path(), &rebuilt, whole_schema, remaining()?).map_err(|e| match e {
+            RebuildError::Hostile(refused) => anyhow::anyhow!(unsafe_to_read(&refused)),
+            RebuildError::Failed(why) => anyhow::anyhow!(not_read(&why)),
+        })?;
     if !whole_schema {
         notes.insert(
             0,
@@ -342,12 +361,12 @@ fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<
                 .to_owned(),
         );
     }
-    let mut data = summary(&rebuilt)?;
+    let mut data = summary_with_deadline(&rebuilt, remaining()?)?;
     let found_survey = data.lines_json.is_some();
     if !found_survey {
         notes.push("No survey lines could be read from this file.".to_owned());
     }
-    let project_file = match opens(&rebuilt) {
+    let project_file = match opens(&rebuilt, remaining()?) {
         Ok(()) if found_survey => Some(rebuilt),
         Ok(()) => None,
         Err(e) => {
@@ -355,6 +374,7 @@ fn export_copy(copy: PrivateCopy, max_bytes: u64, deadline: Duration) -> Result<
             None
         }
     };
+    remaining()?;
     notes.append(&mut data.errors);
     data.errors = notes;
     Ok(LegacySalvage {
@@ -384,14 +404,14 @@ pub fn not_read(why: &str) -> String {
 /// The name, lines and counts in the SQLite project at `file`: one the frozen
 /// reader accepted, or one [`rebuild`] made. Read loosely: a value that is not
 /// what it should be is left out, never a reason to give up the rest.
-fn summary(file: &Path) -> Result<SalvagedData> {
-    summary_with_deadline(file, Duration::from_mins(1))
-}
-
 fn summary_with_deadline(file: &Path, deadline: Duration) -> Result<SalvagedData> {
     let started = Instant::now();
     let mut conn = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    bound(&mut conn, MAX_SURVEY_VALUE_BYTES, deadline)?;
+    bound(
+        &mut conn,
+        MAX_SURVEY_VALUE_BYTES,
+        deadline.saturating_sub(started.elapsed()),
+    )?;
     SchemaVerdict::of(&conn).into_result()?;
     let count = |table: &str| -> usize {
         // COUNT(1) steps through the VM so the progress handler can interrupt it.
@@ -701,6 +721,42 @@ fn read_lines(conn: &Connection, started: Instant, deadline: Duration) -> Result
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    fn summary(file: &Path) -> Result<SalvagedData> {
+        summary_with_deadline(file, Duration::from_mins(1))
+    }
+
+    #[test]
+    fn export_cannot_start_summary_or_rebuild_after_the_reader_spends_the_budget() {
+        use stalagmight_legacy::{write_v18, LegacyExtras, LegacyProject};
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("survey.db");
+        let project = LegacyProject::new("Survey".into(), None);
+        std::fs::write(
+            &path,
+            write_v18(&project, &LegacyExtras::default()).unwrap(),
+        )
+        .unwrap();
+        for intact in [true, false] {
+            if !intact {
+                Connection::open(&path)
+                    .unwrap()
+                    .execute_batch("DROP TABLE project")
+                    .unwrap();
+            }
+            let copy = PrivateCopy::of(&path).unwrap();
+            // Settlement, schema check and reader each get time. Nothing
+            // remains for either path out of the reader.
+            let mut budgets = [30, 20, 10, 0].into_iter();
+            let error = export_with_budget(copy, MAX_PROJECT_FILE_BYTES, || {
+                Duration::from_secs(budgets.next().unwrap())
+            })
+            .unwrap_err();
+            assert_eq!(error.to_string(), "Exporting the survey took too long");
+            assert!(budgets.next().is_none());
+        }
+    }
 
     #[test]
     fn export_stops_on_a_wal_size_refusal_or_timeout() {

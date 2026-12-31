@@ -384,6 +384,26 @@ impl Project {
         in_time: &dyn Fn() -> Result<(), E>,
     ) -> Result<Vec<LetteredStation>, E> {
         let mut out = Vec::new();
+        self.visit_letter_collisions(before, in_time, |station, line, other, from, to| {
+            out.push(LetteredStation {
+                station,
+                line,
+                other,
+                from,
+                to: to.to_owned(),
+            });
+        })?;
+        Ok(out)
+    }
+
+    /// Report each rename as it happens so a reader can keep a bounded
+    /// description without retaining every old and new name.
+    pub fn visit_letter_collisions<E>(
+        &mut self,
+        before: impl FnOnce() -> BTreeSet<(StationId, LineId)>,
+        in_time: &dyn Fn() -> Result<(), E>,
+        mut renamed_station: impl FnMut(StationId, LineId, StationId, String, &str),
+    ) -> Result<(), E> {
         let mut before = Some(before);
         let mut before_pairs: Option<BTreeSet<(StationId, LineId)>> = None;
         loop {
@@ -435,22 +455,16 @@ impl Project {
                     let Some(station) = self.stations.get_mut(&identity) else {
                         continue;
                     };
-                    let from = std::mem::replace(&mut station.name, fresh.clone());
+                    let from = std::mem::replace(&mut station.name, fresh);
                     renamed.insert(identity);
-                    out.push(LetteredStation {
-                        station: identity,
-                        line: collision.line,
-                        other: keeper,
-                        from,
-                        to: fresh,
-                    });
+                    renamed_station(identity, collision.line, keeper, from, &station.name);
                 }
             }
             if renamed.is_empty() {
                 break;
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// The dialogs' other answer to each of `letters` (RS 4.1 step 6): the

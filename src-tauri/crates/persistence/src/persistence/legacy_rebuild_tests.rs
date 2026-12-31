@@ -86,8 +86,13 @@ fn the_rebuilt_tables_are_the_ones_0_6_0_wrote() {
     let original = write(&dir, "original.stalx", &bytes);
     let rebuilt = dir.path().join("rebuilt.stalx");
 
-    let notes =
-        super::legacy_rebuild::rebuild(&original, &rebuilt, true).expect("a sound file rebuilds");
+    let notes = super::legacy_rebuild::rebuild(
+        &original,
+        &rebuilt,
+        true,
+        std::time::Duration::from_mins(1),
+    )
+    .expect("a sound file rebuilds");
 
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(shape(&rebuilt), shape(&original));
