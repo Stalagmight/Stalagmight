@@ -7,6 +7,56 @@ use crate::models::{Project, SectionId, ShotId};
 /// the entry records one, and the in-session id it was recorded with.
 type ShotTarget<'a> = (SectionId, Option<&'a str>, ShotId);
 
+/// Whether a load brought back every history entry the file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HistoryRestore {
+    Complete,
+    /// Part of the undo or the redo history could not be read and was dropped.
+    Truncated,
+}
+
+/// Convert `entries`, oldest first, keeping only the run at the newest end that
+/// all converts. `Truncated` when an entry stopped it.
+///
+/// Both stacks are walked from their newest end, and each entry was recorded
+/// against the state the ones above it leave behind. Past an entry that is
+/// missing, the older ones would be replayed onto a project they do not
+/// describe, so an entry that fails takes everything below it along.
+fn newest_run<T, R>(
+    entries: impl DoubleEndedIterator<Item = T>,
+    convert: impl Fn(T) -> Option<R>,
+) -> (Vec<R>, HistoryRestore) {
+    let mut run = Vec::new();
+    let mut outcome = HistoryRestore::Complete;
+    for entry in entries.rev() {
+        let Some(converted) = convert(entry) else {
+            outcome = HistoryRestore::Truncated;
+            break;
+        };
+        run.push(converted);
+    }
+    run.reverse();
+    (run, outcome)
+}
+
+/// `value` as JSON, or `None` with the reason logged.
+fn to_json<T: serde::Serialize>(value: &T, what: &'static str) -> Option<String> {
+    serde_json::to_string(value)
+        .inspect_err(|error| {
+            tracing::warn!(%error, what, "An undo entry could not be serialized");
+        })
+        .ok()
+}
+
+/// `json` as a `T`, or `None` with the reason logged.
+fn from_json<T: serde::de::DeserializeOwned>(json: &str, what: &'static str) -> Option<T> {
+    serde_json::from_str(json)
+        .inspect_err(|error| {
+            tracing::warn!(%error, what, "A persisted undo entry could not be read");
+        })
+        .ok()
+}
+
 impl UndoStack {
     /// [#303] Every row a save must write for one stack, in stack order and in the
     /// tuple shape `Database::save_undo_stack_with_timestamps` takes.
@@ -16,7 +66,8 @@ impl UndoStack {
     /// target, and only then writes the undo tables into the reopened file.
     ///
     /// `count_limit` is the persisted window: `Some(n)` keeps the last n entries,
-    /// while `None` keeps all byte-budgeted Full-mode entries.
+    /// while `None` keeps all byte-budgeted Full-mode entries. An entry that does
+    /// not serialize ends the history there: it and everything older is left out.
     #[must_use]
     pub fn rows_to_persist(
         &self,
@@ -33,17 +84,26 @@ impl UndoStack {
             _ => 0,
         };
 
-        entries
-            .iter()
-            .skip(skip)
-            .filter_map(Self::serialize_entry_with_timestamp)
-            .collect()
+        let (rows, outcome) = newest_run(
+            entries.iter().skip(skip),
+            Self::serialize_entry_with_timestamp,
+        );
+        if outcome == HistoryRestore::Truncated {
+            tracing::warn!(
+                ?stack,
+                written = rows.len(),
+                held = entries.len() - skip,
+                purpose = "never persist a history with a gap in it",
+                "Saving only the history newer than an entry that could not be serialized"
+            );
+        }
+        rows
     }
 
     /// Serialize an entry to JSON.
     pub fn serialize_entry(entry: &UndoEntry) -> Option<(String, String)> {
-        let command_json = serde_json::to_string(&entry.command).ok()?;
-        let undo_data_json = serde_json::to_string(&entry.undo_data).ok()?;
+        let command_json = to_json(&entry.command, "command")?;
+        let undo_data_json = to_json(&entry.undo_data, "undo data")?;
         Some((command_json, undo_data_json))
     }
 
@@ -51,16 +111,15 @@ impl UndoStack {
     pub fn serialize_entry_with_timestamp(
         entry: &UndoEntry,
     ) -> Option<(String, String, Option<String>)> {
-        let command_json = serde_json::to_string(&entry.command).ok()?;
-        let undo_data_json = serde_json::to_string(&entry.undo_data).ok()?;
+        let (command_json, undo_data_json) = Self::serialize_entry(entry)?;
         let timestamp_str = entry.timestamp.map(|t| t.to_rfc3339());
         Some((command_json, undo_data_json, timestamp_str))
     }
 
     /// Deserialize a legacy entry without a timestamp.
     pub fn deserialize_entry(command_json: &str, undo_data_json: &str) -> Option<UndoEntry> {
-        let command = Self::deserialize_command(command_json)?;
-        let undo_data: UndoData = serde_json::from_str(undo_data_json).ok()?;
+        let command: Command = from_json(command_json, "command")?;
+        let undo_data: UndoData = from_json(undo_data_json, "undo data")?;
         Some(UndoEntry {
             command_bytes: None,
             command,
@@ -75,32 +134,14 @@ impl UndoStack {
         undo_data_json: &str,
         timestamp_str: Option<&str>,
     ) -> Option<UndoEntry> {
-        let command = Self::deserialize_command(command_json)?;
-        let undo_data: UndoData = serde_json::from_str(undo_data_json).ok()?;
         let timestamp = match timestamp_str {
             Some(raw) => Some(DateTime::parse_from_rfc3339(raw).ok()?.with_timezone(&Utc)),
             None => None,
         };
         Some(UndoEntry {
-            command_bytes: None,
-            command,
-            undo_data,
             timestamp,
+            ..Self::deserialize_entry(command_json, undo_data_json)?
         })
-    }
-
-    fn deserialize_command(command_json: &str) -> Option<Command> {
-        match serde_json::from_str(command_json) {
-            Ok(command) => Some(command),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    purpose = "load persisted undo history",
-                    "Skipping an undo entry whose command could not be deserialized; its undo step is dropped"
-                );
-                None
-            }
-        }
     }
 
     /// True when `undo()` can actually apply this entry.
@@ -344,31 +385,60 @@ impl UndoStack {
         })
     }
 
-    /// Load legacy persisted undo data.
-    pub fn load_from_persisted(&mut self, entries: Vec<(String, String)>) {
-        self.clear();
-
+    /// Push `entries`, oldest first, onto the undo stack, except the ones
+    /// [`Self::is_applicable`] rejects.
+    fn push_restored_undo(&mut self, entries: Vec<UndoEntry>) {
         let mut dropped: Vec<String> = Vec::new();
-        for (command_json, undo_data_json) in entries {
-            if let Some(entry) = Self::deserialize_entry(&command_json, &undo_data_json) {
-                if Self::is_applicable(&entry) {
-                    self.push_undo_tracked(entry);
-                } else {
-                    dropped.push(entry.command.description());
-                }
+        for entry in entries {
+            if Self::is_applicable(&entry) {
+                self.push_undo_tracked(entry);
+            } else {
+                dropped.push(entry.command.description());
             }
         }
         Self::warn_dropped_unapplicable(&dropped);
+    }
+
+    fn warn_truncated(stack: PersistStack, kept: usize, stored: usize) {
+        tracing::warn!(
+            ?stack,
+            kept,
+            stored,
+            purpose = "never replay a history with a gap in it",
+            "Restored only the history newer than an entry that could not be read"
+        );
+    }
+
+    /// Load legacy persisted undo data.
+    pub fn load_from_persisted(&mut self, entries: Vec<(String, String)>) -> HistoryRestore {
+        self.clear();
+        let stored = entries.len();
+        let (run, outcome) = newest_run(entries.iter(), |(command, undo_data)| {
+            Self::deserialize_entry(command, undo_data)
+        });
+        if outcome == HistoryRestore::Truncated {
+            Self::warn_truncated(PersistStack::Undo, run.len(), stored);
+        }
+        self.push_restored_undo(run);
         self.enforce_depth_limit();
+        outcome
     }
 
     /// Load persisted undo and redo data with timestamps.
+    ///
+    /// Each stack comes back only as far as its first unreadable entry, counted
+    /// from the newest. `Truncated` when either lost entries that way, or was
+    /// dropped whole over its timestamps; the caller tells the user.
     pub fn load_from_persisted_with_timestamps(
         &mut self,
         undo_entries: Vec<(String, String, Option<String>)>,
         redo_entries: Vec<(String, String, Option<String>)>,
-    ) {
+    ) -> HistoryRestore {
         self.clear();
+        let mut restored = HistoryRestore::Complete;
+        let read = |(command, undo_data, stamp): &(String, String, Option<String>)| {
+            Self::deserialize_entry_with_timestamp(command, undo_data, stamp.as_deref())
+        };
 
         if !Self::undo_timestamps_are_valid(&undo_entries) {
             tracing::warn!(
@@ -377,22 +447,14 @@ impl UndoStack {
                 "loaded undo history has malformed, non-monotonic, or misplaced missing \
                  timestamps; dropping it rather than risk an incorrect push cutoff"
             );
+            restored = HistoryRestore::Truncated;
         } else {
-            let mut dropped: Vec<String> = Vec::new();
-            for (command_json, undo_data_json, timestamp_str) in undo_entries {
-                if let Some(entry) = Self::deserialize_entry_with_timestamp(
-                    &command_json,
-                    &undo_data_json,
-                    timestamp_str.as_deref(),
-                ) {
-                    if Self::is_applicable(&entry) {
-                        self.push_undo_tracked(entry);
-                    } else {
-                        dropped.push(entry.command.description());
-                    }
-                }
+            let (run, outcome) = newest_run(undo_entries.iter(), read);
+            if outcome == HistoryRestore::Truncated {
+                Self::warn_truncated(PersistStack::Undo, run.len(), undo_entries.len());
+                restored = outcome;
             }
-            Self::warn_dropped_unapplicable(&dropped);
+            self.push_restored_undo(run);
 
             // Stack order is undo order, so a non-monotonic timestamp sequence cannot be
             // sorted safely. Drop it rather than letting the push cutoff delete an arbitrary
@@ -405,6 +467,7 @@ impl UndoStack {
                  deleting the wrong entries on the next push"
                 );
                 self.clear_undo();
+                restored = HistoryRestore::Truncated;
             }
         }
 
@@ -416,18 +479,45 @@ impl UndoStack {
                 purpose = "refuse invalid persisted redo timestamps (#303)",
                 "loaded redo history has a malformed timestamp; dropping it"
             );
+            restored = HistoryRestore::Truncated;
         } else {
-            for (command_json, undo_data_json, timestamp_str) in redo_entries {
-                if let Some(entry) = Self::deserialize_entry_with_timestamp(
-                    &command_json,
-                    &undo_data_json,
-                    timestamp_str.as_deref(),
-                ) {
-                    self.push_redo_tracked(entry);
-                }
+            let (run, outcome) = newest_run(redo_entries.iter(), read);
+            if outcome == HistoryRestore::Truncated {
+                Self::warn_truncated(PersistStack::Redo, run.len(), redo_entries.len());
+                restored = outcome;
+            }
+            for entry in run {
+                self.push_redo_tracked(entry);
             }
         }
 
         self.enforce_depth_limit();
+        restored
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{newest_run, HistoryRestore};
+
+    /// What a save writes and what a load restores is the same rule: the newest
+    /// entries, up to the first that does not convert.
+    #[test]
+    fn a_run_ends_at_the_newest_entry_that_does_not_convert() {
+        let run = |entries: &[Option<u8>]| newest_run(entries.iter(), |entry| *entry);
+
+        assert_eq!(run(&[]), (vec![], HistoryRestore::Complete));
+        assert_eq!(
+            run(&[Some(1), Some(2), Some(3)]),
+            (vec![1, 2, 3], HistoryRestore::Complete)
+        );
+        assert_eq!(
+            run(&[Some(1), None, Some(3), None, Some(5), Some(6)]),
+            (vec![5, 6], HistoryRestore::Truncated)
+        );
+        assert_eq!(
+            run(&[Some(1), Some(2), None]),
+            (vec![], HistoryRestore::Truncated)
+        );
     }
 }

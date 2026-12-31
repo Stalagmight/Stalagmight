@@ -588,7 +588,7 @@ Undo and redo stacks are serialized to the SQLite database synchronously on proj
 - Only the last N entries are persisted (configurable limit), except in the hybrid mode below
 - Persistence is synchronous to avoid race conditions with concurrent readers
 - Serialization failures are logged but don't block the save
-- Deserialization failures skip invalid entries and load whatever is valid
+- An entry that cannot be read ends the history there: the entries newer than it load, it and everything older do not, and the discarded-history banner appears. Each entry was recorded against the state the newer ones leave behind, so replaying one from below a gap would edit a project it does not describe. An entry that cannot be serialized ends what a save writes in the same way
 - On project close, stacks are cleared from memory (DB retains persisted entries)
 - Files written before schema v7 get their persisted stacks dropped on open: pre-v7 builds serialized untouched nullable `ShotUpdates` fields as explicit `null`s, which the v7 `double_option` semantics would replay as "clear the field" (see `UNDO_FORMAT_SAFE_VERSION` / `drop_legacy_undo_history` in `persistence/sqlite.rs`)
 
@@ -679,13 +679,14 @@ row loop avoids the second read altogether.
 
 ### What the banner does NOT cover
 
-It fires when a stack could not be READ at all. It does not fire when the row cap
+It fires when a stack could not be read, or only down to an entry that could not. It
+does not fire when the row cap
 (`history_load_row_cap`) silently drops the oldest entries of a very deep history: that
 is a bounded, by-design trim of rows the restore's own `enforce_depth_limit` would have
 evicted anyway, not a failure. The asymmetry is deliberate but easy to misread, because
 both outcomes end with the user holding less history than the file contains.
 
-Tripping any of them fails the WHOLE load, and the project then opens with empty history
+Tripping any of the bounds above fails the WHOLE load, and the project then opens with empty history
 rather than not opening. That is deliberate, and since #473 it is no longer silent: a
 discarded history raises a persistent banner (`history-discarded-banner`), because losing
 every undo AND redo entry behind a log line is the silent state change
