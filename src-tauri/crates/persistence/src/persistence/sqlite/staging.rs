@@ -9,6 +9,7 @@
 //! staging connection the file must be deleted, never finished; a save that
 //! wants to go on without the part that failed builds a new one.
 
+use std::fs::Metadata;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -83,11 +84,39 @@ fn set_sharing_mode_if_changed(
 const STAGING_PREFIX: &str = ".stalagmight-";
 const STAGING_SUFFIX: &str = ".tmp";
 pub(super) const PROBE_PREFIX: &str = ".stalagmight-probe-";
+pub(super) const BACKUP_PREFIX: &str = ".stalagmight-backup-";
+
+fn temporary_id(id: &str) -> bool {
+    id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
 
 fn staging_name(name: &str) -> bool {
-    name.strip_prefix(STAGING_PREFIX)
+    name.strip_prefix(BACKUP_PREFIX)
+        .or_else(|| name.strip_prefix(STAGING_PREFIX))
         .and_then(|s| s.strip_suffix(STAGING_SUFFIX))
-        .is_some_and(|id| id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .is_some_and(temporary_id)
+}
+
+fn remove_stale_probe(path: &Path) -> std::io::Result<()> {
+    // Validate the entire directory first. A failed repair can leave the
+    // only surviving journals in a sidecars directory here.
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(path)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file()
+            || !entry.file_name().to_str().is_some_and(|name| {
+                name.starts_with("probe.stalx") || name.starts_with("plan.plnx")
+            })
+        {
+            return Ok(());
+        }
+        files.push(entry.path());
+    }
+    // A concurrent addition must survive even after the check.
+    for file in files {
+        std::fs::remove_file(file)?;
+    }
+    std::fs::remove_dir(path)
 }
 
 // Some filesystems support neither exclusive rename nor hard links.
@@ -102,7 +131,7 @@ fn unsupported_persist(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::Unsupported
 }
 
-fn copy_new(destination: &Path, mut source: impl std::io::Read, mode: u32) -> Result<()> {
+fn copy_new(destination: &Path, mut source: impl std::io::Read, mode: u32) -> Result<Metadata> {
     let mut options = std::fs::OpenOptions::new();
     #[cfg(unix)]
     {
@@ -112,11 +141,12 @@ fn copy_new(destination: &Path, mut source: impl std::io::Read, mode: u32) -> Re
     #[cfg(not(unix))]
     let _ = mode;
     let mut file = options.write(true).create_new(true).open(destination)?;
-    let result = (|| -> std::io::Result<()> {
+    let result = (|| -> std::io::Result<Metadata> {
         std::io::copy(&mut source, &mut file)?;
         #[cfg(unix)]
         apply_sharing_mode(&file, mode)?;
-        sync_staging(&file)
+        sync_staging(&file)?;
+        file.metadata()
     })();
     if result.is_err() {
         // The destination may have been replaced while we were writing.
@@ -136,7 +166,10 @@ fn copy_new(destination: &Path, mut source: impl std::io::Read, mode: u32) -> Re
     Ok(result?)
 }
 
-fn copy_after_failed_persist(error: tempfile::PathPersistError, destination: &Path) -> Result<()> {
+fn copy_after_failed_persist(
+    error: tempfile::PathPersistError,
+    destination: &Path,
+) -> Result<Metadata> {
     if !unsupported_persist(&error.error) {
         return Err(error.error.into());
     }
@@ -157,11 +190,23 @@ fn staging_directory(destination: &Path) -> &Path {
 
 impl Database {
     /// Install a save or backup without replacing a concurrent writer's file.
-    pub fn install_new_file(staged: tempfile::TempPath, destination: &Path) -> Result<()> {
-        if let Err(error) = staged.persist_noclobber(destination) {
-            copy_after_failed_persist(error, destination)?;
+    /// Return the installed file's identity without reopening a possibly replaced path.
+    pub fn install_new_file(staged: tempfile::TempPath, destination: &Path) -> Result<Metadata> {
+        let metadata = staged.metadata()?;
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(error) = faults::NEXT_PERSIST_ERROR.take() {
+            return copy_after_failed_persist(
+                tempfile::PathPersistError {
+                    error,
+                    path: staged,
+                },
+                destination,
+            );
         }
-        Ok(())
+        match staged.persist_noclobber(destination) {
+            Ok(()) => Ok(metadata),
+            Err(error) => copy_after_failed_persist(error, destination),
+        }
     }
 
     /// Leave recent staging files and probe directories to concurrent operations.
@@ -181,9 +226,7 @@ impl Database {
                 continue;
             }
             let Some(name) = name.to_str() else { continue };
-            let probe = name
-                .strip_prefix(PROBE_PREFIX)
-                .is_some_and(|id| !id.is_empty());
+            let probe = name.strip_prefix(PROBE_PREFIX).is_some_and(temporary_id);
             if !probe && !staging_name(name) {
                 continue;
             }
@@ -195,15 +238,7 @@ impl Database {
             if !probe && meta.is_file() {
                 let _ = std::fs::remove_file(entry.path());
             } else if probe && meta.is_dir() {
-                // A failed repair can leave the only surviving journals here.
-                if entry
-                    .path()
-                    .join("sidecars")
-                    .symlink_metadata()
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-                {
-                    let _ = std::fs::remove_dir_all(entry.path());
-                }
+                let _ = remove_stale_probe(&entry.path());
             }
         }
     }
@@ -305,6 +340,11 @@ pub(super) mod faults {
 
     thread_local! {
         static NEXT: RefCell<Option<String>> = const { RefCell::new(None) };
+        pub(super) static NEXT_PERSIST_ERROR: std::cell::Cell<Option<std::io::Error>> = const { std::cell::Cell::new(None) };
+    }
+
+    pub fn fail_next_persist(error: std::io::Error) {
+        NEXT_PERSIST_ERROR.set(Some(error));
     }
 
     /// Run `sql` on the next staging file this thread opens, right after its
@@ -326,11 +366,31 @@ mod tests {
     use super::sync_with_fallback;
     use std::io::{Error, ErrorKind};
 
+    #[cfg(unix)]
+    #[test]
+    fn probe_cleanup_keeps_every_entry_if_a_plan_sidecar_is_a_symlink() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let probe = dir.path().join(".stalagmight-probe-x7Y6z5");
+        std::fs::create_dir(&probe)?;
+        let plan = probe.join("plan.plnx");
+        let wal = probe.join("plan.plnx-wal");
+        std::fs::write(&plan, b"copy")?;
+        std::os::unix::fs::symlink(&plan, &wal)?;
+        super::remove_stale_probe(&probe)?;
+        assert!(plan.exists());
+        assert!(wal.is_symlink());
+        std::fs::remove_file(&wal)?;
+        std::fs::write(&wal, b"journal")?;
+        super::remove_stale_probe(&probe)?;
+        assert!(!probe.exists());
+        Ok(())
+    }
+
     #[test]
     fn exclusive_copy_is_only_for_unsupported_persist_and_cleans_up() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let dest = dir.path().join("new");
-        let fallback = |error| -> anyhow::Result<()> {
+        let fallback = |error| -> anyhow::Result<std::fs::Metadata> {
             let staged = tempfile::NamedTempFile::new_in(dir.path())?;
             std::fs::write(staged.path(), b"complete")?;
             super::copy_after_failed_persist(

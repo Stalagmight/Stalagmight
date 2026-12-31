@@ -25,6 +25,8 @@ use crate::persistence::plnx::{PlnxMeta, PlnxStore};
 /// the UI input widget (guards an unbounded untrusted string from a hand-edited `.plnx`; #244).
 const MAX_PLAN_NAME_CHARS: usize = 200;
 
+const MAX_PLAN_SNAPSHOT_BYTES: usize = 16 * 1024 * 1024;
+
 /// Upper bound on a marked point's optional label (#298). Enforced on BOTH directions: the
 /// write path rejects (a buggy or compromised frontend), and the read path truncates - because
 /// the threat this actually names, a hand-edited `.plnx`, enters through the READ path, where a
@@ -176,6 +178,13 @@ struct PersistedMarkedPoint {
 /// `crate::core::state::dive_plan::{PlanAnchor, StoredAnchor}` path keeps compiling, and
 /// because this module is the code that builds and places them.
 pub(crate) use crate::models::dive_plan::{PlanAnchor, StoredAnchor};
+
+fn parse_plan_snapshot(json: &str) -> Result<PersistedDivePlanSnapshot, String> {
+    if json.len() > MAX_PLAN_SNAPSHOT_BYTES {
+        return Err("The dive plan exceeds the 16 MiB size limit.".to_owned());
+    }
+    serde_json::from_str(json).map_err(|e| format!("Could not parse the dive plan: {e}"))
+}
 
 /// Whether a terminal anchor's recorded shot length still describes `shot_length`.
 ///
@@ -674,8 +683,7 @@ impl AppState {
             .get(id)
             .map_err(|e| format!("Could not read the dive plan: {e}"))?
             .ok_or_else(|| "That dive plan no longer exists.".to_string())?;
-        let persisted: PersistedDivePlanSnapshot = serde_json::from_str(&row.snapshot_json)
-            .map_err(|e| format!("Could not parse the dive plan: {e}"))?;
+        let persisted = parse_plan_snapshot(&row.snapshot_json)?;
         let (snapshot, anchors, stale_ref_count) = self.resolve_persisted(persisted)?;
         Ok(DivePlan {
             meta: to_meta(row.meta),
@@ -986,6 +994,12 @@ mod tests {
     use super::*;
     use crate::models::{SectionData, ShotData};
     use tempfile::TempDir;
+
+    #[test]
+    fn oversized_snapshots_are_rejected_before_json_parsing() {
+        let json = "x".repeat(MAX_PLAN_SNAPSHOT_BYTES + 1);
+        assert!(parse_plan_snapshot(&json).unwrap_err().contains("16 MiB"));
+    }
 
     fn make_shot() -> ShotData {
         ShotData {

@@ -693,6 +693,10 @@ fn only_successful_saves_sweep_old_staging_files_and_probes() {
     let dir = TempDir::new().unwrap();
     let state = open(&linked_file(&dir));
     let old = dir.path().join(".stalagmight-Ab0Xy9.tmp");
+    let backup = dir.path().join(".stalagmight-backup-XXXXXX.tmp");
+    let active_backup = dir.path().join(".stalagmight-backup-fresh0.tmp");
+    let other_backup = dir.path().join(".stalagmight-backup-abc.de.tmp");
+    std::fs::write(&active_backup, "in use").unwrap();
     let fresh = dir.path().join(".stalagmight-fresh0.tmp");
     let legacy = dir.path().join(".stalagmight-cave.stalx.tmp");
     let folder = dir.path().join(".stalagmight-folder.tmp");
@@ -701,14 +705,21 @@ fn only_successful_saves_sweep_old_staging_files_and_probes() {
     let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(7201);
     let invalid = dir.path().join(".stalagmight-abc.de.tmp");
     let probe = dir.path().join(".stalagmight-probe-Ab0Xy9");
+    let archive = dir.path().join(".stalagmight-probe-archive");
+    let mixed = dir.path().join(".stalagmight-probe-Ab0Xy8");
+    let invalid_probe = dir.path().join(".stalagmight-probe-tooLong");
     let current = dir.path().join(".stalagmight-probe-fresh0");
     let parked = dir.path().join(".stalagmight-sidecars-Ab0Xy9");
     let recovery = dir.path().join(".stalagmight-probe-repair");
     std::fs::create_dir(&current).unwrap();
     std::fs::create_dir_all(recovery.join("sidecars")).unwrap();
-    for path in [&probe, &parked, &recovery] {
+    for path in [&probe, &parked, &recovery, &archive, &mixed, &invalid_probe] {
         std::fs::create_dir_all(path).unwrap();
-        std::fs::write(path.join("data"), "copy").unwrap();
+        std::fs::write(path.join("probe.stalx"), "copy").unwrap();
+        std::fs::write(path.join("probe.stalx-wal"), "journal").unwrap();
+        if path == &archive || path == &mixed {
+            std::fs::write(path.join("notes.txt"), "keep").unwrap();
+        }
         let mut options = std::fs::File::options();
         #[cfg(windows)]
         {
@@ -722,7 +733,7 @@ fn only_successful_saves_sweep_old_staging_files_and_probes() {
             .set_modified(stale)
             .unwrap();
     }
-    for path in [&old, &legacy, &invalid] {
+    for path in [&old, &legacy, &invalid, &backup, &other_backup] {
         std::fs::File::create(path)
             .unwrap()
             .set_modified(stale)
@@ -738,12 +749,20 @@ fn only_successful_saves_sweep_old_staging_files_and_probes() {
     );
     assert!(!state.save_project(None).success);
     assert!(old.exists());
+    assert!(backup.exists());
     assert!(probe.exists());
     assert!(state.save_project(None).success);
     assert!(!old.exists());
+    assert!(!backup.exists());
+    assert!(active_backup.exists());
+    assert!(other_backup.exists());
     assert!(!probe.exists());
     assert!(current.is_dir());
-    assert!(parked.join("data").exists());
+    assert!(parked.join("probe.stalx").exists());
+    assert!(archive.join("notes.txt").exists());
+    assert!(mixed.join("notes.txt").exists());
+    assert!(mixed.join("probe.stalx").exists());
+    assert!(invalid_probe.join("probe.stalx").exists());
     assert!(recovery.join("sidecars").is_dir());
     assert!(invalid.exists());
     assert_eq!(std::fs::read_to_string(fresh).unwrap(), "in use");

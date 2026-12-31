@@ -368,6 +368,11 @@ fn a_failed_install_puts_the_journal_back_beside_the_original() {
     crate::test_helpers::with_isolated_config(|| {
         let dir = tempfile::tempdir().expect("temp");
         let dest = crashed_copy(dir.path(), true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o644)).expect("mode");
+        }
         let journal = sidecar_path(&dest, "-journal");
         let before = (
             std::fs::read(&dest).expect("copy"),
@@ -393,6 +398,14 @@ fn a_failed_install_puts_the_journal_back_beside_the_original() {
             "the original bytes and their journal are back"
         );
         assert_eq!(leftovers(&dest), vec!["project.stalx-journal".to_owned()]);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                dest.metadata().expect("rollback").permissions().mode() & 0o777,
+                0o600
+            );
+        }
         let recovered = Database::open_existing(&dest).expect("still recoverable");
         assert_eq!(recovered.load_project().expect("project").name, LOCAL_NAME);
         assert!(
@@ -404,6 +417,32 @@ fn a_failed_install_puts_the_journal_back_beside_the_original() {
             "the un-pushed work the journal protected is still there"
         );
     });
+}
+
+#[cfg(unix)]
+#[test]
+fn prepared_reload_refuses_a_symlink_destination() {
+    let dir = tempfile::tempdir().expect("temp");
+    let target = dir.path().join("unrelated");
+    std::fs::write(&target, b"private").expect("target");
+    let dest = dir.path().join("project.stalx");
+    std::os::unix::fs::symlink(&target, &dest).expect("symlink");
+    let staged = server_copy(dir.path(), "staged.stalx");
+    let state = AppState::new().expect("state");
+    for existing in [true, false] {
+        if !existing {
+            std::fs::remove_file(&target).expect("remove target");
+        }
+        let prepared = Database::open_existing(&staged).expect("prepared");
+        assert!(state
+            .install_prepared_database(&staged, &dest, prepared, None, LocalEditsPolicy::Discard)
+            .is_err());
+        assert!(dest.is_symlink());
+        assert!(staged.exists());
+        if existing {
+            assert_eq!(std::fs::read(&target).expect("unchanged"), b"private");
+        }
+    }
 }
 
 #[test]

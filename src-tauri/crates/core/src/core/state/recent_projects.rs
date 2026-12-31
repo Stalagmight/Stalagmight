@@ -137,7 +137,7 @@ impl AppState {
     /// drops the recents entry. Returning a failure after the file is already
     /// trashed would strand a "File not found" zombie row in the UI.
     pub fn delete_project(&self, path: PathBuf) -> CommandResult {
-        self.delete_project_as(path, None)
+        self.delete_project_as(path, None, IfOpen::CloseIt)
     }
 
     /// [`Self::delete_project`], handing a regular file to the trash under
@@ -148,8 +148,9 @@ impl AppState {
         &self,
         path: PathBuf,
         trash_name: Option<&str>,
+        if_open: IfOpen<'_>,
     ) -> CommandResult {
-        self.delete_project_impl(path, trash_name, IfOpen::CloseIt)
+        self.delete_project_impl(path, trash_name, if_open)
             .unwrap_or_else(|| {
                 // Unreachable: only `IfOpen::Refuse` declines to delete.
                 CommandResult::failure("The project is open. Nothing was deleted.".to_owned())
@@ -177,7 +178,7 @@ impl AppState {
         &self,
         path: PathBuf,
         trash_name: Option<&str>,
-        if_open: IfOpen,
+        if_open: IfOpen<'_>,
     ) -> Option<CommandResult> {
         // Does the FINAL component of `path` name a symlink? That one question decides
         // which notion of identity everything below uses, so it is answered once, up
@@ -342,6 +343,23 @@ impl AppState {
                 .as_ref()
                 .and_then(|p| p.file_path.as_deref())
                 .is_some_and(names_the_deleted_file);
+            if let IfOpen::Discard {
+                generation,
+                project_id,
+            } = if_open
+            {
+                if !deleting_open_project
+                    || generation != self.speleodb_session_generation()
+                    || !open.as_ref().is_some_and(|project| {
+                        self.speleodb_discard_matches(project, &path, project_id)
+                    })
+                {
+                    return Some(CommandResult::failure(
+                        "Could not verify the open SpeleoDB copy. Nothing was discarded."
+                            .to_owned(),
+                    ));
+                }
+            }
             if deleting_open_project && if_open == IfOpen::Refuse {
                 // The caller removes only a project that is NOT open, and it is
                 // now: refuse with nothing torn down, deleted or released. Asked
@@ -697,9 +715,14 @@ pub(super) fn take_trashed_for_tests() -> Vec<PathBuf> {
 
 /// What a delete does when the file is the open project.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum IfOpen {
+pub(super) enum IfOpen<'a> {
     /// Tear the session down first (the delete the user asked for by path).
     CloseIt,
+    /// Only discard the linked project the user agreed to close.
+    Discard {
+        generation: u64,
+        project_id: &'a str,
+    },
     /// Refuse with nothing done (a removal of a copy that must not be open).
     Refuse,
 }

@@ -18,9 +18,8 @@ pub(super) fn vet_readonly(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn check_untrusted_project(conn: &Connection) -> Result<()> {
-    super::check_untrusted_schema(conn)?;
-    super::newer_schema::check_not_newer(conn)
+pub(super) fn check_untrusted_project(conn: &Connection) -> Result<()> {
+    check_project_version(conn, super::check_untrusted_schema(conn))
 }
 
 pub(super) fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result<()> {
@@ -29,8 +28,30 @@ pub(super) fn vet_writable_project(path: &Path, limits: probe::Limits) -> Result
 }
 
 fn check_project_schema(conn: &Connection) -> Result<()> {
-    super::check_schema(conn)?;
-    super::newer_schema::check_not_newer(conn)
+    check_project_version(conn, super::check_schema(conn))
+}
+
+fn check_project_version(conn: &Connection, schema: Result<()>) -> Result<()> {
+    match schema {
+        Ok(()) => super::newer_schema::check_not_newer(conn),
+        Err(error) if error.is::<super::RefusedSchemaObject>() => {
+            // The WAL may carry a newer stamp. Never query the project
+            // table or table-valued pragmas through a refused schema.
+            if let Ok(found) = conn.query_row("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            {
+                if found > SCHEMA_VERSION {
+                    return Err(super::NewerSchema {
+                        file: super::file_name_of(conn),
+                        found,
+                        supported: SCHEMA_VERSION,
+                    }
+                    .into());
+                }
+            }
+            Err(error)
+        }
+        Err(error) => Err(error),
+    }
 }
 
 impl Database {

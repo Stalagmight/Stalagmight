@@ -1692,12 +1692,12 @@ pub(super) fn install_save(
     staged: tempfile::TempPath,
     dest: &Path,
     new_only: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<std::fs::Metadata>> {
     #[cfg(unix)]
     if !is_cache_slot(dest) {
         Database::apply_save_permissions(&staged, dest)?;
     }
-    if new_only {
+    let installed = if new_only {
         // Even an orphaned journal could be replayed into the new file.
         for suffix in ["-wal", "-journal", "-shm"] {
             let path = super::speleodb_sidecars::sidecar_path(dest, suffix);
@@ -1709,7 +1709,7 @@ pub(super) fn install_save(
         }
         #[cfg(test)]
         before_replace::run(dest);
-        Database::install_new_file(staged, dest)?;
+        Some(Database::install_new_file(staged, dest)?)
     } else {
         let sidecars = super::speleodb_sidecars::SetAsideSidecars::take(dest)?;
         if let Err(error) = staged.persist(dest) {
@@ -1717,10 +1717,11 @@ pub(super) fn install_save(
             return Err(error.error.into());
         }
         sidecars.discard();
-    }
+        None
+    };
     super::speleodb_cache_install::sync_cache_directory(dest);
     Database::sweep_stale_staging(dest);
-    Ok(())
+    Ok(installed)
 }
 
 fn overwrite_failure(path: &Path, error: &anyhow::Error) -> CommandResult {
@@ -1914,17 +1915,16 @@ fn install_publish(
     dest: &Path,
     link: &crate::models::SpeleoLink,
 ) -> anyhow::Result<Database> {
-    let original = staged.metadata()?;
-    install_save(staged, dest, true)?;
+    let installed = install_save(staged, dest, true)?;
     let db = match reopen_saved_file(dest, Database::open_existing) {
         Ok(db) => db,
         Err(error) => {
             // Leave a competing file alone. Only our own unchanged install
             // can be removed to free the new slot for another attempt.
-            if dest
-                .symlink_metadata()
-                .is_ok_and(|current| same_install(&original, &current))
-            {
+            if installed.is_some_and(|original| {
+                dest.symlink_metadata()
+                    .is_ok_and(|current| same_install(&original, &current))
+            }) {
                 std::fs::remove_file(dest)?;
                 super::speleodb_cache_install::sync_cache_directory(dest);
             }
@@ -1938,21 +1938,21 @@ fn install_publish(
     Ok(db)
 }
 
-fn same_install(staged: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {
+fn same_install(installed: &std::fs::Metadata, current: &std::fs::Metadata) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        if staged.dev() != current.dev() || staged.ino() != current.ino() {
+        if installed.dev() != current.dev() || installed.ino() != current.ino() {
             return false;
         }
     }
     #[cfg(not(unix))]
-    if staged.created().ok() != current.created().ok() {
+    if installed.created().ok() != current.created().ok() {
         return false;
     }
     current.is_file()
-        && staged.len() == current.len()
-        && staged
+        && installed.len() == current.len()
+        && installed
             .modified()
             .is_ok_and(|time| current.modified().ok() == Some(time))
 }

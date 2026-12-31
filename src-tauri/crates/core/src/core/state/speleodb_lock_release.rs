@@ -796,6 +796,36 @@ impl AppState {
         }
     }
 
+    /// Called under the project lock just before teardown. A bound link survives
+    /// a failed reopen and cannot by itself identify the file now in the slot.
+    pub(super) fn speleodb_discard_matches(
+        &self,
+        project: &crate::models::Project,
+        path: &Path,
+        project_id: &str,
+    ) -> bool {
+        if self
+            .bound_link()
+            .is_none_or(|link| link.project_id != project_id)
+        {
+            return false;
+        }
+        let mut database = self
+            .database
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        super::project_io::probe_own_file(project, path, database.as_mut(), |db| {
+            anyhow::ensure!(
+                db.load_speleo_link()?
+                    .is_some_and(|link| link.project_id == project_id),
+                "the SpeleoDB project at the cache path changed"
+            );
+            Ok(())
+        })
+        .inspect_err(|error| tracing::warn!(%error, "Could not verify the cache before discard"))
+        .unwrap_or(false)
+    }
+
     /// The exit prompt's confirmed "Discard changes": throw the local copy away,
     /// hand the lock back, and close - the one lifecycle exit that may release
     /// over un-pushed edits, because the caller carries the user's decision
@@ -822,6 +852,7 @@ impl AppState {
     /// [`AppState::speleodb_close_discarding_local`] against an explicit cache root,
     /// so tests can stand a managed copy up in a temp directory.
     pub(super) fn speleodb_close_discarding_local_in(&self, root: &Path) -> CommandResult {
+        let generation = self.speleodb_session_generation();
         let Some(path) = self.open_project_path() else {
             return CommandResult::failure("No project is open.".to_owned());
         };
@@ -844,10 +875,15 @@ impl AppState {
             purpose = "discard un-uploaded local changes on exit (user confirmed)",
             "speleodb: discarding the local copy and releasing the write lock"
         );
-        // Into the trash under the project's name, like every removal of a managed
-        // copy (the open file's own link names it; no second read of the file).
         let trash_name = super::speleodb_cached::trash_file_name(&link.project_name);
-        let result = self.delete_project_as(path, trash_name.as_deref());
+        let result = self.delete_project_as(
+            path,
+            trash_name.as_deref(),
+            super::recent_projects::IfOpen::Discard {
+                generation,
+                project_id: &link.project_id,
+            },
+        );
         if result.success || result.session_closed != Some(true) {
             return result;
         }
@@ -1309,6 +1345,43 @@ mod tests {
             state.guard_local_edits(PID, &path).is_ok(),
             "the next pull may install"
         );
+    }
+
+    #[test]
+    fn discard_after_failed_reopen_protects_a_replacement_cache() {
+        let _config = crate::test_helpers::isolated_config();
+        let (server, seen) = recording_server();
+        let (_temp, root, path, state) = managed_editing_session(&server);
+        let _cache = super::super::speleodb_local_state::TestCacheRoot::set(&root);
+        super::super::project_io::FAIL_NEXT_REOPEN.set(true);
+        let saved = state.save_project(None);
+        assert!(saved.success, "{saved:?}");
+        assert!(saved
+            .warnings
+            .iter()
+            .any(|w| w.code == "DATABASE_NOT_REOPENED"));
+        assert!(state.database.lock().expect("database").is_none());
+        let original = std::fs::read(&path).expect("saved copy");
+        for change in [
+            "UPDATE project SET created_at='2001-01-01T00:00:00Z'",
+            "UPDATE speleo_link SET project_id='11111111-1111-1111-1111-111111111111'",
+        ] {
+            std::fs::remove_file(&path).expect("remove original");
+            std::fs::write(&path, &original).expect("replacement");
+            rusqlite::Connection::open(&path)
+                .expect("open replacement")
+                .execute(change, [])
+                .expect("change identity");
+            let before = std::fs::read(&path).expect("replacement bytes");
+            let result = state.speleodb_close_discarding_local_in(&root);
+            assert!(!result.success, "{result:?}");
+            assert_eq!(std::fs::read(&path).expect("survives"), before);
+            assert_eq!(state.open_project_path().as_ref(), Some(&path));
+            assert_eq!(release_requests(&seen), 0);
+        }
+        std::fs::write(&path, &original).expect("restore original");
+        assert!(state.speleodb_close_discarding_local_in(&root).success);
+        assert!(!path.exists());
     }
 
     #[test]

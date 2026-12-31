@@ -52,138 +52,62 @@ pub(super) enum LinkedSpelling {
     Foreign(SpeleoManagedFile),
 }
 
-/// Whether `path` may be opened, and under which spelling.
-///
-/// `root` is the pull-cache root (`speleodb_local_state::cache_root()`), passed
-/// explicitly so this is unit-testable against a temp tree without latching the
-/// process-global app dirs.
-///
-/// Degradations, each deliberate:
-///
-/// - **No link row**: not refused - an unmanaged project.
-/// - **The read-only probe cannot answer**: ask again with a READ-WRITE open
-///   before concluding anything (see [`link_row_of`]). "Unreadable" was treated
-///   as "cannot become a second usable copy" and waved through, on the reasoning
-///   that the full open a few lines later would report `CORRUPT`/`DATABASE`
-///   anyway. That reasoning does not hold, and this tree documents why in three
-///   other places: a hot rollback journal (a kill, a power loss) fails a
-///   `SQLITE_OPEN_READ_ONLY` connection with `SQLITE_READONLY_ROLLBACK` while a
-///   read-write open ROLLS IT BACK AND SUCCEEDS. So the one probe that decides
-///   whether a file is a second managed copy answered "no idea, carry on"
-///   precisely when the open it was guarding was about to succeed - and a
-///   foreign copy became fully usable, with a session and lock claims that are
-///   indistinguishable from the canonical copy's by project id alone.
-/// - **Unreadable to BOTH opens**: not refused. Nothing can read a link row out
-///   of it, and the full open right after fails exactly as this probe did, so
-///   the load reports `CORRUPT`/`DATABASE` and routes to the corruption-recovery
-///   UI - strictly better than a "managed by SpeleoDB (project unknown)" prompt
-///   for a file that does not open at all.
-/// - **Link row with an invalid project id**: refused, with
-///   [`SpeleoManagedFile::can_open_remote`] false. An id that fails the same
-///   UUID validation the edit verbs use must never be joined into a cache path
-///   (route-traversal guard), so the canonical slot cannot be named and the
-///   file cannot be proven to be it; the strip action is still offered so the
-///   file is not a dead end.
-/// - **`root == None`**: not refused. With no cache directory there is no
-///   canonical slot to conflict with and no pull can run; in production the
-///   app dirs resolve during `setup`, so this branch is tests / pre-setup only.
-/// - **A symlink whose target IS the cache copy**: not refused, but the load is
-///   redirected to the real cache path ([`LinkedSpelling::Canonical`]). It is
-///   the same file to READ - `is_the_cached_copy` follows the link and rightly
-///   says yes - and not the same file to WRITE: every save writes a temp sibling
-///   and renames it over the destination, and that rename replaces the SYMLINK
-///   ENTRY with a regular file. Opening the link by name would therefore leave
-///   the cached copy stale at the first implicit save while a brand new linked
-///   `.stalx` appeared wherever the link lived, which is two local copies of one
-///   remote project - the exact shape this module exists to prevent. Redirecting
-///   is better than refusing here: the file behind the link genuinely is the
-///   canonical copy, and refusing it would offer "open the managed copy from
-///   SpeleoDB" for a copy the user already has.
-///
-///   Only the FINAL component is treated this way. A symlinked parent DIRECTORY
-///   is harmless and stays as spelled, because the rename resolves through it
-///   into the real directory and lands on the real entry.
+/// A valid link must resolve to its cache slot. Redirect a final symlink
+/// to the real slot so a save cannot replace the symlink with a second copy.
+/// An invalid project id cannot name a slot, but the link can still be removed.
+/// Without a cache root there is no pull slot to conflict with.
 pub(super) fn foreign_link_in(
     root: Option<&Path>,
     path: &Path,
     live: Option<&Database>,
-) -> LinkedSpelling {
-    let Some(link) = link_row_of(path, live) else {
-        return LinkedSpelling::AsSpelled;
+) -> anyhow::Result<LinkedSpelling> {
+    let Some(link) = link_row_of(path, live)? else {
+        return Ok(LinkedSpelling::AsSpelled);
     };
     let valid_id = super::speleodb::validate_project_id(&link.project_id).is_ok();
     let Some(root) = root else {
-        return LinkedSpelling::AsSpelled;
+        return Ok(LinkedSpelling::AsSpelled);
     };
     if valid_id && super::speleodb_local_state::is_the_cached_copy(root, &link.project_id, path) {
-        return if final_component_is_a_symlink(path) {
+        return Ok(if final_component_is_a_symlink(path) {
             LinkedSpelling::Canonical(super::speleodb_local_state::cache_path_in(
                 root,
                 &link.project_id,
             ))
         } else {
             LinkedSpelling::AsSpelled
-        };
+        });
     }
-    LinkedSpelling::Foreign(SpeleoManagedFile {
+    Ok(LinkedSpelling::Foreign(SpeleoManagedFile {
         path: path.display().to_string(),
         project_id: link.project_id,
         project_name: link.project_name,
         endpoint: link.endpoint,
         can_open_remote: valid_id,
-    })
+    }))
 }
 
-/// The `speleo_link` row of the `.stalx` at `path`, read the cheapest way that
-/// can answer.
-///
-/// Read-only FIRST, because that is the answer for every ordinary file and it
-/// neither migrates nor mmaps a file this probe may be about to refuse. But a
-/// read-only connection cannot recover a hot rollback journal - it fails with
-/// `SQLITE_READONLY_ROLLBACK` where a read-write open rolls the journal back and
-/// succeeds - so a read-only miss is NOT evidence that the file is unopenable.
-/// Escalating is what keeps this probe's verdict aligned with the open it
-/// guards; without it the guard fell open in exactly the state where the file
-/// was about to become a fully usable second managed copy.
-///
-/// The escalation goes through [`Database::open_for_metadata_recovering`], NOT
-/// `open_existing`, and that distinction is load-bearing. The only write this
-/// probe may make is the journal rollback itself: unavoidable (it is the only
-/// way to see what the file committed) and identical to what the next ordinary
-/// open would do anyway. `open_existing` would go on to run
-/// `ensure_schema_version`, whose v15 migration drops `collab_state` and the
-/// persisted undo/redo history - so a file this probe is about to REFUSE would
-/// have been migrated and stripped of its history before the user ever saw the
-/// prompt, with "Cancel" unable to put it back.
-///
-/// `None` covers both "no link row" (an unmanaged project) and "neither open
-/// could read one" - the caller treats them the same, and the full open
-/// immediately after reports the unreadable case far better than this probe
-/// could (see [`foreign_link_in`]'s degradation list). Both handles are dropped
-/// before returning, which matters on Windows: SQLite holds the file without
-/// `FILE_SHARE_DELETE` and the real open follows immediately.
-fn link_row_of(path: &Path, live: Option<&Database>) -> Option<crate::models::SpeleoLink> {
+/// A hot journal may need a writable open to roll it back. Neither metadata
+/// opener migrates a file we may refuse. Leave a failed open to the full
+/// loader for its recovery diagnostics, but propagate an unreadable link
+/// whenever the database itself opened.
+fn link_row_of(
+    path: &Path,
+    live: Option<&Database>,
+) -> anyhow::Result<Option<crate::models::SpeleoLink>> {
     if let Some(db) = live {
-        if db.is_open_file(path).ok()? {
-            return db.load_speleo_link().ok().flatten();
+        if db.is_open_file(path)? {
+            return db.load_speleo_link();
         }
     }
-    match Database::open_for_metadata(path).and_then(|db| db.load_speleo_link()) {
-        Ok(link) => link,
-        Err(read_only_error) => Database::open_for_metadata_recovering(path)
-            .and_then(|db| db.load_speleo_link())
-            .inspect_err(|e| {
-                tracing::warn!(
-                    path = %path.display(),
-                    read_only_error = %read_only_error,
-                    error = %e,
-                    purpose = "keep one local copy per SpeleoDB project",
-                    "Neither open could read a speleo_link row; the load reports the \
-                     open failure itself"
-                );
-            })
-            .ok()
-            .flatten(),
+    let db =
+        Database::open_for_metadata(path).or_else(|_| Database::open_for_metadata_recovering(path));
+    match db {
+        Ok(db) => db.load_speleo_link(),
+        Err(error) => {
+            tracing::debug!(%error, "Deferring database open failure to the project loader");
+            Ok(None)
+        }
     }
 }
 
@@ -206,7 +130,7 @@ impl AppState {
     /// [`foreign_link_in`] against the production cache root. See
     /// [`LinkedSpelling`]: the open is refused, redirected to the canonical
     /// cache path, or left alone.
-    pub(super) fn foreign_link(&self, path: &Path) -> LinkedSpelling {
+    pub(super) fn foreign_link(&self, path: &Path) -> anyhow::Result<LinkedSpelling> {
         let database = self
             .database
             .lock()
@@ -370,7 +294,7 @@ mod tests {
     use crate::models::{Project, SpeleoLink};
 
     fn foreign_link_in(root: Option<&Path>, path: &Path) -> LinkedSpelling {
-        super::foreign_link_in(root, path, None)
+        super::foreign_link_in(root, path, None).expect("readable link")
     }
 
     const ID: &str = "11111111-1111-1111-1111-111111111111";
@@ -693,6 +617,37 @@ mod tests {
         let managed = refusal(foreign_link_in(Some(root), &misfiled))
             .expect("a copy in another project's cache slot is refused");
         assert_eq!(managed.project_id, ID);
+    }
+
+    #[test]
+    fn unreadable_link_cannot_open_an_unmanaged_session() {
+        struct Sink;
+        impl crate::core::events::EventSink for Sink {
+            fn emit(&self, _: &str, _: serde_json::Value) {}
+            fn with_app_state(&self, _: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+                false
+            }
+        }
+        let _config = crate::test_helpers::isolated_config();
+        let temp = tempfile::TempDir::new().expect("temp");
+        let path = temp.path().join("unreadable.stalx");
+        seed_linked(&path, ID);
+        rusqlite::Connection::open(&path)
+            .expect("database")
+            .execute("UPDATE speleo_link SET project_id=x'ff'", [])
+            .expect("damage row");
+        let state = AppState::new().expect("state");
+        state.set_event_sink(std::sync::Arc::new(Sink));
+        let error = state
+            .do_load_project_full(path.clone())
+            .err()
+            .expect("refused");
+        assert_eq!(error.code, "DATABASE");
+        assert!(error.message.contains("SpeleoDB"), "{}", error.message);
+        assert!(!state.open_project(path.clone()).success);
+        assert!(state.get_project_state().is_none());
+        let live = Database::open_existing(&path).expect("valid database");
+        assert!(super::foreign_link_in(Some(temp.path()), &path, Some(&live)).is_err());
     }
 
     #[test]

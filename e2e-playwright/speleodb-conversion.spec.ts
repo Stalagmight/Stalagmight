@@ -57,7 +57,7 @@ test('local conversion publishes, fetches the server copy and opens the remote w
     Object.defineProperty(overrides, 'speleodb_publish', { get: () => {
       w.__conversionCalls.push('publish');
       w.__MOCK_SET_PROJECT_IS_REMOTE__(true);
-      return { project_id: 'converted', endpoint: 'https://speleodb.example', local_path: '/cache/converted/project.stalx' };
+      return { project_id: 'converted', endpoint: 'https://speleodb.example', local_path: '/cache/converted/project.stalx', database_open: true };
     } });
     Object.defineProperty(overrides, 'speleodb_link_status', { get: () => ({
       is_remote: true, project_id: 'converted', edit_enabled: editing, permission: 'ADMIN',
@@ -99,7 +99,7 @@ test('publishing shows a centered app-blocking spinner until the conversion comp
     w.__E2E_TEST__.speleoStore.setState({ session: { loggedIn: true, userEmail: 'test@example.com', endpoint: 'https://speleodb.example' } });
     w.__MOCK_IPC_OVERRIDES__ = {
       speleodb_publish: new Promise((resolve) => {
-        w.__finishConversion = () => resolve({ project_id: 'pending', endpoint: 'https://speleodb.example', local_path: '/cache/pending/project.stalx' });
+        w.__finishConversion = () => resolve({ project_id: 'pending', endpoint: 'https://speleodb.example', local_path: '/cache/pending/project.stalx', database_open: true });
       }),
       speleodb_link_status: { is_remote: true, project_id: 'pending', edit_enabled: false, has_unpushed_edits: true, permission: 'ADMIN', remote_state: 'up_to_date' },
     };

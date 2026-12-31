@@ -316,6 +316,8 @@ pub struct SpeleoPublishResult {
     /// The SpeleoDB cache path the freshly-published project now lives at; the
     /// webview reloads it through the normal `open_project` flow (read-only-remote).
     pub local_path: String,
+    /// Whether the relocated cache reopened for database-backed actions.
+    pub database_open: bool,
     /// As on [`DoneResult::Released`]: `Some(true)` when the first upload left the
     /// undo history out to fit under the server's size limit (sdk#3). Absent
     /// otherwise, including when that upload did not land.
@@ -946,6 +948,7 @@ mod tests {
             project_id: "11111111-1111-1111-1111-111111111111".to_owned(),
             endpoint: "https://speleodb.example".to_owned(),
             local_path: "/cache/project.stalx".to_owned(),
+            database_open: true,
             undo_history_omitted,
             undo_history_dropped: None,
             upload_error: None,

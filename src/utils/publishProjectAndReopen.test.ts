@@ -9,7 +9,7 @@ const mock = vi.hoisted(() => ({ ipc: vi.fn(), acquire: vi.fn() }));
 vi.mock('./ipc', () => ({ invokeIpc: mock.ipc, getErrorMessage: String }));
 vi.mock('./autoAcquireSpeleoLock', () => ({ autoAcquireSpeleoLock: mock.acquire }));
 const params: SpeleoPublishParams = { name: 'Synthetic cave', description: 'Synthetic description', message: 'Project Creation', country: 'US', visibility: 'PRIVATE', latitude: null, longitude: null };
-const published = { project_id: 'remote', endpoint: 'https://synthetic.example', local_path: '/cache/remote/project.stalx' };
+const published = { project_id: 'remote', endpoint: 'https://synthetic.example', local_path: '/cache/remote/project.stalx', database_open: true };
 const status = { is_remote: true, project_id: 'remote', edit_enabled: false, has_unpushed_edits: false, permission: 'ADMIN', remote_state: 'up_to_date', unwound: false };
 const load = vi.fn();
 const removeRecent = vi.fn();
@@ -51,6 +51,16 @@ it('conversion preserves a linked copy after an unconfirmed initial upload witho
   expect(mock.acquire).not.toHaveBeenCalled();
   expect(useSpeleoStore.getState().link?.hasUnpushedEdits).toBe(true);
   expect(useSpeleoStore.getState().projectLinkKind).toBe('remote');
+});
+it.each([true, false])('uses the cache reopen outcome %s when a deferred project is denied its first lock', async (databaseOpen) => {
+  useProjectStore.setState({ databaseOpen: false });
+  const uploadError = { status: 400, message: 'Lock held', action: 'StayDirty' };
+  mock.ipc.mockResolvedValueOnce({ ...published, database_open: databaseOpen, upload_error: uploadError })
+    .mockResolvedValueOnce({ ...status, has_unpushed_edits: true });
+  expect(await publishProjectAndReopen(params)).toMatchObject({ outcome: 'upload_pending', uploadError });
+  expect(useProjectStore.getState().databaseOpen).toBe(databaseOpen);
+  expect(useProjectStore.getState().project?.file_path).toBe(published.local_path);
+  expect(load).not.toHaveBeenCalled();
 });
 it('conversion preserves newer edits made during creation instead of discarding them for a fresh download', async () => {
   mock.ipc.mockImplementation(async (cmd) => {

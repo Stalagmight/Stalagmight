@@ -68,6 +68,17 @@ impl Limits {
         );
         Ok(())
     }
+
+    /// Recovery and plan reads still consume file-controlled rows after vetting.
+    pub(crate) fn run_bounded<T>(
+        &self,
+        conn: &mut Connection,
+        check: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let result = self.run(conn, check)?;
+        conn.set_limit(Limit::SQLITE_LIMIT_LENGTH, self.max_value_bytes)?;
+        Ok(result)
+    }
 }
 
 /// Resolve an existing alias before looking for journals. SQLite locates

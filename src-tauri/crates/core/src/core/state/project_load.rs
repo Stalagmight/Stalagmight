@@ -226,15 +226,11 @@ impl AppState {
         //
         // [#469] Read BEFORE the entries rather than after, because the depth it resolves
         // is also the bound the LOAD runs under; see `history_load_row_cap`.
-        let mut speleo_link = match db.load_speleo_link() {
-            Ok(link) => link,
-            Err(error) if expected.is_some() => {
-                return Err(super::speleodb::local_dto(
-                    crate::speleodb::SpeleoDbError::Io(error.to_string()),
-                ))
-            }
-            Err(_) => None,
-        };
+        let mut speleo_link = db.load_speleo_link().map_err(|error| {
+            super::speleodb::local_dto(crate::speleodb::SpeleoDbError::Io(
+                super::project_io::unreadable_link(error),
+            ))
+        })?;
         if let Some(link) = &mut speleo_link {
             self.materialize_undo_mode(&db, link);
         }
@@ -603,8 +599,12 @@ impl AppState {
         // save that follows from it - names the real file.
         use super::speleodb_foreign::LinkedSpelling;
         let path = match self.foreign_link(&path) {
-            LinkedSpelling::AsSpelled => path,
-            LinkedSpelling::Canonical(canonical) => {
+            Err(error) => early_return_err!(LoadError::new(
+                "DATABASE",
+                super::project_io::unreadable_link(error)
+            )),
+            Ok(LinkedSpelling::AsSpelled) => path,
+            Ok(LinkedSpelling::Canonical(canonical)) => {
                 tracing::info!(
                     spelled = ?path,
                     canonical = ?canonical,
@@ -613,7 +613,7 @@ impl AppState {
                 );
                 canonical
             }
-            LinkedSpelling::Foreign(managed) => {
+            Ok(LinkedSpelling::Foreign(managed)) => {
                 tracing::info!(
                     path = ?path,
                     project_id = %managed.project_id,
@@ -963,7 +963,13 @@ impl AppState {
         //
         // [#469] Read BEFORE the entries rather than after, because the depth it resolves
         // is also the bound the LOAD runs under; see `history_load_row_cap`.
-        let mut speleo_link = db.load_speleo_link().ok().flatten();
+        let mut speleo_link = match db.load_speleo_link() {
+            Ok(link) => link,
+            Err(error) => early_return_err!(LoadError::new(
+                "DATABASE",
+                super::project_io::unreadable_link(error)
+            )),
+        };
         if let Some(link) = &mut speleo_link {
             self.materialize_undo_mode(&db, link);
         }

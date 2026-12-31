@@ -231,8 +231,9 @@ pub const MAX_QUOTED_ERROR_CHARS: usize = 300;
 /// [`MAX_QUOTED_ERROR_CHARS`] worth of `detail`, on a char boundary, with an
 /// ellipsis when something was cut.
 pub fn clamp_quoted_error(detail: &str) -> String {
-    let mut clamped: String = detail.chars().take(MAX_QUOTED_ERROR_CHARS).collect();
-    if detail.chars().nth(MAX_QUOTED_ERROR_CHARS).is_some() {
+    let mut clamped = crate::models::sanitize_display_text(detail, MAX_QUOTED_ERROR_CHARS + 1);
+    if clamped.chars().count() > MAX_QUOTED_ERROR_CHARS {
+        clamped.pop();
         clamped.push_str("...");
     }
     clamped
@@ -983,6 +984,17 @@ pub struct CreateProjectFullResult {
 #[expect(clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quoted_errors_strip_control_and_bidi_characters_before_clamping() {
+        assert_eq!(clamp_quoted_error("bad\nname\u{202e}\t!"), "badname!");
+        let full = "a".repeat(MAX_QUOTED_ERROR_CHARS);
+        assert_eq!(clamp_quoted_error(&format!("\n{full}")), full);
+        assert_eq!(
+            clamp_quoted_error(&format!("\n{full}b")),
+            format!("{full}...")
+        );
+    }
 
     #[test]
     fn test_load_error_display_produces_valid_json() {

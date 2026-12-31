@@ -204,8 +204,19 @@ impl AppState {
         email: &str,
     ) -> Result<(), SpeleoDbError> {
         use crate::speleodb::sync::{plan_push, PushPlan};
-        let (tip, commits) =
-            self.speleodb_server_head(&link.endpoint, token, insecure_http, &link.project_id)?;
+        let (tip, commits) = self
+            .speleodb_server_head(&link.endpoint, token, insecure_http, &link.project_id)
+            .inspect_err(|error| {
+                // Only a definitive deletion permits a fresh create on the next attempt.
+                if matches!(error, SpeleoDbError::Status { status: 404, .. }) {
+                    self.pending_publish
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .take_if(|record| {
+                            record.project_id == link.project_id && record.endpoint == link.endpoint
+                        });
+                }
+            })?;
         let plan = plan_push(
             link.base_commit_sha.as_deref(),
             tip.as_deref(),
@@ -472,10 +483,18 @@ impl AppState {
             }
         }
 
+        // The upload can flush the cache a second time and lose its handle
+        // even though relocation reopened it successfully.
+        let database_open = self.database.lock().is_ok_and(|database| {
+            database
+                .as_ref()
+                .is_some_and(|db| db.is_open_file(&dest).unwrap_or(false))
+        });
         Ok(SpeleoPublishResult {
             project_id,
             endpoint,
             local_path: dest.to_string_lossy().into_owned(),
+            database_open,
             undo_history_omitted,
             undo_history_dropped,
             upload_error,
@@ -679,6 +698,7 @@ mod tests {
             .execute("INSERT INTO speleo_undo_chain VALUES (1, x'ff')", [])
             .expect("unreadable marker");
         let published = state.speleodb_publish(publish_params()).expect("relocate");
+        assert!(published.database_open);
         assert_eq!(published.undo_history_dropped, Some(true));
         assert_eq!(published.undo_history_omitted, None);
         let error = published.upload_error.expect("initial lock refusal");
@@ -690,6 +710,64 @@ mod tests {
                 .speleodb_open_link()
                 .expect("linked cache")
                 .has_unpushed_edits
+        );
+    }
+
+    #[test]
+    fn publish_reports_a_failed_reopen_during_the_upload_flush() {
+        use crate::core::state::project_io::before_replace;
+        fn fail_after_relocation(path: &std::path::Path) {
+            if path.exists() {
+                FAIL_NEXT_REOPEN.set(true);
+            } else {
+                before_replace::inject(fail_after_relocation);
+            }
+        }
+        let _config = crate::test_helpers::isolated_config();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _root = TestCacheRoot::set(dir.path());
+        let source = dir.path().join("source.stalx");
+        let (endpoint, _) = speleodb_cached_tests::loopback(advanced_project(true, false));
+        let state = local_project(&source, &endpoint);
+        before_replace::inject(fail_after_relocation);
+        let published = state.speleodb_publish(publish_params()).expect("relocate");
+        assert!(state.database.lock().expect("database").is_none());
+        assert!(!published.database_open);
+    }
+
+    #[test]
+    fn missing_remote_on_retry_allows_a_fresh_publish() {
+        let _config = crate::test_helpers::isolated_config();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _root = TestCacheRoot::set(dir.path());
+        let source = dir.path().join("source.stalx");
+        let (endpoint, seen) = speleodb_cached_tests::loopback(|line| {
+            if line.contains("/revisions/") {
+                return (404, r#"{"detail":"project deleted"}"#.to_owned());
+            }
+            unchanged_project(line)
+        });
+        let state = local_project(&source, &endpoint);
+        FAIL_NEXT_REOPEN.set(true);
+        state
+            .speleodb_publish(publish_params())
+            .expect_err("reopen failed");
+        let error = state
+            .speleodb_publish(publish_params())
+            .expect_err("remote gone");
+        assert_eq!(error.status, Some(404));
+        assert!(state.pending_publish.lock().expect("pending").is_none());
+        assert_eq!(state.open_project_path().as_ref(), Some(&source));
+        state
+            .speleodb_publish(publish_params())
+            .expect("fresh publish");
+        assert_eq!(
+            seen.lock()
+                .expect("requests")
+                .iter()
+                .filter(|line| line.starts_with("POST /api/v2/projects/ "))
+                .count(),
+            2
         );
     }
 
@@ -807,6 +885,8 @@ mod tests {
         let (endpoint, seen) = speleodb_cached_tests::loopback(unchanged_project);
         let state = local_project(&source, &endpoint);
         let cache = state.speleodb_cache_path(ID).expect("cache path");
+        #[cfg(unix)]
+        crate::persistence::fail_next_persist(std::io::Error::from_raw_os_error(libc::EOPNOTSUPP));
         FAIL_NEXT_REOPEN.set(true);
         let error = state
             .speleodb_publish(publish_params())

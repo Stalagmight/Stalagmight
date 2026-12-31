@@ -518,7 +518,7 @@ fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
     )
     .context("Failed to open dive-plan file")?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
-    probe::Limits::default().run(&mut conn, check_plan_schema)?;
+    probe::Limits::default().run_bounded(&mut conn, check_plan_schema)?;
     Ok(conn)
 }
 
@@ -551,6 +551,30 @@ mod tests {
         reason = "tests build from known-valid literals; a failed unwrap should fail the test"
     )]
     use super::*;
+
+    #[test]
+    fn plan_reads_stay_bounded_after_schema_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plan.plnx");
+        drop(PlnxStore::open(&path).unwrap());
+        let conn = Connection::open(&path).unwrap();
+        conn.execute(
+            "INSERT INTO dive_plans VALUES (1, 'Large', '', '', 1, CAST(zeroblob(?1) AS TEXT))",
+            [16 * 1024 * 1024 + 1],
+        )
+        .unwrap();
+        drop(conn);
+        for open in [PlnxStore::open_readonly, PlnxStore::open] {
+            let store = open(&path).unwrap();
+            let error = store
+                .get(1)
+                .err()
+                .unwrap()
+                .downcast::<rusqlite::Error>()
+                .unwrap();
+            assert_eq!(error.sqlite_error_code(), Some(rusqlite::ErrorCode::TooBig));
+        }
+    }
 
     #[test]
     fn insert_get_list_delete_round_trip() {

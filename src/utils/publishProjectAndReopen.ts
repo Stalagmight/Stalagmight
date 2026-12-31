@@ -65,7 +65,10 @@ async function publishAndReopen(
     // Creation is irreversible. Converge on the linked cache immediately, even
     // when upload or the following network download needs a later retry.
     path = published.local_path;
-    useProjectStore.setState((state) => ({ project: state.project ? { ...state.project, file_path: published.local_path } : null }));
+    useProjectStore.setState((state) => ({
+      project: state.project ? { ...state.project, file_path: published.local_path } : null,
+      databaseOpen: published.database_open,
+    }));
     useSpeleoStore.getState().syncProjectLink(true, published.local_path);
     useSpeleoStore.setState({ remoteProjectId: published.project_id });
     const status = await invokeIpc<SpeleoLinkStatus>('speleodb_link_status');

@@ -197,7 +197,7 @@ back into a loop closure before the offset re-solve (see
 1. Lock project, resolve save path, ensure .stalx extension, refuse early if the
    destination folder is not reachable (see Failure classification below)
 2. Before overwriting the project's own file, verify its version, identity and tables
-   through a fresh read-only connection
+   through the live handle when it owns the inode, otherwise through a fresh read-only connection
 3. Gather the display settings, ignored warnings, SpeleoDB link and undo markers
 4. Use `Database::open_staging` to write the project and carried rows to a private file
 5. Persist undo/redo stacks synchronously into that database

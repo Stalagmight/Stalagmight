@@ -247,6 +247,51 @@ fn assert_rejected_without_recovery(
 }
 
 #[test]
+fn newer_wal_stamp_takes_priority_over_unfamiliar_objects() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let mut live = Database::open_existing(&path).unwrap();
+    let newer = super::SCHEMA_VERSION + 1;
+    live.conn
+        .execute_batch(&format!(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;
+             BEGIN; PRAGMA user_version={newer}; CREATE VIEW future AS SELECT 1; COMMIT;"
+        ))
+        .unwrap();
+    let wal = path.with_extension("stalx-wal");
+    let before = std::fs::read(&path).unwrap();
+    let frames = std::fs::read(&wal).unwrap();
+    let error = live.check_live_for_save().unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<super::NewerSchema>().unwrap().found,
+        newer
+    );
+    drop(live);
+    std::fs::write(&path, &before).unwrap();
+    std::fs::write(&wal, &frames).unwrap();
+    assert_eq!(super::sqlite_stamp(&before), Some(super::SCHEMA_VERSION));
+    assert_rejected_without_recovery(&path, &wal, &before, &frames, false);
+    assert_eq!(
+        Database::check_not_newer_at(&path).unwrap_err().found,
+        newer
+    );
+    assert!(!path.with_extension("stalx-shm").exists());
+}
+
+#[test]
+fn recovery_keeps_the_value_limit_after_schema_checks() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let db = Database::open_for_recovery(&path).unwrap();
+    assert_eq!(
+        db.conn
+            .limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH)
+            .unwrap(),
+        16 * 1024 * 1024
+    );
+}
+
+#[test]
 fn writable_opens_check_changes_committed_only_to_the_wal() {
     for hostile in [true, false] {
         let dir = TempDir::new().unwrap();

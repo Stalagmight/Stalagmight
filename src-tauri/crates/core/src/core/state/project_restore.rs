@@ -224,10 +224,15 @@ impl<'a> Files<'a> {
             ),
             "replacing the file would lose them. Move those files away, then restore.",
         )?;
-        // Copying a backup over a project a newer Stalagmight saved would put an
-        // older file in its place (#649). The backup's own check is on its
-        // staged copy.
-        Database::check_not_newer_at(&self.project).map_err(|e| format!("Not restored: {e}"))?;
+        // A damaged file may need restoring. A refused schema can hide a
+        // newer version in the project row, so never overwrite it.
+        if let Err(error) = Database::open_for_save_check(&self.project) {
+            if crate::core::loading::newer_schema(&error).is_some()
+                || crate::core::loading::refused_schema(&error).is_some()
+            {
+                return Err(format!("Not restored: {error}"));
+            }
+        }
         Ok(())
     }
 

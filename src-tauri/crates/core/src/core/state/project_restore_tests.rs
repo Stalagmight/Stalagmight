@@ -84,6 +84,26 @@ fn cave(dir: &TempDir) -> (PathBuf, PathBuf) {
 }
 
 #[test]
+fn restore_preserves_a_refused_schema_with_a_newer_project_row() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    rusqlite::Connection::open(&project)
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA user_version=0; UPDATE project SET schema_version={};
+         CREATE VIEW future AS SELECT 1;",
+            crate::persistence::SCHEMA_VERSION + 1
+        ))
+        .unwrap();
+    let before = snapshot(dir.path());
+    let error = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(error.contains("view"), "{error}");
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
 fn a_restore_puts_the_backup_in_place_and_keeps_the_project_beside_it() {
     let dir = TempDir::new().unwrap();
     let (project, backup) = cave(&dir);

@@ -421,12 +421,7 @@ impl Database {
         // An unreadable schema is let through: SQLite reads the schema before it
         // runs any statement, so each read below fails and reports itself, and
         // nothing the file defines can run.
-        probe::Limits::default().run(&mut conn, |conn| {
-            if schema_is_readable(conn)? {
-                super::newer_schema::check_not_newer(conn)?;
-            }
-            Ok(())
-        })?;
+        probe::Limits::default().run_bounded(&mut conn, schema_is_readable)?;
 
         let db = Self::from_connection(conn, Some(path))?;
         // Skip integrity check intentionally - we know the file may be corrupt
@@ -457,7 +452,6 @@ impl Database {
                 schema_is_readable(conn)?,
                 "the file's schema cannot be read, so it is too damaged to repair"
             );
-            super::newer_schema::check_not_newer(conn)?;
             // Fold committed WAL frames into the backup before rebuilding any pages.
             let mode: String =
                 conn.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
@@ -706,12 +700,12 @@ fn stage_backup(backup: &Path, mut input: impl std::io::Read) -> Result<()> {
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut staged = tempfile::Builder::new()
-        .prefix(".stalagmight-backup-")
+        .prefix(super::staging::BACKUP_PREFIX)
         .suffix(".tmp")
         .tempfile_in(parent)?;
     std::io::copy(&mut input, staged.as_file_mut())?;
     super::staging::sync_staging(staged.as_file())?;
-    Database::install_new_file(staged.into_temp_path(), backup)
+    Database::install_new_file(staged.into_temp_path(), backup).map(drop)
 }
 
 /// Harden `conn` and refuse a schema that could run SQL the file chose
@@ -722,7 +716,7 @@ fn stage_backup(backup: &Path, mut input: impl std::io::Read) -> Result<()> {
 fn schema_is_readable(conn: &Connection) -> Result<bool> {
     use rusqlite::ErrorCode;
 
-    let Err(error) = super::check_untrusted_schema(conn) else {
+    let Err(error) = super::open::check_untrusted_project(conn) else {
         return Ok(true);
     };
     let damaged = error

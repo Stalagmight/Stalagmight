@@ -6811,6 +6811,7 @@ export async function setupTauriMocks(page: Page): Promise<void> {
               project_id: 'mock-project-id',
               endpoint: 'https://speleodb.example',
               local_path: '/mock/project.stalx',
+              database_open: true,
             };
           case 'speleodb_login':
             return {

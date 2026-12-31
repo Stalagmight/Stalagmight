@@ -148,7 +148,7 @@ test('window X during the Publishing overlay waits for the publish, then closes'
     w.__E2E_TEST__.speleoStore.setState({ session: { loggedIn: true, userEmail: 'test@example.com', endpoint: 'https://speleodb.example' } });
     w.__MOCK_IPC_OVERRIDES__ = {
       speleodb_publish: new Promise((resolve) => {
-        w.__finishPublish = () => resolve({ project_id: 'pending', endpoint: 'https://speleodb.example', local_path: '/cache/pending/project.stalx' });
+        w.__finishPublish = () => resolve({ project_id: 'pending', endpoint: 'https://speleodb.example', local_path: '/cache/pending/project.stalx', database_open: true });
       }),
       speleodb_link_status: { is_remote: true, project_id: 'pending', edit_enabled: false, has_unpushed_edits: false, permission: 'ADMIN', remote_state: 'up_to_date' },
     };

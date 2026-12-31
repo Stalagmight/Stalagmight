@@ -5,7 +5,7 @@ use super::speleodb_cache::LocalEditsPolicy;
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
 use crate::models::Project;
-use crate::persistence::Database;
+use crate::persistence::{open_sqlite_sidecar, Database};
 use crate::speleodb::SpeleoDbError;
 
 impl AppState {
@@ -20,7 +20,7 @@ impl AppState {
     ) -> Result<Database, SpeleoDbError> {
         let io_error = |error: std::io::Error| SpeleoDbError::Io(error.to_string());
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
-        let backup = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+        let mut backup = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
         #[cfg(test)]
         if policy == LocalEditsPolicy::Protect {
             super::project_io::before_replace::run(dest);
@@ -29,7 +29,16 @@ impl AppState {
             .database
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let had_file = dest.try_exists().map_err(io_error)?;
+        let had_file = match dest.symlink_metadata() {
+            Ok(meta) if meta.is_file() => true,
+            Ok(_) => {
+                return Err(SpeleoDbError::Io(
+                    "expected a regular cache file".to_owned(),
+                ))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io_error(error)),
+        };
         if policy == LocalEditsPolicy::Protect {
             let link = prepared
                 .load_speleo_link()
@@ -60,7 +69,14 @@ impl AppState {
             )))
         };
         if had_file {
-            if let Err(error) = std::fs::copy(dest, backup.path()) {
+            // Copy through the private handle so the outgoing file's sharing
+            // permissions cannot make the backup readable by other users.
+            let saved = open_sqlite_sidecar(dest).and_then(|mut input| {
+                std::io::copy(&mut input, backup.as_file_mut())?;
+                backup.as_file().sync_all()?;
+                Ok(())
+            });
+            if let Err(error) = saved {
                 return reopen_current(error.to_string());
             }
         }
@@ -85,11 +101,12 @@ impl AppState {
                 // beside the NEW file they are exactly the replay being prevented.
                 if !had_file {
                     sidecars.discard();
-                } else if let Err(copy) = std::fs::copy(backup.path(), dest) {
+                } else if let Err(restore) = backup.into_temp_path().persist(dest) {
                     sidecars.discard();
-                    return Err(io_error(copy));
+                    return Err(io_error(restore.error));
                 } else {
                     sidecars.restore();
+                    super::speleodb_cache_install::sync_cache_directory(dest);
                 }
                 reopen_current(error.to_string())
             }
