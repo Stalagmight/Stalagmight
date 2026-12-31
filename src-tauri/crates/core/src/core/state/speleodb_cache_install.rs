@@ -10,8 +10,7 @@
 //! history rule applied ([`InheritedUndo`]). Only then is anything locked or
 //! written, and the cache file is always version 2: a legacy revision is
 //! upgraded on install (its original stays on the server). So is a version 2
-//! revision an earlier build wrote (no `archived-stations` feature, plan
-//! 2026-11-23 RS 8.2): the cache gets the upgraded survey, its notice points
+//! revision carrying legacy station aliases. Its conversion notice points
 //! at the server's revision, and its history (of the survey before the
 //! upgrade) is dropped. Only a download that opens read-only keeps its bytes;
 //! its copy stays the earlier file, upgraded at every open.

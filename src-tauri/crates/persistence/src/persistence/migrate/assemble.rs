@@ -58,6 +58,17 @@ pub(super) enum TieOrigin {
 const MIGRATED_UUID_NAMESPACE: uuid::Uuid =
     uuid::Uuid::from_u128(0x3c5e_9a71_2d48_4f06_b1e3_77c0_5d29_a814);
 
+/// Legacy files have no project id. A separate namespace keeps repeated
+/// migrations stable and independent of shot id generation.
+fn project_id(project: &old::Project) -> String {
+    const NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x67a2_f08f_f64e_4714_a107_c99a_e9c7_a53f);
+    let created = project
+        .created_at
+        .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
+    let key = format!("{created}:{}:{}", project.name.len(), project.name);
+    uuid::Uuid::new_v5(&NAMESPACE, key.as_bytes()).to_string()
+}
+
 pub(super) fn build(
     legacy: &LegacySurvey,
     report: &mut MigrationReport,
@@ -78,6 +89,7 @@ pub(super) fn build(
     let mut of_slot = station_plan.of_slot;
 
     let mut project = Project::new_at(lp.name.clone(), lp.location.clone(), lp.created_at);
+    project.id = Some(project_id(lp));
     project.modified_at = lp.modified_at;
     project.settings.validation = convert::validation(&lp.validation);
     project.settings.surface_elevation = lp.surface_elevation;
@@ -91,6 +103,8 @@ pub(super) fn build(
     project
         .imported_line_hashes
         .clone_from(&lp.imported_line_hashes);
+    project.imported_file_hashes.sort_unstable();
+    project.imported_line_hashes.sort_unstable();
     project.sections = lp.sections.iter().map(convert::section).collect();
     project.stations = station_plan.stations;
     project.counters.next_station_id = station_plan.next_station_id;

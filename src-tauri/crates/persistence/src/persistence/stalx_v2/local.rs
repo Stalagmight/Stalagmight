@@ -162,13 +162,20 @@ pub(super) fn complete_v2(original: &[u8]) -> Result<&str, EncodeError> {
 pub(super) fn top_members(text: &str) -> Result<Vec<Member<'_>>, EncodeError> {
     let top = members(text, MAX_SMALL_MEMBERS)
         .map_err(|e| EncodeError::Original(e.into_decode("the file", text, text)))?;
-    // Enforce the same header-before-body ordering contract as `decode.rs` (H7)
-    // so `rename_project`/`rewrite_local` never promote a smuggled post-body
-    // header member (such as `speleodb` or `local`) into the canonical header.
+    if find(&top, "end").is_none_or(|raw| raw.get() != "true") {
+        return Err(EncodeError::Original(DecodeError::MissingEnd));
+    }
+    if top.last().is_some_and(|(key, _)| key != "end") {
+        return Err(EncodeError::Original(DecodeError::BadValue {
+            at: "the file".to_string(),
+            message: "end must be the final member".to_string(),
+        }));
+    }
+    // Never promote a header member placed after survey data.
     let mut seen_body = false;
     for (key, _) in &top {
         let k = key.as_ref();
-        if BODY_KEYS.contains(&k) || matches!(k, "history" | "end") {
+        if is_body(k) {
             seen_body = true;
         } else if seen_body && HEADER_KEYS.contains(&k) {
             return Err(EncodeError::Original(DecodeError::BadValue {
@@ -176,13 +183,6 @@ pub(super) fn top_members(text: &str) -> Result<Vec<Member<'_>>, EncodeError> {
                 message: format!("header member \"{k}\" must appear before survey body members"),
             }));
         }
-    }
-    let end = top
-        .iter()
-        .find(|(k, _)| k == "end")
-        .is_some_and(|(_, v)| v.get() == "true");
-    if !end {
-        return Err(EncodeError::Original(DecodeError::MissingEnd));
     }
     Ok(top)
 }
@@ -263,9 +263,10 @@ pub(super) const HEADER_KEYS: [&str; 12] = [
     "local",
 ];
 
-pub(super) const BODY_KEYS: [&str; 8] = [
+pub(super) const BODY_KEYS: [&str; 9] = [
     "sections",
     "stations",
+    "credits",
     "lines",
     "datums",
     "placements",
@@ -274,7 +275,7 @@ pub(super) const BODY_KEYS: [&str; 8] = [
     "imports",
 ];
 
-pub(super) const KNOWN_TOP_KEYS: [&str; 22] = [
+pub(super) const KNOWN_TOP_KEYS: [&str; 23] = [
     "format",
     "version",
     "solver",
@@ -289,6 +290,7 @@ pub(super) const KNOWN_TOP_KEYS: [&str; 22] = [
     "local",
     "sections",
     "stations",
+    "credits",
     "lines",
     "datums",
     "placements",
@@ -299,18 +301,39 @@ pub(super) const KNOWN_TOP_KEYS: [&str; 22] = [
     "end",
 ];
 
-/// The survey members, then unknown top-level members in file order.
+pub(super) fn is_body(key: &str) -> bool {
+    BODY_KEYS.contains(&key) || matches!(key, "history" | "end")
+}
+
+/// Both rewrite paths place unknown members on their original side of the
+/// header boundary. Only known survey members are reordered.
+pub(super) fn body_members<'a>(
+    top: &'a [Member<'a>],
+) -> impl Iterator<Item = (&'a str, &'a RawValue)> {
+    let boundary = top
+        .iter()
+        .position(|(key, _)| is_body(key))
+        .unwrap_or(top.len());
+    let unknown = |(key, raw): &'a Member<'a>| {
+        (!KNOWN_TOP_KEYS.contains(&key.as_ref())).then_some((key.as_ref(), *raw))
+    };
+    top[..boundary]
+        .iter()
+        .filter_map(unknown)
+        .chain(
+            BODY_KEYS
+                .into_iter()
+                .filter_map(|key| find(top, key).map(|raw| (key, raw))),
+        )
+        .chain(top[boundary..].iter().filter_map(unknown))
+}
+
 fn write_body(out: &mut Vec<u8>, top: &[Member<'_>]) {
-    for key in BODY_KEYS {
-        copy(out, top, key);
-    }
-    for (key, raw) in top {
-        if !KNOWN_TOP_KEYS.contains(&key.as_ref()) {
-            string(out, key);
-            out.push(b':');
-            out.extend_from_slice(raw.get().as_bytes());
-            out.extend_from_slice(b",\n");
-        }
+    for (key, raw) in body_members(top) {
+        string(out, key);
+        out.push(b':');
+        out.extend_from_slice(raw.get().as_bytes());
+        out.extend_from_slice(b",\n");
     }
 }
 

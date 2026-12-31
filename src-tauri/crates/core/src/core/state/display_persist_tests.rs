@@ -349,11 +349,7 @@ fn coalesced_display_toggle_on_read_only_v2_keeps_history_and_body_verbatim() {
     );
     let text = std::fs::read_to_string(&path).unwrap();
     let patched = text
-        .replacen(
-            "\"requires\":[\"archived-stations\"]",
-            "\"requires\":[\"archived-stations\",\"x-future-readonly\"]",
-            1,
-        )
+        .replacen("\"requires\":[]", "\"requires\":[\"x-future-readonly\"]", 1)
         .replacen(
             "\"end\":true}",
             "\"history\":{\"undo\":[{\"future\":1}]},\n\"end\":true}",

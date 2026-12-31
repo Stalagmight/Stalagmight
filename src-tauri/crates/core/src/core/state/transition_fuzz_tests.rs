@@ -1037,6 +1037,7 @@ fn walk_survey(seed: u64, steps: usize) -> Project {
 fn linked_extras() -> Extras {
     Extras {
         speleodb: Some(stalx_v2::SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://speleodb.example".to_string(),
             project_id: "0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5".to_string(),
             project_name: "Synthetic".to_string(),
@@ -1406,11 +1407,7 @@ fn read_only_files_are_never_written() {
         let text =
             String::from_utf8(encode(&p, &Extras::default(), Mode::Normal).unwrap_or_default())
                 .unwrap_or_default();
-        let text = text.replacen(
-            "\"requires\":[\"archived-stations\"]",
-            "\"requires\":[\"archived-stations\",\"zz-future\"]",
-            1,
-        );
+        let text = text.replacen("\"requires\":[]", "\"requires\":[\"zz-future\"]", 1);
         std::fs::write(&path, &text).unwrap_or_else(|e| panic!("{e}"));
         let original = survey_members(text.as_bytes());
         let mut state = open(&path).unwrap_or_else(|e| panic!("seed {seed}: {e}"));

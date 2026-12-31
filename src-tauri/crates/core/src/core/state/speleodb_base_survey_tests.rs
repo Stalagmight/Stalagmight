@@ -1181,32 +1181,21 @@ fn resume_editing_on_a_copy_behind_downloads_the_newer_revision_first() {
     });
 }
 
-/// The `requires` text of every file this build writes (plan 2026-11-23, RS
-/// 8.1); a version 2 file without it was written by an earlier build.
-const KEPT_STATIONS: &str = "\"requires\":[\"archived-stations\"]";
-
-/// [`revision`] as a build before the kept-stations rules wrote it: the same
-/// body without the `archived-stations` feature (RS 8.2).
+/// Mark the first station as using the legacy aliases representation.
 fn earlier_revision(endpoint: &str) -> Vec<u8> {
-    let text = String::from_utf8(revision(endpoint, None)).expect("utf-8");
-    assert_eq!(text.matches(KEPT_STATIONS).count(), 1, "{text}");
-    text.replacen(KEPT_STATIONS, "\"requires\":[]", 1)
-        .into_bytes()
+    let mut text = String::from_utf8(revision(endpoint, None)).expect("utf-8");
+    let start = text.find("\"stations\":[\n").expect("stations");
+    let end = start + text[start..].find(']').expect("first station");
+    text.insert_str(end, ",{\"aliases\":[]}");
+    text.into_bytes()
 }
 
 fn has_kept_stations(bytes: &[u8]) -> bool {
-    String::from_utf8_lossy(bytes).contains(KEPT_STATIONS)
+    !String::from_utf8_lossy(bytes).contains("\"aliases\":")
 }
 
-/// A BASE revision an earlier build wrote is converted on install (RS 8.2),
-/// and the digest recorded is the converted copy's, as for a 0.6.0 revision:
-/// the conversion is not un-uploaded work. A lost edit reopens clean, an edit
-/// taken back counts as clean, and the upload of a real edit carries the
-/// feature (RS 8.1).
-///
-/// Injection: record no digest for a converted install (`cache_bytes`
-/// returning early when `self.original` is `None`) and the install leaves the
-/// copy without one, so every lost edit would be taken at its word.
+/// Installing a legacy revision records the digest of the converted survey.
+/// Undoing an edit restores that digest and a real edit uploads the conversion.
 #[test]
 fn an_earlier_base_revision_installs_converted_with_its_digest() {
     crate::test_helpers::with_isolated_config(|| {
@@ -1247,7 +1236,7 @@ fn an_earlier_base_revision_installs_converted_with_its_digest() {
         assert_eq!(save(&state).speleodb_unpushed_cleared, Some(true));
         assert!(!open_link(&state).has_unpushed_edits);
 
-        // A real edit uploads the converted survey with the feature.
+        // A real edit uploads the converted survey.
         set_elevation(&state, Some(20.0));
         let pushed = state
             .speleodb_push_only(Some("Synthetic push".to_owned()))

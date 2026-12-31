@@ -743,8 +743,6 @@ impl<'a> Case<'a> {
             "modified_at",
             "file_path",
             "next_line_id",
-            "imported_file_hashes",
-            "imported_line_hashes",
             "validation",
             "surface_elevation",
             "default_azimuth_reference",
@@ -753,6 +751,13 @@ impl<'a> Case<'a> {
         ] {
             if old[key] != new[key] {
                 self.fail(format!("project.{key}: {} -> {}", old[key], new[key]));
+            }
+        }
+        for key in ["imported_file_hashes", "imported_line_hashes"] {
+            let mut hashes: Vec<String> = serde_json::from_value(old[key].clone()).unwrap();
+            hashes.sort_unstable();
+            if json(hashes) != new[key] {
+                self.fail(format!("project.{key} differs after sorting"));
             }
         }
         if old["next_closure_id"] != new["next_closure_id"] {

@@ -476,7 +476,7 @@ fn review_suite() {
     println!("|---|---|---|---|---|---|");
 
     let strip_default_keys = |text: &str| -> String {
-        text.replace(",\"direction\":\"in\",\"quality\":1.0", "")
+        text.replace(",\"direction\":\"in\",\"sigma_scale\":1.0", "")
             .replace(",\"depth\":0.0", "")
             .replace(",\"strategy\":\"batch\"", "")
     };

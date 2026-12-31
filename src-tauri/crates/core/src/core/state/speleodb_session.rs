@@ -2166,6 +2166,7 @@ mod tests {
         use crate::persistence::stalx_v2::{ReadOnly, SpeleoDbLink};
         let state = AppState::new().expect("state");
         let link = SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://speleodb.example/".to_string(),
             project_id: "11111111-1111-4111-8111-111111111111".to_string(),
             project_name: "Future".to_string(),

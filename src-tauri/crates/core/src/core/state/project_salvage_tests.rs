@@ -168,6 +168,7 @@ fn a_repaired_managed_copy_is_marked_unpushed() {
     let dir = TempDir::new().unwrap();
     let extras = Extras {
         speleodb: Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://sdb.example".to_string(),
             project_id: "11111111-2222-3333-4444-555555555555".to_string(),
             project_name: "Remote".to_string(),

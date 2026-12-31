@@ -961,6 +961,7 @@ pub(super) fn recent_metadata_with_max_v2_bytes(
         (
             Summary::of(p, link.as_ref()),
             stalx_v2::ProjectInfo {
+                id: p.id.clone(),
                 name: p.name.clone(),
                 location: p.location.clone(),
                 created: Some(p.created_at),

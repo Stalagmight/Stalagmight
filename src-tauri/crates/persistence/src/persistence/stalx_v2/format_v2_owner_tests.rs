@@ -257,18 +257,15 @@ fn owner_cycle(n: u32) -> String {
     )
 }
 
-/// An earlier version 2 file (no `archived-stations`) never had owners: its
-/// load-time upgrade (RS 8.2) puts every record under its station's own
-/// identity, even one whose object says otherwise (step 2 may then give the
-/// junction another of its identities, by rule K).
+/// Base version 2 files retain nested ownership without a feature marker.
 #[test]
-fn an_earlier_files_records_are_put_under_their_station() {
+fn archived_owners_survive_without_requires() {
     let (p, _, _, _, _) = nested();
     let text = text_of(&encode(&p, &Extras::default(), Mode::Normal).unwrap()).to_string();
-    let earlier = text.replacen(REQUIRES, "\"requires\":[]", 1);
-    assert_ne!(earlier, text);
-    let mut decoded = decode(earlier.as_bytes(), &DecodeOptions::default()).unwrap();
-    decoded.upgrade().unwrap();
+    let unmarked = text.replacen(&format!(",{REQUIRES}"), "", 1);
+    assert_ne!(unmarked, text);
+    let mut decoded = decode(unmarked.as_bytes(), &DecodeOptions::default()).unwrap();
+    assert!(decoded.upgrade().is_none());
     let project = &decoded.project;
     assert!(project.validate().is_empty(), "{:?}", project.validate());
     let records: Vec<_> = project
@@ -277,5 +274,5 @@ fn an_earlier_files_records_are_put_under_their_station() {
         .flat_map(|s| &s.archived)
         .collect();
     assert_eq!(records.len(), 2);
-    assert!(records.iter().all(|rec| rec.into.is_none()), "{records:?}");
+    assert_eq!(project.stations, p.stations);
 }

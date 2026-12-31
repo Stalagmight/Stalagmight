@@ -86,6 +86,21 @@ fn migrated(p: &m::Project) -> (LegacySurvey, Migrated) {
     (legacy, migrated)
 }
 
+#[test]
+fn migrated_project_id_is_stable_and_distinguishes_name_and_creation_time() {
+    let mut p = project();
+    line(&mut p, "Main", &[(0.0, 5.0)]);
+    let id = |p: &m::Project| migrated(p).1.project.id.unwrap();
+    let first = id(&p);
+    assert_eq!(uuid::Uuid::parse_str(&first).unwrap().get_version_num(), 5);
+    assert_eq!(id(&p), first);
+    p.name.push('x');
+    assert_ne!(id(&p), first);
+    p.name.pop();
+    p.created_at += chrono::Duration::nanoseconds(1);
+    assert_ne!(id(&p), first);
+}
+
 fn station(p: &Project, line: LineId, index: u32) -> u32 {
     p.station_at(crate::models::StationRef::new(line, index))
         .unwrap()

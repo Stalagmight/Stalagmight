@@ -378,7 +378,7 @@ fn a_cycle_without_a_closure_is_refused() {
     ));
     let text = text_of(&encode(&p, &extras, Mode::Normal).unwrap()).to_string();
     let header = format!(
-        "{{\"id\":99,\"color\":\"#000\",\"direction\":\"in\",\"quality\":1.0,\"start\":{}}},\n[\"loop\",{},3.0,0.0,0.0,0.0,0.0]",
+        "{{\"id\":99,\"color\":\"#000\",\"direction\":\"in\",\"sigma_scale\":1.0,\"start\":{}}},\n[\"loop\",{},3.0,0.0,0.0,0.0,0.0]",
         chain[chain.len() - 1],
         chain[0]
     );

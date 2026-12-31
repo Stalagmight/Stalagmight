@@ -965,13 +965,13 @@ what Stalagmight writes for it (a test keeps it so).
 <!-- example:begin -->
 
 ```json
-{"format":"stalx","version":2,"solver":1,"requires":["archived-stations"],
+{"format":"stalx","version":2,"solver":1,"requires":[],
 "conventions":{"length":"m","angles":"deg","azimuth":"cw-from-north","inclination":"+down","depth":"+down","local":"enu-m","gps":"wgs84-deg","temperature":"degC"},
 "generator":"Stalagmight 0.6.0",
 "summary":{"name":"Cenote Example","lines":3,"stations":7,"shots":5,"length":33.75,"center":[-87.25,20.5],"bounds":[-87.25,20.5,-87.25,20.5],"speleodb":"0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5"},
-"project":{"name":"Cenote Example","location":"Synthetic, nowhere","created":"2025-11-20T12:00:00.123456789Z","modified":"2025-11-20T13:00:00.000000000Z"},
+"project":{"id":"d7f0a3b2-e630-4026-896d-55b3566f7332","name":"Cenote Example","location":"Synthetic, nowhere","created":"2025-11-20T12:00:00.123456789Z","modified":"2025-11-20T13:00:00.000000000Z"},
 "settings":{"validation":{"warn_shot_length_min":0.3,"warn_shot_length_max":50.0,"warn_depth_change_per_shot_max":10.0,"warn_azimuth_deviation_max":30.0,"azimuth_diff_threshold":20.0,"pitch_diff_threshold":10.0,"inclination_depth_diff_threshold":15.0}},
-"counters":{"station":8,"closure":2,"section":1},
+"counters":{"station":8,"line":3,"closure":2,"section":1},
 "speleodb":{"endpoint":"https://speleodb.example","project":"0f6c1d2e-3b4a-4c5d-8e9f-a0b1c2d3e4f5","name":"Cenote Example","undo_mode":"full"},
 "local":{"display":{"grid":true},"speleodb":{"base":"3a7bd3e2360a3d29eea436fcfb7e44c735d117c4","unpushed":true,"last_edit":"2025-11-20T13:00:00.000000000Z"}},
 "sections":[
@@ -986,14 +986,17 @@ what Stalagmight writes for it (a test keeps it so).
 [5,"C0"],
 [6,"C1"]
 ],
+"credits":[
+{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"}
+],
 "lines":[
-{"id":0,"name":"Main","color":"#ff6b6b","direction":"in","quality":1.0,"section":0,"credit":{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"},"start":0},
+{"id":0,"name":"Main","color":"#ff6b6b","direction":"in","sigma_scale":1.0,"section":0,"credit":0,"start":0},
 ["5f0c2a1e-0000-4000-8000-000000000001",1,12.5,90.0,90.0,3.0,4.5,1.5,2.0,null,0.5],
 ["5f0c2a1e-0000-4000-8000-000000000002",2,8.25,92.5,92.5,4.5,6.0],
 ["5f0c2a1e-0000-4000-8000-000000000003",3,4.0,180.0,180.0,6.0,-0.0,{"kind":"jump","comment":"restriction, \"silt\"","credit":null}],
-{"id":1,"name":"Side","color":"#95e1d3","direction":"out","quality":1.0,"azimuth":{"north":"magnetic","correction":-1.5,"source":"igrf","epoch":2026},"credit":{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"},"start":2},
+{"id":1,"name":"Side","color":"#95e1d3","direction":"out","sigma_scale":1.0,"azimuth":{"north":"magnetic","correction":-1.5,"source":"igrf","epoch":2026},"credit":0,"start":2},
 ["5f0c2a1e-0000-4000-8000-000000000004",4,6.0,0.0,0.0,6.0,7.0,{"pitch_in":-10.0,"temperature":24.5}],
-{"id":2,"name":"Unconnected","color":"#abc","direction":"in","quality":1.0,"credit":{"surveyors":[{"name":"A. Diver"}],"date":"2026-03-14"},"start":5},
+{"id":2,"name":"Unconnected","color":"#abc","direction":"in","sigma_scale":1.0,"credit":0,"start":5},
 ["5f0c2a1e-0000-4000-8000-000000000005",6,3.0,45.0,45.0,2.0,2.0]
 ],
 "datums":[
@@ -1008,7 +1011,9 @@ what Stalagmight writes for it (a test keeps it so).
 "ignored_warnings":[
 {"shot":"5f0c2a1e-0000-4000-8000-000000000003","code":"SHORT_SHOT","at":"2025-11-20T12:50:00.000000000Z","comment":"checked on the dive"}
 ],
-"imports":{"files":["9f86d081884c7d65"]},
+"imports":{"files":[
+"9f86d081884c7d65"
+]},
 "history":{"undo":[
 {"t":"2025-11-20T12:59:00.000000000Z","k":"update_shot","label":"Edit shot A2-A3","ops":[]}
 ]},

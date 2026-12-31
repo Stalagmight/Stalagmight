@@ -39,10 +39,10 @@ pub(super) fn parse_direction(token: &str) -> Option<SurveyDirection> {
 
 pub(super) fn strategy(strategy: ClosureStrategy) -> &'static str {
     match strategy {
-        ClosureStrategy::ProportionalByLength => "proportional_by_length",
-        ClosureStrategy::EqualDistribution => "equal_distribution",
-        ClosureStrategy::Batch => "batch",
-        ClosureStrategy::LeastSquaresWeighted => "least_squares_weighted",
+        ClosureStrategy::Batch
+        | ClosureStrategy::ProportionalByLength
+        | ClosureStrategy::EqualDistribution
+        | ClosureStrategy::LeastSquaresWeighted => "batch",
         ClosureStrategy::Move => "move",
         ClosureStrategy::Tie => "tie",
     }
@@ -50,10 +50,7 @@ pub(super) fn strategy(strategy: ClosureStrategy) -> &'static str {
 
 pub(super) fn parse_strategy(token: &str) -> Option<ClosureStrategy> {
     match token {
-        "proportional_by_length" => Some(ClosureStrategy::ProportionalByLength),
-        "equal_distribution" => Some(ClosureStrategy::EqualDistribution),
         "batch" => Some(ClosureStrategy::Batch),
-        "least_squares_weighted" => Some(ClosureStrategy::LeastSquaresWeighted),
         "move" => Some(ClosureStrategy::Move),
         "tie" => Some(ClosureStrategy::Tie),
         _ => None,
@@ -92,8 +89,11 @@ pub(super) fn undo_mode(mode: UndoMode) -> &'static str {
     mode.as_db_str()
 }
 
-/// `full` or `disabled`; any other token reads as `disabled` (fail closed:
-/// history never rides a push by mistake).
-pub(super) fn parse_undo_mode(token: &str) -> UndoMode {
-    UndoMode::from_db_str(token)
+/// Only an exact match enables history. Preserve unknown modes for newer readers.
+pub(super) fn parse_undo_mode(token: &str) -> (UndoMode, Option<String>) {
+    match token {
+        "full" => (UndoMode::Full, None),
+        "disabled" => (UndoMode::Disabled, None),
+        other => (UndoMode::Disabled, Some(other.to_string())),
+    }
 }

@@ -316,7 +316,10 @@ fn malformed_truncated_and_inconsistent_json_is_corrupt() {
     for (what, input) in [
         ("truncated", bytes[..bytes.len() / 2].to_vec()),
         ("no end", edited(&bytes, ",\n\"end\":true}", "}")),
-        ("a NaN", edited(&bytes, "\"quality\":1", "\"quality\":NaN")),
+        (
+            "a NaN",
+            edited(&bytes, "\"sigma_scale\":1", "\"sigma_scale\":NaN"),
+        ),
         (
             "a dangling closure",
             edited(&bytes, &closure_line, &dangling),
@@ -350,11 +353,7 @@ fn a_rule_broken_under_an_unknown_feature_is_newer_not_corrupt() {
         .to_string();
     let dangling = closure_line.replacen("\"b\":", "\"b\":999999,\"was_b\":", 1);
     let broken = edited(&bytes, &closure_line, &dangling);
-    let newer = edited(
-        &broken,
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"zz-future\"]",
-    );
+    let newer = edited(&broken, "\"requires\":[]", "\"requires\":[\"zz-future\"]");
     let err = read_bytes(&newer, &ReadOptions::default()).unwrap_err();
     assert_eq!(
         invalid_kind(&err),
@@ -418,8 +417,8 @@ fn an_unknown_required_feature_is_read_and_flagged() {
     let (project, _) = hub_project();
     let bytes = edited(
         &encoded(&project),
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"from-the-future\"]",
+        "\"requires\":[]",
+        "\"requires\":[\"from-the-future\"]",
     );
 
     let survey = read_bytes(&bytes, &ReadOptions::default()).unwrap();

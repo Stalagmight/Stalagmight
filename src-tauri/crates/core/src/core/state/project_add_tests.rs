@@ -1139,11 +1139,7 @@ fn a_read_only_target_refuses_an_add_before_reading_the_file() {
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(
         &path,
-        text.replacen(
-            "\"requires\":[\"archived-stations\"]",
-            "\"requires\":[\"archived-stations\",\"x-from-the-future\"]",
-            1,
-        ),
+        text.replacen("\"requires\":[]", "\"requires\":[\"x-from-the-future\"]", 1),
     )
     .unwrap();
     let state = open(&path);
@@ -1185,16 +1181,15 @@ fn a_source_that_cannot_be_copied_whole_is_refused() {
     polar.placements.clear();
     let start = at(&polar, c0, 0);
     add_datum(&mut polar, start, c0, gps(20.0, -87.0, 0.0));
-    polar.datums[0].gps.latitude = 95.0;
-    let polar = write_v2(temp.path(), "polar.stalx", &polar);
+    let polar = patched("polar.stalx", &polar, "\"lat\":20.0", "\"lat\":95.0");
 
     for (path, expected) in [
         (
             patched(
                 "future.stalx",
                 &charlie,
-                "\"requires\":[\"archived-stations\"]",
-                "\"requires\":[\"archived-stations\",\"x-from-the-future\"]",
+                "\"requires\":[]",
+                "\"requires\":[\"x-from-the-future\"]",
             ),
             "'future.stalx' was made with a newer Stalagmight, so it cannot be added",
         ),
@@ -1213,7 +1208,7 @@ fn a_source_that_cannot_be_copied_whole_is_refused() {
         ),
         (
             polar,
-            "'polar.stalx' was not added: a zero datum has invalid GPS coordinates",
+            "Failed to load project 'polar.stalx': The project breaks an invariant",
         ),
     ] {
         let refused = add(&state, &path);

@@ -6,13 +6,9 @@
 //!   or unknown structural content opens read-only (`Extras.read_only`); an
 //!   invalid survey is refused with the salvage route's message; the history
 //!   is decoded entry by entry and dropped whole with the banner on any
-//!   failure. A file an earlier build of version 2 wrote (no
-//!   `archived-stations` feature) is upgraded in memory as it opens (plan
-//!   2026-11-23 RS 8.2, `Decoded::upgrade`) and then behaves as a legacy
-//!   file does: the status bar says it is the older format, its notice says
-//!   what lines show differently, its history is dropped with the banner,
-//!   and its first save keeps the original in Recovery
-//!   (`FileState::upgrade_pending`);
+//!   failure. Files carrying per-line station aliases are upgraded on open.
+//!   The app drops incompatible history, shows a conversion notice and
+//!   keeps the original in Recovery on the first survey save.
 //! - legacy SQLite: `migrate::migrate_path_for_app` with the user's
 //!   least-squares config (the frozen 0.6.0 open, then the conversion and its
 //!   verification). The project remembers its legacy origin: the first save

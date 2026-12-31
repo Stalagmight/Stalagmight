@@ -243,13 +243,8 @@ pub const VERSION: u64 = 2;
 /// The solver version this build derives positions with (plan section 3).
 pub const SOLVER: u64 = 1;
 
-/// The `requires` feature of kept and archived stations (plan 2026-11-23
-/// RS 8.1): station records' `archived` objects, a closure's `archived`
-/// end, and the shown-identity rule (a closure-archived station shows its
-/// kept end's name). Every file this build writes lists it, whatever it
-/// holds: a version 2 file without it was written by an earlier build of
-/// version 2 (U1 per-line aliases) and takes the load-time upgrade
-/// ([`Decoded::upgrade`], RS 8.2).
+/// Recognized for files that explicitly declare kept and archived stations.
+/// These are part of version 2 and need no feature declaration.
 pub const ARCHIVED_STATIONS: &str = "archived-stations";
 
 /// The `requires` feature names this build understands. A file that names

@@ -76,6 +76,7 @@ fn write_v2(path: &Path, project: &Project, extras: &Extras) {
 fn linked() -> Extras {
     Extras {
         speleodb: Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://sdb.example".to_string(),
             project_id: "11111111-2222-3333-4444-555555555555".to_string(),
             project_name: "Remote".to_string(),
@@ -299,11 +300,7 @@ fn renaming_a_closed_file_this_build_cannot_write_changes_nothing() {
     )
     .unwrap();
     let newer = text.replacen("\"version\":2,", "\"version\":3,", 1);
-    let requires = text.replacen(
-        "\"requires\":[\"archived-stations\"]",
-        "\"requires\":[\"archived-stations\",\"future\"]",
-        1,
-    );
+    let requires = text.replacen("\"requires\":[]", "\"requires\":[\"future\"]", 1);
     assert_ne!(requires, text, "the requires member is written");
     for (name, content) in [("newer.stalx", newer), ("requires.stalx", requires)] {
         let path = dir.path().join(name);

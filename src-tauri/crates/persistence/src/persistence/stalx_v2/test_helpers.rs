@@ -104,9 +104,8 @@ pub(super) struct Shape {
     pub(super) rich: bool,
 }
 
-/// The `requires` member every file this build writes (RS 8.1), as text: a
-/// test adds a feature by replacing it with a longer list.
-pub(super) const REQUIRES: &str = "\"requires\":[\"archived-stations\"]";
+/// Default feature list used by tests that inject required features.
+pub(super) const REQUIRES: &str = "\"requires\":[]";
 
 pub(super) const SMALL: Shape = Shape {
     lines: 6,
@@ -386,9 +385,6 @@ pub(super) fn generate(seed: u64, shape: Shape) -> (Project, Extras) {
         ClosureStrategy::Batch,
         ClosureStrategy::Move,
         ClosureStrategy::Tie,
-        ClosureStrategy::LeastSquaresWeighted,
-        ClosureStrategy::ProportionalByLength,
-        ClosureStrategy::EqualDistribution,
     ];
     for _ in 0..rng.below(shape.lines / 2 + 2) {
         let component = rng.pick(topology.components());
@@ -417,6 +413,8 @@ pub(super) fn generate(seed: u64, shape: Shape) -> (Project, Extras) {
         for k in 0..rng.below(3) {
             p.imported_line_hashes.push(format!("line-{seed}-{k}"));
         }
+        p.imported_file_hashes.sort_unstable();
+        p.imported_line_hashes.sort_unstable();
         p.counters.next_closure_id += rng.below(3) as u64;
         p.counters.next_station_id += rng.below(3) as u32;
     }
@@ -511,6 +509,7 @@ fn extras_for(p: &Project, rng: &mut Rng, rich: bool) -> Extras {
     };
     if rng.chance(0.5) {
         extras.speleodb = Some(SpeleoDbLink {
+            undo_mode_raw: None,
             endpoint: "https://speleodb.example".to_string(),
             project_id: format!("{:032x}", rng.next()),
             project_name: text(rng, "Shared cave"),

@@ -123,12 +123,13 @@ impl Respeller {
                         // keys (shuffled among themselves) before body keys
                         // (shuffled among themselves), matching the header-before-body
                         // contract (docs/file-format.md section 4).
-                        keys.retain(|k| *k != "format" && *k != "version");
+                        keys.retain(|k| *k != "format" && *k != "version" && *k != "end");
                         let (mut header, body): (Vec<_>, Vec<_>) =
                             keys.into_iter().partition(|k| HEADER.contains(&k.as_str()));
                         header.insert(0, map.keys().find(|k| *k == "version").unwrap());
                         header.insert(0, map.keys().find(|k| *k == "format").unwrap());
                         header.extend(body);
+                        header.push(map.keys().find(|k| *k == "end").unwrap());
                         keys = header;
                     }
                 }
@@ -231,8 +232,8 @@ fn minus_zero_and_integer_spellings_read_as_doubles() {
     let text = text_of(&canonical);
     // The quality of every line is a double; spell 1.0 as 1 and 1e0.
     let respelled = text
-        .replacen("\"quality\":1.0", "\"quality\":1", 1)
-        .replacen("\"quality\":1.0", "\"quality\":1e0", 1);
+        .replacen("\"sigma_scale\":1.0", "\"sigma_scale\":1", 1)
+        .replacen("\"sigma_scale\":1.0", "\"sigma_scale\":1e0", 1);
     let decoded = decode(respelled.as_bytes(), &DecodeOptions::default()).unwrap();
     assert_eq!(
         encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap(),
@@ -267,4 +268,55 @@ fn escaped_strings_come_back_canonical() {
         encode(&decoded.project, &decoded.extras, Mode::Normal).unwrap(),
         canonical
     );
+}
+
+#[test]
+fn opaque_values_reject_overflow_and_duplicate_decoded_keys_at_any_depth() {
+    use super::{DecodeError, DecodeNote, Extras, RawJson};
+    let project = crate::models::survey::Project::new("Opaque", None);
+    let bytes = encode(&project, &Extras::default(), Mode::Normal).unwrap();
+    let base = text_of(&bytes);
+    for invalid in [
+        r#"{"ops":[{"value":1e400}]}"#,
+        r#"{"ops": [ {"value": -1e400} ]}"#,
+        r#"{"ops":[{"a":1,"a":2}]}"#,
+        r#"{"ops": [{"a":1,"\u0061":2}]}"#,
+        r#"{"a":[{}],"a":false}"#,
+    ] {
+        assert!(RawJson::parse(invalid).is_err(), "{invalid}");
+        for member in [r#""project":{"#, r#""settings":{"#] {
+            let text = base.replace(member, &format!(r#"{member}"future":{invalid},"#));
+            assert!(
+                matches!(
+                    decode(text.as_bytes(), &DecodeOptions::default()),
+                    Err(DecodeError::BadValue { .. })
+                ),
+                "{invalid}"
+            );
+        }
+        let text = base.replace(
+            r#""end":true"#,
+            &format!(r#""future":{invalid},"end":true"#),
+        );
+        assert!(
+            matches!(
+                decode(text.as_bytes(), &DecodeOptions::default()),
+                Err(DecodeError::BadValue { .. })
+            ),
+            "{invalid}"
+        );
+        let text = base.replace(
+            r#""end":true"#,
+            &format!(r#""history":{{"undo":[{{}},{invalid}]}},"end":true"#),
+        );
+        let decoded = decode(text.as_bytes(), &DecodeOptions::default()).unwrap();
+        assert!(decoded.extras.history.undo.is_empty());
+        assert!(matches!(
+            decoded.notes.as_slice(),
+            [DecodeNote::HistoryDropped { .. }]
+        ));
+    }
+    let valid = r#"[{"a":1e308},{"a":true},"1e400","a","a"]"#;
+    assert_eq!(RawJson::parse(valid).unwrap().as_str(), valid);
+    assert!(RawJson::parse(&"1".repeat(400)).is_err());
 }
