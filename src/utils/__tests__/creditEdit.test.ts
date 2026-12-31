@@ -63,6 +63,16 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
     expect(after).toEqual(credit(team.slice(1)));
   });
 
+  it('keeps distinct long names verbatim when a replacement removes another person', () => {
+    const prefix = 'x'.repeat(299);
+    const kept = credit([prefix + 'A', prefix + 'B']);
+    const before = credit([prefix + 'A', 'Remove', prefix + 'B']);
+    expect(applyCreditEdit(before, { set_surveyors: kept.surveyors })).toEqual(kept);
+    const changed = { name: prefix + 'A', email: 'new@example.org' };
+    expect(applyCreditEdit(before, { set_surveyors: [changed] }).surveyors)
+      .toEqual([{ name: 'x'.repeat(256), email: changed.email }]);
+  });
+
   it('reserves places for existing people when replacing a full role', () => {
     const team = Array.from({ length: 202 }, (_, i) => `P${i}`);
     const before = credit(team, team.slice(0, 200));

@@ -619,9 +619,8 @@ mod tests {
         assert_eq!(name_at(&dest), "Server Copy", "the server copy landed");
     }
 
-    /// The per-machine view toggles of the replaced copy survive the replace in
-    /// the app-data display store (never written back into `.stalx`); the server
-    /// copy never carries any of its own (#197).
+    /// A writable display store keeps the local view across replacement.
+    /// The download never supplies this machine's preferences.
     #[test]
     fn local_view_toggles_survive_a_download_replace() {
         let temp = tempfile::TempDir::new().expect("temp");

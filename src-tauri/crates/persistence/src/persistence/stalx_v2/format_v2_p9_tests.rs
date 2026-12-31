@@ -223,6 +223,29 @@ fn fingerprint_hash_file_and_matches_path_parity_and_bounds() {
 }
 
 #[test]
+fn sniffed_reads_refuse_oversized_v2_files_under_the_larger_legacy_cap() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("oversized.stalx");
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(br#"{"format":"stalx","version":2,"project":{},"#)
+        .unwrap();
+    file.set_len(super::MAX_V2_FILE_BYTES + 1).unwrap();
+    drop(file);
+
+    for error in [
+        open_sniffed(&path, super::MAX_PROJECT_FILE_BYTES)
+            .map(drop)
+            .unwrap_err(),
+        read_v2_or_sniff(&path, super::MAX_PROJECT_FILE_BYTES)
+            .map(drop)
+            .unwrap_err(),
+    ] {
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("256 MiB"));
+    }
+}
+
+#[test]
 fn open_sniffed_and_read_v2_or_sniff_cover_all_formats_and_edges() {
     let dir = TempDir::new().unwrap();
 

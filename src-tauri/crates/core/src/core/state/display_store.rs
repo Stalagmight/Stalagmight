@@ -213,6 +213,19 @@ impl DisplayStore {
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
     ) -> Result<bool, String> {
+        let written = self.save_primary(keys, display)?;
+        if written {
+            self.retire_path(keys);
+        }
+        Ok(written)
+    }
+
+    /// During cache replacement the path still belongs to the outgoing file.
+    pub(super) fn save_primary(
+        &self,
+        keys: &DisplayKeys,
+        display: &BTreeMap<String, String>,
+    ) -> Result<bool, String> {
         let Some(primary) = keys.primary() else {
             return Ok(false);
         };
@@ -234,13 +247,16 @@ impl DisplayStore {
             gate.wait();
         }
         Self::write_key(&dir, primary, display)?;
-        // Retire the path fallback only after its replacement is durable.
-        if keys.by_id.is_some() {
-            if let Some(key) = &keys.by_path {
+        Ok(true)
+    }
+
+    /// Retire the path fallback only once the project and its id entry are durable.
+    pub(super) fn retire_path(&self, keys: &DisplayKeys) {
+        if let (Some(_), Some(key)) = (&keys.by_id, &keys.by_path) {
+            if let Some(dir) = self.resolve_dir() {
                 let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
             }
         }
-        Ok(true)
     }
 
     fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {

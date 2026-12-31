@@ -407,6 +407,40 @@ fn save_as_copies_preferences_and_isolates_subsequent_toggles() {
 }
 
 #[test]
+fn immediate_creation_masks_an_idless_projects_view_after_an_untouched_close() {
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    let mut previous = simple_survey("Previous");
+    previous.id = None;
+    let path = write_v2(dir.path(), "reused.stalx", &previous, &Extras::default());
+    let state = open_with_store(&path, &store);
+    state.save_display_setting("gridSpacing", "77").unwrap();
+    assert!(state.close_project().success);
+    std::fs::remove_file(&path).unwrap();
+    let path_only = DisplayKeys::for_project(None, Some(&path));
+    assert_eq!(
+        state.display_store.load(&path_only).unwrap()["gridSpacing"],
+        "77"
+    );
+
+    state.set_event_sink(Arc::new(super::robustness_kit::NullSink));
+    state
+        .do_create_project_full("Fresh".into(), None, None, Some(path.clone()), false)
+        .unwrap();
+    assert_eq!(state.open_project_path().as_ref(), Some(&path));
+    assert!(state.close_project().success);
+    let id = stalx_v2::probe_path(&path)
+        .unwrap()
+        .project
+        .unwrap()
+        .id
+        .unwrap();
+    let id_only = DisplayKeys::for_project(Some(&id), None);
+    assert_eq!(state.display_store.load(&id_only), Some(BTreeMap::new()));
+    assert!(read_stored_display(&path, &store).is_empty());
+}
+
+#[test]
 fn copies_with_default_settings_mask_stale_destination_preferences() {
     use super::stalx_fixtures::{extras_for, fixture_link};
 
@@ -1796,6 +1830,15 @@ fn both_display_update_paths_refuse_oversize_changes_before_mutating_memory() {
 
 #[test]
 fn an_in_place_download_retries_a_failed_display_seed_on_save() {
+    check_in_place_download_with_blocked_store(false);
+}
+
+#[test]
+fn an_in_place_download_keeps_the_view_after_closing_without_saving() {
+    check_in_place_download_with_blocked_store(true);
+}
+
+fn check_in_place_download_with_blocked_store(reopen: bool) {
     use super::speleodb_cache::{InheritedUndo, OpenProjectToken};
     use super::stalx_fixtures::{extras_for, fixture_link, set_display};
 
@@ -1815,6 +1858,7 @@ fn an_in_place_download_retries_a_failed_display_seed_on_save() {
     set_display(&path, "gridSpacing", "25");
     let state = open_with_store(&path, &store);
     let source = write_v2(dir.path(), "download.stalx", &incoming, &Extras::default());
+    set_display(&source, "showGrid", "true");
     let prepared = state
         .prepare_download(
             &source,
@@ -1829,16 +1873,22 @@ fn an_in_place_download_retries_a_failed_display_seed_on_save() {
         dirty_seq: state.with_file(|file| file.dirty_seq),
     };
     state
-        .open_project_download(prepared, path, consent, false)
+        .open_project_download(prepared, path.clone(), consent, false)
         .unwrap();
     assert!(state.with_file(|f| f.display_needs_seed));
+    if reopen {
+        assert!(state.close_project().success);
+    }
     std::fs::remove_file(&store).unwrap();
-    let saved = state.save_project(None);
-    assert!(saved.success, "{:?}", saved.error);
+    if reopen {
+        assert!(state.execute(Command::OpenProject { path }).success);
+    } else {
+        let saved = state.save_project(None);
+        assert!(saved.success, "{:?}", saved.error);
+    }
     assert!(!state.with_file(|f| f.display_needs_seed));
     let target = DisplayKeys::for_project(incoming.id.as_deref(), None);
-    assert_eq!(
-        state.display_store.load(&target).unwrap()["gridSpacing"],
-        "25"
-    );
+    let expected = BTreeMap::from([("gridSpacing".into(), "25".into())]);
+    state.with_file(|file| assert_eq!(file.display_settings(), &expected));
+    assert_eq!(state.display_store.load(&target), Some(expected));
 }

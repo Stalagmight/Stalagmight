@@ -823,16 +823,24 @@ fn a_shotless_line_keeps_its_surveyor_until_its_first_shot_takes_it() {
 }
 
 fn open_teams(path: &std::path::Path, sizes: &[usize]) -> (AppState, LineId) {
+    let teams = sizes
+        .iter()
+        .map(|&size| SurveyCredit {
+            surveyors: (0..size).map(|i| person(&format!("Diver {i}"))).collect(),
+            ..Default::default()
+        })
+        .collect();
+    open_credits(path, teams)
+}
+
+fn open_credits(path: &std::path::Path, teams: Vec<SurveyCredit>) -> (AppState, LineId) {
     use crate::persistence::stalx_v2::{encode, Extras, Mode};
 
     let state = state_with_project();
-    let line_id = create_line(&state, None, vec![shot(1.0); sizes.len()]);
+    let line_id = create_line(&state, None, vec![shot(1.0); teams.len()]);
     let mut p = project(&state);
-    for (shot, size) in p.lines_mut()[0].shots.iter_mut().zip(sizes) {
-        shot.credit = Some(Arc::new(SurveyCredit {
-            surveyors: (0..*size).map(|i| person(&format!("Diver {i}"))).collect(),
-            ..Default::default()
-        }));
+    for (shot, team) in p.lines_mut()[0].shots.iter_mut().zip(teams) {
+        shot.credit = Some(Arc::new(team));
     }
     std::fs::write(path, encode(&p, &Extras::default(), Mode::Normal).unwrap()).unwrap();
     assert!(
@@ -843,6 +851,123 @@ fn open_teams(path: &std::path::Path, sizes: &[usize]) -> (AppState, LineId) {
             .success
     );
     (state, line_id)
+}
+
+#[test]
+fn one_history_entry_restores_165_distinct_teams_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("teams.stalx");
+    let teams = (0..165)
+        .map(|t| SurveyCredit {
+            surveyors: (0..200)
+                .map(|i| Person {
+                    name: format!("Diver {i}"),
+                    email: Some(format!("{t}-{i}@example.org")),
+                })
+                .collect(),
+            ..Default::default()
+        })
+        .collect();
+    let (state, line_id) = open_credits(&path, teams);
+    let before = credits(&state, line_id);
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            set_surveyors: Some(Vec::new()),
+            ..Default::default()
+        },
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert!(state.save_project(None).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    assert!(!state.history_discarded());
+    assert_eq!(undo_len(&state), 1);
+    assert!(credits(&state, line_id).iter().all(SurveyCredit::is_empty));
+    assert!(state.undo().success);
+    assert_eq!(credits(&state, line_id), before);
+}
+
+#[test]
+fn splitting_inside_a_shot_preserves_the_full_team_on_both_lines() {
+    use crate::models::survey::SplitOptions;
+    use crate::models::SplitAt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("split.stalx");
+    let (state, line_id) = open_teams(&path, &[201, 201]);
+    let team = credits(&state, line_id).remove(0);
+    assert_eq!(team.surveyors.len(), 201);
+    let shot_id = shot_ids(&state, line_id)[0];
+    let result = run_model(&state, |p| {
+        p.split_line(
+            line_id,
+            SplitAt::Shot {
+                shot_id,
+                distance: 0.5,
+            },
+            &SplitOptions {
+                name_a: "Front".into(),
+                name_b: "Back".into(),
+                color_a: "#112233".into(),
+                color_b: "#334455".into(),
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert!(state.save_project(None).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    let p = project(&state);
+    assert_eq!(p.lines().len(), 2);
+    assert_eq!(p.lines()[0].shots.len(), 1);
+    assert_eq!(p.lines()[1].shots.len(), 2);
+    for shot in p.lines().iter().flat_map(|line| &line.shots) {
+        assert_eq!(shot.credit.as_deref(), Some(&team));
+    }
+}
+
+#[test]
+fn inserting_a_shot_inherits_names_and_emails_at_the_storage_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("insert.stalx");
+    let team = SurveyCredit {
+        surveyors: vec![Person {
+            name: "a".repeat(512),
+            email: Some("b".repeat(512)),
+        }],
+        ..Default::default()
+    };
+    let (state, line_id) = open_credits(&path, vec![team.clone()]);
+    add_shot(&state, line_id, shot(1.0), ShotPlace::End);
+    assert!(state.save_project(None).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    assert_eq!(credits(&state, line_id), vec![team.clone(), team]);
+}
+
+#[test]
+fn replacing_a_role_preserves_distinct_long_names_after_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("names.stalx");
+    let prefix = "x".repeat(299);
+    let kept = vec![person(&format!("{prefix}A")), person(&format!("{prefix}B"))];
+    let mut team = SurveyCredit {
+        surveyors: kept.clone(),
+        ..Default::default()
+    };
+    team.surveyors.push(person("Remove"));
+    let (state, line_id) = open_credits(&path, vec![team]);
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            set_surveyors: Some(kept.clone()),
+            ..Default::default()
+        },
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert!(state.save_project(None).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    assert_eq!(credits(&state, line_id)[0].surveyors, kept);
 }
 
 #[test]

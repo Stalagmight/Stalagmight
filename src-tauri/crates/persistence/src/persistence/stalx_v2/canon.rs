@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use super::write::string;
 use super::{DecodeError, Limit, MAX_DEPTH};
 
-/// Bound the sets used for duplicate detection across one preserved value.
+/// Bound the keys held for duplicate detection across all open objects.
 pub(super) const MAX_CANONICAL_KEYS: usize = 65_536;
 
 /// Why a value could not be canonicalised.
@@ -58,7 +58,7 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
 
     let bytes = text.as_bytes();
     let mut stack = Vec::new();
-    let mut key_count = 0;
+    let mut live_keys = 0;
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while let Some(&b) = bytes.get(i) {
@@ -77,7 +77,9 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                 i += 1;
             }
             b'}' | b']' => {
-                stack.pop();
+                if let Some(Frame::Object(seen)) = stack.pop() {
+                    live_keys -= seen.len();
+                }
                 out.push(b);
                 i += 1;
             }
@@ -105,13 +107,13 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                 };
                 if is_key {
                     if let Some(Frame::Object(keys)) = stack.last_mut() {
-                        key_count += 1;
-                        if key_count > MAX_CANONICAL_KEYS {
+                        if live_keys == MAX_CANONICAL_KEYS {
                             return Err(CanonError::TooManyKeys);
                         }
                         if !keys.insert(decoded) {
                             return Err(CanonError::Invalid("duplicate object key".to_string()));
                         }
+                        live_keys += 1;
                     }
                 }
                 i = end;

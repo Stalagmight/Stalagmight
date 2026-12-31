@@ -99,9 +99,12 @@ export function isEditEmpty(edit: CreditEdit): boolean {
 
 // Reserve places for retained members before admitting new names, in input order.
 function replacementRole(current: readonly Person[], set: readonly Person[]): Person[] {
+  // Only verbatim matches may bypass the input limits, including the email.
+  const exactKey = ({ name, email }: Person) => JSON.stringify([name, email]);
+  const unchanged = new Set(current.map(exactKey));
   const existing = new Set(current.map(personKey));
   const candidates = set.slice(0, MAX_PEOPLE_PER_ROLE + existing.size)
-    .map(sanitizePerson)
+    .map((raw) => unchanged.has(exactKey(raw)) ? raw : sanitizePerson(raw))
     .filter((p, i): p is Person => p !== null && (i < MAX_PEOPLE_PER_ROLE || existing.has(personKey(p))));
   const list = dedupePeople(candidates);
   if (list.length <= MAX_PEOPLE_PER_ROLE) return list;

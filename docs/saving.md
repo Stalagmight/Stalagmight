@@ -585,7 +585,14 @@ save of an id-less file moves its preferences to the new id. The path
 entry is removed best-effort after the id entry is durable. Files copied
 through the OS share display preferences while they share a `project.id`.
 Save As and Save a Copy mint a fresh `project.id` and copy the current
-preferences so later changes leave the original alone.
+preferences so later changes leave the original alone. A detached copy
+omits `local` entirely, so its preferences depend on a successful store write.
+Creating a project at a reused path masks any previous path settings with
+an empty entry for the new id.
+
+SpeleoDB downloads retire a path entry only after the replacement file
+and its id settings are durable. If the store write fails, the cache keeps
+this machine's view in `local.display` even if the user closes without saving.
 Local-only rewrites preserve the raw `local.display` object on
 read-only files and while migration is pending. A writable save retries
 migration and keeps the fallback in the file until the store write succeeds.

@@ -15,8 +15,10 @@
 //! opened the file would roll it into the JSON. Unlike every other write over
 //! a legacy file (`legacy_upgrade`), this one keeps no backup of the 0.6.0
 //! copy: what it held is on the server.
+use std::collections::BTreeMap;
 use std::path::Path;
 
+use super::display_store::DisplayKeys;
 use super::speleodb_cache_install::PreparedDownload;
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
@@ -51,15 +53,24 @@ pub(super) fn install_cache_bytes(dest: &Path, bytes: &[u8]) -> Result<Fingerpri
 }
 
 impl AppState {
-    /// Install `prepared` at `dest`. The caller holds `project` through the
-    /// install and the commit of the opened project (`open_project_download`),
-    /// so no other open or save can land between them.
+    /// Install under the project and file I/O locks. A failed store write
+    /// leaves the local view in the cache until a writable open can seed it.
     pub(super) fn install_prepared(
         &self,
         prepared: &mut PreparedDownload,
         dest: &Path,
+        keys: &DisplayKeys,
+        display_fallback: Option<&BTreeMap<String, String>>,
     ) -> Result<Fingerprint, SpeleoDbError> {
+        if let Some(display) = display_fallback {
+            prepared.extras.local.display.clone_from(display);
+            prepared.extras.local.keep_legacy_display = true;
+        }
         let bytes = prepared.cache_bytes()?;
-        install_cache_bytes(dest, &bytes)
+        let installed = install_cache_bytes(dest, &bytes)?;
+        if display_fallback.is_none() {
+            self.display_persist.retire_cache_path(keys);
+        }
+        Ok(installed)
     }
 }

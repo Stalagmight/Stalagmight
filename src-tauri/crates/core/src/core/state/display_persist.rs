@@ -259,8 +259,8 @@ impl DisplayPersistHandle {
                 return (Some(existing), true);
             }
         }
-        let persisted = display.is_empty()
-            || match self.store.save(keys, display) {
+        let persisted = (display.is_empty() && !self.store.has_path_fallback(keys))
+            || match self.store.save_primary(keys, display) {
                 Ok(written) => written,
                 Err(error) => {
                     tracing::warn!(%error, "Could not preserve display settings across SpeleoDB download");
@@ -268,6 +268,14 @@ impl DisplayPersistHandle {
                 }
             };
         (None, persisted)
+    }
+
+    pub(super) fn retire_cache_path(&self, keys: &DisplayKeys) {
+        let _io = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.store.retire_path(keys);
     }
 
     /// Schedule a coalesced background flush of pending display settings.

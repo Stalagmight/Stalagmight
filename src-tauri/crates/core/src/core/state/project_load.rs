@@ -749,7 +749,6 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let snapshotted_display_seq = self.with_file(|file| file.display_seq);
         let display = self.outgoing_display(proj_guard.as_ref(), &dest);
-        let fingerprint = self.install_prepared(&mut prepared, &dest)?;
         let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(&dest));
         let same_id = proj_guard
             .as_ref()
@@ -757,6 +756,12 @@ impl AppState {
         let (existing, persisted) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
+        let fingerprint = self.install_prepared(
+            &mut prepared,
+            &dest,
+            &incoming_keys,
+            (!persisted).then_some(&display),
+        )?;
         let io = if existing.is_some() {
             // Late toggles belong to the outgoing project only.
             CommitOpenIo {

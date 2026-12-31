@@ -193,7 +193,6 @@ impl PreparedDownload {
         let failed = |e: EncodeError| {
             SpeleoDbError::Io(format!("could not write the downloaded project: {e}"))
         };
-        self.extras.local.display.clear();
         self.extras.local.speleodb.base_survey = None;
         self.extras.local.speleodb.base_survey_edit = None;
         let rewrite = |src: &[u8], extras: &Extras| {
@@ -574,7 +573,6 @@ impl AppState {
         } else {
             (on_disk_display, 0)
         };
-        let mut bytes = prepared.cache_bytes()?;
         let same_id = replaces_open
             && project
                 .as_ref()
@@ -582,16 +580,12 @@ impl AppState {
         let (existing, persisted) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
-        if !persisted {
-            // The cache will be closed until the next open. Keep the outgoing
-            // view in the same atomic replacement as the downloaded survey.
-            prepared.extras.local.display = display;
-            prepared.extras.local.keep_legacy_display = true;
-            bytes = rewrite_download(&bytes, &prepared.extras, true).map_err(|e| {
-                SpeleoDbError::Io(format!("could not preserve local display settings: {e}"))
-            })?;
-        }
-        super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
+        let installed = self.install_prepared(
+            &mut prepared,
+            dest,
+            &incoming_keys,
+            (!persisted).then_some(&display),
+        )?;
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).
@@ -604,7 +598,7 @@ impl AppState {
                 .take()
                 .map(|notice| PendingDownloadNotice {
                     path: dest.to_path_buf(),
-                    installed: Fingerprint::of(&bytes, None),
+                    installed,
                     notice,
                 });
         if replaces_open {
@@ -630,7 +624,7 @@ mod tests {
     use super::*;
     use crate::core::state::stalx_fixtures::{
         extras_for, fixture_link, history_counts, line_survey, link_on_disk, name_at,
-        seed_with_history, write_file, write_v2,
+        seed_with_history, write_file,
     };
     use crate::persistence::stalx_v2::temp_path;
 
@@ -674,39 +668,55 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_install_preserves_the_cache_and_cleans_the_stage() {
+    fn a_cache_install_retires_path_preferences_only_after_success() {
         let dir = tempfile::tempdir().expect("temp");
         let source = dir.path().join("source.stalx");
         let dest = dir.path().join("working.stalx");
-        write_v2(
-            &source,
-            "Synthetic",
-            Some(&fixture_link("https://x", false)),
-        );
-        write_v2(&dest, "Working", Some(&fixture_link("https://x", false)));
+        let link = fixture_link("https://x", false);
+        let incoming = line_survey("Synthetic");
+        write_file(&source, &incoming, &extras_for(Some(&link)));
+        let mut outgoing = line_survey("Working");
+        outgoing.id = None;
+        write_file(&dest, &outgoing, &extras_for(Some(&link)));
         let before = std::fs::read(&dest).expect("old bytes");
         // A directory where the install writes its temp: the write fails before the
         // rename, as a full disk or a permission denial would.
         std::fs::create_dir(temp_path(&dest)).expect("block the temp");
         std::fs::write(temp_path(&dest).join("keep"), b"x").expect("non-empty");
         let state = AppState::new().expect("state");
-        let prepared = state
-            .prepare_download(
-                &source,
-                fixture_link("https://x", false),
-                InheritedUndo::Keep,
-                &DecodeOptions::default(),
+        state.set_display_dir_for_tests(dir.path().join("store"));
+        let path_only = DisplayKeys::for_project(None, Some(&dest));
+        let view = BTreeMap::from([("gridSpacing".into(), "25".into())]);
+        state
+            .display_store
+            .save(&path_only, &view)
+            .expect("store view");
+        let install = || {
+            let prepared = state
+                .prepare_download(
+                    &source,
+                    link.clone(),
+                    InheritedUndo::Keep,
+                    &DecodeOptions::default(),
+                )
+                .expect("prepare");
+            state.replace_cache_for_session(
+                prepared,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
             )
-            .expect("prepare");
-        let result = state.replace_cache_for_session(
-            prepared,
-            &dest,
-            crate::core::state::stalx_fixtures::FIXTURE_ID,
-            LocalEditsPolicy::Discard,
-            state.speleodb_session_generation(),
-        );
-        assert!(result.is_err());
+        };
+        assert!(matches!(install(), Err(SpeleoDbError::Io(_))));
         assert_eq!(std::fs::read(&dest).expect("unchanged"), before);
+        assert_eq!(state.display_store.load(&path_only).as_ref(), Some(&view));
+
+        std::fs::remove_dir_all(temp_path(&dest)).expect("unblock the temp");
+        install().expect("retry");
+        let id_only = DisplayKeys::for_project(incoming.id.as_deref(), None);
+        assert_eq!(state.display_store.load(&id_only), Some(view));
+        assert_eq!(state.display_store.load(&path_only), None);
     }
 
     #[test]

@@ -300,12 +300,10 @@ pub struct Shot {
     pub credit: Option<Arc<SurveyCredit>>,
 }
 
-/// How a shot stores a credit that may be shared: the same allocation when it
-/// already is storable (shots given one credit keep sharing it), else a
-/// normalized copy of its own ([`SurveyCredit::into_storable`]); `None` for
-/// an empty one.
+/// Copies and splits keep their parent's allocation and full team.
+/// Normalize dirty or oversized input before it enters the survey.
 fn storable_shared(credit: Arc<SurveyCredit>) -> Option<Arc<SurveyCredit>> {
-    if credit.is_storable() {
+    if credit.can_share() {
         return (!credit.is_empty()).then_some(credit);
     }
     stored_credit(SurveyCredit::clone(&credit).into_storable()).map(Arc::new)
@@ -749,14 +747,7 @@ impl Shot {
         self.credit.as_deref().unwrap_or(&EMPTY_CREDIT)
     }
 
-    /// Replace this shot's survey credit (an empty one is stored as `None`).
-    ///
-    /// Every way a credit reaches a shot goes through here or
-    /// [`Self::set_shared_credit`] (an import's `ShotData`, an edit, an undo
-    /// or redo replayed from the file, a deserialized snapshot), and each
-    /// stores it [`SurveyCredit::into_storable`]: no control character, no
-    /// name past the length cap, no role past [`crate::MAX_PEOPLE_PER_ROLE`]
-    /// people.
+    /// Replace the credit with normalized input, storing an empty credit as `None`.
     pub fn set_credit(&mut self, credit: SurveyCredit) {
         self.credit = stored_credit(credit.into_storable()).map(Arc::new);
     }

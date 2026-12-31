@@ -170,19 +170,25 @@ impl SurveyCredit {
         (!self.is_empty()).then_some(self)
     }
 
-    /// Whether the credit is already as a shot stores it: every person
-    /// sanitized ([`Person::is_sanitized`]) and no role longer than
-    /// [`MAX_PEOPLE_PER_ROLE`]. Allocation-free.
+    /// A shot can inherit a clean team up to the survey's storage limits.
+    /// The smaller per-role and character caps apply to new input.
+    pub(crate) fn can_share(&self) -> bool {
+        self.people_count() <= MAX_PEOPLE_PER_CREDIT
+            && self
+                .surveyors
+                .iter()
+                .chain(&self.explorers)
+                .all(Person::is_clean)
+    }
+
+    /// Whether this credit already meets the limits for new input.
     pub fn is_storable(&self) -> bool {
         [&self.surveyors, &self.explorers]
             .iter()
             .all(|role| role.len() <= MAX_PEOPLE_PER_ROLE && role.iter().all(Person::is_sanitized))
     }
 
-    /// The credit as a shot stores it (`Shot::set_credit`, the one way in):
-    /// every person sanitized - control characters out, trimmed, clamped -
-    /// each role deduplicated and cut to [`MAX_PEOPLE_PER_ROLE`]. Returned as
-    /// it is, with no allocation, when it already is that ([`Self::is_storable`]).
+    /// Normalize new input, reusing it when it already meets the edit limits.
     #[must_use]
     pub fn into_storable(self) -> Self {
         if self.is_storable() {
@@ -545,9 +551,7 @@ fn looks_like_last_first(half: &str) -> bool {
     }
 }
 
-/// Longest name or email a credit edit stores, in chars. Longer text is cut on
-/// a char boundary: a person is a label, and an unbounded one would ride into
-/// every save, undo entry and export.
+/// Character limit for a new name or email in a credit edit.
 pub const MAX_PERSON_TEXT_CHARS: usize = 256;
 
 /// UTF-8 byte limits for a person's fields in a survey.
@@ -645,10 +649,8 @@ impl Person {
                 .is_none_or(|email| email.len() <= MAX_PERSON_EMAIL_BYTES)
     }
 
-    /// The person as every stored credit holds it: cleaned of control
-    /// characters ([`clean_text`]), trimmed, clamped to
-    /// [`MAX_PERSON_TEXT_CHARS`], an empty email dropped. `None` for an empty
-    /// name.
+    /// Clean and trim new input, applying both character and UTF-8 byte limits.
+    /// Drop an empty email and return `None` for an empty name.
     pub fn sanitized(&self) -> Option<Person> {
         let name = clean_text(&self.name);
         let email = self.email.as_deref().map(clean_text);
@@ -660,16 +662,17 @@ impl Person {
         )
     }
 
-    /// Whether the person is already as [`Person::sanitized`] would make it.
-    /// Allocation-free: the check every stored credit passes on its way in.
-    pub fn is_sanitized(&self) -> bool {
+    fn is_clean(&self) -> bool {
         let clean = |text: &str| {
-            !text.is_empty()
-                && text.trim() == text
-                && !text.chars().any(needs_cleaning)
-                && text.chars().nth(MAX_PERSON_TEXT_CHARS).is_none()
+            !text.is_empty() && text.trim() == text && !text.chars().any(needs_cleaning)
         };
         self.fits_credit_limits() && clean(&self.name) && self.email.as_deref().is_none_or(clean)
+    }
+
+    /// Whether the person is already as [`Person::sanitized`] would make it.
+    pub fn is_sanitized(&self) -> bool {
+        let short = |text: &str| text.chars().nth(MAX_PERSON_TEXT_CHARS).is_none();
+        self.is_clean() && short(&self.name) && self.email.as_deref().is_none_or(short)
     }
 }
 
@@ -831,6 +834,7 @@ impl CreditEdit {
 // A cell edit sends the entire remaining team. Reserve room for everyone
 // already credited, even when a new name precedes them in the replacement.
 fn replacement_role(current: &[Person], set: &[Person]) -> Vec<Person> {
+    let unchanged: HashSet<_> = current.iter().collect();
     let existing: HashSet<_> = current.iter().map(Person::identity).collect();
     let mut seen = HashSet::new();
     let mut retained = 0;
@@ -841,7 +845,12 @@ fn replacement_role(current: &[Person], set: &[Person]) -> Vec<Person> {
         .take(MAX_PEOPLE_PER_ROLE + existing.len())
         .enumerate()
     {
-        let Some(person) = raw.sanitized() else {
+        // Clamping an unchanged name can merge two distinct stored people.
+        let person = if unchanged.contains(raw) {
+            raw.clone()
+        } else if let Some(person) = raw.sanitized() {
+            person
+        } else {
             continue;
         };
         let key = person.identity();

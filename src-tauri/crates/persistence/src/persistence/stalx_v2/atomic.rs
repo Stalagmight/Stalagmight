@@ -160,7 +160,7 @@ pub fn open_sniffed(path: &Path, max_bytes: u64) -> std::io::Result<OpenedFile> 
             metadata_len,
             modified,
         } => {
-            let bytes = finish_read_capped(file, prefix, metadata_len, max_bytes)?;
+            let bytes = finish_read_v2(file, prefix, metadata_len, max_bytes)?;
             let fingerprint = Fingerprint::of(&bytes, modified);
             Ok(OpenedFile::V2 { bytes, fingerprint })
         }
@@ -187,13 +187,7 @@ pub fn read_v2_or_sniff(path: &Path, max_bytes: u64) -> std::io::Result<SniffedR
             metadata_len,
             modified,
         } => {
-            // The caller may allow larger legacy files. Check before reserving
-            // the rest of the buffer and bound growth on the same handle.
-            let cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
-            if metadata_len > cap {
-                return Err(too_large_error(cap));
-            }
-            let bytes = finish_read_capped(file, prefix, metadata_len, cap)?;
+            let bytes = finish_read_v2(file, prefix, metadata_len, max_bytes)?;
             Ok(SniffedRead::V2 { bytes, modified })
         }
         SniffedOpen::Legacy { .. } => Ok(SniffedRead::Legacy),
@@ -345,6 +339,21 @@ pub(super) fn sniff_with_cap_for_test(
         SniffedOpen::Unknown { len } => (super::Format::Unknown, len),
     };
     Ok((format, len, stats))
+}
+
+fn finish_read_v2(
+    file: File,
+    prefix: Vec<u8>,
+    metadata_len: u64,
+    max_bytes: u64,
+) -> std::io::Result<Vec<u8>> {
+    // The caller may allow larger legacy files. Check before reserving
+    // the rest of the buffer and bound growth on the same handle.
+    let cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+    if metadata_len > cap {
+        return Err(too_large_error(cap));
+    }
+    finish_read_capped(file, prefix, metadata_len, cap)
 }
 
 fn finish_read_capped(

@@ -1115,10 +1115,11 @@ limits before committing an edit and before saving.
 
 Tier 1 unknown keys count against their object limit only. Preserved
 unknown content deeper than 128 levels and feature names longer than 256
-UTF-8 bytes are refused. Each preserved value, unknown `local` value or
-history entry may contain at most 65,536 object keys across all nesting
-levels. A larger value causes a Tier 2 refusal, a dropped local value or
-a dropped history, respectively. Excess unknown `local` keys beyond 10,000
+UTF-8 bytes are refused. When reading a preserved value, unknown `local`
+value or history entry, the reader tracks at most 65,536 keys across all
+currently open objects. Closing an object releases its keys. Exceeding the
+limit causes a Tier 2 refusal, a dropped local value or a dropped history,
+respectively. Excess unknown `local` keys beyond 10,000
 are dropped. History exceeding 65,536 entries (undo and redo together) is
 dropped as a whole. Servers should set resource caps for their own budgets.
 

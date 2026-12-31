@@ -11,6 +11,7 @@ use crate::persistence::stalx_v2::{
     write_atomic, CachedV2, Fingerprint, Guard, History, Mode, ValidatedProject, WriteError,
 };
 use anyhow::Result;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -493,8 +494,18 @@ impl AppState {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         file_state.path = project.file_path.clone();
         if file_state.origin != FileOrigin::New {
-            file_state.display_keys =
+            let keys =
                 DisplayKeys::for_project(project.id.as_deref(), project.file_path.as_deref());
+            if self.display_store.has_path_fallback(&keys) {
+                // Mask a previous id-less occupant even if this project closes untouched.
+                if let Err(error) = self
+                    .display_persist
+                    .save_under_lock(&keys, &BTreeMap::new())
+                {
+                    tracing::warn!(%error, "Could not reset display settings for a new project");
+                }
+            }
+            file_state.display_keys = keys;
         }
         file_state.session_id = super::open_file::next_file_session_id();
         file_state.persisted_display = file_state.display_settings.clone();
