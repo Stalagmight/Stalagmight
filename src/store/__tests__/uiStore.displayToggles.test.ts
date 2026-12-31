@@ -314,7 +314,7 @@ describe('Display Toggle State', () => {
 
     it('enabling the distance gradient turns the depth gradient off', () => {
       useUIStore.setState({ showDepthGradient: true, showDistanceGradient: false });
-      useUIStore.getState().toggleDistanceGradient();
+      useUIStore.getState().setColorMode('distance');
       const s = useUIStore.getState();
       expect(s.showDistanceGradient).toBe(true);
       expect(s.showDepthGradient).toBe(false);
@@ -337,23 +337,12 @@ describe('Display Toggle State', () => {
 
     it('never leaves both gradients enabled, from either entry point', () => {
       useUIStore.setState({ showDepthGradient: true, showDistanceGradient: false });
-      useUIStore.getState().toggleDistanceGradient();
+      useUIStore.getState().setColorMode('distance');
       let s = useUIStore.getState();
       expect(s.showDepthGradient && s.showDistanceGradient).toBe(false);
       useUIStore.getState().toggleDisplay('showDepthGradient');
       s = useUIStore.getState();
       expect(s.showDepthGradient && s.showDistanceGradient).toBe(false);
-    });
-
-    it('does not persist depth=off when it is suppressed by enabling the distance overlay', () => {
-      useUIStore.setState({ showDepthGradient: true, showDistanceGradient: false });
-      useUIStore.getState().toggleDistanceGradient();
-      // Distance is runtime-only; the depth gradient's persisted preference must
-      // be left untouched so it returns next session.
-      expect(invoke).not.toHaveBeenCalledWith(
-        'save_display_setting',
-        expect.objectContaining({ key: 'showDepthGradient' })
-      );
     });
   });
 
@@ -374,7 +363,7 @@ describe('Display Toggle State', () => {
         distanceField: {} as never,
         showIssueSeverity: false,
       });
-      useUIStore.getState().toggleIssueSeverity();
+      useUIStore.getState().setColorMode('issues');
       const s = useUIStore.getState();
       expect(s.showIssueSeverity).toBe(true);
       expect(s.showDepthGradient).toBe(false);
@@ -393,26 +382,15 @@ describe('Display Toggle State', () => {
 
     it('enabling the distance gradient turns issue severity off', () => {
       useUIStore.setState({ showIssueSeverity: true, showDistanceGradient: false });
-      useUIStore.getState().toggleDistanceGradient();
+      useUIStore.getState().setColorMode('distance');
       const s = useUIStore.getState();
       expect(s.showDistanceGradient).toBe(true);
       expect(s.showIssueSeverity).toBe(false);
     });
 
-    it('setIssueSeverity(true) enables it exclusively; setIssueSeverity(false) clears it', () => {
-      useUIStore.setState({ showDepthGradient: true, showIssueSeverity: false });
-      useUIStore.getState().setIssueSeverity(true);
-      let s = useUIStore.getState();
-      expect(s.showIssueSeverity).toBe(true);
-      expect(s.showDepthGradient).toBe(false);
-      useUIStore.getState().setIssueSeverity(false);
-      s = useUIStore.getState();
-      expect(s.showIssueSeverity).toBe(false);
-    });
-
-    it('is runtime-only - toggling it never persists a display setting', () => {
+    it('is runtime-only - enabling it never persists a display setting', () => {
       useUIStore.setState({ showIssueSeverity: false });
-      useUIStore.getState().toggleIssueSeverity();
+      useUIStore.getState().setColorMode('issues');
       expect(invoke).not.toHaveBeenCalledWith(
         'save_display_setting',
         expect.objectContaining({ key: 'showIssueSeverity' })
@@ -772,8 +750,7 @@ describe('Toggle State Preservation', () => {
 /**
  * Toast behaviour moved to the stack model (one array, per-key refresh, capped at
  * MAX_VISIBLE_TOASTS) and is covered in full by uiStore.toast.test.ts. What stays
- * here is only the display-toggle suite's own interest in it: that a toast lands,
- * and that clearToast wipes the stack.
+ * here is only the display-toggle suite's own interest in it: that a toast lands.
  */
 describe('Toasts (display-toggle surface)', () => {
   beforeEach(() => {
@@ -793,16 +770,6 @@ describe('Toasts (display-toggle surface)', () => {
       'Stations message',
       'Shots message',
     ]);
-  });
-
-  it('clearToast removes every toast', () => {
-    const { showToast, clearToast } = useUIStore.getState();
-
-    showToast('Test', 'key', 'info');
-    expect(useUIStore.getState().toasts).toHaveLength(1);
-
-    clearToast();
-    expect(useUIStore.getState().toasts).toEqual([]);
   });
 });
 

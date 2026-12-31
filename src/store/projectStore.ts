@@ -151,8 +151,6 @@ export interface LoadingState {
   overallProgress: number;
   /** Error information if load failed */
   error?: { message: string; details?: string | undefined } | undefined;
-  /** Timestamp of last event (for timeout detection) */
-  lastEventTime?: number | undefined;
 }
 
 const initialLoadingState: LoadingState = {
@@ -872,7 +870,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         projectName,
         projectPath,
         phase: 'opening_file',
-        lastEventTime: Date.now(),
       },
       // Do not clear autosaveFailure/autosaveFailureKind here: if this load,
       // reload, or create fails, the previous dirty project stays open and its
@@ -895,7 +892,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
         // holds a loadingId that later fails a `bigint === bigint` compare
         // (#486).
         ...(progress.loadingId !== undefined ? { loadingId: BigInt(progress.loadingId) } : {}),
-        lastEventTime: Date.now(),
       },
     })),
 

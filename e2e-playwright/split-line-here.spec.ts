@@ -182,7 +182,7 @@ test.describe('Split Line Here (#335)', () => {
     expect(split.success).toBe(true);
     await expect(toast).toHaveCount(1);
 
-    await page.evaluate(() => (window as any).__E2E_TEST__.uiStore.getState().clearToast());
+    await page.evaluate(() => (window as any).__E2E_TEST__.uiStore.setState({ toasts: [] }));
     await expect(toast).toHaveCount(0);
     const unmerged = await page.evaluate(
       (id) =>

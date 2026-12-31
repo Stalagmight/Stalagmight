@@ -119,7 +119,7 @@ export type DetailPanelTab = 'details' | 'warnings';
 // selectors without an import cycle); re-exported so existing imports keep working.
 export { colorModeOf, colorModeFlags, type ColorMode, type ColorOverlayFlags } from './colorMode';
 import { colorModeFlags, type ColorMode } from './colorMode';
-import { visitColorPatch, visitEndPatch, visitErrorsPatch, visitToggleColorPatch } from './warningsVisit';
+import { visitColorPatch, visitEndPatch, visitErrorsPatch } from './warningsVisit';
 
 /** Reveal behavior for a side/data panel.
  *  - `pin`: click to open; stays open (reflows the map) until closed.
@@ -394,7 +394,6 @@ export interface UIStore extends SectionsViewSlice {
   multiSelection: Selection[];
   setSelection: (selection: Selection | null) => void;
   addToSelection: (selection: Selection) => void;
-  removeFromSelection: (selection: Selection) => void;
   toggleSelection: (selection: Selection) => void;
   clearSelection: () => void;
   clearSelectionByType: (type: 'station' | 'shot' | 'line') => void;
@@ -603,8 +602,6 @@ export interface UIStore extends SectionsViewSlice {
   distanceGradientOrigin: StationRef | null;
   /** Latest per-station distance field from the backend (null until fetched). */
   distanceField: DistanceField | null;
-  /** Toggle the overlay; turning it off clears the origin + cached field. */
-  toggleDistanceGradient: () => void;
   setDistanceGradientOrigin: (ref: StationRef | null) => void;
   setDistanceField: (field: DistanceField | null) => void;
 
@@ -638,13 +635,8 @@ export interface UIStore extends SectionsViewSlice {
 
   // Issue-severity coloring overlay (#22). Runtime-only - like
   // showDistanceGradient it is NOT a DisplayToggleKey and is never persisted
-  // (off on every load; the Warnings-tab auto-switch drives it transiently).
+  // (off on every load).
   showIssueSeverity: boolean;
-  /** Toggle issue-severity coloring (mutually exclusive with depth/distance). */
-  toggleIssueSeverity: () => void;
-  /** Set issue-severity coloring explicitly (used by the Warnings-tab
-   *  auto-switch). Enabling turns off both gradients. */
-  setIssueSeverity: (on: boolean) => void;
   /** Select the active coloring mode (single-select over the three mutually-
    *  exclusive overlays). Authoritative: it writes the whole flag set from
    *  {@link colorModeFlags}, so it lands on the requested mode from ANY starting
@@ -701,17 +693,6 @@ export interface UIStore extends SectionsViewSlice {
    */
   dismissToastsByKey: (key: string) => void;
   /**
-   * Drop every toast immediately - no exit animation, no eviction bookkeeping.
-   *
-   * A TEST-HARNESS reset, and deliberately nothing else: no production code path
-   * calls it, and none should. The app dismisses toasts one at a time (the stack
-   * owns the dwell/fade clock and calls `removeToast`), so a bulk wipe would take
-   * a toast off screen mid-animation with its ToastStack timer still running.
-   * It stays because the toast tests - including `ToastStack.test.tsx`'s teardown
-   * - reset the stack through it between cases.
-   */
-  clearToast: () => void;
-  /**
    * Extra clearance (px) the toast stack keeps above its default `bottom-6`
    * anchor, keyed by the owner that requested it. A dialog with its own
    * bottom-anchored footer near the toast's corner (e.g. the DMP wizard's
@@ -731,12 +712,6 @@ export interface UIStore extends SectionsViewSlice {
   // Snap state
   snappedStation: StationRef | null;
   setSnappedStation: (ref: StationRef | null) => void;
-
-  // Drag state
-  isDragging: boolean;
-  dragStart: [number, number] | null;
-  dragCurrent: [number, number] | null;
-  setDragState: (isDragging: boolean, start?: [number, number], current?: [number, number]) => void;
 
   // Dialog state
   activeDialog: string | null;
@@ -1074,18 +1049,6 @@ export const PANEL_FIELDS = {
 } as const satisfies Record<PanelId, { open: string; mode: string; width: string }>;
 
 /**
- * The store/config field each SIZED panel's width persists through. The three
- * reveal panels reuse `PANEL_FIELDS`' own `width` so there is still one name per
- * panel; the wizard map column has no reveal state and so appears only here.
- */
-export const PANEL_WIDTH_FIELDS = {
-  sections: PANEL_FIELDS.sections.width,
-  detail: PANEL_FIELDS.detail.width,
-  'data-table': PANEL_FIELDS['data-table'].width,
-  'wizard-map': 'wizardMapPanelWidth',
-} as const satisfies Record<SizedPanelId, string>;
-
-/**
  * Does a modal own the screen right now - the single `activeDialog` slot, a
  * placement flow, or an independent top-layer overlay registered via
  * `useScreenOccupant`? The one predicate for "is it safe to open something
@@ -1262,16 +1225,6 @@ export const useUIStore = create<UIStore>((set) => ({
       return {
         multiSelection: [...state.multiSelection, selection],
         selection: selection,
-      };
-    }),
-  removeFromSelection: (selection) =>
-    set((state) => {
-      const newMulti = state.multiSelection.filter((s) => !selectionsEqual(s, selection));
-      const lastItem = newMulti[newMulti.length - 1];
-      const newSelection: Selection | null = lastItem !== undefined ? lastItem : null;
-      return {
-        multiSelection: newMulti,
-        selection: newSelection,
       };
     }),
   toggleSelection: (selection) =>
@@ -1693,63 +1646,8 @@ export const useUIStore = create<UIStore>((set) => ({
   showDistanceGradient: false,
   distanceGradientOrigin: null,
   distanceField: null,
-  toggleDistanceGradient: () => {
-    // No colour writer repaints the preview of an export being written.
-    if (exportRunning()) return;
-    // Every colour writer honours a Warnings-tab visit (see setColorMode).
-    const visit = useUIStore.getState();
-    if (isWarningsVisitActive(visit)) {
-      set(visitToggleColorPatch(visit, 'distance'));
-      return;
-    }
-    const on = !useUIStore.getState().showDistanceGradient;
-    // Distance and depth gradients are mutually exclusive - both paint the shots
-    // layer, so enabling one suppresses the other (#34, report of mixed
-    // depth-colored shots + distance-colored stations). We flip only depth's
-    // *runtime* flag, not its persisted setting, so distance acts as a transient
-    // overlay and the depth preference returns next session (distance is always
-    // off on load). Turning the overlay off clears the origin + cached field, so
-    // re-enabling starts fresh at the entrance (zero-datum) default.
-    // Gas reachability (#38) paints the same shots/stations layer - enabling a
-    // color overlay must also leave the gas sub-mode (no-op when gas is off). This
-    // closes the reverse hole: setColorMode exits gas, but this action is also
-    // reachable directly (e.g. a keyboard shortcut) without going through it.
-    if (on) useUIStore.getState().exitGasPlan();
-    set(
-      on
-        ? colorModeFlags('distance')
-        : { showDistanceGradient: false, distanceGradientOrigin: null, distanceField: null }
-    );
-  },
   // Issue-severity coloring (#22) - runtime-only, never persisted.
   showIssueSeverity: false,
-  toggleIssueSeverity: () => {
-    if (exportRunning()) return;
-    const visit = useUIStore.getState();
-    if (isWarningsVisitActive(visit)) {
-      set(visitToggleColorPatch(visit, 'issues'));
-      return;
-    }
-    const on = !useUIStore.getState().showIssueSeverity;
-    // Mutually exclusive with both gradients - all three paint the shots/stations
-    // layer. Flip depth's *runtime* flag only (don't persist), and clear the
-    // distance overlay's origin/field like toggleDistanceGradient does.
-    // Also leave the gas sub-mode (#38) - it owns the same layer paint.
-    if (on) useUIStore.getState().exitGasPlan();
-    set(on ? colorModeFlags('issues') : { showIssueSeverity: false });
-  },
-  setIssueSeverity: (on) => {
-    if (exportRunning()) return;
-    const visit = useUIStore.getState();
-    if (isWarningsVisitActive(visit)) {
-      if ((selectEffectiveColorMode(visit) === 'issues') !== on) set(visitToggleColorPatch(visit, 'issues'));
-      return;
-    }
-    if (useUIStore.getState().showIssueSeverity === on) return;
-    // Enabling issue-severity leaves the gas sub-mode (#38) - shared layer paint.
-    if (on) useUIStore.getState().exitGasPlan();
-    set(on ? colorModeFlags('issues') : { showIssueSeverity: false });
-  },
   setColorMode: (mode) => {
     if (exportRunning()) return;
     // Selecting any color overlay leaves the gas sub-mode - both own the shots
@@ -1768,11 +1666,9 @@ export const useUIStore = create<UIStore>((set) => ({
     }
     // This action is AUTHORITATIVE: it drives the three overlay flags straight
     // from the requested mode via colorModeFlags, whatever combination they were
-    // in. It used to delegate to the per-overlay actions behind `if (!flag)`
-    // guards, which silently no-op'd on an invalid combination - and an invalid
-    // combination was reachable, because depth is persisted and distance is not
-    // (see colorModeFlags). Depth on + distance on read as 'distance', picking
-    // Depth hit `if (!s.showDepthGradient)` = false, and the overlay was stuck.
+    // in. An invalid combination can occur, because depth is persisted and
+    // distance is not (see colorModeFlags); a guard on the flag being picked
+    // would then do nothing and leave the wrong overlay on.
     //
     // Depth's persistence semantics are unchanged (#34): the distance/issue
     // overlays suppress depth at RUNTIME only, leaving the saved preference to
@@ -2274,7 +2170,6 @@ export const useUIStore = create<UIStore>((set) => ({
         ? { toasts: s.toasts.map((t) => (t.key === key ? { ...t, leaving: true } : t)) }
         : s,
     ),
-  clearToast: () => set({ toasts: [] }),
   toastBottomOffsets: {},
   registerToastBottomOffset: (owner, px) =>
     set((s) => ({ toastBottomOffsets: { ...s.toastBottomOffsets, [owner]: px } })),
@@ -2293,17 +2188,6 @@ export const useUIStore = create<UIStore>((set) => ({
   // Snap state
   snappedStation: null,
   setSnappedStation: (snappedStation) => set({ snappedStation }),
-
-  // Drag state
-  isDragging: false,
-  dragStart: null,
-  dragCurrent: null,
-  setDragState: (isDragging, start, current) =>
-    set({
-      isDragging,
-      dragStart: start ?? null,
-      dragCurrent: current ?? null,
-    }),
 
   // Dialog state
   activeDialog: null,

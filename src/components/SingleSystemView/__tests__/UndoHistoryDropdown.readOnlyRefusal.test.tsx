@@ -41,7 +41,7 @@ const SAMPLE_ITEMS: UndoHistoryItem[] = [
 beforeEach(() => {
   vi.clearAllMocks();
   Element.prototype.scrollIntoView = vi.fn();
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
   useUIStore.setState({ activeDialog: null, dialogData: null } as never);
   useSpeleoStore.setState({ link: null, projectLinkKind: 'local', divergence: null } as never);
   useProjectStore.setState({

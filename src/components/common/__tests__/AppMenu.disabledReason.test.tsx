@@ -32,7 +32,7 @@ function openMenu(): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
 });
 
 describe('AppMenu rows disabled with a reason', () => {

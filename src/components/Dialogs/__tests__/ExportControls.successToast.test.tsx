@@ -46,7 +46,7 @@ const exportImage = vi.fn(async () => undefined);
 describe('ExportControls success toast', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
     useProjectStore.setState({
       project: { lines: [{ id: 1, name: 'Main', shots: [] }] },
       exportCsv,
@@ -55,7 +55,7 @@ describe('ExportControls success toast', () => {
     } as never);
   });
   afterEach(() => {
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
   });
 
   const exported = () => useUIStore.getState().toasts.filter((t) => t.key === TOAST_KEYS.EXPORT_SUCCEEDED);

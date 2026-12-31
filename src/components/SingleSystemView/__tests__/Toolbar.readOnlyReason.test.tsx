@@ -52,7 +52,7 @@ function renderToolbar(overrides: { canUndo?: boolean; canRedo?: boolean; placem
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubGlobal('ResizeObserver', NoopResizeObserver);
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
   useUIStore.setState({ appMode: 'survey', geometryMode: 'measured' } as never);
   useSpeleoStore.setState({ link: null, projectLinkKind: 'local', session: null } as never);
   useProjectStore.setState({ fileReadOnlyReason: null } as never);
