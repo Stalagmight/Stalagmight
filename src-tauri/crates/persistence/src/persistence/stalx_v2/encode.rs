@@ -126,6 +126,17 @@ pub fn encode_validated_with_layout(
     extras: &Extras,
     mode: Mode,
 ) -> Result<(Vec<u8>, EncodeReport, EncodedLayout), EncodeError> {
+    encode_validated_with_cap(validated, extras, mode, super::MAX_V2_FILE_BYTES as usize)
+}
+
+/// Like [`encode_validated_with_layout`], with a possibly tighter limit on
+/// local files. Pushes have their own history trimming and byte budget.
+pub fn encode_validated_with_cap(
+    validated: ValidatedProject<'_>,
+    extras: &Extras,
+    mode: Mode,
+    byte_cap: usize,
+) -> Result<(Vec<u8>, EncodeReport, EncodedLayout), EncodeError> {
     if let Some(reason) = &extras.read_only {
         return Err(EncodeError::ReadOnly(reason.clone()));
     }
@@ -221,6 +232,13 @@ pub fn encode_validated_with_layout(
     let history_end = out.len();
     out.extend_from_slice(END);
     report.size = out.len();
+    let cap = byte_cap.min(super::MAX_V2_FILE_BYTES as usize);
+    if matches!(mode, Mode::Normal | Mode::DetachedCopy) && report.size > cap {
+        return Err(EncodeError::TooLarge {
+            size: report.size,
+            cap,
+        });
+    }
     let layout = EncodedLayout {
         header_end,
         summary_value,

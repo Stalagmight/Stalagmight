@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     is_section_color, LineId, SectionId, StationId, MAX_DEPTH_REFERENCE_M, MAX_LINE_ID,
-    MAX_SECTION_ID, MAX_STATION_ID,
+    MAX_PEOPLE_PER_CREDIT, MAX_SECTION_ID, MAX_STATION_ID,
 };
 
 use super::{
@@ -203,6 +203,10 @@ pub enum Violation {
         line: LineId,
         index: usize,
         uuid: String,
+    },
+    TooManyCreditPeople {
+        line: LineId,
+        index: usize,
     },
     OversizedCreditPerson {
         line: LineId,
@@ -452,6 +456,10 @@ impl fmt::Display for Violation {
                 f,
                 "shot {index} of line {line} has uuid {uuid:?}, which is empty or longer than \
                  {MAX_SHOT_UUID_CHARS} characters"
+            ),
+            Self::TooManyCreditPeople { line, index } => write!(
+                f,
+                "shot {index} of line {line} credits more than {MAX_PEOPLE_PER_CREDIT} people"
             ),
             Self::OversizedCreditPerson { line, index } => write!(
                 f,
@@ -812,17 +820,23 @@ impl Project {
         for line in &self.lines {
             for (index, shot) in line.shots.iter().enumerate() {
                 if let Some(credit) = &shot.credit {
-                    if checked_credits.insert(std::sync::Arc::as_ptr(credit))
-                        && credit
+                    if checked_credits.insert(std::sync::Arc::as_ptr(credit)) {
+                        if credit.people_count() > MAX_PEOPLE_PER_CREDIT {
+                            out.push(Violation::TooManyCreditPeople {
+                                line: line.id,
+                                index,
+                            });
+                        } else if credit
                             .surveyors
                             .iter()
                             .chain(&credit.explorers)
                             .any(|p| !p.fits_credit_limits())
-                    {
-                        out.push(Violation::OversizedCreditPerson {
-                            line: line.id,
-                            index,
-                        });
+                        {
+                            out.push(Violation::OversizedCreditPerson {
+                                line: line.id,
+                                index,
+                            });
+                        }
                     }
                 }
                 if shot.uuid.is_empty() || shot.uuid.chars().count() > MAX_SHOT_UUID_CHARS {

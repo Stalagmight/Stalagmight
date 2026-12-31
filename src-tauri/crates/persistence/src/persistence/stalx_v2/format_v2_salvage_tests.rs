@@ -266,8 +266,25 @@ fn duplicate_line_respects_reserved_ids_and_exhaustion() {
     assert!(repairs.contains(&Repair::RenumberedLine { from: 4, to: 9 }));
     assert_eq!(fixed.counters.next_line_id, 10);
     let exhausted = crate::models::MAX_LINE_ID + 1;
-    let (fixed, repairs) = salvaged(&with_counter(exhausted));
+    let full = edit_line_header(&with_counter(exhausted), 2, |h| {
+        h.replacen(
+            r#"{"id":2,"#,
+            &format!(r#"{{"id":{},"#, crate::models::MAX_LINE_ID),
+            1,
+        )
+    });
+    let (fixed, repairs) = salvaged(&full);
     assert!(repairs.contains(&Repair::DroppedLine { id: 4 }));
     assert_eq!(fixed.counters.next_line_id, exhausted);
     assert_eq!(fixed.lines().len(), 4);
+}
+
+#[test]
+fn an_out_of_range_line_counter_cannot_force_a_duplicate_to_be_dropped() {
+    let text = base(7).replacen(r#""line":5"#, r#""line":999999"#, 1);
+    let duplicate = edit_line_header(&text, 1, |h| h.replacen(r#"{"id":1,"#, r#"{"id":0,"#, 1));
+    let (fixed, repairs) = salvaged(&duplicate);
+    assert!(repairs.contains(&Repair::RenumberedLine { from: 0, to: 5 }));
+    assert_eq!(fixed.lines().len(), 5);
+    assert_eq!(fixed.counters.next_line_id, 6);
 }

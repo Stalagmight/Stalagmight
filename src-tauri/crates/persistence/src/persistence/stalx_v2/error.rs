@@ -163,7 +163,7 @@ pub enum EncodeError {
     ReadOnly(ReadOnly),
     /// `requires` names a feature this build does not know.
     UnknownFeature { name: String },
-    /// A push does not fit its byte cap even without history.
+    /// The file exceeds its byte cap after applying the selected history policy.
     TooLarge { size: usize, cap: usize },
     /// The history cannot be cut at the watermark (unreadable or out-of-order
     /// entry times): a push refuses rather than ship inherited entries.
@@ -203,10 +203,9 @@ impl fmt::Display for EncodeError {
                 f,
                 "the project uses the feature {name:?}, which this version cannot save"
             ),
-            Self::TooLarge { size, cap } => write!(
-                f,
-                "the project is {size} bytes without its history, over the {cap}-byte limit"
-            ),
+            Self::TooLarge { size, cap } => {
+                write!(f, "the project is {size} bytes, over the {cap}-byte limit")
+            }
             Self::History { reason } => {
                 write!(f, "the undo history cannot be cut for the upload: {reason}")
             }

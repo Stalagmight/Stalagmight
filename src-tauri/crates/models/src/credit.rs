@@ -545,7 +545,10 @@ pub const MAX_PERSON_TEXT_CHARS: usize = 256;
 pub const MAX_PERSON_NAME_BYTES: usize = 512;
 pub const MAX_PERSON_EMAIL_BYTES: usize = 512;
 
-/// Most people one role of one shot can list.
+/// Combined limit for the two roles on a single shot.
+pub const MAX_PEOPLE_PER_CREDIT: usize = 512;
+
+/// Most people the editor can set or grow a role to.
 pub const MAX_PEOPLE_PER_ROLE: usize = 200;
 
 fn clamp_chars(text: &str, max_bytes: usize) -> &str {
@@ -723,8 +726,8 @@ impl CreditEdit {
     }
 
     /// The credit `before` becomes under this edit.
-    pub fn apply(&self, before: &SurveyCredit) -> SurveyCredit {
-        SurveyCredit {
+    pub fn apply(&self, before: &SurveyCredit) -> Result<SurveyCredit, String> {
+        let after = SurveyCredit {
             surveyors: edit_role(
                 &before.surveyors,
                 self.set_surveyors.as_deref(),
@@ -738,7 +741,13 @@ impl CreditEdit {
                 self.add_explorers.as_deref(),
             ),
             date: self.set_date.unwrap_or(before.date),
+        };
+        if after.people_count() > MAX_PEOPLE_PER_CREDIT {
+            return Err(format!(
+                "A shot can credit at most {MAX_PEOPLE_PER_CREDIT} surveyors and explorers combined"
+            ));
         }
+        Ok(after)
     }
 }
 
@@ -754,7 +763,7 @@ fn edit_role(
     }
     // Every incoming list is cut to what a role can hold BEFORE anything is
     // sanitized or deduplicated: an IPC payload is not otherwise bounded.
-    let base: Vec<Person> = match set {
+    let mut list: Vec<Person> = match set {
         Some(set) => set
             .iter()
             .take(MAX_PEOPLE_PER_ROLE)
@@ -768,22 +777,23 @@ fn edit_role(
         .take(MAX_PIECES_PER_ROLE)
         .map(Person::identity)
         .collect();
-    let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
-    let mut list: Vec<Person> = Vec::new();
-    let added = add
-        .unwrap_or_default()
-        .iter()
-        .take(MAX_PEOPLE_PER_ROLE)
-        .filter_map(Person::sanitized);
-    let kept = base
-        .into_iter()
-        .filter(|person| !removed.contains(&person.identity()));
-    for person in kept.chain(added) {
+    let mut seen = HashSet::new();
+    list.retain(|person| {
+        let key = person.identity();
+        if removed.contains(&key) {
+            return false;
+        }
+        let first = seen.insert(key);
+        set.is_none() || first
+    });
+    for person in add.unwrap_or_default().iter().take(MAX_PEOPLE_PER_ROLE) {
         if list.len() >= MAX_PEOPLE_PER_ROLE {
             break;
         }
-        if person.is_valid() && seen.insert(person.identity()) {
-            list.push(person);
+        if let Some(person) = person.sanitized() {
+            if seen.insert(person.identity()) {
+                list.push(person);
+            }
         }
     }
     list

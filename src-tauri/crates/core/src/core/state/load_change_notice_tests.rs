@@ -494,3 +494,20 @@ fn a_hostile_line_name_is_shown_bounded() {
     assert!(!view.changes[0].contains('\u{202e}'));
     assert!(view.changes[0].len() < 1000, "{}", view.changes[0].len());
 }
+
+#[test]
+fn shortened_credit_text_alone_raises_a_conversion_notice() {
+    for n in [1, 2] {
+        let report = MigrationReport {
+            credit_fields_truncated: n,
+            ..Default::default()
+        };
+        let notice = ConversionNotice::of_migration(&report, &MigratedExtras::default()).unwrap();
+        let changes = notice.view(false).changes;
+        assert_eq!(changes.len(), 1);
+        assert!(changes[0].starts_with(&format!("{n} name")));
+        assert!(changes[0].contains("survey credits"));
+        assert!(changes[0].contains("shortened"));
+        assert_eq!(notice.counts(), changes);
+    }
+}

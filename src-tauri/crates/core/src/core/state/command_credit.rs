@@ -5,7 +5,7 @@
 //! settle. The undo record is the pipeline's generic changeset, which interns
 //! each distinct credit once and keys every shot by its uuid.
 
-use std::collections::HashMap;
+use std::collections::{hash_map::Entry, HashMap};
 use std::sync::Arc;
 
 use super::commands::{Applied, Record};
@@ -74,19 +74,16 @@ enum Outcome {
     Store(Option<Arc<SurveyCredit>>),
 }
 
-/// Apply `edit` to the credit of every shot in `targets` (0.6.0's
-/// `edit_shot_credit`: `CreditEdit::apply` per shot, stored in its storable
-/// form). Shots that held equal credits before share one allocation after,
-/// as an import's do. Returns the lines touched, in order, and how many shots
-/// changed.
+/// Compute each shared team's result once. Check every team before changing
+/// any shots, so a refusal leaves the whole selection untouched.
 fn edit_credits(
     project: &mut Project,
     targets: &[(LineId, usize)],
     edit: &CreditEdit,
-) -> (Vec<LineId>, usize) {
+) -> Result<(Vec<LineId>, usize), String> {
     let mut lines: Vec<LineId> = Vec::new();
     if targets.is_empty() {
-        return (lines, 0);
+        return Ok((lines, 0));
     }
     for &(line_id, _) in targets {
         if !lines.contains(&line_id) {
@@ -100,36 +97,36 @@ fn edit_credits(
         .filter_map(|&id| project.line_position(id).map(|at| (id, at)))
         .collect();
     let empty = SurveyCredit::default();
-    let mut memo: Option<(SurveyCredit, Outcome)> = None;
-    let mut changed = 0usize;
+    let mut memo: HashMap<Option<*const SurveyCredit>, Outcome> = HashMap::new();
+    let mut changes = Vec::new();
     for &(line_id, index) in targets {
         let Some(&at) = positions.get(&line_id) else {
             continue;
         };
-        let before = {
-            let Some(shot) = project.lines().get(at).and_then(|l| l.shots.get(index)) else {
-                continue;
-            };
-            shot.credit.as_deref().unwrap_or(&empty)
+        let Some(shot) = project.lines().get(at).and_then(|l| l.shots.get(index)) else {
+            continue;
         };
-        let reuse = memo.as_ref().is_some_and(|(seen, _)| seen == before);
-        if !reuse {
-            let after = edit.apply(before);
-            let outcome = if after == *before {
-                Outcome::Unchanged
-            } else {
-                // The edit sanitizes new people. Reprocessing both roles would
-                // truncate an untouched team loaded from a file.
-                Outcome::Store(after.stored().map(Arc::new))
-            };
-            memo = Some((before.clone(), outcome));
-        }
-        if let Some((_, Outcome::Store(stored))) = &memo {
-            project.edit_shot_credit_at(at, index, stored.clone());
-            changed += 1;
+        let outcome = match memo.entry(shot.credit.as_ref().map(Arc::as_ptr)) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let before = shot.credit.as_deref().unwrap_or(&empty);
+                let after = edit.apply(before)?;
+                entry.insert(if after == *before {
+                    Outcome::Unchanged
+                } else {
+                    Outcome::Store(after.stored().map(Arc::new))
+                })
+            }
+        };
+        if let Outcome::Store(stored) = outcome {
+            changes.push((at, index, stored.clone()));
         }
     }
-    (lines, changed)
+    let changed = changes.len();
+    for (at, index, credit) in changes {
+        project.edit_shot_credit_at(at, index, credit);
+    }
+    Ok((lines, changed))
 }
 
 /// The execute pipeline's mutation for the credit family (`commands.rs`
@@ -144,7 +141,7 @@ pub(super) fn apply(
     match cmd {
         Command::EditShotCredit { targets, edit } => {
             let resolved = resolve_targets(project, targets)?;
-            let (lines, changed) = edit_credits(project, &resolved, edit);
+            let (lines, changed) = edit_credits(project, &resolved, edit)?;
             tracing::debug!(
                 shots = resolved.len(),
                 changed,

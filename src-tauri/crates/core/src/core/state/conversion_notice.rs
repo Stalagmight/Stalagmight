@@ -158,6 +158,7 @@ pub(crate) struct ConversionNotice {
     /// Slots with no finite migrated position.
     pub(crate) unplaced: usize,
     pub(crate) unexplained: usize,
+    credit_fields_truncated: usize,
     /// What the 0.6.0 load changed before the conversion (survey content:
     /// shown, never logged).
     pub(crate) load: LoadChanges,
@@ -447,10 +448,11 @@ impl ConversionNotice {
         let (load, changes) = (&migrated.load_changes, &migrated.changes);
         Self::of(&report.verification)
             .or_else(|| {
-                (!load.is_empty() || !changes.is_empty())
+                (!load.is_empty() || !changes.is_empty() || report.credit_fields_truncated > 0)
                     .then(|| Self::nothing(ConversionSource::OldFormat))
             })
             .map(|notice| Self {
+                credit_fields_truncated: report.credit_fields_truncated,
                 load: load.clone(),
                 changes: changes.clone(),
                 ..notice
@@ -487,6 +489,7 @@ impl ConversionNotice {
             max_depth_change_m: 0.0,
             unplaced: 0,
             unexplained: 0,
+            credit_fields_truncated: 0,
             load: LoadChanges::default(),
             changes: IdentityChanges::default(),
             original: ConversionOriginal::LocalFile,
@@ -526,6 +529,7 @@ impl ConversionNotice {
     /// what the user then sees. The banner's order; never empty.
     pub(crate) fn counts(&self) -> Vec<String> {
         let mut out = self.load_counts();
+        out.extend(self.credit_clause());
         out.extend(self.geometry_clauses());
         out.extend(self.identity_counts());
         if out.is_empty() {
@@ -572,6 +576,16 @@ impl ConversionNotice {
             )),
         }
         out
+    }
+
+    fn credit_clause(&self) -> Option<String> {
+        (self.credit_fields_truncated > 0).then(|| {
+            count(
+                self.credit_fields_truncated,
+                "name or email address in survey credits was shortened to fit the file format",
+                "names or email addresses in survey credits were shortened to fit the file format",
+            )
+        })
     }
 
     /// The moves, depth changes and stations not placed, one clause each.
@@ -644,6 +658,7 @@ impl ConversionNotice {
         } else {
             load
         };
+        changes.extend(self.credit_clause());
         changes.extend(self.geometry_clauses());
         let entries = identity_entries(&self.changes);
         if entries.len() > names_left {

@@ -1307,3 +1307,21 @@ fn credit_text_is_bounded_in_bytes_on_either_role() {
         );
     }
 }
+
+#[test]
+fn the_credit_limit_counts_both_roles() {
+    expect_violation(
+        |p| {
+            let team = crate::SurveyCredit {
+                surveyors: vec![
+                    crate::Person::named("Diver").unwrap();
+                    crate::MAX_PEOPLE_PER_CREDIT
+                ],
+                explorers: vec![crate::Person::named("Explorer").unwrap()],
+                date: None,
+            };
+            p.line_mut(0).unwrap().shots[1].credit = Some(std::sync::Arc::new(team));
+        },
+        &Violation::TooManyCreditPeople { line: 0, index: 1 },
+    );
+}

@@ -826,3 +826,19 @@ fn records_naming_one_line(records: u64) -> String {
     );
     t
 }
+
+#[test]
+fn local_encodes_include_the_entire_file_in_the_byte_limit() {
+    let (project, extras) = generate(4, SMALL);
+    let validated = super::ValidatedProject::validate(&project).unwrap();
+    for mode in [Mode::Normal, Mode::DetachedCopy] {
+        let bytes = encode(&project, &extras, mode).unwrap();
+        let size = bytes.len();
+        let at_limit = super::encode_validated_with_cap(validated, &extras, mode, size).unwrap();
+        assert_eq!(at_limit.0, bytes);
+        assert!(matches!(
+            super::encode_validated_with_cap(validated, &extras, mode, size - 1),
+            Err(EncodeError::TooLarge { size: actual, cap }) if actual == size && cap == size - 1
+        ));
+    }
+}

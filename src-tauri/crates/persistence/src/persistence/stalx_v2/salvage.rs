@@ -428,6 +428,7 @@ fn stage(v: &Violation) -> u8 {
         | Violation::NonFinite { .. }
         | Violation::OutOfBounds { .. }
         | Violation::TooManyShots { .. }
+        | Violation::TooManyCreditPeople { .. }
         | Violation::OversizedCreditPerson { .. }
         | Violation::InvalidProjectId { .. }
         | Violation::InvalidSectionColor { .. } => 4,
@@ -460,9 +461,9 @@ impl Pass {
                 .iter()
                 .filter(|l| l.id <= MAX_LINE_ID)
                 .map(|l| l.id.saturating_add(1))
+                .chain((p.counters.next_line_id <= MAX_LINE_ID).then_some(p.counters.next_line_id))
                 .max()
-                .unwrap_or(0)
-                .max(p.counters.next_line_id),
+                .unwrap_or(0),
             archived: p
                 .stations
                 .values()
@@ -834,7 +835,9 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
             Violation::NonFinite { .. } => {}
             // A distance or coordinate past its bound is not guessed at:
             // such a file stays refused.
-            Violation::OutOfBounds { .. } | Violation::OversizedCreditPerson { .. } => {}
+            Violation::OutOfBounds { .. }
+            | Violation::TooManyCreditPeople { .. }
+            | Violation::OversizedCreditPerson { .. } => {}
             Violation::InvalidProjectId { .. } => {
                 p.id = None;
                 repairs.push(Repair::ClearedProjectId);

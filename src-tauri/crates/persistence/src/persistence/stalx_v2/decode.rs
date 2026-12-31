@@ -448,7 +448,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         let text = raw.get();
                         let found: u64 = match serde_json::from_str(text) {
                             Ok(v) => v,
-                            Err(e) => return Err(st.ctx.fail(simple(e, "solver", text))),
+                            Err(e) => return Err(st.bad_format("the solver member", e.to_string())),
                         };
                         if found > MAX_INTEGER {
                             return Err(st.bad_format(

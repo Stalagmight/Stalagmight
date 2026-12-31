@@ -396,6 +396,56 @@ fn a_datum_less_first_source_stays_put_and_the_next_datum_frames_the_merge() {
 // ===========================================================================
 
 #[test]
+fn add_and_merge_refuse_a_legacy_datum_dropped_for_invalid_gps() {
+    use super::legacy_fixture_kit::{old, slot, write_legacy_file, Legacy};
+
+    let temp = TempDir::new().unwrap();
+    let path = temp.path().join("polar.stalx");
+    let mut legacy = Legacy::new("Polar".into(), None);
+    let id = legacy
+        .add_line(old::LineData {
+            name: Some("Survey".into()),
+            shots: vec![old::ShotData {
+                length: 1.0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .id;
+    legacy
+        .set_zero_datum(
+            slot(id, 0),
+            old::GpsCoordinates::new(20.0, -87.0, 0.0).unwrap(),
+        )
+        .unwrap();
+    write_legacy_file(&path, &legacy);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(
+        db.execute("UPDATE zero_datums SET latitude = 95", [])
+            .unwrap(),
+        1
+    );
+    drop(db);
+    let original = std::fs::read(&path).unwrap();
+
+    let (state, _) = open_target(temp.path(), true);
+    let before = snapshot(&state);
+    let output = temp.path().join("merged.stalx");
+    let other = write_v2(temp.path(), "other.stalx", &source_charlie());
+    for result in [
+        add(&state, &path),
+        merge(vec![other, path.clone()], &output, false),
+    ] {
+        assert!(!result.success);
+        let error = result.error.unwrap();
+        assert!(error.contains("invalid GPS coordinates"), "{error}");
+    }
+    assert_unchanged(&state, &before, "invalid legacy GPS");
+    assert!(!output.exists());
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn merge_refuses_an_untrustworthy_source_and_writes_nothing() {
     let temp = TempDir::new().unwrap();
     let polar = georeferenced("P", "p", 20.5);

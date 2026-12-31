@@ -563,7 +563,7 @@ fn credit_edit_sets_then_removes_then_adds() {
     };
     assert_eq!(edit.kind(), CreditEditKind::Surveyors);
     assert_eq!(edit.label(), "Edit surveyors");
-    let after = edit.apply(&before);
+    let after = edit.apply(&before).unwrap();
     assert_eq!(names(&after.surveyors), ["B", "C"]);
     assert_eq!(after.explorers, before.explorers);
     assert_eq!(after.date, before.date);
@@ -576,13 +576,13 @@ fn credit_edit_sets_then_removes_then_adds() {
         ..Default::default()
     };
     assert_eq!(edit.kind(), CreditEditKind::Mixed);
-    let after = edit.apply(&before);
+    let after = edit.apply(&before).unwrap();
     assert_eq!(names(&after.explorers), ["Y"]);
     assert_eq!(after.date, None);
     assert_eq!(names(&after.surveyors), ["A", "B"]);
 
     assert_eq!(CreditEdit::default().kind(), CreditEditKind::Nothing);
-    assert_eq!(CreditEdit::default().apply(&before), before);
+    assert_eq!(CreditEdit::default().apply(&before).unwrap(), before);
 }
 
 #[test]
@@ -603,7 +603,7 @@ fn credit_edit_sanitizes_and_bounds_what_it_stores() {
         ),
         ..Default::default()
     };
-    let after = edit.apply(&SurveyCredit::default());
+    let after = edit.apply(&SurveyCredit::default()).unwrap();
     // The first MAX entries are all that count, the blank one among them.
     assert_eq!(after.surveyors.len(), MAX_PEOPLE_PER_ROLE - 1);
     assert_eq!(
@@ -706,7 +706,7 @@ fn an_edit_takes_the_first_max_entries_before_deduplicating() {
         add_explorers: Some(set),
         ..Default::default()
     };
-    let after = edit.apply(&SurveyCredit::default());
+    let after = edit.apply(&SurveyCredit::default()).unwrap();
     assert_eq!(names(&after.surveyors), ["A"]);
     assert_eq!(names(&after.explorers), ["A"]);
 
@@ -722,7 +722,7 @@ fn an_edit_takes_the_first_max_entries_before_deduplicating() {
         ..Default::default()
     };
     let started = std::time::Instant::now();
-    let after = edit.apply(&SurveyCredit::default());
+    let after = edit.apply(&SurveyCredit::default()).unwrap();
     assert!(
         started.elapsed() < std::time::Duration::from_millis(500),
         "took {:?}",

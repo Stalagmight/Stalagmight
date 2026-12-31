@@ -66,6 +66,9 @@ pub(crate) struct Opened {
     /// The history the file holds (version 2), loaded into the stacks at
     /// commit; empty for a migrated file.
     pub(crate) history: History,
+    /// An open can recover a legacy survey without these datums. A source
+    /// for Add or Merge must be complete.
+    pub(super) datums_dropped_invalid: usize,
     /// Why the history was dropped before the commit (a legacy file's).
     pub(crate) history_dropped: Option<HistoryDropped>,
     /// Shots a legacy file stored with a kind 0.6.0 could not read (#27),
@@ -358,6 +361,7 @@ impl AppState {
                     file,
                     history,
                     history_dropped,
+                    datums_dropped_invalid: 0,
                     unrecognised_shot_kinds: Vec::new(),
                     replacing: None,
                 })
@@ -397,6 +401,7 @@ impl AppState {
                     history_dropped: migrated
                         .had_history
                         .then_some(HistoryDropped::EarlierVersion),
+                    datums_dropped_invalid: report.datums_dropped_invalid,
                     unrecognised_shot_kinds,
                     replacing: None,
                 })
@@ -495,6 +500,7 @@ impl AppState {
             mut file,
             history,
             history_dropped,
+            datums_dropped_invalid: _,
             unrecognised_shot_kinds: _,
             replacing: _,
         } = opened;

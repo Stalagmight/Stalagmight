@@ -475,7 +475,7 @@ fn edit_credit(p: &mut Project, targets: &[(LineId, usize)], edit: &CreditEdit) 
     for &(line_id, index) in targets {
         let shot = &mut p.line_mut(line_id).unwrap().shots[index];
         let before = shot.credit.as_deref().cloned().unwrap_or_default();
-        let after = edit.apply(&before);
+        let after = edit.apply(&before).unwrap();
         if after != before {
             shot.credit = Some(Arc::new(after));
         }

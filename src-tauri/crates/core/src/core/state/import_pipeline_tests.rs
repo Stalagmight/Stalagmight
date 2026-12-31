@@ -868,7 +868,8 @@ fn a_line_with_mixed_per_shot_credit_round_trips_through_ariane_as_one_line() {
             set_date: Some(day.parse().ok()),
             ..crate::models::CreditEdit::default()
         }
-        .apply(&credit);
+        .apply(&credit)
+        .unwrap();
         shot.credit = credit.into_storable().stored().map(std::sync::Arc::new);
     }
     let credits = |project: &Project| -> Vec<Vec<SurveyCredit>> {

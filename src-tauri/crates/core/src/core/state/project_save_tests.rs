@@ -1070,3 +1070,47 @@ fn write_legacy_merge(path: &Path, drift: bool, same_name: bool) {
             .unwrap();
     }
 }
+
+#[test]
+fn minting_an_id_cannot_replace_a_file_at_the_read_limit() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("idless.stalx");
+    let mut project = survey("At the limit");
+    project.id = None;
+    let extras = Extras {
+        generator: super::project_io::generator(),
+        ..Default::default()
+    };
+    let original = stalx_v2::encode(&project, &extras, Mode::Normal).unwrap();
+    let cap = original.len();
+    let options = stalx_v2::DecodeOptions {
+        max_file_bytes: cap as u64,
+        ..Default::default()
+    };
+    assert!(stalx_v2::decode(&original, &options)
+        .unwrap()
+        .project
+        .id
+        .is_none());
+    std::fs::write(&path, &original).unwrap();
+    let state = AppState::new().unwrap();
+    assert!(state.open_project(path.clone()).success);
+    let refused = state.save_with_byte_cap(cap);
+    assert!(!refused.success);
+    assert!(refused
+        .error
+        .unwrap()
+        .contains(&format!("{cap}-byte limit")));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(state.get_project_state().unwrap().id.is_none());
+    assert!(state.save_project(None).success);
+    let saved = std::fs::read(&path).unwrap();
+    assert!(saved.len() > cap);
+    assert!(
+        stalx_v2::decode(&saved, &stalx_v2::DecodeOptions::default())
+            .unwrap()
+            .project
+            .id
+            .is_some()
+    );
+}

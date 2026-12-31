@@ -664,9 +664,12 @@ fn credit_changes(
     edit: &crate::models::CreditEdit,
 ) -> usize {
     let empty = SurveyCredit::default();
-    let changes = |credit: Option<&SurveyCredit>| {
+    let mut memo = HashMap::new();
+    let mut changes = |credit: Option<&SurveyCredit>| {
         let before = credit.unwrap_or(&empty);
-        edit.apply(before) != *before
+        *memo
+            .entry(std::ptr::from_ref(before))
+            .or_insert_with(|| edit.apply(before).is_ok_and(|after| after != *before))
     };
     match targets {
         CreditTargets::Line { line_id } => project.line(*line_id).map_or(0, |line| {

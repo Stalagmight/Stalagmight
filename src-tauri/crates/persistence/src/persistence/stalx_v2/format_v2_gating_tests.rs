@@ -421,6 +421,18 @@ fn too_many_history_entries_drop_the_history_not_the_file() {
 #[test]
 fn unknown_features_cannot_relax_top_level_format_rules() {
     let base = small_text(2).replace(REQUIRES, r#""requires":["future"]"#);
+    let overflow = r#""solver":18446744073709551616"#;
+    let requires = r#""requires":["future"]"#;
+    let fields = base.replace(r#""solver":1,"#, "");
+    for pair in [
+        format!("{requires},{overflow}"),
+        format!("{overflow},{requires}"),
+    ] {
+        let text = fields.replace(requires, &pair);
+        assert!(
+            matches!(open(&text), Err(DecodeError::BadValue { at, .. }) if at == "the solver member")
+        );
+    }
     let no_generator = base
         .lines()
         .filter(|line| !line.starts_with("\"generator\":"))

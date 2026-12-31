@@ -268,6 +268,7 @@ impl PreparedDownload {
             file,
             history,
             history_dropped,
+            datums_dropped_invalid: 0,
             unrecognised_shot_kinds: Vec::new(),
             replacing: None,
         }

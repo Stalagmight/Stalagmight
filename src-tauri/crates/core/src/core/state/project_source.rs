@@ -14,9 +14,8 @@
 //! Around it, only what a source needs: the refusals that must come before
 //! the file is opened (not a regular file, too large), a source that would
 //! open read-only (made with a newer Stalagmight: copying it would drop what
-//! this build does not understand), and datum GPS out of range (the model
-//! checks only that numbers are finite). The source's undo history is never
-//! used.
+//! this build does not understand), and datum GPS out of range, including
+//! any removed during migration. The source's undo history is never used.
 
 use std::path::Path;
 
@@ -76,6 +75,11 @@ impl AppState {
             return Err(format!(
                 "'{label}' was made with a newer Stalagmight, so it cannot be {verb} \
                  without losing what this version does not understand. No changes were made."
+            ));
+        }
+        if opened.datums_dropped_invalid > 0 {
+            return Err(format!(
+                "'{label}' was not {verb} because a zero datum has invalid GPS coordinates. No changes were made."
             ));
         }
         refuse_invalid_gps(&opened.project, label, verb)?;

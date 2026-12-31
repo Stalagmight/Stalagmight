@@ -822,41 +822,124 @@ fn a_shotless_line_keeps_its_surveyor_until_its_first_shot_takes_it() {
     assert_eq!(legacy(&state), (None, None));
 }
 
-#[test]
-fn date_only_edit_preserves_a_large_role_through_save_and_reopen() {
+fn open_teams(path: &std::path::Path, sizes: &[usize]) -> (AppState, LineId) {
     use crate::persistence::stalx_v2::{encode, Extras, Mode};
 
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("team.stalx");
     let state = state_with_project();
-    let line_id = create_line(&state, None, vec![shot(1.0)]);
+    let line_id = create_line(&state, None, vec![shot(1.0); sizes.len()]);
     let mut p = project(&state);
-    let team = (0..201)
-        .map(|i| person(&format!("Diver {i}")))
-        .collect::<Vec<_>>();
-    p.lines_mut()[0].shots[0].credit = Some(Arc::new(SurveyCredit {
-        surveyors: team.clone(),
-        ..Default::default()
-    }));
-    std::fs::write(&path, encode(&p, &Extras::default(), Mode::Normal).unwrap()).unwrap();
+    for (shot, size) in p.lines_mut()[0].shots.iter_mut().zip(sizes) {
+        shot.credit = Some(Arc::new(SurveyCredit {
+            surveyors: (0..*size).map(|i| person(&format!("Diver {i}"))).collect(),
+            ..Default::default()
+        }));
+    }
+    std::fs::write(path, encode(&p, &Extras::default(), Mode::Normal).unwrap()).unwrap();
     assert!(
         state
-            .execute(Command::OpenProject { path: path.clone() })
+            .execute(Command::OpenProject {
+                path: path.to_owned()
+            })
             .success
     );
-    let result = state.execute(Command::EditShotCredit {
-        targets: CreditTargets::Line { line_id },
-        edit: CreditEdit {
+    (state, line_id)
+}
+
+#[test]
+fn large_role_edits_preserve_existing_members_through_save_and_reopen() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("team.stalx");
+    let (state, line_id) = open_teams(&path, &[202]);
+    let mut expected = credits(&state, line_id);
+    let removed = expected[0].surveyors.remove(1);
+    expected[0].date = day(7);
+    for edit in [
+        CreditEdit {
             set_date: Some(day(7)),
             ..Default::default()
         },
-    });
-    assert!(result.success, "{:?}", result.error);
+        CreditEdit {
+            remove_surveyors: Some(vec![removed]),
+            ..Default::default()
+        },
+    ] {
+        let result = state.execute(Command::EditShotCredit {
+            targets: CreditTargets::Line { line_id },
+            edit,
+        });
+        assert!(result.success, "{:?}", result.error);
+    }
+    assert_eq!(credits(&state, line_id), expected);
     assert!(state.execute(Command::SaveProject { path: None }).success);
     assert!(state.execute(Command::OpenProject { path }).success);
-    let saved = credits(&state, line_id);
-    assert_eq!(saved[0].date, day(7));
-    assert_eq!(saved[0].surveyors, team);
+    assert_eq!(credits(&state, line_id), expected);
+}
+
+#[test]
+fn the_combined_credit_limit_refuses_the_whole_selection_before_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("team.stalx");
+    let (state, line_id) = open_teams(&path, &[511, 512]);
+    let mut expected = credits(&state, line_id);
+    let edit = CreditEdit {
+        add_explorers: Some(vec![person("Explorer")]),
+        ..Default::default()
+    };
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: edit.clone(),
+    });
+    assert!(!result.success);
+    assert!(result.error.unwrap().contains("512"));
+    assert_eq!(credits(&state, line_id), expected);
+    assert_eq!(undo_len(&state), 0);
+    assert!(!state.has_unsaved_changes());
+
+    let id = shot_ids(&state, line_id)[0];
+    assert!(edit_shots(&state, vec![(line_id, id)], edit).success);
+    expected[0].explorers.push(person("Explorer"));
+    assert!(state.execute(Command::SaveProject { path: None }).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    assert_eq!(credits(&state, line_id), expected);
+}
+
+#[test]
+fn alternating_large_teams_share_each_date_edit_result() {
+    use crate::models::survey::{LineMeta, StartAt};
+
+    let mut p = Project::new("Alternating", None);
+    let line_id = p
+        .add_line(LineMeta::default(), StartAt::New, vec![shot(1.0); 90_000])
+        .unwrap();
+    let teams = ["A", "B"].map(|name| {
+        Arc::new(SurveyCredit {
+            surveyors: (0..512).map(|i| person(&format!("{name} {i}"))).collect(),
+            ..Default::default()
+        })
+    });
+    for (shot, team) in p.lines_mut()[0].shots.iter_mut().zip(teams.iter().cycle()) {
+        shot.credit = Some(Arc::clone(team));
+    }
+
+    let cmd = Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            set_date: Some(day(8)),
+            ..Default::default()
+        },
+    };
+    super::command_credit::apply(&mut p, &mut Record::default(), &cmd).unwrap();
+    let shots = &p.line(line_id).unwrap().shots;
+    assert!(!Arc::ptr_eq(
+        shots[0].credit.as_ref().unwrap(),
+        shots[1].credit.as_ref().unwrap()
+    ));
+    for (i, shot) in shots.iter().enumerate() {
+        let team = shot.credit.as_ref().unwrap();
+        assert_eq!(team.date, day(8));
+        assert_eq!(team.surveyors[0], teams[i % 2].surveyors[0]);
+        assert!(Arc::ptr_eq(team, shots[i % 2].credit.as_ref().unwrap()));
+    }
 }
 
 #[test]

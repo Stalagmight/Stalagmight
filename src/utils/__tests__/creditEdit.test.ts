@@ -57,6 +57,25 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
     expect(applyCreditEdit(before, { set_date: '2026-03-02' })).toEqual({ ...before, date: '2026-03-02' });
   });
 
+  it('keeps all 201 remaining members of a large role after a removal', () => {
+    const team = Array.from({ length: 202 }, (_, i) => `P${i}`);
+    const after = applyCreditEdit(credit(team), { remove_surveyors: [{ name: 'P0' }] });
+    expect(after).toEqual(credit(team.slice(1)));
+  });
+
+  it('counts both roles and refuses the entire preview when any shot would exceed 512', () => {
+    const team = Array.from({ length: 512 }, (_, i) => `P${i}`);
+    const full = credit(team);
+    const smaller = credit(team.slice(1));
+    const edit = { add_explorers: [{ name: 'Explorer' }] };
+    expect(applyCreditEdit(smaller, edit)).toEqual(credit(team.slice(1), ['Explorer']));
+    expect(applyCreditEdit(full, edit)).toEqual(full);
+    expect(previewCreditEdit([smaller, full], edit)).toEqual({
+      aggregate: aggregateCredits([smaller, full]),
+      changed: false,
+    });
+  });
+
   it('sets, clears or keeps the date', () => {
     const base = credit(['Ann'], [], '2026-03-02');
     expect(applyCreditEdit(base, { set_date: '2026-04-01' }).date).toBe('2026-04-01');

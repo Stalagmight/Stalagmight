@@ -19,6 +19,8 @@ const MAX_PERSON_TEXT_BYTES = 512;
 const encoder = new TextEncoder();
 const personBuffer = new Uint8Array(MAX_PERSON_TEXT_BYTES);
 const MAX_PEOPLE_PER_ROLE = 200;
+const MAX_PIECES_PER_ROLE = MAX_PEOPLE_PER_ROLE * 16;
+const MAX_PEOPLE_PER_CREDIT = 512;
 
 /** People added to / removed from every shot, per role, and the date to set (`undefined` = untouched). */
 export interface PendingCredit {
@@ -103,15 +105,15 @@ function editRole(
 ): Person[] {
   if (!set && !remove && !add) return [...current];
   let list: Person[] = set
-    ? dedupePeople(set.map(sanitizePerson).filter((p): p is Person => p !== null))
+    ? dedupePeople(set.slice(0, MAX_PEOPLE_PER_ROLE).map(sanitizePerson).filter((p): p is Person => p !== null))
     : [...current];
   if (remove && remove.length > 0) {
-    const gone = new Set(remove.map(personKey));
+    const gone = new Set(remove.slice(0, MAX_PIECES_PER_ROLE).map(personKey));
     list = list.filter((p) => !gone.has(personKey(p)));
   }
   if (add) {
     const have = new Set(list.map(personKey));
-    for (const raw of add) {
+    for (const raw of add.slice(0, MAX_PEOPLE_PER_ROLE)) {
       if (list.length >= MAX_PEOPLE_PER_ROLE) break;
       const person = sanitizePerson(raw);
       if (!person || have.has(personKey(person))) continue;
@@ -119,16 +121,19 @@ function editRole(
       list.push(person);
     }
   }
-  return list.slice(0, MAX_PEOPLE_PER_ROLE);
+  return list;
 }
 
-/** The backend's `CreditEdit::apply`: per role set, then remove, then add; then the date. */
+function tryCreditEdit(before: SurveyCredit, edit: CreditEdit): SurveyCredit | null {
+  const surveyors = editRole(before.surveyors, edit.set_surveyors, edit.remove_surveyors, edit.add_surveyors);
+  const explorers = editRole(before.explorers, edit.set_explorers, edit.remove_explorers, edit.add_explorers);
+  if (surveyors.length + explorers.length > MAX_PEOPLE_PER_CREDIT) return null;
+  return { surveyors, explorers, date: edit.set_date !== undefined ? edit.set_date : before.date };
+}
+
+/** A refused edit leaves the credit unchanged. */
 export function applyCreditEdit(before: SurveyCredit, edit: CreditEdit): SurveyCredit {
-  return {
-    surveyors: editRole(before.surveyors, edit.set_surveyors, edit.remove_surveyors, edit.add_surveyors),
-    explorers: editRole(before.explorers, edit.set_explorers, edit.remove_explorers, edit.add_explorers),
-    date: edit.set_date !== undefined ? edit.set_date : before.date,
-  };
+  return tryCreditEdit(before, edit) ?? before;
 }
 
 function samePeopleList(a: readonly Person[], b: readonly Person[]): boolean {
@@ -209,10 +214,12 @@ export function previewCreditEdit(
   const base = credits.map((c) => c ?? EMPTY_CREDIT);
   if (isEditEmpty(edit)) return { aggregate: aggregateCredits(base), changed: false };
   let changed = false;
-  const after = base.map((credit) => {
-    const next = applyCreditEdit(credit, edit);
+  const after: SurveyCredit[] = [];
+  for (const credit of base) {
+    const next = tryCreditEdit(credit, edit);
+    if (!next) return { aggregate: aggregateCredits(base), changed: false };
     if (!changed && creditsDiffer(next, credit)) changed = true;
-    return next;
-  });
+    after.push(next);
+  }
   return { aggregate: aggregateCredits(after), changed };
 }

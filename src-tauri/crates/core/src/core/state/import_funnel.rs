@@ -340,7 +340,7 @@ impl LineBuilder {
         unplaceable: Unplaceable,
     ) -> Result<BuiltLine, LineError> {
         let id = self.next_line_id;
-        let mut shots = prepared_shots(config);
+        let mut shots = prepared_shots(config).map_err(LineError::Create)?;
         check_new_line(id, config.name.as_deref(), &shots).map_err(LineError::Create)?;
         let warnings = validation_warnings(project, config.name.as_deref(), &shots);
         let n = shots.len();
@@ -684,7 +684,7 @@ impl LineBuilder {
 /// The config's shots as the line holds them: reversed when the config says
 /// so (left and right are never swapped on import), and with the dialog's
 /// credit overrides applied (shots sharing one credit share the result).
-fn prepared_shots(config: &ImportLineConfig) -> Vec<ShotData> {
+fn prepared_shots(config: &ImportLineConfig) -> Result<Vec<ShotData>, String> {
     let mut shots = config.shots.clone();
     if config.reverse {
         reverse_shots(&mut shots, false);
@@ -699,17 +699,17 @@ fn prepared_shots(config: &ImportLineConfig) -> Vec<ShotData> {
         let mut applied: HashMap<*const SurveyCredit, Option<Arc<SurveyCredit>>> = HashMap::new();
         for shot in &mut shots {
             let key = shot.credit.as_ref().map_or(std::ptr::null(), Arc::as_ptr);
-            let next = applied
-                .entry(key)
-                .or_insert_with(|| {
-                    let credit = overrides.apply(shot.credit());
-                    (!credit.is_empty()).then(|| Arc::new(credit))
-                })
-                .clone();
-            shot.credit = next;
+            let next = match applied.entry(key) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let credit = overrides.apply(shot.credit())?;
+                    entry.insert(credit.stored().map(Arc::new))
+                }
+            };
+            shot.credit.clone_from(next);
         }
     }
-    shots
+    Ok(shots)
 }
 
 /// The legacy line-level surveyor and date as the credit of every shot that

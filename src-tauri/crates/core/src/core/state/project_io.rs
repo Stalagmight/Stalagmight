@@ -12,6 +12,7 @@ use super::open_file::{
 use crate::models::survey::Project;
 use crate::persistence::stalx_v2::{
     write_atomic, CachedV2, EncodeError, Guard, History, Mode, ValidatedProject, WriteError,
+    MAX_V2_FILE_BYTES,
 };
 
 /// What a failed save actually was, once the error chain and the destination
@@ -305,7 +306,12 @@ impl AppState {
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
     ) -> CommandResult {
-        self.save_with(path, expected_generation, OnDisk::Checked)
+        self.save_with(
+            path,
+            expected_generation,
+            OnDisk::Checked,
+            MAX_V2_FILE_BYTES as usize,
+        )
     }
 
     /// Save over a file another program changed since it was opened (the
@@ -314,7 +320,7 @@ impl AppState {
         let Ok(_cmd_guard) = self.command_lock.lock() else {
             return CommandResult::failure("Failed to acquire command lock".to_string());
         };
-        self.save_with(path, None, OnDisk::Overwrite)
+        self.save_with(path, None, OnDisk::Overwrite, MAX_V2_FILE_BYTES as usize)
     }
 
     /// The history a write of the open file carries (0.6.0's
@@ -344,6 +350,7 @@ impl AppState {
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
         on_disk: OnDisk,
+        byte_cap: usize,
     ) -> CommandResult {
         let mut proj_guard = self
             .project
@@ -467,7 +474,9 @@ impl AppState {
         let encoded = ValidatedProject::validate(project)
             .map_err(|violations| EncodeError::Invalid { violations })
             .and_then(|validated| {
-                crate::persistence::stalx_v2::encode_validated_with_layout(validated, &extras, mode)
+                crate::persistence::stalx_v2::encode_validated_with_cap(
+                    validated, &extras, mode, byte_cap,
+                )
             });
         let saved_id = std::mem::replace(&mut project.id, original_id);
         let (mut bytes, layout) = match encoded {
@@ -782,6 +791,11 @@ impl AppState {
 
     pub(super) fn open_project_path(&self) -> Option<PathBuf> {
         self.open_file_path()
+    }
+
+    #[cfg(test)]
+    pub(super) fn save_with_byte_cap(&self, byte_cap: usize) -> CommandResult {
+        self.save_with(None, None, OnDisk::Checked, byte_cap)
     }
 }
 

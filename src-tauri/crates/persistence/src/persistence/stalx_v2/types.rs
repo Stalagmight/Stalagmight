@@ -309,9 +309,7 @@ pub enum Mode {
     DetachedCopy,
 }
 
-/// A shared credit can be expanded once per line in summaries and IPC.
-/// Bound the two roles together, independently of the file-wide people cap.
-pub(super) const MAX_PEOPLE_PER_CREDIT: usize = 512;
+pub(super) use crate::models::MAX_PEOPLE_PER_CREDIT;
 
 /// Caps on what a file may contain, refused with
 /// [`super::DecodeError::TooComplex`]. Checked while parsing, so they also
