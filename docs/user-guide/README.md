@@ -1,107 +1,100 @@
 # Stalagmight user guide
 
-How to use Stalagmight. Pages link to each other.
-
-**Workflows**
-- [Creating a new survey](workflows/creating-a-new-survey.md)
-- [Setting a zero datum](workflows/setting-a-zero-datum.md)
-- [Fixing warnings](workflows/fixing-warnings.md)
-- [Importing from an MNemo](workflows/importing-from-mnemo.md)
-- [Importing an Ariane survey](workflows/importing-from-ariane.md)
-- [Merging stations](workflows/merging-stations.md)
-- [Closing a loop](workflows/closing-a-loop.md)
-- [Adding comments](workflows/adding-comments.md)
-- [Combining and splitting lines](workflows/combining-and-splitting-sections.md)
-- [Grouping lines into sections](workflows/grouping-lines-into-sections.md)
-- [Exporting](workflows/exporting.md)
-- [Planning a dive](workflows/planning-a-dive.md)
-
-**Screens**
-- [Start screen](screens/start-screen.md)
-- [New Project dialog](screens/new-project-dialog.md)
-- [Survey view](screens/survey-view.md)
-- [New line dialog](screens/create-section-dialog.md)
-- [Placement mode](screens/placement-mode.md)
-- [Station context menu](screens/station-context-menu.md)
-- [Edit Station dialog](screens/edit-station-dialog.md)
-- [Warnings panel](screens/warnings-panel.md)
-- [DMP import](screens/dmp-import.md)
-- [Create Project for Import dialog](screens/create-project-for-import.md)
-- [Import Ariane Survey dialog](screens/ariane-import.md)
-- [Import report](screens/import-report.md)
-- [Merge Stations dialog](screens/merge-stations-dialog.md)
-- [Create Loop Closure dialog](screens/closure-dialog.md)
-- [Display menu](screens/display-menu.md)
-- [Data view](screens/data-view.md)
+User documentation for Stalagmight, published to `https://stalagmight.com/docs/`.
 
 **Concepts**
 - [Lines, shots and stations](concepts/sections-shots-stations.md)
-- [Errors and warnings](concepts/errors-and-warnings.md)
 - [Zero datums and GPS fixes](concepts/zero-datums-and-gps-fixes.md)
+- [Errors and warnings](concepts/errors-and-warnings.md)
+- [SpeleoDB editing and offline copies](concepts/speleodb-editing-and-offline-copies.md)
+- [Loop closures and adjustment](concepts/loop-closures-and-adjustment.md)
+- [Gas reach and reserves](concepts/gas-reach-and-reserves.md)
+- [Inclination and north reference](concepts/inclination-and-north-reference.md)
+- [Workspace modes and read-only states](concepts/workspace-modes-and-read-only.md)
 
-## Contributing
+## Writing style: Concept-Led Article
 
-- Keep pages short. Most important first, details at the end.
-- Link to a page instead of repeating it.
-- `workflows/` = tasks, `screens/` = one page per screen, `concepts/` = terms
-  and ideas. New kind of page = new folder, listed above.
-- A new page goes in the lists above and in its folder's `index.md`, in the
-  same position.
-- Screenshots: `images/<what-it-shows>.png`, 1920x1080 window, clean profile (no
-  recent projects, signed out of SpeleoDB). Use the Naharon survey in
-  `e2e/fixtures/naharon_sources/` (its `.dmp` files and `.tml`) wherever the
-  screen allows, including its zero datum position. Never another private
-  survey or account details.
-- Number every interactive element with a callout placed beside it, never on
-  top of it. Screen pages list the elements in callout order; other pages refer
-  to them as **Name** (n).
+Every article in this guide is written for cave divers and underwater cave
+surveyors who know surveying well, without assuming software-engineering
+background.
+
+- **Two reading speeds:** Open with a short lead so readers grasp the model
+  immediately, followed by calm, measured prose that explains how the feature
+  behaves, how it connects to the rest of the survey, what causes common
+  problems, and what remains outside Stalagmight.
+- **Connected wiki:** Weave relative links into sentences where each idea first
+  matters instead of repeating rules on every page.
+- **Plain domain language:** Use survey and diving terms (station, shot, zero
+  datum, misclosure, turn pressure, stage drop) and exact **bold UI labels**
+  from the app. Avoid internal engineering terms (IPC, SQLite, mutex, UUID).
+- **Be direct about limits:** State plainly when a feature is read-only, when
+  an export drops precision, or what a calculation does not model.
+- **No keyboard shortcuts for now:** Keep articles focused on menus, panels
+  and button labels rather than inline keyboard shortcuts.
+- **No Unicode dashes:** Use plain ASCII hyphens (`-`), never em-dashes or
+  en-dashes.
+- **Order and navigation:** Add every new page to the list above and to its
+  folder's `index.md`, with matching `order` front matter.
+
+## Visual policy
+
+Do not place numbered callout bubbles on screenshots. Refer to controls by
+their exact **bold UI labels** in text instead.
+
+- **SVG diagrams (`images/*.svg`):** Use clean vector SVGs wherever spatial
+  geometry, topology or state transitions clarify the mental model. Use a
+  **transparent background** (no white background card) and light
+  limestone/sandstone tones (`#F3E8D8`, `#C1A07A`, `#AE8D67`) with clear
+  survey accents so diagrams sit natively on the website's dark background
+  (`#1A120B` to `#0F0906`).
+- **UI screenshots (`images/ui-*.png`):** Capture illustrative views of
+  dialogs, panels and workspaces using synthetic or public example survey data
+  only (never private cave fixtures or real account credentials). Crop dialogs
+  and side panels tightly and size figures compactly so they are no larger than
+  needed for illustration.
 
 ## Publishing on the website
 
 > [!NOTE]
-> Website publishing at <https://stalagmight.com/docs/> is switched off for now
-> (#792), so the app's **Help > Stalagmight Help** opens `index.md` on GitHub
-> instead. Switch the app back when the website publishes the guide again.
+> Website publishing at <https://stalagmight.com/docs/> is controlled by
+> `PUBLISH_USER_GUIDE` in [Stalagmight/StagWeb](https://github.com/Stalagmight/StagWeb).
 
 When website publishing is enabled, every page here except this README publishes
 to <https://stalagmight.com/docs/> within six hours of reaching `master`.
 
-- Start each page with front matter:
+- Start each page with YAML front matter:
 
   ```yaml
   ---
-  title: Importing from an MNemo
-  description: One sentence for search results and link cards, 120-160 characters.
-  order: 4
+  title: Errors and warnings
+  description: "One sentence for search results and link cards, 120-160 characters."
+  order: 3
+  tags: [validation, warnings, errors, display]
+  related: [zero-datums-and-gps-fixes.md]
   ---
   ```
 
   Without `title` the `# Heading` is used; without `description`, the first
-  paragraph or the first steps. `order` sets the position in the sidebar and in
-  previous / next; pages without it sort alphabetically. Follow the order of
-  the lists above.
+  paragraph is cut to 160 characters. `order` sets the position in the sidebar
+  and previous / next navigation.
 - A folder's `index.md` is that section's page, and its `order` places the
-  section in the sidebar. `index.md` at the top of this folder is the landing
-  page, `/docs/`.
+  section in the sidebar. `index.md` at the top of this folder is `/docs/`.
 - Optional keys: `tags` (pages sharing a tag list each other under Related
-  topics), `related` (paths, listed first), `since: 0.6.0` (shows "Coming in
-  0.6.0" until that version is released), `aliases` (old URLs after a rename,
-  e.g. `[/docs/workflows/old-name/]`), `draft: true` (keeps a page off the
-  site), `feature` (links the page from a home-page feature: `mnemo`,
-  `editing`, `speleodb`, `planning`, `import-export`, `open-source`).
-- Links and anchors are checked on every website build. A broken one shows as
-  plain text with a wavy underline and a warning in the website's build log; it
-  does not stop publishing.
+  topics), `related` (paths listed first under Related topics), `since: 0.6.0`
+  (shows a "Coming in 0.6.0" notice until released), `aliases` (old `/docs/.../`
+  URLs redirected to this page after a rename or consolidation), `draft: true`
+  (keeps a page off the site), `feature` (links from a home-page feature:
+  `mnemo`, `editing`, `speleodb`, `planning`, `import-export`, `open-source`).
+- The website automatically builds backlinks (**Linked from**) from relative
+  Markdown links, checks every link and anchor at build time, generates
+  `TechArticle` and `BreadcrumbList` JSON-LD, indexes pages with Pagefind, and
+  serves PNGs as responsive WebP while copying SVGs unchanged.
 - `> [!NOTE]`, `TIP`, `IMPORTANT`, `WARNING` and `CAUTION` render as callouts
-  on the site as on GitHub.
-- Keep committing PNG screenshots. The site serves them as WebP sized for the
-  page and opens the full image on click.
-- Preview with the [website repo](https://github.com/Stalagmight/StagWeb):
+  on both GitHub and the website.
+- Preview locally with [Stalagmight/StagWeb](https://github.com/Stalagmight/StagWeb):
 
   ```bash
-  git clone https://github.com/Stalagmight/StagWeb && cd StagWeb && npm ci
   DOCS_SOURCE=/path/to/Stalagmight/docs/user-guide npx vite --host localhost
   ```
 
-  Then open <http://localhost:8084/docs/>; pages rebuild on save. Search needs
-  a full build: `DOCS_SOURCE=... npm run build && npx vite preview --host localhost`.
+  Then open <http://localhost:8084/docs/>; pages rebuild on save.

@@ -171,8 +171,8 @@ Playwright runs with onboarding off. Each finding is fixed before the tag or fil
 
 2. **Every Added or Changed entry of the release has its guide answer** (in
    `[Unreleased]`, or in `## [X.Y.Z]` once Flow B has folded them in). For
-   each one, either the guide page it changes was updated (workflows, screens,
-   concepts) or it has no guide impact. Read the onboarding strings against the
+   each one, either the guide page it changes was updated (concepts, and any
+   workflows once published) or it has no guide impact. Read the onboarding strings against the
    same entries: renamed labels, new modes, changed gestures.
 3. **Label sweep.** Every bold term in the guide should still be a string the
    app shows, so it is looked up in `en.json` only, ignoring case. The list

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 190" width="760" height="190" role="img" aria-labelledby="title desc">
+  <title id="title">Stalagmight inclination sign convention: positive is down</title>
+  <desc id="desc">In Stalagmight, a horizontal shot is 0 degrees, a descending shot where depth increases is positive such as +30 degrees, and an ascending shot where depth decreases is negative such as -30 degrees.</desc>
+
+  <text x="24" y="28" font-family="system-ui, -apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#F3E8D8">Inclination sign convention in Stalagmight (positive = down)</text>
+  <text x="24" y="48" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#C1A07A">Matches depth readings directly: positive pitch means depth increases.</text>
+
+  <!-- Depth axis -->
+  <line x1="74" y1="68" x2="74" y2="168" stroke="#C1A07A" stroke-opacity="0.45" stroke-width="1.5"/>
+  <polygon points="74,172 69,163 79,163" fill="#C1A07A" fill-opacity="0.65"/>
+  <text x="54" y="122" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#AE8D67" transform="rotate(-90 54 122)">Depth increases</text>
+
+  <!-- Origin station -->
+  <line x1="140" y1="118" x2="380" y2="118" stroke="#C1A07A" stroke-opacity="0.45" stroke-width="1.8" stroke-dasharray="5 4"/>
+  <text x="392" y="122" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#C1A07A">0° (horizontal)</text>
+
+  <!-- Ascending (-30 deg) -->
+  <line x1="140" y1="118" x2="348" y2="74" stroke="#5BB8F5" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="348" cy="74" r="5" fill="#5BB8F5"/>
+  <text x="362" y="78" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#8CD0FA">-30° ascending (shallower)</text>
+
+  <!-- Descending (+30 deg) -->
+  <line x1="140" y1="118" x2="348" y2="162" stroke="#3ED2A8" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="348" cy="162" r="5" fill="#3ED2A8"/>
+  <text x="362" y="166" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="600" fill="#6EE7C4">+30° descending (deeper)</text>
+
+  <!-- Origin dot -->
+  <circle cx="140" cy="118" r="6.5" fill="#F0A840" stroke="#0F0906" stroke-width="2"/>
+  <text x="128" y="110" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#F6C16E">From</text>
+
+  <!-- Conversion note box on right -->
+  <rect x="556" y="68" width="184" height="96" rx="8" fill="#F3E8D8" fill-opacity="0.05" stroke="#C1A07A" stroke-opacity="0.35" stroke-width="1.3"/>
+  <text x="648" y="92" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#F3E8D8">Converted on import</text>
+  <text x="648" y="114" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">MNemo, Compass, Walls</text>
+  <text x="648" y="132" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">and Ariane (+up files)</text>
+  <text x="648" y="150" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#6EE7C4">flip to +down once</text>
+</svg>

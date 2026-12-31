@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-labelledby="title desc">
+  <title id="title">Placement datum and GPS fix roles</title>
+  <desc id="desc">The first zero datum on a connected piece places it in the Raw Data View. A second zero datum on the same piece acts as a GPS fix that leaves Raw Data View unchanged and bends the Closures Computed View.</desc>
+
+  <!-- Left: Raw Data View -->
+  <text x="28" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#F3E8D8">Raw Data View (as measured)</text>
+  <text x="28" y="54" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#C1A07A">First datum places the piece; GPS fix moves nothing.</text>
+
+  <polyline points="62,138 148,116 238,128 320,104" fill="none" stroke="#5BB8F5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="62" cy="138" r="8" fill="#5BB8F5" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="148" cy="116" r="4.5" fill="#5BB8F5"/>
+  <circle cx="238" cy="128" r="4.5" fill="#5BB8F5"/>
+  <circle cx="320" cy="104" r="7" fill="none" stroke="#F0A840" stroke-width="3"/>
+
+  <!-- GPS target dot -->
+  <circle cx="332" cy="138" r="4.5" fill="#F0A840"/>
+  <line x1="320" y1="104" x2="332" y2="138" stroke="#F0A840" stroke-width="1.8" stroke-dasharray="4 3"/>
+
+  <text x="34" y="170" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#8CD0FA">Placement datum</text>
+  <text x="248" y="88" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#F6C16E">GPS fix (surveyed)</text>
+  <text x="262" y="160" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#F6C16E">GPS reading (gap)</text>
+
+  <!-- Divider -->
+  <line x1="380" y1="22" x2="380" y2="198" stroke="#C1A07A" stroke-opacity="0.28" stroke-width="1.5"/>
+
+  <!-- Right: Closures Computed View -->
+  <text x="408" y="34" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#F3E8D8">Closures Computed View (adjusted)</text>
+  <text x="408" y="54" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#C1A07A">Survey bends smoothly through the GPS fix.</text>
+
+  <!-- Ghost raw line -->
+  <polyline points="442,138 528,116 618,128 700,104" fill="none" stroke="#AE8D67" stroke-opacity="0.45" stroke-width="2" stroke-dasharray="4 4"/>
+  <!-- Bent adjusted line -->
+  <polyline points="442,138 530,124 622,140 712,138" fill="none" stroke="#3ED2A8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="442" cy="138" r="8" fill="#5BB8F5" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="530" cy="124" r="4.5" fill="#3ED2A8"/>
+  <circle cx="622" cy="140" r="4.5" fill="#3ED2A8"/>
+  <circle cx="712" cy="138" r="7" fill="none" stroke="#F0A840" stroke-width="3"/>
+
+  <text x="414" y="170" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#8CD0FA">Placement datum</text>
+  <text x="614" y="170" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#6EE7C4">Bent to GPS fix</text>
+  <text x="530" y="96" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#AE8D67">Accuracy &gt; 0 softens the pull</text>
+</svg>

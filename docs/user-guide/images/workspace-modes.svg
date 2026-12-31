@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 186" width="760" height="186" role="img" aria-labelledby="title desc">
+  <title id="title">Workspace modes and read-only views in Stalagmight</title>
+  <desc id="desc">Survey (Raw Data View) and Data modes are editable when the project itself is writable. Closures Computed View, Plan mode and Export mode are always read-only over survey measurements.</desc>
+
+  <!-- Editable group -->
+  <rect x="14" y="14" width="330" height="132" rx="9" fill="#3ED2A8" fill-opacity="0.06" stroke="#3ED2A8" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="28" y="36" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#6EE7C4">EDITABLE (when project is writable)</text>
+
+  <rect x="28" y="50" width="144" height="82" rx="7" fill="#F3E8D8" fill-opacity="0.05" stroke="#3ED2A8" stroke-width="1.4"/>
+  <text x="100" y="75" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#F3E8D8">Survey (Raw)</text>
+  <text x="100" y="96" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">Map editing, merges,</text>
+  <text x="100" y="112" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">closures, zero datums</text>
+
+  <rect x="186" y="50" width="144" height="82" rx="7" fill="#F3E8D8" fill-opacity="0.05" stroke="#3ED2A8" stroke-width="1.4"/>
+  <text x="258" y="75" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#F3E8D8">Data</text>
+  <text x="258" y="96" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">Full spreadsheet,</text>
+  <text x="258" y="112" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">paste, find &amp; replace</text>
+
+  <!-- Read-only group -->
+  <rect x="358" y="14" width="388" height="132" rx="9" fill="#F0A840" fill-opacity="0.06" stroke="#F0A840" stroke-opacity="0.55" stroke-width="1.5"/>
+  <text x="372" y="36" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="700" fill="#F6C16E">READ-ONLY VIEWS (survey shots never altered)</text>
+
+  <rect x="372" y="50" width="128" height="82" rx="7" fill="#F3E8D8" fill-opacity="0.05" stroke="#F0A840" stroke-width="1.4"/>
+  <text x="436" y="75" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" font-weight="700" fill="#F3E8D8">Adjusted View</text>
+  <text x="436" y="96" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">Closed loops &amp;</text>
+  <text x="436" y="112" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">bent GPS fixes</text>
+
+  <rect x="510" y="50" width="106" height="82" rx="7" fill="#F3E8D8" fill-opacity="0.05" stroke="#F0A840" stroke-width="1.4"/>
+  <text x="563" y="75" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#F3E8D8">Plan</text>
+  <text x="563" y="96" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">Gas reach,</text>
+  <text x="563" y="112" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">stages &amp; DPV</text>
+
+  <rect x="626" y="50" width="106" height="82" rx="7" fill="#F3E8D8" fill-opacity="0.05" stroke="#F0A840" stroke-width="1.4"/>
+  <text x="679" y="75" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="13.5" font-weight="700" fill="#F3E8D8">Export</text>
+  <text x="679" y="96" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">Map images &amp;</text>
+  <text x="679" y="112" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">survey files</text>
+
+  <text x="380" y="170" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#AE8D67">Survey and Data are also read-only when a SpeleoDB project is not open for editing or comes from a newer version.</text>
+</svg>

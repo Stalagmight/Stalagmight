@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 210" width="760" height="210" role="img" aria-labelledby="title desc">
+  <title id="title">Inbound penetration gas budget by reserve strategy</title>
+  <desc id="desc">Comparison of inbound penetration gas budgets: All thirds uses one third of back gas and stages; Half Minus 1 stage uses one quarter of back gas plus half of usable stage 1 above reserve; Half Minus 2 stages uses one sixth of back gas plus half of usable stages 1 and 2 above reserve.</desc>
+
+  <text x="24" y="28" font-family="system-ui, -apple-system, sans-serif" font-size="14.5" font-weight="700" fill="#F3E8D8">How each strategy splits cylinder gas (inbound budget vs held back for exit &amp; reserve)</text>
+
+  <!-- Row 1: All thirds -->
+  <text x="24" y="68" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#F3E8D8">All thirds</text>
+  <text x="24" y="84" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">Back gas &amp; stages</text>
+  <rect x="190" y="54" width="170" height="28" rx="4" fill="#3ED2A8" fill-opacity="0.28" stroke="#3ED2A8" stroke-width="1.5"/>
+  <text x="275" y="72" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#6EE7C4">1/3 IN (less margin)</text>
+  <rect x="364" y="54" width="372" height="28" rx="4" fill="#F3E8D8" fill-opacity="0.06" stroke="#C1A07A" stroke-opacity="0.45" stroke-width="1.2"/>
+  <text x="550" y="72" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#C1A07A">2/3 held back (exit + teammate / reserve)</text>
+
+  <!-- Row 2: Half Minus 1 stage -->
+  <text x="24" y="122" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#F3E8D8">Half Minus: 1 stage</text>
+  <text x="24" y="138" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">1/4 back + stage 1 IN</text>
+  <rect x="190" y="108" width="128" height="28" rx="4" fill="#5BB8F5" fill-opacity="0.28" stroke="#5BB8F5" stroke-width="1.5"/>
+  <text x="254" y="126" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#8CD0FA">1/4 Back IN</text>
+  <rect x="322" y="108" width="150" height="28" rx="4" fill="#F0A840" fill-opacity="0.28" stroke="#F0A840" stroke-width="1.5"/>
+  <text x="397" y="126" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="12" font-weight="600" fill="#F6C16E">Stage 1 IN half</text>
+  <rect x="476" y="108" width="260" height="28" rx="4" fill="#F3E8D8" fill-opacity="0.06" stroke="#C1A07A" stroke-opacity="0.45" stroke-width="1.2"/>
+  <text x="606" y="126" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">Exit + 30 bar reserve + 3/4 back</text>
+
+  <!-- Row 3: Half Minus 2 stages -->
+  <text x="24" y="176" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600" fill="#F3E8D8">Half Minus: 2 stages</text>
+  <text x="24" y="192" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">1/6 back + stages 1 &amp; 2</text>
+  <rect x="190" y="162" width="90" height="28" rx="4" fill="#5BB8F5" fill-opacity="0.28" stroke="#5BB8F5" stroke-width="1.5"/>
+  <text x="235" y="180" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#8CD0FA">1/6 Back</text>
+  <rect x="284" y="162" width="125" height="28" rx="4" fill="#F0A840" fill-opacity="0.28" stroke="#F0A840" stroke-width="1.5"/>
+  <text x="346" y="180" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#F6C16E">Stage 1 IN</text>
+  <rect x="413" y="162" width="125" height="28" rx="4" fill="#F0A840" fill-opacity="0.28" stroke="#F0A840" stroke-width="1.5"/>
+  <text x="475" y="180" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#F6C16E">Stage 2 IN</text>
+  <rect x="542" y="162" width="194" height="28" rx="4" fill="#F3E8D8" fill-opacity="0.06" stroke="#C1A07A" stroke-opacity="0.45" stroke-width="1.2"/>
+  <text x="639" y="180" text-anchor="middle" font-family="system-ui, -apple-system, sans-serif" font-size="11" fill="#C1A07A">Exit + reserves + 5/6 back</text>
+</svg>

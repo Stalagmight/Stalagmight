@@ -1,137 +1,124 @@
 ---
 title: Zero datums and GPS fixes
-description: "Several GPS points in one survey: the placement datum that places each connected piece, GPS fixes that bend the computed survey, accuracy and entrances."
-order: 3
+description: "How Stalagmight handles one or several GPS points in a cave survey: placement datums, GPS fixes, accuracy, entrance markers, far-fix warnings and role changes."
+order: 2
+tags: [zero-datum, gps, closures, planning, export]
+related:
+  - sections-shots-stations.md
+  - loop-closures-and-adjustment.md
+  - errors-and-warnings.md
 ---
 
 # Zero datums and GPS fixes
 
-A **zero datum** ties a station to a real-world GPS position. A survey can
-have several, for example one at each entrance. What a zero datum does
-depends on its role, which Stalagmight works out for you from the order you
-set them in.
+A **zero datum** ties a survey station to a real-world GPS position. Many
+caves have more than one GPS point - for example, a second entrance or a
+radiolocation fix inside the passage. Stalagmight supports multiple zero
+datums in the same project and automatically assigns each one a role based on
+the order in which they were set.
 
-- **Placement datum**: the first zero datum on a connected piece of the
-  survey (lines joined by merges). It places that piece: the station sits
-  on its GPS and every other station of the piece follows from the shots.
-  Pieces that are not merged to each other each have their own placement
-  datum.
-- **GPS fix**: every later zero datum on the same piece, such as a second
-  entrance or a radiolocation point. It moves nothing in the Raw Data View.
-  The Closures Computed View, Plan and Export bend the survey so that it
-  passes through the fix's GPS.
+![Placement datum and GPS fix roles](../images/zero-datum-roles.svg)
 
-The [Edit Station dialog](../screens/edit-station-dialog.md) and the
-station's details show which role a zero datum has. On the map a GPS fix is
-drawn as a hollow ring.
+## Placement datums and GPS fixes
 
-## What a GPS fix does
+Every connected piece of a survey (lines joined by shots and merges) has at
+most one **placement datum**: the first zero datum set on that piece. It fixes
+the piece in the world - that station sits exactly on its GPS position, and
+every other station on the piece is positioned relative to it from the
+measured shots. Separate pieces that are not merged to each other each have
+their own placement datum.
 
-| Where | Effect |
-|-------|--------|
-| Raw Data View | Nothing moves. The station stays where the shots put it. |
-| Closures Computed View | The survey is bent to pass through the fix's GPS, together with any [loop closures](../workflows/closing-a-loop.md). |
-| Plan and map image export | They use the Closures Computed View, so they bend too. |
-| Ariane export | The fix is written as a START at its GPS, and Ariane bends the survey to it. |
+Every later zero datum on the same connected piece is a **GPS fix**. In the
+**Raw Data View**, a GPS fix moves nothing: the survey stays exactly as
+measured from the placement datum, and the fix is drawn on the map as a hollow
+ring. When you switch to the **Closures Computed View** (or to **Plan** or
+**Export**), Stalagmight bends the survey smoothly so it passes through the
+GPS fix alongside any [loop closures](loop-closures-and-adjustment.md).
 
-A GPS fix on its own is enough to make the Closures Computed View available
-in the [Display menu](../screens/display-menu.md), with no loop closure.
+A GPS fix on its own is enough to enable the **Closures Computed View** in the
+**Display** menu, even when the survey has no loop closures.
+
+| View or export | What a GPS fix does |
+|---|---|
+| Raw Data View | Moves nothing; the station stays where the measured shots place it. |
+| Closures Computed View | Bends the adjusted survey through the fix's GPS, together with loop closures. |
+| Plan and map image export | Uses the adjusted geometry, so routes and exported maps reflect the fix. |
+| Ariane export | Writes every zero datum as a START at its GPS; Ariane pins each START exactly. |
+
+Both **Details** and the **Edit Station** dialog tell you whether a zero datum
+is acting as a placement datum or a GPS fix.
 
 ## Accuracy
 
-**Accuracy (m)**, from 0 to 1000, is set on GPS fixes only.
+**Accuracy (m)** applies only to GPS fixes, from `0` to `1000` meters.
 
-- **0**, the default, is a hard pin: the computed survey passes exactly
-  through the GPS.
-- A larger number trusts the GPS less, and the survey takes up most of the
-  gap. Set it for a reading you trust less than the survey, such as a phone
-  or smartwatch GPS (roughly 5 m) or a radiolocation point with a known
-  uncertainty.
+At the default of `0`, the GPS fix acts as a hard pin: the adjusted survey
+passes directly through the GPS coordinate. Entering a larger value tells
+Stalagmight to trust the GPS reading less and let the survey carry more of the
+discrepancy - useful for a phone or smartwatch fix under canopy or a
+radiolocation point with a known horizontal uncertainty.
 
 ## Entrance
 
-A zero datum marked **Entrance** is a way into the cave. Entrances are where:
+A zero datum marked **Entrance** represents a physical way into the cave.
+Stalagmight starts two features from entrances:
 
-- the **Distance** color in the Display menu measures from;
-- Plan mode starts a dive from the entrance and measures penetration. See
-  [Planning a dive](../workflows/planning-a-dive.md).
+- **Distance** coloring in the Display menu measures cave penetration from
+  every entrance.
+- **Plan** mode starts a dive from all entrances when you choose
+  **Start from entrance**. See
+  [Gas reach and reserves](gas-reach-and-reserves.md).
 
-A placement datum is always an entrance. A GPS fix is an entrance by default
-when it is on the first or last station of a line, and not when it is in
-the middle of one (a radiolocation point, for example). You can change it for
-a GPS fix in the Edit Station dialog.
-
-## Estimated surface position
-
-Select a station connected to a zero datum, and its details estimate where it
-is on the surface: latitude, longitude, and the radius it is **likely within**
-(about 95% of the time). The map draws that circle dashed. **Copy coordinates**
-copies the position for a GPS or a maps app.
-
-The position comes from the Closures Computed View, whichever view you are in.
-The radius allows for:
-
-- errors in each shot, which loop closures and extra GPS fixes reduce;
-- a compass or declination that is off by about 1 degree everywhere, which
-  adds up with distance: about 9 m at 500 m from the zero datum. A line's
-  **Closure Adj. Weight** scales it;
-- GPS error: a fix's **Accuracy (m)**, or 5 m for a placement datum or a fix
-  left at 0.
-
-When a loop or a GPS fix misses by more than these allow, the radius is wider
-and the details say so. It is a best guess for searching topside, not a GPS
-reading: a mistake in the survey can put the station outside the circle.
+A placement datum is always an entrance. A GPS fix starts ticked as an
+entrance when placed on the first or last station of a line, and unticked in
+the middle of a line (such as a radiolocation point), and you can toggle it in
+**Edit Station**.
 
 ## The far GPS fix warning
 
-When a GPS fix is further from where the survey puts its station than
-expected, Stalagmight warns you. Expected is 15 m plus 2% of the survey
-length, along the shots, between the fix and the placement datum of its
-piece. A fix 1400 m of survey from its placement datum may be up to 43 m
-off.
+If a GPS fix sits farther from its surveyed position than ordinary survey
+error explains, Stalagmight warns you. The expected tolerance is **15 m plus
+2% of the survey length** along the shots back to that piece's placement datum
+(for example, up to 43 m over 1400 m of survey). This limit is fixed rather
+than a project threshold.
 
-The warning shows:
+The warning appears in four places: in **Edit Station** as soon as you enter
+the coordinates (you can still save), in the station's **Details**, in the
+**Warnings** panel with **Go to station**, **Edit zero datum** and
+**Ignore (keep value, don't warn again)**, and as a notice above the map in
+the Closures Computed View. Ignoring the warning holds only for that GPS
+reading; editing the coordinates brings the warning back if the gap is still
+large.
 
-- in the Edit Station dialog as you type the GPS (you can still save);
-- in the station's details;
-- in the [Warnings tab](../screens/warnings-panel.md), on a shot next to the
-  fix, with **Go to station**, **Edit zero datum** and **Ignore (keep value,
-  don't warn again)**. Ignoring it holds for that GPS reading only: a new
-  reading brings the warning back;
-- above the map in the Closures Computed View, with **Show warnings**.
+## How roles change when you edit
 
-## How roles change
+Because roles follow connectivity, certain edits change which zero datum
+places a piece:
 
-Roles follow the survey, so they can change when you edit it.
+- **Removing a placement datum** promotes the next zero datum on that piece
+  (in the order they were set) to placement datum and moves the piece onto its
+  GPS.
+- **Unmerging or deleting part of a piece** splits it into separate pieces,
+  each placed by its own earliest zero datum.
+- **Merging two placed pieces** moves the piece whose zero datum was set later
+  to meet the earlier one, turning the moved piece's datum into a GPS fix. The
+  merge dialog reports which piece moves and by how much.
+- **Editing coordinates** moves a placement datum's piece to the new GPS
+  (leaving other independently placed pieces on their own GPS), whereas
+  editing a GPS fix moves nothing in the Raw Data View. Changing only
+  **Accuracy (m)** or **Entrance** never moves anything.
 
-- **Removing the placement datum**: the next zero datum on that piece, in
-  the order they were set, becomes its placement datum, and the piece moves
-  so that station sits on its GPS.
-- **Unmerging, or deleting part of a piece**: when a piece falls apart, the
-  first zero datum of each new piece places it.
-- **Merging two placed pieces**: the piece whose zero datum was set later
-  moves to meet the other, and its zero datum becomes a GPS fix. The
-  [Merge Stations dialog](../screens/merge-stations-dialog.md) says which
-  piece moves and by how much.
-- **Editing a GPS**: for any placement datum, its piece moves to the new GPS.
-  For the first zero datum of the project, every other placed piece stays on
-  its own GPS. For a GPS fix, nothing moves in the
-  Raw Data View. Changing only **Accuracy (m)** or **Entrance** moves nothing.
+## Export and version compatibility
 
-## Details
+When exporting to Ariane, every zero datum - placement datum and GPS fix
+alike, including non-entrance fixes - is written as an Ariane START at its
+GPS. Ariane pins every START exactly and ignores **Accuracy (m)**; Stalagmight
+notes this after the export when any fix had an accuracy above zero.
 
-- **Export to Ariane**: every zero datum, placement datum and GPS fix alike,
-  is written as a START with its own GPS, also a fix that is not an entrance.
-  A fix part-way along a line gets a START of its own at its GPS, tied in
-  to the fix station. Ariane holds every START exactly, whatever its
-  accuracy, and the export tells you when that ignores a fix's accuracy. See
-  [Exporting](../workflows/exporting.md).
-- **Older versions of Stalagmight** cannot modify or resave a project saved by
-  this version (pre-v2 SQLite versions cannot open the version 2 format at all,
-  and earlier version 2 builds open it read-only), so they cannot drop its GPS
-  fixes and accuracies.
-- **Files from older versions**: where a merge joined two pieces each placed
-  by its own zero datum and the merged stations sit apart, opening the file
-  turns that merge into a loop closure, and each piece keeps its own
-  placement. Merge them again to join them; the later zero datum then becomes
-  a GPS fix.
+Older versions of Stalagmight cannot modify or resave a project written by
+this version (earlier builds open it read-only or refuse newer formats), so
+GPS fixes and accuracies cannot be dropped by accident. When opening a project
+from an older version where a merge had previously pulled apart two
+independently placed pieces, Stalagmight converts that stretched merge into a
+loop closure so each piece keeps its placement; merge the stations again if
+you want to join the pieces and make the later datum a GPS fix.
