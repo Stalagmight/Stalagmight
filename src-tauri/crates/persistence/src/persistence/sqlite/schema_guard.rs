@@ -85,6 +85,16 @@ pub fn check_schema(conn: &Connection) -> anyhow::Result<()> {
     }
 }
 
+/// [`check_schema`] for a file that does not go through the project openers: a
+/// dive-plan file, or a damaged project about to be repaired or salvaged. Also
+/// applies SQLite's guidance for untrusted files: no memory-mapping, and cell
+/// sizes validated as pages are read.
+pub(crate) fn check_untrusted_schema(conn: &Connection) -> anyhow::Result<()> {
+    conn.pragma_update(None, "mmap_size", 0i64)?;
+    conn.pragma_update(None, "cell_size_check", true)?;
+    check_schema(conn)
+}
+
 /// The first object [`check_schema`] would refuse, if any.
 ///
 /// Two passes. The first reads only `sqlite_master` and refuses pragma-shadowing

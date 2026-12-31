@@ -8,18 +8,32 @@
 //! cleanup, `init_schema`'s `CREATE TABLE IF NOT EXISTS`).
 //!
 //! So the project openers (`open` on an existing file, `open_existing`,
-//! `open_existing_untrusted`, `open_readonly`) refuse such a file right after
-//! `check_schema`, before they write to it, migrate it or run its integrity
-//! check. The metadata probes do NOT refuse, so a newer project still lists in
-//! Recents: `open_for_metadata` is read-only, and `open_for_metadata_recovering`
-//! opens read-write, so its first read rolls back a hot journal, which is a
-//! write, though one any open of that file would make. The `stalx-reader` crate
-//! refuses a newer file the same way (its `ReadError::NewerSchema`).
+//! `open_existing_untrusted`, `open_readonly`) refuse such a file twice over:
+//!
+//! - [`check_header_not_newer`] reads the first bytes before SQLite opens the
+//!   file. That is the only check that can name a JSON `.stalx` (to SQLite it is
+//!   "not a database", which the app reports as corruption), and it answers for
+//!   a newer SQLite file whose journal or unfamiliar schema objects would stop
+//!   the checks behind it. It also runs before a read-write open can replay a
+//!   journal left beside the file into it.
+//! - [`check_not_newer`] asks the open connection, right after `check_schema`
+//!   and before anything writes to the file, migrates it or validates it. It
+//!   covers files that carry their version only in the project row.
+//!
+//! The metadata probes refuse only the JSON format, so a newer SQLite project
+//! still lists in Recents: `open_for_metadata` is read-only, and
+//! `open_for_metadata_recovering` opens read-write, so its first read rolls back
+//! a hot journal, which is a write, though one any open of that file would make.
+//! The `stalx-reader` crate refuses a newer file the same way (its
+//! `ReadError::NewerSchema`).
 //!
 //! The refusal is [`NewerSchema`], which rides inside the open error so callers
 //! can `downcast_ref` it to tell it apart from corruption or an I/O failure. It
 //! lives in `stalagmight-models` because the load and SpeleoDB errors carry it to
 //! the frontend too.
+
+use std::io::Read as _;
+use std::path::Path;
 
 use rusqlite::types::ValueRef;
 use rusqlite::Connection;
@@ -28,11 +42,109 @@ pub use crate::models::NewerSchema;
 
 use super::SCHEMA_VERSION;
 
+/// The first 16 bytes of every SQLite database file.
+pub(super) const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+/// The version a JSON `.stalx` is refused with. The JSON format counts its own
+/// versions from 2, which beside [`SCHEMA_VERSION`] would read as an OLDER file,
+/// so the refusal names the first version past every SQLite schema.
+const JSON_FORMAT_FOUND: i32 = SCHEMA_VERSION + 1;
+
+/// How much of a file the header checks read: both headers, with room for the
+/// whitespace a pretty-printed JSON file may start with.
+const HEADER_BYTES: u64 = 4096;
+
+/// Refuse the file at `path` if its first bytes say a newer Stalagmight saved
+/// it: a JSON `.stalx`, or an SQLite one stamped above [`SCHEMA_VERSION`].
+///
+/// Call it before SQLite opens an existing file. A file that cannot be read, or
+/// is neither, passes: the open that follows reports what is wrong with it.
+pub fn check_header_not_newer(path: &Path) -> Result<(), NewerSchema> {
+    let header = read_header(path);
+    if is_json_stalx(&header) {
+        return Err(refusal(path, JSON_FORMAT_FOUND));
+    }
+    match sqlite_stamp(&header) {
+        Some(found) if found > SCHEMA_VERSION => Err(refusal(path, found)),
+        _ => Ok(()),
+    }
+}
+
+/// [`check_header_not_newer`] for the metadata probes, which still read a newer
+/// SQLite file so that it stays listed: refuses only the JSON format.
+pub(super) fn check_not_json(path: &Path) -> Result<(), NewerSchema> {
+    if is_json_stalx(&read_header(path)) {
+        return Err(refusal(path, JSON_FORMAT_FOUND));
+    }
+    Ok(())
+}
+
+fn refusal(path: &Path, found: i32) -> NewerSchema {
+    NewerSchema {
+        file: path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        found,
+        supported: SCHEMA_VERSION,
+    }
+}
+
+/// The start of the file at `path`, or nothing when it cannot be read. Only a
+/// regular file is opened, so a FIFO cannot block the check.
+fn read_header(path: &Path) -> Vec<u8> {
+    let mut header = Vec::new();
+    if std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        let read = std::fs::File::open(path)
+            .and_then(|file| file.take(HEADER_BYTES).read_to_end(&mut header));
+        if let Err(error) = read {
+            tracing::debug!(%error, path = %path.display(), "could not read the file's header");
+        }
+    }
+    header
+}
+
+/// The `PRAGMA user_version` an SQLite file's header stores, which SQLite keeps
+/// as a big-endian integer in bytes 60 to 63.
+fn sqlite_stamp(header: &[u8]) -> Option<i32> {
+    if !header.starts_with(SQLITE_HEADER) {
+        return None;
+    }
+    let stamp = header.get(60..64)?.try_into().ok()?;
+    Some(i32::from_be_bytes(stamp))
+}
+
+/// Whether the file starts like a JSON `.stalx`: `{"format":"stalx","version":`,
+/// with JSON whitespace allowed around every token and a byte order mark allowed
+/// before the first. The version itself is not read: this build opens none.
+fn is_json_stalx(header: &[u8]) -> bool {
+    let mut rest = header.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(header);
+    let tokens: [&[u8]; 7] = [
+        b"{",
+        b"\"format\"",
+        b":",
+        b"\"stalx\"",
+        b",",
+        b"\"version\"",
+        b":",
+    ];
+    for token in tokens {
+        while let [b' ' | b'\t' | b'\n' | b'\r', after @ ..] = rest {
+            rest = after;
+        }
+        match rest.strip_prefix(token) {
+            Some(after) => rest = after,
+            None => return false,
+        }
+    }
+    true
+}
+
 /// The name (no directory) of the file `conn` has open, or an empty string for
 /// a connection with no file behind it.
-pub(super) fn file_name_of(conn: &Connection) -> String {
+pub(crate) fn file_name_of(conn: &Connection) -> String {
     conn.path()
-        .and_then(|p| std::path::Path::new(p).file_name())
+        .and_then(|p| Path::new(p).file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default()
 }

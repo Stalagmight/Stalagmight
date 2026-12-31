@@ -80,6 +80,34 @@ fn the_load_refuses_a_newer_project_with_its_own_code() {
     );
 }
 
+/// The JSON format a newer Stalagmight saves gets the same prompt: not the
+/// corrupt-file one, whose repair would be offered a file nothing is wrong with.
+#[test]
+fn the_load_refuses_a_json_project_with_the_same_code() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("json.stalx");
+    let json = br#"{"format":"stalx","version":2,"solver":1}"#;
+    std::fs::write(&path, json).unwrap();
+    let state = AppState::new().unwrap();
+    state.set_event_sink(Arc::new(NullSink));
+
+    let Err(err) = state.do_load_project_full(path.clone()) else {
+        panic!("a JSON project must not load");
+    };
+
+    assert_eq!(err.code, "NEWER_SCHEMA", "{}", err.message);
+    assert_eq!(
+        err.newer_schema,
+        Some(NewerSchema {
+            file: "json.stalx".to_string(),
+            found: SCHEMA_VERSION + 1,
+            supported: SCHEMA_VERSION,
+        })
+    );
+    assert_eq!(bytes(&path), json);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+}
+
 /// The legacy open (the cache replace's recovery reopen) refuses it too, and
 /// names the remedy in its message.
 #[test]
