@@ -423,7 +423,7 @@ impl AppState {
         &self,
         opened: Opened,
         if_changed: IfChanged,
-    ) -> Result<(u64, u64), NotCommitted> {
+    ) -> Result<(u64, u64, DisplaySettings), NotCommitted> {
         if opened.replacing.is_none() {
             self.speleodb_release_held_lock_detached();
         }
@@ -459,11 +459,21 @@ impl AppState {
         }
         let io = CommitOpenIo::flush_outgoing();
         self.commit_opened_locked(&mut proj_guard, opened, None, io);
+        let stored: HashMap<_, _> = self.with_file(|file| {
+            file.display_settings()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect()
+        });
         let raw_revision = self.current_raw_revision();
         let gas_revision = self.current_gas_revision();
         drop(proj_guard);
         self.persist_pending_local_state();
-        Ok((raw_revision, gas_revision))
+        Ok((
+            raw_revision,
+            gas_revision,
+            DisplaySettings::from_stored(&stored),
+        ))
     }
 
     /// [`Self::commit_opened`] under the caller's `project` guard, in ONE
@@ -561,34 +571,15 @@ impl AppState {
                     &_owned_io
                 }
             };
-            if io.flush_outgoing_display {
-                if let Err(error) = self.display_persist.flush_now() {
-                    tracing::warn!(
-                        error = %error,
-                        purpose = "flush pending display settings before switching projects",
-                        "Could not flush pending display settings before opening next project"
-                    );
-                }
-                // Two paths can carry the same id. A toggle flushed after
-                // the incoming read takes precedence over its stale fallback.
-                self.with_file(|current| {
-                    if current.display_seq > 0
-                        && !current.display_keys.is_empty()
-                        && current.display_keys.primary() == file.display_keys.primary()
-                    {
-                        file.display_settings = current.display_settings.clone();
-                        file.persisted_display = current.persisted_display.clone();
-                        file.display_needs_seed = false;
-                    }
-                });
+            let mut current = if io.flush_outgoing_display {
+                self.display_persist.lock_for_switch(&mut file)
             } else {
                 self.display_persist.clear_scheduled_work();
-            }
-            self.display_persist.seed_if_needed(&mut file);
-            let mut current = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                self.display_persist.seed_if_needed(&mut file);
+                self.file
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            };
             if let Some(since_seq) = io.carry_newer_display_since {
                 if current.display_seq > since_seq {
                     file.display_settings = current.display_settings.clone();
@@ -997,13 +988,7 @@ impl AppState {
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::ValidatingData);
         progress.start_phase(LoadingPhase::LoadingSettings);
-        let stored: HashMap<String, String> = opened
-            .file
-            .display_settings()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        let display_settings = DisplaySettings::from_stored(&stored);
+        let display_settings = DisplaySettings::default();
         let is_remote = opened.file.extras.speleodb.is_some();
         cancelled(progress)?;
         progress.complete_phase(LoadingPhase::LoadingSettings);
@@ -1011,7 +996,7 @@ impl AppState {
         cancelled(progress)?;
         let frozen = Arc::new(opened.project.frozen_shots(&aligned));
         let penetration = opened.project.penetration(include_reference_legs);
-        let output = match format {
+        let mut output = match format {
             LoadFormat::Wire => {
                 let envelope = opened.project.load_envelope_input_cached(
                     &raw,
@@ -1054,7 +1039,7 @@ impl AppState {
             );
         }
         self.set_unrecognised_shot_kinds(progress.loading_id(), unrecognised);
-        let (raw_revision, gas_revision) =
+        let (raw_revision, gas_revision, committed_display) =
             match self.commit_opened(opened, if_changed) {
                 Ok(revisions) => revisions,
                 Err(NotCommitted::ChangedWhileOpening) => return Ok(None),
@@ -1063,6 +1048,10 @@ impl AppState {
                     "the project changed while its file was read again, so nothing was replaced",
                 )),
             };
+        match &mut output {
+            LoadedOutput::Wire(result) => result.display_settings = committed_display,
+            LoadedOutput::Binary(result) => result.display_settings = committed_display,
+        }
         {
             let mut cache = self
                 .derived

@@ -40,6 +40,19 @@ class ReaderTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "name"):
                     self.read(self.path)
 
+    def test_credit_text_byte_limits(self):
+        for field in ("name", "email"):
+            for value, valid in (("é" * 256, True), ("é" * 256 + "x", False), (123, False)):
+                with self.subTest(field=field, valid=valid):
+                    doc = json.loads(EXAMPLE)
+                    doc["credits"][0]["surveyors"][0][field] = value
+                    self.path.write_text(json.dumps(doc), encoding="utf-8")
+                    if valid:
+                        self.read(self.path)
+                    else:
+                        with self.assertRaisesRegex(ValueError, field):
+                            self.read(self.path)
+
     def test_invalid_line_color(self):
         for fields in ({}, {"color": None}, {"color": False}):
             with self.subTest(fields=fields):

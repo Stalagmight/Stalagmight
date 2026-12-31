@@ -379,8 +379,9 @@ fn speleodb(text: &str) -> Option<SpeleoDbLink> {
             "project" => project_id = serde_json::from_str(raw).ok(),
             "name" => project_name = serde_json::from_str(raw).ok(),
             "undo_mode" => {
-                let token = serde_json::from_str::<String>(raw).ok()?;
-                let (mode, unknown) = tokens::parse_undo_mode(&token);
+                let (mode, unknown) = serde_json::from_str::<String>(raw)
+                    .map(|value| tokens::parse_undo_mode(&value))
+                    .unwrap_or((crate::models::UndoMode::Disabled, None));
                 undo_mode = Some(mode);
                 undo_mode_raw = unknown;
             }

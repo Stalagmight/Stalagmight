@@ -45,6 +45,7 @@
 //! it before (docs/saving.md, "What an open writes").
 
 mod assemble;
+pub(crate) use assemble::legacy_project_id;
 mod convert;
 mod ignores;
 mod load_changes;

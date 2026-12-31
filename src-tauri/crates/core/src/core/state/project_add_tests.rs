@@ -1278,8 +1278,7 @@ fn a_non_regular_or_oversized_source_is_refused() {
     }
 }
 
-/// Make the target's highest line id `id`: a one-shot free line with that
-/// id (`next_line_id` is derived, max + 1).
+/// Spend line ids through `id` by inserting a one-shot free line at that id.
 fn spend_line_ids(project: &mut Project, id: LineId) {
     let s0 = project.mint_station("0").unwrap();
     let s1 = project.mint_station("1").unwrap();

@@ -130,8 +130,8 @@ impl LocalSync {
 /// unreadable value of a known key is dropped, an unknown key is kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalState {
-    /// Legacy display settings decoded from pre-0.6.0 v2 files for one-time
-    /// migration into per-project app data; never written back into `.stalx`.
+    /// Legacy preferences for one-time migration into app data. A read-only
+    /// local rewrite copies the original JSON directly from the file.
     pub display: BTreeMap<String, String>,
     pub speleodb: LocalSync,
     /// Keys of `local` this build does not know (a newer build's per-machine
@@ -142,8 +142,8 @@ pub struct LocalState {
 }
 
 impl LocalState {
-    /// Whether no writable per-machine state is present (`display` is read-only
-    /// legacy migration input and is never emitted).
+    /// Whether there is no writable per-machine state to emit, excluding
+    /// legacy migration input.
     pub fn is_empty(&self) -> bool {
         self.speleodb.is_empty() && self.preserved.is_empty()
     }
@@ -332,7 +332,7 @@ pub struct CountLimits {
     pub ignored_warnings: usize,
     /// File and line import hashes together.
     pub import_hashes: usize,
-    /// Total people across credits and, independently, dictionary entries.
+    /// Independent caps on dictionary entries, people read and people expanded per line across the project.
     pub credit_people: usize,
     /// Undo and redo entries together. A history over the cap is dropped
     /// (tier 3), not refused.

@@ -61,7 +61,7 @@ function makeEnvelope(lineId: number, seqs: number[]): BinaryEnvelope {
   return {
     // Keep in sync with BINARY_FORMAT_VERSION / EXPECTED_VERSION. This fixture
     // feeds buildResult() directly, bypassing the envelope-version gate.
-    version: 9,
+    version: 10,
     loading_id: 1,
     is_remote: false,
     project_header: {
@@ -82,7 +82,6 @@ function makeEnvelope(lineId: number, seqs: number[]): BinaryEnvelope {
           shot_offset: 0,
           shot_count: shotCount,
           next_shot_id: lineId * SHOT_ID_STRIDE + shotCount,
-          credits: [],
         },
       ] as unknown as BinaryEnvelope['project_header']['lines'],
       station_merges: [],
@@ -94,6 +93,7 @@ function makeEnvelope(lineId: number, seqs: number[]): BinaryEnvelope {
       imported_line_hashes: [],
       validation: {} as BinaryEnvelope['project_header']['validation'],
       surface_elevation: null,
+      credits: [],
       credit_people: [],
     },
     shot_count: shotCount,

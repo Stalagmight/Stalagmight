@@ -592,3 +592,77 @@ fn cuts_inside_a_character_or_the_prefix_are_truncations() {
         DecodeError::DuplicateKey { .. }
     ));
 }
+
+#[test]
+fn credit_person_limits_count_utf8_bytes() {
+    let (project, extras) = super::format_v2_doc_tests::example();
+    let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+    let text = text_of(&bytes);
+    for field in ["name", "email"] {
+        let at_limit = "é".repeat(256);
+        let person = |value: &str| {
+            let prefix = if field == "email" {
+                r#""name":"Diver","#
+            } else {
+                ""
+            };
+            text.replace(
+                r#""name":"A. Diver""#,
+                &format!(r#"{prefix}"{field}":"{value}""#),
+            )
+        };
+        assert!(open(&person(&at_limit)).is_ok());
+        assert!(matches!(
+            open(&person(&format!("{at_limit}a"))),
+            Err(DecodeError::BadValue { .. })
+        ));
+    }
+}
+
+#[test]
+fn credit_expansion_counts_each_dictionary_index_once_per_line() {
+    use crate::models::survey::{LineMeta, Project, StartAt};
+    use crate::models::{Person, ShotData, SurveyCredit};
+    use std::sync::Arc;
+
+    let teams: Vec<_> = (0..8)
+        .map(|team| {
+            Arc::new(SurveyCredit {
+                surveyors: (0..512)
+                    .map(|i| Person::named(&format!("{team}-{i}")).unwrap())
+                    .collect(),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let mut project = Project::new("Teams", None);
+    for _ in 0..500 {
+        let shots = vec![
+            ShotData {
+                length: 1.0,
+                ..Default::default()
+            };
+            16
+        ];
+        let id = project
+            .add_line(LineMeta::default(), StartAt::New, shots)
+            .unwrap();
+        let line = project.line_mut(id).unwrap();
+        for (shot, team) in line.shots.iter_mut().zip(teams.iter().cycle()) {
+            shot.credit = Some(Arc::clone(team));
+        }
+        let start = line.start;
+        project.set_placement(start, 0.0, 0.0).unwrap();
+    }
+    let bytes = encode(&project, &super::Extras::default(), Mode::Normal).unwrap();
+    assert!(matches!(
+        decode(&bytes, &DecodeOptions::default()),
+        Err(DecodeError::TooComplex {
+            limit: Limit::CreditPeople,
+            max: 2_000_000
+        })
+    ));
+    let mut options = DecodeOptions::default();
+    options.limits.credit_people = 500 * 8 * 512;
+    assert!(decode(&bytes, &options).is_ok());
+}

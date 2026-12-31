@@ -700,3 +700,42 @@ fn a_legacy_history_is_dropped_with_the_earlier_version_banner() {
         "the edit made after the open undoes"
     );
 }
+
+#[test]
+fn positional_import_redo_survives_saving_unsorted_hashes() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("imports.stalx");
+    let mut p = Project::new("Imports", None);
+    p.imported_file_hashes = vec!["a".into(), "z".into()];
+    p.imported_line_hashes = p.imported_file_hashes.clone();
+    let bytes = stalx_v2::encode(&p, &Extras::default(), Mode::Normal).unwrap();
+    let unsorted = String::from_utf8(bytes)
+        .unwrap()
+        .replace("\"a\",\n\"z\"", "\"z\",\n\"a\"");
+    std::fs::write(&path, unsorted).unwrap();
+    let state = AppState::new().unwrap();
+    assert!(
+        state
+            .execute(Command::OpenProject { path: path.clone() })
+            .success
+    );
+    assert_eq!(project(&state).imported_file_hashes, ["z", "a"]);
+    assert!(
+        state
+            .execute(Command::UntrackImport {
+                file_hashes: vec!["z".into()],
+                line_hashes: vec!["z".into()],
+            })
+            .success
+    );
+    assert!(state.undo().success);
+    save_close_reopen(&state, &path);
+    assert_eq!(project(&state).imported_line_hashes, ["z", "a"]);
+    let redo = state.redo();
+    assert!(redo.success, "{:?}", redo.error);
+    assert_eq!(project(&state).imported_file_hashes, ["a"]);
+    assert_eq!(project(&state).imported_line_hashes, ["a"]);
+    save_close_reopen(&state, &path);
+    assert!(state.undo().success);
+    assert_eq!(project(&state).imported_file_hashes, ["z", "a"]);
+}

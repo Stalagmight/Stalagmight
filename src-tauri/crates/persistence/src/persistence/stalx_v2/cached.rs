@@ -77,6 +77,7 @@ pub struct CachedV2 {
     project_value: Option<Range<usize>>,
     requires: RequiresStatus,
     speleodb_local: SliceRef,
+    legacy_display: Option<SliceRef>,
     body: Vec<SliceRef>,
     history: Option<SliceRef>,
 }
@@ -115,6 +116,7 @@ impl CachedV2 {
             summary_value: Some(layout.summary_value),
             project_value: Some(layout.project_value),
             requires: RequiresStatus::Known,
+            legacy_display: None,
             speleodb_local,
             body,
             history,
@@ -142,9 +144,17 @@ impl CachedV2 {
         }
         let speleodb_local = SliceRef::from_vec(sl_buf);
 
+        let legacy_display = super::local::legacy_display(&top).map(|raw| {
+            let start = raw.as_ptr() as usize - text.as_ptr() as usize;
+            SliceRef::new(Arc::clone(&bytes), start..start + raw.len())
+        });
         let mut body = Vec::new();
-        for (key, raw) in body_members(&top) {
-            push_member_slice(&mut body, &bytes, text, key, raw);
+        for member in body_members(&top) {
+            if let Some((key, raw)) = member {
+                push_member_slice(&mut body, &bytes, text, key, raw);
+            } else {
+                body.push(SliceRef::from_vec(super::local::EMPTY_STATIONS.to_vec()));
+            }
         }
 
         let history = find(&top, "history").map(|raw| {
@@ -158,6 +168,7 @@ impl CachedV2 {
             summary_value,
             project_value,
             requires,
+            legacy_display,
             speleodb_local,
             body,
             history,
@@ -198,7 +209,15 @@ impl CachedV2 {
         if let Some(link) = &extras.speleodb {
             write_speleodb(&mut sl, link, &extras.preserved.speleodb);
         }
-        write_local(&mut sl, &extras.local);
+        let legacy_display = self
+            .legacy_display
+            .as_ref()
+            .filter(|_| extras.read_only.is_some());
+        write_local(
+            &mut sl,
+            &extras.local,
+            legacy_display.map(SliceRef::as_slice),
+        );
         let speleodb_local = if sl.as_slice() == self.speleodb_local.as_slice() {
             self.speleodb_local.clone()
         } else {
@@ -222,6 +241,7 @@ impl CachedV2 {
             summary_value,
             project_value,
             requires: self.requires.clone(),
+            legacy_display: legacy_display.cloned(),
             speleodb_local,
             body: self.body.clone(),
             history,
@@ -252,6 +272,7 @@ impl CachedV2 {
             project_value,
             requires: self.requires.clone(),
             speleodb_local: self.speleodb_local.clone(),
+            legacy_display: self.legacy_display.clone(),
             body: self.body.clone(),
             history: self.history.clone(),
         })

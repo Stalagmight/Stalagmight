@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
-use crate::models::{Person, SurveyCredit};
+use crate::models::{Person, SurveyCredit, MAX_PERSON_EMAIL_BYTES, MAX_PERSON_NAME_BYTES};
 
 use super::super::{types::MAX_PEOPLE_PER_CREDIT, DecodeError, Limit, MAX_INTEGER};
 use super::{known, parse_date, seen, skip_unknown, value, Ctx, Key, Loc, OtherKeys};
@@ -225,13 +225,44 @@ impl<'de> Visitor<'de> for PersonSeed<'_, '_> {
                 continue;
             };
             seen(ctx, &mut mask, index, &key)?;
-            if index == 0 {
-                name = Some(value(&mut map, ctx, "name")?);
+            let (field, max) = if index == 0 {
+                (&mut name, MAX_PERSON_NAME_BYTES)
             } else {
-                email = Some(value(&mut map, ctx, "email")?);
-            }
+                (&mut email, MAX_PERSON_EMAIL_BYTES)
+            };
+            ctx.field = KEYS[index];
+            *field = Some(map.next_value_seed(PersonText { ctx, max })?);
+            ctx.field = "";
         }
         let name = name.ok_or_else(|| ctx.missing("name"))?;
         Ok(Person { name, email })
+    }
+}
+
+/// Check decoded UTF-8 length before copying an input string into the model.
+struct PersonText<'c, 'l> {
+    ctx: &'c mut Ctx<'l>,
+    max: usize,
+}
+
+impl<'de> DeserializeSeed<'de> for PersonText<'_, '_> {
+    type Value = String;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<String, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl Visitor<'_> for PersonText<'_, '_> {
+    type Value = String;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a credit name or email")
+    }
+    fn visit_str<E: de::Error>(self, text: &str) -> Result<String, E> {
+        if text.len() > self.max {
+            return Err(self
+                .ctx
+                .bad(format!("credit field exceeds {} UTF-8 bytes", self.max)));
+        }
+        Ok(text.to_owned())
     }
 }

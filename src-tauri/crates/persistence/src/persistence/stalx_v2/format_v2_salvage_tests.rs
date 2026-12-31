@@ -236,3 +236,38 @@ fn a_record_left_with_no_line_is_reported_as_lost() {
     let kept = &project.stations[&2].archived;
     assert_eq!(kept[0].lines, [1], "record 11 keeps line 1");
 }
+
+#[test]
+fn invalid_project_id_or_section_color_alone_is_repaired() {
+    let (mut project, extras) = super::format_v2_doc_tests::example();
+    project.id = Some("valid-id".into());
+    let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+    let text = text_of(&bytes);
+    let (fixed, repairs) = salvaged(&text.replace("valid-id", ""));
+    assert_eq!(fixed.id, None);
+    assert_eq!(repairs, [Repair::ClearedProjectId]);
+    let section = &project.sections[0];
+    let (fixed, repairs) = salvaged(&text.replacen(&section.color, "bad-color", 1));
+    assert_ne!(fixed.sections[0].color, "bad-color");
+    assert_eq!(
+        repairs,
+        [Repair::ReplacedSectionColor {
+            section: section.id
+        }]
+    );
+}
+
+#[test]
+fn duplicate_line_respects_reserved_ids_and_exhaustion() {
+    let text = base(7);
+    let duplicate = edit_line_header(&text, 3, |h| h.replacen("{\"id\":3,", "{\"id\":4,", 1));
+    let with_counter = |n| duplicate.replacen("\"line\":5", &format!("\"line\":{n}"), 1);
+    let (fixed, repairs) = salvaged(&with_counter(9));
+    assert!(repairs.contains(&Repair::RenumberedLine { from: 4, to: 9 }));
+    assert_eq!(fixed.counters.next_line_id, 10);
+    let exhausted = crate::models::MAX_LINE_ID + 1;
+    let (fixed, repairs) = salvaged(&with_counter(exhausted));
+    assert!(repairs.contains(&Repair::DroppedLine { id: 4 }));
+    assert_eq!(fixed.counters.next_line_id, exhausted);
+    assert_eq!(fixed.lines().len(), 4);
+}

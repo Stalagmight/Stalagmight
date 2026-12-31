@@ -122,6 +122,10 @@ pub static EMPTY_CREDIT: SurveyCredit = SurveyCredit {
 };
 
 impl SurveyCredit {
+    pub fn people_count(&self) -> usize {
+        self.surveyors.len() + self.explorers.len()
+    }
+
     /// True when the credit names nobody and no date.
     pub fn is_empty(&self) -> bool {
         self.surveyors.is_empty() && self.explorers.is_empty() && self.date.is_none()
@@ -409,7 +413,7 @@ impl RoleBuilder {
         {
             return;
         }
-        if let Some(person) = Person::named(clamp_chars(piece)) {
+        if let Some(person) = Person::named(clamp_chars(piece, MAX_PERSON_NAME_BYTES)) {
             if self.seen.insert(person.identity()) {
                 self.people.push(person);
             }
@@ -537,10 +541,15 @@ fn looks_like_last_first(half: &str) -> bool {
 /// every save, undo entry and export.
 pub const MAX_PERSON_TEXT_CHARS: usize = 256;
 
+/// UTF-8 byte limits for a person's fields in a survey.
+pub const MAX_PERSON_NAME_BYTES: usize = 512;
+pub const MAX_PERSON_EMAIL_BYTES: usize = 512;
+
 /// Most people one role of one shot can list.
 pub const MAX_PEOPLE_PER_ROLE: usize = 200;
 
-fn clamp_chars(text: &str) -> &str {
+fn clamp_chars(text: &str, max_bytes: usize) -> &str {
+    let text = &text[..text.floor_char_boundary(max_bytes)];
     match text.char_indices().nth(MAX_PERSON_TEXT_CHARS) {
         Some((cut, _)) => &text[..cut],
         None => text,
@@ -548,6 +557,14 @@ fn clamp_chars(text: &str) -> &str {
 }
 
 impl Person {
+    pub fn fits_credit_limits(&self) -> bool {
+        self.name.len() <= MAX_PERSON_NAME_BYTES
+            && self
+                .email
+                .as_ref()
+                .is_none_or(|email| email.len() <= MAX_PERSON_EMAIL_BYTES)
+    }
+
     /// The person as every stored credit holds it: cleaned of control
     /// characters ([`clean_text`]), trimmed, clamped to
     /// [`MAX_PERSON_TEXT_CHARS`], an empty email dropped. `None` for an empty
@@ -556,8 +573,10 @@ impl Person {
         let name = clean_text(&self.name);
         let email = self.email.as_deref().map(clean_text);
         Person::new(
-            clamp_chars(name.trim()),
-            email.as_deref().map(|e| clamp_chars(e.trim())),
+            clamp_chars(name.trim(), MAX_PERSON_NAME_BYTES),
+            email
+                .as_deref()
+                .map(|e| clamp_chars(e.trim(), MAX_PERSON_EMAIL_BYTES)),
         )
     }
 
@@ -570,7 +589,7 @@ impl Person {
                 && !text.chars().any(needs_cleaning)
                 && text.chars().nth(MAX_PERSON_TEXT_CHARS).is_none()
         };
-        clean(&self.name) && self.email.as_deref().is_none_or(clean)
+        self.fits_credit_limits() && clean(&self.name) && self.email.as_deref().is_none_or(clean)
     }
 }
 

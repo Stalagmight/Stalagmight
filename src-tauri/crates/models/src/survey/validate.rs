@@ -5,7 +5,7 @@
 //! ids, references, chains, orphans, forest, anchors, closures, names,
 //! counters, numbers; within each, in list (or id) order.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -203,6 +203,10 @@ pub enum Violation {
         line: LineId,
         index: usize,
         uuid: String,
+    },
+    OversizedCreditPerson {
+        line: LineId,
+        index: usize,
     },
     /// Two shots share a uuid (`first` is the earlier in list order).
     DuplicateShotUuid {
@@ -448,6 +452,10 @@ impl fmt::Display for Violation {
                 f,
                 "shot {index} of line {line} has uuid {uuid:?}, which is empty or longer than \
                  {MAX_SHOT_UUID_CHARS} characters"
+            ),
+            Self::OversizedCreditPerson { line, index } => write!(
+                f,
+                "shot {index} of line {line} has a credit name or email exceeding its byte limit"
             ),
             Self::DuplicateShotUuid {
                 uuid,
@@ -798,9 +806,25 @@ impl Project {
         }
         // Hashed: the report order is the shots' list order either way.
         let shot_count = self.lines.iter().map(|l| l.shots.len()).sum();
+        // Shared teams may be referenced by millions of shots.
+        let mut checked_credits = HashSet::new();
         let mut first_seen: HashMap<&str, (LineId, usize)> = HashMap::with_capacity(shot_count);
         for line in &self.lines {
             for (index, shot) in line.shots.iter().enumerate() {
+                if let Some(credit) = &shot.credit {
+                    if checked_credits.insert(std::sync::Arc::as_ptr(credit))
+                        && credit
+                            .surveyors
+                            .iter()
+                            .chain(&credit.explorers)
+                            .any(|p| !p.fits_credit_limits())
+                    {
+                        out.push(Violation::OversizedCreditPerson {
+                            line: line.id,
+                            index,
+                        });
+                    }
+                }
                 if shot.uuid.is_empty() || shot.uuid.chars().count() > MAX_SHOT_UUID_CHARS {
                     out.push(Violation::InvalidShotUuid {
                         line: line.id,

@@ -108,11 +108,13 @@ pub(super) fn section(s: &old::Section) -> live::Section {
 
 pub(super) fn closure_strategy(strategy: old::ClosureStrategy) -> survey::ClosureStrategy {
     match strategy {
-        old::ClosureStrategy::Move => survey::ClosureStrategy::Move,
-        old::ClosureStrategy::Batch
+        // Only these two legacy strategies participate in an unaligned solve.
+        old::ClosureStrategy::Batch | old::ClosureStrategy::LeastSquaresWeighted => {
+            survey::ClosureStrategy::Batch
+        }
+        old::ClosureStrategy::Move
         | old::ClosureStrategy::ProportionalByLength
-        | old::ClosureStrategy::EqualDistribution
-        | old::ClosureStrategy::LeastSquaresWeighted => survey::ClosureStrategy::Batch,
+        | old::ClosureStrategy::EqualDistribution => survey::ClosureStrategy::Move,
     }
 }
 

@@ -26,6 +26,10 @@ const MAX_PASSES: usize = 64;
 /// One repair salvage made.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Repair {
+    ClearedProjectId,
+    ReplacedSectionColor {
+        section: SectionId,
+    },
     /// A second station record with the same id was dropped.
     DroppedDuplicateStation {
         id: StationId,
@@ -167,6 +171,10 @@ impl fmt::Display for Repair {
         match self {
             Self::DroppedDuplicateStation { id } => write!(f, "dropped a second station {id}"),
             Self::RenumberedStation { from, to } => write!(f, "station {from} is now {to}"),
+            Self::ClearedProjectId => f.write_str("cleared the invalid project id"),
+            Self::ReplacedSectionColor { section } => {
+                write!(f, "replaced the invalid color of Section {section}")
+            }
             Self::RenumberedLine { from, to } => write!(f, "a line {from} is now line {to}"),
             Self::DroppedLine { id } => write!(f, "dropped a second line {id}"),
             Self::RenumberedClosure { from, to } => write!(f, "a closure {from} is now {to}"),
@@ -420,6 +428,7 @@ fn stage(v: &Violation) -> u8 {
         | Violation::NonFinite { .. }
         | Violation::OutOfBounds { .. }
         | Violation::TooManyShots { .. }
+        | Violation::OversizedCreditPerson { .. }
         | Violation::InvalidProjectId { .. }
         | Violation::InvalidSectionColor { .. } => 4,
     }
@@ -452,7 +461,8 @@ impl Pass {
                 .filter(|l| l.id <= MAX_LINE_ID)
                 .map(|l| l.id.saturating_add(1))
                 .max()
-                .unwrap_or(0),
+                .unwrap_or(0)
+                .max(p.counters.next_line_id),
             archived: p
                 .stations
                 .values()
@@ -824,17 +834,22 @@ fn repair_pass(p: &mut Project, violations: &[Violation], repairs: &mut Vec<Repa
             Violation::NonFinite { .. } => {}
             // A distance or coordinate past its bound is not guessed at:
             // such a file stays refused.
-            Violation::OutOfBounds { .. } => {}
+            Violation::OutOfBounds { .. } | Violation::OversizedCreditPerson { .. } => {}
             Violation::InvalidProjectId { .. } => {
                 p.id = None;
+                repairs.push(Repair::ClearedProjectId);
             }
             Violation::InvalidSectionColor { section, .. } => {
                 if let Some(sec) = p.sections.iter_mut().find(|s| s.id == *section) {
                     let palette = crate::models::SECTION_PALETTE;
                     sec.color = palette[*section as usize % palette.len()].to_string();
+                    repairs.push(Repair::ReplacedSectionColor { section: *section });
                 }
             }
         }
+    }
+    if !edits.renumber.is_empty() {
+        p.counters.next_line_id = pass.next_line;
     }
     apply_line_edits(p, edits);
     if !remap.is_empty() {

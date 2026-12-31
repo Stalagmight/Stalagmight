@@ -1201,3 +1201,140 @@ fn p2_appstate_bench() {
         );
     }
 }
+
+#[test]
+fn load_and_reload_envelopes_use_the_display_committed_after_the_read() {
+    use crate::core::events::EventSink;
+    use crate::core::loading::DisplaySettings;
+
+    // Change the outgoing view after the incoming settings have been read.
+    struct Toggle(std::sync::Weak<AppState>);
+    impl EventSink for Toggle {
+        fn emit(&self, event: &str, payload: serde_json::Value) {
+            if event == "loading-progress"
+                && payload["phase"] == "finalizing"
+                && payload["current"].is_null()
+            {
+                self.0
+                    .upgrade()
+                    .unwrap()
+                    .save_display_setting_coalesced("showGrid", "true")
+                    .unwrap();
+            }
+        }
+        fn with_app_state(&self, _f: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+            false
+        }
+    }
+    #[derive(serde::Deserialize)]
+    struct View {
+        display_settings: DisplaySettings,
+    }
+
+    for binary in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        let project = simple_survey("Shared");
+        let a = write_v2(dir.path(), "a.stalx", &project, &Extras::default());
+        let b = write_v2(dir.path(), "b.stalx", &project, &Extras::default());
+        super::stalx_fixtures::set_display(&b, "showGrid", "false");
+        let state = Arc::new(open_with_store(&a, &store));
+        state.set_event_sink(Arc::new(Toggle(Arc::downgrade(&state))));
+        state
+            .display_persist
+            .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+        for reload in [false, true] {
+            state.save_display_setting("showGrid", "false").unwrap();
+            let view = if binary {
+                let bytes = if reload {
+                    state.do_reload_project_full_binary()
+                } else {
+                    state.do_load_project_full_binary(b.clone())
+                }
+                .unwrap();
+                rmp_serde::from_slice::<View>(&bytes)
+                    .unwrap()
+                    .display_settings
+            } else {
+                if reload {
+                    state.do_reload_project_full()
+                } else {
+                    state.do_load_project_full(b.clone())
+                }
+                .unwrap()
+                .display_settings
+            };
+            assert!(view.show_grid, "binary={binary} reload={reload}");
+            assert_eq!(read_stored_display(&b, &store)["showGrid"], "true");
+        }
+    }
+}
+
+#[test]
+fn read_only_link_materializes_undo_mode_without_losing_legacy_preferences() {
+    use super::stalx_fixtures::{extras_for, fixture_link, set_display};
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    let mut link = fixture_link("https://example.invalid", false);
+    link.undo_mode = None;
+    let path = write_v2(
+        dir.path(),
+        "linked.stalx",
+        &simple_survey("Linked"),
+        &extras_for(Some(&link)),
+    );
+    set_display(&path, "showGrid", "true");
+    let text = std::fs::read_to_string(&path).unwrap().replacen(
+        r#""requires":[]"#,
+        r#""requires":["future"]"#,
+        1,
+    );
+    std::fs::write(&path, &text).unwrap();
+    let state = open_with_store(&path, &store);
+    assert!(state.read_only_reason().is_some());
+    assert!(state.execute(Command::CloseProject).success);
+    let probe = stalx_v2::probe_path(&path).unwrap();
+    assert!(probe.speleodb.unwrap().undo_mode.is_some());
+    assert_eq!(probe.local.unwrap().display["showGrid"], "true");
+    assert_eq!(read_stored_display(&path, &store)["showGrid"], "true");
+    assert!(!store.exists());
+}
+
+#[test]
+fn a_toggle_during_store_seeding_is_saved_to_the_correct_project() {
+    for same_id in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        let project = simple_survey("Outgoing");
+        let other = if same_id {
+            project.clone()
+        } else {
+            simple_survey("Incoming")
+        };
+        let a = write_v2(dir.path(), "a.stalx", &project, &Extras::default());
+        let b = write_v2(dir.path(), "b.stalx", &other, &Extras::default());
+        super::stalx_fixtures::set_display(&b, "showGrid", "false");
+        let state = open_with_store(&a, &store);
+        state
+            .display_persist
+            .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        *state.display_store.pause_next_save.lock().unwrap() = Some(Arc::clone(&gate));
+        std::thread::scope(|scope| {
+            let switch = scope.spawn(|| state.execute(Command::OpenProject { path: b.clone() }));
+            gate.wait();
+            state
+                .save_display_setting_coalesced("showGrid", "true")
+                .unwrap();
+            gate.wait();
+            assert!(switch.join().unwrap().success);
+        });
+        let expected = if same_id { "true" } else { "false" };
+        assert_eq!(
+            state.get_display_setting("showGrid").unwrap().unwrap(),
+            expected
+        );
+        assert_eq!(read_stored_display(&a, &store)["showGrid"], "true");
+        assert_eq!(read_stored_display(&b, &store)["showGrid"], expected);
+    }
+}

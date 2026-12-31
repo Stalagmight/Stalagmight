@@ -833,9 +833,16 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         })
     })?;
 
+    let mut expanded_people = 0;
     let lines = std::mem::take(&mut state.lines)
         .into_iter()
-        .map(|b| b.finish(&state.credits))
+        .map(|b| {
+            b.finish(
+                &state.credits,
+                &mut expanded_people,
+                options.limits.credit_people,
+            )
+        })
         .collect::<Result<_, _>>()
         .map_err(|e| state.map_newer(e))?;
     let earlier = state.ctx.seen_aliases;

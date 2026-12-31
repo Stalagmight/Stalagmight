@@ -21,7 +21,7 @@ use super::{KNOWN_FEATURES, VERSION};
 /// other member verbatim. `summary.speleodb` follows the new link. The
 /// generator and `requires` stay as they were: the body is unchanged.
 pub fn rewrite_local(original: &[u8], extras: &Extras) -> Result<Vec<u8>, EncodeError> {
-    rewrite_local_with(original, extras, false)
+    rewrite_local_with(original, extras, false, extras.read_only.is_some())
 }
 
 /// [`rewrite_local`] that also copies the `history` member verbatim instead
@@ -33,13 +33,29 @@ pub fn rewrite_local_keeping_history(
     original: &[u8],
     extras: &Extras,
 ) -> Result<Vec<u8>, EncodeError> {
-    rewrite_local_with(original, extras, true)
+    rewrite_local_with(original, extras, true, extras.read_only.is_some())
+}
+
+/// A downloaded copy must never inherit the uploader's local preferences.
+pub fn rewrite_download(
+    original: &[u8],
+    extras: &Extras,
+    keep_history: bool,
+) -> Result<Vec<u8>, EncodeError> {
+    rewrite_local_with(original, extras, keep_history, false)
+}
+
+/// A read-only open cannot migrate display settings into app data yet.
+pub(super) fn legacy_display<'a>(top: &[Member<'a>]) -> Option<&'a [u8]> {
+    let local = members(find(top, "local")?.get(), MAX_SMALL_MEMBERS).ok()?;
+    Some(find(&local, "display")?.get().as_bytes())
 }
 
 fn rewrite_local_with(
     original: &[u8],
     extras: &Extras,
     keep_history: bool,
+    keep_display: bool,
 ) -> Result<Vec<u8>, EncodeError> {
     let text = complete_v2(original)?;
     let top = top_members(text)?;
@@ -56,7 +72,12 @@ fn rewrite_local_with(
     if let Some(link) = &extras.speleodb {
         write_speleodb(&mut out, link, &extras.preserved.speleodb);
     }
-    write_local(&mut out, &extras.local);
+    let display = if keep_display {
+        legacy_display(&top)
+    } else {
+        None
+    };
+    write_local(&mut out, &extras.local, display);
     write_body(&mut out, &top);
     if keep_history {
         copy(&mut out, &top, "history");
@@ -187,7 +208,7 @@ pub(super) fn top_members(text: &str) -> Result<Vec<Member<'_>>, EncodeError> {
     Ok(top)
 }
 
-fn find<'a>(top: &'a [Member<'a>], key: &str) -> Option<&'a RawValue> {
+fn find<'a>(top: &[Member<'a>], key: &str) -> Option<&'a RawValue> {
     top.iter().find(|(k, _)| k == key).map(|(_, v)| *v)
 }
 
@@ -305,11 +326,13 @@ pub(super) fn is_body(key: &str) -> bool {
     BODY_KEYS.contains(&key) || matches!(key, "history" | "end")
 }
 
+pub(super) const EMPTY_STATIONS: &[u8] = b"\"stations\":[\n],\n";
+
 /// Both rewrite paths place unknown members on their original side of the
 /// header boundary. Only known survey members are reordered.
 pub(super) fn body_members<'a>(
     top: &'a [Member<'a>],
-) -> impl Iterator<Item = (&'a str, &'a RawValue)> {
+) -> impl Iterator<Item = Option<(&'a str, &'a RawValue)>> {
     let boundary = top
         .iter()
         .position(|(key, _)| is_body(key))
@@ -317,19 +340,28 @@ pub(super) fn body_members<'a>(
     let unknown = |(key, raw): &'a Member<'a>| {
         (!KNOWN_TOP_KEYS.contains(&key.as_ref())).then_some((key.as_ref(), *raw))
     };
+    let records = BODY_KEYS
+        .into_iter()
+        .filter_map(|key| find(top, key).map(|raw| (key, raw)));
+    let extensions = top[boundary..].iter().filter_map(unknown);
+    // History is written separately, after extensions. Without a survey
+    // member, insert a separator so body extensions stay in the body.
+    let separator = records.clone().next().is_none() && extensions.clone().next().is_some();
     top[..boundary]
         .iter()
         .filter_map(unknown)
-        .chain(
-            BODY_KEYS
-                .into_iter()
-                .filter_map(|key| find(top, key).map(|raw| (key, raw))),
-        )
-        .chain(top[boundary..].iter().filter_map(unknown))
+        .chain(records)
+        .map(Some)
+        .chain(separator.then_some(None))
+        .chain(extensions.map(Some))
 }
 
 fn write_body(out: &mut Vec<u8>, top: &[Member<'_>]) {
-    for (key, raw) in body_members(top) {
+    for member in body_members(top) {
+        let Some((key, raw)) = member else {
+            out.extend_from_slice(EMPTY_STATIONS);
+            continue;
+        };
         string(out, key);
         out.push(b':');
         out.extend_from_slice(raw.get().as_bytes());

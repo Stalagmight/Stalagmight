@@ -767,3 +767,65 @@ fn bom_csv_and_non_stalx_return_not_sqlite_while_bom_stalx_is_corrupt() {
     let err_bom = read_bytes(&bom_stalx, &ReadOptions::default()).unwrap_err();
     assert_eq!(invalid_kind(&err_bom), Some(InvalidKind::Corrupt));
 }
+
+fn shared_teams(lines: usize, teams: usize, people: usize, padding: usize) -> Vec<u8> {
+    use stalagmight_models::{Person, SurveyCredit};
+    use std::sync::Arc;
+    let mut p = Project::new("Teams", None);
+    let credits: Vec<_> = (0..teams)
+        .map(|team| {
+            Arc::new(SurveyCredit {
+                surveyors: (0..people)
+                    .map(|i| Person::named(&format!("{team}-{i}{}", "x".repeat(padding))).unwrap())
+                    .collect(),
+                ..Default::default()
+            })
+        })
+        .collect();
+    for i in 0..lines {
+        let id = p
+            .add_line(
+                meta(&format!("L{i}")),
+                StartAt::New,
+                vec![leg(0.0); teams * 2],
+            )
+            .unwrap();
+        let line = p.line_mut(id).unwrap();
+        for (j, shot) in line.shots.iter_mut().enumerate() {
+            shot.credit = Some(Arc::clone(&credits[j % teams]));
+        }
+        let start = line.start;
+        p.set_placement(start, 0.0, 0.0).unwrap();
+    }
+    encoded(&p)
+}
+
+#[test]
+fn shared_teams_are_charged_once_per_section() {
+    let bytes = shared_teams(20, 8, 512, 0);
+    let limit = 20 * 8 * 512;
+    let options =
+        |max| ReadOptions::default().count_limits(CountLimits::default().credit_people(max));
+    assert!(matches!(
+        read_bytes(&bytes, &options(limit - 1)),
+        Err(ReadError::TooComplex {
+            what: Limit::CreditPeople,
+            ..
+        })
+    ));
+    assert!(read_bytes(&bytes, &options(limit)).is_ok());
+}
+
+#[test]
+fn surveyor_text_expansion_is_refused_before_summaries() {
+    let bytes = shared_teams(40, 1, 64, 500);
+    let opts = ReadOptions::default().max_file_bytes(256 * 1024);
+    assert!(matches!(
+        read_bytes(&bytes, &opts),
+        Err(ReadError::TooComplex {
+            what: Limit::CreditBytes,
+            max: 1_048_576,
+            ..
+        })
+    ));
+}

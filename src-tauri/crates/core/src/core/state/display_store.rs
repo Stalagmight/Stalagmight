@@ -63,6 +63,8 @@ impl DisplayKeys {
 pub(super) struct DisplayStore {
     #[cfg(any(test, feature = "test-support"))]
     dir_override: Mutex<Option<PathBuf>>,
+    #[cfg(test)]
+    pub(super) pause_next_save: Mutex<Option<std::sync::Arc<std::sync::Barrier>>>,
 }
 
 // Tauri can supply "." when the platform data directory is unavailable.
@@ -186,6 +188,12 @@ impl DisplayStore {
             .and_then(|path_key| self.read_key(path_key))
     }
 
+    /// A path fallback can still be promoted when the project id is new.
+    pub(super) fn has_primary(&self, keys: &DisplayKeys) -> bool {
+        keys.primary()
+            .is_some_and(|key| self.read_key(key).is_some())
+    }
+
     /// Persist `display` under `keys.primary()`. No-op when `keys` is empty.
     pub(super) fn save(
         &self,
@@ -202,6 +210,16 @@ impl DisplayStore {
             );
             return Ok(());
         };
+        #[cfg(test)]
+        if let Some(gate) = self
+            .pause_next_save
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            gate.wait();
+            gate.wait();
+        }
         Self::write_key(&dir, primary, display)?;
         // Retire the path fallback only after its replacement is durable.
         if keys.by_id.is_some() {

@@ -58,26 +58,18 @@ pub(super) enum CacheFile {
     Unreadable,
     /// The file's link (none: not a managed copy) and its view toggles.
     Read {
+        project_id: Option<String>,
         link: Option<SpeleoLink>,
         display: BTreeMap<String, String>,
     },
 }
 
-/// Read the link and the view toggles of the cache file at `path`.
+/// Read the local project id, link and view toggles of the cache at `path`.
 ///
-/// A version 2 file is read through the header probe (the first bytes only,
-/// plan 6.1; the whole file only for a copy marked un-uploaded whose BASE
-/// survey digest it holds, which reads as clean when its survey is BASE's,
-/// `speleodb_base_survey`). A legacy (SQLite) copy, which an older build left
-/// in the cache, is read like every other link reader reads one (review
-/// G-speleodb-6): read-only, its two tables under the frozen schema guard
-/// (`legacy_link::read_cached_copy`), never the full open. Only a copy that
-/// read cannot answer for - another schema version, whose open would migrate
-/// its view-toggle keys, or a hot journal - goes through the frozen 0.6.0
-/// reader and the migration, in memory: its file and journal are copied to a
-/// private temp first, so nothing is ever written beside it, and a hot journal
-/// is rolled back in the copy, which is exactly the committed state a
-/// read-write open would have recovered.
+/// Probe the v2 header, checking a marked copy against its BASE digest
+/// when available. SQLite metadata is read under the frozen schema guard.
+/// Only copies the metadata read cannot handle, such as a hot journal or
+/// a schema whose migration changes view keys, need the full migration.
 pub(super) fn read_cache_file(path: &Path) -> CacheFile {
     let header = match super::speleodb_base_survey::probe_settled(path) {
         Ok(header) => header,
@@ -99,6 +91,7 @@ pub(super) fn read_cache_file(path: &Path) -> CacheFile {
             file.extras.local = header.local.unwrap_or_default();
             let link = file.speleo_link();
             CacheFile::Read {
+                project_id: header.project.and_then(|p| p.id),
                 link,
                 display: std::mem::take(&mut file.extras.local.display),
             }
@@ -114,6 +107,7 @@ fn read_legacy_cache_file(path: &Path) -> CacheFile {
     match read_cached_copy(path, &ReadOptions::default()) {
         Ok(copy) => {
             return CacheFile::Read {
+                project_id: copy.project_id,
                 link: copy.link,
                 display: copy.display,
             }
@@ -127,6 +121,7 @@ fn read_legacy_cache_file(path: &Path) -> CacheFile {
     }
     match crate::persistence::migrate::migrate_path(path) {
         Ok(migrated) => CacheFile::Read {
+            project_id: migrated.project.id,
             link: migrated.extras.speleo_link,
             display: migrated.extras.display_settings,
         },
@@ -206,28 +201,18 @@ impl AppState {
         self.outgoing_display_for_path(dest)
     }
 
-    /// Look up view toggles for a closed file at `dest`: consults the app-data
-    /// display store using the file's `project.id` (when available from the v2
-    /// header probe) or canonical path, falling back to legacy in-file settings.
+    /// Closed SQLite and v2 copies use the same display identity as a full open.
     pub(super) fn outgoing_display_for_path(&self, dest: &Path) -> BTreeMap<String, String> {
-        let probed_id = super::speleodb_base_survey::probe_settled(dest)
-            .ok()
-            .filter(|h| h.format == Format::V2 && h.complete)
-            .and_then(|h| h.project.and_then(|p| p.id));
-        let keys = DisplayKeys::for_project(probed_id.as_deref(), Some(dest));
-        if let Some(stored) = self.display_store.load(&keys) {
-            return stored;
-        }
-        file_display(dest)
-    }
-}
-
-/// The view toggles the cache file at `dest` holds; none when it is absent or
-/// unreadable (a first open's defaults).
-pub(super) fn file_display(dest: &Path) -> BTreeMap<String, String> {
-    match read_cache_file(dest) {
-        CacheFile::Read { display, .. } => display,
-        CacheFile::Absent | CacheFile::Unreadable => BTreeMap::new(),
+        let (id, fallback) = match read_cache_file(dest) {
+            CacheFile::Read {
+                project_id,
+                display,
+                ..
+            } => (project_id, display),
+            CacheFile::Absent | CacheFile::Unreadable => (None, BTreeMap::new()),
+        };
+        let keys = DisplayKeys::for_project(id.as_deref(), Some(dest));
+        self.display_store.load(&keys).unwrap_or(fallback)
     }
 }
 
@@ -761,7 +746,7 @@ mod tests {
         let linked = temp.path().join("linked.stalx");
         write_v2(&linked, "Linked", Some(&fixture_link("http://x/", true)));
         set_display(&linked, "view", "kept");
-        let CacheFile::Read { link, display } = read_cache_file(&linked) else {
+        let CacheFile::Read { link, display, .. } = read_cache_file(&linked) else {
             panic!("a version 2 copy reads");
         };
         let link = link.expect("linked");
@@ -787,12 +772,52 @@ mod tests {
     }
 
     #[test]
+    fn closed_sqlite_replacement_prefers_stored_views_for_both_project_ids() {
+        for incoming_has_view in [false, true] {
+            let temp = tempfile::TempDir::new().expect("temp");
+            let dest = legacy_cache_copy(temp.path());
+            let legacy = crate::persistence::migrate::migrate_path(&dest).expect("migrate");
+            let old = DisplayKeys::for_project(legacy.project.id.as_deref(), None);
+            let source = server_stalx();
+            let header = crate::persistence::stalx_v2::probe_path(source.path()).expect("probe");
+            let incoming =
+                DisplayKeys::for_project(header.project.expect("project").id.as_deref(), None);
+            assert_ne!(old, incoming);
+            let state = AppState::new().expect("state");
+            state.set_display_dir_for_tests(temp.path().join("store"));
+            let view =
+                |spacing: &str| BTreeMap::from([("gridSpacing".to_string(), spacing.to_string())]);
+            state
+                .display_store
+                .save(&old, &view("50"))
+                .expect("old view");
+            if incoming_has_view {
+                state
+                    .display_store
+                    .save(&incoming, &view("75"))
+                    .expect("incoming view");
+            }
+            install(
+                &state,
+                source.path(),
+                &dest,
+                LocalEditsPolicy::Discard,
+                InheritedUndo::Drop,
+            )
+            .expect("replace");
+            let expected = if incoming_has_view { "75" } else { "50" };
+            assert_eq!(state.display_store.load(&incoming), Some(view(expected)));
+            assert_eq!(state.display_store.load(&old), Some(view("50")));
+        }
+    }
+
+    #[test]
     fn a_legacy_cache_copy_reads_as_the_full_open_reads_it() {
         // Review G-speleodb-6: the cheap read answers what the full open answered.
         let temp = tempfile::TempDir::new().expect("temp");
         let path = legacy_cache_copy(temp.path());
         let migrated = crate::persistence::migrate::migrate_path(&path).expect("migrates");
-        let CacheFile::Read { link, display } = read_cache_file(&path) else {
+        let CacheFile::Read { link, display, .. } = read_cache_file(&path) else {
             panic!("a legacy copy reads");
         };
         assert_eq!(link, migrated.extras.speleo_link);
@@ -816,14 +841,11 @@ mod tests {
             .execute_batch("DROP TABLE shots;")
             .expect("break the survey");
         assert!(crate::persistence::migrate::migrate_path(&path).is_err());
-        let CacheFile::Read { link, display } = read_cache_file(&path) else {
+        let CacheFile::Read { link, display, .. } = read_cache_file(&path) else {
             panic!("the link and the toggles still read");
         };
         assert_eq!(link.expect("linked").project_id, ID);
         assert_eq!(display.get("gridSpacing").map(String::as_str), Some("25"));
-        assert_eq!(
-            file_display(&path).get("showJumps").map(String::as_str),
-            Some("false")
-        );
+        assert_eq!(display.get("showJumps").map(String::as_str), Some("false"));
     }
 }

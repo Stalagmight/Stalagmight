@@ -153,7 +153,7 @@ pub fn encode_validated_with_layout(
         write_speleodb(&mut out, link, &extras.preserved.speleodb);
     }
     match mode {
-        Mode::Normal => write_local(&mut out, &extras.local),
+        Mode::Normal => write_local(&mut out, &extras.local, None),
         Mode::ForPush(_) | Mode::DetachedCopy => {}
     }
     let body_start = out.len();
@@ -192,7 +192,11 @@ pub fn encode_validated_with_layout(
                 // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
                 // entries, re-filter `ignored_warnings` against the kept undo slice
                 // so dead ignores never leak into the pushed file or break fixpoint.
-                if report.history.size_cut > 0 && !extras.ignored_warnings.is_empty() {
+                if report.history.size_cut > 0
+                    && (!extras.ignored_warnings.is_empty()
+                        || !project.imported_file_hashes.is_sorted()
+                        || !project.imported_line_hashes.is_sorted())
+                {
                     out.truncate(tail_start);
                     report.ignores_dropped =
                         write_body_tail(&mut out, records_start, project, extras, &[kept, &[]])?;
@@ -414,13 +418,16 @@ pub(super) fn write_speleodb(
     out.extend_from_slice(b",\n");
 }
 
-pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState) {
-    if local.is_empty() {
+pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState, legacy_display: Option<&[u8]>) {
+    if local.is_empty() && legacy_display.is_none() {
         return;
     }
     string(out, "local");
     out.push(b':');
     let mut o = Obj::open(out);
+    if let Some(raw) = legacy_display {
+        o.key("display").extend_from_slice(raw);
+    }
     let sync = &local.speleodb;
     if !sync.is_empty() {
         let mut s = Obj::open(o.key("speleodb"));
@@ -541,6 +548,26 @@ fn write_body_records(out: &mut Vec<u8>, project: &Project) -> Result<usize, Enc
     Ok(out.len())
 }
 
+/// Import splices address hashes by position. Inspect only the two operation
+/// keys so even large history entries need no changeset allocation.
+fn history_touches_imports(history: &[&[RawJson]]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Entry {
+        ops: Option<Ops>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Ops {
+        file_hashes: Option<serde::de::IgnoredAny>,
+        line_hashes: Option<serde::de::IgnoredAny>,
+    }
+    history.iter().flat_map(|entries| *entries).any(|entry| {
+        serde_json::from_str::<Entry>(entry.as_str()).is_ok_and(|e| {
+            e.ops
+                .is_some_and(|ops| ops.file_hashes.is_some() || ops.line_hashes.is_some())
+        })
+    })
+}
+
 /// Write `ignored_warnings`, `imports`, and preserved unknown top-level
 /// members. Returns how many ignores were left out.
 fn write_body_tail(
@@ -563,6 +590,9 @@ fn write_body_tail(
         Ok(())
     })?;
     if !project.imported_file_hashes.is_empty() || !project.imported_line_hashes.is_empty() {
+        let preserve_order = (!project.imported_file_hashes.is_sorted()
+            || !project.imported_line_hashes.is_sorted())
+            && history_touches_imports(history);
         string(out, "imports");
         out.push(b':');
         let mut o = Obj::open(out);
@@ -574,7 +604,9 @@ fn write_body_tail(
                 continue;
             }
             let mut sorted: Vec<_> = hashes.iter().collect();
-            sorted.sort_unstable();
+            if !preserve_order {
+                sorted.sort_unstable();
+            }
             let b = o.key(key);
             b.extend_from_slice(b"[\n");
             for (i, hash) in sorted.into_iter().enumerate() {
@@ -590,7 +622,7 @@ fn write_body_tail(
     }
     // A known body member separates these extensions from header extensions.
     if out.len() == records_start && !extras.preserved.top_body.is_empty() {
-        out.extend_from_slice(b"\"stations\":[\n],\n");
+        out.extend_from_slice(super::local::EMPTY_STATIONS);
     }
     write_preserved(out, &extras.preserved.top_body);
     Ok(dropped)

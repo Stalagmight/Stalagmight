@@ -308,7 +308,6 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
               shot_count: shots.length,
               next_shot_id: shots.length + 1,
               azimuth_reference: null,
-              credits: [],
               cave_section_id: null,
             });
           }
@@ -335,7 +334,7 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
           }).MessagePack;
           if (!MessagePack) throw new Error('window.MessagePack missing in error-handling mock');
           return Array.from(MessagePack.encode({
-            version: 9,
+            version: 10,
             loading_id: 0,
             is_remote: false,
             project_header: {
@@ -365,6 +364,7 @@ async function setupTauriMocksWithErrorSimulation(page: Page): Promise<void> {
               },
               surface_elevation: null,
               default_azimuth_reference: null,
+              credits: [],
               credit_people: [],
               cave_sections: [],
               next_cave_section_id: 0,

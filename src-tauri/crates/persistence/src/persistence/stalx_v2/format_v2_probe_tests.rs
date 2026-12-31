@@ -402,3 +402,18 @@ fn an_oversized_v2_file_without_early_body_stops_at_the_first_chunk() {
     assert!(header.summary.is_none());
     assert_eq!(read, FIRST, "must not grow past the first 64 KiB chunk");
 }
+
+#[test]
+fn non_string_undo_mode_keeps_the_link_but_disables_history() {
+    let (project, _) = generate(1, SMALL);
+    let bytes = encode(&project, &super::Extras::default(), Mode::Normal).unwrap();
+    let text = String::from_utf8(bytes).unwrap().replacen(
+        r#""project":{"#, r#""speleodb":{"endpoint":"https://example.org","project":"p","name":"N","undo_mode":123},"project":{"#, 1);
+    let link = probe_bytes(text.as_bytes()).speleodb.unwrap();
+    assert_eq!(link.project_id, "p");
+    assert_eq!(link.undo_mode, Some(crate::models::UndoMode::Disabled));
+    assert!(matches!(
+        super::decode(text.as_bytes(), &super::DecodeOptions::default()),
+        Err(super::DecodeError::BadValue { .. })
+    ));
+}

@@ -1280,3 +1280,30 @@ fn history_entry_clamps_out_of_range_timestamps() {
             .with_timezone(&chrono::Utc)
     );
 }
+
+#[test]
+fn credit_text_is_bounded_in_bytes_on_either_role() {
+    for email in [false, true] {
+        let over = "水".repeat(171);
+        let mut person = crate::Person::named("Diver").unwrap();
+        if email {
+            person.email = Some(over);
+        } else {
+            person.name = over;
+        }
+        assert!(!person.is_sanitized());
+        assert!(person.sanitized().unwrap().fits_credit_limits());
+        expect_violation(
+            |p| {
+                let mut team = crate::SurveyCredit::default();
+                if email {
+                    team.explorers.push(person);
+                } else {
+                    team.surveyors.push(person);
+                }
+                p.line_mut(0).unwrap().shots[1].credit = Some(std::sync::Arc::new(team));
+            },
+            &Violation::OversizedCreditPerson { line: 0, index: 1 },
+        );
+    }
+}

@@ -291,7 +291,9 @@ above every id of its kind ever issued, deleted and archived ones included.
 
 Stalagmight writes all four counters. On decode, a missing counter defaults
 to the maximum id of its kind plus one (including archived station ids), or
-to 0 for an empty set, except that `closure` starts at 1.
+to 0 for an empty set, except that `closure` starts at 1. In Stalagmight,
+`counters.line = 42949` means the line id space is exhausted, even if
+deletion or undo has reduced the number of live lines.
 
 ### 5.5 `speleodb`
 
@@ -307,9 +309,9 @@ Present when the project is a SpeleoDB-managed copy. It rides every upload.
 Matching is exact and case-sensitive. Only `"full"` enables history uploads.
 An unknown string acts as `"disabled"` and never uploads history. Saves
 and local-only rewrites preserve the string token verbatim, including case
-and spaces. A non-string also fails closed. Stalagmight refuses the malformed
-link on decode, so no history can be uploaded. An absent key lets the app
-supply its default (section 12).
+and spaces. For a non-string value, the header probe retains the link with
+history disabled and a full decode rejects the file. An absent key lets the
+app supply its default (section 12).
 
 ### 5.6 `local`
 
@@ -323,7 +325,9 @@ each machine. Stalagmight looks up `project.id` first, then the canonical
 file path. Only if neither yields preferences does it use legacy
 `local.display` as a one-time seed, accepting strings and booleans and
 ignoring malformed settings. A read-only open keeps this fallback in memory.
-The writer never emits `local.display`. When a project gains an id, Stalagmight
+Local-only rewrites of a read-only file copy its raw `local.display` until a
+writable open can migrate it. Survey saves omit `local.display`.
+When a project gains an id, Stalagmight
 moves its path-based preferences to that id. Save As gives the new file an
 independent copy of the current preferences.
 
@@ -490,7 +494,8 @@ present (`null` meaning none), else the line header's `credit`, else none.
 **Credit object:** `surveyors` and `explorers` (arrays of people, each
 `{"name": string, "email": string (opt)}`, in order; left out when empty) and
 `date` (date, opt). `{}` is a credit that names nobody, which is distinct from
-no credit.
+no credit. Each person's `name` and optional `email` may each contain at
+most 512 UTF-8 bytes after JSON decoding.
 
 ### 5.10 `datums`
 
@@ -574,7 +579,9 @@ local file keeps.
 The two optional arrays hold hashes used to warn about repeat imports.
 Readers preserve the stored order because undo history addresses hashes by
 position. Canonical writers emit `files` first, then `lines`, each sorted
-lexicographically with one string per physical line. Omit empty arrays.
+lexicographically with one string per physical line. If any saved undo or
+redo entry splices either array, keep both arrays in their stored order so
+the splice positions stay valid. Omit empty arrays.
 Stalagmight avoids adding duplicate hashes when tracking imports. The
 writer retains duplicates already present in input.
 
@@ -716,8 +723,9 @@ always gives the same bytes and an edit changes few lines:
   opening bracket, between records, before the closing bracket). The file
   ends with `"end":true}` and a newline.
 - Stations in ascending id order, hand moves by station id and ignored
-  warnings by shot and code. Sort and deduplicate `requires`. Sort each
-  `imports` array and put each hash on its own line (5.14).
+  warnings by shot and code. Sort and deduplicate `requires`. Put each import
+  hash on its own line and sort each array unless the retained history
+  addresses import hashes by position (5.14).
 - Write `credits` in first-appearance order (5.9). The most frequent
   credit on a line becomes its header default, counting absence as a value
   and breaking ties by first occurrence. Omit the header key if absence
@@ -994,8 +1002,12 @@ def read_stalx(path):
         for role in ("surveyors", "explorers"):
             for person in rows(obj, role):
                 record(person, "name email")
-                if not isinstance(person.get("name"), str):
-                    raise ValueError("expected a credited person's name string")
+                for field in ("name", "email"):
+                    if field == "email" and field not in person:
+                        continue
+                    text = person.get(field)
+                    if not isinstance(text, str) or len(text.encode("utf-8")) > 512:
+                        raise ValueError(f"invalid credit {field} (up to 512 UTF-8 bytes)")
         return obj
 
     credits = rows(doc, "credits")
@@ -1080,7 +1092,14 @@ counts while parsing. Limits apply separately unless marked as combined.
 | 50,000 | Closures |
 | 10,100 | Members of a top-level or small record object |
 | 10,000 | Preserved Tier 2 keys and members plus `requires` names, combined |
+| 512 | UTF-8 bytes per credited person's name and per email |
 | 512 | People per dictionary or inline credit, surveyors and explorers combined (`MAX_PEOPLE_PER_CREDIT`) |
+
+The 2,000,000-person limit applies independently to the people in credit
+objects and to the total expanded across lines. Count a dictionary team's
+surveyors and explorers once per line that uses its index, even if many
+shots on that line use it. Count inline credits where used. A header
+default overridden on every shot contributes nothing to the expanded total.
 
 Tier 1 unknown keys count against their object limit only. Preserved
 unknown content deeper than 128 levels and feature names longer than 256
@@ -1190,7 +1209,9 @@ For context; nothing here changes the format. The app's side is
   legacy file with a hot `-journal` may roll that journal back in place during
   the SpeleoDB link preflight). Its undo history is not converted.
 - **Earlier v2 files.** Only a station carrying legacy `aliases` triggers the
-  in-memory upgrade. An empty `requires` list is normal. If the file
+  in-memory upgrade. This upgrade covers the pre-release alias representation
+  under the locked v2 keys and excludes draft keys such as `quality` and
+  legacy closure strategy tokens. An empty `requires` list is normal. If the file
   explicitly lists `"archived-stations"`, `aliases` is treated as unknown
   Tier 1 content instead. A station containing both `aliases` and `archived`
   is invalid. During upgrade, each junction keeps the station on its

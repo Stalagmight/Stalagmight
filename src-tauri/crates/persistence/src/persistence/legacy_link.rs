@@ -71,20 +71,14 @@ pub fn read_link(path: &Path, options: &ReadOptions) -> Result<Option<SpeleoLink
 /// its per-machine view toggles (the `display_settings` table).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CachedCopy {
+    pub project_id: Option<String>,
     pub link: Option<SpeleoLink>,
     pub display: BTreeMap<String, String>,
 }
 
-/// The link row and the view toggles of a legacy cache copy written at the
-/// frozen reader's own schema version (a copy 0.6.0 left), read like
-/// [`read_link`]: the schema guard first, then the two tables, nothing copied,
-/// healed, migrated or solved (review G-speleodb-6: the full open, run just to
-/// read a few rows, stalled the first pull of a large project).
-///
-/// A file at any other schema version is refused: the frozen open would run the
-/// migration chain over it, which renames and adds view-toggle keys on the way
-/// (v12, v13), so only that open answers for it. The caller falls back to it on
-/// any error, a hot journal on a read-only read included.
+/// Read link, project identity and preferences through the guarded SQLite
+/// connection. Only the frozen reader's current schema can be read directly.
+/// Older migrations can change view keys, so callers fall back to a full open.
 pub fn read_cached_copy(path: &Path, options: &ReadOptions) -> Result<CachedCopy> {
     let (conn, started) = open_guarded(path, options)?;
     let version: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -93,7 +87,18 @@ pub fn read_cached_copy(path: &Path, options: &ReadOptions) -> Result<CachedCopy
             "schema version {version} is migrated on open; only the full open reads its view toggles"
         );
     }
+    // Resolve the same local identity as migration without loading survey rows.
+    let project_id = conn
+        .query_row("SELECT name, created_at FROM project LIMIT 1", [], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
+        .ok()
+        .and_then(|(name, created)| {
+            let created = chrono::DateTime::parse_from_rfc3339(&created).ok()?;
+            Some(super::migrate::legacy_project_id(&name, created.to_utc()))
+        });
     let copy = CachedCopy {
+        project_id,
         link: load_link(&conn)?,
         display: load_display(&conn)?,
     };

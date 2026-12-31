@@ -309,8 +309,42 @@ fn undo_modes_are_exact_and_unknown_tokens_survive_rewrites_without_enabling_pus
     for value in ["true", "1", "null", "{}"] {
         let text = base.replace(r#""undo_mode":"full""#, &format!(r#""undo_mode":{value}"#));
         let header = probe_bytes(text.as_bytes());
-        assert!(!header.complete);
-        assert!(header.speleodb.is_none() && header.project.is_none());
+        assert!(header.complete && header.project.is_some());
+        let link = header.speleodb.unwrap();
+        assert_eq!(link.project_id, "1234");
+        assert_eq!(link.undo_mode, Some(UndoMode::Disabled));
+        assert_eq!(link.undo_mode_raw, None);
         assert!(decode(text.as_bytes(), &DecodeOptions::default()).is_err());
     }
+}
+
+#[test]
+fn only_retained_import_operations_require_positional_hash_order() {
+    let (mut project, mut extras) = linked(1);
+    project.imported_file_hashes = vec!["z".into(), "a".into()];
+    extras.history.redo.clear();
+    extras.history.undo =
+        vec![RawJson::parse(r#"{"t":"2026-03-01T00:00:00Z","ops":{"line_hashes":[]}}"#).unwrap()];
+    let push = |cap| {
+        Mode::ForPush(PushOptions {
+            keep_undo: true,
+            byte_cap: cap,
+            ..PushOptions::default()
+        })
+    };
+    let order = |bytes: &[u8]| {
+        decode(bytes, &DecodeOptions::default())
+            .unwrap()
+            .project
+            .imported_file_hashes
+    };
+    let kept = encode(&project, &extras, push(usize::MAX)).unwrap();
+    assert_eq!(order(&kept), ["z", "a"]);
+    let trimmed = encode(&project, &extras, push(kept.len() - 1)).unwrap();
+    assert_eq!(order(&trimmed), ["a", "z"]);
+    extras.history.undo = vec![RawJson::parse(r#"{"label":"file_hashes","ops":{}}"#).unwrap()];
+    assert_eq!(
+        order(&encode(&project, &extras, Mode::Normal).unwrap()),
+        ["a", "z"]
+    );
 }

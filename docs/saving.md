@@ -584,7 +584,8 @@ the id key. A read-only open keeps the fallback in memory. An ordinary
 save of an id-less file moves its preferences to the new id. The path
 entry is removed best-effort after the id entry is durable. Save As copies
 current preferences to the new id so changes there leave the original
-alone. New project files and rewrites of `local` omit `display`.
+alone. A local-only rewrite of a read-only file preserves its raw
+`local.display` until a writable open can migrate it. Project saves omit it.
 
 The store requires an absolute app-data directory. If none is available,
 settings stay in memory. Reads and writes are capped at 1 MiB per file.

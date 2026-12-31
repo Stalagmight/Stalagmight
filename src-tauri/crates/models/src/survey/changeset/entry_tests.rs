@@ -696,3 +696,20 @@ fn a_part_whose_drawing_is_a_substring_of_its_words_costs_the_pills() {
     let text = encode_entry(&e).unwrap();
     assert!(decode_entry(&text, &limits).unwrap().label_parts.is_empty());
 }
+
+#[test]
+fn counter_sequences_are_bounded_on_both_sides() {
+    let parse = serde_json::from_str::<super::CounterChange>;
+    let change = parse("[[1,2,3],[4,5,6,7]]").unwrap();
+    assert_eq!(change.0, [1, 2, 3, 0]);
+    assert_eq!(change.1, [4, 5, 6, 7]);
+    for bad in [
+        "[[1,2],[4,5,6]]",
+        "[[1,2,3,4,5],[1,2,3]]",
+        "[[1,2,3],[1,2,3,4,5]]",
+    ] {
+        assert!(parse(bad).is_err());
+    }
+    let err = parse("[[1,2,3,4,5,invalid tail").unwrap_err();
+    assert!(err.to_string().contains("invalid length 5"));
+}

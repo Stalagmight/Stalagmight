@@ -787,11 +787,7 @@ pub(crate) fn check_station_name_bytes(
     project: &Project,
     max_file_bytes: u64,
 ) -> Result<(), crate::ReadError> {
-    const HARD_CAP: u64 = 64 * 1024 * 1024;
-    let cap = max_file_bytes
-        .saturating_mul(4)
-        .min(HARD_CAP)
-        .max(1024 * 1024);
+    let cap = expanded_byte_cap(max_file_bytes);
     let shown = project.shown_index();
     let mut total: u64 = 0;
     for line in project.lines() {
@@ -809,6 +805,43 @@ pub(crate) fn check_station_name_bytes(
                     count: usize::try_from(total).unwrap_or(usize::MAX),
                     max: usize::try_from(cap).unwrap_or(usize::MAX),
                 });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn expanded_byte_cap(max_file_bytes: u64) -> u64 {
+    max_file_bytes
+        .saturating_mul(4)
+        .clamp(1024 * 1024, 64 * 1024 * 1024)
+}
+
+/// Bound the text expanded by section summaries before building any of them.
+/// Include both roles, identity emails and room for name separators.
+pub(crate) fn check_credit_bytes(
+    project: &Project,
+    max_file_bytes: u64,
+) -> Result<(), crate::ReadError> {
+    let cap = expanded_byte_cap(max_file_bytes);
+    let mut total = 0_u64;
+    let mut seen = HashSet::new();
+    for line in project.lines() {
+        seen.clear();
+        for team in line.shots.iter().filter_map(|s| s.credit.as_ref()) {
+            if !seen.insert(Arc::as_ptr(team)) {
+                continue;
+            }
+            for person in team.surveyors.iter().chain(&team.explorers) {
+                let bytes = person.name.len() + person.email.as_ref().map_or(0, String::len) + 2;
+                total = total.saturating_add(bytes as u64);
+                if total > cap {
+                    return Err(crate::ReadError::TooComplex {
+                        what: crate::Limit::CreditBytes,
+                        count: usize::try_from(total).unwrap_or(usize::MAX),
+                        max: cap as usize,
+                    });
+                }
             }
         }
     }

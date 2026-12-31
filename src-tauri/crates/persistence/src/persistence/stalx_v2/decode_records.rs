@@ -699,17 +699,50 @@ pub(super) struct LineBuild {
 
 impl LineBuild {
     /// Resolve even unused defaults. The dictionary may follow the lines.
-    pub(super) fn finish(mut self, credits: &[Arc<SurveyCredit>]) -> Result<Line, DecodeError> {
-        let id = self.line.id;
-        let shared = self.credit.resolve(credits, || format!("line {id}"))?;
+    pub(super) fn finish(
+        mut self,
+        credits: &[Arc<SurveyCredit>],
+        expanded: &mut usize,
+        max: usize,
+    ) -> Result<Line, DecodeError> {
+        // Only effective defaults contribute to summaries. Repeated shot
+        // overrides of the same index on a line still count just once.
+        let mut seen = HashSet::new();
+        let mut resolve = |credit: Credit, at: Option<usize>, used: bool| {
+            let count = used
+                && match &credit {
+                    Credit::Index(i) => seen.insert(*i),
+                    Credit::Inline(_) => true,
+                    Credit::Nobody => false,
+                };
+            let resolved = credit.resolve(credits, || match at {
+                Some(i) => format!("shot {i} of line {}", self.line.id),
+                None => format!("line {}", self.line.id),
+            })?;
+            if count {
+                *expanded =
+                    expanded.saturating_add(resolved.as_ref().map_or(0, |c| c.people_count()));
+                if *expanded > max {
+                    return Err(DecodeError::TooComplex {
+                        limit: Limit::CreditPeople,
+                        max,
+                    });
+                }
+            }
+            Ok(resolved)
+        };
+        let shared = resolve(
+            self.credit,
+            None,
+            self.overrides.len() < self.line.shots.len(),
+        )?;
         if let Some(shared) = shared {
             for shot in &mut self.line.shots {
                 shot.credit = Some(Arc::clone(&shared));
             }
         }
         for (i, own) in self.overrides {
-            self.line.shots[i].credit =
-                own.resolve(credits, || format!("shot {i} of line {id}"))?;
+            self.line.shots[i].credit = resolve(own, Some(i), true)?;
         }
         Ok(self.line)
     }

@@ -65,59 +65,10 @@ pub const STATION_FLOAT_STRIDE: usize = STATION_FLOAT_FIELDS * 8;
 pub const STATION_UINT_FIELDS: usize = 2;
 pub const STATION_UINT_STRIDE: usize = STATION_UINT_FIELDS * 4;
 
-/// Wire-format version. Bumped if the byte layout changes. The JS decoder
-/// rejects mismatches so a stale frontend can't silently misread.
-/// Bumped from 1 → 2 to include a `ProjectHeaderBinary.collab` field, which
-/// v4 removed again (see below).
-/// Bumped from 2 → 3 for two independent layout changes that landed in the
-/// same unreleased version, so one bump covers both:
-/// - #27: the per-shot flags byte now carries a 2-bit `ShotKind` in bits 0-1
-///   instead of a single `is_reference` bit, so a stale frontend would read a
-///   Reference (discriminant 2) as "not virtual".
-/// - #270: the envelope includes `is_remote`, so the frontend's SpeleoDB
-///   read-only gate resolves synchronously with the load instead of defaulting
-///   open until `speleodb_link_status` answers.
-/// Bumped from 3 → 4 when Ariane collaboration mode was removed: the header
-/// no longer carries a `collab` field, so a stale frontend would misread the
-/// envelope from that field onwards.
-///
-/// Bumped 4 → 5 for the #438 north references: the project header gained
-/// `default_azimuth_reference` and every line header gained
-/// `azimuth_reference`. Both are APPENDED, so a stale frontend reading a
-/// msgpack map would simply ignore them - but the line field sits inside the
-/// per-line struct that the decoder walks positionally, and a frontend that
-/// does not know it exists would render every corrected line uncorrected
-/// while believing it had the whole project.
-///
-/// Bumped 5 → 6 for station names: the envelope gained the sparse
-/// `station_names` list. A map field a stale frontend would ignore, but it
-/// would then show every imported MNemo station number as missing - the same
-/// "believes it has the whole project" case as 4 → 5.
-///
-/// Bumped 6 → 7 for per-shot survey credit: the line header lost its
-/// `surveyor`/`date` (a line keeps none - its shots do), the project header
-/// gained one `credit_people` table, every line header its distinct
-/// `credits`, and the envelope a `shots_credit` index per shot. A stale
-/// frontend would read the line headers positionally wrong and show every
-/// shot uncredited.
-///
-/// Bumped 7 → 8 for station identity: the envelope gained the dense
-/// per-station `stations_ids` buffer (u32 LE, the project-unique Station ID)
-/// and `station_names` now lists EVERY station (names are required and
-/// unique per line). A stale frontend would show no Station ID and treat a
-/// station as unnamed.
-///
-/// Bumped 8 -> 9 by the station-graph switch: `ProjectHeaderBinary` lost
-/// `line_offsets` (a stale decoder would iterate a missing key), and
-/// `stations_ids` and comments are shared by a junction's slots (names are
-/// each slot's line's own). The same unreleased version gained the sparse
-/// `station_aliases` list (a junction's retired ids and names, each with the
-/// line that knew it by it), which kept and archived stations (plan
-/// 2026-11-23, RS 6) replaced, still in that unreleased version, with the
-/// sparse `station_archived` (a node's records) and `station_shown` (how a
-/// foreign slot or a loop end shows its node) lists; `station_names` and
-/// comments are the shown identity's, one per junction.
-pub const BINARY_FORMAT_VERSION: u32 = 9;
+/// Keep in sync with `EXPECTED_VERSION` in `loadProjectBinary.ts`. Version 10
+/// indexes one project-wide credit dictionary from every shot. A decoder
+/// using per-line indices would silently attribute shots to the wrong people.
+pub const BINARY_FORMAT_VERSION: u32 = 10;
 
 #[derive(Serialize)]
 pub struct LoadProjectFullBinaryResult {
@@ -144,8 +95,8 @@ pub struct LoadProjectFullBinaryResult {
     /// Sparse map of (global_shot_index, comment). global_shot_index is the
     /// row index into the per-shot arrays above (NOT a Shot.id).
     pub shot_comments: Vec<(u32, String)>,
-    /// Per-shot u32: the index of the shot's credit in its LINE's
-    /// [`LineHeaderBinary::credits`], `u32::MAX` for a shot with none. EMPTY
+    /// Per-shot u32: the index of the shot's credit in
+    /// [`ProjectHeaderBinary::credits`], `u32::MAX` for a shot with none. EMPTY
     /// (zero bytes, not `shot_count * 4`) when no shot of the project carries a
     /// credit, so an uncredited project pays nothing.
     pub shots_credit: ByteBuf,
@@ -220,16 +171,17 @@ pub struct ProjectHeaderBinary {
     /// to "nothing recorded" and drew the survey uncorrected - the JSON path
     /// has carried it since the field existed.
     pub default_azimuth_reference: Option<AzimuthReference>,
-    /// Every distinct person any shot credits, once: the table the lines'
-    /// [`CreditBinary`] lists index into.
+    /// People indexed by [`CreditBinary`].
     pub credit_people: Vec<Person>,
+    /// Project-wide teams indexed by [`LoadProjectFullBinaryResult::shots_credit`].
+    pub credits: Vec<CreditBinary>,
     /// The Sections (#327), in panel order, and the next id, as the JSON
     /// path's `Project` carries them. Additive: absent reads as none.
     pub cave_sections: Vec<Section>,
     pub next_cave_section_id: SectionId,
 }
 
-/// One distinct survey credit of a line, its people as indices into
+/// One distinct survey credit, its people as indices into
 /// [`ProjectHeaderBinary::credit_people`].
 #[derive(Serialize)]
 pub struct CreditBinary {
@@ -251,15 +203,12 @@ pub struct LineHeaderBinary {
     /// This line's own north reference (#438); `None` inherits
     /// [`ProjectHeaderBinary::default_azimuth_reference`].
     pub azimuth_reference: Option<AzimuthReference>,
-    /// The line's distinct shot credits, indexed by
-    /// [`LoadProjectFullBinaryResult::shots_credit`].
-    pub credits: Vec<CreditBinary>,
     /// The Section (#327) the line belongs to; `None` is ungrouped. Additive:
     /// a decoder that predates it reads every line ungrouped.
     pub cave_section_id: Option<SectionId>,
 }
 
-/// Interns people project-wide and credits per line for the envelope.
+/// Interns people for the envelope.
 #[derive(Default)]
 struct CreditTable {
     people: Vec<Person>,
@@ -286,16 +235,16 @@ impl CreditTable {
     }
 }
 
-/// A line keeps its shot credits alive during packing. Hash a shared team by
+/// The project keeps its shot credits alive during packing. Hash a shared team by
 /// value only once, while still merging equal teams from separate allocations.
 #[derive(Default)]
-struct LineCredits<'a> {
+struct CreditEncoder<'a> {
     by_address: HashMap<*const SurveyCredit, u32>,
     by_value: HashMap<&'a SurveyCredit, u32>,
     entries: Vec<CreditBinary>,
 }
 
-impl<'a> LineCredits<'a> {
+impl<'a> CreditEncoder<'a> {
     fn index(&mut self, credit: &'a SurveyCredit, table: &mut CreditTable) -> u32 {
         *self
             .by_address
@@ -364,7 +313,7 @@ impl ShotPacker {
         kind_u8: u8,
         comment: Option<&str>,
         credit: Option<&'a SurveyCredit>,
-        line_credits: &mut LineCredits<'a>,
+        encoder: &mut CreditEncoder<'a>,
     ) {
         match credit.filter(|c| !c.is_empty()) {
             Some(credit) => {
@@ -374,7 +323,7 @@ impl ShotPacker {
                     let prior = self.cursor as usize;
                     self.credits.resize(prior * 4, 0xFF);
                 }
-                let index = line_credits.index(credit, &mut self.credit_table);
+                let index = encoder.index(credit, &mut self.credit_table);
                 self.credits.extend_from_slice(&index.to_le_bytes());
             }
             None => {
@@ -584,13 +533,13 @@ pub fn pack_from_project_precomputed(
     is_remote: bool,
 ) -> LoadProjectFullBinaryResult {
     let shot_count: usize = project.lines().iter().map(|line| line.shots.len()).sum();
+    let mut credits = CreditEncoder::default();
     let mut shot_packer = ShotPacker::with_capacity(shot_count);
     let mut lines_meta: Vec<LineHeaderBinary> = Vec::with_capacity(project.lines().len());
 
     for line in project.lines() {
         let shot_offset = shot_packer.cursor;
         let line_shot_count = line.shots.len() as u32;
-        let mut credits = LineCredits::default();
         for shot in &line.shots {
             shot_packer.push_shot(
                 line.id,
@@ -624,7 +573,6 @@ pub fn pack_from_project_precomputed(
             shot_count: line_shot_count,
             next_shot_id: line.next_shot_id,
             azimuth_reference: line.azimuth_reference,
-            credits: credits.entries,
             cave_section_id: line.section_id,
         });
     }
@@ -662,6 +610,7 @@ pub fn pack_from_project_precomputed(
         surface_elevation: project.settings.surface_elevation,
         default_azimuth_reference: project.settings.default_azimuth_reference,
         credit_people: shot_packer.credit_table.people,
+        credits: credits.entries,
         cave_sections: project.sections.clone(),
         next_cave_section_id: project.counters.next_section_id,
     };
@@ -718,13 +667,13 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
     } = envelope_extra;
 
     let shot_count: usize = project.lines.iter().map(|s| s.shots.len()).sum();
+    let mut credits = CreditEncoder::default();
     let mut shot_packer = ShotPacker::with_capacity(shot_count);
     let mut lines_meta: Vec<LineHeaderBinary> = Vec::with_capacity(project.lines.len());
 
     for line in &project.lines {
         let shot_offset = shot_packer.cursor;
         let line_shot_count = line.shots.len() as u32;
-        let mut credits = LineCredits::default();
         for shot in &line.shots {
             shot_packer.push_shot(
                 line.id,
@@ -758,7 +707,6 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
             shot_count: line_shot_count,
             next_shot_id: line.next_shot_id,
             azimuth_reference: line.azimuth_reference,
-            credits: credits.entries,
             cave_section_id: line.section_id,
         });
     }
@@ -789,6 +737,7 @@ pub fn encode(result: LoadProjectFullResult) -> Result<Vec<u8>> {
         surface_elevation: project.surface_elevation,
         default_azimuth_reference: project.default_azimuth_reference,
         credit_people: shot_packer.credit_table.people,
+        credits: credits.entries,
         cave_sections: project.cave_sections,
         next_cave_section_id: project.next_cave_section_id,
     };
@@ -880,6 +829,7 @@ mod tests {
         default_azimuth_reference: Option<AzimuthReference>,
         #[serde(default)]
         credit_people: Vec<Person>,
+        credits: Vec<DecodedCredit>,
     }
     #[derive(Deserialize)]
     struct DecodedLine {
@@ -887,8 +837,6 @@ mod tests {
         shot_offset: u32,
         shot_count: u32,
         azimuth_reference: Option<AzimuthReference>,
-        #[serde(default)]
-        credits: Vec<DecodedCredit>,
     }
     #[derive(Deserialize)]
     struct DecodedCredit {
@@ -967,7 +915,7 @@ mod tests {
         let decoded: DecodedResult = rmp_serde::from_slice(&bytes).unwrap();
 
         assert_eq!(decoded.version, BINARY_FORMAT_VERSION);
-        assert_eq!(decoded.version, 9, "the station-graph envelope (W9)");
+        assert_eq!(decoded.version, 10, "project-wide credit dictionary");
         assert_eq!(decoded.loading_id, 42);
         assert_eq!(decoded.project_header.name, "test");
         assert_eq!(decoded.project_header.lines.len(), 2);
@@ -1147,7 +1095,7 @@ mod tests {
         };
         let copy = team.clone();
         let mut table = CreditTable::default();
-        let mut line = LineCredits::default();
+        let mut line = CreditEncoder::default();
         for _ in 0..99_998 {
             assert_eq!(line.index(&team, &mut table), 0);
         }
@@ -1158,7 +1106,7 @@ mod tests {
     }
 
     #[test]
-    fn credit_rides_as_one_people_table_and_per_line_indices() {
+    fn credit_rides_as_one_people_table_and_project_indices() {
         let person = |n: &str| Person::named(n).unwrap();
         let day = NaiveDate::from_ymd_opt(2024, 2, 3);
         let ann_bo = std::sync::Arc::new(SurveyCredit {
@@ -1203,9 +1151,9 @@ mod tests {
             .collect();
         // Each person once, project-wide, in first-appearance order.
         assert_eq!(names, ["Ann", "Bo", "Ex"]);
-        // Line A: two distinct credits; line B its own list.
-        assert_eq!(u32s(&decoded.shots_credit), [0, u32::MAX, 0, 1, 0]);
-        let a = &decoded.project_header.lines[0].credits;
+        // Line B reuses the second team from line A.
+        assert_eq!(u32s(&decoded.shots_credit), [0, u32::MAX, 0, 1, 1]);
+        let a = &decoded.project_header.credits;
         assert_eq!(a.len(), 2);
         assert_eq!(
             (a[0].surveyors.as_slice(), a[0].explorers.as_slice()),
@@ -1213,9 +1161,34 @@ mod tests {
         );
         assert_eq!(a[0].date, day);
         assert_eq!(a[1].surveyors, [1]);
-        let b = &decoded.project_header.lines[1].credits;
-        assert_eq!(b.len(), 1);
-        assert_eq!(b[0].surveyors, [1]);
+    }
+
+    #[test]
+    fn one_team_dictionary_across_a_hundred_lines() {
+        let teams = ["Ann", "Bo"].map(|name| {
+            std::sync::Arc::new(SurveyCredit {
+                surveyors: vec![Person::named(name).unwrap()],
+                ..Default::default()
+            })
+        });
+        let mut project = Project::new("Teams", None);
+        for i in 0..100 {
+            let shots = teams
+                .iter()
+                .map(|team| ShotData {
+                    length: 1.0,
+                    credit: Some(std::sync::Arc::clone(team)),
+                    ..Default::default()
+                })
+                .collect();
+            add_free_line(&mut project, meta(&format!("L{i}"), "#ff0000"), shots);
+        }
+        let decoded = decode(&project);
+        assert_eq!(decoded.project_header.credits.len(), 2);
+        assert_eq!(u32s(&decoded.shots_credit), [0, 1].repeat(100));
+        let direct = pack_from_project(&project, &project.raw_positions(), false, Vec::new());
+        assert_eq!(direct.project_header.credits.len(), 2);
+        assert_eq!(direct.shots_credit, decoded.shots_credit);
     }
 
     #[test]
@@ -1231,7 +1204,7 @@ mod tests {
 
         assert!(decoded.shots_credit.is_empty());
         assert!(decoded.project_header.credit_people.is_empty());
-        assert!(decoded.project_header.lines[0].credits.is_empty());
+        assert!(decoded.project_header.credits.is_empty());
     }
 
     #[test]

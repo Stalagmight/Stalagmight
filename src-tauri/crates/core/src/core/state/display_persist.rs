@@ -112,13 +112,69 @@ impl DisplayPersistHandle {
         if !file.display_needs_seed || file.extras.read_only.is_some() {
             return;
         }
+        let _io = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.seed_locked(file);
+    }
+
+    fn seed_locked(&self, file: &mut FileState) {
         if !file.display_settings.is_empty() {
-            if let Err(error) = self.save_under_lock(&file.display_keys, &file.display_settings) {
+            if let Err(error) = self.store.save(&file.display_keys, &file.display_settings) {
                 tracing::warn!(%error, "Could not seed the display settings store");
                 return;
             }
         }
         file.display_needs_seed = false;
+    }
+
+    /// Keep the worker out of the seed/flush window. The caller installs
+    /// the new session under the returned guard, so no toggle can slip
+    /// between the last sequence check and the switch.
+    pub(super) fn lock_for_switch(
+        &self,
+        incoming: &mut FileState,
+    ) -> std::sync::MutexGuard<'_, FileState> {
+        let _io = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.clear_scheduled_work();
+        let lock_file = || {
+            self.file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
+        let current = lock_file();
+        let same = !current.display_keys.is_empty()
+            && current.display_keys.primary() == incoming.display_keys.primary();
+        let mut seq = current.display_seq;
+        drop(current);
+        if (!same || seq == 0) && incoming.display_needs_seed && incoming.extras.read_only.is_none()
+        {
+            self.seed_locked(incoming);
+        }
+        loop {
+            let flushed = flush_pending_display_locked(&self.file, &self.store, &self.coord, true);
+            if let Err(error) = flushed {
+                tracing::warn!(%error, "Could not flush display settings before switching projects");
+            }
+            let current = lock_file();
+            if current.display_seq > seq && current.display_seq > current.display_persisted_seq {
+                seq = current.display_seq;
+                continue;
+            }
+            if same && current.display_seq > 0 {
+                incoming.display_settings = current.display_settings.clone();
+                incoming.persisted_display = current.persisted_display.clone();
+                incoming.display_needs_seed = false;
+                incoming.display_seq = current.display_seq;
+                incoming.display_persisted_seq = current.display_persisted_seq;
+                incoming.display_attempted_seq = current.display_attempted_seq;
+            }
+            return current;
+        }
     }
 
     /// Serialize foreground writes with the worker. Callers must release the
@@ -132,6 +188,23 @@ impl DisplayPersistHandle {
             .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.store.save(keys, display)
+    }
+
+    /// A closed cache provides a fallback only. Check after installation,
+    /// under the worker's lock, so a newer view for this id always wins.
+    pub(super) fn seed_cache_if_missing(
+        &self,
+        keys: &DisplayKeys,
+        display: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        let _io = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.store.has_primary(keys) {
+            return Ok(());
+        }
         self.store.save(keys, display)
     }
 

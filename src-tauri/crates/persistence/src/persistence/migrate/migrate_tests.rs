@@ -1613,3 +1613,29 @@ fn legacy_header_enforces_datum_row_cap_for_valid_and_invalid_rows() {
         "invalid rows must still trip max_datums, got: {inv_err}"
     );
 }
+
+#[test]
+fn legacy_distribution_closures_only_constrain_aligned_loops() {
+    for strategy in [
+        OldStrategy::ProportionalByLength,
+        OldStrategy::EqualDistribution,
+    ] {
+        let mut p = project();
+        let a = line(&mut p, "Loop", &[(90.0, 10.0), (0.0, 10.0), (270.0, 10.0)]);
+        p.create_loop_closure(at(a, 0), at(a, 3), OldStrategy::Batch)
+            .unwrap();
+        p.loop_closures[0].strategy = strategy;
+        p.loop_closures[0].is_aligned = false;
+        let (legacy, out) = migrated(&p);
+        assert_eq!(legacy.project.loop_closures[0].strategy, strategy);
+        assert_eq!(out.project.closures[0].strategy, ClosureStrategy::Move);
+        let AdjustedCheck::Compared(view) = out.report.verification.adjusted else {
+            panic!("missing adjusted comparison");
+        };
+        assert_eq!(view.slots_checked, 4);
+        assert!(view.max_xy_m < 1e-8 && view.max_z_m < 1e-8);
+        p.loop_closures[0].is_aligned = true;
+        let (_, tied) = migrated(&p);
+        assert_eq!(tied.project.closures[0].strategy, ClosureStrategy::Tie);
+    }
+}

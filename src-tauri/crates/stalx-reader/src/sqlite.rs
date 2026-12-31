@@ -80,6 +80,7 @@ pub(crate) fn read(
     // raw positions only; the config is then unused.
     let migrated = migrate(&legacy, &ClosureAdjustmentConfig::default()).map_err(migrate_error)?;
     remaining(expires)?;
+    crate::survey::check_credit_bytes(&migrated.project, options.max_file_bytes)?;
     crate::survey::check_station_name_bytes(&migrated.project, options.max_file_bytes)?;
     let derived = derived_uuids(&legacy, &migrated);
     Ok(Survey::from_model(

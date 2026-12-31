@@ -70,37 +70,10 @@ export interface LoadProjectFullResultWithSoa extends LoadProjectFullResult {
 }
 
 /**
- * Wire format version expected from the Rust encoder. Must track
- * `BINARY_FORMAT_VERSION` in `src-tauri/src/core/load_binary.rs` exactly - the
- * version check below is the only thing standing between a format change and a
- * silently misdecoded project.
- *
- * 3 covered two changes that landed in the same unreleased version:
- * - #27: the per-shot flags byte carries a 2-bit `ShotKind` discriminant in
- *   bits 0-1 instead of a single `is_reference` bit, so a v2 reader would
- *   decode a Reference (2) as "not virtual".
- * - #270: the envelope carries `is_remote`, so the SpeleoDB read-only gate
- *   settles with the load.
- *
- * 4 drops the header's `collab` field with Ariane collaboration mode. The
- * envelope is map-encoded (`rmp_serde::to_vec_named`), so a stale reader would
- * find the key absent rather than misalign - the bump is a deliberate fence, not
- * a decode requirement, and it keeps this constant honest about the shape.
- *
- * 8 adds station identity: the dense per-station `stations_ids` buffer (u32 LE,
- * the project-unique Station ID) and a `station_names` list that names every
- * station.
- *
- * 9 is the station-graph model (`.stalx` v2): the header's `line_offsets` is
- * gone (positions are derived from placements and datums, nothing reads it),
- * and a junction's slots share ONE Station ID, name and comment, so
- * `stations_ids`, `station_names` and `station_comments` are no longer
- * unique per slot (names and comments are the slot's shown identity's,
- * RS 6); the sparse `station_archived` (a node's records, the stations
- * merges archived in it) and `station_shown` (how a foreign slot or a loop
- * end shows its node) lists are new. The layout is otherwise unchanged.
+ * Must match `BINARY_FORMAT_VERSION` in the Rust encoder. Version 10
+ * resolves shot credit indices against a single project-wide dictionary.
  */
-const EXPECTED_VERSION = 9;
+const EXPECTED_VERSION = 10;
 /** f32 fields per shot. Mirror of SHOT_FLOAT_FIELDS in Rust. */
 const SHOT_FLOAT_FIELDS = 12;
 /** u32 fields per shot. Mirror of SHOT_UINT_FIELDS in Rust. */
@@ -124,7 +97,7 @@ export interface BinaryEnvelope {
   shots_uints: Uint8Array;
   shots_flags: Uint8Array;
   shot_comments: Array<[number, string]>;
-  /** Per-shot u32: index into the shot's LINE `credits`, 0xFFFFFFFF for none.
+  /** Per-shot u32: index into `project_header.credits`, 0xFFFFFFFF for none.
    *  Empty (zero bytes) when no shot of the project carries a credit (v7). */
   shots_credit: Uint8Array;
   station_count: number;
@@ -179,13 +152,15 @@ interface ProjectHeaderBinary {
   /** Every distinct person any shot credits, once (v7); `CreditBinary` lists
    *  index into it. */
   credit_people: Person[];
+  /** Project-wide teams indexed by `shots_credit` (v10). */
+  credits: CreditBinary[];
   /** Sections, named groupings of lines (#327), in panel order. Absent on an
    *  envelope from a backend that predates them: read as none. */
   cave_sections?: Section[];
   next_cave_section_id?: number;
 }
 
-/** One distinct survey credit of a line, people as `credit_people` indices. */
+/** One distinct survey credit, people as `credit_people` indices. */
 interface CreditBinary {
   surveyors: number[];
   explorers: number[];
@@ -203,8 +178,6 @@ interface LineHeaderBinary {
   next_shot_id: number;
   /** This line's own north reference (#438); absent/null inherits. */
   azimuth_reference?: AzimuthReference | null;
-  /** The line's distinct shot credits, indexed by `shots_credit` (v7). */
-  credits: CreditBinary[];
   /** The line's Section (#327); absent/null is ungrouped. */
   cave_section_id?: number | null;
 }
@@ -411,7 +384,12 @@ export function buildResult(env: BinaryEnvelope, totalBytes: number): LoadProjec
   if (shotsCredit !== null && shotsCredit.length !== env.shot_count) {
     throw new Error(`shots_credit length mismatch: ${shotsCredit.length} vs ${env.shot_count}`);
   }
-  const people = env.project_header.credit_people;
+  const { credit_people: people, credits: teams } = env.project_header;
+  const decoded: SurveyCredit[] = [];
+  const teamAt = (id: number) => {
+    const team = teams[id];
+    return team && (decoded[id] ??= decodeCredit(team, people));
+  };
 
   // Stations: typed-array views over the binary buffers.
   const stationsF64 = bytesToFloat64(env.stations_floats);
@@ -473,15 +451,18 @@ export function buildResult(env: BinaryEnvelope, totalBytes: number): LoadProjec
   const lines: Line[] = env.project_header.lines.map((sh) => {
     const shotOffset = sh.shot_offset;
     const shotCount = sh.shot_count;
-    const lineCredits = sh.credits;
-    // A credit is shared by every shot carrying it. Details can read the
-    // same index without expanding the whole line into Shot objects.
-    let decoded: SurveyCredit[] | undefined;
-    const credits = () => decoded ??= lineCredits.map((c) => decodeCredit(c, people));
+    // Keep first-shot order within this line even when a team was first
+    // encountered on another line. No Shot objects are needed.
+    const credits = () => {
+      if (!shotsCredit) return [];
+      const ids = new Set(shotsCredit.subarray(shotOffset, shotOffset + shotCount));
+      ids.delete(NO_CREDIT);
+      return Array.from(ids, teamAt).filter((team): team is SurveyCredit => team !== undefined);
+    };
     const creditAt = (index: number) => {
       if (index < 0 || index >= shotCount) return undefined;
       const id = shotsCredit?.[shotOffset + index];
-      return id === undefined || id === NO_CREDIT ? undefined : credits()[id];
+      return id === undefined || id === NO_CREDIT ? undefined : teamAt(id);
     };
     const materializeShots = (): Shot[] => {
       const shots: Shot[] = new Array(shotCount);
@@ -749,7 +730,7 @@ function buildSurveyData(
   };
 }
 
-/** A line credit with its people resolved; an index past the table is dropped. */
+/** Resolve a team, dropping people whose indices fall outside the table. */
 function decodeCredit(credit: CreditBinary, people: readonly Person[]): SurveyCredit {
   const resolve = (ids: readonly number[]): Person[] =>
     ids.map((id) => people[id]).filter((p): p is Person => p !== undefined);

@@ -195,6 +195,16 @@ describe('binary wire-format version contract', () => {
     ).toBe(rustVersion);
   });
 
+  it('v10 indexes shot credits in the project header only', () => {
+    const rust = fs.readFileSync(RUST_PATH, 'utf8');
+    const ts = fs.readFileSync(TS_PATH, 'utf8');
+    expect(parseRustVersion(rust)).toBeGreaterThanOrEqual(10);
+    expect(parseRustHeaderFields(rust)).toContain('credits');
+    expect(parseTsHeaderFields(ts)).toContain('credits');
+    expect(rust.match(/pub struct LineHeaderBinary \{[^}]*\}/)?.[0]).not.toContain('credits:');
+    expect(ts.match(/interface LineHeaderBinary \{[^}]*\}/)?.[0]).not.toContain('credits:');
+  });
+
   it('the Playwright mock encodes the same envelope version', () => {
     // A stale mock version makes every Playwright spec that loads a project
     // fail on the decoder's version gate, which looks like a broken feature

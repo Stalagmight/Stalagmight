@@ -454,3 +454,56 @@ fn a_different_solver_is_surfaced_only_through_requires() {
         .to_string()
         .starts_with("made with a newer Stalagmight"));
 }
+
+#[test]
+fn history_alone_separates_body_extensions_on_both_local_rewrite_paths() {
+    let bytes = encode(
+        &Project::new("Empty", None),
+        &Extras::default(),
+        Mode::Normal,
+    )
+    .unwrap();
+    let text = text_of(&bytes).replace(
+        r#""end":true"#,
+        r#""history":{},"future_body":42,"end":true"#,
+    );
+    let extras = open(&text).extras;
+    assert_eq!(extras.preserved.top_body.len(), 1);
+    let cache = super::CachedV2::parse(text.as_bytes().into()).unwrap();
+    for bytes in [
+        rewrite_local(text.as_bytes(), &extras).unwrap(),
+        super::rewrite_local_keeping_history(text.as_bytes(), &extras).unwrap(),
+        cache.with_local(&extras, true).unwrap().to_bytes(),
+        cache.with_local(&extras, false).unwrap().to_bytes(),
+    ] {
+        let after = open(text_of(&bytes));
+        assert_eq!(after.extras.preserved, extras.preserved);
+    }
+}
+
+#[test]
+fn read_only_rewrites_keep_raw_display_until_writable_migration() {
+    let (project, extras) = example();
+    let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+    let display = r#""display":{"showGrid":true, "future":[1,2.50]}"#;
+    let text = text_of(&bytes)
+        .replacen(r#""local":{"#, &format!(r#""local":{{{display},"#), 1)
+        .replacen(r#""start":"#, r#""unknown":true,"start":"#, 1);
+    let mut extras = open(&text).extras;
+    assert!(extras.read_only.is_some());
+    extras.local.display.clear();
+    let cache = super::CachedV2::parse(text.as_bytes().into()).unwrap();
+    let updated = cache.with_local(&extras, true).unwrap();
+    for bytes in [
+        rewrite_local(text.as_bytes(), &extras).unwrap(),
+        updated.with_local(&extras, true).unwrap().to_bytes(),
+    ] {
+        assert!(text_of(&bytes).contains(display));
+    }
+    assert!(
+        !text_of(&super::rewrite_download(text.as_bytes(), &extras, true).unwrap())
+            .contains(display)
+    );
+    extras.read_only = None;
+    assert!(!text_of(&updated.with_local(&extras, true).unwrap().to_bytes()).contains(display));
+}

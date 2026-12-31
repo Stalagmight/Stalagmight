@@ -60,12 +60,11 @@ const MIGRATED_UUID_NAMESPACE: uuid::Uuid =
 
 /// Legacy files have no project id. A separate namespace keeps repeated
 /// migrations stable and independent of shot id generation.
-fn project_id(project: &old::Project) -> String {
+pub(crate) fn legacy_project_id(name: &str, created_at: chrono::DateTime<chrono::Utc>) -> String {
     const NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x67a2_f08f_f64e_4714_a107_c99a_e9c7_a53f);
-    let created = project
-        .created_at
+    let created = crate::models::normalized_time(created_at)
         .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true);
-    let key = format!("{created}:{}:{}", project.name.len(), project.name);
+    let key = format!("{created}:{}:{name}", name.len());
     uuid::Uuid::new_v5(&NAMESPACE, key.as_bytes()).to_string()
 }
 
@@ -89,7 +88,7 @@ pub(super) fn build(
     let mut of_slot = station_plan.of_slot;
 
     let mut project = Project::new_at(lp.name.clone(), lp.location.clone(), lp.created_at);
-    project.id = Some(project_id(lp));
+    project.id = Some(legacy_project_id(&lp.name, lp.created_at));
     project.modified_at = lp.modified_at;
     project.settings.validation = convert::validation(&lp.validation);
     project.settings.surface_elevation = lp.surface_elevation;

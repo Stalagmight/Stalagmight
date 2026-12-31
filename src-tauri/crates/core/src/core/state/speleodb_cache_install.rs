@@ -29,9 +29,8 @@ use crate::models::survey::Project;
 use crate::models::SpeleoLink;
 use crate::persistence::migrate::{LegacyError, LegacyParity, MigrateError};
 use crate::persistence::stalx_v2::{
-    decode, encode, read_v2_or_sniff, rewrite_local, rewrite_local_keeping_history, DecodeError,
-    DecodeNote, DecodeOptions, EncodeError, Extras, Fingerprint, History, LocalState, Mode,
-    SniffedRead,
+    decode, encode, read_v2_or_sniff, rewrite_download, DecodeError, DecodeNote, DecodeOptions,
+    EncodeError, Extras, Fingerprint, History, LocalState, Mode, SniffedRead,
 };
 use crate::speleodb::SpeleoDbError;
 
@@ -131,7 +130,7 @@ pub(super) struct PreparedDownload {
     /// [`InheritedUndo`] rule leaves.
     pub(super) extras: Extras,
     /// The bytes of a version 2 download: the installed copy takes their
-    /// survey members verbatim (`rewrite_local`), which also works for a file
+    /// survey members verbatim (`rewrite_download`), which also works for a file
     /// that opens read-only (unknown content from a newer build). `None` for a
     /// migrated legacy revision, which is encoded at install.
     original: Option<Vec<u8>>,
@@ -198,11 +197,11 @@ impl PreparedDownload {
         self.extras.local.speleodb.base_survey = None;
         self.extras.local.speleodb.base_survey_edit = None;
         let rewrite = |src: &[u8], extras: &Extras| {
-            if self.extras.read_only.is_some() || self.history_dropped.is_some() {
-                rewrite_local_keeping_history(src, extras)
-            } else {
-                rewrite_local(src, extras)
-            }
+            rewrite_download(
+                src,
+                extras,
+                extras.read_only.is_some() || self.history_dropped.is_some(),
+            )
         };
         let bytes = match &self.original {
             Some(original) => rewrite(original, &self.extras),
@@ -569,21 +568,20 @@ impl AppState {
         let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(dest));
         let (display, snapshotted_seq) = if replaces_open {
             self.with_file(|file| (file.display_settings().clone(), file.display_seq))
-        } else if !on_disk_display.is_empty() {
-            (on_disk_display, 0)
         } else {
-            (
-                self.display_store.load(&incoming_keys).unwrap_or_default(),
-                0,
-            )
+            (on_disk_display, 0)
         };
         let bytes = prepared.cache_bytes()?;
         super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
         if !display.is_empty() {
-            if let Err(error) = self
-                .display_persist
-                .save_under_lock(&incoming_keys, &display)
-            {
+            let saved = if replaces_open {
+                self.display_persist
+                    .save_under_lock(&incoming_keys, &display)
+            } else {
+                self.display_persist
+                    .seed_cache_if_missing(&incoming_keys, &display)
+            };
+            if let Err(error) = saved {
                 tracing::warn!(
                     error = %error,
                     purpose = "preserve display settings across SpeleoDB cache replace",

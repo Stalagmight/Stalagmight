@@ -500,19 +500,41 @@ impl ProjectChanges {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub(crate) struct CounterChange(pub(crate) [u64; 4], pub(crate) [u64; 4]);
 
+struct CounterValues([u64; 4]);
+
+impl<'de> Deserialize<'de> for CounterValues {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, SeqAccess, Visitor};
+        struct Values;
+        impl<'de> Visitor<'de> for Values {
+            type Value = CounterValues;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("three or four counter values")
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut values = [0; 4];
+                for (i, slot) in values[..3].iter_mut().enumerate() {
+                    *slot = seq
+                        .next_element()?
+                        .ok_or_else(|| A::Error::invalid_length(i, &self))?;
+                }
+                if let Some(line) = seq.next_element()? {
+                    values[3] = line;
+                    if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                        return Err(A::Error::invalid_length(5, &self));
+                    }
+                }
+                Ok(CounterValues(values))
+            }
+        }
+        d.deserialize_seq(Values)
+    }
+}
+
 impl<'de> Deserialize<'de> for CounterChange {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let (a, b): (Vec<u64>, Vec<u64>) = Deserialize::deserialize(d)?;
-        let parse = |v: Vec<u64>| -> Result<[u64; 4], D::Error> {
-            match v.as_slice() {
-                [s, c, sec] => Ok([*s, *c, *sec, 0]),
-                [s, c, sec, l] => Ok([*s, *c, *sec, *l]),
-                _ => Err(serde::de::Error::custom(
-                    "expected 3 or 4 counter values [station, closure, section, line?]",
-                )),
-            }
-        };
-        Ok(Self(parse(a)?, parse(b)?))
+        let (a, b): (CounterValues, CounterValues) = Deserialize::deserialize(d)?;
+        Ok(Self(a.0, b.0))
     }
 }
 

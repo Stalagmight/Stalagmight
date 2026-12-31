@@ -43,9 +43,8 @@ epilogue (sweep, anchor settle, validate).
   bump the revision once.
 - **Counters** go to `max(live, recorded)`: an undo of what minted an id
   leaves the counter standing, so a redo reinstates exactly the ids it
-  removed and nothing hands an id out twice. `next_line_id` is derived
-  (`max + 1`); a stale entry that names a reused line id fails its
-  preconditions.
+  removed and nothing hands an id out twice. The monotonic `next_line_id`
+  persists as `counters.line`, including after deletion or undo.
 - **Session shot ids** are never persisted (plan 1.1). An entry captured in
   the session carries each touched line's ids in memory, so a step gives
   every shot its id back; a decoded entry mints ids for the shots it

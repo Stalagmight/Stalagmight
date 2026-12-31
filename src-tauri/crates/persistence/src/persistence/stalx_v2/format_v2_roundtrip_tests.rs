@@ -510,17 +510,20 @@ fn credit_indices_and_dictionary_entries_are_bounded() {
         }
     }
     let mut options = DecodeOptions::default();
-    options.limits.credit_people = 1;
+    options.limits.credit_people = 3;
     assert!(decode(&bytes, &options).is_ok());
     for bad in [
-        text.replace("\"credits\":[\n", "\"credits\":[\n{},{},"),
-        text.replace("\"surveyors\":[", "\"surveyors\":[{\"name\":\"B\"},"),
+        text.replace("\"credits\":[\n", "\"credits\":[\n{},{},{},"),
+        text.replace(
+            "\"surveyors\":[",
+            "\"surveyors\":[{\"name\":\"B\"},{\"name\":\"C\"},{\"name\":\"D\"},",
+        ),
     ] {
         assert!(matches!(
             decode(bad.as_bytes(), &options),
             Err(DecodeError::TooComplex {
                 limit: Limit::CreditPeople,
-                max: 1
+                max: 3
             })
         ));
     }

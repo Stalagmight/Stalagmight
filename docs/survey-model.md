@@ -88,6 +88,7 @@ runs one post-edit anchor algorithm (`Project::settle_anchors`) and
   All start at 0 except `next_closure_id`, which starts at 1. The line
   counter persists as `counters.line`. `next_line_id()` takes the greater
   of that counter and one past the highest current line id (0 if empty).
+  Deletion and undo never lower it. At 42,949 no line ids remain.
 - Session shot ids are `line_id * FEATURE_ID_STRIDE + index`
   (`Line::assign_session_shot_ids`, `Project::assign_session_shot_ids` after
   deserializing), so a line holds at most `MAX_SHOTS_PER_LINE` (99,999)
@@ -415,7 +416,7 @@ undo(&mut project, &entry.changes)?;           // Err: refused, project untouche
 | Segments | a copy run `[line, at, n, mode, anchor, {edits}]` takes `n` shots of a touched line of the other state from `at` (forwards, or backwards for the reversed modes), transforms them (`0` as they are, `1` reversed, `2` reversed and flipped as Reverse Line flips a shot, `3` the same with left and right swapped), then writes the field-level exceptions; literal rows `{"u": [uuids], "f": {columns}}` carry shots the other state does not hold. A run out of another line records its first shot's uuid as an anchor, checked on apply. |
 | Columns | per shot field (`to`, `len`, `ai`, `ao`, `di`, `do`, `pi`, `po`, `l`, `r`, `u`, `d`, `c`, `k`, `m`, `tp`, `cr`), spans `[at, [values]]` or `[at, n, value]` (a run of equal values). Credits are interned once per changeset (`credits`), cells name them by index. |
 | Lists | datums, placements, closures, Sections, both import-hash lists: `{"n": [before len, after len], "h": [[at, [before...], [after...]], ...]}` (Myers, at most 512 edit steps, else one hunk). |
-| Counters | `[[station, closure, section], [station, closure, section]]`. |
+| Counters | `[[station, closure, section, line], [station, closure, section, line]]`. Older triples default `line` to 0. |
 
 So a cell edit is a run and one value per side; a paste of one column a value
 per cell (about 11 bytes per changed cell); a credit over a whole line one
@@ -631,17 +632,13 @@ packs, under the same names: `state.project` (header fields, `lines` with
 `loop_closures` already in wire form), `state.stations` (the per-slot list),
 `state.stats`, `state.frozen_shots`, plus `station_offsets` (every hand move
 on its slot) and `station_comments_map` (every slot of a commented station).
-The packing loops stay as they are; the layout change is that
-`ProjectHeaderBinary.line_offsets` is dropped, so `BINARY_FORMAT_VERSION`
-goes 8 -> 9 (the decoder would otherwise iterate a missing key). The
-frontend decoder drops `line_offsets` from `ProjectHeaderBinary`, the
-reconstruction loop and the `Project` literal, and pins
-`EXPECTED_VERSION = 9`; the e2e IPC mock's `load_project_full_binary` builder
-does the same. Semantics the decoder sees change without a layout change:
-`stations_ids`, names and comments are shared by a junction's slots (names
-and comments are the shown identity's). The same unreleased version 9 added
-the sparse `station_archived` (`Station::archived`) and `station_shown`
-(`Station::shown`) lists, per slot; a decoder without them reads none.
+The binary encoder, frontend decoder and Playwright mock use version 10.
+`shots_credit` indexes the project-wide `ProjectHeaderBinary.credits`
+dictionary, whose teams index `credit_people`. The lazy reader uses each
+line's shot range to recover its distinct teams in first-appearance order.
+Junction slots share station ids, names and comments. The sparse
+`station_archived` and `station_shown` lists describe each slot's archived
+records and shown identity.
 
 ### Kept and archived stations (RS 6, 7)
 
