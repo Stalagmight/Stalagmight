@@ -968,3 +968,23 @@ fn salvage_stops_when_the_deadline_expires_after_parsing() {
     assert_eq!(report.error, Some(DecodeError::DeadlinePassed));
     assert_eq!(report.passes, 0);
 }
+
+#[test]
+fn an_expired_output_budget_stops_both_survey_measurements() {
+    use super::{EncodeError, ValidatedProject};
+    let (project, extras) = generate(1, SMALL);
+    let validated = ValidatedProject::validate(&project).unwrap();
+    let options = DecodeOptions {
+        deadline: Some(std::time::Instant::now()),
+        ..Default::default()
+    };
+    for result in [
+        encode::survey_budget(&project, &options).map(|_| ()),
+        encode::check_salvage_output(validated, &extras, &options),
+    ] {
+        assert_eq!(
+            result,
+            Err(EncodeError::Original(DecodeError::DeadlinePassed))
+        );
+    }
+}

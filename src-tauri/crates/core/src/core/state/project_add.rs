@@ -323,8 +323,6 @@ impl AppState {
                     report.shot_count,
                 );
                 let mut ignores = carried_ignores(&source, &report.summary);
-                stalx_v2::check_record_counts(project)
-                    .map_err(|error| format!("Add refused: {error}"))?;
                 if !ignores.is_empty() {
                     self.with_file(|file| {
                         let held: BTreeSet<_> = file

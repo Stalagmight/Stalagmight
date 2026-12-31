@@ -11,6 +11,7 @@ use super::stalx_v2::{Fingerprint, MAX_PROJECT_FILE_BYTES};
 /// units on Windows.
 const MAX_NAME_LENGTH: usize = 255;
 
+#[derive(Debug)]
 enum Database {
     Survey,
     Plans,
@@ -23,6 +24,7 @@ enum Database {
 pub struct PrivateCopy {
     dir: tempfile::TempDir,
     source: PathBuf,
+    database: Database,
     main: Fingerprint,
     sidecars: Vec<(&'static str, Option<Fingerprint>)>,
 }
@@ -99,6 +101,7 @@ impl PrivateCopy {
         Ok(Self {
             dir,
             source: source.to_path_buf(),
+            database,
             main,
             sidecars,
         })
@@ -127,8 +130,13 @@ impl PrivateCopy {
     /// Whether the source and its sidecars still hold what was copied. A
     /// sidecar that appeared, went or changed counts: it is part of the file.
     pub fn source_unchanged(&self) -> bool {
-        holds(&self.source, Some(&self.main))
-            && self.sidecars_match(|suffix| sidecar_of(&self.source, suffix))
+        let main_matches = match self.database {
+            Database::Survey => {
+                Fingerprint::matches_path(&self.source, &self.main).unwrap_or(false)
+            }
+            Database::Plans => holds(&self.source, Some(&self.main)),
+        };
+        main_matches && self.sidecars_match(|suffix| sidecar_of(&self.source, suffix))
     }
 
     /// Sidecars included in this snapshot. Never remove an unrelated file
@@ -153,7 +161,7 @@ impl PrivateCopy {
 fn holds(path: &Path, held: Option<&Fingerprint>) -> bool {
     held.map_or_else(
         || is_absent(path),
-        |held| Fingerprint::matches_path(path, held).unwrap_or(false),
+        |held| Fingerprint::matches_path_nofollow(path, held).unwrap_or(false),
     )
 }
 
@@ -190,6 +198,28 @@ pub fn filename_exceeds_component_limit(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::io::ErrorKind;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_identical_bytes_is_not_the_copied_plan_or_sidecar() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let source = dir.path().join("cave.plnx");
+        let sidecar = sidecar_of(&source, "-wal");
+        let target = dir.path().join("same");
+        for file in [&source, &sidecar, &target] {
+            std::fs::write(file, b"identical")?;
+        }
+        let copy = PrivateCopy::of_plans(&source, 1024).map_err(std::io::Error::other)?;
+        for file in [&sidecar, &source] {
+            assert!(copy.source_unchanged());
+            std::fs::remove_file(file)?;
+            std::os::unix::fs::symlink(&target, file)?;
+            assert!(!copy.source_unchanged());
+            std::fs::remove_file(file)?;
+            std::fs::write(file, b"identical")?;
+        }
+        Ok(())
+    }
 
     /// Only a file that is not there, or could not be under that name, is
     /// absent. One this user may not look at is there, however long its name.

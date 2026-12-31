@@ -15,7 +15,7 @@ use super::error::{DecodeError, EncodeError};
 use super::scan::{members, Member, MAX_SMALL_MEMBERS};
 use super::summary::SUMMARY_KEYS;
 use super::types::Extras;
-use super::write::{string, Output};
+use super::write::{quoted, string, Output};
 use super::{KNOWN_FEATURES, VERSION};
 
 /// Rewrite the `speleodb`, `local` and `history` members of `original` (the
@@ -78,6 +78,26 @@ fn rewrite_local_with(
     )
 }
 
+pub(super) const END: &[u8] = b"\"end\":true}\n";
+
+/// Reserve space for the unchanged parts of a rewrite. Report overflow
+/// against the full file cap even when writing a single cached slice.
+pub(super) fn write_part(
+    out: &mut Vec<u8>,
+    fixed_len: usize,
+    byte_cap: usize,
+    write: impl FnOnce(&mut Output<'_>) -> Result<(), EncodeError>,
+) -> Result<(), EncodeError> {
+    check_file_size(out.len().saturating_add(fixed_len), byte_cap)?;
+    write(&mut Output::new(out, byte_cap.saturating_sub(fixed_len))).map_err(|error| match error {
+        EncodeError::TooLarge { size, .. } => EncodeError::TooLarge {
+            size: size.saturating_add(fixed_len),
+            cap: byte_cap,
+        },
+        other => other,
+    })
+}
+
 pub(super) fn rewrite_local_with_cap(
     original: &[u8],
     extras: &Extras,
@@ -88,7 +108,7 @@ pub(super) fn rewrite_local_with_cap(
     let text = complete_v2(original)?;
     let top = top_members(text)?;
     check_rewrite_counts(extras, keep_history)?;
-    let mut out = Vec::with_capacity(original.len() + 1024);
+    let mut out = Vec::with_capacity((original.len() + 1024).min(byte_cap));
     write_header(&mut out, &top, |key, raw, out| {
         if key == "summary" {
             let id = extras.speleodb.as_ref().map(|l| l.project_id.as_str());
@@ -98,10 +118,9 @@ pub(super) fn rewrite_local_with_cap(
             Ok(())
         }
     })?;
-    let mut writer = Output::new(&mut out, byte_cap);
-    if let Some(link) = &extras.speleodb {
-        write_speleodb(&mut writer, link, &extras.preserved.speleodb)?;
-    }
+    let mut body = Output::counting(usize::MAX);
+    write_body(&mut body, &top, keep_history)?;
+    let fixed_len = body.len() + END.len();
     // Downloads may carry a fallback from this machine, never the uploader's.
     let display = if keep_display {
         legacy_display(&top).map(Display::Raw)
@@ -111,18 +130,21 @@ pub(super) fn rewrite_local_with_cap(
             .keep_legacy_display
             .then_some(Display::Settings)
     };
-    write_local(&mut writer, &extras.local, display)?;
-    write_body(&mut out, &top);
-    if keep_history {
-        copy(&mut out, &top, "history");
-    } else {
-        write_history(
-            &mut Output::new(&mut out, byte_cap),
-            &extras.history.undo,
-            &extras.history.redo,
-        )?;
-    }
-    out.extend_from_slice(b"\"end\":true}\n");
+    write_part(&mut out, fixed_len, byte_cap, |writer| {
+        if let Some(link) = &extras.speleodb {
+            write_speleodb(writer, link, &extras.preserved.speleodb)?;
+        }
+        write_local(writer, &extras.local, display)?;
+        Ok(())
+    })?;
+    write_part(&mut out, END.len(), byte_cap, |writer| {
+        write_body(writer, &top, keep_history)?;
+        if !keep_history {
+            write_history(writer, &extras.history.undo, &extras.history.redo)?;
+        }
+        Ok(())
+    })?;
+    out.extend_from_slice(END);
     check_file_size(out.len(), byte_cap)?;
     Ok(out)
 }
@@ -178,9 +200,11 @@ pub(super) fn rename_project_with_cap(
     for key in ["speleodb", "local"] {
         copy(&mut out, &top, key);
     }
-    write_body(&mut out, &top);
-    copy(&mut out, &top, "history");
-    out.extend_from_slice(b"\"end\":true}\n");
+    let mut body = Output::counting(usize::MAX);
+    write_body(&mut body, &top, true)?;
+    check_file_size(out.len() + body.len() + END.len(), byte_cap)?;
+    write_body(&mut Output::new(&mut out, byte_cap), &top, true)?;
+    out.extend_from_slice(END);
     check_file_size(out.len(), byte_cap)?;
     Ok(out)
 }
@@ -407,17 +431,25 @@ pub(super) fn body_members<'a>(
         .chain(extensions.map(Some))
 }
 
-fn write_body(out: &mut Vec<u8>, top: &[Member<'_>]) {
-    for member in body_members(top) {
+fn write_body(
+    out: &mut Output<'_>,
+    top: &[Member<'_>],
+    keep_history: bool,
+) -> Result<(), EncodeError> {
+    let history = find(top, "history")
+        .filter(|_| keep_history)
+        .map(|raw| Some(("history", raw)));
+    for member in body_members(top).chain(history) {
         let Some((key, raw)) = member else {
-            out.extend_from_slice(EMPTY_STATIONS);
+            out.extend_from_slice(EMPTY_STATIONS)?;
             continue;
         };
-        string(out, key);
-        out.push(b':');
-        out.extend_from_slice(raw.get().as_bytes());
-        out.extend_from_slice(b",\n");
+        quoted(out, key)?;
+        out.push(b':')?;
+        out.extend_from_slice(raw.get().as_bytes())?;
+        out.extend_from_slice(b",\n")?;
     }
+    Ok(())
 }
 
 /// The object `raw` with some keys' values replaced (`None` removes the key),

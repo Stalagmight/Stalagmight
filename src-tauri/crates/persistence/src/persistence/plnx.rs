@@ -105,7 +105,12 @@ impl PlnxStore {
     }
 
     fn open_live(path: &Path) -> Result<Self> {
-        let mut conn = open_connection(path, OpenFlags::default())?;
+        let mut conn = open_connection(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_CREATE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
         // The WAL can change after the private check. A rejected connection
         // must never fold those new frames into the database on close.
         conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)?;
@@ -191,10 +196,23 @@ impl PlnxStore {
     /// numbered backup. Identify it without reopening it for writing.
     pub fn previous_backup(path: &Path, owner: &str) -> Option<PathBuf> {
         let start = Instant::now();
-        super::recovery::numbered_backup_paths(path)
-            .rev()
+        // Numbered slots can be reused after a backup is moved or removed.
+        let mut candidates: Vec<_> = super::recovery::numbered_backup_paths(path)
+            .enumerate()
             .take_while(|_| start.elapsed() < DEADLINE)
-            .filter(|saved| !is_absent(saved) && sidecars_absent(saved))
+            .filter_map(|(number, saved)| {
+                let meta = std::fs::symlink_metadata(&saved).ok()?;
+                meta.is_file()
+                    .then_some((meta.modified().ok(), number, saved))
+            })
+            .collect();
+        candidates.sort_unstable();
+        candidates
+            .into_iter()
+            .rev()
+            .map(|(_, _, saved)| saved)
+            .take_while(|_| start.elapsed() < DEADLINE)
+            .filter(|saved| sidecars_absent(saved))
             .find(|saved| {
                 Self::probe_stored_project_created_at(saved)
                     .is_ok_and(|id| id.as_deref() == Some(owner))
@@ -203,15 +221,35 @@ impl PlnxStore {
 
     /// Restore a standalone plan backup without consuming it. Check ownership
     /// on the exact bytes being installed and never inherit a stray sidecar.
-    pub fn restore_backup(path: &Path, backup: &Path, owner: &str) -> Result<()> {
+    pub fn restore_backup(
+        path: &Path,
+        backup: &Path,
+        owner: &str,
+        check_plan: impl Fn(&str) -> Result<()>,
+    ) -> Result<()> {
         anyhow::ensure!(is_absent(path), "A dive-plan file already exists");
         let copy =
             PrivateCopy::of_plans(backup, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
-        anyhow::ensure!(
-            copy.snapshot_sidecars().next().is_none()
-                && Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
-            "The dive-plan backup changed during restore"
-        );
+        {
+            let vetted = Vetted::open(&copy.path())?;
+            anyhow::ensure!(
+                copy.snapshot_sidecars().next().is_none()
+                    && vetted.owner()?.as_deref() == Some(owner),
+                "The dive-plan backup changed during restore"
+            );
+            let started = Instant::now();
+            let mut query = vetted
+                .conn
+                .prepare("SELECT snapshot_json FROM dive_plans")?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                check_plan(row.get_ref(0)?.as_str()?)?;
+                anyhow::ensure!(
+                    started.elapsed() < DEADLINE,
+                    "Checking dive plans took too long"
+                );
+            }
+        }
         let bytes = read_capped(&copy.path(), MAX_PLNX_FILE_BYTES)?;
         anyhow::ensure!(
             sidecars_absent(path),
@@ -235,7 +273,7 @@ impl PlnxStore {
             Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
             "The dive-plan file changed during repair"
         );
-        let backup = super::recovery::create_numbered_backup_of(path, &copy.path())?;
+        let backup = super::recovery::create_plan_backup(path, &copy.path())?;
         let remove = || -> Result<()> {
             check_file_size(path, cap)?;
             anyhow::ensure!(
@@ -367,8 +405,15 @@ impl PlnxStore {
                 next = after;
             }
         }
+        let deadline = DEADLINE;
+        #[cfg(feature = "test-support")]
+        let deadline = if EXPIRE_UPGRADE_AT_COMMIT.take() {
+            Duration::ZERO
+        } else {
+            deadline
+        };
         anyhow::ensure!(
-            started.elapsed() < DEADLINE,
+            started.elapsed() < deadline,
             "Upgrading dive plans took too long"
         );
         tx.commit()?;
@@ -458,6 +503,12 @@ impl PlnxStore {
             .execute("DELETE FROM dive_plans WHERE id = ?1", [id])?;
         Ok(removed > 0)
     }
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    /// Expire the next plan migration on this thread after all its row updates.
+    pub static EXPIRE_UPGRADE_AT_COMMIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// The longest value a plan file may hold; a plan is a few kilobytes.
@@ -581,7 +632,7 @@ fn restore_name(path: &Path, backup: &Path, linked: std::io::Result<()>) -> std:
         }
         // Some volumes do not support hard links. Recheck the destination
         // without following links before falling back to a same-directory move.
-        Err(error) if error.kind() != std::io::ErrorKind::AlreadyExists && is_absent(path) => {
+        Err(error) if error.kind() == std::io::ErrorKind::Unsupported && is_absent(path) => {
             std::fs::rename(backup, path)
         }
         Err(error) => Err(error),
@@ -1110,6 +1161,37 @@ mod tests {
     }
 
     #[test]
+    fn previous_backup_prefers_modification_time_then_higher_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cave.plnx");
+        let save = || {
+            PlnxStore::open(&path)
+                .unwrap()
+                .ensure_identity("owner", "Cave")
+                .unwrap();
+            PlnxStore::move_owned_to_backup(&path, "owner")
+                .unwrap()
+                .unwrap()
+        };
+        let first = save();
+        let second = save();
+        let time = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let stamp = |path: &Path, time| {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        stamp(&first, time);
+        stamp(&second, time);
+        assert_eq!(PlnxStore::previous_backup(&path, "owner"), Some(second));
+        stamp(&first, time + Duration::from_mins(1));
+        assert_eq!(PlnxStore::previous_backup(&path, "owner"), Some(first));
+    }
+
+    #[test]
     fn backup_skips_names_with_existing_recovery_files() {
         let (dir, path) = tampered("");
         for (candidate, suffix) in
@@ -1476,6 +1558,14 @@ mod tests {
         assert!(restore().is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         std::fs::remove_file(&path).unwrap();
+        let denied = std::io::ErrorKind::PermissionDenied;
+        assert_eq!(
+            restore_name(&path, &backup, Err(denied.into()))
+                .unwrap_err()
+                .kind(),
+            denied
+        );
+        assert!(backup.exists() && !path.exists());
         restore().unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"saved");
         assert!(!backup.exists());

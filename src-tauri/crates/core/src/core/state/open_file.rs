@@ -716,31 +716,8 @@ impl AppState {
         Ok(())
     }
 
-    /// What a write that upgraded the CLOSED legacy file at `path` to version
-    /// 2 (a Recents rename, a SpeleoDB link strip) still owes, as the
-    /// upgrading save does it (review finding D-migration-upgrade-4): the
-    /// `.plnx` beside it rewritten with the record parity of the migration
-    /// that was written (`project`), and the conversion notice kept for the
-    /// next open of `path` in this session. Never fails the write, which
-    /// already happened.
-    pub(super) fn finish_closed_upgrade(
-        &self,
-        path: &Path,
-        project: &crate::models::survey::Project,
-        parity: Option<&LegacyParity>,
-        notice: Option<ConversionNotice>,
-    ) {
-        if let Some(parity) = parity {
-            match super::dive_plan::upgrade_dive_plan_anchors_beside(path, project, parity) {
-                Ok(0) => {}
-                Ok(plans) => tracing::info!(plans, "Rewrote the dive plans' 0.6.0 anchors"),
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    purpose = "upgrade dive-plan anchors on a closed file's upgrade",
-                    "Could not rewrite the dive plans' 0.6.0 anchors; they keep the 0.6.0 form"
-                ),
-            }
-        }
+    /// Keep a closed legacy file's conversion notice for its next open.
+    pub(super) fn finish_closed_upgrade(&self, path: &Path, notice: Option<ConversionNotice>) {
         let Some(notice) = notice else {
             return;
         };
@@ -943,7 +920,10 @@ impl AppState {
             crate::persistence::stalx_v2::Mode::Normal,
         )
         .map_err(|e| LocalSaveError::Encode(e.to_string()))?;
-        let upgraded = super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected));
+        let upgraded =
+            super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(expected), || {
+                super::dive_plan::upgrade_dive_plan_anchors_beside(path, &project, Some(&parity))
+            });
         {
             let mut file = self
                 .file
@@ -958,6 +938,7 @@ impl AppState {
                     ));
                     file.fingerprint = Some(fingerprint);
                     file.origin = FileOrigin::V2;
+                    file.legacy_parity = None;
                     file.saved_history = History::default();
                     file.history_unread = false;
                     file.local_pending = false;
@@ -980,8 +961,6 @@ impl AppState {
             purpose = "make a SpeleoDB unlink durable on a legacy file",
             "Upgraded a legacy project's file to write its local state"
         );
-        self.finish_closed_upgrade(path, &project, Some(&parity), None);
-        self.with_file(|file| file.legacy_parity = None);
         Ok(())
     }
 

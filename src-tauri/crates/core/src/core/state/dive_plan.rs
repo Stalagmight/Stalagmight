@@ -39,12 +39,9 @@
 //!   literally against the shot's current direction. An anchor this build writes records
 //!   `parity: false`; its id makes the parity moot unless rule 2 places it.
 //!
-//! The record parity lives only in memory (a version 2 file has no place for it), so
-//! [`AppState::upgrade_dive_plan_anchors`] rewrites a migrated project's 0.6.0 pins in the
-//! station-graph form while the parity is still known. It runs on every write that upgrades
-//! the `.stalx`: the upgrading save, and a Recents rename or a SpeleoDB link strip of a closed
-//! legacy file ([`upgrade_dive_plan_anchors_beside`]). Without it, a 0.6.0 one-neighbour pin on a line reversed
-//! after the pin was saved lands one station off once the upgraded file is reopened.
+//! A version 2 survey has no record parity. Before replacing a migrated survey,
+//! [`upgrade_dive_plan_anchors_beside`] commits its pins in station-graph form.
+//! Those pins also resolve on the legacy survey if the survey write fails.
 //!
 //! Design: `git show de8eef91:docs/plans/2026-07-06_dive-plan-persistence.md` (doc removed from master in #229).
 
@@ -59,7 +56,7 @@ use super::project_load::file_name;
 use super::AppState;
 use crate::config::GasConfig;
 use crate::models::gas::{MAX_SEGMENT_SPEED_M_PER_MIN, MIN_SEGMENT_SPEED_M_PER_MIN};
-use crate::models::survey::{Project, ShotLocation};
+use crate::models::survey::{Counters, Project, ShotLocation};
 use crate::models::{
     Cylinder, DivePlan, DivePlanMeta, DivePlanSnapshot, Diver, LineId, MarkedPoint, PlanAnchorSet,
     PlanSegment, StationAnchor, StationId, StationKey, StationRef, DIVE_PLAN_SCHEMA_VERSION,
@@ -548,13 +545,10 @@ impl<'p> Resolver<'p> {
                     p
                 }
             }
-            // Only a legacy pin with no station id can rely on a shotless
-            // line alone. Explicit ids were already resolved in place_pair.
+            // A legacy pin made on a shotless line stays at its start even
+            // after the first shot is added. Explicit ids must place by id.
             (None, None)
-                if n == 0
-                    && anchor.station.is_none()
-                    && anchor.a.is_none()
-                    && anchor.b.is_none() =>
+                if anchor.station.is_none() && anchor.a.is_none() && anchor.b.is_none() =>
             {
                 0
             }
@@ -861,18 +855,43 @@ pub(super) fn previous_dive_plan_backup(stalx: &Path, old_created: &str) -> Opti
 }
 
 /// A successful survey restore stands even when a plan file cannot be installed.
-pub(super) fn restore_dive_plans(stalx: &Path, created: &str) -> Option<String> {
-    let saved = previous_dive_plan_backup(stalx, created)?;
+pub(super) fn restore_dive_plans(
+    stalx: &Path,
+    created: &str,
+    counters: Counters,
+) -> Option<String> {
     let path = PlnxContext::path_beside(stalx);
+    if PlnxStore::probe_stored_project_created_at(&path)
+        .is_ok_and(|owner| owner.as_deref() == Some(created))
+    {
+        return None;
+    }
+    let saved = previous_dive_plan_backup(stalx, created)?;
     let name = file_name(&saved);
-    Some(match PlnxStore::restore_backup(&path, &saved, created) {
-        Ok(()) => format!("Restored the matching dive plans from {name}."),
-        Err(error) => format!(
-            "The matching dive plans are still in {name}. Could not restore them to {} ({}).",
-            file_name(&path),
-            crate::core::loading::clamp_quoted_error(&error.to_string())
-        ),
-    })
+    let check = |json: &str| {
+        let plan: PersistedDivePlanSnapshot = crate::models::disk_names::from_disk_str(json)?;
+        // A newer snapshot can name ids the restored survey has yet to issue.
+        anyhow::ensure!(
+            plan.anchors().all(|anchor| match anchor {
+                StoredAnchor::Legacy(key) => key.line_id < counters.next_line_id,
+                StoredAnchor::Pair(pair) =>
+                    pair.line_id < counters.next_line_id
+                        && pair.station.is_none_or(|id| id < counters.next_station_id),
+            }),
+            "A dive plan refers to a line or station newer than this survey"
+        );
+        Ok(())
+    };
+    Some(
+        match PlnxStore::restore_backup(&path, &saved, created, check) {
+            Ok(()) => format!("Restored the matching dive plans from {name}."),
+            Err(error) => format!(
+                "The matching dive plans are still in {name}. Could not restore them to {} ({}).",
+                file_name(&path),
+                crate::core::loading::clamp_quoted_error(&error.to_string())
+            ),
+        },
+    )
 }
 
 /// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.
@@ -899,33 +918,23 @@ pub(super) fn copy_dive_plans(from: &Path, to: &Path, project: &Project) -> Resu
         .map_err(|e| format!("Could not copy dive plans: {e}"))
 }
 
-/// Rewrite the 0.6.0 anchors of the `.plnx` beside a legacy file that is upgraded to
-/// version 2 while it is CLOSED (a Recents rename, a SpeleoDB link strip): the
-/// [`AppState::upgrade_dive_plan_anchors`] of the upgrading save, against the project
-/// that write holds and the record parity its migration carried (review finding
-/// D-migration-upgrade-4). Without it a 0.6.0 one-neighbour pin on a line reversed after
-/// the pin was saved lands one station off once the upgraded file is opened: the version
-/// 2 file keeps no parity. Returns how many plans were rewritten; a missing `.plnx` or one
-/// of another project is left alone.
+/// Commit the pins before discarding the only copy of their record parity.
+/// Use the exact project being saved, including any edits since migration.
 pub(super) fn upgrade_dive_plan_anchors_beside(
     stalx: &Path,
     project: &Project,
-    parity: &LegacyParity,
+    parity: Option<&LegacyParity>,
 ) -> Result<usize, String> {
+    let Some(parity) = parity else {
+        return Ok(0);
+    };
     let ctx = PlnxContext::beside(stalx, project);
-    if probe_ownership(&ctx)? != Ownership::Owned {
+    if probe_ownership(&ctx)? == Ownership::Foreign
+        || !ctx.path.try_exists().map_err(|e| e.to_string())?
+    {
         return Ok(0);
     }
     let resolver = Resolver::new(project, Some(parity));
-    upgrade_plnx_rows(&ctx, |p| Ok(reanchor_legacy(&resolver, p)))
-}
-
-/// The rows half of the anchor upgrade: every plan of the `.plnx` at `ctx.path` that holds
-/// a 0.6.0 anchor is rewritten through `reanchor`, keeping its name and `updated_at`.
-fn upgrade_plnx_rows(
-    ctx: &PlnxContext,
-    reanchor: impl Fn(PersistedDivePlanSnapshot) -> Result<PersistedDivePlanSnapshot, String>,
-) -> Result<usize, String> {
     let upgrade = |id: i64, json: &str| {
         let persisted: PersistedDivePlanSnapshot = match crate::models::disk_names::from_disk_str(
             json,
@@ -940,7 +949,7 @@ fn upgrade_plnx_rows(
         if !persisted.anchors().any(written_by_legacy) {
             return Ok(None);
         }
-        let upgraded = reanchor(persisted).map_err(anyhow::Error::msg)?;
+        let upgraded = reanchor_legacy(&resolver, persisted);
         Ok(Some(crate::models::disk_names::to_disk_string(&upgraded)?))
     };
     open_store(&ctx.path)?
@@ -1171,48 +1180,21 @@ impl AppState {
         Ok(())
     }
 
-    /// Rewrite the 0.6.0 anchors of the open project's `.plnx` in the station-graph form
-    /// (module docs), while the record parity 0.6.0's one-neighbour pins need is still in
-    /// memory: it exists only for a project migrated in this session, and the first save of
-    /// the upgraded project is the last moment it is known. Returns how many plans were
-    /// rewritten.
-    ///
-    /// Every 0.6.0 anchor that places is replaced by the anchor of the station it places on
-    /// (so it names the same station as before); one that does not place is kept verbatim (it
-    /// stays stale, as it was). Nothing else in a plan changes, and each plan keeps its
-    /// `updated_at`: this is not a user edit. A no-op (no record parity, no `.plnx`, a plan
-    /// file of another project, every anchor already in the new form) writes nothing. Once
-    /// done, the record parity is dropped: every anchor the frontend holds was made by this
-    /// build ([`Self::load_dive_plan`] hands out fresh ones).
+    /// Upgrade pins for the current session, retaining parity for retry on failure.
     pub fn upgrade_dive_plan_anchors(&self) -> Result<usize, String> {
-        // A combined survey can carry parity for thousands of shots. Share
-        // one snapshot across the migration, releasing the project between rows.
-        let (session, Some(parity)) =
-            self.with_file(|file| (file.session_id, file.legacy_parity.clone()))
-        else {
-            return Ok(0);
-        };
-        let Ok(ctx) = self.plnx_context() else {
-            return Ok(0);
-        };
-        let rewritten = if probe_ownership(&ctx)? == Ownership::Owned {
-            upgrade_plnx_rows(&ctx, |p| {
-                self.with_project(|project| {
-                    if self.with_file(|file| file.session_id != session) {
-                        return Err("The project changed while upgrading dive plans.".to_owned());
-                    }
-                    Ok(reanchor_legacy(&Resolver::new(project, Some(&parity)), p))
-                })
-            })?
-        } else {
-            0
-        };
-        self.with_file(|file| {
-            if file.session_id == session {
-                file.legacy_parity = None;
-            }
-        });
-        Ok(rewritten)
+        self.with_project(|project| {
+            let Some(path) = project
+                .file_path
+                .as_deref()
+                .filter(|_| !self.initial_save_deferred())
+            else {
+                return Ok(0);
+            };
+            let parity = self.with_file(|file| file.legacy_parity.clone());
+            let rewritten = upgrade_dive_plan_anchors_beside(path, project, parity.as_ref())?;
+            self.with_file(|file| file.legacy_parity = None);
+            Ok(rewritten)
+        })
     }
 
     /// Canonicalize an IPC snapshot's positional refs to stable anchors against the open

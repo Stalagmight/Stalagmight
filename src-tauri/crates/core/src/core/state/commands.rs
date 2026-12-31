@@ -395,6 +395,15 @@ impl AppState {
                 return Err(CommandResult::failure(message));
             }
         };
+        if let Err(error) = crate::persistence::stalx_v2::check_record_counts(project) {
+            let action = if record.pending_add.is_some() {
+                "Add"
+            } else {
+                "Edit"
+            };
+            *project = std::sync::Arc::try_unwrap(before).unwrap_or_else(|arc| (*arc).clone());
+            return Err(CommandResult::failure(format!("{action} refused: {error}")));
+        }
         let violations = project.validate();
         if let Some(first) = violations.first() {
             tracing::error!(

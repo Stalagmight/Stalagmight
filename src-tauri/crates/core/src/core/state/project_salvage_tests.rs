@@ -828,6 +828,79 @@ fn restoring_the_pre_damage_survey_recovers_its_matching_plans_without_overwriti
 }
 
 #[test]
+fn restoring_again_keeps_live_plans_without_a_failure_message() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("cave.stalx");
+    let original = recycled_with_plans(&path);
+    let backup = dir.path().join("cave.stalx.backup");
+    let bytes = stalx_v2::encode(&original, &Extras::default(), Mode::Normal).unwrap();
+    std::fs::write(&backup, bytes).unwrap();
+    let state = state();
+    assert!(state.repair_project_file(&path).unwrap().success);
+    state.restore_project_from_backup(&path, &backup).unwrap();
+    state.do_load_project_full(path.clone()).unwrap();
+    let first = state.list_dive_plans().unwrap()[0].id;
+    let plan = state.load_dive_plan(first).unwrap();
+    let new = state
+        .save_dive_plan(None, "New plan".into(), plan.snapshot)
+        .unwrap();
+    assert!(state.execute(Command::CloseProject).success);
+    let message = state.restore_project_from_backup(&path, &backup).unwrap();
+    assert!(!message.contains("Could not restore"), "{message}");
+    state.do_load_project_full(path).unwrap();
+    assert_eq!(state.load_dive_plan(new.id).unwrap().meta.name, "New plan");
+}
+
+#[test]
+fn restoring_an_older_survey_leaves_future_pins_in_the_backup() {
+    for (line, station) in [(1, 1), (0, 1), (1, 0)] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cave.stalx");
+        let backup = dir.path().join("cave.stalx.backup");
+        let (original, older) = damaged_with_records(
+            r##""counters":{"line":1,"station":1},"stations":[[0,"A"]],
+            "lines":[{"id":0,"start":0,"color":"#000"}],
+            "placements":[{"station":0,"x":1,"y":1}]"##,
+        );
+        std::fs::write(&path, "damaged").unwrap();
+        std::fs::write(&backup, older).unwrap();
+        let owner = original.created_at.to_rfc3339();
+        save_pin(&path, &owner, PIN);
+        let future = format!(
+            r#"{{"marked_points":[{{"station":{{"line_id":{line},"station":{station}}}}}]}}"#
+        );
+        save_pin(&path, &owner, &future);
+        let plans = path.with_extension("plnx");
+        let saved = PlnxStore::move_owned_to_backup(&plans, &owner)
+            .unwrap()
+            .unwrap();
+        let before = std::fs::read(&saved).unwrap();
+        let state = state();
+        let message = state.restore_project_from_backup(&path, &backup).unwrap();
+        assert!(
+            message.contains("cave.plnx.backup") && message.contains("newer"),
+            "{message}"
+        );
+        assert_eq!(std::fs::read(&saved).unwrap(), before);
+        assert!(!plans.exists());
+        state.do_load_project_full(path).unwrap();
+        let edit = state.execute(Command::CreateLine {
+            name: Some("New".into()),
+            surveyor: None,
+            date: None,
+            color: "#111111".into(),
+            direction: None,
+            shots: Vec::new(),
+            cave_section_id: None,
+            placement: None,
+        });
+        assert!(edit.success, "{:?}", edit.error);
+        assert_eq!(state.get_project_state().unwrap().line(1).unwrap().start, 1);
+        assert!(state.list_dive_plans().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn recycled_ids_separate_deleted_station_pins_from_the_repaired_survey() {
     let (original, damaged) = recycled_survey();
     for owned in [true, false] {
@@ -976,6 +1049,98 @@ fn reusing_a_section_id_keeps_the_survey_and_its_pins_together() {
     let plan = state.load_dive_plan(id).unwrap();
     assert!(plan.snapshot.origin.is_some());
     assert_eq!(plan.stale_ref_count, 0);
+}
+
+#[test]
+fn a_section_renumbered_export_does_not_inherit_the_original_hidden_sections() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("original.stalx");
+    let (original, damaged) = damaged_with_records(
+        r##""counters":{"section":2147483648},
+        "sections":[{"id":7,"name":"A","color":"#fff"},{"id":7,"name":"B","color":"#fff"}],
+        "stations":[[0,"A"]],"lines":[{"id":0,"start":0,"color":"#000"}]"##,
+    );
+    std::fs::write(&path, damaged).unwrap();
+    let state = state();
+    state.set_display_dir_for_tests(dir.path().join("store"));
+    let keys = super::display_store::DisplayKeys::for_project(original.id.as_deref(), Some(&path));
+    let settings = std::collections::BTreeMap::from([("hiddenSections".into(), "[0]".into())]);
+    state.display_store.save(&keys, &settings).unwrap();
+    let export = AppState::salvage_project_file(&path).unwrap();
+    let copy = dir.path().join("export.stalx");
+    std::fs::write(&copy, export.full_project_json.unwrap()).unwrap();
+    let id = save_pin(&copy, &original.created_at.to_rfc3339(), PIN);
+    state.do_load_project_full(copy).unwrap();
+    let fixed = state.get_project_state().unwrap();
+    assert_eq!(fixed.sections[1].id, 0);
+    assert!(fixed.id.is_some() && fixed.id != original.id);
+    assert_eq!(fixed.created_at, original.created_at);
+    assert!(!state
+        .load_display_settings()
+        .unwrap()
+        .contains_key("hiddenSections"));
+    assert_eq!(state.display_store.load(&keys), Some(settings));
+    assert_eq!(state.load_dive_plan(id).unwrap().stale_ref_count, 0);
+}
+
+#[test]
+fn colliding_alias_and_repeated_terminal_station_isolate_pins_with_healthy_counters() {
+    for (records, pin) in [
+        (
+            r##""counters":{"line":1,"station":2},
+            "stations":[[0,"A",{"archived":[{"id":1,"name":"Alias","lines":[0]}]}],[1,"B"]],
+            "lines":[{"id":0,"start":0,"color":"#000"},["out",1,1,0,0,0,0]],
+            "placements":[{"station":0,"x":0,"y":0}]"##,
+            r#"{"origin":{"line_id":0,"station":1,"b":"out"}}"#,
+        ),
+        (
+            r##""counters":{"line":1,"station":2},"stations":[[0,"A"],[1,"B"]],
+            "lines":[{"id":0,"start":0,"color":"#000"},["out",1,1,0,0,0,0],["back",0,1,0,0,0,0]],
+            "placements":[{"station":0,"x":0,"y":0}]"##,
+            r#"{"origin":{"line_id":0,"station":0,"a":"back","after_a":true}}"#,
+        ),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("pins.stalx");
+        let (original, damaged) = damaged_with_records(records);
+        let (_, report) = stalx_v2::decode_salvage(damaged.as_bytes());
+        assert!(report.recycled_ids, "{report:?}");
+        assert!(matches!(
+            report.repairs.first(),
+            Some(
+                stalx_v2::Repair::DroppedArchived {
+                    station: 0,
+                    archived: 1
+                } | stalx_v2::Repair::ReplacedChainStation {
+                    index: 2,
+                    from: 0,
+                    to: 2,
+                    ..
+                }
+            )
+        ));
+        std::fs::write(&path, damaged).unwrap();
+        let id = save_pin(&path, &original.created_at.to_rfc3339(), pin);
+        let state = state();
+        assert!(state.repair_project_file(&path).unwrap().success);
+        assert!(!path.with_extension("plnx").exists());
+        let saved = dir.path().join("pins.plnx.backup");
+        assert_eq!(
+            PlnxStore::open(&saved)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .unwrap()
+                .snapshot_json,
+            pin
+        );
+        state.do_load_project_full(path).unwrap();
+        assert_ne!(
+            state.get_project_state().unwrap().created_at,
+            original.created_at
+        );
+        assert!(state.list_dive_plans().unwrap().is_empty());
+    }
 }
 
 #[test]

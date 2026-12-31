@@ -69,6 +69,7 @@ use std::path::{Path, PathBuf};
 pub(super) use super::project_load::file_name as name;
 use super::speleodb_sidecars::{sidecar_path, SetAsideSidecars};
 use super::AppState;
+use crate::models::survey::Counters;
 use crate::models::NewerSchema;
 use crate::persistence::migrate::{LegacyError, MigrateError};
 use crate::persistence::stalx_v2::{
@@ -151,7 +152,7 @@ impl AppState {
         };
         let checked = self.check_opens(&staged.path, backup);
         remove_sidecars_of(&staged.path);
-        let created = checked?;
+        let (created, counters) = checked?;
 
         let project_slot = self
             .project
@@ -166,7 +167,7 @@ impl AppState {
         files.refuse_busy(open_path(project_slot.as_ref()), loading.is_some())?;
         files.check()?;
         let mut message = files.replace(staged)?;
-        if let Some(plans) = super::dive_plan::restore_dive_plans(project, &created) {
+        if let Some(plans) = super::dive_plan::restore_dive_plans(project, &created, counters) {
             message.push(' ');
             message.push_str(&plans);
         }
@@ -176,8 +177,12 @@ impl AppState {
     }
 
     /// Open the staged backup with the same checks as a load. Use the
-    /// validated project's creation time to identify its dive plans.
-    pub(super) fn check_opens(&self, staged: &Path, backup: &Path) -> Result<String, String> {
+    /// validated project's identity and ID counters to check its dive plans.
+    pub(super) fn check_opens(
+        &self,
+        staged: &Path,
+        backup: &Path,
+    ) -> Result<(String, Counters), String> {
         // Bounded as an open is: the staging already refused a larger backup,
         // and nothing larger is read into memory here either. Sniff the header
         // first so legacy and unknown backups never buffer the whole file.
@@ -190,7 +195,10 @@ impl AppState {
         match read {
             stalx_v2::SniffedRead::V2 { bytes, .. } => {
                 match stalx_v2::decode(&bytes, &DecodeOptions::default()) {
-                    Ok(decoded) => Ok(decoded.project.created_at.to_rfc3339()),
+                    Ok(decoded) => Ok((
+                        decoded.project.created_at.to_rfc3339(),
+                        decoded.project.counters,
+                    )),
                     Err(DecodeError::NewerVersion { found, supported }) => {
                         Err(newer_refusal(backup, found, supported))
                     }
@@ -200,7 +208,10 @@ impl AppState {
             stalx_v2::SniffedRead::Legacy => {
                 let adjustment = self.get_config().closure_adjustment;
                 match crate::persistence::migrate::migrate_path_for_app(staged, &adjustment) {
-                    Ok(migrated) => Ok(migrated.project.created_at.to_rfc3339()),
+                    Ok(migrated) => Ok((
+                        migrated.project.created_at.to_rfc3339(),
+                        migrated.project.counters,
+                    )),
                     Err(MigrateError::Legacy(LegacyError::NewerSchema { found, supported })) => {
                         Err(format!(
                             "Not restored: {}",

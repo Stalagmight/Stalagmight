@@ -302,6 +302,43 @@ fn merged_pair() -> (Project, LineId, LineId) {
 }
 
 #[test]
+fn create_loop_closure_stops_at_the_file_limit_without_recording_the_refusal() {
+    let max = crate::persistence::stalx_v2::CountLimits::default().closures;
+    let mut p = empty("At the limit");
+    let [base, last, extra] = ["Base", "Last", "Extra"]
+        .map(|name| line_at(&mut p, name, [0.0, 0.0], vec![sloped(10.0), sloped(5.0)]));
+    let (a, b) = (st(&p, base, 0), st(&p, base, 2));
+    for _ in 1..max {
+        p.push_closure(a, None, b, None, ClosureStrategy::Batch);
+    }
+    let opened = open(&p);
+    let state = &opened.state;
+    closure(state, slot(last, 0), slot(last, 2));
+    assert_eq!(project(state).closures.len(), max);
+    let before = super::project_add_tests::snapshot(state);
+    let undo = history(state);
+    assert_eq!(undo.len(), 1);
+    let error = refused(
+        state,
+        Command::CreateLoopClosure {
+            station_a: slot(extra, 0),
+            station_b: slot(extra, 2),
+            closure_strategy: WireStrategy::Batch,
+            keep: None,
+            renames: None,
+        },
+    );
+    assert!(
+        error.contains("closures") && error.contains("50000"),
+        "{error}"
+    );
+    super::project_add_tests::assert_unchanged(state, &before, "closure limit");
+    assert_eq!(history(state), undo);
+    assert!(state.undo().success);
+    assert_eq!(project(state).closures.len(), max - 1);
+}
+
+#[test]
 fn undo_create_loop_closure() {
     let (p, a, b) = merged_pair();
     let opened = open(&p);

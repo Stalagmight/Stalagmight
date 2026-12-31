@@ -701,6 +701,9 @@ fn salvage_v2(path: &Path, bytes: &[u8]) -> Result<SalvagedData, String> {
         salvaged.errors.push(
             "Station or line IDs may be reused. Old dive plans cannot be used with this exported copy.".into(),
         );
+    } else if report.renumbered_sections {
+        // A copy must not inherit hidden sections cached under the original id.
+        project.id = Some(uuid::Uuid::new_v4().to_string());
     }
     salvaged.project_name = Some(clamp_quoted_error(&project.name));
     salvaged.project_location = project.location.as_deref().map(clamp_quoted_error);

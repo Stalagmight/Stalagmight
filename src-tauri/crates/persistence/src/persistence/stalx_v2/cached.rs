@@ -15,14 +15,12 @@ use super::encode::{
     EncodedLayout,
 };
 use super::error::{DecodeError, EncodeError};
-use super::local::{body_members, complete_v2, replace_keys, top_members};
+use super::local::{body_members, complete_v2, replace_keys, top_members, write_part, END};
 use super::scan::Member;
 use super::summary::SUMMARY_KEYS;
 use super::types::Extras;
 use super::write::{string, Output};
 use super::{KNOWN_FEATURES, PREFIX, VERSION};
-
-const END: &[u8] = b"\"end\":true}\n";
 
 /// A shared byte slice backed by an immutable `Arc<[u8]>`.
 #[derive(Debug, Clone)]
@@ -221,23 +219,27 @@ impl CachedV2 {
         let (header, summary_value, project_value) =
             self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
 
-        let mut sl = Vec::with_capacity(256);
-        if let Some(link) = &extras.speleodb {
-            write_speleodb(
-                &mut Output::new(&mut sl, byte_cap),
-                link,
-                &extras.preserved.speleodb,
-            )?;
-        }
+        let kept = self.history.as_ref().filter(|_| keep_history);
+        let fixed_len = header.range.len()
+            + self.body.iter().map(|s| s.range.len()).sum::<usize>()
+            + kept.map_or(0, |h| h.range.len())
+            + END.len();
+        let mut sl = Vec::new();
         let legacy_display = self
             .legacy_display
             .as_ref()
             .filter(|_| extras.read_only.is_some() || extras.local.keep_legacy_display);
-        write_local(
-            &mut Output::new(&mut sl, byte_cap),
-            &extras.local,
-            legacy_display.map(|s| Display::Raw(s.as_slice())),
-        )?;
+        write_part(&mut sl, fixed_len, byte_cap, |writer| {
+            if let Some(link) = &extras.speleodb {
+                write_speleodb(writer, link, &extras.preserved.speleodb)?;
+            }
+            write_local(
+                writer,
+                &extras.local,
+                legacy_display.map(|s| Display::Raw(s.as_slice())),
+            )?;
+            Ok(())
+        })?;
         let speleodb_local = if sl.as_slice() == self.speleodb_local.as_slice() {
             self.speleodb_local.clone()
         } else {
@@ -248,10 +250,11 @@ impl CachedV2 {
             self.history.clone()
         } else {
             let mut h = Vec::new();
-            write_history(
-                &mut Output::new(&mut h, byte_cap),
-                &extras.history.undo,
-                &extras.history.redo,
+            write_part(
+                &mut h,
+                fixed_len + speleodb_local.range.len(),
+                byte_cap,
+                |writer| write_history(writer, &extras.history.undo, &extras.history.redo),
             )?;
             if h.is_empty() {
                 None

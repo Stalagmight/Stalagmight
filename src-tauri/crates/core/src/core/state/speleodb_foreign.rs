@@ -305,18 +305,16 @@ fn write_strip(
             file.preserve_display_for_save(&mut extras);
             let bytes =
                 stalx_v2::encode(&project, &extras, Mode::Normal).map_err(|e| e.to_string())?;
-            // The original is made whole and kept in the backups folder first,
-            // as the upgrading save does (`legacy_upgrade`), and the dive-plan
-            // pins and the conversion notice follow as after that save.
-            super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(fingerprint))
-                .map_err(|failure| failure.error.to_string())?;
+            super::legacy_upgrade::upgrade(path, &bytes, Guard::Expect(fingerprint), || {
+                super::dive_plan::upgrade_dive_plan_anchors_beside(
+                    path,
+                    &project,
+                    file.legacy_parity.as_ref(),
+                )
+            })
+            .map_err(|failure| failure.error.to_string())?;
             state.display_persist.seed_if_needed(&mut file);
-            state.finish_closed_upgrade(
-                path,
-                &project,
-                file.legacy_parity.as_ref(),
-                file.conversion,
-            );
+            state.finish_closed_upgrade(path, file.conversion);
         }
     }
     Ok(())

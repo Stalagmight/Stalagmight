@@ -496,13 +496,9 @@ pub struct DecodeOptions {
     /// Inputs larger than this are refused before parsing.
     pub max_file_bytes: u64,
     pub limits: CountLimits,
-    /// When set, the decode stops with [`super::DecodeError::DeadlinePassed`]
-    /// once this instant has passed, checked between its phases (the parse,
-    /// the file's own invariants, the steps of an earlier file's upgrade,
-    /// the final check) and inside the upgrade's long steps (per line or
-    /// junction, RS-FX9), so only the parse and the checks run to
-    /// completion once started: for a reader with a time budget
-    /// (stalx-reader or recovery).
+    /// Stop with [`super::DecodeError::DeadlinePassed`] after this instant.
+    /// Checked between phases and during long validation, upgrade, repair
+    /// and output measurement passes.
     pub deadline: Option<Instant>,
 }
 
@@ -517,6 +513,23 @@ impl Default for DecodeOptions {
 }
 
 impl DecodeOptions {
+    /// Share a polling interval across nested loops, including long runs
+    /// of records that each have very few children.
+    pub(super) fn record_poll(&self) -> impl Fn() -> Result<(), super::DecodeError> + '_ {
+        let count = std::cell::Cell::new(0usize);
+        move || {
+            if self.deadline.is_none() {
+                return Ok(());
+            }
+            let i = count.get();
+            count.set(i.wrapping_add(1));
+            if i.is_multiple_of(1024) {
+                self.in_time()?;
+            }
+            Ok(())
+        }
+    }
+
     /// [`super::DecodeError::DeadlinePassed`] once [`Self::deadline`] has
     /// passed.
     pub(super) fn in_time(&self) -> Result<(), super::DecodeError> {

@@ -86,12 +86,14 @@ pub(super) enum UpgradeError {
     Unfinished(String),
     /// The original could not be kept in the backups folder.
     Backup(String),
+    Plans(String),
 }
 
 impl fmt::Display for UpgradeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Write(e) => write!(f, "{e}"),
+            Self::Plans(e) => f.write_str(e),
             Self::Sidecar { path, error } => write!(
                 f,
                 "could not remove {} before the upgrade: {error}",
@@ -137,6 +139,7 @@ pub(super) fn upgrade(
     original: &Path,
     bytes: &[u8],
     guard: Guard<'_>,
+    upgrade_plans: impl FnOnce() -> Result<usize, String>,
 ) -> Result<Fingerprint, UpgradeFailure> {
     // 1. What is there, checked against the guard before anything is written.
     // Fast-fail on size mismatch and cap reads under `Guard::Expect` to
@@ -224,6 +227,9 @@ pub(super) fn upgrade(
             refused,
         )));
     }
+    // A failed plan transaction must leave the legacy survey and its
+    // record parity available. Check the survey guard before touching plans.
+    upgrade_plans().map_err(|e| UpgradeFailure::before_any_write(UpgradeError::Plans(e)))?;
     remove_leftovers(original);
 
     // 2. Make the original whole.

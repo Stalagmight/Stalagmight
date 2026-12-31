@@ -8,7 +8,7 @@ use crate::models::survey::{ClosureId, Project, MAX_CLOSURE_ID};
 use crate::models::{LineId, StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
 
 use super::super::decode::RawDoc;
-use super::{Repair, SalvageReport};
+use super::{retain_checked, DecodeError, DecodeOptions, Repair, SalvageReport};
 
 /// A hole below the counter or a live id may still be named by a dive plan.
 /// Each candidate is visited at most once.
@@ -114,12 +114,19 @@ pub(super) fn closure_ids(p: &Project) -> FreeIds<ClosureId> {
     )
 }
 
-pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut SalvageReport) {
-    repair_lines(p, &mut ids.lines, repairs);
-    repair_sections(p, repairs);
+pub(super) fn repair(
+    p: &mut Project,
+    ids: &mut AnchorIds,
+    repairs: &mut SalvageReport,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
+    repair_lines(p, &mut ids.lines, repairs, options)?;
+    repair_sections(p, repairs, options)?;
     let mut closures = closure_ids(p);
     let mut seen = HashSet::new();
     for closure in &mut p.closures {
+        poll()?;
         let from = closure.id;
         if from >= MAX_CLOSURE_ID || !seen.insert(from) {
             if let Some(to) = closures.take() {
@@ -130,8 +137,13 @@ pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut Salvage
         }
     }
 
-    let mut live: HashSet<_> = p.stations.keys().copied().collect();
+    let mut live = HashSet::with_capacity(p.stations.len());
+    for &station in p.stations.keys() {
+        poll()?;
+        live.insert(station);
+    }
     for (&station, s) in &mut p.stations {
+        poll()?;
         if s.id != station {
             repairs.push(Repair::RenumberedStation {
                 from: s.id,
@@ -140,26 +152,32 @@ pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut Salvage
             s.id = station;
         }
         let mut removed = HashMap::new();
-        s.archived.retain(|record| {
+        retain_checked(&mut s.archived, |record| {
+            poll()?;
             let archived = record.id;
             if archived < MAX_STATION_ID && live.insert(archived) {
-                true
+                Ok(true)
             } else {
+                // A pin may still name the alias instead of the surviving station.
+                repairs.recycled_ids |= archived < MAX_STATION_ID;
                 removed.insert(archived, record.into);
                 repairs.push(Repair::DroppedArchived { station, archived });
-                false
+                Ok(false)
             }
-        });
+        })?;
         if !removed.is_empty() {
             // A surviving duplicate still owns its children. For dropped
             // owners, resolve and compress the chain to the first survivor.
             for record in &s.archived {
+                poll()?;
                 removed.remove(&record.id);
             }
             let mut path = Vec::new();
             for record in &mut s.archived {
+                poll()?;
                 let mut owner = record.into;
                 while let Some(id) = owner {
+                    poll()?;
                     let Some(next) = removed.get_mut(&id) else {
                         break;
                     };
@@ -167,6 +185,7 @@ pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut Salvage
                     owner = next.take();
                 }
                 for id in path.drain(..) {
+                    poll()?;
                     removed.insert(id, owner);
                 }
                 record.into = owner;
@@ -175,6 +194,7 @@ pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut Salvage
     }
     let mut remap = BTreeMap::new();
     for (&from, _) in p.stations.range(MAX_STATION_ID..) {
+        poll()?;
         let Some(to) = ids.stations.take_for_anchor(repairs) else {
             break;
         };
@@ -182,13 +202,21 @@ pub(super) fn repair(p: &mut Project, ids: &mut AnchorIds, repairs: &mut Salvage
         repairs.push(Repair::RenumberedStation { from, to });
     }
     if !remap.is_empty() {
-        remap_stations(p, &remap);
+        remap_stations(p, &remap, options)?;
     }
+    Ok(())
 }
 
-fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut SalvageReport) {
+fn repair_lines(
+    p: &mut Project,
+    ids: &mut FreeIds<LineId>,
+    repairs: &mut SalvageReport,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
     let mut counts = HashMap::new();
     for line in p.lines() {
+        poll()?;
         *counts.entry(line.id).or_insert(0usize) += 1;
     }
     // A pin outside the file cannot distinguish physical lines with the
@@ -210,16 +238,22 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
             .iter_mut()
             .flat_map(|c| [(c.a, &mut c.a_via), (c.b, &mut c.b_via)]),
     ) {
+        poll()?;
         if via.is_some_and(|id| !known(station, id)) {
             *via = None;
             removed += 1;
         }
     }
     for (&station, s) in &mut p.stations {
+        poll()?;
         let mut lost_owner = false;
         for record in &mut s.archived {
+            poll()?;
             let before = record.lines.len();
-            record.lines.retain(|&id| known(station, id));
+            retain_checked(&mut record.lines, |&mut id| {
+                poll()?;
+                Ok(known(station, id))
+            })?;
             removed += before - record.lines.len();
             if before != 0 && record.lines.is_empty() {
                 lost_owner = true;
@@ -241,9 +275,10 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
     }
     // Only index pairs actually named by an attachment. Repeated visits
     // on one line count once. A shared junction keeps the original hint.
-    let mut observe = |line: &crate::models::survey::Line, to| {
+    let mut observe = |line: &crate::models::survey::Line, to| -> Result<(), DecodeError> {
         if !junctions.is_empty() && counts.get(&line.id) != Some(&1) {
             for station in line.stations() {
+                poll()?;
                 if let Some(owner) = junctions.get_mut(&(line.id, station)) {
                     *owner = Some(match *owner {
                         Some(previous) if previous != to => line.id,
@@ -252,16 +287,18 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
                 }
             }
         }
+        Ok(())
     };
     let mut stale = 0..=MAX_LINE_ID;
     let mut next = p.counters.next_line_id;
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
-    p.lines_mut().retain_mut(|line| {
+    retain_checked(p.lines_mut(), |line| {
+        poll()?;
         let from = line.id;
         if from <= MAX_LINE_ID && seen.insert(from) {
-            observe(line, from);
-            return true;
+            observe(line, from)?;
+            return Ok(true);
         }
         let Some(to) = ids.take_for_anchor(repairs).or_else(|| {
             // Prefer a cleared hint to losing a physical line when no other id remains.
@@ -270,12 +307,12 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
             Some(id)
         }) else {
             repairs.push(Repair::DroppedLine { id: from });
-            return false;
+            return Ok(false);
         };
         if counts.get(&from) == Some(&1) {
             remap.insert(from, to);
         } else {
-            observe(line, to);
+            observe(line, to)?;
         }
         line.id = to;
         line.assign_session_shot_ids();
@@ -285,8 +322,8 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
         }
         next = next.max(to + 1);
         repairs.push(Repair::RenumberedLine { from, to });
-        true
-    });
+        Ok(true)
+    })?;
     p.counters.next_line_id = next;
     if !remap.is_empty() || !junctions.is_empty() {
         let to = |station, id| {
@@ -297,33 +334,48 @@ fn repair_lines(p: &mut Project, ids: &mut FreeIds<LineId>, repairs: &mut Salvag
                 .unwrap_or(id)
         };
         for d in &mut p.datums {
+            poll()?;
             d.via = d.via.map(|id| to(d.station, id));
         }
         for c in &mut p.closures {
+            poll()?;
             c.a_via = c.a_via.map(|id| to(c.a, id));
             c.b_via = c.b_via.map(|id| to(c.b, id));
         }
         for (&station, s) in &mut p.stations {
+            poll()?;
             for r in &mut s.archived {
+                poll()?;
                 for line in &mut r.lines {
+                    poll()?;
                     *line = to(station, *line);
                 }
             }
         }
     }
+    Ok(())
 }
 
-fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
-    let used = p
-        .sections
-        .iter()
-        .map(|s| s.id)
-        .chain(p.lines().iter().filter_map(|line| line.section_id))
-        .collect();
+fn repair_sections(
+    p: &mut Project,
+    repairs: &mut SalvageReport,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
+    let mut used = HashSet::new();
+    for section in &p.sections {
+        poll()?;
+        used.insert(section.id);
+    }
+    for line in p.lines() {
+        poll()?;
+        used.extend(line.section_id);
+    }
     let mut ids = FreeIds::new(used, 0, Some(p.counters.next_section_id), MAX_SECTION_ID);
     let mut seen = HashSet::new();
     let mut remap = HashMap::new();
     for section in &mut p.sections {
+        poll()?;
         let from = section.id;
         let first = seen.insert(from);
         if from >= MAX_SECTION_ID || !first {
@@ -340,17 +392,25 @@ fn repair_sections(p: &mut Project, repairs: &mut SalvageReport) {
     }
     if !remap.is_empty() {
         for line in p.lines_mut() {
+            poll()?;
             if let Some(&to) = line.section_id.and_then(|id| remap.get(&id)) {
                 line.section_id = Some(to);
             }
         }
     }
+    Ok(())
 }
 
 /// Replace every station of `remap` by its new id, in one sweep.
-fn remap_stations(p: &mut Project, remap: &BTreeMap<StationId, StationId>) {
+fn remap_stations(
+    p: &mut Project,
+    remap: &BTreeMap<StationId, StationId>,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
     let to = |s: StationId| remap.get(&s).copied().unwrap_or(s);
     for (&from, &new) in remap {
+        poll()?;
         if let Some(mut station) = p.stations.remove(&from) {
             station.id = new;
             p.stations.insert(new, station);
@@ -358,21 +418,30 @@ fn remap_stations(p: &mut Project, remap: &BTreeMap<StationId, StationId>) {
         p.observe_station_id(new);
     }
     for line in p.lines_mut() {
+        poll()?;
         line.start = to(line.start);
         for shot in &mut line.shots {
+            poll()?;
             shot.to = to(shot.to);
         }
         let hand = std::mem::take(&mut line.hand_moves);
-        line.hand_moves = hand.into_iter().map(|(s, h)| (to(s), h)).collect();
+        for (station, movement) in hand {
+            poll()?;
+            line.hand_moves.insert(to(station), movement);
+        }
     }
     for datum in &mut p.datums {
+        poll()?;
         datum.station = to(datum.station);
     }
     for placement in &mut p.placements {
+        poll()?;
         placement.station = to(placement.station);
     }
     for closure in &mut p.closures {
+        poll()?;
         closure.a = to(closure.a);
         closure.b = to(closure.b);
     }
+    Ok(())
 }

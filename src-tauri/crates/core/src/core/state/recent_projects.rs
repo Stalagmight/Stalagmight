@@ -881,7 +881,13 @@ impl AppState {
             Ok(bytes) => bytes,
             Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
         };
-        match legacy_upgrade::upgrade(path, &bytes, Guard::Expect(&expected)) {
+        match legacy_upgrade::upgrade(path, &bytes, Guard::Expect(&expected), || {
+            super::dive_plan::upgrade_dive_plan_anchors_beside(
+                path,
+                &project,
+                opened.file.legacy_parity.as_ref(),
+            )
+        }) {
             Ok(_) => {
                 tracing::info!(
                     path = ?path,
@@ -889,12 +895,7 @@ impl AppState {
                     "Upgraded a legacy project to version 2 to rename it"
                 );
                 self.display_persist.seed_if_needed(&mut opened.file);
-                self.finish_closed_upgrade(
-                    path,
-                    &project,
-                    opened.file.legacy_parity.as_ref(),
-                    opened.file.conversion,
-                );
+                self.finish_closed_upgrade(path, opened.file.conversion);
                 CommandResult::success().with_no_change()
             }
             Err(failure) => match &failure.error {

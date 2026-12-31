@@ -177,8 +177,8 @@ pub enum EncodeError {
     /// The history cannot be cut at the watermark (unreadable or out-of-order
     /// entry times): a push refuses rather than ship inherited entries.
     History { reason: String },
-    /// A local-only rewrite was given bytes that are not a complete version 2
-    /// file.
+    /// A rewrite failed to read its source or salvage ran out of time
+    /// while measuring the repaired survey.
     Original(DecodeError),
 }
 

@@ -461,6 +461,7 @@ fn repair(
 
 fn output_error(error: EncodeError) -> DecodeError {
     match error {
+        EncodeError::Original(error) => error,
         EncodeError::TooComplex { limit, max } => DecodeError::TooComplex { limit, max },
         EncodeError::TooLarge { cap, .. } => DecodeError::RepairedTooLarge { max: cap as u64 },
         other => DecodeError::BadValue {
@@ -471,15 +472,23 @@ fn output_error(error: EncodeError) -> DecodeError {
 }
 
 /// The first mention of a line owns it, even if the same record repeats it.
-fn unname_repeats(p: &mut Project, station: StationId, repairs: &mut SalvageReport) {
+fn unname_repeats(
+    p: &mut Project,
+    station: StationId,
+    repairs: &mut SalvageReport,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
     let Some(s) = p.stations.get_mut(&station) else {
-        return;
+        return Ok(());
     };
     let mut named = HashSet::new();
     for record in &mut s.archived {
+        poll()?;
         let archived = record.id;
         let before = record.lines.len();
-        record.lines.retain(|&line| {
+        retain_checked(&mut record.lines, |&mut line| {
+            poll()?;
             let first = named.insert(line);
             if !first {
                 repairs.push(Repair::UnnamedArchivedLine {
@@ -488,12 +497,13 @@ fn unname_repeats(p: &mut Project, station: StationId, repairs: &mut SalvageRepo
                     line,
                 });
             }
-            first
-        });
+            Ok(first)
+        })?;
         if before > 0 && record.lines.is_empty() {
             repairs.push(Repair::ArchivedBecameHistory { station, archived });
         }
     }
+    Ok(())
 }
 
 /// The repair stage a violation belongs to.
@@ -697,8 +707,8 @@ impl Plan {
         options: &DecodeOptions,
     ) -> Result<(), DecodeError> {
         match self.stage {
-            Stage::Ids => ids::repair(p, ids, repairs),
-            Stage::Uuids => remint(p, &self.uuids, extras, repairs),
+            Stage::Ids => ids::repair(p, ids, repairs, options)?,
+            Stage::Uuids => remint(p, &self.uuids, extras, repairs, options)?,
             Stage::Native => {
                 for r in p.restore_archived_identities() {
                     repairs.push(Repair::RestoredArchived {
@@ -735,7 +745,7 @@ impl Plan {
                     )?;
                 }
                 if self.sections {
-                    fix_sections(p, repairs);
+                    fix_sections(p, repairs, options)?;
                 }
                 if self.clear_project_id {
                     p.id = None;
@@ -751,19 +761,28 @@ impl Plan {
                     }
                 }
             }
-            Stage::References | Stage::Anchors => self.attachments(p, repairs),
+            Stage::References | Stage::Anchors => self.attachments(p, repairs, options)?,
             Stage::Done => {}
         }
         Ok(())
     }
 
-    fn attachments(self, p: &mut Project, repairs: &mut SalvageReport) {
+    fn attachments(
+        self,
+        p: &mut Project,
+        repairs: &mut SalvageReport,
+        options: &DecodeOptions,
+    ) -> Result<(), DecodeError> {
+        let poll = options.record_poll();
         for station in self.named_twice {
-            unname_repeats(p, station, repairs);
+            poll()?;
+            unname_repeats(p, station, repairs, options)?;
         }
         for (station, ids) in self.owners {
+            poll()?;
             if let Some(s) = p.stations.get_mut(&station) {
                 for record in &mut s.archived {
+                    poll()?;
                     if ids.contains(&record.id) && record.into.take().is_some() {
                         repairs.push(Repair::ArchivedOwnerCleared {
                             station,
@@ -775,6 +794,7 @@ impl Plan {
         }
         if !self.clear_section.is_empty() {
             for line in p.lines_mut() {
+                poll()?;
                 if let Some(&section) = self.clear_section.get(&line.id) {
                     line.section_id = None;
                     repairs.push(Repair::ClearedSection {
@@ -785,15 +805,16 @@ impl Plan {
             }
         }
         if self.stale {
-            clear_stale(p, repairs);
+            clear_stale(p, repairs, options)?;
         }
-        retain_indexed(&mut p.datums, &self.drop_datums, |d| {
+        retain_indexed(&mut p.datums, &self.drop_datums, options, |d| {
             repairs.push(Repair::DroppedDatum { station: d.station });
-        });
-        retain_indexed(&mut p.placements, &self.drop_placements, |a| {
+        })?;
+        retain_indexed(&mut p.placements, &self.drop_placements, options, |a| {
             repairs.push(Repair::DroppedPlacement { station: a.station });
-        });
+        })?;
         for station in self.place {
+            poll()?;
             p.placements.push(Placement {
                 station,
                 x: 0.0,
@@ -801,37 +822,71 @@ impl Plan {
             });
             repairs.push(Repair::AddedPlacement { station });
         }
-        p.closures.retain(|c| {
-            if self.drop_closures.contains(&c.id) {
+        retain_checked(&mut p.closures, |c| {
+            poll()?;
+            let removed = self.drop_closures.contains(&c.id);
+            if removed {
                 repairs.push(Repair::DroppedClosure { id: c.id });
-                false
-            } else {
-                true
             }
-        });
+            Ok(!removed)
+        })?;
         if self.normalise {
             for id in p.normalise_closure_archives() {
+                poll()?;
                 repairs.push(Repair::UnarchivedClosure { id });
             }
         }
+        Ok(())
     }
 }
 
-fn retain_indexed<T>(values: &mut Vec<T>, drop: &HashSet<usize>, mut report: impl FnMut(&T)) {
+/// Compact in input order without allocating another copy. A timeout
+/// discards the entire repair, including any partially compacted records.
+fn retain_checked<T>(
+    values: &mut Vec<T>,
+    mut keep: impl FnMut(&mut T) -> Result<bool, DecodeError>,
+) -> Result<(), DecodeError> {
+    let mut kept = 0;
+    for i in 0..values.len() {
+        if keep(&mut values[i])? {
+            if kept != i {
+                values.swap(kept, i);
+            }
+            kept += 1;
+        }
+    }
+    values.truncate(kept);
+    Ok(())
+}
+
+fn retain_indexed<T>(
+    values: &mut Vec<T>,
+    drop: &HashSet<usize>,
+    options: &DecodeOptions,
+    mut report: impl FnMut(&T),
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
     if !drop.is_empty() {
         let mut index = 0;
-        values.retain(|v| {
+        retain_checked(values, |v| {
+            poll()?;
             let removed = drop.contains(&index);
             index += 1;
             if removed {
                 report(v);
             }
-            !removed
-        });
+            Ok(!removed)
+        })?;
     }
+    Ok(())
 }
 
-fn clear_stale(p: &mut Project, repairs: &mut SalvageReport) {
+fn clear_stale(
+    p: &mut Project,
+    repairs: &mut SalvageReport,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
     let dropped = p.drop_stale_attachments();
     repairs.push(Repair::ClearedAttachments {
         vias: dropped.datum_vias.len() + dropped.closure_vias.len() + dropped.archived_lines.len(),
@@ -842,22 +897,27 @@ fn clear_stale(p: &mut Project, repairs: &mut SalvageReport) {
     // records, not one per record cleared.
     let mut cleared: BTreeMap<StationId, BTreeSet<StationId>> = BTreeMap::new();
     for &(station, record, _) in &dropped.archived_lines {
+        poll()?;
         cleared.entry(station).or_default().insert(record);
     }
     for (station, records) in cleared {
+        poll()?;
         let Some(s) = p.stations.get(&station) else {
             continue;
         };
-        let emptied: BTreeSet<StationId> = s
-            .archived
-            .iter()
-            .filter(|r| r.lines.is_empty() && records.contains(&r.id))
-            .map(|r| r.id)
-            .collect();
+        let mut emptied = BTreeSet::new();
+        for r in &s.archived {
+            poll()?;
+            if r.lines.is_empty() && records.contains(&r.id) {
+                emptied.insert(r.id);
+            }
+        }
         for archived in emptied {
+            poll()?;
             repairs.push(Repair::ArchivedBecameHistory { station, archived });
         }
     }
+    Ok(())
 }
 
 fn remint(
@@ -865,10 +925,13 @@ fn remint(
     targets: &BTreeSet<(LineId, usize)>,
     extras: &mut Extras,
     repairs: &mut SalvageReport,
-) {
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
     let mut used = HashSet::new();
     let mut duplicates = HashSet::new();
     for shot in p.lines().iter().flat_map(|line| &line.shots) {
+        poll()?;
         if !used.insert(shot.uuid.clone()) {
             duplicates.insert(shot.uuid.as_str());
         }
@@ -877,9 +940,10 @@ fn remint(
     if !duplicates.is_empty() {
         repairs.recycled_ids = true;
         let before = extras.ignored_warnings.len();
-        extras
-            .ignored_warnings
-            .retain(|w| !duplicates.contains(w.shot.as_str()));
+        retain_checked(&mut extras.ignored_warnings, |w| {
+            poll()?;
+            Ok(!duplicates.contains(w.shot.as_str()))
+        })?;
         let count = before - extras.ignored_warnings.len();
         if count > 0 {
             repairs.notes.push(DecodeNote::IgnoresDropped { count });
@@ -887,7 +951,9 @@ fn remint(
         }
     }
     for line in p.lines_mut() {
+        poll()?;
         for (index, shot) in line.shots.iter_mut().enumerate() {
+            poll()?;
             if targets.contains(&(line.id, index)) {
                 let uuid = loop {
                     let uuid = uuid::Uuid::new_v4().to_string();
@@ -904,6 +970,7 @@ fn remint(
             }
         }
     }
+    Ok(())
 }
 
 fn repair_slots(
@@ -1011,6 +1078,8 @@ fn repair_slots(
                 closure,
             });
         } else {
+            // The original id still resolves at another slot on this line.
+            repairs.recycled_ids |= stage == Stage::Repeats;
             repairs.push(Repair::ReplacedChainStation {
                 line,
                 index,
@@ -1022,10 +1091,20 @@ fn repair_slots(
     Ok(())
 }
 
-fn fix_sections(p: &mut Project, repairs: &mut SalvageReport) {
-    let mut taken: HashSet<_> = p.sections.iter().map(|s| s.name.clone()).collect();
+fn fix_sections(
+    p: &mut Project,
+    repairs: &mut SalvageReport,
+    options: &DecodeOptions,
+) -> Result<(), DecodeError> {
+    let poll = options.record_poll();
+    let mut taken = HashSet::new();
+    for section in &p.sections {
+        poll()?;
+        taken.insert(section.name.clone());
+    }
     let mut suffix = HashMap::new();
     for section in &mut p.sections {
+        poll()?;
         if !crate::models::is_section_color(&section.color) {
             let palette = crate::models::SECTION_PALETTE;
             section.color = palette[section.id as usize % palette.len()].to_string();
@@ -1036,6 +1115,7 @@ fn fix_sections(p: &mut Project, repairs: &mut SalvageReport) {
         let next = suffix.entry(section.name.clone()).or_insert(1usize);
         if *next > 1 {
             loop {
+                poll()?;
                 let name = format!("{} ({next})", section.name);
                 if taken.insert(name.clone()) {
                     section.name.clone_from(&name);
@@ -1050,6 +1130,7 @@ fn fix_sections(p: &mut Project, repairs: &mut SalvageReport) {
         }
         *next += 1;
     }
+    Ok(())
 }
 
 /// A station id above every id and alias in use (and the counter).

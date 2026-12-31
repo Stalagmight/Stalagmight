@@ -550,12 +550,22 @@ pub fn create_numbered_backup_of(path: &Path, content: &Path) -> Result<PathBuf>
         metadata.len() <= MAX_PROJECT_FILE_BYTES,
         "The backup source is too large"
     );
-    numbered_backup(path, source)
+    numbered_backup(path, source, false)
+}
+
+/// The plan file must still be a regular file when inheriting its permissions.
+pub(super) fn create_plan_backup(path: &Path, content: &Path) -> Result<PathBuf> {
+    let (source, metadata) = super::open_regular_nofollow(content)?;
+    anyhow::ensure!(
+        metadata.len() <= super::plnx::MAX_PLNX_FILE_BYTES,
+        "The dive-plan backup source is too large"
+    );
+    numbered_backup(path, source, true)
 }
 
 /// Keep the same snapshot the repair decoded and fingerprinted.
 pub fn create_numbered_backup_from_bytes(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
-    numbered_backup(path, bytes)
+    numbered_backup(path, bytes, false)
 }
 
 pub(super) fn numbered_backup_paths(path: &Path) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
@@ -570,12 +580,18 @@ pub(super) fn numbered_backup_paths(path: &Path) -> impl DoubleEndedIterator<Ite
     })
 }
 
-fn numbered_backup(path: &Path, source: impl Read) -> Result<PathBuf> {
+fn numbered_backup(path: &Path, source: impl Read, nofollow: bool) -> Result<PathBuf> {
+    let metadata = if nofollow {
+        std::fs::symlink_metadata(path)?
+    } else {
+        std::fs::metadata(path)?
+    };
+    anyhow::ensure!(metadata.is_file(), "Expected a regular file to back up");
     let mut source = source.take(MAX_PROJECT_FILE_BYTES + 1);
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        std::fs::metadata(path)?.permissions().mode() & 0o777
+        metadata.permissions().mode() & 0o777
     };
     for candidate in numbered_backup_paths(path).filter(|p| legacy_settle::sidecars_absent(p)) {
         let mut options = std::fs::OpenOptions::new();

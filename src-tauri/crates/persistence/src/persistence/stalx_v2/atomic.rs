@@ -84,7 +84,21 @@ impl Fingerprint {
     /// without reading when the file's length differs from `expected.len` or
     /// when the file grows past `expected.len` mid-read.
     pub fn matches_path(path: &Path, expected: &Self) -> std::io::Result<bool> {
-        let (file, metadata) = open_regular(path)?;
+        Self::matches_open_file(open_regular(path)?, expected)
+    }
+
+    /// Check a file whose final component must still be a regular file.
+    pub(in crate::persistence) fn matches_path_nofollow(
+        path: &Path,
+        expected: &Self,
+    ) -> std::io::Result<bool> {
+        Self::matches_open_file(crate::persistence::open_regular_nofollow(path)?, expected)
+    }
+
+    fn matches_open_file(
+        (file, metadata): (File, std::fs::Metadata),
+        expected: &Self,
+    ) -> std::io::Result<bool> {
         if metadata.len() != expected.len {
             return Ok(false);
         }

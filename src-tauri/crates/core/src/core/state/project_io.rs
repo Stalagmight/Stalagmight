@@ -458,6 +458,7 @@ impl AppState {
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();
         let older = file.origin == FileOrigin::Legacy || file.upgrade_pending;
+        let parity = file.legacy_parity.clone();
         // Release `file` before validation, encoding, and disk I/O (while still
         // holding `file_io_lock`) so mid-save display toggles never block.
         drop(file);
@@ -539,11 +540,19 @@ impl AppState {
             _ => None,
         };
         let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
+        let upgrade_plans = || {
+            super::dive_plan::upgrade_dive_plan_anchors_beside(&target, project, parity.as_ref())
+        };
         let written = if upgrade || over_legacy {
-            legacy_upgrade::upgrade(&target, &bytes, guard)
+            legacy_upgrade::upgrade(&target, &bytes, guard, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
         } else {
-            write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
+            // Save As and a migrated download can also write their first v2 file.
+            upgrade_plans()
+                .map_err(|e| (UpgradeError::Plans(e), None))
+                .and_then(|_| {
+                    write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
+                })
         };
         let new_display_keys = DisplayKeys::for_project(saved_id.as_deref(), Some(&target));
         let mask_path_fallback =
@@ -579,7 +588,9 @@ impl AppState {
                         &anyhow::Error::from(error)
                             .context(format!("could not remove {}", path.display())),
                     ),
-                    e @ (UpgradeError::Unfinished(_) | UpgradeError::Backup(_)) => {
+                    e @ (UpgradeError::Unfinished(_)
+                    | UpgradeError::Backup(_)
+                    | UpgradeError::Plans(_)) => {
                         tracing::error!(error = %e, "Could not prepare the legacy original for its upgrade");
                         CommandResult::failure(format!("Can't save: {e}"))
                     }
@@ -635,6 +646,7 @@ impl AppState {
         file.fingerprint = Some(fingerprint);
         file.origin = FileOrigin::V2;
         file.upgrade_pending = false;
+        file.legacy_parity = None;
         file.dirty = mutated_mid_save;
         file.local_pending = false;
         file.local_pending_asks = false;
@@ -662,20 +674,6 @@ impl AppState {
             purpose = "persist project",
             "Saved project"
         );
-        // A migrated project's 0.6.0 dive-plan pins can only be read right
-        // while its record parity is in memory, and this save is the last
-        // moment it is (the reopened file is version 2). A no-op without one,
-        // so it runs after every save (a migrated SpeleoDB download is saved
-        // as version 2 without being an upgrade here). Never fails the save.
-        match self.upgrade_dive_plan_anchors() {
-            Ok(0) => {}
-            Ok(plans) => tracing::info!(plans, "Rewrote the dive plans' 0.6.0 anchors"),
-            Err(e) => tracing::warn!(
-                error = %e,
-                purpose = "upgrade dive-plan anchors on the upgrading save",
-                "Could not rewrite the dive plans' 0.6.0 anchors; they keep the 0.6.0 form"
-            ),
-        }
         let mut result = CommandResult::success();
         result.saved_path = Some(target.display().to_string());
         result.legacy_converted = converted;
