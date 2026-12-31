@@ -209,7 +209,6 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.speleodb_update",
     "command.split_shot_at_distance",
     "command.suggest_all_import_placements",
-    "command.suggest_import_placement",
     "command.suggest_orphan_placements",
     "command.test_tile_provider",
     "command.unarm_app_update_restart",
@@ -1305,7 +1304,9 @@ mod tests {
         //       command.get_surface_estimate = 775.
         //   + 1 the close listener's answer to a close request, so a quit
         //       nobody answers still exits: command.ack_close_request = 776.
-        assert_eq!(EVENT_NAMES.len(), 776);
+        //   - 1 the single-line placement command, superseded by
+        //       command.suggest_all_import_placements = 775.
+        assert_eq!(EVENT_NAMES.len(), 775);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

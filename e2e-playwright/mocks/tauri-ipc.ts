@@ -5718,9 +5718,6 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return hashes.map(() => false);
           }
 
-          case 'suggest_import_placement':
-            return [];
-
           case 'suggest_all_import_placements':
             return [...mockImportPlacementSuggestions];
 

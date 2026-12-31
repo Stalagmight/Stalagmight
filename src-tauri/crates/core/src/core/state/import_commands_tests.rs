@@ -1721,11 +1721,6 @@ fn orphans_are_counted_and_offered_onto_anchored_lines() {
     );
     // Nothing newly imported, nothing offered.
     assert!(state.suggest_orphan_placements(&[]).unwrap().is_empty());
-
-    let placements = state
-        .suggest_import_placement(&[shot(80.0, 6.0), shot(150.0, 9.0)], None)
-        .unwrap();
-    assert!(!placements.is_empty(), "an overlap with existing survey");
 }
 
 // ============================================================================

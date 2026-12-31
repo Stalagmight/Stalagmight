@@ -58,10 +58,9 @@ import type { SpeleoManagedFile } from '../types/ipc/SpeleoManagedFile';
 import type { NewerSchema } from '../types/ipc/NewerSchema';
 import { newerSchemaMessage } from '../utils/newerSchema';
 import type { Config } from '../types/config';
-import type { AzimuthReference } from '../types/ipc/AzimuthReference';
 import type { StationRename } from '../types/ipc/StationRename';
 import type { DiscardAnswer } from '../utils/speleoDiscardConsent';
-import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxLinePlacement, ExportImageOptions, ExportNote, ProjectWarning, BatchCommand, UndoHistoryItem, ImportLineConfig, PlacementSuggestion } from '../types/commands';
+import type { CommandResult, CommentHolder, ConnectivityResult, DmpFile, TmlFile, TmlRootPlacement, CompassFile, WallsFile, GpxFile, GpxLinePlacement, ExportImageOptions, ExportNote, ProjectWarning, BatchCommand, UndoHistoryItem, ImportLineConfig } from '../types/commands';
 
 /** A merge's or a closure's answers in its dialog (RS 4.1, 5.2). */
 export interface KeptStationAnswers {
@@ -520,10 +519,6 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   ) => Promise<CommandResult>;
   /** [#674] Append the `.stalx` at `path` into the open project as one undo step. */
   addProjectFile: (path: string) => Promise<CommandResult>;
-  suggestImportPlacement: (
-    shots: ShotData[],
-    azimuthReference?: AzimuthReference | null,
-  ) => Promise<PlacementSuggestion[]>;
   exportCsv: (path: string) => Promise<void>;
   exportJson: (path: string) => Promise<void>;
   exportTml: (path: string) => Promise<void>;
@@ -2191,22 +2186,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     } finally {
       clearProjectActionSource();
     }
-  },
-
-  suggestImportPlacement: async (
-    shots: ShotData[],
-    // What `shots` are measured against (#438). Pass the same value the
-    // `ImportLineConfig` will carry: the matcher compares these bearings
-    // against existing lines' and scores them in one frame, so omitting it
-    // falls back to the project default and mis-scores a real overlap by the
-    // difference of the two corrections.
-    azimuthReference?: AzimuthReference | null,
-  ) => {
-    return await invokeIpc<PlacementSuggestion[]>(
-      'suggest_import_placement',
-      { shots, azimuthReference: azimuthReference ?? null },
-      { purpose: 'suggest placement from reference shot overlap' },
-    );
   },
 
   exportCsv: async (path: string) => {

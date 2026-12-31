@@ -51,7 +51,7 @@ use stalagmight_lib::export::{ColorMode, ExportImageOptions, ExportNote, ImageFo
 use stalagmight_lib::logging::{LogsSince, RingLogEntry};
 use stalagmight_lib::models::placement_suggest::{
     CrossLineSuggestion, ImportLineForSuggestion, MatchDirection, OrphanPlacementSuggestion,
-    PlacementSuggestion, SuggestionConfidence, TargetType,
+    SuggestionConfidence, TargetType,
 };
 use stalagmight_lib::models::survey::wire::{LineWire, ProjectStateWire, ProjectWire};
 use stalagmight_lib::models::{
@@ -389,7 +389,6 @@ fn main() {
     // Placement suggestions
     export::<MatchDirection>(&out_dir);
     export::<SuggestionConfidence>(&out_dir);
-    export::<PlacementSuggestion>(&out_dir);
     export::<TargetType>(&out_dir);
     export::<CrossLineSuggestion>(&out_dir);
     export::<ImportLineForSuggestion>(&out_dir);
@@ -760,7 +759,6 @@ fn main() {
         "ProjectState",
         "MatchDirection",
         "SuggestionConfidence",
-        "PlacementSuggestion",
         "TargetType",
         "CrossLineSuggestion",
         "ImportLineForSuggestion",

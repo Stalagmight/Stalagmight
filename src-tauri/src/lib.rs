@@ -1881,7 +1881,6 @@ pub fn run() {
             commands::import::execute_walls_import,
             commands::import::parse_gpx,
             commands::import::execute_gpx_import,
-            commands::import::suggest_import_placement,
             commands::import::suggest_all_import_placements,
             commands::import::suggest_orphan_placements,
             commands::import::count_unanchored_lines,

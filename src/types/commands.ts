@@ -56,7 +56,6 @@ export type {
   GpxLinePlacement,
   MatchDirection,
   SuggestionConfidence,
-  PlacementSuggestion,
   TargetType,
   CrossLineSuggestion,
   ImportLineForSuggestion,

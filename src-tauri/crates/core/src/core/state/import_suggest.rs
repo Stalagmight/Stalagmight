@@ -2,9 +2,8 @@
 //! `models::placement_suggest` (unchanged); this feeds it the open survey's
 //! lines and finds the orphaned pieces an import left.
 //!
-//! - **Import placement** (`suggest_import_placement` /
-//!   `suggest_all_import_placements`): every existing line, scored in its own
-//!   north reference (#438).
+//! - **Import placement** (`suggest_all_import_placements`): every existing
+//!   line, scored in its own north reference (#438).
 //! - **Orphans** (#446, #674): a piece (stations joined by shots; a junction
 //!   is one station, closures do not join) that holds no datum is an orphan.
 //!   Its lines' leaf ends (a terminal station that is no junction, with at
@@ -20,7 +19,7 @@ use super::AppState;
 use crate::config::PlacementSuggestionConfig;
 use crate::models::placement_suggest::{
     suggest_all_placements, suggest_placements, CrossLineSuggestion, ExistingLine,
-    ImportLineForSuggestion, OrphanPlacementSuggestion, PlacementSuggestion,
+    ImportLineForSuggestion, OrphanPlacementSuggestion,
 };
 use crate::models::survey::{Line, Project};
 use crate::models::{AzimuthReference, LineId, ShotData, StationId};
@@ -55,22 +54,6 @@ fn existing_lines(project: &Project) -> Vec<ExistingLine> {
         .iter()
         .map(|line| existing_line(project, line))
         .collect()
-}
-
-/// Suggest where an import line of `shots` overlaps existing survey.
-/// `reference` is what `shots` are measured against; `None` falls back to
-/// the project default (the line does not exist yet).
-pub(crate) fn suggest_import_placement(
-    project: &Project,
-    shots: &[ShotData],
-    reference: Option<AzimuthReference>,
-    config: &PlacementSuggestionConfig,
-) -> Vec<PlacementSuggestion> {
-    let reference = reference
-        .map(AzimuthReference::sanitised)
-        .or(project.settings.default_azimuth_reference)
-        .unwrap_or_default();
-    suggest_placements(shots, reference, &existing_lines(project), config)
 }
 
 fn suggest_all_import_placements_with(
@@ -317,18 +300,6 @@ pub(crate) fn count_unanchored_lines(project: &Project, newly_imported: &[LineId
 }
 
 impl AppState {
-    /// [`suggest_import_placement`] on the open project.
-    pub fn suggest_import_placement(
-        &self,
-        shots: &[ShotData],
-        reference: Option<AzimuthReference>,
-    ) -> Result<Vec<PlacementSuggestion>, String> {
-        let config = self.get_config().placement_suggestion;
-        self.with_project(|project| {
-            Ok(suggest_import_placement(project, shots, reference, &config))
-        })
-    }
-
     /// Suggest placements for every import line against the open project and
     /// each other (none open: import-to-import only, as 0.6.0). Extracts only
     /// the matcher inputs under the project lock and runs scoring outside it.

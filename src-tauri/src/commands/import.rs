@@ -9,9 +9,8 @@ use crate::core::loading::{LoadingPhase, ProgressEmitter};
 use crate::core::state::{AppState, VirtualShotMode};
 use crate::core::{Command, CommandResult};
 use crate::models::placement_suggest::{
-    CrossLineSuggestion, ImportLineForSuggestion, OrphanPlacementSuggestion, PlacementSuggestion,
+    CrossLineSuggestion, ImportLineForSuggestion, OrphanPlacementSuggestion,
 };
-use crate::models::{AzimuthReference, ShotData};
 use crate::parsers::compass::{CompassFile, CompassImportOptions};
 use crate::parsers::gpx::{GpxFile, GpxLinePlacement};
 use crate::parsers::tml::{TmlFile, TmlImportOptions, TmlRootPlacement};
@@ -671,20 +670,6 @@ pub fn execute_gpx_import(
     finalize_deferred_import(state.inner(), result)
 }
 
-/// Suggest placement positions for an import line by detecting reference shot overlap.
-#[tauri::command]
-pub fn suggest_import_placement(
-    state: State<'_, AppState>,
-    shots: Vec<ShotData>,
-    // `azimuth_reference` is what `shots` are measured against (#438). The
-    // caller has it on the `ImportLineConfig` it is about to send; `None`
-    // falls back to the project default, which is only right when the importer
-    // declared nothing.
-    azimuth_reference: Option<AzimuthReference>,
-) -> Result<Vec<PlacementSuggestion>, String> {
-    state.suggest_import_placement(&shots, azimuth_reference)
-}
-
 /// Suggest placements for ALL import lines against BOTH existing project
 /// lines AND each other (import-to-import). Returns a flat list sorted by score.
 #[tauri::command]
@@ -1094,7 +1079,7 @@ mod receipt_tests {
     /// with the import's own entry in the file's history.
     #[test]
     fn the_first_import_of_a_deferred_project_writes_it() {
-        use crate::models::{ImportLineConfig, ImportPlacement};
+        use crate::models::{ImportLineConfig, ImportPlacement, ShotData};
 
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("deferred.stalx");

@@ -107,7 +107,6 @@ export const REPLAYABLE_MUTATIONS: ReadonlySet<string> = new Set([
   'executeWallsImport',
   'importDmp',
   'saveAfterImport',
-  'suggestImportPlacement',
   // ------------------------------------------------------------------------
   'mergeStations',
   'moveComment',

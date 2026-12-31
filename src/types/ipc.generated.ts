@@ -154,7 +154,6 @@ export * from './ipc/FrozenShotRef';
 export * from './ipc/ProjectState';
 export * from './ipc/MatchDirection';
 export * from './ipc/SuggestionConfidence';
-export * from './ipc/PlacementSuggestion';
 export * from './ipc/TargetType';
 export * from './ipc/CrossLineSuggestion';
 export * from './ipc/ImportLineForSuggestion';

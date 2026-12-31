@@ -25,8 +25,7 @@ pub enum SuggestionConfidence {
 }
 
 /// A suggested placement for an import line based on reference shot overlap.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
 pub struct PlacementSuggestion {
     /// The existing line that the import overlaps with.
     pub existing_line_id: LineId,
@@ -39,10 +38,8 @@ pub struct PlacementSuggestion {
     /// Number of shots that matched.
     pub matched_shots: usize,
     /// Number of existing/target shots consumed by the match.
-    #[serde(default)]
     pub existing_matched_shots: usize,
     /// Preferred import-side merge offset within the overlap.
-    #[serde(default)]
     pub preferred_merge_offset: usize,
     /// Direction of match.
     pub direction: MatchDirection,
