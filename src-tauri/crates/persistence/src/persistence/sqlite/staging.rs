@@ -97,6 +97,17 @@ fn staging_name(name: &str) -> bool {
         .is_some_and(temporary_id)
 }
 
+fn probe_entry_name(name: &str) -> bool {
+    let database = ["-wal", "-journal", "-shm", ".vacuum.tmp"]
+        .into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        .unwrap_or(name);
+    database
+        .strip_suffix(".stalx")
+        .or_else(|| database.strip_suffix(".plnx"))
+        .is_some_and(|stem| !stem.is_empty())
+}
+
 fn remove_stale_probe(path: &Path) -> std::io::Result<()> {
     // Validate the entire directory first. A failed repair can leave the
     // only surviving journals in a sidecars directory here.
@@ -104,9 +115,7 @@ fn remove_stale_probe(path: &Path) -> std::io::Result<()> {
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         if !entry.file_type()?.is_file()
-            || !entry.file_name().to_str().is_some_and(|name| {
-                name.starts_with("probe.stalx") || name.starts_with("plan.plnx")
-            })
+            || !entry.file_name().to_str().is_some_and(probe_entry_name)
         {
             return Ok(());
         }
@@ -366,14 +375,32 @@ mod tests {
     use super::sync_with_fallback;
     use std::io::{Error, ErrorKind};
 
+    #[test]
+    fn probe_cleanup_accepts_only_database_names_and_exact_sidecar_suffixes() {
+        for database in ["cave.stalx", "dive.1.plnx"] {
+            for suffix in ["", "-wal", "-journal", "-shm", ".vacuum.tmp"] {
+                assert!(super::probe_entry_name(&format!("{database}{suffix}")));
+            }
+        }
+        for name in [
+            ".stalx",
+            ".plnx-wal",
+            "notes.txt",
+            "probe.stalx.bak",
+            "plan.plnx-wal-shm",
+        ] {
+            assert!(!super::probe_entry_name(name), "{name}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn probe_cleanup_keeps_every_entry_if_a_plan_sidecar_is_a_symlink() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
         let probe = dir.path().join(".stalagmight-probe-x7Y6z5");
         std::fs::create_dir(&probe)?;
-        let plan = probe.join("plan.plnx");
-        let wal = probe.join("plan.plnx-wal");
+        let plan = probe.join("dive.plnx");
+        let wal = probe.join("dive.plnx-wal");
         std::fs::write(&plan, b"copy")?;
         std::os::unix::fs::symlink(&plan, &wal)?;
         super::remove_stale_probe(&probe)?;

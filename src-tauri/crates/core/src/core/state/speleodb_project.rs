@@ -196,7 +196,7 @@ impl AppState {
         Ok(())
     }
 
-    fn verify_publish_retry(
+    fn verify_publish_base(
         &self,
         link: &crate::models::SpeleoLink,
         token: &str,
@@ -374,12 +374,6 @@ impl AppState {
             verify_relocation(&save, &dest)?;
             Ok(save.warnings)
         };
-        let acquire = || {
-            self.speleodb_handle_auth(
-                Endpoint::Acquire,
-                client::acquire_lock(&endpoint, &token, insecure_http, &project_id),
-            )
-        };
         // An idempotent acquire can resume another session's mutex. Only
         // release on retry when the pre-acquire holder proves it was fresh.
         let acquired_by_us = !retry
@@ -401,22 +395,25 @@ impl AppState {
             });
         };
 
-        let (warnings, acquired) = if retry {
-            // A previous attempt created the record but never uploaded.
-            // Check even after a lock refusal, while the source is still local.
-            let acquired = acquire();
-            let checked = self
-                .verify_publish_retry(&link, &token, insecure_http, &email)
-                .and_then(|()| relocate());
-            if checked.is_err() && acquired.is_ok() {
+        // A retry can still leave the source local. A fresh publish has already
+        // relocated, so a failed revision check must travel with the cache path.
+        let relocated = (!retry).then(relocate).transpose().map_err(local_dto)?;
+        let acquired = self.speleodb_handle_auth(
+            Endpoint::Acquire,
+            client::acquire_lock(&endpoint, &token, insecure_http, &project_id),
+        );
+        let checked = self.verify_publish_base(&link, &token, insecure_http, &email);
+        let (warnings, ready) = if let Some(warnings) = relocated {
+            (warnings, checked)
+        } else {
+            let warnings = checked.and_then(|()| relocate());
+            if warnings.is_err() && acquired.is_ok() {
                 release();
             }
             (
-                checked.map_err(|error| dto_for_error(Endpoint::GetProject, &error))?,
-                acquired,
+                warnings.map_err(|error| dto_for_error(Endpoint::GetProject, &error))?,
+                Ok(()),
             )
-        } else {
-            (relocate().map_err(local_dto)?, acquire())
         };
         self.speleodb_record_cache_owner(&dest, &endpoint, &email, &link.project_name);
 
@@ -429,22 +426,22 @@ impl AppState {
             .into_iter()
             .find(|w| w.code == "UNKNOWN_TABLES_DROPPED")
             .map(|w| w.message);
-        let upload = match acquired {
-            Ok(_) => {
-                let upload = self.speleodb_upload(
-                    &endpoint,
-                    &token,
-                    insecure_http,
-                    &link,
-                    params.message,
-                    false,
-                    generation,
-                );
-                release();
-                upload
-            }
-            Err(error) => Err(dto_for_error(Endpoint::Acquire, &error)),
+        let upload = match (&acquired, ready) {
+            (_, Err(error)) => Err(dto_for_error(Endpoint::GetProject, &error)),
+            (Err(error), _) => Err(dto_for_error(Endpoint::Acquire, error)),
+            (Ok(_), Ok(())) => self.speleodb_upload(
+                &endpoint,
+                &token,
+                insecure_http,
+                &link,
+                params.message,
+                false,
+                generation,
+            ),
         };
+        if acquired.is_ok() {
+            release();
+        }
         let undo_history_omitted = publish_undo_history_omitted(&upload);
         let upload_error = upload.err();
         if let Some(error) = &upload_error {
@@ -454,33 +451,6 @@ impl AppState {
                 purpose = "initial publish push",
                 "The linked project still needs its first upload"
             );
-        }
-
-        // Only a fresh create can initialize an empty BASE from the server.
-        // On retry even an unconfirmed upload must go through reconciliation.
-        if !retry
-            && self
-                .speleodb_open_link()
-                .is_ok_and(|l| l.base_commit_sha.is_none())
-        {
-            match self.speleodb_server_head(&endpoint, &token, insecure_http, &project_id) {
-                Ok((tip, _)) if tip.is_some() => {
-                    let _project = self
-                        .project
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if self.speleodb_session_generation() == generation {
-                        let _ = self.speleodb_mutate_link(|l| l.base_commit_sha = tip.clone());
-                    }
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    project_id = %project_id,
-                    purpose = "publish BASE recovery",
-                    "speleodb_publish: could not resolve the server tip to stamp BASE; the first Start editing may report a divergence"
-                ),
-            }
         }
 
         // The upload can flush the cache a second time and lose its handle
@@ -727,7 +697,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let _root = TestCacheRoot::set(dir.path());
         let source = dir.path().join("source.stalx");
-        let (endpoint, _) = speleodb_cached_tests::loopback(advanced_project(true, false));
+        let (endpoint, _) = speleodb_cached_tests::loopback(unchanged_locked_project(false));
         let state = local_project(&source, &endpoint);
         before_replace::inject(fail_after_relocation);
         let published = state.speleodb_publish(publish_params()).expect("relocate");
@@ -967,19 +937,23 @@ mod tests {
         }
     }
 
+    fn unchanged_locked_project(inherited: bool) -> impl FnMut(&str) -> (u16, String) {
+        let mut reply = advanced_project(true, inherited);
+        move |line| {
+            if line.contains("/revisions/") {
+                return (200, sdk_fixture(r#"{"commits":[]}"#));
+            }
+            reply(line)
+        }
+    }
+
     #[test]
     fn retry_keeps_an_inherited_lock_after_upload() {
         let _config = crate::test_helpers::isolated_config();
         let dir = tempfile::tempdir().expect("tempdir");
         let _root = TestCacheRoot::set(dir.path());
         let source = dir.path().join("source.stalx");
-        let mut reply = advanced_project(true, true);
-        let (endpoint, seen) = speleodb_cached_tests::loopback(move |line| {
-            if line.contains("/revisions/") {
-                return (200, sdk_fixture(r#"{"commits":[]}"#));
-            }
-            reply(line)
-        });
+        let (endpoint, seen) = speleodb_cached_tests::loopback(unchanged_locked_project(true));
         let state = local_project(&source, &endpoint);
         inject_into_next_staging(
             "CREATE TRIGGER fault BEFORE INSERT ON speleo_link BEGIN SELECT RAISE(FAIL, 'link refused'); END;"
@@ -997,6 +971,33 @@ mod tests {
             !requests.iter().any(|line| line.contains("/release/")),
             "{requests:?}"
         );
+    }
+
+    #[test]
+    fn initial_publish_never_adopts_an_intervening_revision_as_base() {
+        let _config = crate::test_helpers::isolated_config();
+        for locked in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let _root = TestCacheRoot::set(dir.path());
+            let source = dir.path().join("source.stalx");
+            let (endpoint, seen) = speleodb_cached_tests::loopback(advanced_project(locked, false));
+            let state = local_project(&source, &endpoint);
+            let published = state.speleodb_publish(publish_params()).expect("relocate");
+            let error = published.upload_error.expect("advanced tip");
+            assert!(
+                error.message.contains("changed since it was created"),
+                "{error:?}"
+            );
+            let link = state.speleodb_open_link().expect("linked cache");
+            assert!(link.has_unpushed_edits);
+            assert!(link.base_commit_sha.is_none());
+            let requests = seen.lock().expect("requests");
+            assert!(!requests.iter().any(|line| line.contains("/upload/")));
+            assert_eq!(
+                requests.iter().any(|line| line.contains("/release/")),
+                locked
+            );
+        }
     }
 
     #[test]

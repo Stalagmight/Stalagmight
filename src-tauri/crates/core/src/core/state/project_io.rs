@@ -1055,6 +1055,18 @@ impl AppState {
                 );
                 return save_failure("Failed to finalize save", &save_path, &e);
             }
+            let mut result =
+                CommandResult::success().with_unlinked_copy_path(save_path.display().to_string());
+            if let Some(reason) = rescue_reason {
+                if let Some(source) = project.file_path.as_deref() {
+                    self.record_rescue(source);
+                }
+                result.warnings.push(crate::core::ValidationWarning {
+                    code: "DETACHED_COPY".to_owned(),
+                    message: format!("Saved an unlinked copy to {} because {reason}. Ignored warnings may be missing. The original project is still open.", save_path.display()),
+                    severity: crate::core::WarningSeverity::Warning,
+                });
+            }
             drop(proj_guard);
             self.note_recent_project(&save_path);
             tracing::info!(
@@ -1062,15 +1074,6 @@ impl AppState {
                 purpose = "write a detached unlinked copy",
                 "Saved an unlinked copy of a SpeleoDB-managed project"
             );
-            let mut result =
-                CommandResult::success().with_unlinked_copy_path(save_path.display().to_string());
-            if let Some(reason) = rescue_reason {
-                result.warnings.push(crate::core::ValidationWarning {
-                    code: "DETACHED_COPY".to_owned(),
-                    message: format!("Saved an unlinked copy to {} because {reason}. Ignored warnings may be missing. The original project is still open.", save_path.display()),
-                    severity: crate::core::WarningSeverity::Warning,
-                });
-            }
             Self::warn_history_dropped(&mut result, history_dropped);
             Self::warn_older_builds_drop_fixes(&mut result, older_builds_drop_fixes);
             warn_if_tables_dropped(&mut result);

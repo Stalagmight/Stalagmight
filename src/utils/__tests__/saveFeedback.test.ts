@@ -121,7 +121,7 @@ describe('surfaceSaveFailure', () => {
     expect(useProjectStore.getState().integrityDialogOpen).toBe(false);
     expect(openDialog).toHaveBeenCalledWith(
       'error',
-      expect.objectContaining({ message: sentence })
+      expect.objectContaining({ message: sentence, hideReportHint: true })
     );
   });
 

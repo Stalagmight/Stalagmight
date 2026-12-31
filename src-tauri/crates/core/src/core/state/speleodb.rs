@@ -2910,9 +2910,6 @@ mod tests {
         //        to Diverged against our own landed commit)
         //     2. push ancestry Landed - advance BASE to tip
         //     3. push ancestry Landed - already-up-to-date sub-case
-        //     4. speleodb_publish recovery - adopt the server tip when the
-        //        best-effort initial push did not confirm, so a just-published
-        //        project does not open the divergence prompt on its first edit
         //   struct-init `base_commit_sha:` (a fresh SpeleoLink):
         //     1. speleodb_open_project - stamp BASE on pull
         //     2. speleodb_fast_forward - re-stamp BASE = tip after a clean FF
@@ -2930,8 +2927,8 @@ mod tests {
         // that moved them would silently retire the guard (#275).
         assert_eq!(
             speleodb_prod_matches("base_commit_sha =", &[]),
-            4,
-            "unexpected BASE mutate-advance count (sanctioned: push-200, ancestry-landed x2, publish tip recovery)"
+            3,
+            "unexpected BASE mutate-advance count (sanctioned: push-200, ancestry-landed x2)"
         );
         assert_eq!(
             speleodb_prod_matches("base_commit_sha:", &[]),

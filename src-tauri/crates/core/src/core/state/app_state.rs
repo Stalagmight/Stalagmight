@@ -88,6 +88,8 @@ pub struct AppState {
     disk_modified_at: Mutex<Option<chrono::DateTime<chrono::Utc>>>,
     /// A successful remote create awaiting a local link. A leaf lock.
     pub(super) pending_publish: Mutex<Option<super::speleodb_project::PendingPublish>>,
+    /// One lock settlement for a successfully rescued project, scoped to its session and source.
+    pub(super) pending_rescue: Mutex<Option<super::speleodb_lock_release::PendingRescue>>,
     /// True while the open project's initial save is still deferred - created with
     /// no save path and never written to disk, so it has no `.stalx` and no Recent
     /// Projects entry yet. Tracked explicitly rather than inferred from
@@ -95,7 +97,7 @@ pub struct AppState {
     /// (ambiguous for reserved-path collisions), so the first import can durably
     /// persist it exactly once (#92 / PR #104).
     pub(super) initial_save_deferred: AtomicBool,
-    /// Edits made without a database cannot stamp the link until the next save.
+    /// Edits that could not stamp the link must be carried into the next save.
     disconnected_edits: Mutex<DisconnectedEdits>,
     /// Whether the open project's shot UUIDs a file held in more than one
     /// section were renamed (`Project::make_shot_uuids_project_unique`), by its
@@ -287,6 +289,7 @@ impl AppState {
             database: Mutex::new(None),
             initial_save_deferred: AtomicBool::new(false),
             disconnected_edits: Mutex::default(),
+            pending_rescue: Mutex::default(),
             load_renamed_shots: AtomicBool::new(false),
             undo_stack: Mutex::new(UndoStack::new_with_limit(undo_limit)),
             config: Mutex::new(config),
@@ -450,31 +453,29 @@ impl AppState {
     }
 
     fn record_remote_edit(&self, forward: bool) {
+        // A rescued copy cannot authorize abandoning edits made after the save.
+        self.pending_rescue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         let Ok(db_guard) = self.database.lock() else {
             return;
         };
-        let Some(db) = db_guard.as_ref() else {
-            let mut pending = self
-                .disconnected_edits
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pending.last_edit_at = Some(chrono::Utc::now().to_rfc3339());
-            // Walking history cannot undo an earlier forward edit's invalidation.
-            pending.forward_edit |= forward;
-            return;
-        };
-        // One targeted UPDATE: set the dirty bit + refresh last_edit_at (the g7
-        // push-start comparison needs the LATEST edit time, so this runs every edit,
-        // not idempotently). A local-only project has no link row → 0 rows → no-op,
-        // so this stays cheap on the hot edit path (no SELECT, no DDL, no full upsert).
         let now = chrono::Utc::now().to_rfc3339();
-        if let Err(e) = db.touch_speleo_link_dirty(&now) {
-            tracing::warn!(
-                error = %e,
-                purpose = "flip SpeleoDB dirty bit after a remote edit",
-                "mark_remote_dirty: failed to persist has_unpushed_edits"
-            );
+        if let Some(db) = db_guard.as_ref() {
+            // A successful update of zero rows is a local project with no link.
+            match db.touch_speleo_link_dirty(&now) {
+                Ok(_) => return,
+                Err(error) => tracing::warn!(%error, "Deferring the SpeleoDB dirty bit until save"),
+            }
         }
+        let mut pending = self
+            .disconnected_edits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        pending.last_edit_at = Some(now);
+        // Walking history cannot undo an earlier forward edit's invalidation.
+        pending.forward_edit |= forward;
     }
 
     /// Keep the edit time so a pre-upload save cannot make an earlier edit

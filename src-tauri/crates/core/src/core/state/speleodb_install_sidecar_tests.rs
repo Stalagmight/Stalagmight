@@ -361,6 +361,41 @@ fn a_stale_wal_is_not_replayed_into_the_installed_copy() {
     });
 }
 
+#[test]
+fn failed_reopen_and_restore_retain_the_original_and_its_parked_journal() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = tempfile::tempdir().expect("temp");
+    let dest = crashed_copy(dir.path(), true);
+    let original = std::fs::read(&dest).expect("original");
+    let journal = std::fs::read(sidecar_path(&dest, "-journal")).expect("journal");
+    let staged = server_copy(dir.path(), "staged.stalx");
+    let prepared = Database::open_existing(&staged).expect("prepared");
+    std::fs::write(&staged, b"not a database").expect("break the staged file");
+    super::project_io::before_replace::inject(|path| {
+        std::fs::remove_file(path).expect("remove broken replacement");
+        std::fs::create_dir(path).expect("block the restore rename");
+    });
+    let state = AppState::new().expect("state");
+    assert!(state
+        .install_prepared_database(&staged, &dest, prepared, None, LocalEditsPolicy::Discard)
+        .is_err());
+    assert!(dest.is_dir());
+    let entries: Vec<_> = std::fs::read_dir(dest.parent().expect("cache"))
+        .expect("cache entries")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    let backup = entries.iter().find(|p| p.is_file()).expect("backup");
+    let parked = entries
+        .iter()
+        .find(|p| p.join("-journal").is_file())
+        .expect("parked sidecars");
+    assert_eq!(std::fs::read(backup).expect("backup"), original);
+    assert_eq!(
+        std::fs::read(parked.join("-journal")).expect("parked journal"),
+        journal
+    );
+}
+
 /// A failed install puts the old file's sidecars back beside the old bytes, so
 /// a crashed copy stays exactly as recoverable as it was.
 #[test]

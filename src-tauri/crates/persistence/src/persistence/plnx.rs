@@ -497,18 +497,24 @@ fn open_for_reading(path: &Path) -> Result<PlnxStore> {
         probe::DatabaseFiles::Missing => anyhow::bail!("missing dive-plan file"),
     };
     let source = copy.as_ref().map_or(&path, |copy| &copy.path);
-    let conn = match connect_vetted(source, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-        Err(error) if needs_a_rollback(&error) => {
-            check_writable_header(source)?;
-            connect_vetted(source, OpenFlags::SQLITE_OPEN_READ_WRITE)?
-        }
-        result => result?,
-    };
+    let conn = connect_for_reading(source)?;
     Ok(PlnxStore {
         conn,
         _copy: copy,
         _guard: Some(guard),
     })
+}
+
+fn connect_for_reading(source: &Path) -> Result<Connection> {
+    match connect_vetted(source, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        Err(error) if needs_a_rollback(&error) => {
+            // A hot journal can arrive after the initial inspection.
+            check_writable_header(source)?;
+            vet_sidecars(source)?;
+            connect_vetted(source, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        }
+        result => result,
+    }
 }
 
 fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
@@ -1106,6 +1112,29 @@ mod tests {
 
         let error = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_err();
         assert!(needs_a_rollback(&error), "{error:#}");
+    }
+
+    #[test]
+    fn rollback_retry_vets_a_late_journal_before_recovering_the_source() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, _) = plan_file(&dir, 1);
+        assert!(matches!(
+            probe::inspect_files(&path).unwrap(),
+            probe::DatabaseFiles::Standalone
+        ));
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE VIEW hostile AS SELECT 1;")
+            .unwrap();
+        interrupt_save(&path);
+        let journal = path.with_extension("plnx-journal");
+        let before = std::fs::read(&path).unwrap();
+        let log = std::fs::read(&journal).unwrap();
+
+        let error = connect_for_reading(&path).unwrap_err();
+        assert!(error.is::<RefusedSchemaObject>(), "{error:#}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&journal).unwrap(), log);
     }
 
     #[test]

@@ -99,10 +99,20 @@ impl AppState {
             Err(error) => {
                 // The outgoing sidecars may only go back beside the outgoing bytes:
                 // beside the NEW file they are exactly the replay being prevented.
+                #[cfg(test)]
+                super::project_io::before_replace::run(dest);
                 if !had_file {
                     sidecars.discard();
                 } else if let Err(restore) = backup.into_temp_path().persist(dest) {
-                    sidecars.discard();
+                    // SetAsideSidecars retains and logs the matching journals on drop.
+                    tracing::error!(
+                        %error, restore = %restore.error, backup = %restore.path.display(),
+                        "Could not reopen the replacement or restore the original SpeleoDB project"
+                    );
+                    if let Err(mut keep) = restore.path.keep() {
+                        keep.path.disable_cleanup(true);
+                        tracing::warn!(error = %keep.error, "Could not clear the backup's temporary attributes");
+                    }
                     return Err(io_error(restore.error));
                 } else {
                     sidecars.restore();

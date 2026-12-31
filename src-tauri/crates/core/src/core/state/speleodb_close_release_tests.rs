@@ -542,6 +542,73 @@ fn unlink_after_a_disconnected_rescue_releases_the_bound_project() {
 }
 
 #[test]
+fn a_source_path_alone_cannot_abandon_an_unpushed_or_kept_lock() {
+    let _config = crate::test_helpers::isolated_config();
+    let temp = tempfile::TempDir::new().expect("temp");
+    let (server, seen, _) = scripted(|_, _| project(Some(ME)));
+    let (state, path) = editing(temp.path(), &server, true);
+    state.mark_remote_dirty();
+    assert!(state.speleodb_open_link().expect("link").has_unpushed_edits);
+    for kept in [false, true] {
+        if kept {
+            state.speleodb_keep_open_lock_deliberately();
+        }
+        let result = state.speleodb_settle_open_lock(true, Some(&path));
+        assert!(!result.success);
+        assert_eq!(result.lock_release, None);
+        assert!(state.speleodb_holds_claim(ID));
+        assert_eq!(claim_is_kept(&state), kept);
+        assert!(seen.lock().expect("requests").lines.is_empty());
+    }
+}
+
+#[test]
+fn a_failed_rescue_release_allows_retry_until_another_edit_or_settlement() {
+    let _config = crate::test_helpers::isolated_config();
+    for edit in [false, true] {
+        let temp = tempfile::TempDir::new().expect("temp");
+        let (server, seen, _) = scripted(|line, _| {
+            if is_release(line) {
+                unavailable()
+            } else {
+                project(Some(ME))
+            }
+        });
+        let (state, path) = editing(temp.path(), &server, true);
+        state.database.lock().expect("database").take();
+        std::fs::remove_file(&path).expect("missing source");
+        let saved = state.save_project(Some(temp.path().join("rescue.stalx")));
+        assert!(saved.warnings.iter().any(|w| w.code == "DETACHED_COPY"));
+        let result = state.speleodb_settle_open_lock(true, Some(&path));
+        assert_still_open_for_the_user(&state, &result, "rescue");
+        if edit {
+            state.mark_remote_dirty();
+        }
+        let keep = state.speleodb_settle_open_lock(false, Some(&path));
+        assert_eq!(keep.success, !edit);
+        assert_eq!(claim_is_kept(&state), !edit);
+        assert!(!state.speleodb_settle_open_lock(true, Some(&path)).success);
+        assert_eq!(seen.lock().expect("requests").releases(), 1);
+    }
+}
+
+#[test]
+fn a_rescue_cannot_settle_a_later_session_at_the_same_path() {
+    let _config = crate::test_helpers::isolated_config();
+    let temp = tempfile::TempDir::new().expect("temp");
+    let (server, seen, _) = scripted(|_, _| project(Some(ME)));
+    let (state, path) = editing(temp.path(), &server, true);
+    state.database.lock().expect("database").take();
+    std::fs::remove_file(&path).expect("missing source");
+    let saved = state.save_project(Some(temp.path().join("rescue.stalx")));
+    assert!(saved.warnings.iter().any(|w| w.code == "DETACHED_COPY"));
+    state.cancel_loading();
+    assert!(!state.speleodb_settle_open_lock(true, Some(&path)).success);
+    assert!(state.speleodb_holds_claim(ID));
+    assert!(seen.lock().expect("requests").lines.is_empty());
+}
+
+#[test]
 fn rescue_releases_once_over_disconnected_edits_and_leaves_the_link_intact() {
     let _config = crate::test_helpers::isolated_config();
     let temp = tempfile::TempDir::new().expect("temp");
@@ -588,6 +655,7 @@ fn rescue_releases_once_over_disconnected_edits_and_leaves_the_link_intact() {
     assert!(seen.lock().expect("requests").lines.is_empty());
     let result = state.speleodb_settle_open_lock(true, Some(&path));
     assert_eq!(result.lock_release, Some(LockReleaseOutcome::Released));
+    assert!(!state.speleodb_settle_open_lock(true, Some(&path)).success);
     assert!(!state.speleodb_holds_claim(ID));
     assert!(state.open_project(copy).success);
     assert_eq!(seen.lock().expect("requests").releases(), 1);

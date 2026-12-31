@@ -63,6 +63,7 @@ export function surfaceSaveFailure(
   openDialog('error', {
     message: saveFailureMessage(kind, error),
     title: opts?.title ?? i18n.t('dialogs.saveFailure.title'),
+    ...(kind === 'would-lose-data' && { hideReportHint: true }),
   });
 }
 

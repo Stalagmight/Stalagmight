@@ -614,6 +614,10 @@ impl AppState {
                 canonical
             }
             Ok(LinkedSpelling::Foreign(managed)) => {
+                // Detaching would rewrite the file and requires a supported schema.
+                if let Err(newer) = Database::check_not_newer_at(&path) {
+                    early_return_err!(LoadError::newer_schema(&newer, &path.display().to_string()));
+                }
                 tracing::info!(
                     path = ?path,
                     project_id = %managed.project_id,

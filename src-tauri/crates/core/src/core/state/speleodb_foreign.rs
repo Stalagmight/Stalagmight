@@ -619,15 +619,37 @@ mod tests {
         assert_eq!(managed.project_id, ID);
     }
 
+    struct Sink;
+    impl crate::core::events::EventSink for Sink {
+        fn emit(&self, _: &str, _: serde_json::Value) {}
+        fn with_app_state(&self, _: Box<dyn FnOnce(&AppState) + Send>) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_newer_foreign_copy_requires_an_update_before_detach() {
+        let _config = crate::test_helpers::isolated_config();
+        let temp = tempfile::TempDir::new().expect("temp");
+        let root = temp.path().join("cache");
+        let _root = super::super::speleodb_local_state::TestCacheRoot::set(&root);
+        let path = temp.path().join("copy.stalx");
+        seed_linked(&path, ID);
+        set_user_version(&path, 999);
+        let state = AppState::new().expect("state");
+        state.set_event_sink(std::sync::Arc::new(Sink));
+        assert!(matches!(
+            state.foreign_link(&path),
+            Ok(LinkedSpelling::Foreign(_))
+        ));
+        let error = state.do_load_project_full(path).err().expect("refused");
+        assert_eq!(error.code, "NEWER_SCHEMA");
+        assert_eq!(error.newer_schema.expect("schema").found, 999);
+        assert!(state.get_project_state().is_none());
+    }
+
     #[test]
     fn unreadable_link_cannot_open_an_unmanaged_session() {
-        struct Sink;
-        impl crate::core::events::EventSink for Sink {
-            fn emit(&self, _: &str, _: serde_json::Value) {}
-            fn with_app_state(&self, _: Box<dyn FnOnce(&AppState) + Send>) -> bool {
-                false
-            }
-        }
         let _config = crate::test_helpers::isolated_config();
         let temp = tempfile::TempDir::new().expect("temp");
         let path = temp.path().join("unreadable.stalx");

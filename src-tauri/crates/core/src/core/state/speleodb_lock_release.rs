@@ -45,6 +45,12 @@ use crate::core::{Command, CommandResult, LockReleaseOutcome, ValidationWarning,
 use crate::speleodb::client;
 use crate::speleodb::SpeleoDbError;
 
+pub(super) struct PendingRescue {
+    generation: u64,
+    source: std::path::PathBuf,
+    available: bool,
+}
+
 /// What one lock release needs: the server to talk to, the credential, the
 /// http-policy allowance, and which project's mutex to drop.
 ///
@@ -182,6 +188,34 @@ fn release_failure_message(error: &SpeleoDbError) -> String {
 }
 
 impl AppState {
+    pub(super) fn record_rescue(&self, source: &Path) {
+        let rescue = PendingRescue {
+            generation: self.speleodb_session_generation(),
+            source: source.to_owned(),
+            available: true,
+        };
+        *self
+            .pending_rescue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(rescue);
+    }
+
+    // Consume on capture. A failed release can be retried only while the same
+    // rescue is still pending. Any intervening edit invalidates it.
+    fn set_rescue_available(&self, generation: u64, source: &Path, available: bool) -> bool {
+        let mut pending = self
+            .pending_rescue
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(rescue) = pending.as_mut() else {
+            return false;
+        };
+        if rescue.generation != generation || rescue.source != source {
+            return false;
+        }
+        std::mem::replace(&mut rescue.available, available)
+    }
+
     /// Snapshot of what a best-effort lock release needs, or `None` when no held
     /// remote edit session is active - or when releasing would strand local work.
     /// Cheap + non-blocking (reads the open link + config, no network), so a caller
@@ -447,13 +481,19 @@ impl AppState {
         release: bool,
         rescue_source: Option<&Path>,
     ) -> CommandResult {
+        let generation = self.speleodb_session_generation();
         match self.speleodb_settle_claim(release, rescue_source) {
             Ok(outcome) => CommandResult::success().with_lock_release(outcome),
             Err(SpeleoDbError::SessionMoved) => {
                 CommandResult::failure(SpeleoDbError::SessionMoved.to_string())
             }
-            Err(error) => CommandResult::failure(release_failure_message(&error))
-                .with_lock_release(Some(LockReleaseOutcome::Failed)),
+            Err(error) => {
+                if let Some(source) = rescue_source {
+                    self.set_rescue_available(generation, source, true);
+                }
+                CommandResult::failure(release_failure_message(&error))
+                    .with_lock_release(Some(LockReleaseOutcome::Failed))
+            }
         }
     }
 
@@ -488,7 +528,9 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let (intent, link) = if let Some(source) = rescue_source {
-            if project.as_ref().and_then(|p| p.file_path.as_deref()) != Some(source) {
+            if project.as_ref().and_then(|p| p.file_path.as_deref()) != Some(source)
+                || !self.set_rescue_available(self.speleodb_session_generation(), source, false)
+            {
                 return Err(SpeleoDbError::SessionMoved);
             }
             // The on-disk link may now belong to someone else's revision.

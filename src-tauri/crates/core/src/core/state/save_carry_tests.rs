@@ -567,6 +567,39 @@ fn a_metadata_error_does_not_authorize_recreation() {
 }
 
 #[test]
+fn failed_dirty_bit_update_keeps_the_edit_pending_until_save() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    alter(&path, "UPDATE speleo_link SET has_unpushed_edits = 0");
+    let state = open(&path);
+    alter(
+        &path,
+        "CREATE TRIGGER fault BEFORE UPDATE OF has_unpushed_edits ON speleo_link
+         BEGIN SELECT RAISE(FAIL, 'dirty bit refused'); END;",
+    );
+    assert!(rename_section(&state, "Edited").success);
+    alter(&path, "DROP TRIGGER fault");
+    let edited_at = state.disconnected_edit_at().unwrap();
+    assert!(state.disconnected_forward_edit());
+    assert_pending_edit(&state, &edited_at);
+    let read_link = || {
+        Database::open_for_metadata(&path)
+            .unwrap()
+            .load_speleo_link()
+            .unwrap()
+            .unwrap()
+    };
+    assert!(!read_link().has_unpushed_edits);
+    let saved = state.save_project(None);
+    assert!(saved.success, "{:?}", saved.error);
+    assert!(state.disconnected_edit_at().is_none());
+    let link = read_link();
+    assert!(link.has_unpushed_edits);
+    assert_eq!(link.last_edit_at, Some(edited_at));
+}
+
+#[test]
 fn disconnected_edits_rearm_protection_and_restore_settings_even_after_a_failed_stage() {
     let _config = crate::test_helpers::isolated_config();
     let dir = TempDir::new().unwrap();
@@ -715,9 +748,9 @@ fn only_successful_saves_sweep_old_staging_files_and_probes() {
     std::fs::create_dir_all(recovery.join("sidecars")).unwrap();
     for path in [&probe, &parked, &recovery, &archive, &mixed, &invalid_probe] {
         std::fs::create_dir_all(path).unwrap();
-        std::fs::write(path.join("probe.stalx"), "copy").unwrap();
-        std::fs::write(path.join("probe.stalx-wal"), "journal").unwrap();
-        if path == &archive || path == &mixed {
+        std::fs::write(path.join("cave.stalx"), "copy").unwrap();
+        std::fs::write(path.join("cave.stalx-wal"), "journal").unwrap();
+        if path == &mixed {
             std::fs::write(path.join("notes.txt"), "keep").unwrap();
         }
         let mut options = std::fs::File::options();
@@ -758,11 +791,12 @@ fn only_successful_saves_sweep_old_staging_files_and_probes() {
     assert!(other_backup.exists());
     assert!(!probe.exists());
     assert!(current.is_dir());
-    assert!(parked.join("probe.stalx").exists());
-    assert!(archive.join("notes.txt").exists());
+    assert!(parked.join("cave.stalx").exists());
+    assert!(archive.join("cave.stalx").exists());
     assert!(mixed.join("notes.txt").exists());
-    assert!(mixed.join("probe.stalx").exists());
-    assert!(invalid_probe.join("probe.stalx").exists());
+    assert!(mixed.join("cave.stalx").exists());
+    assert!(invalid_probe.join("cave.stalx").exists());
+    assert!(recovery.join("cave.stalx").exists());
     assert!(recovery.join("sidecars").is_dir());
     assert!(invalid.exists());
     assert_eq!(std::fs::read_to_string(fresh).unwrap(), "in use");

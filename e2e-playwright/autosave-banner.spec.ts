@@ -87,6 +87,7 @@ test.describe('Autosave-failure banner', () => {
     await expect(page.getByTestId('autosave-banner')).toHaveCount(0);
     await page.getByTestId('save-status').click();
     await expect(page.getByTestId('error-dialog')).toContainText(reason);
+    await expect(page.getByTestId('error-dialog')).not.toContainText('report it as a bug');
   });
 
   test('Dismiss hides the banner until the next failing autosave', async ({ page }) => {
