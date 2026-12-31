@@ -4456,16 +4456,26 @@
       "reset": "Reset",
       "pick": "Pick on map",
       "pickArmed": "Click a station to set the origin…",
-      "hint": "Or click the ★, or right-click a station and choose \"Set as start point\".",
+      "hint": "Or type a station above, click the ★, or right-click a station and choose \"Set as start point\".",
       "datumAria": "Start the plan from this zero datum",
       "datumTooltip": "Zero datum - click to start the plan here",
-      "noZeroDatumWarning": "This project has no zero datum, so the entrance has no known location - every station will show as unreachable. Set a zero datum, or pick a station below to start there instead."
+      "noZeroDatumWarning": "This project has no zero datum, so the entrance has no known location - every station will show as unreachable. Set a zero datum, or pick a station below to start there instead.",
+      "search": "Set origin"
+    },
+    "stationSearch": {
+      "placeholder": "Type a station or line name",
+      "hint": "Type a station or line name, for example \"{{example}}\", then press Enter.",
+      "more_one": "{{count}} more. Keep typing.",
+      "more_other": "{{count}} more. Keep typing.",
+      "noMatch": "No station matches \"{{query}}\".",
+      "pickOne": "\"{{query}}\" could be several stations. Pick one from the list."
     },
     "route": {
       "label": "Route",
       "endpointLabel": "Endpoint",
       "endpointAuto": "Farthest in budget",
       "clearEndpoint": "Clear",
+      "endpointSearch": "Set endpoint",
       "waypointsLabel": "Way points",
       "waypointsHint": "The dive visits these in order, on the way to the endpoint.",
       "waypointsEmpty": "None - click a station's context menu to add one.",

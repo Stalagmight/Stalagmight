@@ -180,15 +180,18 @@ and a fix mid-passage (a radiolocation point) is not one unless ticked
 the same roots.
 
 **Endpoint** - a hint: the lead being planned toward. Set it by left-clicking a
-station in Plan, by clicking a turn-frontier dot, or from the station context
-menu. In budget, it is the turnaround. Out of budget, the plan stays on the
-passage the diver chose and turns earlier - the target becomes the last in-budget
-station on the path toward it. Only with no endpoint at all, or one that is
-unusable (deleted under a loaded plan, or in another graph component), does it
-fall back to the deepest in-budget station *anywhere*, and `turn_toward_endpoint`
-reports which happened. The UI needs that flag because the two read identically
-otherwise, and saying "turning at X on the way there" about an unrelated lead is
-the failure the walk-toward-the-endpoint rule exists to prevent.
+station in Plan, from the station context menu, or by typing the station in the
+panel's **Set endpoint** search (the keyboard path; **Set origin** is its twin).
+All three share `gasPlanStore.setEndpoint`, the map click via
+`applyGasPlanClick`. In budget, it is the turnaround. Out of budget, the plan
+stays on the passage the diver chose and turns earlier - the target becomes the
+last in-budget station on the path toward it. Only with no endpoint at all, or
+one that is unusable (deleted under a loaded plan, or in another graph
+component), does it fall back to the deepest in-budget station *anywhere*, and
+`turn_toward_endpoint` reports which happened. The UI needs that flag because the
+two read identically otherwise, and saying "turning at X on the way there" about
+an unrelated lead is the failure the walk-toward-the-endpoint rule exists to
+prevent.
 
 **Way points** - a constraint, not a hint. Each costs one extra Dijkstra seeded at
 the previous way point, with leg costs accumulated, so a station's gas is what it
