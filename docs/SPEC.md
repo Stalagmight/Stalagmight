@@ -398,6 +398,7 @@ plan](plans/2026-11-23_kept-stations.md) ("RS").
 ```
 Project (Cave System)
 ├── Metadata
+│   ├── id: Option<String> (project copy identity)
 │   ├── name: String
 │   ├── location: Option<String>
 │   ├── created_at: DateTime (the nanosecond instant round-trips; a .plnx matches it)
@@ -411,7 +412,8 @@ Project (Cave System)
 ├── Lines[]   (display order = list order)
 │   ├── id: u32 (internal, immutable, never shown)
 │   ├── name: Option<String> (every line the app makes has one, unique in the project; seeded `Line N`)
-│   ├── color, direction, quality, azimuth_reference: Option<AzimuthReference>
+│   ├── color, direction, quality (positive sigma_scale in the file)
+│   ├── azimuth_reference: Option<AzimuthReference>
 │   ├── section_id: Option<SectionId> (its Section)
 │   ├── legacy_surveyor / legacy_date (the line-level credit fallback; credit is per shot)
 │   ├── start: StationId (station 0)
@@ -450,7 +452,7 @@ Project (Cave System)
 │   ├── surface_elevation: Option<f64>
 │   └── default_azimuth_reference: Option<AzimuthReference>
 ├── imported_file_hashes / imported_line_hashes (re-import de-duplication)
-└── Counters: next_station_id, next_closure_id, next_section_id (next line id is derived: max + 1)
+└── Counters: next_station_id, next_line_id, next_closure_id, next_section_id
 ```
 
 A **slot** `StationRef { line_id, station_index }` - "the i-th station along line
@@ -464,9 +466,9 @@ loop end only, the Station ID it shows, its home line and whether it is a loop e
 derived for every slot; a junction's slots share its id, its shown name and
 comment, and its archived stations.
 
-What the file holds besides the survey: the SpeleoDB link (`speleodb`), the
-per-machine state (`local`: display toggles such as `hiddenSections`, the
-SpeleoDB sync state), the ignored warnings, and the undo history. See
+Alongside the survey the file holds the SpeleoDB link (`speleodb`), local
+sync state (`local`), ignored warnings and undo history. Per-machine display
+settings such as `hiddenSections` live in `DisplayStore` in app data. See
 [file-format.md](file-format.md) and [saving.md](saving.md).
 
 **Invariants** (`Project::validate`, checked after every edit, on every load and
@@ -636,13 +638,14 @@ following; the old identity becomes history, and its comment and external id
 move to the restored station when that one has none (the delete's confirm names
 a comment this hides; Undo restores it exactly).
 
-**Conversion.** Converting a legacy SQLite `.stalx` file (written by pre-v2
-builds, such as the SQLite 0.6.0 era captured in `crates/legacy`), and opening
-a version 2 file an earlier build wrote (its `requires` lacks `archived-stations`), keep at each junction
-the station on its longest line (rule K) and archive the others; each loop
-closure archives the end rule K does not keep when no other closure archives
-that end and no chain of closure archives would loop, else none; rule L settles
-a name two native slots now show. The conversion notice lists, by line, each
+**Conversion.** The app converts legacy SQLite projects and upgrades
+earlier v2 files identified by legacy station `aliases`. Kept stations
+are base v2, so an empty `requires` list is normal. During conversion
+each junction keeps the station on its longest line (rule K) and archives the
+others. A loop closure archives the end rule K discards unless that end
+is already archived or the choice would create a cycle. In either case
+that closure archives neither end. Rule L resolves name collisions
+between native slots. The conversion notice lists, by line, each
 slot now shown as another station ("Side / 0 is now shown as Main / 12"), each
 letter, each hidden comment and each loop closure that keeps both names (more
 than three are counted and listed behind Details), and says Detach Line from
@@ -3896,11 +3899,12 @@ so an interrupted save never leaves a half-written project - see
   offered a repair).
 - `summary` is a non-authoritative header (name, counts, length, bounds,
   SpeleoDB id) that Recents and Global View read without parsing the body.
-- `speleodb` (the link, rides uploads) and `local` (per-machine state: display
-  toggles, the SpeleoDB sync state) persist without rewriting the survey:
-  SpeleoDB sync state is written synchronously by the local-only save, while
-  display toggles update memory immediately and coalesce onto the background
-  writer (`display_persist.rs`); `history` holds the undo and redo entries.
+- `speleodb` carries the link on uploads. `local` holds per-machine sync
+  state, written synchronously by local-only saves. `history` holds undo
+  and redo entries. Save a Copy assigns a fresh UUIDv4 `project.id` and
+  omits both `speleodb` and `local`.
+- Display toggles update memory immediately. A background worker writes
+  preferences to `DisplayStore` under app data without touching `.stalx`.
 - The SpeleoDB server and its Python reader must accept version 2 before a
   managed project's upload can land (the rollout prerequisite of
   [plan 12.1](plans/2026-11-20_station-graph-model.md#121-rollout-prerequisites-outside-this-repository-called-out-in-the-pr));
