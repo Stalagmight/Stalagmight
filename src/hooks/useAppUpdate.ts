@@ -37,9 +37,34 @@ let lastCurrentVersion: string | null = null;
  */
 let launchCheckArmed = false;
 
+/** Settles, never rejecting, once the backend has answered the running check. */
+let checkInFlight: Promise<void> | null = null;
+
+/**
+ * Ask the backend, one check at a time. It applies checks in the order they
+ * finish and drops the downloaded bytes on each success, so with two running
+ * the older could finish last and empty a download the store calls ready.
+ *
+ * Returns `null`, without asking, when a newer check was requested during the
+ * wait: that one is next, and reads the track as it is by then.
+ */
+async function askForUpdate(seq: number): Promise<AppUpdateCheck | null> {
+  while (checkInFlight) await checkInFlight;
+  if (useUpdateStore.getState().checkSeq !== seq) return null;
+  const reply = invokeIpc<AppUpdateCheck>('check_for_app_update', undefined, {
+    purpose: 'check for app update',
+  });
+  const settled = () => {
+    checkInFlight = null;
+  };
+  checkInFlight = reply.then(settled, settled);
+  return reply;
+}
+
 /** Test-only reset so a leaked arm can't bleed across cases. */
 export function resetAppUpdateLaunchCheckForTests(): void {
   launchCheckArmed = false;
+  checkInFlight = null;
   lastCheckStartedAt = 0;
   lastCurrentVersion = null;
 }
@@ -146,13 +171,15 @@ export async function runAppUpdateCheck(
   const seq = store.beginCheck();
   lastCheckStartedAt = Date.now();
   try {
-    const result = await invokeIpc<AppUpdateCheck>('check_for_app_update', undefined, {
-      purpose: 'check for app update',
-    });
+    const result = await askForUpdate(seq);
+    if (!result) return { kind: 'stale' };
     // The setters drop a stale write on their own; this is the CALLER's half of
     // the same fact. Returning the answer anyway let About render a result the
     // store had already rejected, so its line and the banner disagreed.
-    if (useUpdateStore.getState().checkSeq !== seq) return { kind: 'stale' };
+    if (useUpdateStore.getState().checkSeq !== seq) {
+      useUpdateStore.getState().dropReplacedOffer();
+      return { kind: 'stale' };
+    }
     lastCurrentVersion = result.current_version;
     if (result.status.kind === 'available') {
       const { version, notes_url: notesUrl } = result.status;

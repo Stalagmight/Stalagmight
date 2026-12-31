@@ -53,12 +53,12 @@ interface UpdateStore {
   /**
    * Which check the store is currently willing to hear from.
    *
-   * Three independent callers start checks - the launch hook, the track switch,
-   * and About's button - and they can be in flight at once (switch track, then
-   * press Check). Replies arrive in whatever order the network decides, so
-   * without this the SLOWER reply wins and the banner ends up describing the
-   * track the user just left. Every reply carries the sequence it was issued
-   * under and is dropped unless it is still the latest.
+   * Independent callers start checks - the launch hook, the periodic check, the
+   * track switch, and About's button - and one can be requested while another runs (switch
+   * track, then press Check). The backend is asked one at a time, so the running
+   * one still answers, for the track the user may just have left. Every reply
+   * carries the sequence it was issued under and is dropped unless it is still
+   * the latest.
    */
   checkSeq: number;
   /**
@@ -97,6 +97,12 @@ interface UpdateStore {
   /** A background check failed - idle, silently (no toast/banner). */
   setCheckFailed: (seq: number) => void;
   setAvailable: (seq: number, info: UpdateInfo) => void;
+  /**
+   * A check succeeded after a newer one was requested. Its answer is not shown,
+   * but the backend has dropped the offer and download in hand for it, so they
+   * go here too; the newer check, still to come, says what there is.
+   */
+  dropReplacedOffer: () => void;
   /**
    * Start a download; the returned sequence identifies it to its caller. A
    * background download is always one a check started, so `origin` follows
@@ -206,6 +212,16 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       downloadSeq: state.downloadSeq + 1,
     }));
   },
+  dropReplacedOffer: () =>
+    set((state) => ({
+      status: 'checking',
+      info: null,
+      progress: null,
+      downloadVersion: null,
+      backgroundDownload: false,
+      downloadOrigin: null,
+      downloadSeq: state.downloadSeq + 1,
+    })),
   startDownloading: (version, background = false, origin = background ? 'check' : 'user') => {
     const seq = get().downloadSeq + 1;
     set({

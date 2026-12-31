@@ -110,6 +110,7 @@ Update this file every time a new version is tagged.
 - **A forced disk image eject could leave Stalagmight frozen on a Mac** - if you opened the app directly from its disk image and forced the image to eject, the app could use a full CPU core until you force-quit it. On a normal launch, a fault in the crash handler now closes the app so macOS can write a crash report. Unsaved work can still be lost. Drag Stalagmight to Applications before opening it ([#706](https://github.com/Stalagmight/Stalagmight/issues/706))
 - **Names and comments written as CDATA are imported from GPX and Ariane files** - some programs write a name such as `Tom & Jerry` in a CDATA section, which was skipped, so the name or comment came in empty or with a part missing
 - **Updated libraries** - the libraries Stalagmight uses to read files and talk to servers are updated to versions with the latest published security fixes
+- **An update shown as ready is really there** - when two update checks overlapped, such as switching the update track during a check, the banner could promise to install an update on quit, or offer Restart, after its download was gone. Checks now run one at a time.
 
 ## [0.5.6] - 2026-11-21
 
