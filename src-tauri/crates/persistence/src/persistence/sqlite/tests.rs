@@ -14,13 +14,8 @@ use tempfile::TempDir;
 /// literal for an absent column - it shows up on the next SAVE, which inserts every column by
 /// name. The project opens fine and can then never be written again.
 ///
-/// The insert below is the shape `save_project` uses. It is exercised directly rather than
-/// through `save_project` because a real `save_project` on a pre-v2 file currently fails for an
-/// UNRELATED, pre-existing reason: `init_schema` runs before the migration and creates tables
-/// whose foreign keys reference `sections` (`station_comments` among them), the rebuild's rename
-/// rewrites those references to `sections_old`, and the rebuild does not recreate every one of
-/// them - so the dangling reference outlives the drop. That is master's bug, not this branch's,
-/// and it would mask this assertion rather than sharpen it.
+/// The insert below is the shape `save_project` uses, for this one column. What the rebuild
+/// keeps of everything else, and that the result saves, is pinned by `fk_rebuild_tests`.
 #[test]
 fn a_pre_v2_rebuild_keeps_the_reverse_parity_column() {
     let temp = TempDir::new().unwrap();
@@ -463,8 +458,8 @@ fn an_unstamped_file_claiming_a_mid_range_version_is_stamped_and_does_not_re_arm
 /// `SCHEMA_VERSION`, so it is stamped after its arms run - as master did.
 ///
 /// Load-bearing rather than cosmetic: `current < 2` reaches
-/// `rebuild_tables_with_foreign_keys`, whose copy omits `shots.uuid`, so an
-/// unstamped file would rebuild on EVERY open and wipe every shot UUID each time.
+/// `rebuild_tables_with_foreign_keys`, so an unstamped file would be rebuilt whole
+/// on EVERY open.
 #[test]
 fn a_pre_v2_file_is_stamped_so_the_fk_rebuild_runs_once() {
     let temp = TempDir::new().unwrap();

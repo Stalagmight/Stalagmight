@@ -563,6 +563,7 @@ mod settings;
 mod shot_credits;
 mod station_texts;
 mod undo;
+mod unknown_tables;
 mod warnings;
 mod write;
 
@@ -674,6 +675,14 @@ mod newer_schema_tests;
     reason = "test module: panics on a failed assumption are the point"
 )]
 mod recovery_guard_tests;
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "test module: panics on a failed assumption are the point"
+)]
+mod fk_rebuild_tests;
 
 #[cfg(test)]
 #[expect(
