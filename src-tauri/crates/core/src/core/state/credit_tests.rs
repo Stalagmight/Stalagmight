@@ -821,3 +821,103 @@ fn a_shotless_line_keeps_its_surveyor_until_its_first_shot_takes_it() {
     assert_eq!(credits(&state, sid), vec![credit(&["ds"], &["nh"], None)]);
     assert_eq!(legacy(&state), (None, None));
 }
+
+#[test]
+fn date_only_edit_preserves_a_large_role_through_save_and_reopen() {
+    use crate::persistence::stalx_v2::{encode, Extras, Mode};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("team.stalx");
+    let state = state_with_project();
+    let line_id = create_line(&state, None, vec![shot(1.0)]);
+    let mut p = project(&state);
+    let team = (0..201)
+        .map(|i| person(&format!("Diver {i}")))
+        .collect::<Vec<_>>();
+    p.lines_mut()[0].shots[0].credit = Some(Arc::new(SurveyCredit {
+        surveyors: team.clone(),
+        ..Default::default()
+    }));
+    std::fs::write(&path, encode(&p, &Extras::default(), Mode::Normal).unwrap()).unwrap();
+    assert!(
+        state
+            .execute(Command::OpenProject { path: path.clone() })
+            .success
+    );
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            set_date: Some(day(7)),
+            ..Default::default()
+        },
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert!(state.execute(Command::SaveProject { path: None }).success);
+    assert!(state.execute(Command::OpenProject { path }).success);
+    let saved = credits(&state, line_id);
+    assert_eq!(saved[0].date, day(7));
+    assert_eq!(saved[0].surveyors, team);
+}
+
+#[test]
+fn splitting_at_the_expanded_people_limit_refuses_save_and_leaves_original_intact() {
+    use crate::models::survey::{LineMeta, SplitOptions, StartAt};
+    use crate::models::SplitAt;
+    use crate::persistence::stalx_v2::{encode, Extras, Mode};
+
+    let teams: Vec<_> = (0..16)
+        .map(|t| {
+            Arc::new(SurveyCredit {
+                explorers: (0..500).map(|i| person(&format!("{t}-{i}"))).collect(),
+                ..Default::default()
+            })
+        })
+        .collect();
+    let mut p = Project::new("Shared teams", None);
+    // 4000 line/team pairs of 500 people. Both shots on the first line
+    // use one team, so a split adds one more pair.
+    for n in 0..251 {
+        let count = match n {
+            0 => 2,
+            1 => 15,
+            _ => 16,
+        };
+        let id = p
+            .add_line(LineMeta::default(), StartAt::New, vec![shot(1.0); count])
+            .unwrap();
+        let line = p.line_mut(id).unwrap();
+        for (i, shot) in line.shots.iter_mut().enumerate() {
+            shot.credit = Some(Arc::clone(&teams[if n == 0 { 0 } else { i }]));
+        }
+        let start = line.start;
+        p.set_placement(start, 0.0, 0.0).unwrap();
+    }
+    let first = p.lines()[0].id;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("boundary.stalx");
+    let original = encode(&p, &Extras::default(), Mode::Normal).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let state = AppState::new().unwrap();
+    let opened = state.execute(Command::OpenProject { path: path.clone() });
+    assert!(opened.success, "{:?}", opened.error);
+    let result = run_model(&state, |p| {
+        p.split_line(
+            first,
+            SplitAt::Station { station_index: 1 },
+            &SplitOptions {
+                name_a: "Front".to_string(),
+                name_b: "Back".to_string(),
+                color_a: "#112233".to_string(),
+                color_b: "#334455".to_string(),
+            },
+        )
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    });
+    assert!(result.success, "{:?}", result.error);
+    let save = state.execute(Command::SaveProject { path: None });
+    assert!(!save.success);
+    assert!(save.error.unwrap().contains("2000000 credited people"));
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(state.has_unsaved_changes());
+}

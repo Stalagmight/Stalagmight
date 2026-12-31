@@ -1639,3 +1639,40 @@ fn legacy_distribution_closures_only_constrain_aligned_loops() {
         assert_eq!(tied.project.closures[0].strategy, ClosureStrategy::Tie);
     }
 }
+
+#[test]
+fn legacy_credit_text_is_cut_only_at_utf8_boundaries() {
+    let prefix = "洞".repeat(170);
+    for (input, expected, truncated) in [
+        (format!("{prefix}ab"), format!("{prefix}ab"), 0),
+        (format!("{prefix}水"), prefix, 2),
+    ] {
+        let mut p = project();
+        line(&mut p, "Main", &[(0.0, 5.0)]);
+        p.lines[0].shots[0].credit = Some(std::sync::Arc::new(m::SurveyCredit {
+            surveyors: vec![m::Person {
+                name: input.clone(),
+                email: Some(input.clone()),
+            }],
+            ..Default::default()
+        }));
+        let legacy = open(&p, &LegacyExtras::default());
+        let original = &legacy.project.lines[0].shots[0]
+            .credit
+            .as_ref()
+            .unwrap()
+            .surveyors[0];
+        assert_eq!(original.name, input);
+        assert_eq!(original.email.as_ref(), Some(&input));
+        let out = migrate(&legacy, &ClosureAdjustmentConfig::default()).unwrap();
+        assert_eq!(out.report.credit_fields_truncated, truncated);
+        check(&legacy, &out).unwrap();
+        let person = &out.project.lines()[0].shots[0]
+            .credit
+            .as_ref()
+            .unwrap()
+            .surveyors[0];
+        assert_eq!(person.name, expected);
+        assert_eq!(person.email.as_ref(), Some(&expected));
+    }
+}

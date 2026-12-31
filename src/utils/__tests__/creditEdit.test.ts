@@ -41,6 +41,22 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
     expect(after.explorers[1]!.name).toHaveLength(256);
   });
 
+  it('clamps names and emails at complete UTF-8 code points before deduplication', () => {
+    const prefix = '洞'.repeat(170);
+    const exact = prefix + 'ab';
+    const team = [exact, prefix + '水', prefix + '山'].map((text) => ({ name: text, email: text }));
+    const expected = [{ name: exact, email: exact }, { name: prefix, email: prefix }];
+    expect(applyCreditEdit(credit([]), { set_surveyors: team }).surveyors).toEqual(expected);
+    const pending = team.reduce((p, person) => pendAdd(p, 'explorers', person), NO_PENDING);
+    expect(pending.add.explorers).toEqual(expected);
+  });
+
+  it('preserves both untouched roles beyond the edit limit', () => {
+    const team = Array.from({ length: 201 }, (_, i) => `P${i}`);
+    const before = credit(team, team);
+    expect(applyCreditEdit(before, { set_date: '2026-03-02' })).toEqual({ ...before, date: '2026-03-02' });
+  });
+
   it('sets, clears or keeps the date', () => {
     const base = credit(['Ann'], [], '2026-03-02');
     expect(applyCreditEdit(base, { set_date: '2026-04-01' }).date).toBe('2026-04-01');

@@ -833,19 +833,13 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         })
     })?;
 
-    let mut expanded_people = 0;
+    let mut budget = super::credit_budget::CreditBudget::new(options);
     let lines = std::mem::take(&mut state.lines)
         .into_iter()
-        .map(|b| {
-            b.finish(
-                &state.credits,
-                &mut expanded_people,
-                options.limits.credit_people,
-            )
-        })
+        .map(|b| b.finish(&state.credits, &mut budget))
         .collect::<Result<_, _>>()
         .map_err(|e| state.map_newer(e))?;
-    let earlier = state.ctx.seen_aliases;
+    let earlier = state.ctx.seen_aliases && !state.ctx.has_archived_stations_feature;
     state.extras.requires.retain(|f| f != ARCHIVED_STATIONS);
     let unknown_features = std::mem::take(&mut state.early_unknown_features);
     if !unknown_features.is_empty() || state.ctx.unknown_total > 0 {

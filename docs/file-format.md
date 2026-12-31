@@ -1096,10 +1096,14 @@ counts while parsing. Limits apply separately unless marked as combined.
 | 512 | People per dictionary or inline credit, surveyors and explorers combined (`MAX_PEOPLE_PER_CREDIT`) |
 
 The 2,000,000-person limit applies independently to the people in credit
-objects and to the total expanded across lines. Count a dictionary team's
-surveyors and explorers once per line that uses its index, even if many
-shots on that line use it. Count inline credits where used. A header
+objects and to the total expanded across lines. Count each distinct credit
+once per line that uses it, including inline credits and both roles. A header
 default overridden on every shot contributes nothing to the expanded total.
+For the same expanded credits, count the UTF-8 bytes of each name and email
+plus two bytes per person for separators. The default limit is 64 MiB.
+Readers using a custom file size limit allow four times that limit, with a
+minimum of 1 MiB and a maximum of 64 MiB. Stalagmight checks both expanded
+limits before saving.
 
 Tier 1 unknown keys count against their object limit only. Preserved
 unknown content deeper than 128 levels and feature names longer than 256
@@ -1213,10 +1217,10 @@ For context; nothing here changes the format. The app's side is
   under the locked v2 keys and excludes draft keys such as `quality` and
   legacy closure strategy tokens. An empty `requires` list is normal. If the file
   explicitly lists `"archived-stations"`, `aliases` is treated as unknown
-  Tier 1 content instead. A station containing both `aliases` and `archived`
-  is invalid. During upgrade, each junction keeps the station on its
-  longest measured line (Reference shots excluded, lowest Station ID wins
-  ties) and its shared comment. Other identities are archived directly
+  Tier 1 content instead. A file containing both `aliases` and `archived`
+  is invalid, even on different stations. During upgrade, each junction
+  keeps the station on its longest measured line (Reference shots excluded,
+  lowest Station ID wins ties) and its shared comment. Other identities are archived directly
   under it, with no `into` links. Each closure with no archived end uses
   the same longest-line rule to choose which end to keep. In list order,
   a closure that would violate rule 12 archives neither end. When

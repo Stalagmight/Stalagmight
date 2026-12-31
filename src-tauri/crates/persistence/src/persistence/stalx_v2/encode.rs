@@ -5,7 +5,7 @@
 //! one way (`write.rs`), none of which a derived `Serialize` gives.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -927,19 +927,24 @@ fn write_credits(out: &mut Vec<u8>, project: &Project) -> Result<CreditIndex, En
     let mut index = CreditIndex::default();
     let mut values = HashMap::new();
     let mut ordered = Vec::new();
-    for credit in project
-        .lines()
-        .iter()
-        .flat_map(|line| &line.shots)
-        .filter_map(|s| s.credit.as_ref())
-    {
-        index.0.entry(Arc::as_ptr(credit)).or_insert_with(|| {
-            *values.entry(written_credit(credit)).or_insert_with(|| {
-                let id = ordered.len() as u64;
-                ordered.push(credit.as_ref());
-                id
-            })
-        });
+    let mut budget = super::credit_budget::CreditBudget::new(&super::DecodeOptions::default());
+    let mut seen = HashSet::new();
+    for line in project.lines() {
+        seen.clear();
+        for credit in line.shots.iter().filter_map(|s| s.credit.as_ref()) {
+            let id = *index.0.entry(Arc::as_ptr(credit)).or_insert_with(|| {
+                *values.entry(written_credit(credit)).or_insert_with(|| {
+                    let id = ordered.len() as u64;
+                    ordered.push(credit.as_ref());
+                    id
+                })
+            });
+            if seen.insert(id) {
+                budget
+                    .charge(credit)
+                    .map_err(|(limit, max)| EncodeError::TooComplex { limit, max })?;
+            }
+        }
     }
     records_iter(out, "credits", ordered, |out, credit| {
         write_credit(out, credit);

@@ -748,6 +748,10 @@ fn edit_role(
     remove: Option<&[Person]>,
     add: Option<&[Person]>,
 ) -> Vec<Person> {
+    // A file can hold a larger team than the editor accepts for a single role.
+    if set.is_none() && remove.is_none() && add.is_none() {
+        return current.to_vec();
+    }
     // Every incoming list is cut to what a role can hold BEFORE anything is
     // sanitized or deduplicated: an IPC payload is not otherwise bounded.
     let base: Vec<Person> = match set {

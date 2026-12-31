@@ -31,6 +31,7 @@
 mod atomic;
 mod cached;
 mod canon;
+mod credit_budget;
 mod decode;
 mod decode_meta;
 mod decode_records;

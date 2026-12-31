@@ -118,7 +118,9 @@ fn edit_credits(
             let outcome = if after == *before {
                 Outcome::Unchanged
             } else {
-                Outcome::Store(after.into_storable().stored().map(Arc::new))
+                // The edit sanitizes new people. Reprocessing both roles would
+                // truncate an untouched team loaded from a file.
+                Outcome::Store(after.stored().map(Arc::new))
             };
             memo = Some((before.clone(), outcome));
         }

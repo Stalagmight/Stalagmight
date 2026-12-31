@@ -84,6 +84,7 @@ pub(super) struct Ctx<'l> {
     pub(super) unknown_total: usize,
     pub(super) has_archived_stations_feature: bool,
     pub(super) seen_aliases: bool,
+    seen_archived: bool,
     credits: HashSet<Arc<SurveyCredit>>,
 }
 
@@ -101,6 +102,7 @@ impl<'l> Ctx<'l> {
             unknown_total: 0,
             has_archived_stations_feature: false,
             seen_aliases: false,
+            seen_archived: false,
             credits: HashSet::new(),
         }
     }
@@ -150,7 +152,7 @@ impl<'l> Ctx<'l> {
     pub(super) fn count<E: de::Error>(&mut self, limit: Limit, n: usize) -> Result<(), E> {
         let slot = &mut self.counts[limit as usize];
         *slot = slot.saturating_add(n);
-        let cap = limit.cap(self.limits);
+        let cap = limit.cap(self.limits, self.max_file_bytes);
         if *slot > cap {
             return Err(self.fail(DecodeError::TooComplex { limit, max: cap }));
         }
@@ -161,7 +163,7 @@ impl<'l> Ctx<'l> {
     pub(super) fn count_typed(&mut self, limit: Limit, n: usize) -> Result<(), DecodeError> {
         let slot = &mut self.counts[limit as usize];
         *slot = slot.saturating_add(n);
-        let cap = limit.cap(self.limits);
+        let cap = limit.cap(self.limits, self.max_file_bytes);
         if *slot > cap {
             return Err(DecodeError::TooComplex { limit, max: cap });
         }
@@ -387,8 +389,11 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                 continue;
             };
             seen(ctx, &mut mask, index, &key)?;
-            if mask & (1 << 1) != 0 && mask & (1 << 3) != 0 {
-                return Err(ctx.bad("a station cannot have both aliases and archived records"));
+            // The alias upgrade flattens records on every station in the document.
+            ctx.seen_aliases |= index == 1;
+            ctx.seen_archived |= index == 3;
+            if ctx.seen_aliases && ctx.seen_archived {
+                return Err(ctx.bad("a file cannot have both aliases and archived records"));
             }
             match index {
                 0 => self.station.comment = Some(value(&mut map, ctx, "comment")?),
@@ -396,7 +401,6 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                     skip_unknown(&mut map, ctx, &mut others, &key)?;
                 }
                 1 => {
-                    ctx.seen_aliases = true;
                     ctx.field = "aliases";
                     let mut aliases = Vec::new();
                     map.next_value_seed(AliasesSeed {
@@ -702,47 +706,29 @@ impl LineBuild {
     pub(super) fn finish(
         mut self,
         credits: &[Arc<SurveyCredit>],
-        expanded: &mut usize,
-        max: usize,
+        budget: &mut super::credit_budget::CreditBudget,
     ) -> Result<Line, DecodeError> {
-        // Only effective defaults contribute to summaries. Repeated shot
-        // overrides of the same index on a line still count just once.
-        let mut seen = HashSet::new();
-        let mut resolve = |credit: Credit, at: Option<usize>, used: bool| {
-            let count = used
-                && match &credit {
-                    Credit::Index(i) => seen.insert(*i),
-                    Credit::Inline(_) => true,
-                    Credit::Nobody => false,
-                };
-            let resolved = credit.resolve(credits, || match at {
-                Some(i) => format!("shot {i} of line {}", self.line.id),
-                None => format!("line {}", self.line.id),
-            })?;
-            if count {
-                *expanded =
-                    expanded.saturating_add(resolved.as_ref().map_or(0, |c| c.people_count()));
-                if *expanded > max {
-                    return Err(DecodeError::TooComplex {
-                        limit: Limit::CreditPeople,
-                        max,
-                    });
-                }
-            }
-            Ok(resolved)
-        };
-        let shared = resolve(
-            self.credit,
-            None,
-            self.overrides.len() < self.line.shots.len(),
-        )?;
+        let shared = self
+            .credit
+            .resolve(credits, || format!("line {}", self.line.id))?;
         if let Some(shared) = shared {
             for shot in &mut self.line.shots {
                 shot.credit = Some(Arc::clone(&shared));
             }
         }
         for (i, own) in self.overrides {
-            self.line.shots[i].credit = resolve(own, Some(i), true)?;
+            self.line.shots[i].credit =
+                own.resolve(credits, || format!("shot {i} of line {}", self.line.id))?;
+        }
+        // Inline and dictionary credits are interned together. Count only
+        // effective teams, after every override has replaced the default.
+        let mut seen = HashSet::new();
+        for team in self.line.shots.iter().filter_map(|s| s.credit.as_ref()) {
+            if seen.insert(Arc::as_ptr(team)) {
+                budget
+                    .charge(team)
+                    .map_err(|(limit, max)| DecodeError::TooComplex { limit, max })?;
+            }
         }
         Ok(self.line)
     }

@@ -13,8 +13,11 @@ import { EMPTY_CREDIT } from './lineCredit';
 export type CreditRole = 'surveyors' | 'explorers';
 export const CREDIT_ROLES: readonly CreditRole[] = ['surveyors', 'explorers'];
 
-/** `MAX_PERSON_TEXT_CHARS` / `MAX_PEOPLE_PER_ROLE` in `crates/models/src/credit.rs`. */
+/** Credit edit limits in `crates/models/src/credit.rs`. */
 const MAX_PERSON_TEXT_CHARS = 256;
+const MAX_PERSON_TEXT_BYTES = 512;
+const encoder = new TextEncoder();
+const personBuffer = new Uint8Array(MAX_PERSON_TEXT_BYTES);
 const MAX_PEOPLE_PER_ROLE = 200;
 
 /** People added to / removed from every shot, per role, and the date to set (`undefined` = untouched). */
@@ -30,7 +33,9 @@ export const NO_PENDING: PendingCredit = Object.freeze({
 });
 
 function clamp(text: string): string {
-  return [...text].slice(0, MAX_PERSON_TEXT_CHARS).join('');
+  // encodeInto only consumes whole code points. Its read count is in UTF-16 units.
+  const { read } = encoder.encodeInto(text, personBuffer);
+  return [...text.slice(0, read)].slice(0, MAX_PERSON_TEXT_CHARS).join('');
 }
 
 /** `Person::sanitized`: trimmed, clamped, empty email dropped; null for no name. */
@@ -96,6 +101,7 @@ function editRole(
   remove: readonly Person[] | undefined,
   add: readonly Person[] | undefined,
 ): Person[] {
+  if (!set && !remove && !add) return [...current];
   let list: Person[] = set
     ? dedupePeople(set.map(sanitizePerson).filter((p): p is Person => p !== null))
     : [...current];

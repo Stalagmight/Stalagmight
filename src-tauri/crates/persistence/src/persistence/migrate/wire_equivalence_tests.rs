@@ -820,10 +820,11 @@ impl<'a> Case<'a> {
             if o["shots"] != n["shots"] {
                 if self.migrated.report.numbers_sanitized > 0
                     || self.migrated.report.shot_uuids_minted > 0
+                    || self.migrated.report.credit_fields_truncated > 0
                     || self.migrated.report.dates_clamped > 0
                 {
                     self.tally.note(
-                        "line: shots sanitized, uuids minted or dates clamped (F10) by the migration",
+                        "line: shots sanitized, uuids minted, credit text truncated or dates clamped by the migration",
                     );
                 } else {
                     let first = o["shots"]

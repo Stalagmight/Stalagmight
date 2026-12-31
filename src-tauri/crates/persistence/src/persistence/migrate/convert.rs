@@ -135,10 +135,19 @@ pub(super) fn speleo_link(link: &old::SpeleoLink) -> live::SpeleoLink {
     }
 }
 
-fn person(p: &old::Person) -> live::Person {
+fn person(p: &old::Person, truncated: &mut usize) -> live::Person {
+    // Legacy limits count characters, while the file format counts UTF-8 bytes.
+    let mut field = |text: &str, max| {
+        let end = text.floor_char_boundary(max);
+        *truncated += usize::from(end < text.len());
+        text[..end].to_owned()
+    };
     live::Person {
-        name: p.name.clone(),
-        email: p.email.clone(),
+        name: field(&p.name, live::MAX_PERSON_NAME_BYTES),
+        email: p
+            .email
+            .as_deref()
+            .map(|e| field(e, live::MAX_PERSON_EMAIL_BYTES)),
     }
 }
 
@@ -147,6 +156,7 @@ fn person(p: &old::Person) -> live::Person {
 /// result too, so a long list over many shots is not copied per shot.
 #[derive(Default)]
 pub(super) struct Credits {
+    pub(super) truncated_fields: usize,
     by_source: HashMap<usize, Arc<live::SurveyCredit>>,
 }
 
@@ -164,8 +174,16 @@ impl Credits {
         let key = Arc::as_ptr(source) as usize;
         let shared = self.by_source.entry(key).or_insert_with(|| {
             Arc::new(live::SurveyCredit {
-                surveyors: source.surveyors.iter().map(person).collect(),
-                explorers: source.explorers.iter().map(person).collect(),
+                surveyors: source
+                    .surveyors
+                    .iter()
+                    .map(|p| person(p, &mut self.truncated_fields))
+                    .collect(),
+                explorers: source
+                    .explorers
+                    .iter()
+                    .map(|p| person(p, &mut self.truncated_fields))
+                    .collect(),
                 date: source.date.map(normalized_date),
             })
         });

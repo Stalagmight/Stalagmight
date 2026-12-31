@@ -153,6 +153,8 @@ impl std::error::Error for DecodeError {}
 pub enum EncodeError {
     /// The model breaks its invariants; the in-memory state is kept.
     Invalid { violations: Vec<Violation> },
+    /// The encoded survey would exceed a decoder limit.
+    TooComplex { limit: Limit, max: usize },
     /// A number has no JSON form.
     NonFinite { at: String, value: f64 },
     /// An integer is above [`super::MAX_INTEGER`].
@@ -183,6 +185,9 @@ impl fmt::Display for EncodeError {
                     write!(f, " (and {} more)", violations.len() - 5)?;
                 }
                 Ok(())
+            }
+            Self::TooComplex { limit, max } => {
+                write!(f, "the project exceeds the limit of {max} {limit}")
             }
             Self::NonFinite { at, value } => {
                 write!(f, "{at} is {value}, which a .stalx file cannot hold")

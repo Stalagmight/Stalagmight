@@ -636,7 +636,7 @@ fn credit_expansion_counts_each_dictionary_index_once_per_line() {
         })
         .collect();
     let mut project = Project::new("Teams", None);
-    for _ in 0..500 {
+    for _ in 0..100 {
         let shots = vec![
             ShotData {
                 length: 1.0,
@@ -655,14 +655,145 @@ fn credit_expansion_counts_each_dictionary_index_once_per_line() {
         project.set_placement(start, 0.0, 0.0).unwrap();
     }
     let bytes = encode(&project, &super::Extras::default(), Mode::Normal).unwrap();
+    let mut options = DecodeOptions::default();
+    options.limits.credit_people = 100 * 8 * 512;
+    assert!(decode(&bytes, &options).is_ok());
+    options.limits.credit_people -= 1;
     assert!(matches!(
-        decode(&bytes, &DecodeOptions::default()),
+        decode(&bytes, &options),
         Err(DecodeError::TooComplex {
             limit: Limit::CreditPeople,
-            max: 2_000_000
+            ..
         })
     ));
-    let mut options = DecodeOptions::default();
-    options.limits.credit_people = 500 * 8 * 512;
+}
+
+#[test]
+fn shared_maximum_team_exceeds_the_expanded_byte_budget_before_the_people_limit() {
+    use crate::models::survey::Project;
+    use crate::models::{Person, SurveyCredit};
+    use std::sync::Arc;
+
+    // Build the chain in one pass so test setup need not validate thousands
+    // of incremental edits. First check the same file with a small team.
+    let bytes = encode(
+        &Project::new("Teams", None),
+        &super::Extras::default(),
+        Mode::Normal,
+    )
+    .unwrap();
+    let (header, _) = text_of(&bytes).split_once(r#""counters":"#).unwrap();
+    let mut text = format!(
+        r#"{header}"counters":{{"station":3907,"line":3906,"closure":1,"section":0}},
+"stations":[[0,"S0"]"#
+    );
+    for id in 1..=3906 {
+        write!(text, r#",[{id},"S{id}"]"#).unwrap();
+    }
+    text.push_str(r#"],"credits":[{"surveyors":[{"name":"Small"}]}],"lines":["#);
+    for id in 0..3906 {
+        if id > 0 {
+            text.push(',');
+        }
+        write!(
+            text,
+            r##"{{"id":{id},"color":"#112233","credit":0,"start":{id}}},["u{id}",{},1,0,0,0,0]"##,
+            id + 1
+        )
+        .unwrap();
+    }
+    text.push_str(r#"],"placements":[{"station":0,"x":0,"y":0}],"end":true}"#);
+    let mut project = open(&text).unwrap().project;
+    let team = Arc::new(SurveyCredit {
+        surveyors: (0..512)
+            .map(|i| Person {
+                name: format!("{i:0512}"),
+                email: Some("é".repeat(256)),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let text = text.replace(
+        r#"{"name":"Small"}"#,
+        &team
+            .surveyors
+            .iter()
+            .map(|p| serde_json::to_string(p).unwrap())
+            .collect::<Vec<_>>()
+            .join(","),
+    );
+    let max = 64 * 1024 * 1024;
+    assert_eq!(
+        open(&text).unwrap_err(),
+        DecodeError::TooComplex {
+            limit: Limit::CreditBytes,
+            max
+        }
+    );
+    for line in project.lines_mut() {
+        line.shots[0].credit = Some(Arc::clone(&team));
+    }
+    assert_eq!(
+        encode(&project, &super::Extras::default(), Mode::Normal).unwrap_err(),
+        super::EncodeError::TooComplex {
+            limit: Limit::CreditBytes,
+            max
+        }
+    );
+}
+
+#[test]
+fn expanded_credit_text_counts_emails_and_separators_once_per_line() {
+    use crate::models::survey::{LineMeta, Project, StartAt};
+    use crate::models::{Person, ShotData, SurveyCredit};
+    use std::sync::Arc;
+
+    // 64 lines x 32 explorers x (256 name + 254 email + 2 separator) bytes.
+    let team = Arc::new(SurveyCredit {
+        explorers: (0..32)
+            .map(|i| Person {
+                name: format!("{i:0256}"),
+                email: Some("é".repeat(127)),
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let mut project = Project::new("Teams", None);
+    for _ in 0..64 {
+        let id = project
+            .add_line(
+                LineMeta::default(),
+                StartAt::New,
+                vec![
+                    ShotData {
+                        length: 1.0,
+                        ..Default::default()
+                    };
+                    2
+                ],
+            )
+            .unwrap();
+        let line = project.line_mut(id).unwrap();
+        for shot in &mut line.shots {
+            shot.credit = Some(Arc::clone(&team));
+        }
+        let start = line.start;
+        project.set_placement(start, 0.0, 0.0).unwrap();
+    }
+    let bytes = encode(&project, &super::Extras::default(), Mode::Normal).unwrap();
+    let mut options = DecodeOptions {
+        max_file_bytes: 128 * 1024,
+        ..Default::default()
+    };
     assert!(decode(&bytes, &options).is_ok());
+    let over = text_of(&bytes).replacen("é", "éa", 1);
+    assert_eq!(
+        decode(over.as_bytes(), &options).unwrap_err(),
+        DecodeError::TooComplex {
+            limit: Limit::CreditBytes,
+            max: 1024 * 1024
+        }
+    );
+    options.max_file_bytes = 512 * 1024;
+    assert!(decode(over.as_bytes(), &options).is_ok());
 }

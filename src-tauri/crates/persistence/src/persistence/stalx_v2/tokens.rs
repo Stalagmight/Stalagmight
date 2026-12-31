@@ -39,11 +39,10 @@ pub(super) fn parse_direction(token: &str) -> Option<SurveyDirection> {
 
 pub(super) fn strategy(strategy: ClosureStrategy) -> &'static str {
     match strategy {
-        ClosureStrategy::Batch
+        ClosureStrategy::Batch | ClosureStrategy::LeastSquaresWeighted => "batch",
+        ClosureStrategy::Move
         | ClosureStrategy::ProportionalByLength
-        | ClosureStrategy::EqualDistribution
-        | ClosureStrategy::LeastSquaresWeighted => "batch",
-        ClosureStrategy::Move => "move",
+        | ClosureStrategy::EqualDistribution => "move",
         ClosureStrategy::Tie => "tie",
     }
 }

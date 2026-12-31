@@ -997,16 +997,20 @@ fn bits(v: Option<f64>) -> Option<u64> {
 /// Every measurement of a legacy shot equals the migrated one, bit for bit.
 fn same_measurements(a: &m::Shot, b: &crate::models::survey::Shot) -> bool {
     let fixed = |x: f64| x.to_bits();
+    let bounded = |person: &m::Person| {
+        let prefix = |text: &str, max| text[..text.floor_char_boundary(max)].to_owned();
+        (
+            prefix(&person.name, crate::models::MAX_PERSON_NAME_BYTES),
+            person
+                .email
+                .as_deref()
+                .map(|e| prefix(e, crate::models::MAX_PERSON_EMAIL_BYTES)),
+        )
+    };
     let credit_a = a.credit.as_ref().filter(|c| !c.is_empty()).map(|c| {
         (
-            c.surveyors
-                .iter()
-                .map(|p| (p.name.clone(), p.email.clone()))
-                .collect::<Vec<_>>(),
-            c.explorers
-                .iter()
-                .map(|p| (p.name.clone(), p.email.clone()))
-                .collect::<Vec<_>>(),
+            c.surveyors.iter().map(bounded).collect::<Vec<_>>(),
+            c.explorers.iter().map(bounded).collect::<Vec<_>>(),
             // As the file holds it (F10): out-of-range dates are clamped.
             c.date.map(super::super::stalx_v2::normalized_date),
         )

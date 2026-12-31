@@ -365,7 +365,7 @@ impl Default for CountLimits {
     }
 }
 
-/// Which [`CountLimits`] cap a file exceeded.
+/// Which count or expansion limit a file exceeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
     Stations,
@@ -380,11 +380,12 @@ pub enum Limit {
     IgnoredWarnings,
     ImportHashes,
     CreditPeople,
+    CreditBytes,
     Preserved,
 }
 
 impl Limit {
-    pub(super) fn cap(self, limits: &CountLimits) -> usize {
+    pub(super) fn cap(self, limits: &CountLimits, max_file_bytes: u64) -> usize {
         match self {
             Self::Stations => limits.stations,
             Self::Archived => limits.archived,
@@ -398,11 +399,14 @@ impl Limit {
             Self::IgnoredWarnings => limits.ignored_warnings,
             Self::ImportHashes => limits.import_hashes,
             Self::CreditPeople => limits.credit_people,
+            Self::CreditBytes => max_file_bytes
+                .saturating_mul(4)
+                .clamp(1024 * 1024, 64 * 1024 * 1024) as usize,
             Self::Preserved => limits.preserved,
         }
     }
 
-    pub(super) const ALL: [Limit; 13] = [
+    pub(super) const ALL: [Limit; 14] = [
         Self::Stations,
         Self::Archived,
         Self::Lines,
@@ -415,6 +419,7 @@ impl Limit {
         Self::IgnoredWarnings,
         Self::ImportHashes,
         Self::CreditPeople,
+        Self::CreditBytes,
         Self::Preserved,
     ];
 }
@@ -434,6 +439,7 @@ impl fmt::Display for Limit {
             Self::IgnoredWarnings => "ignored warnings",
             Self::ImportHashes => "import hashes",
             Self::CreditPeople => "credited people",
+            Self::CreditBytes => "bytes of expanded credit text",
             Self::Preserved => "preserved unknown members",
         })
     }

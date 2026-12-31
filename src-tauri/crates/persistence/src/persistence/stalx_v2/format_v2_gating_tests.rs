@@ -534,25 +534,32 @@ fn only_sigma_scale_controls_line_weight() {
 }
 
 #[test]
-fn legacy_closure_strategies_encode_as_batch_and_are_unknown_on_input() {
+fn legacy_closure_strategies_encode_like_migration_and_are_unknown_on_input() {
     use crate::models::survey::ClosureStrategy;
     let (mut p, extras) = super::format_v2_doc_tests::example();
-    for (strategy, token) in [
+    for (strategy, token, canonical) in [
         (
             ClosureStrategy::ProportionalByLength,
             "proportional_by_length",
+            "move",
         ),
-        (ClosureStrategy::EqualDistribution, "equal_distribution"),
+        (
+            ClosureStrategy::EqualDistribution,
+            "equal_distribution",
+            "move",
+        ),
         (
             ClosureStrategy::LeastSquaresWeighted,
             "least_squares_weighted",
+            "batch",
         ),
     ] {
         p.closures[0].strategy = strategy;
         let bytes = encode(&p, &extras, Mode::Normal).unwrap();
         let text = text_of(&bytes);
-        assert!(text.contains(r#""strategy":"batch""#));
-        let unknown = open(&text.replace("\"batch\"", &format!("\"{token}\""))).unwrap();
+        let written = format!(r#""strategy":"{canonical}""#);
+        assert!(text.contains(&written));
+        let unknown = open(&text.replace(&written, &format!(r#""strategy":"{token}""#))).unwrap();
         assert_eq!(unknown.project.closures[0].strategy, ClosureStrategy::Batch);
         assert!(unknown.read_only().is_some());
     }

@@ -120,10 +120,8 @@ fn check_source_file(path: &Path, label: &str, verb: &str) -> Result<(), String>
     Ok(())
 }
 
-/// Refuse a source whose datum GPS is out of range: `Project::validate`
-/// checks that it is finite, not that it names a place, and an out-of-range
-/// datum would place the copy somewhere meaningless (and frame the target
-/// with it when the target has no datum).
+/// Report invalid latitude, longitude or depth reference with the source
+/// label and operation. These bounds also apply in `Project::validate`.
 fn refuse_invalid_gps(project: &Project, label: &str, verb: &str) -> Result<(), String> {
     for datum in &project.datums {
         let gps = &datum.gps;

@@ -436,3 +436,21 @@ fn an_earlier_file_with_an_unknown_feature_is_read_only_and_upgraded() {
     assert!(decoded.upgrade().is_some());
     assert_eq!(decoded.project.validate(), Vec::new());
 }
+
+#[test]
+fn aliases_and_nested_records_on_different_stations_are_incompatible() {
+    for requires in ["", "\"archived-stations\""] {
+        let mut stations = STATIONS;
+        stations[0] = r#"[0,"M0",{"aliases":[]}]"#;
+        stations[1] = r#"[1,"M1",{"archived":[{"id":7,"name":"A"},{"id":8,"name":"B","into":7}]}]"#;
+        stations[2] = r#"[2,"M2"]"#;
+        for _ in 0..2 {
+            let text = earlier_file(requires, &stations, &LINES, &[]);
+            assert!(matches!(
+                decode(text.as_bytes(), &DecodeOptions::default()),
+                Err(DecodeError::BadValue { message, .. }) if message.contains("both aliases and archived")
+            ));
+            stations.swap(0, 1);
+        }
+    }
+}

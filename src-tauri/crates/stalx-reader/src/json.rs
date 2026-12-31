@@ -85,7 +85,6 @@ fn survey_of(
         },
         options.count_limits,
     )?;
-    crate::survey::check_credit_bytes(project, options.max_file_bytes)?;
     crate::survey::check_station_name_bytes(project, options.max_file_bytes)?;
     validate_datums(project.datums.iter().map(|d| {
         (
@@ -150,6 +149,7 @@ fn reader_limit(limit: stalx_v2::Limit) -> Limit {
         L::IgnoredWarnings => Limit::IgnoredWarnings,
         L::ImportHashes => Limit::ImportHashes,
         L::CreditPeople => Limit::CreditPeople,
+        L::CreditBytes => Limit::CreditBytes,
         L::Preserved => Limit::PreservedContent,
     }
 }

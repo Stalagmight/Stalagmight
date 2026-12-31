@@ -374,6 +374,7 @@ fn build_lines(
         built.assign_session_shot_ids();
         lines.push(built);
     }
+    report.credit_fields_truncated = credits.truncated_fields;
     report.lines = lines.len();
     report.shots = lines.iter().map(|l| l.shots.len()).sum();
     report.slots = slots.len();
