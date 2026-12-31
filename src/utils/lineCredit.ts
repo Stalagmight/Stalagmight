@@ -39,14 +39,32 @@ export function isCreditEmpty(credit: SurveyCredit | undefined | null): boolean 
  */
 export { dedupePeople, personKey, samePerson } from './people';
 
-/** Aggregate a run of shot credits; mirrors `LineCreditSummary::from_credits`. */
+/** Count shared allocations in encounter order to preserve each person's first spelling. */
+export function creditCounts(credits: Iterable<SurveyCredit | undefined>): Map<SurveyCredit, number> {
+  const counts = new Map<SurveyCredit, number>();
+  for (const value of credits) {
+    const credit = value ?? EMPTY_CREDIT;
+    counts.set(credit, (counts.get(credit) ?? 0) + 1);
+  }
+  return counts;
+}
+
+/** Aggregate a run of shot credits, mirroring `LineCreditSummary::from_credits`. */
 export function summarizeCredits(credits: Iterable<SurveyCredit>): LineCreditSummary {
+  return summarizeCreditCounts(creditCounts(credits)).summary;
+}
+
+export function summarizeCreditCounts(counts: ReadonlyMap<SurveyCredit, number>): {
+  summary: LineCreditSummary;
+  undated: number;
+} {
   const surveyors = new Map<string, CreditedPerson>();
   const explorers = new Map<string, CreditedPerson>();
   let dateMin: string | null = null;
   let dateMax: string | null = null;
   let shotCount = 0;
-  const tally = (acc: Map<string, CreditedPerson>, people: readonly Person[]): void => {
+  let undated = 0;
+  const tally = (acc: Map<string, CreditedPerson>, people: readonly Person[], shots: number): void => {
     const seenHere = new Set<string>();
     for (const person of people) {
       if (!isValidPerson(person)) continue;
@@ -54,26 +72,31 @@ export function summarizeCredits(credits: Iterable<SurveyCredit>): LineCreditSum
       if (seenHere.has(key)) continue;
       seenHere.add(key);
       const entry = acc.get(key);
-      if (entry) entry.shots += 1;
-      else acc.set(key, { person, shots: 1 });
+      if (entry) entry.shots += shots;
+      else acc.set(key, { person, shots });
     }
   };
-  for (const credit of credits) {
-    shotCount += 1;
-    tally(surveyors, credit.surveyors);
-    tally(explorers, credit.explorers);
+  for (const [credit, shots] of counts) {
+    shotCount += shots;
+    tally(surveyors, credit.surveyors, shots);
+    tally(explorers, credit.explorers, shots);
     // ISO `YYYY-MM-DD` dates order lexicographically.
     if (credit.date) {
       if (dateMin === null || credit.date < dateMin) dateMin = credit.date;
       if (dateMax === null || credit.date > dateMax) dateMax = credit.date;
+    } else {
+      undated += shots;
     }
   }
   return {
-    surveyors: [...surveyors.values()],
-    explorers: [...explorers.values()],
-    date_min: dateMin,
-    date_max: dateMax,
-    shot_count: shotCount,
+    summary: {
+      surveyors: [...surveyors.values()],
+      explorers: [...explorers.values()],
+      date_min: dateMin,
+      date_max: dateMax,
+      shot_count: shotCount,
+    },
+    undated,
   };
 }
 

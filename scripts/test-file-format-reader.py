@@ -40,6 +40,25 @@ class ReaderTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "name"):
                     self.read(self.path)
 
+    def test_credit_limit_combines_both_roles(self):
+        for inline in (False, True):
+            with self.subTest(inline=inline):
+                doc = json.loads(EXAMPLE)
+                team = {
+                    "surveyors": [{"name": f"S{i}"} for i in range(256)],
+                    "explorers": [{"name": f"E{i}"} for i in range(256)],
+                }
+                if inline:
+                    doc["lines"][0]["credit"] = team
+                else:
+                    doc["credits"][0] = team
+                self.path.write_text(json.dumps(doc), encoding="utf-8")
+                self.read(self.path)
+                team["explorers"].append({"name": "Extra"})
+                self.path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "512 people"):
+                    self.read(self.path)
+
     def test_credit_text_byte_limits(self):
         for field in ("name", "email"):
             for value, valid in (("é" * 256, True), ("é" * 256 + "x", False), (123, False)):

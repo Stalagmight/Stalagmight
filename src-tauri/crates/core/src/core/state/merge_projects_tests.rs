@@ -64,6 +64,49 @@ fn two_sources(dir: &Path) -> (PathBuf, PathBuf) {
     )
 }
 
+#[test]
+fn merge_refuses_more_than_50000_closures_before_writing_or_archiving() {
+    use crate::models::survey::{ClosureStrategy, LoopClosure};
+
+    let dir = TempDir::new().unwrap();
+    let source = |name: &str, count: u64| {
+        let mut p = Project::new(name, None);
+        let shots = (0..2)
+            .map(|i| shot(&format!("{name}-{i}"), 0.0, 2.0, 1.0))
+            .collect();
+        let line = p.add_line(meta(name), StartAt::New, shots).unwrap();
+        let a = at(&p, line, 0);
+        let b = at(&p, line, 2);
+        p.set_placement(a, 0.0, 0.0).unwrap();
+        p.closures = (1..=count)
+            .map(|id| LoopClosure {
+                id,
+                a,
+                b,
+                a_via: None,
+                b_via: None,
+                strategy: ClosureStrategy::Batch,
+                archived: None,
+            })
+            .collect();
+        p.counters.next_closure_id = count + 1;
+        write_v2(dir.path(), &format!("{name}.stalx"), &p)
+    };
+    let a = source("A", 25_000);
+    let b = source("B", 25_000);
+    let merged = merge_files(dir.path(), vec![a.clone(), b]);
+    assert_eq!(merged.closures.len(), 50_000);
+
+    let c = source("C", 25_001);
+    let originals = [&a, &c].map(|path| std::fs::read(path).unwrap());
+    let output = dir.path().join("too-many.stalx");
+    let result = merge(vec![a.clone(), c.clone()], &output, true);
+    assert!(!result.success);
+    assert!(result.error.unwrap().contains("50000 loop closures"));
+    assert!(!output.exists());
+    assert_eq!([&a, &c].map(|path| std::fs::read(path).unwrap()), originals);
+}
+
 // ===========================================================================
 // Ported: the 0.6.0 edge cases
 // ===========================================================================

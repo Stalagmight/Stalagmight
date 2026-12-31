@@ -876,13 +876,13 @@ impl Shot {
     }
 }
 
-impl Shot {
+impl ShotData {
     /// Pure split math for Split Shot at Distance: given a distance from the
     /// shot's start, validates the distance and returns the new "head" shot's
     /// data (to insert before this one) plus the [`ShotUpdates`] this
     /// ("tail") shot needs applied. No mutation happens here: this is the one
     /// place the split math and its error messages live.
-    pub(crate) fn compute_split(&self, distance: f64) -> Result<(ShotData, ShotUpdates), String> {
+    pub(crate) fn compute_split(self, distance: f64) -> Result<(ShotData, ShotUpdates), String> {
         let shot = self;
         if !distance.is_finite() {
             return Err("Distance must be finite".to_string());
@@ -923,7 +923,7 @@ impl Shot {
             marker_index: None,
             // Everything else travels, credit included: both pieces were
             // surveyed together, by the same people.
-            ..shot.to_shot_data()
+            ..shot
         };
         let tail_updates = ShotUpdates {
             length: Some(tail_length),

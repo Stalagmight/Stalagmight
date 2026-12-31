@@ -53,7 +53,7 @@ impl Project {
             .into_iter()
             .zip(ids)
             .enumerate()
-            .map(|(i, (d, id))| Shot::from_data(id, d, chain[n - 2 - i]))
+            .map(|(i, (d, id))| Shot::from_stored_data(id, d, chain[n - 2 - i]))
             .collect();
         Ok(())
     }

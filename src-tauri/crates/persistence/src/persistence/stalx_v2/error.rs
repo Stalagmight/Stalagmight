@@ -155,6 +155,8 @@ pub enum EncodeError {
     Invalid { violations: Vec<Violation> },
     /// The encoded survey would exceed a decoder limit.
     TooComplex { limit: Limit, max: usize },
+    /// Optional data the reader would discard in full at this count.
+    MetadataLimit { what: &'static str, max: usize },
     /// A number has no JSON form.
     NonFinite { at: String, value: f64 },
     /// An integer is above [`super::MAX_INTEGER`].
@@ -188,6 +190,9 @@ impl fmt::Display for EncodeError {
             }
             Self::TooComplex { limit, max } => {
                 write!(f, "the project exceeds the limit of {max} {limit}")
+            }
+            Self::MetadataLimit { what, max } => {
+                write!(f, "the project exceeds the limit of {max} {what}")
             }
             Self::NonFinite { at, value } => {
                 write!(f, "{at} is {value}, which a .stalx file cannot hold")

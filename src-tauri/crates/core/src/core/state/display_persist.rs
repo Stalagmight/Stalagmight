@@ -20,7 +20,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::display_store::{DisplayKeys, DisplayStore};
+use super::display_store::{DisplayKeys, DisplayStore, DisplayWrite};
 use super::open_file::FileState;
 
 /// Coalescing window after a display setting change before flushing to disk.
@@ -249,33 +249,43 @@ impl DisplayPersistHandle {
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
         same_open_id: bool,
-    ) -> (Option<BTreeMap<String, String>>, bool) {
+    ) -> (Option<BTreeMap<String, String>>, DisplayWrite) {
         let _io = self
             .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !same_open_id {
             if let Some(existing) = self.store.load_primary(keys) {
-                return (Some(existing), true);
+                return (Some(existing), DisplayWrite::Persisted);
             }
         }
-        let persisted = (display.is_empty() && !self.store.has_path_fallback(keys))
-            || match self.store.save_primary(keys, display) {
-                Ok(written) => written,
-                Err(error) => {
-                    tracing::warn!(%error, "Could not preserve display settings across SpeleoDB download");
-                    false
-                }
-            };
-        (None, persisted)
+        if display.is_empty() && !self.store.has_path_fallback(keys) {
+            return (None, DisplayWrite::Persisted);
+        }
+        let written = self.store.save_primary(keys, display).unwrap_or_else(|error| {
+            tracing::warn!(%error, "Could not preserve display settings across SpeleoDB download");
+            DisplayWrite::Unavailable
+        });
+        (None, written)
     }
 
-    pub(super) fn retire_cache_path(&self, keys: &DisplayKeys) {
+    pub(super) fn finish_cache_display(
+        &self,
+        keys: &DisplayKeys,
+        written: &DisplayWrite,
+        installed: bool,
+    ) {
         let _io = self
             .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.store.retire_path(keys);
+        if installed {
+            if written.persisted() {
+                self.store.retire_path(keys);
+            }
+        } else if let DisplayWrite::Created(fingerprint) = written {
+            self.store.rollback_created_id(keys, fingerprint);
+        }
     }
 
     /// Schedule a coalesced background flush of pending display settings.

@@ -6,6 +6,20 @@ use super::test_helpers::{generate, MEDIUM, SMALL};
 use super::{encode, probe_bytes, probe_path, sniff, Format, Mode};
 
 #[test]
+fn the_probe_rejects_empty_or_overlong_project_ids() {
+    let probe = |id: &str| {
+        let header = format!(
+            r#"{{"format":"stalx","version":2,"project":{{"name":"Cave","id":"{id}"}},"end":true}}"#
+        );
+        probe_bytes(header.as_bytes()).project
+    };
+    assert!(probe("").is_none());
+    assert!(probe(&"é".repeat(129)).is_none());
+    let valid = "é".repeat(128);
+    assert_eq!(probe(&valid).unwrap().id, Some(valid));
+}
+
+#[test]
 fn every_prefix_probes_consistently() {
     for seed in [1, 2, 3] {
         let (p, extras) = generate(seed, SMALL);

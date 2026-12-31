@@ -375,6 +375,16 @@ impl Shot {
         }
     }
 
+    /// Rebuild a measurement from the survey. Its validated credit may
+    /// contain an explicit empty team or text beyond the new input limits.
+    pub(super) fn from_stored_data(id: ShotId, mut data: ShotData, to: StationId) -> Self {
+        let credit = data.credit.take();
+        Self {
+            credit,
+            ..Self::from_data(id, data, to)
+        }
+    }
+
     /// The measurement record of this shot, uuid included.
     pub fn to_shot_data(&self) -> ShotData {
         ShotData {
@@ -394,7 +404,7 @@ impl Shot {
             kind: self.kind,
             marker_index: self.marker_index,
             temperature: self.temperature,
-            credit: self.credit.clone().filter(|credit| !credit.is_empty()),
+            credit: self.credit.clone(),
         }
     }
 

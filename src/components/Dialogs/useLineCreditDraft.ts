@@ -69,7 +69,10 @@ export function useLineCreditDraft(line: Pick<Line, 'shots'> | undefined): LineC
   const credits = useMemo(() => (line?.shots ?? []).map(shotCredit), [line]);
   const original = useMemo(() => aggregateCredits(credits), [credits]);
   const edit = useMemo(() => toCreditEdit(pending), [pending]);
-  const { aggregate, changed, overLimit } = useMemo(() => previewCreditEdit(credits, edit), [credits, edit]);
+  const { aggregate, changed, overLimit } = useMemo(
+    () => isEditEmpty(edit) ? { aggregate: original, changed: false, overLimit: false } : previewCreditEdit(credits, edit),
+    [credits, edit, original],
+  );
 
   // A pill just added sits at the end, beside the input it was typed in, for
   // as long as the dialog is open (the hook's memory lives with it).

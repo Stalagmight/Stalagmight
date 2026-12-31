@@ -182,13 +182,9 @@ impl PreparedDownload {
         self
     }
 
-    /// The bytes the cache file gets. When the bytes are known to be the link's
-    /// BASE revision ([`Self::holding_revision`]), the digest of the survey they
-    /// hold is recorded as BASE's (`local.speleodb.base_survey`, S2). A Restore
-    /// of an older revision holds another revision than its BASE (the server tip
-    /// it rides on) and records none, whatever its dirty bit says: a digest
-    /// there would let the first save clear the Restore's mark, and Done would
-    /// then hand the lock back with the Restore never uploaded.
+    /// Record `local.speleodb.base_survey` only for bytes known to match the
+    /// base revision. A restored older revision must stay marked for upload
+    /// even after its first save.
     pub(super) fn cache_bytes(&mut self) -> Result<Vec<u8>, SpeleoDbError> {
         let failed = |e: EncodeError| {
             SpeleoDbError::Io(format!("could not write the downloaded project: {e}"))
@@ -473,12 +469,7 @@ impl AppState {
         }
     }
 
-    /// Install a prepared download at `dest` without opening it (the pull: the
-    /// frontend opens the cache path afterwards). Network and validation happen
-    /// before this commit. A newer open or login invalidates the download
-    /// (`generation`); a pending native reader excludes replacement too. When
-    /// `dest` is the open project it is closed, under the same `project`
-    /// acquisition as the write, so nothing can land between the two.
+    #[cfg(test)]
     pub(super) fn replace_cache_for_session(
         &self,
         prepared: PreparedDownload,
@@ -490,9 +481,9 @@ impl AppState {
         self.replace_cache_as_agreed(prepared, dest, project_id, policy, generation, None)
     }
 
-    /// [`Self::replace_cache_for_session`] for a discard, refused when the copy, or
-    /// the project open from it, is no longer what the user `agreed` to lose: it was
-    /// saved or edited again while SpeleoDB was answering.
+    /// Install a prepared download without opening it. Check the session and
+    /// any discard consent again under the project lock so a newer save or
+    /// edit cannot be lost while SpeleoDB is answering.
     pub(super) fn replace_cache_as_agreed(
         &self,
         mut prepared: PreparedDownload,
@@ -577,15 +568,11 @@ impl AppState {
             && project
                 .as_ref()
                 .is_some_and(|p| p.id == prepared.project.id);
-        let (existing, persisted) =
+        let (existing, written) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
-        let installed = self.install_prepared(
-            &mut prepared,
-            dest,
-            &incoming_keys,
-            (!persisted).then_some(&display),
-        )?;
+        let installed =
+            self.install_prepared(&mut prepared, dest, &incoming_keys, &display, &written)?;
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).
@@ -712,9 +699,15 @@ mod tests {
         assert_eq!(std::fs::read(&dest).expect("unchanged"), before);
         assert_eq!(state.display_store.load(&path_only).as_ref(), Some(&view));
 
+        let id_only = DisplayKeys::for_project(incoming.id.as_deref(), None);
+        assert_eq!(state.display_store.load(&id_only), None);
+        let view = BTreeMap::from([("gridSpacing".into(), "50".into())]);
+        state
+            .display_store
+            .save(&path_only, &view)
+            .expect("update view");
         std::fs::remove_dir_all(temp_path(&dest)).expect("unblock the temp");
         install().expect("retry");
-        let id_only = DisplayKeys::for_project(incoming.id.as_deref(), None);
         assert_eq!(state.display_store.load(&id_only), Some(view));
         assert_eq!(state.display_store.load(&path_only), None);
     }

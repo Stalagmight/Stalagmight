@@ -11,7 +11,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::{LineId, MAX_LINE_ID};
+use crate::{LineId, MAX_LINE_ID, MAX_PEOPLE_PER_CREDIT};
 
 use super::super::{MAX_SHOTS_PER_LINE, MAX_SHOT_UUID_CHARS};
 use super::lines::LineChange;
@@ -71,6 +71,19 @@ pub(crate) fn check(cs: &Changeset) -> Result<(), String> {
             {
                 return Err("a counter is out of its id space".to_string());
             }
+        }
+    }
+    for credit in &cs.credits {
+        if credit.people_count() > MAX_PEOPLE_PER_CREDIT {
+            return Err("a credit has too many people".to_string());
+        }
+        if credit
+            .surveyors
+            .iter()
+            .chain(&credit.explorers)
+            .any(|person| !person.fits_credit_limits())
+        {
+            return Err("a credit name or email is too long".to_string());
         }
     }
     stations(&cs.stations)?;
@@ -308,7 +321,9 @@ fn cols_rules(id: LineId, cols: &Cols, len: u32, credits: usize) -> Result<(), S
 fn value_ok(field: ShotField, value: &super::Val, credits: usize) -> bool {
     field.accepts(value)
         && match (field, value) {
-            (ShotField::Credit, super::Val::Int(i)) => (*i as usize) < credits,
+            (ShotField::Credit, super::Val::Int(i)) => {
+                usize::try_from(*i).is_ok_and(|idx| idx < credits)
+            }
             (ShotField::To, super::Val::Int(v)) => *v < ID_SPACE,
             _ => true,
         }

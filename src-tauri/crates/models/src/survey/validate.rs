@@ -295,8 +295,7 @@ pub enum Violation {
         station: StationId,
         archived: StationId,
     },
-    /// A6: an archived record's owner (`into`) appears before it in the list,
-    /// breaking oldest-first order.
+    /// The list must be oldest first, so an archived record must precede its owner.
     ArchivedOwnerOutOfOrder {
         station: StationId,
         archived: StationId,

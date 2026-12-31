@@ -817,8 +817,10 @@ lines with resolved credits, a `shown(station_id)` lookup and a list of
 read-only reasons. Unknown features, Tier 1 keys or enum values mean
 **display only, do not rewrite**. The example treats legacy `aliases` as
 unknown content and leaves migration to Stalagmight. It checks framing and
-the rows it uses. It does not implement full graph validation (section 6),
-resource limits (section 11) or a writer.
+the rows it uses and omits full graph validation (section 6) and writing.
+Use the example only with small, trusted inputs. It reads the whole file
+into memory and omits the streaming and file-size limits that protect
+`stalx_v2` and `stalx-reader` against resource exhaustion (section 11).
 
 ```python
 import json
@@ -1005,8 +1007,12 @@ def read_stalx(path):
 
     def credit_object(obj):
         record(obj, "surveyors explorers date")
-        for role in ("surveyors", "explorers"):
-            for person in rows(obj, role):
+        surveyors = rows(obj, "surveyors")
+        explorers = rows(obj, "explorers")
+        if len(surveyors) + len(explorers) > 512:
+            raise ValueError("more than 512 people in one credit")
+        for role in (surveyors, explorers):
+            for person in role:
                 record(person, "name email")
                 for field in ("name", "email"):
                     if field == "email" and field not in person:

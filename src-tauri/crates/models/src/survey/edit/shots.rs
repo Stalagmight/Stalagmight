@@ -22,8 +22,8 @@
 //!   or both sides are held by a placement datum (today's `shift_blocked`).
 //! - **Split at distance** turns one shot into two collinear ones: a new head
 //!   (fresh id and uuid) and the old shot as the tail (its id, uuid, comment
-//!   and marker), with a new station between them (Mid rule), using today's
-//!   split math (`Project::compute_split`, `MIN_SPLIT_CHILD_LENGTH_M`).
+//!   and marker). `ShotData::compute_split` places a station between them
+//!   and enforces `MIN_SPLIT_CHILD_LENGTH_M` on both pieces.
 //!
 //! Geometry edits declare `EditContext::geometry(line)`: a datum-held piece
 //! stays on its datum, a free one keeps the line's first station still
@@ -176,7 +176,12 @@ pub(super) fn stored_credit(credit: SurveyCredit) -> Option<Arc<SurveyCredit>> {
 /// (`crate::Shot::apply_updates`), so every field's rule (an empty comment
 /// clears it, `null` pitch clears it) is today's exactly.
 pub(super) fn apply_shot_updates(shot: &mut Shot, updates: &ShotUpdates) {
-    let mut legacy = crate::Shot::with_uuid(shot.id, shot.to_shot_data(), None);
+    // Measurement updates never touch the stored credit.
+    let data = ShotData {
+        credit: None,
+        ..shot.to_shot_data()
+    };
+    let mut legacy = crate::Shot::with_uuid(shot.id, data, None);
     legacy.apply_updates(updates);
     shot.azimuth_in = legacy.azimuth_in;
     shot.azimuth_out = legacy.azimuth_out;
@@ -740,9 +745,10 @@ impl Project {
             )));
         }
         let parent = l.shots.get(index).ok_or_else(EditError::shot_gone)?;
-        let legacy = crate::Shot::with_uuid(parent.id, parent.to_shot_data(), None);
-        let (mut head_data, tail_updates) =
-            legacy.compute_split(distance).map_err(EditError::Refused)?;
+        let (mut head_data, tail_updates) = parent
+            .to_shot_data()
+            .compute_split(distance)
+            .map_err(EditError::Refused)?;
         if let Some(refusal) = self.shot_insert_refusal(line) {
             return Err(EditError::Refused(refusal));
         }
@@ -759,8 +765,10 @@ impl Project {
         };
         apply_shot_updates(&mut l.shots[index], &tail_updates);
         let id = l.mint_shot_id();
-        l.shots
-            .insert(index, Shot::from_data(id, head_data.clone(), station));
+        l.shots.insert(
+            index,
+            Shot::from_stored_data(id, head_data.clone(), station),
+        );
         self.name_created_station(line, index + 1);
         Ok(SplitShot {
             head: id,

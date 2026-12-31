@@ -26,7 +26,7 @@ import { Panel } from '../common/Panel';
 import { lazyShotCredits } from '../../utils/projectPeople';
 import { detailShot } from './detailShots';
 import { EMPTY_CREDIT, shotCredit } from '../../utils/lineCredit';
-import { applyCreditEdit, aggregateCredits, type CreditRole } from '../../utils/creditEdit';
+import { aggregateCredits, removalIdentity, type CreditRole } from '../../utils/creditEdit';
 import type { CreditEdit, CreditTargets, Project, Line, Shot, SurveyCredit } from '../../types/ipc.generated';
 import type { PersonLike } from '../../utils/people';
 import { formatNumber } from '../../i18n/format';
@@ -58,10 +58,7 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
   const [overlay, setOverlay] = useState<{ on: readonly SurveyCredit[]; edits: CreditEdit[] } | null>(null);
   const edits = overlay && overlay.on === credits ? overlay.edits : NO_EDITS;
 
-  const aggregate = useMemo(
-    () => aggregateCredits(edits.length === 0 ? credits : credits.map((c) => edits.reduce(applyCreditEdit, c))),
-    [credits, edits],
-  );
+  const aggregate = useMemo(() => aggregateCredits(credits, edits), [credits, edits]);
 
   const send = (edit: CreditEdit) => {
     if (editingBlocked) return;
@@ -72,7 +69,7 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
     });
   };
   const add = (role: CreditRole, person: PersonLike) => send({ [`add_${role}`]: [toPerson(person)] });
-  const remove = (role: CreditRole, person: PersonLike) => send({ [`remove_${role}`]: [toPerson(person)] });
+  const remove = (role: CreditRole, person: PersonLike) => send({ [`remove_${role}`]: [removalIdentity(person)] });
 
   // Pills keep their places while this selection is shown; a person just
   // added goes at the end, beside the input, even after the refresh re-sorts

@@ -218,6 +218,28 @@ fn shape_error(ops: &str) -> String {
 }
 
 #[test]
+fn every_credit_entry_must_fit_the_storage_limits() {
+    use serde_json::json;
+
+    let role = vec![json!({"name": "Diver"}); 256];
+    let mut ops = json!({"credits": [{}, {"surveyors": role, "explorers": role}]});
+    assert!(decode_entry(&wrap(&ops.to_string()), &EntryLimits::default()).is_ok());
+    ops["credits"][1]["surveyors"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "Extra"}));
+    assert!(shape_error(&ops.to_string()).contains("too many people"));
+
+    for person in [
+        json!({"name": "x".repeat(513)}),
+        json!({"name": "Diver", "email": "x".repeat(513)}),
+    ] {
+        let ops = json!({"credits": [{}, {"explorers": [person]}]});
+        assert!(shape_error(&ops.to_string()).contains("too long"));
+    }
+}
+
+#[test]
 fn a_structurally_broken_changeset_is_refused_by_the_shape_rules() {
     let side = |n: u32, segs: &str| format!("{{\"n\":{n},\"h\":1,\"s\":[{segs}]}}");
     let line = |id: u32, before: &str, after: &str| {
@@ -290,6 +312,16 @@ fn a_structurally_broken_changeset_is_refused_by_the_shape_rules() {
         ));
         assert!(why.contains("value"), "{edits}: {why}");
     }
+    // A wide index must not wrap to the valid entry at zero on 32-bit hosts.
+    let why = shape_error(&format!(
+        r#"{{"credits":[{{}}],"lines":[{}]}}"#,
+        line(
+            1,
+            &side(1, "[1,0,1,0,null]"),
+            &side(1, r#"[1,0,1,0,null,{"cr":[[0,[4294967296]]]}]"#)
+        )
+    ));
+    assert!(why.contains("value"), "{why}");
     // Out-of-range ids and counters.
     let why = shape_error(&format!(
         "{{\"lines\":[{}]}}",

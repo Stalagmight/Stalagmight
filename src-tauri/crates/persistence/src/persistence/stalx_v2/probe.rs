@@ -27,6 +27,7 @@ use super::summary::Summary;
 use super::tokens;
 use super::types::{CountLimits, LocalState, SpeleoDbLink};
 use super::write::parse_time;
+use crate::models::survey::MAX_SHOT_UUID_CHARS;
 
 /// Maximum length in bytes of a single feature slug in `requires` (H4).
 pub(super) const MAX_FEATURE_NAME_BYTES: usize = 256;
@@ -346,7 +347,13 @@ fn project_info(text: &str) -> Option<ProjectInfo> {
     for (key, value) in members(text, MAX_SMALL_MEMBERS).ok()? {
         let raw = value.get();
         match key.as_ref() {
-            "id" => info.id = serde_json::from_str(raw).ok(),
+            "id" => {
+                let id: String = serde_json::from_str(raw).ok()?;
+                if id.is_empty() || id.chars().count() > MAX_SHOT_UUID_CHARS {
+                    return None;
+                }
+                info.id = Some(id);
+            }
             "name" => {
                 info.name = serde_json::from_str(raw).ok()?;
                 named = true;

@@ -13,6 +13,7 @@ import {
   previewCreditEdit,
   toCreditEdit,
 } from '../creditEdit';
+import { summarizeCredits } from '../lineCredit';
 import type { SurveyCredit } from '../../types/ipc.generated';
 
 const credit = (surveyors: string[], explorers: string[] = [], date: string | null = null): SurveyCredit => ({
@@ -113,6 +114,43 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
 });
 
 describe('aggregateCredits', () => {
+  it('reads a shared team once per operation across 50,000 shots', () => {
+    const team = Array.from({ length: 512 }, (_, i) => ({ name: `P${i}` }));
+    let reads = 0;
+    const shared: SurveyCredit = {
+      get surveyors() {
+        if (++reads > 4) throw new Error('shared team scanned again');
+        return team;
+      },
+      explorers: [],
+      date: null,
+    };
+    const total = 50_000;
+    const shots = Array<SurveyCredit>(total).fill(shared);
+    const aggregate = {
+      surveyors: team.map((person) => ({ person, count: total, total })),
+      explorers: [],
+      date: { kind: 'uniform', date: null },
+      total,
+    };
+    expect(aggregateCredits(shots)).toEqual(aggregate);
+    expect(summarizeCredits(shots)).toEqual({
+      surveyors: team.map((person) => ({ person, shots: total })),
+      explorers: [],
+      date_min: null,
+      date_max: null,
+      shot_count: total,
+    });
+    const date = '2026-03-02';
+    expect(previewCreditEdit(shots, { set_date: date })).toEqual({
+      aggregate: { ...aggregate, date: { kind: 'uniform', date } },
+      changed: true,
+      overLimit: false,
+    });
+    expect(aggregateCredits(shots, [{ set_date: date }, { set_date: null }])).toEqual(aggregate);
+    expect(reads).toBe(4);
+  });
+
   it('counts each person once per shot, in first-appearance order', () => {
     const agg = aggregateCredits([credit(['Ann', 'ann']), credit(['Bo', 'Ann']), credit([], ['Ann'])]);
     expect(agg.total).toBe(3);
@@ -140,6 +178,14 @@ describe('aggregateCredits', () => {
 });
 
 describe('pending edits', () => {
+  it('removes a stored name without targeting the person at its input limit prefix', () => {
+    const prefix = 'x'.repeat(256);
+    const longer = { name: prefix + 'y' };
+    const edit = toCreditEdit(pendRemove(NO_PENDING, 'surveyors', longer));
+    expect(edit.remove_surveyors).toEqual([longer]);
+    expect(applyCreditEdit(credit([prefix, longer.name]), edit)).toEqual(credit([prefix]));
+  });
+
   it('add and remove cancel each other out per role and become one edit', () => {
     let p = pendAdd(NO_PENDING, 'surveyors', { name: 'Ann' });
     p = pendAdd(p, 'explorers', { name: 'Bo' });

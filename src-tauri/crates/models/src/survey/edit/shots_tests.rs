@@ -27,6 +27,47 @@ fn east3() -> (Project, u32) {
 }
 
 #[test]
+fn reverse_and_split_keep_validated_credits_verbatim() {
+    let (mut p, l) = east3();
+    let team = Arc::new(SurveyCredit {
+        surveyors: (0..201)
+            .map(|i| crate::Person {
+                name: format!("Diver {i} "),
+                email: None,
+            })
+            .collect(),
+        ..Default::default()
+    });
+    let empty = Arc::new(SurveyCredit::default());
+    let shots = &mut p.line_mut(l).unwrap().shots;
+    shots[0].credit = Some(Arc::clone(&team));
+    shots[1].credit = Some(Arc::clone(&empty));
+    let ids = [shots[0].id, shots[1].id];
+    assert_valid(&p);
+    let check = |p: &Project, index: usize, expected: &Arc<SurveyCredit>| {
+        let credit = p.line(l).unwrap().shots[index].credit.as_ref().unwrap();
+        assert!(Arc::ptr_eq(credit, expected));
+    };
+    ok(p.reverse_line(l, true));
+    check(&p, 2, &team);
+    check(&p, 1, &empty);
+    ok(p.reverse_line(l, true));
+    check(&p, 0, &team);
+    check(&p, 1, &empty);
+    for (i, expected) in [&team, &empty].into_iter().enumerate() {
+        let split = ok(p.split_shot_at_distance(l, ids[i], 4.0, None));
+        assert!(Arc::ptr_eq(
+            split.head_data.credit.as_ref().unwrap(),
+            expected
+        ));
+        check(&p, i * 2, expected);
+        check(&p, i * 2 + 1, expected);
+    }
+    assert!(p.line(l).unwrap().shots[4].credit.is_none());
+    assert_valid(&p);
+}
+
+#[test]
 fn append_names_by_the_end_rule_and_keeps_the_uuid_and_ids() {
     let (mut p, l) = east3();
     let before = p.raw_positions();

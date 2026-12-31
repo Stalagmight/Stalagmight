@@ -1050,6 +1050,43 @@ fn the_combined_credit_limit_refuses_the_whole_selection_before_commit() {
 }
 
 #[test]
+fn converging_line_edits_share_the_result_with_an_already_matching_shot() {
+    let state = state_with_project();
+    let shots = (1..=28)
+        .map(|i| ShotData {
+            credit: Some(Arc::new(credit(&[], &[], day(i)))),
+            ..shot(1.0)
+        })
+        .collect();
+    let line_id = create_line(&state, None, shots);
+    for edit in [
+        CreditEdit {
+            set_date: Some(day(8)),
+            ..Default::default()
+        },
+        CreditEdit {
+            add_surveyors: Some((0..200).map(|i| person(&format!("Diver {i}"))).collect()),
+            ..Default::default()
+        },
+    ] {
+        let expected = if edit.add_surveyors.is_some() { 200 } else { 0 };
+        let result = state.execute(Command::EditShotCredit {
+            targets: CreditTargets::Line { line_id },
+            edit,
+        });
+        assert!(result.success, "{:?}", result.error);
+        let p = project(&state);
+        let shots = &p.line(line_id).unwrap().shots;
+        let shared = shots[0].credit.as_ref().unwrap();
+        assert_eq!(shared.date, day(8));
+        assert_eq!(shared.surveyors.len(), expected);
+        assert!(shots
+            .iter()
+            .all(|s| Arc::ptr_eq(s.credit.as_ref().unwrap(), shared)));
+    }
+}
+
+#[test]
 fn alternating_large_teams_share_each_date_edit_result() {
     use crate::models::survey::{LineMeta, StartAt};
 

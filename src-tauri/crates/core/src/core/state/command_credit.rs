@@ -5,7 +5,7 @@
 //! settle. The undo record is the pipeline's generic changeset, which interns
 //! each distinct credit once and keys every shot by its uuid.
 
-use std::collections::{hash_map::Entry, HashMap};
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 use std::sync::Arc;
 
 use super::commands::{Applied, Record};
@@ -42,7 +42,7 @@ fn resolve_targets(
             // Each line's positions by shot id, built once per line named: a
             // selection of a thousand shots must not search its line per shot.
             let mut positions: HashMap<LineId, HashMap<ShotId, usize>> = HashMap::new();
-            let mut seen = std::collections::HashSet::with_capacity(shots.len());
+            let mut seen = HashSet::with_capacity(shots.len());
             let mut out = Vec::with_capacity(shots.len());
             for &(line_id, shot_id) in shots {
                 let line = project.line(line_id).ok_or_else(|| LINE_GONE.to_string())?;
@@ -74,6 +74,32 @@ enum Outcome {
     Store(Option<Arc<SurveyCredit>>),
 }
 
+/// Distinct teams can converge, including on a value one shot already holds.
+/// Share that value before a later edit expands it with more people.
+fn intern_outcome(
+    interned: &mut HashSet<Arc<SurveyCredit>>,
+    before: Option<&Arc<SurveyCredit>>,
+    after: SurveyCredit,
+) -> Outcome {
+    let Some(after) = after.stored() else {
+        return if before.is_none_or(|team| team.is_empty()) {
+            Outcome::Unchanged
+        } else {
+            Outcome::Store(None)
+        };
+    };
+    if let Some(shared) = interned.get(&after) {
+        return Outcome::Store(Some(Arc::clone(shared)));
+    }
+    if let Some(original) = before.filter(|team| team.as_ref() == &after) {
+        interned.insert(Arc::clone(original));
+        return Outcome::Unchanged;
+    }
+    let shared = Arc::new(after);
+    interned.insert(Arc::clone(&shared));
+    Outcome::Store(Some(shared))
+}
+
 /// Compute each shared team's result once. Check every team before changing
 /// any shots, so a refusal leaves the whole selection untouched.
 fn edit_credits(
@@ -98,6 +124,7 @@ fn edit_credits(
         .collect();
     let empty = SurveyCredit::default();
     let mut memo: HashMap<Option<*const SurveyCredit>, Outcome> = HashMap::new();
+    let mut interned = HashSet::new();
     let mut changes = Vec::new();
     for &(line_id, index) in targets {
         let Some(&at) = positions.get(&line_id) else {
@@ -111,11 +138,7 @@ fn edit_credits(
             Entry::Vacant(entry) => {
                 let before = shot.credit.as_deref().unwrap_or(&empty);
                 let after = edit.apply(before)?;
-                entry.insert(if after == *before {
-                    Outcome::Unchanged
-                } else {
-                    Outcome::Store(after.stored().map(Arc::new))
-                })
+                entry.insert(intern_outcome(&mut interned, shot.credit.as_ref(), after))
             }
         };
         if let Outcome::Store(stored) = outcome {

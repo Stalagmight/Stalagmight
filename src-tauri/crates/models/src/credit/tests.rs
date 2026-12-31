@@ -550,6 +550,22 @@ fn credit_round_trips_and_tolerates_missing_keys() {
 }
 
 #[test]
+fn removal_uses_the_full_stored_name() {
+    let prefix = "x".repeat(256);
+    let shorter = person(&prefix, None);
+    let longer = person(&format!("{prefix}y"), None);
+    let before = SurveyCredit {
+        surveyors: vec![shorter.clone(), longer.clone()],
+        ..Default::default()
+    };
+    let edit = CreditEdit {
+        remove_surveyors: Some(vec![longer]),
+        ..Default::default()
+    };
+    assert_eq!(edit.apply(&before).unwrap().surveyors, [shorter]);
+}
+
+#[test]
 fn credit_edit_sets_then_removes_then_adds() {
     let before = SurveyCredit {
         surveyors: vec![person("A", None), person("B", None)],

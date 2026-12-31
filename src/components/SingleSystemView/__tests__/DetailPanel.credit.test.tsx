@@ -116,6 +116,20 @@ describe('Detail panel survey credit - one shot', () => {
     );
   });
 
+  it('sends the stored spelling when removing a person whose label is normalized', () => {
+    const data = project();
+    const stored = { name: 'Jose\u0301  Diver ', email: ' diver@example.org ' };
+    data.lines[0]!.shots[1]!.credit = { surveyors: [stored], explorers: [], date: null };
+    useProjectStore.setState({ project: data });
+    render(<DetailPanel />);
+    fireEvent.click(tid('detail-credit-surveyors-pill-0-remove'));
+    expect(editShotCredit).toHaveBeenCalledWith(
+      { type: 'shots', shots: [[1, 102]] },
+      { remove_surveyors: [stored] },
+    );
+    expect(qid('detail-credit-surveyors-pill-0')).toBeNull();
+  });
+
   // A date input reports a value whenever its typed segments form a valid
   // date, so typing 2026-04-11 over 2026-03-02 passes through 2026-04-01.
   // Only the final date may become an undo step.

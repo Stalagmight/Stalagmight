@@ -18,7 +18,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use super::display_store::DisplayKeys;
+use super::display_store::{DisplayKeys, DisplayWrite};
 use super::speleodb_cache_install::PreparedDownload;
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
@@ -60,17 +60,18 @@ impl AppState {
         prepared: &mut PreparedDownload,
         dest: &Path,
         keys: &DisplayKeys,
-        display_fallback: Option<&BTreeMap<String, String>>,
+        display: &BTreeMap<String, String>,
+        written: &DisplayWrite,
     ) -> Result<Fingerprint, SpeleoDbError> {
-        if let Some(display) = display_fallback {
+        if !written.persisted() {
             prepared.extras.local.display.clone_from(display);
             prepared.extras.local.keep_legacy_display = true;
         }
-        let bytes = prepared.cache_bytes()?;
-        let installed = install_cache_bytes(dest, &bytes)?;
-        if display_fallback.is_none() {
-            self.display_persist.retire_cache_path(keys);
-        }
-        Ok(installed)
+        let installed = prepared
+            .cache_bytes()
+            .and_then(|bytes| install_cache_bytes(dest, &bytes));
+        self.display_persist
+            .finish_cache_display(keys, written, installed.is_ok());
+        installed
     }
 }

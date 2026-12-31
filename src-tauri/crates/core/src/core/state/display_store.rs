@@ -15,7 +15,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::persistence::stalx_v2::{
-    read_capped, write_atomic, Fingerprint, Guard, LocalState, MAX_DISPLAY_FILE_BYTES,
+    write_atomic, Fingerprint, Guard, LocalState, MAX_DISPLAY_FILE_BYTES,
 };
 
 /// Current payload version written to per-project display-settings files.
@@ -78,8 +78,22 @@ struct StoredFileOut<'a> {
 
 #[derive(Deserialize)]
 struct StoredFileIn {
+    v: Option<u32>,
     #[serde(default)]
     display: BTreeMap<String, serde_json::Value>,
+}
+
+/// A failed cache install may undo only a file it created itself.
+pub(super) enum DisplayWrite {
+    Unavailable,
+    Persisted,
+    Created(Fingerprint),
+}
+
+impl DisplayWrite {
+    pub(super) fn persisted(&self) -> bool {
+        !matches!(self, Self::Unavailable)
+    }
 }
 
 impl DisplayStore {
@@ -213,7 +227,7 @@ impl DisplayStore {
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
     ) -> Result<bool, String> {
-        let written = self.save_primary(keys, display)?;
+        let written = self.save_primary(keys, display)?.persisted();
         if written {
             self.retire_path(keys);
         }
@@ -225,16 +239,16 @@ impl DisplayStore {
         &self,
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
-    ) -> Result<bool, String> {
+    ) -> Result<DisplayWrite, String> {
         let Some(primary) = keys.primary() else {
-            return Ok(false);
+            return Ok(DisplayWrite::Unavailable);
         };
         let Some(dir) = self.resolve_dir() else {
             tracing::debug!(
                 key = primary,
                 "Display-settings directory unavailable, keeping view toggles in memory only"
             );
-            return Ok(false);
+            return Ok(DisplayWrite::Unavailable);
         };
         #[cfg(test)]
         if let Some(gate) = self
@@ -246,45 +260,56 @@ impl DisplayStore {
             gate.wait();
             gate.wait();
         }
-        Self::write_key(&dir, primary, display)?;
-        Ok(true)
+        Self::write_key(&dir, primary, display)
     }
 
     /// Retire the path fallback only once the project and its id entry are durable.
     pub(super) fn retire_path(&self, keys: &DisplayKeys) {
         if let (Some(_), Some(key)) = (&keys.by_id, &keys.by_path) {
             if let Some(dir) = self.resolve_dir() {
-                let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
+                let path = dir.join(format!("{key}.json"));
+                if matches!(Self::read_supported(&path), Ok(Some(_))) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
+    }
+
+    pub(super) fn rollback_created_id(&self, keys: &DisplayKeys, written: &Fingerprint) {
+        let (Some(key), Some(dir)) = (&keys.by_id, self.resolve_dir()) else {
+            return;
+        };
+        let path = dir.join(format!("{key}.json"));
+        // A later toggle can have replaced the seed while the cache was written.
+        if Fingerprint::matches_path(&path, written).unwrap_or(false) {
+            if let Err(error) = std::fs::remove_file(&path) {
+                tracing::warn!(?path, %error, "Could not remove uncommitted display settings");
+            }
+        }
+    }
+
+    fn read_supported(path: &Path) -> Result<Option<(StoredFileIn, Fingerprint)>, String> {
+        let (bytes, fingerprint) = match Fingerprint::read(path, MAX_DISPLAY_FILE_BYTES) {
+            Ok(found) => found,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("could not read display settings: {err}")),
+        };
+        let parsed: StoredFileIn = serde_json::from_slice(&bytes)
+            .map_err(|err| format!("invalid display settings: {err}"))?;
+        if parsed.v != Some(STORE_VERSION) {
+            return Err("unsupported display settings version".to_string());
+        }
+        Ok(Some((parsed, fingerprint)))
     }
 
     fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {
         let dir = self.resolve_dir()?;
         let path = dir.join(format!("{key}.json"));
-        let bytes = match read_capped(&path, MAX_DISPLAY_FILE_BYTES) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
-            Err(err) => {
-                tracing::warn!(
-                    path = ?path,
-                    error = %err,
-                    "Ignoring unreadable display-settings file"
-                );
-                return None;
-            }
-        };
-        let parsed: StoredFileIn = match serde_json::from_slice(&bytes) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                tracing::warn!(
-                    path = ?path,
-                    error = %err,
-                    "Ignoring malformed display-settings file"
-                );
-                return None;
-            }
-        };
+        let (parsed, _) = Self::read_supported(&path)
+            .inspect_err(
+                |error| tracing::warn!(?path, %error, "Ignoring unreadable display settings"),
+            )
+            .ok()??;
         let mut out = BTreeMap::new();
         for (k, v) in parsed.display {
             match v {
@@ -326,7 +351,11 @@ impl DisplayStore {
         Ok(bytes)
     }
 
-    fn write_key(dir: &Path, key: &str, display: &BTreeMap<String, String>) -> Result<(), String> {
+    fn write_key(
+        dir: &Path,
+        key: &str,
+        display: &BTreeMap<String, String>,
+    ) -> Result<DisplayWrite, String> {
         std::fs::create_dir_all(dir).map_err(|e| {
             format!(
                 "could not create display-settings directory {}: {e}",
@@ -335,8 +364,20 @@ impl DisplayStore {
         })?;
         let bytes = Self::encode(display)?;
         let path = dir.join(format!("{key}.json"));
-        write_atomic(&path, &bytes, Guard::Overwrite)
-            .map(|_| ())
+        // A future layout must survive both a toggle and a fallback migration.
+        let previous = Self::read_supported(&path)?;
+        let guard = match &previous {
+            Some((_, fingerprint)) => Guard::Expect(fingerprint),
+            None => Guard::Absent,
+        };
+        write_atomic(&path, &bytes, guard)
+            .map(|written| {
+                if previous.is_none() {
+                    DisplayWrite::Created(written)
+                } else {
+                    DisplayWrite::Persisted
+                }
+            })
             .map_err(|e| {
                 format!(
                     "could not write display settings to {}: {e}",
@@ -453,6 +494,26 @@ mod tests {
             (BTreeMap::new(), false)
         );
         assert!(!store.save(&DisplayKeys::default(), &previous).unwrap());
+    }
+
+    #[test]
+    fn missing_and_unsupported_versions_are_neither_loaded_nor_replaced() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(Some("versioned"), None);
+        let file = dir.path().join(format!("{}.json", keys.primary().unwrap()));
+        let toggle = BTreeMap::from([("showGrid".into(), "true".into())]);
+        for bytes in [
+            r#"{"display":{"showGrid":false}}"#,
+            r#"{"v":0,"display":{"showGrid":false}}"#,
+            r#"{"v":2,"display":{"showGrid":false},"future":42}"#,
+        ] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(store.load(&keys).is_none());
+            assert!(store.save(&keys, &toggle).is_err());
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), bytes);
+        }
     }
 
     #[test]

@@ -8,7 +8,7 @@
  */
 import type { CreditEdit, Person, SurveyCredit } from '../types/ipc.generated';
 import { dedupePeople, personKey, type PersonLike } from './people';
-import { EMPTY_CREDIT } from './lineCredit';
+import { creditCounts, summarizeCreditCounts } from './lineCredit';
 
 export type CreditRole = 'surveyors' | 'explorers';
 export const CREDIT_ROLES: readonly CreditRole[] = ['surveyors', 'explorers'];
@@ -64,13 +64,18 @@ export function pendAdd(pending: PendingCredit, role: CreditRole, person: Person
   };
 }
 
+/** Preserve the full stored name and email when identifying a person for removal. */
+export function removalIdentity({ name, email }: PersonLike): Person {
+  return email == null ? { name } : { name, email };
+}
+
 /** Take `person` off every shot (and stop adding them). */
 export function pendRemove(pending: PendingCredit, role: CreditRole, person: PersonLike): PendingCredit {
-  const clean = sanitizePerson(person) ?? { name: person.name };
+  const stored = removalIdentity(person);
   return {
     ...pending,
-    add: { ...pending.add, [role]: without(pending.add[role], clean) },
-    remove: { ...pending.remove, [role]: dedupePeople([...pending.remove[role], clean]) },
+    add: { ...pending.add, [role]: without(pending.add[role], stored) },
+    remove: { ...pending.remove, [role]: dedupePeople([...pending.remove[role], stored]) },
   };
 }
 
@@ -187,35 +192,22 @@ export interface CreditAggregate {
   total: number;
 }
 
-/** Each person of `credits` with how many carry them (first-appearance order), and the date. */
-export function aggregateCredits(credits: readonly SurveyCredit[]): CreditAggregate {
-  const total = credits.length;
-  const tally = (role: CreditRole): AggregatedPerson[] => {
-    const byKey = new Map<string, AggregatedPerson>();
-    for (const credit of credits) {
-      const seenHere = new Set<string>();
-      for (const person of credit[role]) {
-        const key = personKey(person);
-        if (seenHere.has(key) || person.name.trim() === '') continue;
-        seenHere.add(key);
-        const entry = byKey.get(key);
-        if (entry) entry.count += 1;
-        else byKey.set(key, { person, count: 1, total });
-      }
-    }
-    return [...byKey.values()];
-  };
-  let min: string | null = null;
-  let max: string | null = null;
-  let undated = 0;
-  for (const { date } of credits) {
-    if (!date) {
-      undated += 1;
-      continue;
-    }
-    if (min === null || date < min) min = date;
-    if (max === null || date > max) max = date;
+/** Apply pending detail edits once per shared credit before counting people and dates. */
+export function aggregateCredits(credits: readonly SurveyCredit[], edits: readonly CreditEdit[] = []): CreditAggregate {
+  const base = creditCounts(credits);
+  if (edits.length === 0) return aggregateCounts(base);
+  const after = new Map<SurveyCredit, number>();
+  for (const [credit, shots] of base) {
+    after.set(edits.reduce(applyCreditEdit, credit), shots);
   }
+  return aggregateCounts(after);
+}
+
+function aggregateCounts(counts: ReadonlyMap<SurveyCredit, number>): CreditAggregate {
+  const { summary, undated } = summarizeCreditCounts(counts);
+  const { shot_count: total, date_min: min, date_max: max } = summary;
+  const tally = (role: CreditRole): AggregatedPerson[] =>
+    summary[role].map(({ person, shots }) => ({ person, count: shots, total }));
   const uniform = total === 0 || undated === total || (undated === 0 && min === max);
   return {
     surveyors: tally('surveyors'),
@@ -230,15 +222,15 @@ export function previewCreditEdit(
   credits: readonly (SurveyCredit | undefined)[],
   edit: CreditEdit,
 ): { aggregate: CreditAggregate; changed: boolean; overLimit: boolean } {
-  const base = credits.map((c) => c ?? EMPTY_CREDIT);
-  if (isEditEmpty(edit)) return { aggregate: aggregateCredits(base), changed: false, overLimit: false };
+  const base = creditCounts(credits);
+  if (isEditEmpty(edit)) return { aggregate: aggregateCounts(base), changed: false, overLimit: false };
   let changed = false;
-  const after: SurveyCredit[] = [];
-  for (const credit of base) {
+  const after = new Map<SurveyCredit, number>();
+  for (const [credit, shots] of base) {
     const next = tryCreditEdit(credit, edit);
-    if (!next) return { aggregate: aggregateCredits(base), changed: false, overLimit: true };
+    if (!next) return { aggregate: aggregateCounts(base), changed: false, overLimit: true };
     if (!changed && creditsDiffer(next, credit)) changed = true;
-    after.push(next);
+    after.set(next, shots);
   }
-  return { aggregate: aggregateCredits(after), changed, overLimit: false };
+  return { aggregate: aggregateCounts(after), changed, overLimit: false };
 }

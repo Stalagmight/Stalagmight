@@ -753,15 +753,11 @@ impl AppState {
         let same_id = proj_guard
             .as_ref()
             .is_some_and(|p| p.id == prepared.project.id);
-        let (existing, persisted) =
+        let (existing, written) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
-        let fingerprint = self.install_prepared(
-            &mut prepared,
-            &dest,
-            &incoming_keys,
-            (!persisted).then_some(&display),
-        )?;
+        let fingerprint =
+            self.install_prepared(&mut prepared, &dest, &incoming_keys, &display, &written)?;
         let io = if existing.is_some() {
             // Late toggles belong to the outgoing project only.
             CommitOpenIo {
@@ -776,7 +772,7 @@ impl AppState {
             fingerprint,
             incoming_keys,
             existing.unwrap_or(display),
-            !persisted,
+            !written.persisted(),
         );
         let carry_from = editing.then_some(consent.generation);
         self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);

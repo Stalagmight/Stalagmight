@@ -39,6 +39,39 @@ fn stamp(entry: &RawJson) -> chrono::DateTime<Utc> {
 }
 
 #[test]
+fn the_writer_counts_only_metadata_the_mode_will_keep() {
+    let (p, _) = generate(1, SMALL);
+    let limits = super::CountLimits::default();
+    let mut extras = Extras::default();
+    let row = RawJson::parse("{}").unwrap();
+    extras.history.undo = vec![row.clone(); limits.history_entries];
+    assert!(encode(&p, &extras, Mode::Normal).is_ok());
+    extras.history.redo.push(row);
+    assert!(matches!(
+        encode(&p, &extras, Mode::Normal),
+        Err(EncodeError::MetadataLimit {
+            what: "history entries",
+            ..
+        })
+    ));
+    assert!(encode(&p, &extras, Mode::ForPush(PushOptions::default())).is_ok());
+
+    extras.history = super::History::default();
+    extras.local.keep_legacy_display = true;
+    extras.local.display = (0..=limits.display_settings)
+        .map(|i| (format!("setting{i}"), "true".to_string()))
+        .collect();
+    assert!(matches!(
+        encode(&p, &extras, Mode::Normal),
+        Err(EncodeError::MetadataLimit {
+            what: "display settings",
+            ..
+        })
+    ));
+    assert!(encode(&p, &extras, Mode::DetachedCopy).is_ok());
+}
+
+#[test]
 fn a_push_has_no_local_state_and_no_redo() {
     let (p, extras) = linked(1);
     let options = PushOptions {
