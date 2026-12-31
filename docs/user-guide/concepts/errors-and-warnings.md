@@ -1,69 +1,100 @@
 ---
 title: Errors and warnings
-description: "The difference between errors and warnings in Stalagmight, which checks are errors, and the per-project thresholds that decide when warnings appear."
-order: 2
+description: "How Stalagmight separates survey errors from warnings, which checks belong to each, how per-project thresholds work, and how Survey Issues coloring grades disagreement."
+order: 3
+tags: [validation, warnings, errors, display]
+related:
+  - zero-datums-and-gps-fixes.md
+  - loop-closures-and-adjustment.md
+  - sections-shots-stations.md
 ---
 
 # Errors and warnings
 
-In the [Warnings panel](../screens/warnings-panel.md), issues are split into
-two severities:
+Stalagmight continuously checks your survey data for physically impossible
+readings and for disagreements between different measurements and instruments.
+It splits what it finds into two severities so you can tell broken data apart
+from shots that simply look noisy.
 
-- **Error** (red badge): the data is impossible, for example a shot shorter
-  than its depth change. Always fix errors.
-- **Warning** (yellow badge): values that should be close are far apart, for
-  example azimuth in and out more than a few degrees apart. The shot may need
-  to be retaken more carefully.
+- **Error** (red badge): the reading is physically or structurally impossible -
+  for example, a shot shorter than its depth change, or a loop closure
+  spanning a single shot. Errors cannot be ignored; fix them before trusting
+  the survey.
+- **Warning** (yellow badge): values that should agree are farther apart than
+  your thresholds allow - for example, azimuth in and out differing by several
+  degrees. A warning may point to a typo or a shot worth retaking, and can be
+  ignored if the reading is known to be genuine.
 
-Stalagmight still draws the survey as well as it can while errors are open.
-Both are listed in the Warnings panel, with
-the shot named by its two stations and its line: "Shot 4 → 5 has zero
-length", on `Main Line: 4 → 5`. See
-[Names and Station IDs](sections-shots-stations.md#names-and-station-ids).
+Stalagmight still draws the survey as best it can while errors are open. In
+the **Warnings** tab, every shot issue identifies its line and stations (such
+as `Main Line: 4 -> 5`) so you can jump straight to the shot, edit its
+readings or ignore a verified warning.
+
+## What counts as an error vs a warning
+
+**Errors** are always active and cannot be tuned down:
+- Zero or negative shot length.
+- Azimuth or inclination out of valid range, negative LRUD, or a non-numeric
+  value.
+- Shot length shorter than the vertical depth change between its two ends.
+- A [loop closure](loop-closures-and-adjustment.md) joining the two ends of a
+  single shot (which would collapse that shot to zero length).
+
+**Warnings** cover disagreements and structural loose ends:
+- Shot length below the minimum or above the maximum limit, or an unusually
+  large depth change on one shot.
+- Azimuth in and out, or inclination in and out, disagreeing beyond threshold,
+  or inclination disagreeing with the measured depth change.
+- A [GPS fix](zero-datums-and-gps-fixes.md#the-far-gps-fix-warning) farther
+  from its surveyed position than 15 m plus 2% of the survey distance to its
+  placement datum (a fixed rule, not a project setting).
+- A region of the survey that the Closures Computed View could not adjust.
+- A disconnected piece of the survey that has no zero datum and no connection
+  to a placed part (shown only in projects that already have a zero datum).
+
+Having multiple zero datums on connected lines is not an error: the first
+places the survey and the rest act as GPS fixes.
 
 ## Thresholds
 
-When a warning appears is set per project in **Local settings** (project menu,
-or the **Details** tab). **Settings > Validation** holds the defaults for new
-projects:
+The numeric limits that trigger shot warnings are stored **per project** under
+**Menu > Local settings** (or in the **Details** tab). Defaults for brand-new
+projects live in **Settings > Validation** and cover:
 
-- Minimum shot length, maximum shot length
-- Max depth change per shot
+- Minimum and maximum shot length
+- Maximum depth change per shot
 - Azimuth in/out difference
-- Pitch in/out difference
-- Inclination vs depth
+- Pitch (inclination) in/out difference
+- Inclination versus depth disagreement
 
-## Details
+Changing a threshold updates the **Warnings** list immediately without editing
+any survey measurements.
 
-- Errors: zero or negative length, azimuth or inclination out of range,
-  negative LRUD, a value that is not a number, length shorter than the depth
-  change, a loop closure that joins the two ends of one shot.
-- Warnings: length shorter or longer than the limits, a large depth change,
-  azimuth in and out too far apart, inclination in and out too far apart,
-  inclination that disagrees with the depth change, a
-  [GPS fix](zero-datums-and-gps-fixes.md) far from where the survey puts its
-  station, a part of the survey the Closures Computed View could not adjust,
-  a piece of the survey that nothing places (in a project with a zero datum).
-- Several zero datums on connected lines are not an error: the first one
-  places the survey and the others are GPS fixes.
-- Errors can only be fixed. Warnings can also be ignored.
-- A GPS fix is far when its GPS position and its surveyed position are more
-  than 15 m apart, plus 2% of the survey distance back to the zero datum that
-  places the survey. That limit is fixed, not a project setting.
+![Local settings Validation tab showing per-project shot length, depth change and reading disagreement thresholds](../images/ui-local-settings-thresholds.png)
 
-## How far over
+## How Survey Issues coloring grades disagreement
 
-**Survey Issues** coloring and the **Errors** labels in the
-[Display menu](../screens/display-menu.md) show how far over a threshold a shot
-is, not just whether it is. By default, a shot is green when its readings agree,
-yellow at the warning level, and red at the maximum level (three times the
-warning threshold for angle checks, 1 m / 3 m for length vs depth, and 1% / 5%
-for loop closures). An error always sits at the maximum level (red on the
-default palette), so the maximum color on the map can mean either an error or a
-large disagreement between readings. Ignoring a warning takes that
-difference out of the shot's color and label.
+Switching map coloring to **Survey Issues** (or opening the **Warnings** tab,
+which enables it automatically) shows *how far* over a threshold a shot is,
+not just pass or fail. On the default palette, shots whose readings agree are
+green, shots at the warning threshold are yellow, and shots at the maximum
+level are red (by default three times the warning threshold for angle checks,
+1 m / 3 m for length versus depth, and 1% / 5% for loop closures).
 
-Use the cog inside the **Survey Issues** legend to adjust the levels, change
-the palette or leave an error out of the colors. These settings only change
-the map. When **Errors** labels are on, select **?** next to the cog to show
-or hide the abbreviation key.
+![Cenote Naharon colored by Survey Issues: full cave overview on the left and a zoomed-in passage with Errors labels showing per-shot azimuth, inclination, depth and length residuals on the right](../images/ui-naharon-survey-issues.png)
+
+An error always plots at the maximum level, so red on the map can mean either
+a hard error or a large disagreement between readings. Turning on **Errors**
+labels in the **Display** menu prints the exact residuals on each shot (`Δaz`,
+`Δinc`, `Δi/d`, `ΔL`) and loop closure (`Loop %` and distance), as shown in
+the zoomed-in view above. Ignoring a warning removes that disagreement from
+both the shot's color and its label.
+
+Clicking the cog beside the **Survey Issues** legend lets you change the
+palette, switch between coloring by a shot's **Worst error** or **Average**,
+adjust the Min / Warn / Max visual levels, or exclude specific error types
+from the map colors. Those legend controls affect only how the map is drawn;
+which shots appear in the **Warnings** tab is always controlled by the
+project's thresholds in **Local settings**.
+
+![Survey Issues colors popover showing the palette picker, Worst error vs Average mode, per-check toggles and a log-scale residual histogram](../images/ui-survey-issues-popover.png)

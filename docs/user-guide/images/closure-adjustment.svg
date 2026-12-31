@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 220" width="760" height="220" role="img" aria-labelledby="title desc">
+  <title id="title">How Closures Computed View adjusts a loop while keeping spurs intact</title>
+  <desc id="desc">Raw Data View shows the measured shots and the misclosure gap. Closures Computed View distributes the gap around the loop shots weighted by shot uncertainty while keeping side spurs rigid.</desc>
+
+  <!-- Left: Raw -->
+  <text x="26" y="32" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#F3E8D8">Raw Data View (measured)</text>
+  <text x="26" y="52" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#C1A07A">Source of truth; never rewritten by adjustment.</text>
+
+  <!-- Loop + spur raw -->
+  <polyline points="56,144 106,96 204,88 286,120 250,166 154,166" fill="none" stroke="#5BB8F5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Spur -->
+  <polyline points="204,88 258,72 318,78" fill="none" stroke="#AE8D67" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="56" cy="144" r="6" fill="#5BB8F5" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="106" cy="96" r="6" fill="#5BB8F5" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="204" cy="88" r="4.5" fill="#5BB8F5"/>
+  <circle cx="286" cy="120" r="4.5" fill="#5BB8F5"/>
+  <circle cx="250" cy="166" r="4.5" fill="#5BB8F5"/>
+  <circle cx="154" cy="166" r="6" fill="#F0A840" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="258" cy="72" r="4" fill="#AE8D67"/>
+  <circle cx="318" cy="78" r="4" fill="#AE8D67"/>
+
+  <line x1="106" y1="96" x2="154" y2="166" stroke="#F0A840" stroke-width="2.4" stroke-dasharray="6 4"/>
+  <text x="142" y="136" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" font-weight="600" fill="#F6C16E">Misclosure</text>
+  <text x="272" y="64" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">Spur</text>
+  <text x="40" y="196" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#AE8D67">Editable; shots keep their recorded readings</text>
+
+  <!-- Divider -->
+  <line x1="380" y1="22" x2="380" y2="198" stroke="#C1A07A" stroke-opacity="0.28" stroke-width="1.5"/>
+
+  <!-- Right: Adjusted -->
+  <text x="406" y="32" font-family="system-ui, -apple-system, sans-serif" font-size="15" font-weight="700" fill="#F3E8D8">Closures Computed View</text>
+  <text x="406" y="52" font-family="system-ui, -apple-system, sans-serif" font-size="12.5" fill="#C1A07A">Error spreads around the loop; spurs stay rigid.</text>
+
+  <!-- Ghost raw loop -->
+  <polyline points="436,144 486,96 584,88 666,120 630,166 534,166" fill="none" stroke="#AE8D67" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="4 4"/>
+  <!-- Adjusted closed loop -->
+  <polyline points="436,144 504,116 592,98 668,124 624,162 504,116" fill="none" stroke="#3ED2A8" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Rigid spur translated with junction -->
+  <polyline points="592,98 646,82 706,88" fill="none" stroke="#AE8D67" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="436" cy="144" r="6" fill="#5BB8F5" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="504" cy="116" r="6.5" fill="#3ED2A8" stroke="#0F0906" stroke-width="2"/>
+  <circle cx="592" cy="98" r="4.5" fill="#3ED2A8"/>
+  <circle cx="668" cy="124" r="4.5" fill="#3ED2A8"/>
+  <circle cx="624" cy="162" r="4.5" fill="#3ED2A8"/>
+  <circle cx="646" cy="82" r="4" fill="#AE8D67"/>
+  <circle cx="706" cy="88" r="4" fill="#AE8D67"/>
+
+  <text x="650" y="73" font-family="system-ui, -apple-system, sans-serif" font-size="11.5" fill="#C1A07A">Spur unstretched</text>
+  <text x="414" y="196" font-family="system-ui, -apple-system, sans-serif" font-size="12" fill="#AE8D67">Read-only; used by Plan and map image Export</text>
+</svg>

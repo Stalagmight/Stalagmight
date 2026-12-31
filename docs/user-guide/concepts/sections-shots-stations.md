@@ -1,138 +1,153 @@
 ---
 title: Lines, shots and stations
-description: "Stalagmight's survey terms: stations and their names and IDs, shots and their kinds, lines, LRUD, merging, loop closures, zero datums and GPS fixes."
+description: "How Stalagmight models a cave survey: stations, shot kinds, LRUD, lines, sections, names and Station IDs, merged junctions, loop closures and zero datums."
 order: 1
+tags: [survey, stations, lines, shots, naming]
+related:
+  - zero-datums-and-gps-fixes.md
+  - errors-and-warnings.md
+  - loop-closures-and-adjustment.md
 ---
 
 # Lines, shots and stations
 
-- **Station**: a tie-off. It has a **name**, such as `17`, `4a` or `A3`,
-  unique within its line, and a **Station ID**, a number unique in the
-  project. See [Names and Station IDs](#names-and-station-ids).
-- **Shot**: the straight leg between two stations, named by them: `4 → 5`.
-  One of three kinds:
-  - **Permanent**: along permanent cave line.
-  - **Jump** (`J`): temporary line the surveyor lays to connect permanent lines,
-    or the main line to the surface.
-  - **Reference** (`R`): a shot retaken along a stretch already surveyed, so
-    two lines can be joined exactly, without ambiguity. On
-    [import](../workflows/importing-from-mnemo.md), Stalagmight uses them to
-    suggest where lines join. Survey length leaves references out, so the
-    same passage is not counted twice.
-- **LRUD**: left, right, up and down distances to the cave walls, i.e. the
-  passage size.
-- **Line**: a run of shots surveyed in one go, usually along one stretch of
-  cave line, with its own name, color, surveyors and date. Every line has a
-  name, and no two lines share one. The **Sections** panel on the left lists
-  the lines.
-- **Section**: a named, colored group of lines, such as one region of the
-  cave. A line is in at most one section. Sections organize the **Sections**
-  panel and can be hidden on the map. See
-  [Grouping lines into sections](../workflows/grouping-lines-into-sections.md).
-- **Merging** two stations connects the lines they are on. That is how
-  separate lines become one cave. The merged station is the one you keep,
-  shown on every line through it; the other is archived with its name and
-  comment, and **Detach Line from Station** brings it back. See
-  [Merging stations](../workflows/merging-stations.md).
-- **Loop closure**: where survey lines meet up again, completing a loop. It is
-  shown as a dashed line and does not move the measured survey. The adjusted
-  view (in **Plan**, or **Closures Computed View** under **Display**) spreads
-  the error around the loop. See [Closing a loop](../workflows/closing-a-loop.md).
-- **Zero datum**: a station tied to a real-world GPS position. The first one
-  on a connected piece of the survey places that piece, and its other stations
-  are positioned relative to it. A later one on the same piece is a **GPS
-  fix**: it moves nothing in the Raw Data View, and the adjusted view bends
-  the survey through it. See [Zero datums and GPS fixes](zero-datums-and-gps-fixes.md)
-  and [Setting a zero datum](../workflows/setting-a-zero-datum.md).
+Stalagmight models data based on common cave survey conventions:
+stations tied along cave line, straight shots between consecutive stations,
+and lines that join where passages meet. Understanding how those pieces fit
+together explains how Stalagmight names stations, calculates survey length,
+and keeps junctions clear when lines merge or close loops.
 
-Add a line with **Add line** and merge stations with **Merge** in the
-[survey view](../screens/survey-view.md). The shot kind is the **J/R** column
-in the [New line dialog](../screens/create-section-dialog.md).
+## The building blocks
+
+A **station** is a tie-off or survey point. Every station has a **name** such
+as `17`, `4a` or `A3` (unique within its line) and an immutable **Station ID**
+(a number unique across the entire project). Editable station names let you
+mark unique or recognizable points in the cave, making it easier to stay
+oriented in a large survey, while Station IDs continue to identify each
+station reliably even as its name or comment changes over the course of the
+survey.
+
+A **shot** is the straight leg between two stations. It is named from its two
+endpoint station names, shown as `4 -> 5` (or `Main Line: 4 -> 5` when the
+line needs stating), so a shot's name updates automatically whenever either
+station is renamed. Every shot has one of three kinds, chosen in the **J/R**
+column when entering or editing data:
+
+- **Permanent** (blank): a shot along permanent cave line.
+- **Jump** (`J`): temporary line laid to connect permanent lines or tie the
+  main line to the surface.
+- **Reference** (`R`): a shot retaken along passage that was already surveyed
+  so two lines can be tied together without ambiguity. On an MNemo import,
+  Stalagmight matches reference shots to suggest where lines join. Reference
+  shots are left out of total survey length so the same passage is never
+  counted twice.
+
+Optional **LRUD** readings record the left, right, up and down distances from
+the station to the cave walls to capture passage dimensions.
+
+A **line** is a sequence of shots surveyed together along one stretch of cave,
+with its own unique name, color, surveyors, explorers and date. A **section**
+is a named, colored folder of lines representing a region of the cave (such as
+"Upper level" or "Downstream sump"). Each line belongs to at most one section;
+sections organize the **Sections** panel and let you hide regions on the map
+without altering any measurements or statistics.
+
+## How separate lines become one cave
+
+Lines meet in two ways, depending on whether they are already connected:
+
+- **Merging stations** joins two unconnected lines at one shared station,
+  turning separate pieces into one connected cave. One common station is kept
+  and shown on every line passing through the junction; the other is archived
+  together with its name and comment, and **Detach Line from Station** brings
+  it back.
+- **Loop closures** tie together two stations whose lines are already
+  connected through another path. A loop closure draws as a dashed line and
+  leaves the measured shots untouched in the Raw Data View; switching to the
+  Closures Computed View (or to **Plan** or **Export**) spreads the misclosure
+  around the loop. See
+  [Loop closures and adjustment](loop-closures-and-adjustment.md).
+
+To place the cave at its real-world coordinates, you assign a
+[zero datum](zero-datums-and-gps-fixes.md) to a station. The first zero datum
+on a connected piece places that piece on its GPS position; any later zero
+datum on the same piece becomes a **GPS fix** that bends the Closures Computed
+View without moving raw measurements.
 
 ## Names and Station IDs
 
-Stalagmight names things the way you read them in your notes: a line by its
-name, a station by its name, a shot by its two stations.
+Stalagmight lets you name unique or identifiable points in the survey using
+the station names, while relying on Station IDs underneath so renames or
+comment edits never lose track of a station.
 
-| What | Shown as | Unique within |
+| Item | Shown as | Unique within |
 |---|---|---|
-| Line | `Main Line` | the project |
-| Station | `17`, or with its line `Main Line / 17` | its line |
-| Shot | `4 → 5`, or with its line `Main Line: 4 → 5` | its line |
-| Station ID | `512` | the project |
+| Line | `Main Line` | The project |
+| Station | `17`, or `Main Line / 17` with its line | Its line |
+| Shot | `4 -> 5`, or `Main Line: 4 -> 5` (from its two station names) | Its line |
+| Station ID | `512` | The project |
 
-- **Station name**: two lines can each have a station `3`, so where the line
-  is not clear from the context, the station is shown with it:
-  `Main Line / 3`. A station keeps its name when shots are added, deleted or
-  reversed around it, and when its line is split or combined (except for the
-  letters a combine can add, see
-  [Combining and splitting lines](../workflows/combining-and-splitting-sections.md#station-names-after-a-combine)).
-- **Renaming a station**: in the
-  [Edit Station dialog](../screens/edit-station-dialog.md), or in the
-  **Name** column of the **Data** table's **Stations** view (hidden at first:
-  show it with **Choose visible columns**). The name cannot be empty or one
-  another station of the line already has. **Undo** puts the
-  old name back.
-- **Station ID**: a number Stalagmight gives every station when it is
-  created, unique in the project. Renaming the station keeps it. It cannot be
-  edited. **Details**, the Edit Station dialog and the **Station
-  ID** column of the **Data** table show it, and the **Station IDs** label in
-  the [Display menu](../screens/display-menu.md) draws it on the map.
-- **Line name**: required and unique in the project. **Add line** suggests
-  the next free `Line 1`, `Line 2`, ... A dialog that names a line refuses an
-  empty name or one another line has, and says why under the field. An import,
-  or adding another project, renames a line whose name is taken: `Main`,
-  `Main (2)`, `Main (3)`.
+Two different lines can each have a station `3`, so wherever context does not
+make the line obvious, Stalagmight prefixes the line name (`Main Line / 3`).
+A station keeps its name when you add, delete or reverse shots around it, and
+when you split or combine its line (except where combining two lines with
+matching numbers adds letters to prevent clashes).
 
-### Names for new stations
+You can rename a station in the **Edit Station** dialog, in the **Stations**
+tab of the bottom **Data** panel in
+[Survey mode](workspace-modes-and-read-only.md), or directly in **Data** mode.
+A station name cannot be empty or duplicate another station on the same line.
+A station's **Station ID** is assigned when the station is created, never
+changes on rename, and cannot be edited.
 
-A station you add is named after its neighbours, and you can rename it
-afterwards:
+Every line requires a name that is unique in the project. **Add line**
+suggests the next free placeholder `Line 1`, `Line 2`, and so on. Importing
+or adding another project automatically renames clashing lines as `Main (2)`,
+`Main (3)`. It is good practice to name lines as soon as possible so a
+growing survey stays manageable.
 
-- **At the end of a line** (**Add Shot After**): the previous name plus one,
-  `5` -> `6`, `A3` -> `A4`, skipping names the line already has.
-- **In the middle** (**Insert Station...**, a shot inserted before or after
-  another in a shot table, **Split Line Here** inside a shot): the previous
-  name plus the first free letter. After `2` that is `2a`, then `2b`; **Insert
-  Station...** on `4 → 5` gives `4a`. A name with no digit takes the letter
-  after a hyphen: after `Junction` comes `Junction-a`, then `Junction-b`.
-- **At the start** (**Add Shot Before**): the next number the line has not
-  used: on a line `0` to `6`, the new first station is `7`; on `A0` to `A3`,
-  it is `A4`.
-- **New and imported lines**: a line entered by hand is numbered `0`, `1`,
-  `2`, ... from its first station. An import keeps the station names in the
-  file (an [MNemo import](../workflows/importing-from-mnemo.md) uses the MNemo
-  station numbers) and names any others by the rules above. A name the line
-  already has gets a letter: a second `5` becomes `5a`, a second `Sump`
-  becomes `Sump-a`. A station a line shows in another line's colour (a
-  merged station kept on its own line) or as a loop end (a loop
-  closure end) does not take up its name on that line: the line may have a
-  station of its own with that name too.
+### How new stations are named
 
-### Labels at merged stations
+When Stalagmight creates stations for you, it names them from their
+neighbors so existing station names stay intact:
 
-A merged station is one station: the one the merge kept, with its name and
-Station ID on every line through it. Where a side line was merged onto
-station `Junction` of the main line and `Junction` was kept, the side line
-shows `Junction` too, its pill in the main line's colour and named by it
-("Main: Junction"), with a small dot in the main line's colour raised right
-after the name. Both say the station belongs to another line (hover it:
-"Belongs to Main"; the data table's Name column reads `Junction (Main)`).
-Every pill starts with a dot in its line's colour, so the two dots of such a
-station match. A shot from that station is drawn in two colours that blend
-across the arrow: the half with `Junction` in the main line's colour, with
-that small raised dot after `Junction`, the rest in the side line's; its
-leading dot is the side line's. The side line's own `0` is archived: it is
-listed under **Archived here** in the station's **Details**, its name is free
-to use again on the side line, and **Detach Line from Station** brings it
-back. The **Station IDs** and **Station names** labels draw the kept station
-once.
+- **At the end of a line** (**Add Shot After**): takes the previous station
+  name plus one (`5` -> `6`, `A3` -> `A4`), skipping names already in use.
+- **In the middle of a line** (**Insert Station...**, inserting a row in a
+  shot table, or **Split Line Here** along a shot): adds the first free letter
+  after the preceding station (`2` -> `2a`, `2b`; `4 -> 5` gets `4a`). Names
+  without digits take a hyphen first (`Junction` -> `Junction-a`).
+- **At the start of a line** (**Add Shot Before**): picks the next unused
+  number on that line (before `0..6` comes `7`; before `A0..A3` comes `A4`).
+- **New and imported lines**: hand-entered lines number from `0`, `1`, `2`,
+  and so on. Imports keep the names from the source file (MNemo imports keep
+  MNemo station numbers) and append a letter if a name repeats within the same
+  line (`5` -> `5a`, `Sump` -> `Sump-a`).
 
-A loop closure can show its two ends as one station in the same way: the
-hidden end keeps its own point on the map, but gets no label, and its slot
-shows the kept station in its line's colour, with the small raised dot
-when that is another line (hover it for "Loop end"; the data table's Name
-column reads `3 (loop end)`). **Remove Closure** brings its name back. Its
-**Details** show the station it is shown as, then its own point's position;
-a Plan pin on it names it by its own station first: `Loop / L8 (loop end,
-shown as Main / 8)`.
+A station borrowed from another line through a merge or hidden behind a loop
+closure does not occupy its name on the borrowing line, so that line remains
+free to have a station of its own with the same name.
+
+### Labels at merged stations and loop ends
+
+A merged station is one common station shared across every line that meets
+there: the station the merge kept, with its name and Station ID. If a side
+line is merged onto station `Junction` of `Main` and `Junction` is kept, the
+side line also displays `Junction` in `Main`'s color (with a small raised dot
+in `Main`'s color after the name, or `Junction (Main)` in plain text and in
+the Data table). Hovering the pill explains that it belongs to `Main`, and a
+shot leaving it blends smoothly from `Main`'s color at the junction into the
+side line's color.
+
+The side line's original station is not deleted; it is archived under
+**Archived here** in **Details**, freeing its name on the side line. Running
+**Detach Line from Station** restores that archived station with its original
+name, Station ID and comment. On the map, **Station IDs** and **Station
+names** draw the kept station once rather than stacking overlapping labels.
+
+A loop closure can display its two ends the same way when you choose to keep
+one end's name in the closure dialog. The hidden end keeps its own measured
+position on the map but carries no map label; in lists and tables it displays
+the kept station's name (with "Loop end" on hover, or `3 (loop end)` in the
+Data table), and **Details** lists both the station it is shown as and its own
+position. Removing the closure restores its original label immediately.
