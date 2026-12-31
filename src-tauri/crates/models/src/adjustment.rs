@@ -59,3 +59,25 @@ pub struct AdjustmentReport {
     #[serde(default)]
     pub far_gps_fixes: Vec<FarGpsFix>,
 }
+
+/// Where a station is on the surface, for searching topside
+/// (`get_surface_estimate`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SurfaceEstimate {
+    Estimated {
+        latitude: f64,
+        longitude: f64,
+        /// The station is within this of the position about 95% of the time.
+        radius_m: f64,
+        /// Straight-line distance to the nearest GPS point of its survey.
+        nearest_gps_m: f64,
+        /// A loop or GPS fix misses by more than expected, which widened
+        /// `radius_m`.
+        survey_disagrees: bool,
+    },
+    /// Nothing ties the station to a zero datum.
+    NoGps,
+    /// Its part of the survey could not be adjusted.
+    NotSolved,
+}

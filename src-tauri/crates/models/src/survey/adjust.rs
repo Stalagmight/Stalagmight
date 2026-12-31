@@ -39,6 +39,8 @@
 //! station), so reordering lines or closures (without changing the skip set)
 //! changes no bit.
 
+mod surface;
+
 use std::collections::{BTreeMap, VecDeque};
 
 use crate::config::ClosureAdjustmentConfig;
@@ -402,7 +404,9 @@ impl Project {
         if has_eligible || has_fix {
             let raw_xy = xy.clone();
             let mut adjusted_closures = vec![false; self.closures.len()];
-            for (input, lines, anchor_slot) in self.solve_inputs(raw, &aligned, &skipped, &roles) {
+            for (input, lines, anchor_slot) in
+                self.solve_inputs(raw, &aligned, &skipped, &roles, None)
+            {
                 let anchor = topology.stations()[input.anchor];
                 match self.solve_component(&raw_xy, &input, config) {
                     Ok(solved) => {
@@ -551,22 +555,27 @@ impl Project {
     }
 
     /// The components to solve, in the order of their first line in the list,
-    /// with their sorted line ids and anchor slot.
+    /// with their sorted line ids and anchor slot. `include` is the root of a
+    /// component to list even when the solve leaves it measured.
     fn solve_inputs(
         &self,
         raw: &RawPositions,
         aligned: &[bool],
         skipped: &[ClosureAcrossOneShot],
         roles: &[Option<DatumRole>],
+        include: Option<usize>,
     ) -> Vec<(SolveInput<'_>, Vec<LineId>, StationRef)> {
         let topology = self.topology();
         let components = topology.components();
         let anchors = raw.anchors();
         let SolvePartition {
             solve_of,
-            wanted,
+            mut wanted,
             skipped: skipped_mask,
         } = self.solve_partition(skipped, roles);
+        if let Some(root) = include {
+            wanted[root] = true;
+        }
         let solve_of_station = |s: StationId| topology.component_of(s).map(|c| solve_of[c]);
 
         // Order: by the list position of the first line of the component.

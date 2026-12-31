@@ -486,8 +486,8 @@ impl ZeroDatum {
     ///
     /// The solve and the Ariane export's `gps-accuracy-not-written` note both
     /// read it, so the note counts exactly the fixes the app only pulls toward
-    /// and Ariane pins. Nothing reads a placement datum's accuracy, so
-    /// ask the role first.
+    /// and Ariane pins. The solve ignores a placement datum's accuracy (only
+    /// the surface estimate reads it), so ask the role first.
     pub fn soft_accuracy_m(&self) -> Option<f64> {
         let accuracy = self
             .accuracy_m
