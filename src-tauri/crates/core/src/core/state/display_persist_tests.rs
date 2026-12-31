@@ -350,6 +350,29 @@ fn full_save_flushes_pending_display_toggle_without_writing_to_stalx() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn save_as_replacing_a_symlink_to_the_open_file_mints_a_new_id() {
+    let dir = TempDir::new().unwrap();
+    let original = simple_survey("Original");
+    let source = write_v2(dir.path(), "source.stalx", &original, &Extras::default());
+    let copy = dir.path().join("copy.stalx");
+    std::os::unix::fs::symlink(&source, &copy).unwrap();
+    let state = open_with_store(&source, &dir.path().join("store"));
+
+    let saved = state.save_project(Some(copy.clone()));
+    assert!(saved.success, "{:?}", saved.error);
+    assert!(!copy.is_symlink());
+    assert_eq!(
+        stalx_v2::probe_path(&source).unwrap().project.unwrap().id,
+        original.id
+    );
+    let copy_id = stalx_v2::probe_path(&copy).unwrap().project.unwrap().id;
+    assert!(copy_id.is_some());
+    assert_ne!(copy_id, original.id);
+    assert_eq!(state.get_project_state().unwrap().id, copy_id);
+}
+
 #[test]
 fn save_as_copies_preferences_and_isolates_subsequent_toggles() {
     let dir = TempDir::new().unwrap();

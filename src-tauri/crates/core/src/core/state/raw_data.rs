@@ -78,7 +78,7 @@ fn preferred_columns(table: &str) -> &'static [&'static str] {
         "local" => &["display", "speleodb"],
         "sections" => &["id", "name", "color"],
         "stations" => &["id", "name", "comment", "external", "archived"],
-        "credits" => &["index", "surveyors", "explorers", "date"],
+        "credits" => &["#", "surveyors", "explorers", "date"],
         "lines" => &[
             "id",
             "name",
@@ -311,7 +311,7 @@ fn table_rows<'a>(file: &'a Map<String, Value>, table: &str) -> Result<Vec<Row<'
             .iter()
             .enumerate()
             .map(|(index, credit)| {
-                let mut row = vec![owned("index", index)];
+                let mut row = vec![owned("#", index)];
                 row.extend(record_row(credit));
                 row
             })

@@ -8,7 +8,6 @@
 //! dirties Git working trees.
 
 use std::collections::BTreeMap;
-use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::Mutex;
@@ -23,6 +22,9 @@ use crate::persistence::stalx_v2::{
 
 /// Current payload version written to per-project display-settings files.
 const STORE_VERSION: u32 = 1;
+
+// Allow a modest overrun when replacing damaged settings, even if they cannot load.
+const MAX_RECOVERY_BYTES: u64 = 4 * 1024 * 1024;
 
 /// Lookup keys for a project's local display settings: primary by `project.id`,
 /// with a canonical file path fallback for projects without an id.
@@ -79,26 +81,18 @@ struct StoredFileOut<'a> {
     display: BTreeMap<&'a str, Value>,
 }
 
-enum StoreFile {
-    Missing,
-    Supported(Map<String, Value>, Fingerprint),
-    Corrupt(Fingerprint),
-    Oversized,
-}
-
-/// A future layout can exceed the current size or nesting limits. Skip its
-/// payload when checking whether recovery would discard a newer version.
-fn check_recovery_version(reader: impl Read) -> Result<(), String> {
+/// Skip unknown payloads without constructing a nested JSON tree. Even the
+/// version itself could have an unfamiliar type in a future layout.
+fn check_recovery_version(bytes: &[u8]) -> Result<(), String> {
     #[derive(Deserialize)]
-    struct Version {
-        v: Option<u64>,
+    struct Version<'a> {
+        #[serde(borrow)]
+        v: &'a serde_json::value::RawValue,
     }
-    match serde_json::from_reader::<_, Version>(reader) {
-        Ok(version) if version.v != Some(u64::from(STORE_VERSION)) => {
-            Err("unsupported display settings version".to_string())
-        }
-        Err(err) if err.is_io() => Err(format!("could not read display settings: {err}")),
-        _ => Ok(()),
+    match serde_json::from_slice::<Version<'_>>(bytes) {
+        Ok(version) if version.v.get().parse::<u32>() == Ok(STORE_VERSION) => Ok(()),
+        Err(err) if err.is_syntax() || err.is_eof() => Ok(()),
+        _ => Err("unsupported display settings version".to_string()),
     }
 }
 
@@ -299,74 +293,58 @@ impl DisplayStore {
 
     fn remove_if_unchanged(path: &Path, written: &Fingerprint) {
         // A later toggle can have replaced the seed while the cache was written.
-        if Fingerprint::matches_path(path, written).unwrap_or(false) {
+        if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+            && Fingerprint::matches_path(path, written).unwrap_or(false)
+        {
             if let Err(error) = std::fs::remove_file(path) {
                 tracing::warn!(?path, %error, "Could not remove display settings");
             }
         }
     }
 
-    fn read_supported(path: &Path) -> Result<StoreFile, String> {
-        let (bytes, fingerprint) = match Fingerprint::read(path, MAX_DISPLAY_FILE_BYTES) {
-            Ok(found) => found,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(StoreFile::Missing)
+    fn read_file(path: &Path, cap: u64) -> Result<Option<(Vec<u8>, Fingerprint)>, String> {
+        match std::fs::symlink_metadata(path) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("could not inspect display settings: {err}")),
+            Ok(meta) if !meta.file_type().is_file() => {
+                return Err("display settings must be a regular file".to_string())
             }
-            Err(err) if err.kind() == std::io::ErrorKind::InvalidData => {
-                tracing::warn!(?path, "Ignoring oversized display settings");
-                return Ok(StoreFile::Oversized);
-            }
-            Err(err) => return Err(format!("could not read display settings: {err}")),
-        };
-        if let Ok(Value::Object(mut file)) = serde_json::from_slice(&bytes) {
-            // Check the version before interpreting a possibly different layout.
-            if file.get("v").and_then(Value::as_u64) != Some(u64::from(STORE_VERSION)) {
-                return Err("unsupported display settings version".to_string());
-            }
-            match file.remove("display") {
-                Some(Value::Object(display))
-                    if display.len() <= CountLimits::default().display_settings =>
-                {
-                    return Ok(StoreFile::Supported(display, fingerprint));
-                }
-                None => return Ok(StoreFile::Supported(Map::new(), fingerprint)),
-                _ => {}
-            }
+            Ok(_) => {}
         }
-        check_recovery_version(bytes.as_slice())?;
-        tracing::warn!(?path, "Ignoring corrupt display settings");
-        Ok(StoreFile::Corrupt(fingerprint))
+        Fingerprint::read(path, cap)
+            .map(Some)
+            .map_err(|err| format!("could not read display settings: {err}"))
     }
 
     fn replaceable_fingerprint(path: &Path) -> Result<Option<Fingerprint>, String> {
-        match Self::read_supported(path)? {
-            StoreFile::Missing => Ok(None),
-            StoreFile::Supported(_, fp) | StoreFile::Corrupt(fp) => Ok(Some(fp)),
-            StoreFile::Oversized => {
-                // Stream only on replacement. A smaller file could be a newer version.
-                let fp = Fingerprint::hash_file(path, u64::MAX)
-                    .map_err(|err| format!("could not fingerprint display settings: {err}"))?;
-                if fp.len <= MAX_DISPLAY_FILE_BYTES {
-                    return Err("display settings changed during recovery".to_string());
-                }
-                let file = std::fs::File::open(path)
-                    .map_err(|err| format!("could not read display settings: {err}"))?;
-                check_recovery_version(BufReader::new(file.take(fp.len)))?;
-                Ok(Some(fp))
-            }
-        }
+        let Some((bytes, fingerprint)) = Self::read_file(path, MAX_RECOVERY_BYTES)? else {
+            return Ok(None);
+        };
+        // The atomic guard must describe exactly the bytes whose version we checked.
+        check_recovery_version(&bytes)?;
+        Ok(Some(fingerprint))
     }
 
     fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {
         let dir = self.resolve_dir()?;
         let path = dir.join(format!("{key}.json"));
-        let StoreFile::Supported(display, _) = Self::read_supported(&path)
+        let (bytes, _) = Self::read_file(&path, MAX_DISPLAY_FILE_BYTES)
             .inspect_err(
                 |error| tracing::warn!(?path, %error, "Ignoring unreadable display settings"),
             )
-            .ok()?
-        else {
+            .ok()??;
+        let mut file: Map<String, Value> = serde_json::from_slice(&bytes).ok()?;
+        if file.get("v")?.as_u64()? != u64::from(STORE_VERSION) {
             return None;
+        }
+        let display = match file.remove("display") {
+            Some(Value::Object(display))
+                if display.len() <= CountLimits::default().display_settings =>
+            {
+                display
+            }
+            None => return Some(BTreeMap::new()),
+            _ => return None,
         };
         let mut out = BTreeMap::new();
         for (k, v) in display {
@@ -565,9 +543,13 @@ mod tests {
         let keys = DisplayKeys::for_project(Some("versioned"), None);
         let file = dir.path().join(format!("{}.json", keys.primary().unwrap()));
         let toggle = BTreeMap::from([("showGrid".into(), "true".into())]);
+        let nested = format!("{}0{}", "[".repeat(150), "]".repeat(150));
         for bytes in [
             r#"{"display":{"showGrid":false}}"#,
             r#"{"v":0,"display":{"showGrid":false}}"#,
+            r#"{"v":"2","display":{}}"#,
+            &format!(r#"{{"v":2,"view":{nested}}}"#),
+            &format!(r#"{{"view":{nested},"v":2}}"#),
             r#"{"v":2,"display":{"showGrid":false},"future":42}"#,
             r#"{"v":2,"display":["future format"]}"#,
         ] {
@@ -581,6 +563,45 @@ mod tests {
         std::fs::write(&file, &future).unwrap();
         assert!(store.save(&keys, &toggle).is_err());
         assert_eq!(std::fs::read_to_string(file).unwrap(), future);
+    }
+
+    #[test]
+    fn recovery_refuses_files_over_the_read_cap() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(Some("huge"), None);
+        let path = dir.path().join(format!("{}.json", keys.primary().unwrap()));
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_RECOVERY_BYTES + 1)
+            .unwrap();
+        assert!(store.load(&keys).is_none());
+        assert!(store.save(&keys, &BTreeMap::new()).is_err());
+        assert_eq!(
+            std::fs::metadata(path).unwrap().len(),
+            MAX_RECOVERY_BYTES + 1
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_never_follows_or_replaces_a_symlink() {
+        let dir = TempDir::new().unwrap();
+        let store = DisplayStore::new();
+        store.set_dir_for_test(Some(dir.path().to_path_buf()));
+        let keys = DisplayKeys::for_project(Some("link"), None);
+        let path = dir.path().join(format!("{}.json", keys.primary().unwrap()));
+        let target = dir.path().join("target");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        for padding in [0, MAX_DISPLAY_FILE_BYTES as usize] {
+            let bytes = format!(r#"{{"v":1}}{}"#, " ".repeat(padding));
+            std::fs::write(&target, &bytes).unwrap();
+            assert!(store.load(&keys).is_none());
+            assert!(store.save(&keys, &BTreeMap::new()).is_err());
+            assert!(path.is_symlink());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), bytes);
+        }
     }
 
     #[test]

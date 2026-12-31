@@ -122,14 +122,14 @@ fn credit_indices_match_line_defaults_and_shot_overrides_in_file_order() {
         .any(|w| w == ["stations", "credits", "lines"]));
     let read = |name| state.read_raw_table(name, 10, 0).unwrap();
     let credits = read("credits");
-    assert_eq!(credits.columns, ["index", "surveyors"]);
-    assert_eq!(column(&credits, "index"), ["0", "1"]);
+    assert_eq!(credits.columns, ["#", "surveyors"]);
+    assert_eq!(column(&credits, "#"), ["0", "1"]);
     assert_eq!(
         column(&credits, "surveyors"),
         [r#"[{"name":"Ada"}]"#, r#"[{"name":"Ren"}]"#]
     );
     assert_eq!(
-        column(&state.read_raw_table("credits", 1, 1).unwrap(), "index"),
+        column(&state.read_raw_table("credits", 1, 1).unwrap(), "#"),
         ["1"]
     );
     let lines = read("lines");
@@ -141,6 +141,18 @@ fn credit_indices_match_line_defaults_and_shot_overrides_in_file_order() {
         read("counters").columns,
         ["station", "line", "closure", "section"]
     );
+}
+
+#[test]
+fn a_raw_credit_index_is_distinct_from_the_dictionary_position() {
+    let dir = TempDir::new().unwrap();
+    let (path, state) = saved(dir.path());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let text = text.replace(r#""lines":["#, r#""credits":[{"index":42}],"lines":["#);
+    std::fs::write(path, text).unwrap();
+    let credits = state.read_raw_table("credits", 10, 0).unwrap();
+    assert_eq!(column(&credits, "#"), ["0"]);
+    assert_eq!(column(&credits, "index"), ["42"]);
 }
 
 #[test]

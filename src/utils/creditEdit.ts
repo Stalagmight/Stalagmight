@@ -56,22 +56,27 @@ const without = (list: readonly Person[], person: PersonLike) => {
 /** Put `person` on every shot (and stop removing them). */
 export function pendAdd(pending: PendingCredit, role: CreditRole, person: PersonLike): PendingCredit {
   const clean = sanitizePerson(person);
-  if (!clean) return pending;
+  return clean ? pendPromote(pending, role, clean) : pending;
+}
+
+/** Reuse the exact person shown on a partial pill. */
+export function pendPromote(pending: PendingCredit, role: CreditRole, person: PersonLike): PendingCredit {
+  const stored = storedIdentity(person);
   return {
     ...pending,
-    add: { ...pending.add, [role]: dedupePeople([...pending.add[role], clean]) },
-    remove: { ...pending.remove, [role]: without(pending.remove[role], clean) },
+    add: { ...pending.add, [role]: dedupePeople([...pending.add[role], stored]) },
+    remove: { ...pending.remove, [role]: without(pending.remove[role], stored) },
   };
 }
 
-/** Preserve the full stored name and email when identifying a person for removal. */
-export function removalIdentity({ name, email }: PersonLike): Person {
+/** Preserve the full stored name and email when promoting or removing someone. */
+export function storedIdentity({ name, email }: PersonLike): Person {
   return email == null ? { name } : { name, email };
 }
 
 /** Take `person` off every shot (and stop adding them). */
 export function pendRemove(pending: PendingCredit, role: CreditRole, person: PersonLike): PendingCredit {
-  const stored = removalIdentity(person);
+  const stored = storedIdentity(person);
   return {
     ...pending,
     add: { ...pending.add, [role]: without(pending.add[role], stored) },
@@ -102,10 +107,29 @@ export function isEditEmpty(edit: CreditEdit): boolean {
   return Object.keys(edit).length === 0;
 }
 
+// Only verbatim matches may bypass the input limits, including the email.
+const exactKey = ({ name, email }: Person) => JSON.stringify([name, email]);
+
+function prepareEdit(edit: CreditEdit, credits: ReadonlyMap<SurveyCredit, number>): CreditEdit {
+  const prepared = { ...edit };
+  for (const role of CREDIT_ROLES) {
+    const key = `add_${role}` as const;
+    const input = edit[key]?.slice(0, MAX_PEOPLE_PER_ROLE);
+    if (!input) continue;
+    const clean = input.map(sanitizePerson);
+    const unmatched = new Set(input.filter((p, i) => !clean[i] || exactKey(p) !== exactKey(clean[i])).map(exactKey));
+    for (const credit of credits.keys()) {
+      if (!unmatched.size) break;
+      for (const person of credit[role]) unmatched.delete(exactKey(person));
+    }
+    prepared[key] = input.map((p, i) => unmatched.has(exactKey(p)) ? clean[i] : p)
+      .filter((p): p is Person => !!p);
+  }
+  return prepared;
+}
+
 // Reserve places for retained members before admitting new names, in input order.
 function replacementRole(current: readonly Person[], set: readonly Person[]): Person[] {
-  // Only verbatim matches may bypass the input limits, including the email.
-  const exactKey = ({ name, email }: Person) => JSON.stringify([name, email]);
   const unchanged = new Set(current.map(exactKey));
   const existing = new Set(current.map(personKey));
   const candidates = set.slice(0, MAX_PEOPLE_PER_ROLE + existing.size)
@@ -137,10 +161,9 @@ function editRole(
   }
   if (add) {
     const have = new Set(list.map(personKey));
-    for (const raw of add.slice(0, MAX_PEOPLE_PER_ROLE)) {
+    for (const person of add) {
       if (list.length >= MAX_PEOPLE_PER_ROLE) break;
-      const person = sanitizePerson(raw);
-      if (!person || have.has(personKey(person))) continue;
+      if (have.has(personKey(person))) continue;
       have.add(personKey(person));
       list.push(person);
     }
@@ -157,7 +180,7 @@ function tryCreditEdit(before: SurveyCredit, edit: CreditEdit): SurveyCredit | n
 
 /** A refused edit leaves the credit unchanged. */
 export function applyCreditEdit(before: SurveyCredit, edit: CreditEdit): SurveyCredit {
-  return tryCreditEdit(before, edit) ?? before;
+  return tryCreditEdit(before, prepareEdit(edit, creditCounts([before]))) ?? before;
 }
 
 function samePeopleList(a: readonly Person[], b: readonly Person[]): boolean {
@@ -194,13 +217,16 @@ export interface CreditAggregate {
 
 /** Apply pending detail edits once per shared credit before counting people and dates. */
 export function aggregateCredits(credits: readonly SurveyCredit[], edits: readonly CreditEdit[] = []): CreditAggregate {
-  const base = creditCounts(credits);
-  if (edits.length === 0) return aggregateCounts(base);
-  const after = new Map<SurveyCredit, number>();
-  for (const [credit, shots] of base) {
-    after.set(edits.reduce(applyCreditEdit, credit), shots);
+  let base = creditCounts(credits);
+  for (const edit of edits) {
+    const prepared = prepareEdit(edit, base);
+    const after = new Map<SurveyCredit, number>();
+    for (const [credit, shots] of base) {
+      after.set(tryCreditEdit(credit, prepared) ?? credit, shots);
+    }
+    base = after;
   }
-  return aggregateCounts(after);
+  return aggregateCounts(base);
 }
 
 function aggregateCounts(counts: ReadonlyMap<SurveyCredit, number>): CreditAggregate {
@@ -224,10 +250,11 @@ export function previewCreditEdit(
 ): { aggregate: CreditAggregate; changed: boolean; overLimit: boolean } {
   const base = creditCounts(credits);
   if (isEditEmpty(edit)) return { aggregate: aggregateCounts(base), changed: false, overLimit: false };
+  const prepared = prepareEdit(edit, base);
   let changed = false;
   const after = new Map<SurveyCredit, number>();
   for (const [credit, shots] of base) {
-    const next = tryCreditEdit(credit, edit);
+    const next = tryCreditEdit(credit, prepared);
     if (!next) return { aggregate: aggregateCounts(base), changed: false, overLimit: true };
     if (!changed && creditsDiffer(next, credit)) changed = true;
     after.set(next, shots);

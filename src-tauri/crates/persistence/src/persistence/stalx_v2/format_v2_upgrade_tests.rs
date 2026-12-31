@@ -402,24 +402,30 @@ fn unmarked_closures_and_history_open_without_an_upgrade() {
 }
 
 #[test]
-fn aliases_with_the_feature_are_unknown_and_cannot_mix_with_archived() {
+fn the_archived_stations_feature_skips_aliases_in_either_field_order() {
     let marked = earlier_file("\"archived-stations\"", &STATIONS, &LINES, &[]);
     let decoded = open(&marked);
     assert!(decoded.earlier.is_none());
     assert!(decoded.read_only().is_some());
     assert!(decoded.project.stations[&2].archived.is_empty());
-    for requires in ["", "\"archived-stations\""] {
-        let base = earlier_file(requires, &STATIONS, &LINES, &[]);
-        for fields in [
-            r#""aliases":[],"archived":[]"#,
-            r#""archived":[],"aliases":[]"#,
-        ] {
-            let text = base.replace(r#""aliases":[[9,"S0",1]]"#, fields);
-            assert!(matches!(
-                decode(text.as_bytes(), &DecodeOptions::default()),
-                Err(DecodeError::BadValue { .. })
-            ));
-        }
+    let aliases = r#""aliases":[[9,"S0",1]]"#;
+    let archived = r#""archived":[{"id":7,"name":"A"}]"#;
+    for fields in [
+        format!("{aliases},{archived}"),
+        format!("{archived},{aliases}"),
+    ] {
+        let text = marked.replace(aliases, &fields);
+        let decoded = open(&text);
+        assert!(decoded.earlier.is_none());
+        assert!(decoded.read_only().is_some());
+        let records = &decoded.project.stations[&2].archived;
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, 7);
+        let unmarked = text.replace("\"archived-stations\"", "");
+        assert!(matches!(
+            decode(unmarked.as_bytes(), &DecodeOptions::default()),
+            Err(DecodeError::BadValue { .. })
+        ));
     }
 }
 
@@ -438,19 +444,25 @@ fn an_earlier_file_with_an_unknown_feature_is_read_only_and_upgraded() {
 }
 
 #[test]
-fn aliases_and_nested_records_on_different_stations_are_incompatible() {
-    for requires in ["", "\"archived-stations\""] {
-        let mut stations = STATIONS;
-        stations[0] = r#"[0,"M0",{"aliases":[]}]"#;
-        stations[1] = r#"[1,"M1",{"archived":[{"id":7,"name":"A"},{"id":8,"name":"B","into":7}]}]"#;
-        stations[2] = r#"[2,"M2"]"#;
-        for _ in 0..2 {
-            let text = earlier_file(requires, &stations, &LINES, &[]);
-            assert!(matches!(
-                decode(text.as_bytes(), &DecodeOptions::default()),
-                Err(DecodeError::BadValue { message, .. }) if message.contains("both aliases and archived")
-            ));
-            stations.swap(0, 1);
-        }
+fn only_legacy_aliases_conflict_with_nested_records_on_other_stations() {
+    let mut stations = STATIONS;
+    stations[0] = r#"[0,"M0",{"aliases":[]}]"#;
+    stations[2] =
+        r#"[2,"M2",{"archived":[{"id":8,"name":"B","into":7},{"id":7,"name":"A","lines":[1]}]}]"#;
+    for _ in 0..2 {
+        let text = earlier_file("", &stations, &LINES, &[]);
+        assert!(matches!(
+            decode(text.as_bytes(), &DecodeOptions::default()),
+            Err(DecodeError::BadValue { message, .. }) if message.contains("both aliases and archived")
+        ));
+        let marked = open(&earlier_file(
+            "\"archived-stations\"",
+            &stations,
+            &LINES,
+            &[],
+        ));
+        assert!(marked.read_only().is_some());
+        assert_eq!(marked.project.stations[&2].archived.len(), 2);
+        stations.swap(0, 2);
     }
 }

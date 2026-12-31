@@ -175,6 +175,24 @@ fn a_push_cuts_inherited_history_at_the_watermark() {
 }
 
 #[test]
+fn an_unlimited_push_still_trims_history_to_the_file_limit() {
+    let (project, mut extras) = linked(3);
+    let cap = super::MAX_V2_FILE_BYTES as usize;
+    let row = RawJson::from_canonical(format!(r#"{{"label":"{}"}}"#, "x".repeat(1024 * 1024)));
+    let count = cap / row.as_str().len() + 1;
+    extras.history.undo = vec![row; count];
+    let mode = Mode::ForPush(PushOptions {
+        keep_undo: true,
+        byte_cap: usize::MAX,
+        ..PushOptions::default()
+    });
+    let (bytes, report) = encode_with_report(&project, &extras, mode).unwrap();
+    assert!(bytes.len() <= cap);
+    assert_eq!(report.history.size_cut, 1);
+    assert_eq!(report.history.undo_kept, count - 1);
+}
+
+#[test]
 fn a_push_keeps_the_newest_entries_that_fit_the_cap() {
     let (p, extras) = linked(3);
     let options = PushOptions {

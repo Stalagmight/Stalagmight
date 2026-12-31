@@ -97,6 +97,18 @@ fn import(state: &AppState, lines: Vec<ImportLineConfig>) -> CommandResult {
     )
 }
 
+#[test]
+fn import_defaults_invalid_quality_and_keeps_positive_values() {
+    for (quality, expected) in [(0.0, 1.0), (-1.0, 1.0), (f64::NAN, 1.0), (0.5, 0.5)] {
+        let state = new_state();
+        let mut line = config(0, "Main", vec![shot(90.0, 3.0)], ImportPlacement::Origin);
+        line.quality = quality;
+        let result = import(&state, vec![line]);
+        assert!(result.success, "{:?}", result.error);
+        assert_eq!(project(&state).lines()[0].quality, expected);
+    }
+}
+
 /// A project holding one line `Existing` of `shots` at the origin (made by
 /// an import, the CreateLine command being another package's); its id.
 fn state_with_existing(shots: Vec<ShotData>) -> (AppState, LineId) {

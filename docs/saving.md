@@ -598,7 +598,10 @@ read-only files and while migration is pending. A writable save retries
 migration and keeps the fallback in the file until the store write succeeds.
 
 The store requires an absolute app-data directory. If none is available,
-settings stay in memory. Reads and writes are capped at 1 MiB per file.
+settings stay in memory. Loading and writing settings are capped at 1 MiB
+per file. Before replacing a damaged or oversized file, the store checks
+its version and fingerprint from the same read, capped at 4 MiB. It leaves
+larger files, non-regular files and unsupported versions untouched.
 Foreground and background writes share `store_io_lock`.
 
 The UI command `save_display_setting` updates `FileState.display_settings`

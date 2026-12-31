@@ -150,6 +150,55 @@ fn newest_entry_text(state: &AppState) -> String {
 }
 
 #[test]
+fn a_date_edit_with_more_than_half_the_credit_budget_per_side_keeps_undo_and_redo() {
+    use crate::models::{CreditBudget, MAX_CREDIT_BYTES, MAX_CREDIT_PEOPLE, MAX_PEOPLE_PER_CREDIT};
+
+    let state = state_with_project();
+    let team_bytes = MAX_PEOPLE_PER_CREDIT * (512 + 512 + 2);
+    let teams = MAX_CREDIT_BYTES / 2 / team_bytes + 1;
+    let shots = (0..teams)
+        .map(|t| {
+            let team = SurveyCredit {
+                surveyors: (0..MAX_PEOPLE_PER_CREDIT)
+                    .map(|i| Person {
+                        name: format!("{i:0512}"),
+                        email: Some(format!("{t:0512}")),
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            ShotData {
+                credit: Some(Arc::new(team)),
+                ..shot(1.0)
+            }
+        })
+        .collect();
+    let line_id = create_line(&state, None, shots);
+    let before = project(&state);
+    assert!(before.validate().is_empty());
+    let half_budget = || CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES / 2);
+    assert!(half_budget().check_project(&before).is_err());
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            set_date: Some(day(7)),
+            ..Default::default()
+        },
+    });
+    assert!(result.success, "{:?}", result.error);
+    let after = project(&state);
+    assert!(half_budget().check_project(&after).is_err());
+    assert!(after.lines()[0]
+        .shots
+        .iter()
+        .all(|s| s.credit.as_ref().unwrap().date == day(7)));
+    assert!(state.undo().success);
+    assert_eq!(project(&state).lines(), before.lines());
+    assert!(state.redo().success);
+    assert_eq!(project(&state).lines(), after.lines());
+}
+
+#[test]
 fn a_line_wide_edit_is_one_undo_step_and_round_trips() {
     let state = state_with_project();
     let sid = create_line(&state, None, vec![shot(1.0), shot(2.0), shot(3.0)]);
@@ -943,6 +992,30 @@ fn inserting_a_shot_inherits_names_and_emails_at_the_storage_limit() {
     assert!(state.save_project(None).success);
     assert!(state.execute(Command::OpenProject { path }).success);
     assert_eq!(credits(&state, line_id), vec![team.clone(), team]);
+}
+
+#[test]
+fn promoting_a_stored_person_keeps_one_exact_identity_on_both_shots() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("promote.stalx");
+    let stored = Person {
+        name: "x".repeat(300),
+        email: Some("y".repeat(300)),
+    };
+    let team = SurveyCredit {
+        surveyors: vec![stored.clone()],
+        ..Default::default()
+    };
+    let (state, line_id) = open_credits(&path, vec![SurveyCredit::default(), team.clone()]);
+    let result = state.execute(Command::EditShotCredit {
+        targets: CreditTargets::Line { line_id },
+        edit: CreditEdit {
+            add_surveyors: Some(vec![stored]),
+            ..Default::default()
+        },
+    });
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(credits(&state, line_id), [team.clone(), team]);
 }
 
 #[test]

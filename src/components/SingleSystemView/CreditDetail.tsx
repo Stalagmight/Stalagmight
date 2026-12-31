@@ -26,7 +26,7 @@ import { Panel } from '../common/Panel';
 import { lazyShotCredits } from '../../utils/projectPeople';
 import { detailShot } from './detailShots';
 import { EMPTY_CREDIT, shotCredit } from '../../utils/lineCredit';
-import { aggregateCredits, removalIdentity, type CreditRole } from '../../utils/creditEdit';
+import { aggregateCredits, storedIdentity, type CreditRole } from '../../utils/creditEdit';
 import type { CreditEdit, CreditTargets, Project, Line, Shot, SurveyCredit } from '../../types/ipc.generated';
 import type { PersonLike } from '../../utils/people';
 import { formatNumber } from '../../i18n/format';
@@ -69,7 +69,8 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
     });
   };
   const add = (role: CreditRole, person: PersonLike) => send({ [`add_${role}`]: [toPerson(person)] });
-  const remove = (role: CreditRole, person: PersonLike) => send({ [`remove_${role}`]: [removalIdentity(person)] });
+  const remove = (role: CreditRole, person: PersonLike) => send({ [`remove_${role}`]: [storedIdentity(person)] });
+  const promote = (role: CreditRole, person: PersonLike) => send({ [`add_${role}`]: [storedIdentity(person)] });
 
   // Pills keep their places while this selection is shown; a person just
   // added goes at the end, beside the input, even after the refresh re-sorts
@@ -90,7 +91,7 @@ export function CreditDetail({ targets, credits, scope }: CreditDetailProps) {
         explorers={explorers}
         onAdd={add}
         onRemove={remove}
-        onPromote={add}
+        onPromote={promote}
         disabled={editingBlocked}
         testIdPrefix="detail-credit"
       />

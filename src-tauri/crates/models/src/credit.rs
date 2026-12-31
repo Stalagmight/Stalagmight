@@ -807,20 +807,78 @@ impl CreditEdit {
 
     /// The credit `before` becomes under this edit.
     pub fn apply(&self, before: &SurveyCredit) -> Result<SurveyCredit, String> {
+        self.prepare(std::iter::once(before)).apply(before)
+    }
+
+    /// Resolve promotions against the whole selection before editing any shot.
+    pub fn prepare<'a>(
+        &self,
+        credits: impl Iterator<Item = &'a SurveyCredit> + Clone,
+    ) -> PreparedCreditEdit<'_> {
+        PreparedCreditEdit {
+            edit: self,
+            surveyors: additions(self.add_surveyors.as_deref(), credits.clone(), |c| {
+                &c.surveyors
+            }),
+            explorers: additions(self.add_explorers.as_deref(), credits, |c| &c.explorers),
+        }
+    }
+}
+
+/// Additions are cleaned once per selection. Only exact matches in the same
+/// role can carry a stored name or email beyond the new-input character cap.
+fn additions<'a>(
+    add: Option<&[Person]>,
+    credits: impl Iterator<Item = &'a SurveyCredit>,
+    role: fn(&SurveyCredit) -> &[Person],
+) -> Vec<Person> {
+    let input = add.unwrap_or_default().iter().take(MAX_PEOPLE_PER_ROLE);
+    let mut needs_cleaning: HashSet<_> = input.clone().filter(|p| !p.is_sanitized()).collect();
+    if !needs_cleaning.is_empty() {
+        for (credit, _) in credit_counts(credits) {
+            for person in role(credit) {
+                if needs_cleaning.contains(person) && person.is_clean() {
+                    needs_cleaning.remove(person);
+                }
+            }
+            if needs_cleaning.is_empty() {
+                break;
+            }
+        }
+    }
+    input
+        .filter_map(|person| {
+            if needs_cleaning.contains(person) {
+                person.sanitized()
+            } else {
+                Some(person.clone())
+            }
+        })
+        .collect()
+}
+
+pub struct PreparedCreditEdit<'a> {
+    edit: &'a CreditEdit,
+    surveyors: Vec<Person>,
+    explorers: Vec<Person>,
+}
+
+impl PreparedCreditEdit<'_> {
+    pub fn apply(&self, before: &SurveyCredit) -> Result<SurveyCredit, String> {
         let after = SurveyCredit {
             surveyors: edit_role(
                 &before.surveyors,
-                self.set_surveyors.as_deref(),
-                self.remove_surveyors.as_deref(),
-                self.add_surveyors.as_deref(),
+                self.edit.set_surveyors.as_deref(),
+                self.edit.remove_surveyors.as_deref(),
+                &self.surveyors,
             ),
             explorers: edit_role(
                 &before.explorers,
-                self.set_explorers.as_deref(),
-                self.remove_explorers.as_deref(),
-                self.add_explorers.as_deref(),
+                self.edit.set_explorers.as_deref(),
+                self.edit.remove_explorers.as_deref(),
+                &self.explorers,
             ),
-            date: self.set_date.unwrap_or(before.date),
+            date: self.edit.set_date.unwrap_or(before.date),
         };
         if after.people_count() > MAX_PEOPLE_PER_CREDIT {
             return Err(format!(
@@ -880,13 +938,13 @@ fn edit_role(
     current: &[Person],
     set: Option<&[Person]>,
     remove: Option<&[Person]>,
-    add: Option<&[Person]>,
+    add: &[Person],
 ) -> Vec<Person> {
     let mut list = match set {
         Some(set) => replacement_role(current, set),
         None => current.to_vec(),
     };
-    if remove.is_none() && add.is_none() {
+    if remove.is_none() && add.is_empty() {
         return list;
     }
     let removed: HashSet<(String, Option<String>)> = remove
@@ -904,14 +962,12 @@ fn edit_role(
         seen.insert(key);
         true
     });
-    for person in add.unwrap_or_default().iter().take(MAX_PEOPLE_PER_ROLE) {
+    for person in add {
         if list.len() >= MAX_PEOPLE_PER_ROLE {
             break;
         }
-        if let Some(person) = person.sanitized() {
-            if seen.insert(person.identity()) {
-                list.push(person);
-            }
+        if seen.insert(person.identity()) {
+            list.push(person.clone());
         }
     }
     list

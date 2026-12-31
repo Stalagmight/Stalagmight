@@ -130,6 +130,15 @@ fn edit_credits(
         .iter()
         .filter_map(|&id| project.line_position(id).map(|at| (id, at)))
         .collect();
+    let edit = edit.prepare(targets.iter().filter_map(|(line, index)| {
+        project
+            .lines()
+            .get(*positions.get(line)?)?
+            .shots
+            .get(*index)?
+            .credit
+            .as_deref()
+    }));
     let empty = SurveyCredit::default();
     let mut memo: HashMap<Option<*const SurveyCredit>, Outcome> = HashMap::new();
     let mut interned = HashSet::new();

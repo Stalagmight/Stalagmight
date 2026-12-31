@@ -302,6 +302,7 @@ pub fn encode_validated_with_cap(
 
     let undo = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => {
+            let byte_cap = byte_cap.min(MAX_V2_FILE_BYTES as usize);
             let mut base = out.len() + END.len();
             if base > byte_cap && !extras.ignored_warnings.is_empty() && !undo.is_empty() {
                 // Dead ignores kept alive only by undo entries that would be
@@ -404,7 +405,9 @@ fn estimate_total(
         + extras.ignored_warnings.len() * 96
         + hist_est;
     match mode {
-        Mode::ForPush(PushOptions { byte_cap, .. }) => est.min(byte_cap.saturating_add(4096)),
+        Mode::ForPush(PushOptions { byte_cap, .. }) => est
+            .min(byte_cap.saturating_add(4096))
+            .min(MAX_V2_FILE_BYTES as usize),
         Mode::Normal | Mode::DetachedCopy => est,
     }
 }

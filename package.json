@@ -49,6 +49,7 @@
     "typecheck:agent": "tsc -p tsconfig.agent.json",
     "typecheck:playwright": "tsc -p tsconfig.playwright.json --noEmit",
     "test:mock-contract": "vitest run src/test/__tests__/mockContract.test.ts",
+    "test:file-format-reader": "python3 scripts/test-file-format-reader.py",
     "agent:smoke": "tsx e2e/agent/smoke.ts",
     "agent:scenarios": "tsx e2e/agent/scenarios-smoke.ts",
     "agent:journeys": "tsx e2e/agent/journeys-run.ts",

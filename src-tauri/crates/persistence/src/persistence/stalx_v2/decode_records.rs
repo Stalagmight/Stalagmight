@@ -389,18 +389,13 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                 continue;
             };
             seen(ctx, &mut mask, index, &key)?;
-            // The alias upgrade flattens records on every station in the document.
-            ctx.seen_aliases |= index == 1;
-            ctx.seen_archived |= index == 3;
-            if ctx.seen_aliases && ctx.seen_archived {
-                return Err(ctx.bad("a file cannot have both aliases and archived records"));
-            }
             match index {
                 0 => self.station.comment = Some(value(&mut map, ctx, "comment")?),
                 1 if ctx.has_archived_stations_feature => {
                     skip_unknown(&mut map, ctx, &mut others, &key)?;
                 }
                 1 => {
+                    ctx.seen_aliases = true;
                     ctx.field = "aliases";
                     let mut aliases = Vec::new();
                     map.next_value_seed(AliasesSeed {
@@ -412,6 +407,7 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                 }
                 2 => self.station.external = Some(value(&mut map, ctx, "external")?),
                 _ => {
+                    ctx.seen_archived = true;
                     ctx.field = "archived";
                     map.next_value_seed(ArchivedSeed {
                         ctx: &mut *ctx,
@@ -419,6 +415,10 @@ impl<'de> Visitor<'de> for StationExtrasSeed<'_, '_> {
                     })?;
                     ctx.field = "";
                 }
+            }
+            // The alias upgrade flattens records on every station in the document.
+            if ctx.seen_aliases && ctx.seen_archived {
+                return Err(ctx.bad("a file cannot have both aliases and archived records"));
             }
         }
         Ok(())

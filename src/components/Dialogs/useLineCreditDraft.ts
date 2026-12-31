@@ -19,6 +19,7 @@ import {
   aggregateCredits,
   pendAdd,
   pendDate,
+  pendPromote,
   pendRemove,
   previewCreditEdit,
   toCreditEdit,
@@ -83,7 +84,7 @@ export function useLineCreditDraft(line: Pick<Line, 'shots'> | undefined): LineC
     explorers,
     onAdd: (role, person) => setPending((p) => pendAdd(p, role, person)),
     onRemove: (role, person) => setPending((p) => pendRemove(p, role, person)),
-    onPromote: (role, person) => setPending((p) => pendAdd(p, role, person)),
+    onPromote: (role, person) => setPending((p) => pendPromote(p, role, person)),
     onCommitPending: (has) => {
       pendingTextRef.current = has;
       setHasPendingText(has);

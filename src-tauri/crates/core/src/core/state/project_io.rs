@@ -375,7 +375,11 @@ impl AppState {
         let Some(target) = path.clone().or_else(|| open_path.clone()) else {
             return CommandResult::failure("The project has no file to save to".to_string());
         };
-        let to_open_file = open_path.as_ref().is_some_and(|p| same_file(p, &target));
+        // Save As replaces the final symlink itself when the temporary file is renamed.
+        let replaces_link = path.is_some()
+            && std::fs::symlink_metadata(&target).is_ok_and(|m| m.file_type().is_symlink());
+        let to_open_file =
+            !replaces_link && open_path.as_ref().is_some_and(|p| same_file(p, &target));
         let _io_guard = self
             .file_io_lock
             .lock()

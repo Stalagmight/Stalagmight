@@ -75,11 +75,13 @@ pub(crate) fn check(cs: &Changeset) -> Result<(), String> {
             }
         }
     }
-    // Date-only and unused rows also consume space in a decoded entry.
-    if cs.credits.len() > MAX_CREDIT_PEOPLE {
+    // The table interns both complete sides of the edit. Date-only and
+    // unused rows count toward its row limit even when they have no people.
+    let max_rows = 2 * MAX_CREDIT_PEOPLE;
+    if cs.credits.len() > max_rows {
         return Err("the credit table has too many entries".to_string());
     }
-    let mut budget = CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES);
+    let mut budget = CreditBudget::new(max_rows, 2 * MAX_CREDIT_BYTES);
     for credit in &cs.credits {
         if credit.people_count() > MAX_PEOPLE_PER_CREDIT {
             return Err("a credit has too many people".to_string());

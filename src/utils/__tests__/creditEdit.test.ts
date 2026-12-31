@@ -74,6 +74,18 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
       .toEqual([{ name: 'x'.repeat(256), email: changed.email }]);
   });
 
+  it('preserves only exact same-role promotions in the detail preview', () => {
+    const stored = { name: 'x'.repeat(300), email: 'stored@example.org' };
+    const shots = [credit([]), { ...credit([]), explorers: [stored] }];
+    const add = { add_explorers: [stored], add_surveyors: [stored] };
+    const aggregate = aggregateCredits(shots, [add]);
+    expect(aggregate.explorers).toEqual([{ person: stored, count: 2, total: 2 }]);
+    expect(aggregate.surveyors[0]?.person.name).toHaveLength(256);
+    const changed = { ...stored, email: 'new@example.org' };
+    const preview = previewCreditEdit(shots, { add_explorers: [changed] });
+    expect(preview.aggregate.explorers[0]?.person.name).toHaveLength(256);
+  });
+
   it('reserves places for existing people when replacing a full role', () => {
     const team = Array.from({ length: 202 }, (_, i) => `P${i}`);
     const before = credit(team, team.slice(0, 200));

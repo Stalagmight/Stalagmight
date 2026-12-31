@@ -109,6 +109,8 @@ fn a_dropped_out_of_range_datum_is_reported_on_open() {
         assert_eq!(rows, 1);
         let state = AppState::new().unwrap();
         let notice = open(&state, &path).expect("dropped GPS datum");
+        assert!(notice.unsaved);
+        assert!(state.has_unsaved_changes());
         assert!(notice
             .changes
             .iter()

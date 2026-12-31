@@ -469,6 +469,7 @@ impl ConversionNotice {
     pub(crate) fn changes_survey(&self) -> bool {
         !self.load.is_empty()
             || self.credit_fields_truncated > 0
+            || self.datums_dropped_invalid > 0
             || self.slots_moved > 0
             || self.depth_changed > 0
             || self.unplaced > 0

@@ -137,6 +137,23 @@ describe('Edit Line survey credit', () => {
     expect((tid('line-date-input') as HTMLInputElement).value).toBe('2026-03-02');
   });
 
+  it('promotes one long stored person across two shots without adding a shortened pill', async () => {
+    seed([]);
+    const stored = { name: 'x'.repeat(300), email: 'y'.repeat(300) };
+    const project = useProjectStore.getState().project!;
+    const shots = [
+      shot(101, { surveyors: [], explorers: [], date: null }),
+      shot(102, { surveyors: [stored], explorers: [], date: null }),
+    ];
+    useProjectStore.setState({ project: { ...project, lines: [{ ...project.lines[0]!, shots }] } });
+    render(<EditLineDialog />);
+    fireEvent.click(tid('line-surveyors-pill-0-promote'));
+    expect(tid('line-surveyors-pill-0').dataset.partial).toBeUndefined();
+    expect(qid('line-surveyors-pill-1')).toBeNull();
+    await act(async () => { fireEvent.click(tid('edit-line-save')); });
+    expect(editShotCredit).toHaveBeenCalledWith({ type: 'line', line_id: 1 }, { add_surveyors: [stored] });
+  });
+
   it('applies adds, removes and promotes as ONE editShotCredit on Save', async () => {
     seed([null, null, null]);
     render(<EditLineDialog />);
