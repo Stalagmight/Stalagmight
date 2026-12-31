@@ -402,7 +402,8 @@ fn local_and_history_are_lenient() {
         .replacen("\"local\":{", "\"local\":[{", 1)
         .replacen("}},\n\"", "}}],\n\"", 1);
     if let Ok(decoded) = open(&not_object) {
-        assert!(decoded.extras.local.is_empty());
+        assert!(decoded.extras.local.speleodb.unpushed_edits);
+        assert!(decoded.extras.local.display.is_empty());
     }
 
     let bad_history = base.replacen(

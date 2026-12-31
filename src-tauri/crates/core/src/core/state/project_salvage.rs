@@ -360,7 +360,7 @@ fn install_repaired_v2(
     write: impl FnOnce(&Path, &[u8], Guard<'_>) -> Result<Fingerprint, stalx_v2::WriteError>,
 ) -> Result<RepairResult, String> {
     project.file_path = None;
-    let old_created = project.created_at.to_rfc3339();
+    let old_owner = crate::persistence::plnx::PlanOwner::of(project);
     if report.recycled_ids {
         rotate_identity(project);
     } else {
@@ -379,7 +379,7 @@ fn install_repaired_v2(
     let plans = if report.recycled_ids {
         let prepare = stalx_v2::check_unchanged(path, fingerprint)
             .map_err(|e| e.to_string())
-            .and_then(|()| super::dive_plan::back_up_dive_plans(path, &old_created));
+            .and_then(|()| super::dive_plan::back_up_dive_plans(path, &old_owner));
         match prepare {
             Ok(plans) => plans,
             Err(error) => {
@@ -425,8 +425,7 @@ fn install_repaired_v2(
                 " Your dive plans were backed up as {} to keep their pins from pointing to different stations.",
                 name(&saved)
             );
-        } else if let Some(saved) = super::dive_plan::previous_dive_plan_backup(path, &old_created)
-        {
+        } else if let Some(saved) = super::dive_plan::previous_dive_plan_backup(path, &old_owner) {
             let _ = write!(
                 message,
                 " A matching dive plan backup already exists as {}.",

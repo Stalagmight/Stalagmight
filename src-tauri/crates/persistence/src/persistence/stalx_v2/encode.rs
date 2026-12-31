@@ -297,6 +297,7 @@ pub struct EncodedLayout {
     pub(super) speleodb_local: Range<usize>,
     pub(super) legacy_display: Option<Range<usize>>,
     pub(super) body: Range<usize>,
+    pub(super) has_ignores: bool,
     pub(super) history: Option<Range<usize>>,
 }
 
@@ -468,7 +469,7 @@ fn write_validated(
     // Compute history slices upfront so we can pre-size a single output buffer
     // once and avoid double-buffering `head` + `body` or reallocating on
     // `write_history`/`END` (OPT-04).
-    let (undo, redo) = history_for(mode, extras, &mut report.history)?;
+    let (undo, redo) = history_for(mode, extras, &mut report.history);
     const END: &[u8] = b"\"end\":true}\n";
     let mut out = if let Some(bytes) = bytes {
         bytes.reserve_exact(estimate_total(project, extras, undo, redo, mode).min(cap));
@@ -553,6 +554,7 @@ fn write_validated(
         speleodb_local: header_end..body_start,
         legacy_display,
         body: body_start..body_end,
+        has_ignores: extras.ignored_warnings.len() > report.ignores_dropped,
         history: (history_end > history_start).then_some(history_start..history_end),
     };
     Ok((report, layout))
@@ -961,24 +963,7 @@ fn write_body_tail(
     history: &[&[RawJson]],
 ) -> Result<usize, EncodeError> {
     let (ignores, dropped) = canonical_ignores(project, &extras.ignored_warnings, history);
-    check_count(Limit::IgnoredWarnings, ignores.len(), options)?;
-    records(
-        out,
-        options,
-        "ignored_warnings",
-        &ignores,
-        |out, warning| {
-            let mut o = Obj::open(out)?;
-            string(o.key("shot")?, &warning.shot)?;
-            string(o.key("code")?, &warning.code)?;
-            time(o.key("at")?, warning.at)?;
-            if let Some(comment) = &warning.comment {
-                string(o.key("comment")?, comment)?;
-            }
-            o.close()?;
-            Ok(())
-        },
-    )?;
+    write_ignores(out, &ignores, options)?;
     if !project.imported_file_hashes.is_empty() || !project.imported_line_hashes.is_empty() {
         let preserve_order = (!project.imported_file_hashes.is_sorted()
             || !project.imported_line_hashes.is_sorted())
@@ -1028,6 +1013,25 @@ fn write_preserved(out: &mut Output<'_>, members: &[(String, RawJson)]) -> Resul
         out.extend_from_slice(b",\n")?;
     }
     Ok(())
+}
+
+pub(super) fn write_ignores(
+    out: &mut Output<'_>,
+    ignores: &[&IgnoredWarning],
+    options: &DecodeOptions,
+) -> Result<(), EncodeError> {
+    check_count(Limit::IgnoredWarnings, ignores.len(), options)?;
+    records(out, options, "ignored_warnings", ignores, |out, warning| {
+        let mut o = Obj::open(out)?;
+        string(o.key("shot")?, &warning.shot)?;
+        string(o.key("code")?, &warning.code)?;
+        time(o.key("at")?, warning.at)?;
+        if let Some(comment) = &warning.comment {
+            string(o.key("comment")?, comment)?;
+        }
+        o.close()?;
+        Ok(())
+    })
 }
 
 /// The ignores the file holds: those naming a shot of the project or one
@@ -1462,11 +1466,11 @@ fn history_for<'a>(
     mode: Mode,
     extras: &'a Extras,
     cut: &mut HistoryCut,
-) -> Result<(&'a [RawJson], &'a [RawJson]), EncodeError> {
+) -> (&'a [RawJson], &'a [RawJson]) {
     let History { undo, redo } = &extras.history;
     let sync = &extras.local.speleodb;
     match mode {
-        Mode::Normal => Ok((undo, redo)),
+        Mode::Normal => (undo, redo),
         Mode::ForPush(options) => {
             cut.redo_dropped = redo.len();
             // The stored link state backs the options up: the watermark the
@@ -1477,23 +1481,17 @@ fn history_for<'a>(
                 .as_ref()
                 .and_then(|l| l.undo_mode)
                 .is_none_or(UndoMode::pushes_history);
-            if !options.keep_undo
-                || !allowed
-                || (watermark.is_none() && sync.unwound_from.is_some())
-            {
-                // Without a watermark, a recorded Unwind step leaves the
-                // inherited extent unknown: ship no history rather than
-                // duplicate a loaded revision's operations (#303).
+            let prefix = match watermark {
+                Some(at) => inherited_prefix(undo, at).ok(),
+                None => sync.unwound_from.is_none().then_some(0),
+            };
+            // An ambiguous boundary cannot safely identify any local entries.
+            let Some(inherited) = prefix.filter(|_| options.keep_undo && allowed) else {
                 cut.undo_dropped = !undo.is_empty();
-                return Ok((&[], &[]));
-            }
-            let inherited = match watermark {
-                Some(watermark) => inherited_prefix(undo, watermark)
-                    .map_err(|reason| EncodeError::History { reason })?,
-                None => 0,
+                return (&[], &[]);
             };
             cut.inherited_cut = inherited;
-            Ok((&undo[inherited..], &[]))
+            (&undo[inherited..], &[])
         }
         Mode::DetachedCopy => {
             let inherited = match (sync.inherited_through, &sync.unwound_from) {
@@ -1520,14 +1518,27 @@ fn history_for<'a>(
                     }
                     None => redo.as_slice(),
                 };
-                Ok((&undo[n..], kept_redo))
+                (&undo[n..], kept_redo)
             } else {
                 // An ambiguous extent: the copy keeps no undo or redo (fail closed, PRIV-01).
                 cut.undo_dropped = !undo.is_empty();
                 cut.redo_dropped = redo.len();
-                Ok((&[], &[]))
+                (&[], &[])
             }
         }
+    }
+}
+
+impl History {
+    /// Include entries stamped on a collaborator's fast clock in the inherited range.
+    pub fn newest_undo_time(&self) -> Option<DateTime<Utc>> {
+        self.undo
+            .iter()
+            .filter_map(|entry| {
+                extract_top_level_time(entry.as_str())
+                    .and_then(|text| super::write::parse_time(&text))
+            })
+            .max()
     }
 }
 

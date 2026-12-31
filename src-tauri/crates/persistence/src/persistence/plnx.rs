@@ -34,7 +34,48 @@ const MAX_LIST_ROWS: usize = 10_000;
 /// Enough for every plan's 200-character name in UTF-8 and two timestamps.
 const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 
-/// The store's two tables, each with the only definition any build has written.
+/// Writable opens add the project id once. Read-only opens accept both definitions.
+const META_WITH_ID: &str = "CREATE TABLE plnx_meta (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    project_created_at TEXT,
+    project_name TEXT,
+    app_schema_version INTEGER, project_id TEXT
+)";
+
+fn check_plan_version(version: i64) -> Result<()> {
+    let supported = crate::models::DIVE_PLAN_SCHEMA_VERSION;
+    anyhow::ensure!(version <= i64::from(supported),
+        "Dive plan schema version {version} is newer than supported version {supported}. Update Stalagmight to open it.");
+    Ok(())
+}
+
+#[derive(Clone, Debug)]
+pub struct PlanOwner {
+    pub project_id: Option<String>,
+    pub created_at: String,
+}
+
+impl PlanOwner {
+    pub fn of(project: &crate::models::survey::Project) -> Self {
+        Self {
+            project_id: project.id.clone(),
+            created_at: project.created_at.to_rfc3339(),
+        }
+    }
+
+    pub fn matches(&self, other: &Self) -> bool {
+        if let (Some(a), Some(b)) = (&self.project_id, &other.project_id) {
+            return a == b;
+        }
+        self.created_at == other.created_at
+            || matches!(
+                (chrono::DateTime::parse_from_rfc3339(&self.created_at),
+                 chrono::DateTime::parse_from_rfc3339(&other.created_at)),
+                (Ok(a), Ok(b)) if a == b
+            )
+    }
+}
+
 const PLNX_TABLES: [(&str, &str); 2] = [
     (
         "dive_plans",
@@ -74,6 +115,8 @@ pub struct PlnxRow {
 
 pub struct PlnxStore {
     conn: Connection,
+    // A read-only connection can be backed by a settled copy of a hot database.
+    _copy: Option<PrivateCopy>,
 }
 
 /// Only an identified project can have its incompatible plans set aside.
@@ -88,25 +131,32 @@ pub enum LivePlans {
 #[must_use = "roll back the plans if the survey save fails"]
 pub struct PlanUpgrade {
     path: PathBuf,
-    original: tempfile::TempPath,
+    original: Option<tempfile::TempPath>,
     installed: Fingerprint,
     pub rewritten: usize,
 }
 
 impl PlanUpgrade {
     pub fn rollback(self) -> Result<()> {
-        let original = self.original.keep()?;
+        let original = self.original.map(tempfile::TempPath::keep).transpose()?;
         let restore = || -> Result<()> {
             anyhow::ensure!(
                 Fingerprint::matches_path_nofollow(&self.path, &self.installed)?
                     && sidecars_absent(&self.path),
                 "The dive-plan file changed during save"
             );
-            std::fs::rename(&original, &self.path)?;
+            if let Some(saved) = &original {
+                std::fs::rename(saved, &self.path)?;
+            } else {
+                std::fs::remove_file(&self.path)?;
+            }
             sync_parent(&self.path);
             Ok(())
         };
-        restore().with_context(|| format!("The original dive plans are in {}", original.display()))
+        restore().with_context(|| match original {
+            Some(path) => format!("The original dive plans are in {}", path.display()),
+            None => "Could not remove the copied dive plans".to_owned(),
+        })
     }
 }
 
@@ -131,11 +181,16 @@ impl PlnxStore {
                 }
             }
         } else {
-            Vetted::open(path)?;
+            Self::open_read_only(path)?;
             check_file_size(path, MAX_PLNX_FILE_BYTES)?;
             check_sidecars(path)?;
         }
         Self::open_live(path)
+    }
+
+    /// Read a vetted database, retaining any private recovery copy until close.
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        Self::open_bounded_read_only(path, MAX_PLNX_FILE_BYTES)
     }
 
     fn open_live(path: &Path) -> Result<Self> {
@@ -158,7 +213,7 @@ impl PlnxStore {
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
-        let store = Self { conn };
+        let store = Self { conn, _copy: None };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
@@ -168,7 +223,7 @@ impl PlnxStore {
     pub fn in_memory() -> Result<Self> {
         let conn =
             Connection::open_in_memory().context("Failed to create in-memory dive-plan db")?;
-        let store = Self { conn };
+        let store = Self { conn, _copy: None };
         store.init_schema()?;
         store.set_user_version(PLNX_SCHEMA_VERSION)?;
         Ok(store)
@@ -177,12 +232,20 @@ impl PlnxStore {
     /// Create the tables the file does not have. [`check_table_definitions`]
     /// has vouched for the ones it does.
     fn init_schema(&self) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         for (_, create) in PLNX_TABLES {
             // `IF NOT EXISTS`, which SQLite does not store: another connection
             // may create the table between the check and this statement.
             let create = create.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1);
-            self.conn.execute_batch(&create)?;
+            tx.execute_batch(&create)?;
         }
+        if !has_project_id(&tx)? {
+            tx.execute_batch("ALTER TABLE plnx_meta ADD COLUMN project_id TEXT")?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -194,6 +257,35 @@ impl PlnxStore {
     /// Write everything in this store to a new file at `path`, whole and durably or
     /// not at all. A file already at `path` is refused and left as it is.
     pub fn copy_to(&self, path: &Path) -> Result<()> {
+        self.copy_with(path, |_| Ok(0)).map(drop)
+    }
+
+    /// Re-stamp and migrate the private copy before its first appearance at the destination.
+    pub fn copy_for_project(
+        &self,
+        path: &Path,
+        source: &PlanOwner,
+        new_id: &str,
+        prepare: impl FnOnce(&mut Self) -> Result<usize>,
+    ) -> Result<PlanUpgrade> {
+        self.copy_with(path, |copy| {
+            anyhow::ensure!(
+                copy.owner()?.is_some_and(|id| id.matches(source)),
+                "The dive-plan file changed during copy"
+            );
+            copy.conn.execute(
+                "UPDATE plnx_meta SET project_id = ?1 WHERE id = 1",
+                [new_id],
+            )?;
+            prepare(copy)
+        })
+    }
+
+    fn copy_with(
+        &self,
+        path: &Path,
+        prepare: impl FnOnce(&mut Self) -> Result<usize>,
+    ) -> Result<PlanUpgrade> {
         let staging = tempfile::tempdir().context("Failed to stage the dive-plan copy")?;
         let staged = staging.path().join("copy.plnx");
         let target = staged
@@ -202,33 +294,48 @@ impl PlnxStore {
         self.conn
             .execute("VACUUM INTO ?1", [target])
             .context("Failed to copy the dive-plan file")?;
+        let rewritten = prepare(&mut Self::open_live(&staged)?)?;
         let bytes = read_capped(&staged, MAX_PLNX_FILE_BYTES)
             .context("Failed to read the staged dive-plan copy")?;
         anyhow::ensure!(
             sidecars_absent(path),
             "A recovery file already exists beside the dive-plan copy"
         );
-        write_atomic(path, &bytes, Guard::Absent).context("Failed to write the dive-plan copy")?;
-        Ok(())
+        let installed = write_atomic(path, &bytes, Guard::Absent)
+            .context("Failed to write the dive-plan copy")?;
+        Ok(PlanUpgrade {
+            path: path.to_owned(),
+            original: None,
+            installed,
+            rewritten,
+        })
     }
 
     /// The project identity (`created_at`) this file was stamped with, if any.
     pub fn stored_project_created_at(&self) -> Result<Option<String>> {
+        Ok(self.owner()?.map(|owner| owner.created_at))
+    }
+
+    pub fn owner(&self) -> Result<Option<PlanOwner>> {
         read_owner(&self.conn)
     }
 
     /// Inspect ownership without initializing or writing to a foreign file.
     /// Missing metadata means the file has no recorded owner.
     pub fn probe_stored_project_created_at(path: &Path) -> Result<Option<String>> {
+        Ok(Self::probe_owner(path)?.map(|owner| owner.created_at))
+    }
+
+    pub fn probe_owner(path: &Path) -> Result<Option<PlanOwner>> {
         if is_absent(path) {
             return Ok(None);
         }
-        Vetted::open(path)?.owner()
+        Self::open_read_only(path)?.owner()
     }
 
     /// A repair interrupted after moving the plans may have left only a
     /// numbered backup. Identify it without reopening it for writing.
-    pub fn previous_backup(path: &Path, owner: &str) -> Option<PathBuf> {
+    pub fn previous_backup(path: &Path, owner: &PlanOwner) -> Option<PathBuf> {
         let start = Instant::now();
         // Numbered slots can be reused after a backup is moved or removed.
         let mut candidates: Vec<_> = super::recovery::numbered_backup_paths(path)
@@ -248,21 +355,21 @@ impl PlnxStore {
             .take_while(|_| start.elapsed() < DEADLINE)
             .filter(|saved| sidecars_absent(saved))
             .find(|saved| {
-                Self::probe_stored_project_created_at(saved)
-                    .is_ok_and(|id| id.as_deref() == Some(owner))
+                Self::probe_owner(saved)
+                    .is_ok_and(|stored| stored.is_some_and(|id| id.matches(owner)))
             })
     }
 
     /// An unreadable file or populated file without an owner blocks restore.
     pub fn check_live_plans(
         path: &Path,
-        owner: &str,
+        owner: &PlanOwner,
         check_plan: impl Fn(&str) -> Result<()>,
     ) -> Result<LivePlans> {
         if is_absent(path) {
             return Ok(LivePlans::Unowned);
         }
-        let vetted = Vetted::open(path)?;
+        let vetted = Self::open_read_only(path)?;
         if !vetted.can_move(owner)? {
             return Ok(LivePlans::Unowned);
         }
@@ -277,17 +384,17 @@ impl PlnxStore {
     pub fn restore_backup(
         path: &Path,
         backup: &Path,
-        owner: &str,
+        owner: &PlanOwner,
         check_plan: impl Fn(&str) -> Result<()>,
     ) -> Result<()> {
         anyhow::ensure!(is_absent(path), "A dive-plan file already exists");
         let copy =
             PrivateCopy::of_plans(backup, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
         {
-            let vetted = Vetted::open(&copy.path())?;
+            let vetted = Self::open_read_only(&copy.path())?;
             anyhow::ensure!(
                 copy.snapshot_sidecars().next().is_none()
-                    && vetted.owner()?.as_deref() == Some(owner),
+                    && vetted.owner()?.is_some_and(|id| id.matches(owner)),
                 "The dive-plan backup changed during restore"
             );
             vetted.check_plans(check_plan)?;
@@ -303,8 +410,8 @@ impl PlnxStore {
 
     /// Keep a standalone backup before a survey repair reuses deleted ids.
     /// Recover interrupted saves only on a private copy and verify its owner.
-    pub fn move_owned_to_backup(path: &Path, owner: &str) -> Result<Option<PathBuf>> {
-        if is_absent(path) || !Vetted::open(path)?.can_move(owner)? {
+    pub fn move_owned_to_backup(path: &Path, owner: &PlanOwner) -> Result<Option<PathBuf>> {
+        if is_absent(path) || !Self::open_read_only(path)?.can_move(owner)? {
             return Ok(None);
         }
         let cap = MAX_PLNX_FILE_BYTES;
@@ -312,7 +419,7 @@ impl PlnxStore {
         let copy = PrivateCopy::of_plans(path, cap).map_err(anyhow::Error::msg)?;
         legacy_settle::settle_with_deadline(&copy.path(), DEADLINE, cap)?;
         anyhow::ensure!(
-            Self::probe_stored_project_created_at(&copy.path())?.as_deref() == Some(owner),
+            Self::probe_owner(&copy.path())?.is_some_and(|id| id.matches(owner)),
             "The dive-plan file changed during repair"
         );
         let backup = super::recovery::create_plan_backup(path, &copy.path())?;
@@ -351,6 +458,27 @@ impl PlnxStore {
         Ok(())
     }
 
+    /// Claim a fresh file or promote a matching timestamp-only owner.
+    pub fn bind_owner(&self, owner: &PlanOwner, name: &str) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        self.ensure_identity(&owner.created_at, name)?;
+        let stored = self
+            .owner()?
+            .context("The dive-plan file has no project identity")?;
+        anyhow::ensure!(
+            stored.matches(owner),
+            "These dive plans belong to a different project."
+        );
+        if stored.project_id.is_none() && owner.project_id.is_some() {
+            tx.execute(
+                "UPDATE plnx_meta SET project_id = ?1 WHERE id = 1",
+                [&owner.project_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// All plans, newest activity first.
     pub fn list(&self) -> Result<Vec<PlnxMeta>> {
         self.list_with_deadline(DEADLINE)
@@ -358,11 +486,14 @@ impl PlnxStore {
 
     fn list_with_deadline(&self, deadline: Duration) -> Result<Vec<PlnxMeta>> {
         let started = Instant::now();
+        if stored_definition(&self.conn, "dive_plans")?.is_none() {
+            return Ok(Vec::new());
+        }
         // Sort only after bounding the result. ORDER BY here would have to
         // read and sort untrusted metadata even for rows beyond the limit.
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, name, created_at, updated_at FROM dive_plans LIMIT ?1")?;
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, created_at, updated_at, schema_version FROM dive_plans LIMIT ?1",
+        )?;
         let mut rows = stmt.query([i64::try_from(MAX_LIST_ROWS + 1)?])?;
         let mut remaining = MAX_LIST_BYTES;
         let mut plans = Vec::new();
@@ -375,6 +506,7 @@ impl PlnxStore {
                 plans.len() < MAX_LIST_ROWS,
                 "Too many dive plans (limit {MAX_LIST_ROWS})"
             );
+            check_plan_version(row.get(4)?)?;
             let mut text = |index: usize| -> Result<String> {
                 let value = row.get_ref(index)?.as_str()?;
                 remaining = remaining
@@ -405,7 +537,7 @@ impl PlnxStore {
     /// Ownership is checked again on the exact bytes being migrated.
     pub fn upgrade_for_save(
         path: &Path,
-        owner: &str,
+        owner: &PlanOwner,
         schema_version: i32,
         upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
     ) -> Result<Option<PlanUpgrade>> {
@@ -413,7 +545,9 @@ impl PlnxStore {
         // replacing the database. Never replace a file with active sidecars.
         if !stands_alone(path)? {
             anyhow::ensure!(
-                Vetted::open(path)?.owner()?.as_deref() == Some(owner),
+                Self::open_read_only(path)?
+                    .owner()?
+                    .is_some_and(|id| id.matches(owner)),
                 "The dive-plan file changed before the upgrade"
             );
             drop(Self::open(path)?);
@@ -422,12 +556,26 @@ impl PlnxStore {
         let staged = copy.path();
         anyhow::ensure!(
             copy.snapshot_sidecars().next().is_none()
-                && Vetted::open(&staged)?.owner()?.as_deref() == Some(owner),
+                && Self::open_read_only(&staged)?
+                    .owner()?
+                    .is_some_and(|id| id.matches(owner)),
             "The dive-plan file changed before the upgrade"
         );
         let original = super::recovery::stage_backup(path, std::fs::File::open(&staged)?, true)?;
-        let rewritten = Self::open_live(&staged)?.upgrade_each_plan(schema_version, upgrade)?;
-        if rewritten == 0 {
+        let mut store = Self::open_live(&staged)?;
+        let promote = owner.project_id.is_some()
+            && store
+                .owner()?
+                .is_some_and(|stored| stored.project_id.is_none());
+        let rewritten = store.upgrade_each_plan(schema_version, upgrade)?;
+        if promote {
+            store.conn.execute(
+                "UPDATE plnx_meta SET project_id = ?1 WHERE id = 1",
+                [&owner.project_id],
+            )?;
+        }
+        drop(store);
+        if rewritten == 0 && !promote {
             return Ok(None);
         }
         anyhow::ensure!(
@@ -444,7 +592,7 @@ impl PlnxStore {
         sync_parent(path);
         Ok(Some(PlanUpgrade {
             path: path.to_path_buf(),
-            original,
+            original: Some(original),
             installed,
             rewritten,
         }))
@@ -459,14 +607,15 @@ impl PlnxStore {
         mut upgrade: impl FnMut(i64, &str) -> Result<Option<String>>,
     ) -> Result<usize> {
         let started = Instant::now();
+        check_plan_version(schema_version.into())?;
         let tx = self.conn.transaction()?;
         let mut rewritten = 0;
         {
             let mut read = tx.prepare(
-                "SELECT id, snapshot_json FROM dive_plans WHERE id >= ?1 ORDER BY id LIMIT 1",
+                "SELECT id, snapshot_json, schema_version, updated_at FROM dive_plans WHERE id >= ?1 ORDER BY id LIMIT 1",
             )?;
             let mut write = tx.prepare(
-                "UPDATE dive_plans SET schema_version = ?2, snapshot_json = ?3 WHERE id = ?1",
+                "UPDATE dive_plans SET schema_version = ?3, snapshot_json = ?4 WHERE id = ?1 AND updated_at = ?2",
             )?;
             let mut next = i64::MIN;
             loop {
@@ -479,6 +628,8 @@ impl PlnxStore {
                     break;
                 };
                 let id = row.get(0)?;
+                check_plan_version(row.get(2)?)?;
+                let updated_at: String = row.get(3)?;
                 let replacement = match row.get_ref(1)?.as_str() {
                     Ok(json) => upgrade(id, json)?,
                     Err(error) => {
@@ -488,7 +639,10 @@ impl PlnxStore {
                 };
                 drop(rows);
                 if let Some(json) = replacement {
-                    rewritten += write.execute(rusqlite::params![id, schema_version, json])?;
+                    let changed =
+                        write.execute(rusqlite::params![id, updated_at, schema_version, json])?;
+                    anyhow::ensure!(changed == 1, "Dive plan {id} changed during upgrade");
+                    rewritten += changed;
                 }
                 let Some(after) = id.checked_add(1) else {
                     break;
@@ -513,26 +667,25 @@ impl PlnxStore {
 
     /// One plan's full row (with snapshot), or `None` if `id` is unknown.
     pub fn get(&self, id: i64) -> Result<Option<PlnxRow>> {
-        match self.conn.query_row(
-            "SELECT id, name, created_at, updated_at, snapshot_json
-               FROM dive_plans WHERE id = ?1",
-            [id],
-            |r| {
-                Ok(PlnxRow {
-                    meta: PlnxMeta {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        created_at: r.get(2)?,
-                        updated_at: r.get(3)?,
-                    },
-                    snapshot_json: r.get(4)?,
-                })
-            },
-        ) {
-            Ok(row) => Ok(Some(row)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
+        if stored_definition(&self.conn, "dive_plans")?.is_none() {
+            return Ok(None);
         }
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, created_at, updated_at, snapshot_json, schema_version FROM dive_plans WHERE id = ?1")?;
+        let mut rows = stmt.query([id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        check_plan_version(row.get(5)?)?;
+        Ok(Some(PlnxRow {
+            meta: PlnxMeta {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+            },
+            snapshot_json: row.get(4)?,
+        }))
     }
 
     /// Insert a new plan; `now` seeds both created_at and updated_at.
@@ -543,6 +696,7 @@ impl PlnxStore {
         schema_version: i32,
         snapshot_json: &str,
     ) -> Result<PlnxMeta> {
+        check_plan_version(schema_version.into())?;
         let inserted = self.conn.execute(
             "INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
              SELECT ?1, ?2, ?2, ?3, ?4
@@ -575,13 +729,22 @@ impl PlnxStore {
         schema_version: i32,
         snapshot_json: &str,
     ) -> Result<Option<PlnxMeta>> {
+        check_plan_version(schema_version.into())?;
         let changed = self.conn.execute(
             "UPDATE dive_plans
                 SET name = ?2, updated_at = ?3, schema_version = ?4, snapshot_json = ?5
-              WHERE id = ?1",
-            rusqlite::params![id, name, now, schema_version, snapshot_json],
+              WHERE id = ?1 AND schema_version <= ?6",
+            rusqlite::params![
+                id,
+                name,
+                now,
+                schema_version,
+                snapshot_json,
+                crate::models::DIVE_PLAN_SCHEMA_VERSION
+            ],
         )?;
         if changed == 0 {
+            self.get(id)?;
             return Ok(None);
         }
         Ok(self.get(id)?.map(|row| row.meta))
@@ -589,9 +752,13 @@ impl PlnxStore {
 
     /// Delete a plan; `true` if a row was removed.
     pub fn delete(&self, id: i64) -> Result<bool> {
-        let removed = self
-            .conn
-            .execute("DELETE FROM dive_plans WHERE id = ?1", [id])?;
+        let removed = self.conn.execute(
+            "DELETE FROM dive_plans WHERE id = ?1 AND schema_version <= ?2",
+            rusqlite::params![id, crate::models::DIVE_PLAN_SCHEMA_VERSION],
+        )?;
+        if removed == 0 {
+            self.get(id)?;
+        }
         Ok(removed > 0)
     }
 }
@@ -608,20 +775,8 @@ const MAX_VALUE_BYTES: i32 = 64 * 1024 * 1024;
 /// How long the statements of one command may run in all.
 const DEADLINE: Duration = Duration::from_mins(1);
 
-/// A plan file opened for reading only, its schema known to be harmless. A
-/// `.plnx` is exchanged between people like a `.stalx`.
-struct Vetted {
-    conn: Connection,
-    /// The copy `conn` reads, when it cannot read the file in place.
-    _copy: Option<PrivateCopy>,
-}
-
-impl Vetted {
-    fn open(path: &Path) -> Result<Self> {
-        Self::open_bounded(path, MAX_PLNX_FILE_BYTES)
-    }
-
-    fn open_bounded(path: &Path, cap: u64) -> Result<Self> {
+impl PlnxStore {
+    fn open_bounded_read_only(path: &Path, cap: u64) -> Result<Self> {
         check_file_size(path, cap)?;
         // Reading a file with a journal or a WAL in place would fail, or make
         // SQLite write beside it. A copy can be settled.
@@ -646,16 +801,11 @@ impl Vetted {
         Ok(Self { conn, _copy: copy })
     }
 
-    fn owner(&self) -> Result<Option<String>> {
-        if stored_definition(&self.conn, "plnx_meta")?.is_none() {
-            return Ok(None);
-        }
-        read_owner(&self.conn)
-    }
-
     fn check_plans(&self, check_plan: impl Fn(&str) -> Result<()>) -> Result<()> {
         let started = Instant::now();
-        let mut query = self.conn.prepare("SELECT snapshot_json FROM dive_plans")?;
+        let mut query = self
+            .conn
+            .prepare("SELECT snapshot_json, schema_version FROM dive_plans")?;
         let mut rows = query.query([])?;
         let mut count = 0;
         while let Some(row) = rows.next()? {
@@ -664,6 +814,7 @@ impl Vetted {
                 "Too many dive plans (limit {MAX_LIST_ROWS})"
             );
             count += 1;
+            check_plan_version(row.get(1)?)?;
             check_plan(row.get_ref(0)?.as_str()?)?;
             anyhow::ensure!(
                 started.elapsed() < DEADLINE,
@@ -673,9 +824,9 @@ impl Vetted {
         Ok(())
     }
 
-    fn can_move(&self, owner: &str) -> Result<bool> {
+    fn can_move(&self, owner: &PlanOwner) -> Result<bool> {
         if let Some(stored) = self.owner()? {
-            return Ok(stored == owner);
+            return Ok(stored.matches(owner));
         }
         // A new project would adopt unstamped plans, even after its ids changed.
         if stored_definition(&self.conn, "dive_plans")?.is_some() {
@@ -693,13 +844,30 @@ impl Vetted {
     }
 }
 
-fn read_owner(conn: &Connection) -> Result<Option<String>> {
+fn has_project_id(conn: &Connection) -> Result<bool> {
+    Ok(stored_definition(conn, "plnx_meta")?.is_some_and(|sql| same_sql(&sql, META_WITH_ID)))
+}
+
+fn read_owner(conn: &Connection) -> Result<Option<PlanOwner>> {
+    if stored_definition(conn, "plnx_meta")?.is_none() {
+        return Ok(None);
+    }
+    let sql = if has_project_id(conn)? {
+        "SELECT project_created_at, project_id FROM plnx_meta WHERE id = 1"
+    } else {
+        "SELECT project_created_at, NULL FROM plnx_meta WHERE id = 1"
+    };
     Ok(conn
-        .query_row(
-            "SELECT project_created_at FROM plnx_meta WHERE id = 1",
-            [],
-            |row| row.get::<_, Option<String>>(0),
-        )
+        .query_row(sql, [], |row| {
+            let created_at: Option<String> = row.get(0)?;
+            let project_id: Option<String> = row.get(1)?;
+            Ok(
+                (created_at.is_some() || project_id.is_some()).then(|| PlanOwner {
+                    project_id,
+                    created_at: created_at.unwrap_or_default(),
+                }),
+            )
+        })
         .optional()?
         .flatten())
 }
@@ -837,7 +1005,9 @@ fn check_version(conn: &Connection, path: &Path) -> Result<()> {
 /// a save keeps (`UNIQUE ON CONFLICT REPLACE` drops the other plans).
 fn check_table_definitions(conn: &Connection) -> Result<()> {
     for (name, create) in PLNX_TABLES {
-        let changed = stored_definition(conn, name)?.is_some_and(|sql| !same_sql(&sql, create));
+        let changed = stored_definition(conn, name)?.is_some_and(|sql| {
+            !(same_sql(&sql, create) || name == "plnx_meta" && same_sql(&sql, META_WITH_ID))
+        });
         if changed {
             return Err(anyhow::Error::new(RefusedSchemaObject {
                 what: "an altered table",
@@ -879,7 +1049,13 @@ fn stored_definition(conn: &Connection, name: &str) -> Result<Option<String>> {
 
 /// The same SQL text, whatever its whitespace.
 fn same_sql(a: &str, b: &str) -> bool {
-    let words = |sql: &str| -> String { sql.split_whitespace().collect::<Vec<_>>().join(" ") };
+    let words = |sql: &str| -> String {
+        sql.split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .replace(" ,", ",")
+            .replace(" )", ")")
+    };
     words(a) == words(b)
 }
 
@@ -891,6 +1067,13 @@ mod tests {
         reason = "tests build from known-valid literals; a failed unwrap should fail the test"
     )]
     use super::*;
+
+    fn owner(created_at: &str) -> PlanOwner {
+        PlanOwner {
+            project_id: None,
+            created_at: created_at.into(),
+        }
+    }
 
     #[test]
     fn an_absent_plan_file_cannot_inherit_recovery_files() {
@@ -948,7 +1131,7 @@ mod tests {
         let journal = legacy_settle::sidecar_of(&path, "-journal");
         let size = std::fs::metadata(&journal).unwrap().len();
         assert!(size > 0 && size <= cap);
-        let vetted = Vetted::open_bounded(&path, cap).unwrap();
+        let vetted = PlnxStore::open_bounded_read_only(&path, cap).unwrap();
         let name: String = vetted
             .conn
             .query_row("SELECT name FROM dive_plans", [], |row| row.get(0))
@@ -959,7 +1142,7 @@ mod tests {
             .unwrap()
             .set_len(cap - size + 1)
             .unwrap();
-        assert!(Vetted::open_bounded(&path, cap).is_err());
+        assert!(PlnxStore::open_bounded_read_only(&path, cap).is_err());
     }
 
     #[test]
@@ -1023,7 +1206,7 @@ mod tests {
         drop(store);
         let before = std::fs::read(&backup).unwrap();
         let checked = std::cell::Cell::new(0);
-        let error = PlnxStore::restore_backup(&path, &backup, "owner", |_| {
+        let error = PlnxStore::restore_backup(&path, &backup, &owner("owner"), |_| {
             checked.set(checked.get() + 1);
             Ok(())
         })
@@ -1083,6 +1266,106 @@ mod tests {
             error.to_string().contains("metadata is too large"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_newer_snapshot_cannot_be_read_replaced_or_upgraded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plans.plnx");
+        let mut store = PlnxStore::open(&path).unwrap();
+        let id = store.insert("Future", "now", 2, "{}").unwrap().id;
+        store
+            .conn
+            .execute("UPDATE dive_plans SET schema_version = 3", [])
+            .unwrap();
+        for result in [
+            store.list().map(drop),
+            store.get(id).map(drop),
+            store.update(id, "changed", "later", 2, "changed").map(drop),
+            store.delete(id).map(drop),
+            store
+                .upgrade_each_plan(2, |_, _| Ok(Some("changed".into())))
+                .map(drop),
+            PlnxStore::open_read_only(&path)
+                .unwrap()
+                .check_plans(|_| Ok(())),
+        ] {
+            let error = result.unwrap_err().to_string();
+            assert!(error.contains("newer") && error.contains('3'), "{error}");
+        }
+        let row: (i64, String) = store
+            .conn
+            .query_row(
+                "SELECT schema_version, snapshot_json FROM dive_plans",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row, (3, "{}".to_owned()));
+    }
+
+    #[test]
+    fn concurrent_plan_edits_survive_an_upgrade_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plans.plnx");
+        let mut store = PlnxStore::open(&path).unwrap();
+        store
+            .conn
+            .pragma_update(None, "journal_mode", "WAL")
+            .unwrap();
+        let id = store.insert("Dive", "first", 1, "{}").unwrap().id;
+        let editor = Connection::open(&path).unwrap();
+        let result = store.upgrade_each_plan(2, |_, _| {
+            editor.execute(
+                "UPDATE dive_plans SET updated_at='edited', snapshot_json='edited' WHERE id=?1",
+                [id],
+            )?;
+            Ok(Some("upgraded".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(store.get(id).unwrap().unwrap().snapshot_json, "edited");
+    }
+
+    #[test]
+    fn read_only_open_does_not_migrate_or_stamp_an_older_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.plnx");
+        {
+            let conn = Connection::open(&path).unwrap();
+            for (_, sql) in PLNX_TABLES {
+                conn.execute_batch(sql).unwrap();
+            }
+            conn.execute_batch("INSERT INTO dive_plans VALUES (1,'Dive','a','b',1,'{}');
+                INSERT INTO plnx_meta (id, project_created_at) VALUES (1, '2026-01-01T00:00:00.100Z')").unwrap();
+        }
+        let before = std::fs::read(&path).unwrap();
+        let permissions = std::fs::metadata(&path).unwrap().permissions();
+        let mut read_only = permissions.clone();
+        read_only.set_readonly(true);
+        std::fs::set_permissions(&path, read_only).unwrap();
+        let expected = PlanOwner {
+            project_id: Some("new-id".into()),
+            created_at: "2026-01-01T00:00:00.1+00:00".into(),
+        };
+        {
+            let store = PlnxStore::open_read_only(&path).unwrap();
+            assert!(store.owner().unwrap().unwrap().matches(&expected));
+            assert_eq!(store.list().unwrap().len(), 1);
+            assert_eq!(store.get(1).unwrap().unwrap().meta.name, "Dive");
+            assert!(store.insert("Other", "now", 2, "{}").is_err());
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        for _ in 0..2 {
+            let store = PlnxStore::open(&path).unwrap();
+            store.bind_owner(&expected, "Survey").unwrap();
+            let stamped = store.owner().unwrap().unwrap();
+            assert_eq!(stamped.project_id, expected.project_id);
+            assert!(!stamped.matches(&PlanOwner {
+                project_id: Some("different".into()),
+                ..expected.clone()
+            }));
+        }
     }
 
     #[test]
@@ -1196,6 +1479,11 @@ mod tests {
             .unwrap();
         assert_eq!(table_count, 0, "probe must not create any tables");
         drop(conn);
+        let empty = PlnxStore::open_read_only(&path).unwrap();
+        assert!(empty.list().unwrap().is_empty());
+        assert!(empty.get(1).unwrap().is_none());
+        drop(empty);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
@@ -1309,7 +1597,7 @@ mod tests {
                 .unwrap()
                 .ensure_identity("owner", "Cave")
                 .unwrap();
-            PlnxStore::move_owned_to_backup(&path, "owner")
+            PlnxStore::move_owned_to_backup(&path, &owner("owner"))
                 .unwrap()
                 .unwrap()
         };
@@ -1326,9 +1614,15 @@ mod tests {
         };
         stamp(&first, time);
         stamp(&second, time);
-        assert_eq!(PlnxStore::previous_backup(&path, "owner"), Some(second));
+        assert_eq!(
+            PlnxStore::previous_backup(&path, &owner("owner")),
+            Some(second)
+        );
         stamp(&first, time + Duration::from_mins(1));
-        assert_eq!(PlnxStore::previous_backup(&path, "owner"), Some(first));
+        assert_eq!(
+            PlnxStore::previous_backup(&path, &owner("owner")),
+            Some(first)
+        );
     }
 
     #[test]
@@ -1339,7 +1633,7 @@ mod tests {
         {
             std::fs::write(legacy_settle::sidecar_of(&candidate, suffix), b"keep").unwrap();
         }
-        let backup = PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z")
+        let backup = PlnxStore::move_owned_to_backup(&path, &owner("2026-01-01T00:00:00Z"))
             .unwrap()
             .unwrap();
         assert_eq!(backup, dir.path().join("cave.plnx.backup.3"));
@@ -1405,7 +1699,8 @@ mod tests {
         let main = std::fs::read(&path).unwrap();
         let frames = std::fs::read(&wal).unwrap();
         assert!(!frames.is_empty());
-        let result = PlnxStore::upgrade_for_save(&path, "2026-01-01T00:00:00Z", 2, |_, _| Ok(None));
+        let result =
+            PlnxStore::upgrade_for_save(&path, &owner("2026-01-01T00:00:00Z"), 2, |_, _| Ok(None));
         assert!(result.is_err());
         assert_eq!(std::fs::read(&path).unwrap(), main);
         assert_eq!(std::fs::read(&wal).unwrap(), frames);
@@ -1686,7 +1981,7 @@ mod tests {
         for suffix in ALL_SIDECARS {
             let sidecar = legacy_settle::sidecar_of(&path, suffix);
             std::fs::create_dir(&sidecar).unwrap();
-            assert!(PlnxStore::move_owned_to_backup(&path, "owner").is_err());
+            assert!(PlnxStore::move_owned_to_backup(&path, &owner("owner")).is_err());
             assert_eq!(std::fs::read(&path).unwrap(), before);
             assert!(!dir.path().join("pins.plnx.backup").exists());
             std::fs::remove_dir(sidecar).unwrap();
@@ -1703,7 +1998,7 @@ mod tests {
         std::fs::write(&target, b"keep").unwrap();
         std::os::unix::fs::symlink(&target, &shm).unwrap();
         assert!(PlnxStore::open(&path).is_err());
-        assert!(PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z").is_err());
+        assert!(PlnxStore::move_owned_to_backup(&path, &owner("2026-01-01T00:00:00Z")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
         assert!(shm.is_symlink());
         assert_eq!(std::fs::read(target).unwrap(), b"keep");
@@ -1753,7 +2048,7 @@ mod tests {
     fn backup_preserves_committed_plans_after_an_interrupted_save() {
         let (_dir, path) = tampered("");
         interrupt_a_write(&path);
-        let backup = PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z")
+        let backup = PlnxStore::move_owned_to_backup(&path, &owner("2026-01-01T00:00:00Z"))
             .unwrap()
             .unwrap();
         assert!(!path.exists());
@@ -1781,7 +2076,7 @@ mod tests {
         std::fs::write(&path, &main).unwrap();
         std::fs::write(&wal, &frames).unwrap();
         assert!(
-            PlnxStore::move_owned_to_backup(&path, "2026-01-01T00:00:00Z")
+            PlnxStore::move_owned_to_backup(&path, &owner("2026-01-01T00:00:00Z"))
                 .unwrap()
                 .is_none()
         );
@@ -1792,13 +2087,13 @@ mod tests {
         for n in 1..100 {
             std::fs::write(dir.path().join(format!("cave.plnx.backup.{n}")), []).unwrap();
         }
-        assert!(PlnxStore::move_owned_to_backup(&path, "wal-owner").is_err());
+        assert!(PlnxStore::move_owned_to_backup(&path, &owner("wal-owner")).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), main);
         assert_eq!(std::fs::read(&wal).unwrap(), frames);
         assert!(!legacy_settle::sidecar_of(&path, "-shm").exists());
 
         std::fs::remove_file(&first).unwrap();
-        let backup = PlnxStore::move_owned_to_backup(&path, "wal-owner")
+        let backup = PlnxStore::move_owned_to_backup(&path, &owner("wal-owner"))
             .unwrap()
             .unwrap();
         assert_eq!(backup, first);

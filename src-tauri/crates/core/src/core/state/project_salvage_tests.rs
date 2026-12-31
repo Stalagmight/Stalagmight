@@ -20,8 +20,16 @@ use crate::core::events::EventSink;
 use crate::core::Command;
 use crate::models::survey::{LineMeta, Project, StartAt};
 use crate::models::ShotData;
-use crate::persistence::plnx::PlnxStore;
+use crate::persistence::plnx::{PlanOwner, PlnxStore};
+
 use crate::persistence::stalx_v2::{self, Extras, Mode, SpeleoDbLink};
+
+fn legacy_owner(created_at: &str) -> PlanOwner {
+    PlanOwner {
+        project_id: None,
+        created_at: created_at.into(),
+    }
+}
 
 struct NullSink;
 
@@ -803,7 +811,7 @@ fn restoring_the_pre_damage_survey_recovers_its_matching_plans_without_overwriti
         let before = std::fs::read(&saved).unwrap();
         // A later numbered backup for a different survey must not be selected.
         save_pin(&path, "other survey", PIN);
-        let foreign = PlnxStore::move_owned_to_backup(&plans, "other survey")
+        let foreign = PlnxStore::move_owned_to_backup(&plans, &legacy_owner("other survey"))
             .unwrap()
             .unwrap();
         let keep = if blocker == Some("cave.plnx") {
@@ -889,7 +897,7 @@ fn check_future_pins(live: bool) {
         let saved = dir.path().join("cave.plnx.backup");
         if !live {
             assert_eq!(
-                PlnxStore::move_owned_to_backup(&plans, &owner).unwrap(),
+                PlnxStore::move_owned_to_backup(&plans, &legacy_owner(&owner)).unwrap(),
                 Some(saved.clone())
             );
         }
@@ -984,12 +992,12 @@ fn retrying_an_interrupted_repair_identifies_only_the_matching_plan_backup() {
     let original = recycled_with_plans(&path);
     let owner = original.created_at.to_rfc3339();
     std::fs::write(dir.path().join("pins.plnx.backup"), "unreadable").unwrap();
-    let saved = PlnxStore::move_owned_to_backup(&plans, &owner)
+    let saved = PlnxStore::move_owned_to_backup(&plans, &legacy_owner(&owner))
         .unwrap()
         .unwrap();
     let before = std::fs::read(&saved).unwrap();
     save_pin(&path, "different project", PIN);
-    PlnxStore::move_owned_to_backup(&plans, "different project")
+    PlnxStore::move_owned_to_backup(&plans, &legacy_owner("different project"))
         .unwrap()
         .unwrap();
 

@@ -664,7 +664,7 @@ impl AppState {
             },
         )?;
         let dest = self.speleodb_cache_path(project_id)?;
-        self.guard_replace(project_id, &dest, policy)?;
+        let expected = self.guard_replace(project_id, &dest, policy)?;
         let revision = pinned.clone();
         let new_link = crate::models::SpeleoLink {
             endpoint: endpoint.to_owned(),
@@ -688,7 +688,13 @@ impl AppState {
             )?
             .holding_revision(revision.as_deref());
         let is_read_only = prepared.extras.read_only.is_some();
-        self.open_project_download(prepared, dest.clone(), consent, was_editing)?;
+        self.open_project_download(
+            prepared,
+            dest.clone(),
+            consent,
+            was_editing,
+            expected.as_ref(),
+        )?;
         // FC-1 / H5: if a reload/take-remote/discard pulled a newer-version
         // read-only tip while we held the edit lock, release the exclusive
         // server lock instead of stranding it on an uneditable copy.

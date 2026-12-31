@@ -8,8 +8,7 @@
 //!
 //! One write over a legacy file does not: installing a SpeleoDB download
 //! over a 0.6.0 copy in the pull cache
-//! (`speleodb_reload::install_cache_bytes`, `write_atomic` with
-//! `Guard::Overwrite`) keeps no backup. That copy's data is on the server
+//! keeps no backup. That copy's data is on the server
 //! (the local-edits guard ran first, or the user chose to discard its
 //! changes); its SQLite sidecars are set aside and removed with it.
 //!

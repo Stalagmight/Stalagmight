@@ -560,35 +560,24 @@ pub fn temp_path(dest: &Path) -> PathBuf {
 /// <= 255 bytes) so concurrent writers never clobber each other's in-flight
 /// temp file, long UTF-8 filenames never overflow Linux/Windows `NAME_MAX = 255`
 /// (H6), and shared directories resist predictable-name pre-creation DoS.
-fn unique_temp_path(dest: &Path, seq: u64) -> (PathBuf, String) {
+pub(super) fn unique_temp_path(dest: &Path, seq: u64) -> (PathBuf, String) {
     use std::collections::hash_map::RandomState;
     use std::hash::{BuildHasher as _, Hasher as _};
 
-    const MAX_COMPONENT_BYTES: usize = 255;
+    // A fixed budget keeps the sweep prefix stable as PID and sequence grow.
+    const MAX_PREFIX: usize = 255 - ".4294967295.18446744073709551615.ffffffff.tmp".len();
     let pid = std::process::id();
     let mut hasher = RandomState::new().build_hasher();
     hasher.write_u64(seq);
     hasher.write_u32(pid);
-    let rand_tag = (hasher.finish() as u32) & 0xffff_ffff;
+    let rand_tag = hasher.finish() as u32;
     let suffix = format!(".{pid}.{seq}.{rand_tag:08x}.tmp");
-    let max_prefix = MAX_COMPONENT_BYTES.saturating_sub(suffix.len());
-    let raw = dest
-        .file_name()
-        .map(|s| s.to_string_lossy())
-        .unwrap_or_default();
-    let prefix = if raw.len() <= max_prefix {
-        raw.as_ref()
-    } else {
-        let mut cut = max_prefix;
-        while cut > 0 && !raw.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        &raw[..cut]
+    let raw = dest.file_name().unwrap_or_default();
+    let prefix = match raw.to_str() {
+        Some(name) if name.len() <= MAX_PREFIX => name.to_owned(),
+        _ => format!(".stalx-{:x}", Sha256::digest(raw.as_encoded_bytes())),
     };
-    (
-        dest.with_file_name(format!("{prefix}{suffix}")),
-        prefix.to_owned(),
-    )
+    (dest.with_file_name(format!("{prefix}{suffix}")), prefix)
 }
 
 /// Remove superseded temp siblings for `dest` after `place()` succeeds:
@@ -656,7 +645,13 @@ fn sweep_stale_temps(dest: &Path, legacy_temp: &Path, prefix: &str) {
         #[cfg(not(unix))]
         let same_inode = false;
         #[cfg(target_os = "linux")]
-        let dead_pid = pid != my_pid && !Path::new(&format!("/proc/{pid}")).exists();
+        let dead_pid = pid != my_pid
+            && meta
+                .modified()
+                .ok()
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age >= std::time::Duration::from_hours(1))
+            && matches!(Path::new(&format!("/proc/{pid}")).try_exists(), Ok(false));
         #[cfg(not(target_os = "linux"))]
         let dead_pid = false;
         if pid == my_pid || same_inode || dead_pid {
@@ -782,7 +777,7 @@ struct PathWriteLock {
 static PATH_WRITE_LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
 
 fn lock_key_for(dest: &Path) -> PathBuf {
-    match (dest.parent(), dest.file_name()) {
+    let key = match (dest.parent(), dest.file_name()) {
         (Some(parent), Some(name)) => {
             let dir = if parent.as_os_str().is_empty() {
                 Path::new(".")
@@ -794,7 +789,34 @@ fn lock_key_for(dest: &Path) -> PathBuf {
                 .join(name)
         }
         _ => dest.to_path_buf(),
-    }
+    };
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    key
+}
+
+/// Lock a stable object across the guard check and rename. Locking the
+/// destination inode would strand waiters on the replaced file.
+fn lock_for_commit(dest: &Path) -> std::io::Result<File> {
+    #[cfg(unix)]
+    let file = File::open(
+        dest.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new(".")),
+    )?;
+    #[cfg(not(unix))]
+    let file = {
+        // Windows cannot lock directories or rename over a locked file.
+        // Share one commit lock per temp directory across local instances.
+        let _ = dest;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(std::env::temp_dir().join("stalagmight-commit.lock"))?
+    };
+    file.lock()?;
+    Ok(file)
 }
 
 fn acquire_path_write_lock(dest: &Path) -> PathWriteLock {
@@ -869,6 +891,9 @@ fn write_slices(
         });
     }
     failpoint(Stage::CreateTemp).map_err(io(Stage::CreateTemp, &legacy_temp))?;
+    // A shared directory may contain a writer with our PID on another host.
+    // Serialize temp creation with sweeping as well as the final guard.
+    let _commit_lock = lock_for_commit(dest).map_err(io(Stage::Guard, dest))?;
     let (temp, prefix, file) = {
         let mut attempt = 0u32;
         loop {
@@ -879,7 +904,13 @@ fn write_slices(
             #[cfg(unix)]
             {
                 use std::os::unix::fs::OpenOptionsExt as _;
-                opts.mode(0o600);
+                if dest
+                    .extension()
+                    .is_none_or(|ext| !ext.eq_ignore_ascii_case("stalx"))
+                    || std::fs::symlink_metadata(dest).is_ok()
+                {
+                    opts.mode(0o600);
+                }
             }
             match opts.open(&candidate) {
                 Ok(file) => break (candidate, prefix, file),
@@ -959,14 +990,18 @@ fn place(temp: &Path, dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
                 "Could not link the first save into place; renaming it after the check"
             ),
         }
+        check_guard(dest, guard)?;
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     let _ = guard;
     #[cfg(windows)]
     {
         // Retry briefly on transient Windows antivirus/indexer sharing locks (H6).
         let mut last_err = None;
         for attempt in 0..5u64 {
+            if attempt > 0 {
+                check_guard(dest, guard)?;
+            }
             match std::fs::rename(temp, dest) {
                 Ok(()) => return Ok(()),
                 Err(error)
@@ -1058,29 +1093,16 @@ pub fn check_guard(dest: &Path, guard: Guard<'_>) -> Result<(), WriteError> {
 /// Make the rename durable: fsync the directory that holds `dest`. Unix only
 /// (a directory cannot be opened for syncing on Windows, where the rename is
 /// journaled by NTFS). A failure is logged, not returned: the new file is
-/// already in place. A folder that never syncs (some network or removable
-/// volumes) warns once per run and is a debug line after that (release/0.6.0's
-/// one-sync save, #823), so every save does not repeat it.
+/// already in place.
 pub(in crate::persistence) fn sync_parent(dest: &Path) {
     #[cfg(unix)]
     {
-        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let parent = match dest.parent() {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
         if let Err(error) = File::open(parent).and_then(|dir| dir.sync_all()) {
-            if WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                tracing::debug!(
-                    error = %error,
-                    "Saved the project, but could not flush its folder to disk"
-                );
-            } else {
-                tracing::warn!(
-                    error = %error,
-                    "Saved the project, but could not flush its folder to disk"
-                );
-            }
+            tracing::warn!(%error, path = %parent.display(), "Saved the project, but could not flush its folder to disk");
         }
     }
     #[cfg(not(unix))]

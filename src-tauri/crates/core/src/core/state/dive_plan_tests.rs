@@ -253,7 +253,11 @@ fn combine_options() -> CombineLinesOptions {
 fn ctx(path: std::path::PathBuf, created_at: &str) -> PlnxContext {
     PlnxContext {
         path,
-        project_created_at: created_at.to_string(),
+        owner: super::PlanOwner {
+            project_id: None,
+            created_at: created_at.to_string(),
+        },
+        session_id: None,
         project_name: "P".to_string(),
     }
 }
@@ -262,8 +266,13 @@ fn ctx(path: std::path::PathBuf, created_at: &str) -> PlnxContext {
 fn classify_ownership_reads_fresh_owned_foreign() {
     let unused = || std::path::PathBuf::from("unused.plnx");
     assert!(classify_ownership(None, &ctx(unused(), "A")) == Ownership::Fresh);
-    assert!(classify_ownership(Some("A".to_string()), &ctx(unused(), "A")) == Ownership::Owned);
-    assert!(classify_ownership(Some("A".to_string()), &ctx(unused(), "B")) == Ownership::Foreign);
+    assert!(
+        classify_ownership(Some(ctx(unused(), "A").owner), &ctx(unused(), "A")) == Ownership::Owned
+    );
+    assert!(
+        classify_ownership(Some(ctx(unused(), "A").owner), &ctx(unused(), "B"))
+            == Ownership::Foreign
+    );
 }
 
 #[test]
@@ -281,6 +290,45 @@ fn probe_ownership_matches_classify_ownership_against_a_real_file() {
     }
     assert!(probe_ownership(&ctx(path.clone(), "A")).unwrap() == Ownership::Owned);
     assert!(probe_ownership(&ctx(path, "B")).unwrap() == Ownership::Foreign);
+}
+
+#[test]
+fn plan_resolution_refuses_another_session_even_at_the_same_path() {
+    let dir = TempDir::new().unwrap();
+    let (project, _) = one_line(3);
+    let state = saved_state(&dir, project);
+    let ctx = state.plnx_context().unwrap();
+    state.with_file(|file| file.session_id = super::super::open_file::next_file_session_id());
+    assert!(state
+        .persist_in_session(ctx.session_id, &empty_snapshot())
+        .is_err());
+    assert!(state
+        .resolve_in_session(ctx.session_id, persisted_with_waypoints(vec![]))
+        .is_err());
+}
+
+#[test]
+fn plan_commands_use_the_project_id_even_when_creation_times_coincide() {
+    let dir = TempDir::new().unwrap();
+    let (project, _) = one_line(3);
+    let state = saved_state(&dir, project.clone());
+    let saved = state
+        .save_dive_plan(None, "Owned".into(), empty_snapshot())
+        .unwrap();
+    let mut other = project.clone();
+    other.id = Some(uuid::Uuid::new_v4().to_string());
+    let foreign = saved_state(&dir, other);
+    assert!(foreign.list_dive_plans().unwrap().is_empty());
+    assert!(foreign.load_dive_plan(saved.id).is_err());
+    assert!(foreign.delete_dive_plan(saved.id).is_err());
+    let mut same = project;
+    same.created_at += chrono::Duration::days(1);
+    let owner = saved_state(&dir, same);
+    let path = dir.path().join("cave.plnx");
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(owner.list_dive_plans().unwrap().len(), 1);
+    assert_eq!(owner.load_dive_plan(saved.id).unwrap().meta.name, "Owned");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
 #[test]
@@ -2569,6 +2617,90 @@ mod legacy {
     }
 
     #[test]
+    fn save_as_gives_the_copy_its_own_upgraded_plans_and_rolls_back_on_failure() {
+        crate::app_dirs::init_for_test();
+        for detached in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let w = write_legacy(&dir);
+            let (source, id) = plan_on_line_ends(&w, &dir);
+            let original = std::fs::read(&source).unwrap();
+            let state = open(&w.path);
+            if detached {
+                state.set_speleo_link_for_tests(Some(
+                    &super::super::super::stalx_fixtures::fixture_link(
+                        "https://example.org",
+                        false,
+                    ),
+                ));
+            }
+            let target = dir.path().join("copy.stalx");
+            let plans = target.with_extension("plnx");
+            let obstacle = crate::persistence::stalx_v2::temp_path(&target);
+            std::fs::create_dir(&obstacle).unwrap();
+            assert!(!state.save_project(Some(target.clone())).success);
+            assert!(!plans.exists());
+            std::fs::remove_dir(obstacle).unwrap();
+            let result = state.save_project(Some(target.clone()));
+            assert!(result.success, "{:?}", result.error);
+            let copy = open(&target);
+            let project = project_of(&copy);
+            let owner = PlnxStore::probe_owner(&plans).unwrap().unwrap();
+            assert!(owner.project_id.is_some());
+            assert_eq!(owner.project_id, project.id);
+            let loaded = copy.load_dive_plan(id).unwrap();
+            assert!(near(
+                xy(&project, loaded.snapshot.origin.unwrap()),
+                w.before[0].1
+            ));
+            assert_eq!(std::fs::read(&source).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn a_legacy_download_and_project_deletion_preserve_line_end_pins() {
+        use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+        use crate::core::state::stalx_fixtures::fixture_link;
+        crate::app_dirs::init_for_test();
+        for deleting in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let w = write_legacy(&dir);
+            let (plans, id) = plan_on_line_ends(&w, &dir);
+            if deleting {
+                let state = open(&w.path);
+                assert!(state.delete_project(w.path.clone()).success);
+            } else {
+                let state = AppState::new().unwrap();
+                let link = fixture_link("https://example.org", false);
+                let prepared = state
+                    .prepare_download(
+                        &w.path,
+                        link.clone(),
+                        InheritedUndo::Drop,
+                        &crate::persistence::stalx_v2::DecodeOptions::default(),
+                    )
+                    .unwrap();
+                std::fs::remove_file(&w.path).unwrap();
+                state
+                    .replace_cache_for_session(
+                        prepared,
+                        &w.path,
+                        &link.project_id,
+                        LocalEditsPolicy::Protect,
+                        state.speleodb_session_generation(),
+                    )
+                    .unwrap();
+            }
+            let row = PlnxStore::open_read_only(&plans)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .unwrap();
+            let upgraded: PersistedDivePlanSnapshot = from_disk_str(&row.snapshot_json).unwrap();
+            assert!(upgraded.anchors().all(|a| !written_by_legacy(a)));
+        }
+    }
+
+    #[test]
     fn legacy_pins_survive_failure_on_either_side_of_the_plan_commit() {
         crate::app_dirs::init_for_test();
         for expire in [true, false] {
@@ -2699,15 +2831,17 @@ mod legacy {
     }
 
     #[test]
-    fn a_detached_copy_never_upgrades_the_destinations_plans() {
+    fn saving_a_copy_never_upgrades_the_destinations_plans() {
         crate::app_dirs::init_for_test();
-        for over_legacy in [true, false] {
+        for (over_legacy, detached) in [(true, true), (false, true), (false, false)] {
             let dir = TempDir::new().unwrap();
             let w = write_legacy(&dir);
             let state = open(&w.path);
-            let link =
-                super::super::super::stalx_fixtures::fixture_link("https://example.org", false);
-            state.with_file(|file| file.set_speleo_link(Some(&link)));
+            if detached {
+                let link =
+                    super::super::super::stalx_fixtures::fixture_link("https://example.org", false);
+                state.with_file(|file| file.set_speleo_link(Some(&link)));
+            }
             let target = dir.path().join("copy.stalx");
             if over_legacy {
                 std::fs::copy(&w.path, &target).unwrap();
@@ -2718,7 +2852,7 @@ mod legacy {
             let before = std::fs::read(&sibling).unwrap();
             let saved = state.execute(Command::SaveProject { path: Some(target) });
             assert!(
-                saved.success && saved.unlinked_copy_path.is_some(),
+                saved.success && saved.unlinked_copy_path.is_some() == detached,
                 "{:?}",
                 saved.error
             );

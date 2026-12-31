@@ -359,6 +359,7 @@ impl FileState {
     pub(crate) fn set_speleo_link(&mut self, link: Option<&SpeleoLink>) {
         let Some(link) = link else {
             self.extras.speleodb = None;
+            self.extras.preserved.speleodb.clear();
             self.extras.local.speleodb = LocalSync::default();
             return;
         };
@@ -369,6 +370,7 @@ impl FileState {
         if !same_project {
             // A newer build's sync keys describe the link they were kept
             // with, never another project's.
+            self.extras.preserved.speleodb.clear();
             self.extras.local.speleodb.preserved.clear();
         }
         let undo_mode_raw = self

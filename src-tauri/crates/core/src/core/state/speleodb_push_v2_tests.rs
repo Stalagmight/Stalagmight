@@ -233,6 +233,42 @@ fn reverse_the_line(state: &AppState) {
 }
 
 #[test]
+fn a_concurrent_edit_cannot_split_the_save_from_the_upload_snapshot() {
+    crate::test_helpers::with_isolated_config(|| {
+        let root = tempfile::tempdir().expect("cache");
+        let _cache = TestCacheRoot::set(root.path());
+        let (path, state) = editing(root.path(), "http://localhost");
+        reverse_the_line(&state);
+        let mut captured = false;
+        let result = state.save_project_at_generation(
+            None,
+            Some(state.speleodb_session_generation()),
+            |project, extras, _| {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        assert!(matches!(
+                            state.project.try_lock(),
+                            Err(std::sync::TryLockError::WouldBlock)
+                        ));
+                    });
+                });
+                let upload = super::speleodb_push::push_snapshot(project, &extras, true, u64::MAX)
+                    .expect("snapshot");
+                let digest = |bytes: &[u8]| {
+                    crate::persistence::stalx_v2::survey_digest(bytes, BASE).expect("digest")
+                };
+                assert_eq!(
+                    digest(&std::fs::read(&path).expect("saved")),
+                    digest(&upload.bytes)
+                );
+                captured = true;
+            },
+        );
+        assert!(result.success && captured);
+    });
+}
+
+#[test]
 fn a_confirmed_push_uploads_v2_json_and_is_durable_at_once() {
     crate::test_helpers::with_isolated_config(|| {
         let temp = tempfile::tempdir().expect("temp");

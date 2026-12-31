@@ -272,23 +272,6 @@ impl AppState {
         self.with_file(|file| file.extras.local.speleodb.unwound_from.clone())
     }
 
-    /// [#303] The watermark for a stack that has just been loaded by a chain step.
-    ///
-    /// `now` would almost always do, but not quite: the entries came off another machine,
-    /// and a pusher with a skewed clock can stamp them in the FUTURE. Those would then sit
-    /// above the watermark and ride into the commit anyway, which is the whole bug. Taking
-    /// the later of `now` and the newest loaded entry makes "at or before" true of every
-    /// row that was just loaded, whatever clock wrote it.
-    pub(super) fn speleodb_loaded_history_watermark(&self) -> chrono::DateTime<chrono::Utc> {
-        let newest = self
-            .undo_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .newest_stamp();
-        let now = chrono::Utc::now();
-        newest.map_or(now, |newest| newest.max(now))
-    }
-
     /// [#303] A forward edit means the working copy is no longer where the Unwind walk
     /// left it, so the chain pointer stops describing it - and, more to the point, stops
     /// EXCUSING the dirty bit.
@@ -1079,81 +1062,49 @@ mod tests {
         );
     }
 
-    /// [#303] The chain pointer is written AFTER the reload, and cleared by a plain
-    /// View / Restore.
-    ///
-    /// Ordering is the whole point: the reload replaces the very file the pointer is
-    /// written into (and the downloaded copy carries no chain position of its own, since
-    /// `local` is stripped from every push), so a write before it would be thrown away.
     #[test]
-    fn unwind_records_its_chain_position_after_the_reload() {
-        let restore = prod_source()
-            .split_once("pub fn speleodb_restore_revision")
-            .map(|(_, rest)| rest)
-            .expect("the swap verb is in this file");
-        assert!(
-            restore.contains("keep_undo_history.then_some(hexsha.as_str()),"),
-            "an Unwind asks the swap to record this step's revision, a plain View / \
-             Restore to clear the pointer"
-        );
-        let swap = include_str!("speleodb_revision_swap.rs");
-        let body = swap
-            .split_once("fn speleodb_swap_in_revision(")
-            .map(|(_, rest)| rest)
-            .expect("the swap is present");
-        let reload = body
-            .find("self.open_project_download(")
-            .expect("the swap reloads in place");
-        let record = body
-            .find("self.speleodb_after_swap(")
-            .expect("the swap records the chain position");
-        assert!(
-            reload < record,
-            "the pointer is written after the reload - the reload replaces the file it \
-             lives in, so an earlier write would be discarded"
-        );
-    }
-
-    /// The swap's follow-up, run the way the swap runs it: under the project guard,
-    /// only while the swapped-in copy is open, with the chain position and watermark
-    /// recorded in one durable save (the guard is not reentrant: the primitives' own
-    /// save would deadlock here). The display settings are the install's
-    /// (`outgoing_display`), pinned by the cache-install tests.
-    #[test]
-    fn the_swap_follow_up_records_on_the_open_copy_only_and_does_not_deadlock() {
+    fn unwind_installs_history_and_its_provenance_together() {
+        use super::super::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+        use super::super::stalx_fixtures::{decoded, seed_with_history};
         crate::test_helpers::with_isolated_config(|| {
             let (state, temp) = linked_state();
             let path = temp.path().join("linked.stalx");
-            state.while_swapped_in_project_is_open(&path, FIXTURE_PROJECT_ID, |at| {
-                state.speleodb_after_swap(at, Some("abc1234"));
-            });
-            assert_eq!(state.speleodb_unwound_from().as_deref(), Some("abc1234"));
-            let bytes = std::fs::read(&path).expect("bytes");
-            let decoded =
-                stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode");
-            let local = &decoded.extras.local;
-            assert_eq!(local.speleodb.unwound_from.as_deref(), Some("abc1234"));
-            assert!(local.speleodb.inherited_through.is_some(), "the watermark");
-            assert!(link_on_disk(&path).is_some(), "the link is untouched");
-
-            // A plain View / Restore clears both.
-            state.while_swapped_in_project_is_open(&path, FIXTURE_PROJECT_ID, |at| {
-                state.speleodb_after_swap(at, None);
-            });
-            let bytes = std::fs::read(&path).expect("bytes");
-            let decoded =
-                stalx_v2::decode(&bytes, &stalx_v2::DecodeOptions::default()).expect("decode");
-            assert_eq!(decoded.extras.local.speleodb.unwound_from, None);
-            assert_eq!(decoded.extras.local.speleodb.inherited_through, None);
-
-            // Another project open at that moment: nothing is stamped onto it.
-            let mut ran = false;
-            state.while_swapped_in_project_is_open(
-                &path,
-                "33333333-3333-3333-3333-333333333333",
-                |_| ran = true,
-            );
-            assert!(!ran, "a different project id skips the follow-up");
+            let native = temp.path().join("revision.stalx");
+            let link = fixture_link("Linked", Some(UndoMode::Full));
+            seed_with_history(&native, "Revision", &link, 3, 0);
+            for (undo, revision) in [
+                (InheritedUndo::Keep, Some("abc1234")),
+                (InheritedUndo::Drop, None),
+            ] {
+                let binding = state.speleodb_swap_binding().expect("binding");
+                state
+                    .speleodb_swap_in_revision(
+                        (&native, "abc1234"),
+                        &path,
+                        link.clone(),
+                        (LocalEditsPolicy::Protect, undo),
+                        binding,
+                        false,
+                        revision,
+                    )
+                    .expect("install");
+                let installed = super::super::speleodb_reload::INSTALLED_CACHE
+                    .take()
+                    .expect("first write");
+                assert!(stalx_v2::Fingerprint::matches_path(&path, &installed)
+                    .expect("compare the first write with the file on disk"));
+                let extras = decoded(&path).extras;
+                let sync = &extras.local.speleodb;
+                assert_eq!(sync.unwound_from.as_deref(), revision);
+                assert_eq!(sync.inherited_through.is_some(), revision.is_some());
+                assert_eq!(
+                    extras.history.undo.len(),
+                    if revision.is_some() { 3 } else { 0 }
+                );
+                assert!(sync.inherited_through >= extras.history.newest_undo_time());
+                assert_eq!(state.speleodb_unwound_from().as_deref(), revision);
+                assert!(link_on_disk(&path).is_some());
+            }
         });
     }
 

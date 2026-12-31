@@ -18,7 +18,7 @@
 //! is. There is no window in which the old project is closed and the new one not
 //! yet loaded, so there is nothing for a second open to slip into either.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::speleodb::local_dto;
 use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy, OpenProjectToken};
@@ -66,19 +66,8 @@ impl AppState {
         })
     }
 
-    /// Validate, stamp and stage the downloaded revision at `native`, then install
-    /// it at `dest` and open it in ONE commit - or refuse with `SessionMoved`,
-    /// leaving both the cache file and the open project untouched, when the
-    /// project the swap was bound to is no longer the one open.
-    ///
-    /// `editing` is the edit gate the reopened project gets, set inside that same
-    /// commit: a gate opened afterwards could land on a project the user switched
-    /// to in between.
-    ///
-    /// `unwound_to` is the Unwind chain position the swapped-in copy records
-    /// (`Some(hexsha)` for a history-keeping step, whose loaded history is then
-    /// stamped inherited) or clears (`None`). It is written by the follow-up in
-    /// ONE durable save.
+    /// Install the revision, its edit gate and any Unwind provenance under
+    /// the binding taken when the swap began. A moved session refuses the swap.
     #[expect(
         clippy::result_large_err,
         reason = "preserve the shared structured IPC recovery payload"
@@ -93,15 +82,15 @@ impl AppState {
         editing: bool,
         unwound_to: Option<&str>,
     ) -> Result<(), SpeleoErrorDto> {
-        self.guard_replace(&link.project_id, dest, policy)
+        let expected = self
+            .guard_replace(&link.project_id, dest, policy)
             .map_err(local_dto)?;
-        let project_id = link.project_id.clone();
         // The download is read and checked in memory (a legacy SQLite revision
         // migrated), then installed and opened in one commit, which also carries
         // the outgoing copy's view toggles across (`outgoing_display`).
         // The bytes are `revision`'s: a View's BASE, so its digest is recorded; a
         // Restore of anything but the tip sits on the tip, so none is (F2-digest-1).
-        let prepared = self
+        let mut prepared = self
             .prepare_download(
                 native,
                 link,
@@ -123,81 +112,29 @@ impl AppState {
             )));
         }
         let is_read_only = prepared.extras.read_only.is_some();
-        self.open_project_download(prepared, dest.to_path_buf(), binding.token, editing)
-            .map_err(local_dto)?;
+        if let Some(revision) = unwound_to {
+            let sync = &mut prepared.extras.local.speleodb;
+            sync.unwound_from = Some(revision.to_owned());
+            let now = chrono::Utc::now();
+            sync.inherited_through = Some(
+                prepared
+                    .extras
+                    .history
+                    .newest_undo_time()
+                    .map_or(now, |at| at.max(now)),
+            );
+        }
+        self.open_project_download(
+            prepared,
+            dest.to_path_buf(),
+            binding.token,
+            editing,
+            expected.as_ref(),
+        )
+        .map_err(local_dto)?;
         if editing && is_read_only {
             self.speleodb_release_held_lock_best_effort();
         }
-        self.while_swapped_in_project_is_open(dest, &project_id, |path| {
-            self.speleodb_after_swap(path, unwound_to);
-        });
         Ok(())
-    }
-
-    /// What a swap records on the copy it just opened, made durable in one
-    /// local-only save. The caller holds the `project` guard (`path` is the
-    /// open project's `file_path`, read through it): [#303] the Unwind chain
-    /// pointer (`unwound_to`), and the inherited-history watermark: for a
-    /// history-keeping step the later of now and the newest loaded entry
-    /// (`speleodb_loaded_history_watermark`), else cleared. The display
-    /// settings were already carried by the install.
-    pub(super) fn speleodb_after_swap(&self, path: Option<PathBuf>, unwound_to: Option<&str>) {
-        let watermark = unwound_to.map(|_| self.speleodb_loaded_history_watermark());
-        self.with_file(|file| {
-            let sync = &mut file.extras.local.speleodb;
-            sync.unwound_from = unwound_to.map(str::to_owned);
-            sync.inherited_through = watermark;
-        });
-        self.undo_stack
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_inherited_through(watermark);
-        if let Err(e) = self.persist_local_state_at(path) {
-            tracing::warn!(
-                error = %e,
-                purpose = "record a revision swap's chain position and watermark (#303)",
-                "could not persist the swapped-in copy's local state; it is set in memory"
-            );
-        }
-    }
-
-    /// Run `then` only while the copy a swap installed at `dest` is still the
-    /// open project for `project_id`, under the `project` guard so no switch can
-    /// land between the check and the writes. The follow-up writes a swap makes
-    /// after its commit (lock provenance, the Unwind chain pointer, the
-    /// inherited-history watermark) address whatever is open, so a switch in
-    /// that gap would otherwise stamp them onto someone else's project.
-    ///
-    /// `then` gets the open project's `file_path`, read through that guard: the
-    /// guard is not reentrant, so a durable save inside `then` must go through
-    /// `persist_local_state_at`, never `persist_local_state`.
-    pub(super) fn while_swapped_in_project_is_open(
-        &self,
-        dest: &Path,
-        project_id: &str,
-        then: impl FnOnce(Option<PathBuf>),
-    ) {
-        // Held across `then`; it only takes locks that nest inside `project`.
-        let project = self
-            .project
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let path = project.as_ref().and_then(|open| open.file_path.clone());
-        let at_dest = path
-            .as_deref()
-            .is_some_and(|open| super::project_io::same_file(open, dest));
-        if at_dest
-            && self
-                .speleodb_open_link()
-                .is_ok_and(|link| link.project_id == project_id)
-        {
-            then(path);
-        } else {
-            tracing::info!(
-                project_id = %project_id,
-                purpose = "never stamp a revision swap's follow-up onto another project",
-                "speleodb: the open project changed right after a revision swap; skipping its follow-up"
-            );
-        }
     }
 }

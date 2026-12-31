@@ -287,11 +287,8 @@ fn a_closed_rename_refuses_oversized_v2_before_reading_the_body() {
     assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
 }
 
-/// A closed version 2 file is renamed in the file: `project.name` and
-/// `summary.name` change, every other member is as it was (the history
-/// included), and the next listing shows the new name.
 #[test]
-fn renaming_a_closed_version_2_file_changes_only_its_name() {
+fn renaming_a_closed_linked_file_marks_the_name_for_upload() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("cave.stalx");
     write_v2(&path, &survey("Cave"), &linked());
@@ -305,7 +302,12 @@ fn renaming_a_closed_version_2_file_changes_only_its_name() {
     let header = stalx_v2::probe_bytes(&after);
     assert_eq!(header.project.unwrap().name, "Renamed Cave");
     assert_eq!(header.summary.unwrap().name, "Renamed Cave");
-    assert_eq!(body_without_name(&after), body_without_name(&before));
+    let (project, mut extras) = body_without_name(&after);
+    let sync = &mut extras.local.speleodb;
+    assert!(sync.unpushed_edits && sync.last_edit_at.is_some());
+    sync.unpushed_edits = false;
+    sync.last_edit_at = None;
+    assert_eq!((project, extras), body_without_name(&before));
     assert_eq!(recents_of(&state, &[&path])[0].name, "Renamed Cave");
 }
 
@@ -322,7 +324,13 @@ fn renaming_a_closed_file_this_build_cannot_write_changes_nothing() {
     let newer = text.replacen("\"version\":2,", "\"version\":3,", 1);
     let requires = text.replacen("\"requires\":[]", "\"requires\":[\"future\"]", 1);
     assert_ne!(requires, text, "the requires member is written");
-    for (name, content) in [("newer.stalx", newer), ("requires.stalx", requires)] {
+    let tier_one = text.replacen("\"lines\":[\n{", "\"lines\":[\n{\"future\":true,", 1);
+    assert_ne!(tier_one, text);
+    for (name, content) in [
+        ("newer.stalx", newer),
+        ("requires.stalx", requires),
+        ("tier-one.stalx", tier_one),
+    ] {
         let path = dir.path().join(name);
         std::fs::write(&path, &content).unwrap();
         let state = AppState::new().unwrap();
@@ -332,6 +340,20 @@ fn renaming_a_closed_file_this_build_cannot_write_changes_nothing() {
         assert!(!r.success, "{name}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "{name}");
     }
+}
+
+#[test]
+fn a_legacy_rename_cannot_upgrade_during_a_load() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("legacy.stalx");
+    legacy_file(&path, "Legacy");
+    let before = std::fs::read(&path).unwrap();
+    let state = AppState::new().unwrap();
+    let token = state.start_new_load();
+    let result = state.set_project_name_for_path(path.clone(), "Renamed".into());
+    state.clear_active_load(&token);
+    assert!(!result.success && result.error.unwrap().contains("opening or open"));
+    assert_eq!(std::fs::read(path).unwrap(), before);
 }
 
 #[test]

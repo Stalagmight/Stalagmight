@@ -80,6 +80,7 @@ pub struct CachedV2 {
     speleodb_local: SliceRef,
     legacy_display: Option<SliceRef>,
     body: Vec<SliceRef>,
+    has_ignores: bool,
     history: Option<SliceRef>,
 }
 
@@ -123,6 +124,7 @@ impl CachedV2 {
             legacy_display,
             speleodb_local,
             body,
+            has_ignores: layout.has_ignores,
             history,
         }
     }
@@ -175,6 +177,7 @@ impl CachedV2 {
             legacy_display,
             speleodb_local,
             body,
+            has_ignores: find(&top, "ignored_warnings").is_some(),
             history,
         })
     }
@@ -204,12 +207,12 @@ impl CachedV2 {
     }
 
     /// Prepare the updated [`CachedV2`] for a local-only rewrite without
-    /// touching or copying the survey body.
+    /// copying the body unless a history change could make ignores unreachable.
     pub fn with_local(&self, extras: &Extras, keep_history: bool) -> Result<Self, EncodeError> {
         self.local_with_cap(extras, keep_history, super::MAX_V2_FILE_BYTES as usize)
     }
 
-    fn local_with_cap(
+    pub(super) fn local_with_cap(
         &self,
         extras: &Extras,
         keep_history: bool,
@@ -220,10 +223,19 @@ impl CachedV2 {
             self.header_with_speleodb(extras.speleodb.as_ref().map(|l| l.project_id.as_str()))?;
 
         let kept = self.history.as_ref().filter(|_| keep_history);
-        let fixed_len = header.range.len()
-            + self.body.iter().map(|s| s.range.len()).sum::<usize>()
-            + kept.map_or(0, |h| h.range.len())
-            + END.len();
+        let may_prune = self.has_ignores
+            && !keep_history
+            && extras.read_only.is_none()
+            && self.history.is_some();
+        // When pruning is possible the body can shrink. Charge its final
+        // length once we know which history entries survive.
+        let body_len = if may_prune {
+            0
+        } else {
+            self.body.iter().map(|s| s.range.len()).sum::<usize>()
+        };
+        let fixed_len =
+            header.range.len() + body_len + kept.map_or(0, |h| h.range.len()) + END.len();
         let mut sl = Vec::new();
         let legacy_display = self
             .legacy_display
@@ -263,6 +275,20 @@ impl CachedV2 {
             }
         };
 
+        if may_prune
+            && self.history.as_ref().map(SliceRef::as_slice)
+                != history.as_ref().map(SliceRef::as_slice)
+        {
+            // Dropping history can also remove warnings from the survey body.
+            let bytes = super::local::rewrite_local_with_cap(
+                &self.to_bytes(),
+                extras,
+                false,
+                extras.local.keep_legacy_display,
+                byte_cap,
+            )?;
+            return Self::parse(Arc::from(bytes));
+        }
         let next = Self {
             header,
             summary_value,
@@ -271,6 +297,7 @@ impl CachedV2 {
             legacy_display: legacy_display.cloned(),
             speleodb_local,
             body: self.body.clone(),
+            has_ignores: self.has_ignores,
             history,
         };
         check_file_size(next.byte_len(), byte_cap)?;
@@ -298,6 +325,12 @@ impl CachedV2 {
                 }));
             }
         }
+        if self.project_value.is_none() {
+            return Err(EncodeError::Original(DecodeError::Missing {
+                at: "the file".to_owned(),
+                field: "project".to_owned(),
+            }));
+        }
         let (header, summary_value, project_value) = self.header_with_name(name)?;
         let next = Self {
             header,
@@ -307,6 +340,7 @@ impl CachedV2 {
             speleodb_local: self.speleodb_local.clone(),
             legacy_display: self.legacy_display.clone(),
             body: self.body.clone(),
+            has_ignores: self.has_ignores,
             history: self.history.clone(),
         };
         check_file_size(next.byte_len(), byte_cap)?;
@@ -535,10 +569,9 @@ fn build_canonical_header(
     super::write::small(&mut Output::new(&mut out, usize::MAX), VERSION)?;
     out.extend_from_slice(b",\"solver\":");
     out.extend_from_slice(solver.get().as_bytes());
-    out.extend_from_slice(b",\"requires\":");
-    match find(top, "requires") {
-        Some(raw) => out.extend_from_slice(raw.get().as_bytes()),
-        None => out.extend_from_slice(b"[]"),
+    if let Some(raw) = find(top, "requires") {
+        out.extend_from_slice(b",\"requires\":");
+        out.extend_from_slice(raw.get().as_bytes());
     }
     out.extend_from_slice(b",\n");
 
@@ -681,6 +714,30 @@ mod tests {
             rename(rename_size).unwrap(),
             cached_rename(rename_size).unwrap().to_bytes()
         );
+    }
+
+    #[test]
+    fn absent_header_keys_stay_absent_and_a_rename_requires_a_project() {
+        let (project, extras) = generate(1, SMALL);
+        let bytes = encode(&project, &extras, Mode::Normal).unwrap();
+        let text = String::from_utf8(bytes)
+            .unwrap()
+            .replacen(",\"requires\":[]", "", 1);
+        assert!(!text.contains("\"requires\""));
+        let original = text.as_bytes();
+        let cached = CachedV2::parse(Arc::from(original)).unwrap();
+        let rewritten = rewrite_local(original, &extras).unwrap();
+        assert_eq!(
+            cached.with_local(&extras, false).unwrap().to_bytes(),
+            rewritten
+        );
+        assert_eq!(
+            super::super::survey_digest(original, "base").unwrap(),
+            super::super::survey_digest(&rewritten, "base").unwrap()
+        );
+        let missing = text.replacen("\"project\":", "\"unrelated\":", 1);
+        let cached = CachedV2::parse(Arc::from(missing.as_bytes())).unwrap();
+        assert!(cached.with_renamed_project("Renamed").is_err());
     }
 
     #[test]

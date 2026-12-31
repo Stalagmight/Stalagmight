@@ -139,7 +139,7 @@ pub(super) struct PreparedDownload {
     /// Why the downloaded history was dropped when it was meant to be kept.
     pub(super) history_dropped: Option<HistoryDropped>,
     /// A migrated legacy revision's record parity (dive-plan pins, plan 10.3).
-    legacy_parity: Option<LegacyParity>,
+    pub(super) legacy_parity: Option<LegacyParity>,
     /// A migrated legacy revision's conversion notice (stations the upgrade
     /// moved), as a local upgrade raises it (review finding G-speleodb-1), or
     /// an earlier version 2 revision's upgrade notice.
@@ -498,7 +498,7 @@ impl AppState {
         if self.download_is_stale(generation) {
             return Err(SpeleoDbError::SessionMoved);
         }
-        self.guard_replace(project_id, dest, policy)?;
+        let expected = self.guard_replace(project_id, dest, policy)?;
         // The view toggles of the copy on disk, read before any lock is taken: a
         // legacy copy the cheap read declines is read through the migration, which
         // must not run under the `project` guard. Another install cannot land in between: it would move
@@ -571,8 +571,15 @@ impl AppState {
         let (existing, written) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
-        let installed =
-            self.install_prepared(&mut prepared, dest, &incoming_keys, &display, &written)?;
+        let installed = self.install_prepared(
+            &mut prepared,
+            dest,
+            &incoming_keys,
+            &display,
+            &written,
+            expected.as_ref(),
+            project.as_ref(),
+        )?;
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).
@@ -789,7 +796,8 @@ mod tests {
         );
         let dest = dir.path().join("cache").join("project.stalx");
         let bytes = prepared.cache_bytes().expect("bytes");
-        super::super::speleodb_reload::install_cache_bytes(&dest, &bytes).expect("install");
+        super::super::speleodb_reload::install_cache_bytes(&dest, &bytes, None, || Ok(None))
+            .expect("install");
         let link = link_on_disk(&dest).expect("linked");
         assert_eq!(link.endpoint, "https://example.com");
         assert_eq!(link.base_commit_sha.as_deref(), Some("abc123"));

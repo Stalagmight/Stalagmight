@@ -3587,7 +3587,16 @@ mod tests {
             crate::core::CommandResult::success()
         });
         let before = std::fs::read(&path).expect("cache");
-        let result = state.open_project_download(prepared, path.clone(), consent, true);
+        let result = state.open_project_download(
+            prepared,
+            path.clone(),
+            consent,
+            true,
+            Some(
+                &crate::persistence::stalx_v2::Fingerprint::hash_file(&path, u64::MAX)
+                    .expect("cache fingerprint"),
+            ),
+        );
         assert!(
             matches!(result, Err(SpeleoDbError::SessionMoved)),
             "{result:?}"

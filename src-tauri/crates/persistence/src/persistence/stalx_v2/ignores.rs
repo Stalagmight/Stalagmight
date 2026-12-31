@@ -196,6 +196,33 @@ mod tests {
         shots
     }
 
+    #[test]
+    fn dropping_history_prunes_the_same_ignores_on_every_write() {
+        use super::super::{rewrite_local, survey_digest, CachedV2};
+        let (p, mut extras) = file();
+        let original = encode(&p, &extras, Mode::Normal).unwrap();
+        let cached = CachedV2::parse(original.clone().into()).unwrap();
+        extras.history.redo.clear();
+        for _ in 0..2 {
+            let full = encode(&p, &extras, Mode::Normal).unwrap();
+            let rewritten = rewrite_local(&original, &extras).unwrap();
+            assert_eq!(rewritten, full);
+            assert_eq!(cached.with_local(&extras, false).unwrap().to_bytes(), full);
+            assert_eq!(
+                cached
+                    .local_with_cap(&extras, false, full.len())
+                    .unwrap()
+                    .to_bytes(),
+                full
+            );
+            assert_eq!(
+                survey_digest(&rewritten, "abc").unwrap(),
+                survey_digest(&full, "abc").unwrap()
+            );
+            extras.history.undo.clear();
+        }
+    }
+
     /// F-command-parity-2: an ignore of a shot the file's history can bring
     /// back survives the save and the reopen, so undoing the delete after a
     /// reopen does not bring the warning back; a dead one is still dropped.

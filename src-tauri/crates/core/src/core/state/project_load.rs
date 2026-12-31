@@ -756,6 +756,7 @@ impl AppState {
         dest: PathBuf,
         consent: OpenProjectToken,
         editing: bool,
+        expected: Option<&Fingerprint>,
     ) -> Result<(), SpeleoDbError> {
         tracing::info!(
             path = ?dest,
@@ -806,8 +807,15 @@ impl AppState {
         let (existing, written) =
             self.display_persist
                 .save_cache_display(&incoming_keys, &display, same_id);
-        let fingerprint =
-            self.install_prepared(&mut prepared, &dest, &incoming_keys, &display, &written)?;
+        let fingerprint = self.install_prepared(
+            &mut prepared,
+            &dest,
+            &incoming_keys,
+            &display,
+            &written,
+            expected,
+            proj_guard.as_ref(),
+        )?;
         let io = if existing.is_some() {
             // Late toggles belong to the outgoing project only.
             CommitOpenIo {

@@ -62,7 +62,7 @@ use crate::models::{
     PlanSegment, StationAnchor, StationId, StationKey, StationRef, DIVE_PLAN_SCHEMA_VERSION,
 };
 use crate::persistence::migrate::LegacyParity;
-use crate::persistence::plnx::{LivePlans, PlanUpgrade, PlnxMeta, PlnxStore};
+use crate::persistence::plnx::{LivePlans, PlanOwner, PlanUpgrade, PlnxMeta, PlnxStore};
 use crate::persistence::schema_verdict::describe_refused;
 use crate::persistence::RefusedSchemaObject;
 
@@ -113,12 +113,13 @@ const MAX_MARKED_POINTS: usize = 500;
 /// ```
 const MAX_PLAN_ANCHOR_BATCH: usize = 2 * (2 + MAX_WAYPOINTS + MAX_MARKED_POINTS + MAX_WAYPOINTS);
 
-/// The open project's `.plnx` sibling path plus the identity we stamp/verify it
-/// with (`created_at` is immutable, so it survives a file rename).
+/// A sibling file and the project that owns it. Live commands also
+/// carry the file session across reads and anchor resolution.
 struct PlnxContext {
     path: PathBuf,
-    project_created_at: String,
+    owner: PlanOwner,
     project_name: String,
+    session_id: Option<u64>,
 }
 
 impl PlnxContext {
@@ -136,7 +137,8 @@ impl PlnxContext {
     fn beside(stalx: &Path, project: &Project) -> Self {
         Self {
             path: Self::path_beside(stalx),
-            project_created_at: project.created_at.to_rfc3339(),
+            owner: PlanOwner::of(project),
+            session_id: None,
             project_name: project.name.clone(),
         }
     }
@@ -147,25 +149,17 @@ impl PlnxContext {
 enum Ownership {
     /// No identity stamped yet (a brand-new file we may claim).
     Fresh,
-    /// Stamped with this project's `created_at`.
+    /// Stamped with this project's identity.
     Owned,
     /// Stamped with a different project (a `.plnx` copied next to an unrelated
     /// project that happens to share the filename) - never read or write it.
     Foreign,
 }
 
-/// Classify a stored identity (or its absence) against the open project's identity. Pure
-/// so both the pre-open probe path and (if ever needed) a post-open path share one
-/// classifier.
-///
-/// The identity is `created_at.to_rfc3339()` of the project in memory, compared as a
-/// string: the station-graph model keeps the creation instant to the nanosecond (the
-/// `.stalx` v2 writer and the migration both round-trip it), so a plan file stamped by
-/// 0.6.0 still classifies as `Owned` after the upgrade.
-fn classify_ownership(stored: Option<String>, ctx: &PlnxContext) -> Ownership {
+fn classify_ownership(stored: Option<PlanOwner>, ctx: &PlnxContext) -> Ownership {
     match stored {
         None => Ownership::Fresh,
-        Some(s) if s == ctx.project_created_at => Ownership::Owned,
+        Some(stored) if stored.matches(&ctx.owner) => Ownership::Owned,
         Some(_) => Ownership::Foreign,
     }
 }
@@ -181,11 +175,19 @@ fn probe_ownership(ctx: &PlnxContext) -> Result<Ownership, String> {
 }
 
 fn read_ownership(ctx: &PlnxContext) -> anyhow::Result<Ownership> {
-    let stored = PlnxStore::probe_stored_project_created_at(&ctx.path)?;
+    let stored = PlnxStore::probe_owner(&ctx.path)?;
     Ok(classify_ownership(stored, ctx))
 }
 
-/// Open the store at `path` for use.
+fn read_store(ctx: &PlnxContext) -> Result<Option<PlnxStore>, String> {
+    let store = PlnxStore::open_read_only(&ctx.path)
+        .map_err(|e| plans_not_opened(&ctx.path, "Could not read the dive-plan file", &e))?;
+    let owner = store
+        .owner()
+        .map_err(|e| plans_not_opened(&ctx.path, "Could not read the dive-plan file", &e))?;
+    Ok((classify_ownership(owner, ctx) != Ownership::Foreign).then_some(store))
+}
+
 fn open_store(path: &Path) -> Result<PlnxStore, String> {
     PlnxStore::open(path).map_err(|e| plans_not_opened(path, "Could not open dive plans", &e))
 }
@@ -838,14 +840,12 @@ fn written_by_legacy(anchor: &StoredAnchor) -> bool {
     }
 }
 
-/// Plans are keyed by creation time, so a new project id alone cannot
-/// protect pins that name recycled lines or stations.
 pub(super) fn back_up_dive_plans(
     stalx: &Path,
-    old_created: &str,
+    owner: &PlanOwner,
 ) -> Result<Option<(PathBuf, PathBuf)>, String> {
     let path = PlnxContext::path_beside(stalx);
-    let backup = PlnxStore::move_owned_to_backup(&path, old_created)
+    let backup = PlnxStore::move_owned_to_backup(&path, owner)
         .map_err(|error| format!(
             "Could not back up the dive plans in \"{}\" ({}). Move that file aside and retry repair.",
             file_name(&path),
@@ -854,15 +854,15 @@ pub(super) fn back_up_dive_plans(
     Ok(backup.map(|saved| (path, saved)))
 }
 
-pub(super) fn previous_dive_plan_backup(stalx: &Path, old_created: &str) -> Option<PathBuf> {
-    PlnxStore::previous_backup(&PlnxContext::path_beside(stalx), old_created)
+pub(super) fn previous_dive_plan_backup(stalx: &Path, owner: &PlanOwner) -> Option<PathBuf> {
+    PlnxStore::previous_backup(&PlnxContext::path_beside(stalx), owner)
 }
 
 /// Set aside incompatible live plans before the restored survey can reuse ids.
 /// If the survey install fails, put the live plans back.
 pub(super) fn restore_with_dive_plans(
     stalx: &Path,
-    created: &str,
+    owner: &PlanOwner,
     counters: Counters,
     restore: impl FnOnce() -> Result<String, String>,
 ) -> Result<String, String> {
@@ -881,7 +881,7 @@ pub(super) fn restore_with_dive_plans(
         );
         Ok(())
     };
-    let live = PlnxStore::check_live_plans(&path, created, check).map_err(|error| {
+    let live = PlnxStore::check_live_plans(&path, owner, check).map_err(|error| {
         format!(
             "Not restored. Could not check {} ({}). Move it aside and retry Restore.",
             file_name(&path),
@@ -892,7 +892,7 @@ pub(super) fn restore_with_dive_plans(
         return restore();
     }
     if let LivePlans::Incompatible(reason) = live {
-        let saved = PlnxStore::move_owned_to_backup(&path, created)
+        let saved = PlnxStore::move_owned_to_backup(&path, owner)
             .map_err(|error| {
                 format!(
                     "Not restored. Could not set aside {} ({}). Move it aside and retry Restore.",
@@ -917,11 +917,11 @@ pub(super) fn restore_with_dive_plans(
     }
 
     let message = restore()?;
-    let Some(saved) = previous_dive_plan_backup(stalx, created) else {
+    let Some(saved) = previous_dive_plan_backup(stalx, owner) else {
         return Ok(message);
     };
     let name = file_name(&saved);
-    Ok(match PlnxStore::restore_backup(&path, &saved, created, check) {
+    Ok(match PlnxStore::restore_backup(&path, &saved, owner, check) {
         Ok(()) => format!("{message} Restored the matching dive plans from {name}."),
         Err(error) => format!(
             "{message} The matching dive plans are still in {name}. Could not restore them to {} ({}).",
@@ -931,28 +931,58 @@ pub(super) fn restore_with_dive_plans(
     })
 }
 
-/// Copy the dive plans saved beside `from` to beside `to`, two files of `project`.
-/// Nothing to do when there are none, or the `.plnx` is another project's. Refused
-/// when a `.plnx` is beside `to` already: its plans are never overwritten.
-pub(super) fn copy_dive_plans(from: &Path, to: &Path, project: &Project) -> Result<(), String> {
+/// Copy only owned plans, upgrading legacy pins on the private copy.
+pub(super) fn copy_dive_plans(
+    from: &Path,
+    to: &Path,
+    project: &Project,
+    new_id: &str,
+    parity: Option<&LegacyParity>,
+) -> Result<Option<PlanUpgrade>, String> {
     let source = PlnxContext::beside(from, project);
     if probe_ownership(&source)? != Ownership::Owned {
-        return Ok(());
+        return Ok(None);
     }
-    let store = open_store(&source.path)?;
-    let plans = store
+    let store = PlnxStore::open_read_only(&source.path)
+        .map_err(|e| plans_not_opened(&source.path, "Could not read dive plans", &e))?;
+    if store
         .list()
-        .map_err(|e| format!("Could not read dive plans: {e}"))?;
-    if plans.is_empty() {
-        return Ok(());
+        .map_err(|e| format!("Could not read dive plans: {e}"))?
+        .is_empty()
+    {
+        return Ok(None);
     }
-    let target = PlnxContext::beside(to, project).path;
-    if target.try_exists().unwrap_or(true) {
-        return Err(format!("{} already holds dive plans", target.display()));
-    }
+    let target = PlnxContext::path_beside(to);
     store
-        .copy_to(&target)
+        .copy_for_project(&target, &source.owner, new_id, |copy| {
+            let Some(parity) = parity else { return Ok(0) };
+            let resolver = Resolver::new(project, Some(parity));
+            copy.upgrade_each_plan(DIVE_PLAN_SCHEMA_VERSION as i32, |id, json| {
+                upgrade_snapshot(&resolver, id, json)
+            })
+        })
+        .map(Some)
         .map_err(|e| format!("Could not copy dive plans: {e}"))
+}
+
+/// A converted cache can be removed only if the copy received its plans.
+pub(super) fn check_copied_plans(from: &Path, to: &Path, project: &Project) -> Result<(), String> {
+    let mut source = PlnxContext::beside(from, project);
+    source.owner.project_id = crate::persistence::stalx_v2::probe_path(from)
+        .map_err(|e| e.to_string())?
+        .project
+        .and_then(|p| p.id);
+    if probe_ownership(&source)? == Ownership::Owned {
+        // A pre-existing timestamp-only file can belong to a different copy.
+        // Save As always stamps the new id on a successful copy.
+        let copied_id = PlnxStore::probe_owner(&PlnxContext::path_beside(to))
+            .map_err(|e| e.to_string())?
+            .and_then(|owner| owner.project_id);
+        if copied_id.is_none() || copied_id != project.id {
+            return Err("The converted project has no matching dive-plan copy".to_owned());
+        }
+    }
+    Ok(())
 }
 
 /// Commit the pins before discarding the only copy of their record parity.
@@ -985,29 +1015,33 @@ fn upgrade_owned_plans(
         return Ok(None);
     }
     let resolver = Resolver::new(project, Some(parity));
-    let upgrade = |id: i64, json: &str| {
-        let persisted: PersistedDivePlanSnapshot = match crate::models::disk_names::from_disk_str(
-            json,
-        ) {
-            Ok(p) => p,
-            Err(e) => {
-                // Opening this plan reports the error without blocking the other plans.
-                tracing::warn!(plan = id, error = %e, "an unreadable dive plan was not upgraded");
-                return Ok(None);
-            }
-        };
-        if !persisted.anchors().any(written_by_legacy) {
-            return Ok(None);
-        }
-        let upgraded = reanchor_legacy(&resolver, persisted);
-        Ok(Some(crate::models::disk_names::to_disk_string(&upgraded)?))
-    };
     PlnxStore::upgrade_for_save(
         &ctx.path,
-        &ctx.project_created_at,
+        &ctx.owner,
         DIVE_PLAN_SCHEMA_VERSION as i32,
-        upgrade,
+        |id, json| upgrade_snapshot(&resolver, id, json),
     )
+}
+
+fn upgrade_snapshot(
+    resolver: &Resolver<'_>,
+    id: i64,
+    json: &str,
+) -> anyhow::Result<Option<String>> {
+    let persisted: PersistedDivePlanSnapshot = match crate::models::disk_names::from_disk_str(json)
+    {
+        Ok(p) => p,
+        Err(e) => {
+            // Opening this plan reports the error without blocking the other plans.
+            tracing::warn!(plan = id, error = %e, "an unreadable dive plan was not upgraded");
+            return Ok(None);
+        }
+    };
+    if !persisted.anchors().any(written_by_legacy) {
+        return Ok(None);
+    }
+    let upgraded = reanchor_legacy(resolver, persisted);
+    Ok(Some(crate::models::disk_names::to_disk_string(&upgraded)?))
 }
 
 /// `p` with every 0.6.0 anchor that places (through `r`) replaced by the anchor of its
@@ -1056,16 +1090,33 @@ impl AppState {
             Some(path) if !self.initial_save_deferred() => path,
             _ => return Err("Save the project before saving dive plans.".to_string()),
         };
-        Ok(PlnxContext::beside(stalx, p))
+        let mut ctx = PlnxContext::beside(stalx, p);
+        ctx.session_id = Some(self.with_file(|file| file.session_id));
+        Ok(ctx)
+    }
+
+    fn plan_session(
+        &self,
+        session_id: Option<u64>,
+    ) -> Result<std::sync::MutexGuard<'_, Option<Project>>, String> {
+        let project = self
+            .project
+            .lock()
+            .map_err(|_| "Failed to lock project".to_string())?;
+        if session_id.is_some_and(|id| self.with_file(|file| file.session_id != id)) {
+            return Err("The open project changed. Please retry.".to_owned());
+        }
+        Ok(project)
     }
 
     /// Run `f` with a [`Resolver`] on the open project (and, for a project migrated from
     /// 0.6.0 in this session, its record parity). Lock order: `project`, then `file`.
-    fn with_resolver<R>(&self, f: impl FnOnce(&Resolver<'_>) -> R) -> Result<R, String> {
-        let guard = self
-            .project
-            .lock()
-            .map_err(|_| "Failed to lock project".to_string())?;
+    fn with_resolver<R>(
+        &self,
+        session_id: Option<u64>,
+        f: impl FnOnce(&Resolver<'_>) -> R,
+    ) -> Result<R, String> {
+        let guard = self.plan_session(session_id)?;
         let Some(project) = guard.as_ref() else {
             return Err("No project open.".to_string());
         };
@@ -1083,13 +1134,13 @@ impl AppState {
         if !ctx.path.exists() {
             return Ok(Vec::new());
         }
-        if probe_ownership(&ctx)? == Ownership::Foreign {
+        let Some(store) = read_store(&ctx)? else {
             return Ok(Vec::new());
-        }
-        let store = open_store(&ctx.path)?;
+        };
         let rows = store
             .list()
             .map_err(|e| format!("Could not read dive plans: {e}"))?;
+        let _session = self.plan_session(ctx.session_id)?;
         Ok(rows.into_iter().map(to_meta).collect())
     }
 
@@ -1100,10 +1151,8 @@ impl AppState {
         if !ctx.path.exists() {
             return Err("That dive plan no longer exists.".to_string());
         }
-        if probe_ownership(&ctx)? == Ownership::Foreign {
-            return Err("These dive plans belong to a different project.".to_string());
-        }
-        let store = open_store(&ctx.path)?;
+        let store = read_store(&ctx)?
+            .ok_or_else(|| "These dive plans belong to a different project.".to_string())?;
         let row = store
             .get(id)
             .map_err(|e| format!("Could not read the dive plan: {e}"))?
@@ -1112,7 +1161,8 @@ impl AppState {
         let persisted: PersistedDivePlanSnapshot =
             crate::models::disk_names::from_disk_str(&row.snapshot_json)
                 .map_err(|e| format!("Could not parse the dive plan: {e}"))?;
-        let (snapshot, anchors, stale_ref_count) = self.resolve_persisted(persisted)?;
+        let (snapshot, anchors, stale_ref_count) =
+            self.resolve_in_session(ctx.session_id, persisted)?;
         Ok(DivePlan {
             meta: to_meta(row.meta),
             snapshot,
@@ -1134,7 +1184,7 @@ impl AppState {
         refs: Vec<StationRef>,
     ) -> Result<Vec<Option<StoredAnchor>>, String> {
         validate_anchor_batch(refs.len())?;
-        self.with_resolver(|r| {
+        self.with_resolver(None, |r| {
             refs.into_iter()
                 .map(|slot| to_anchor(r.project, Some(slot)))
                 .collect()
@@ -1150,7 +1200,7 @@ impl AppState {
         anchors: Vec<StoredAnchor>,
     ) -> Result<Vec<Option<StationRef>>, String> {
         validate_anchor_batch(anchors.len())?;
-        self.with_resolver(|r| anchors.iter().map(|a| r.place(a)).collect())
+        self.with_resolver(None, |r| anchors.iter().map(|a| r.place(a)).collect())
     }
 
     /// Save (insert when `id` is `None`, else update) a plan next to the open
@@ -1177,13 +1227,7 @@ impl AppState {
         {
             return Err("A marked-point label is too long.".to_string());
         }
-        // Resolve ownership BEFORE opening the store: opening unconditionally initializes
-        // schema/user_version, which must never happen to a Foreign file (#244 Copilot
-        // finding). Fresh vs Owned is stable across the subsequent open() (identity is only
-        // ever stamped, never changed by opening), so the probed value is still valid once
-        // we open below.
-        let ownership_before_open = probe_ownership(&ctx)?;
-        if ownership_before_open == Ownership::Foreign {
+        if probe_ownership(&ctx)? == Ownership::Foreign {
             return Err(
                 "A dive-plan file for a different project already exists next to this project."
                     .to_string(),
@@ -1191,15 +1235,14 @@ impl AppState {
         }
         // Canonicalize positional refs to stable keys against the live project BEFORE
         // writing, so the plan survives later survey edits (#2).
-        let persisted = self.to_persisted(&snapshot)?;
+        let persisted = self.persist_in_session(ctx.session_id, &snapshot)?;
         let json = crate::models::disk_names::to_disk_string(&persisted)
             .map_err(|e| format!("Could not serialize the dive plan: {e}"))?;
+        let _session = self.plan_session(ctx.session_id)?;
         let store = open_store(&ctx.path)?;
-        if ownership_before_open == Ownership::Fresh {
-            store
-                .ensure_identity(&ctx.project_created_at, &ctx.project_name)
-                .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
-        }
+        store
+            .bind_owner(&ctx.owner, &ctx.project_name)
+            .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
         let now = Utc::now().to_rfc3339();
         let sv = DIVE_PLAN_SCHEMA_VERSION as i32;
         let meta = match id {
@@ -1223,7 +1266,11 @@ impl AppState {
         if probe_ownership(&ctx)? == Ownership::Foreign {
             return Err("These dive plans belong to a different project.".to_string());
         }
+        let _session = self.plan_session(ctx.session_id)?;
         let store = open_store(&ctx.path)?;
+        store
+            .bind_owner(&ctx.owner, &ctx.project_name)
+            .map_err(|e| format!("Could not initialize the dive-plan file: {e}"))?;
         if !store
             .delete(id)
             .map_err(|e| format!("Could not delete the dive plan: {e}"))?
@@ -1255,16 +1302,33 @@ impl AppState {
         })
     }
 
+    #[cfg(test)]
+    fn to_persisted(&self, snap: &DivePlanSnapshot) -> Result<PersistedDivePlanSnapshot, String> {
+        self.persist_in_session(None, snap)
+    }
+
+    #[cfg(test)]
+    fn resolve_persisted(
+        &self,
+        p: PersistedDivePlanSnapshot,
+    ) -> Result<(DivePlanSnapshot, PlanAnchorSet, u32), String> {
+        self.resolve_in_session(None, p)
+    }
+
     /// Canonicalize an IPC snapshot's positional refs to stable anchors against the open
     /// project (for on-disk persistence).
-    fn to_persisted(&self, snap: &DivePlanSnapshot) -> Result<PersistedDivePlanSnapshot, String> {
+    fn persist_in_session(
+        &self,
+        session_id: Option<u64>,
+        snap: &DivePlanSnapshot,
+    ) -> Result<PersistedDivePlanSnapshot, String> {
         if snap.waypoints.len() > MAX_WAYPOINTS {
             return Err("That plan has too many way points.".to_string());
         }
         if snap.marked_points.len() > MAX_MARKED_POINTS {
             return Err("That plan has too many marked points.".to_string());
         }
-        self.with_resolver(|r| {
+        self.with_resolver(session_id, |r| {
             let project = r.project;
             // A route point that no longer anchors is REFUSED, not dropped. Dropping is what the
             // load path does (there is no empty slot in a list), but on save it would be data
@@ -1335,11 +1399,12 @@ impl AppState {
     /// live pins stay anchor-backed without a second round trip (#310). They are anchors this
     /// build makes (with the station id), not the stored ones: a 0.6.0 anchor needs a record
     /// parity only a migrated session knows, and the pin it placed is the same station.
-    fn resolve_persisted(
+    fn resolve_in_session(
         &self,
+        session_id: Option<u64>,
         p: PersistedDivePlanSnapshot,
     ) -> Result<(DivePlanSnapshot, PlanAnchorSet, u32), String> {
-        self.with_resolver(|r| {
+        self.with_resolver(session_id, |r| {
             let anchor_of = |slot: Option<StationRef>| to_anchor(r.project, slot);
             let mut stale = 0u32;
             let origin = r.place_optional(p.origin.as_ref(), &mut stale);

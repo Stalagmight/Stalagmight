@@ -152,7 +152,7 @@ impl AppState {
         };
         let checked = self.check_opens(&staged.path, backup);
         remove_sidecars_of(&staged.path);
-        let (created, counters) = checked?;
+        let (owner, counters) = checked?;
 
         let project_slot = self
             .project
@@ -167,7 +167,7 @@ impl AppState {
         files.refuse_busy(open_path(project_slot.as_ref()), loading.is_some())?;
         files.check()?;
         let message =
-            super::dive_plan::restore_with_dive_plans(&files.project, &created, counters, || {
+            super::dive_plan::restore_with_dive_plans(&files.project, &owner, counters, || {
                 files.replace(staged)
             })?;
         drop(loading);
@@ -181,7 +181,7 @@ impl AppState {
         &self,
         staged: &Path,
         backup: &Path,
-    ) -> Result<(String, Counters), String> {
+    ) -> Result<(crate::persistence::plnx::PlanOwner, Counters), String> {
         // Bounded as an open is: the staging already refused a larger backup,
         // and nothing larger is read into memory here either. Sniff the header
         // first so legacy and unknown backups never buffer the whole file.
@@ -195,7 +195,7 @@ impl AppState {
             stalx_v2::SniffedRead::V2 { bytes, .. } => {
                 match stalx_v2::decode(&bytes, &DecodeOptions::default()) {
                     Ok(decoded) => Ok((
-                        decoded.project.created_at.to_rfc3339(),
+                        crate::persistence::plnx::PlanOwner::of(&decoded.project),
                         decoded.project.counters,
                     )),
                     Err(DecodeError::NewerVersion { found, supported }) => {
@@ -208,7 +208,7 @@ impl AppState {
                 let adjustment = self.get_config().closure_adjustment;
                 match crate::persistence::migrate::migrate_path_for_app(staged, &adjustment) {
                     Ok(migrated) => Ok((
-                        migrated.project.created_at.to_rfc3339(),
+                        crate::persistence::plnx::PlanOwner::of(&migrated.project),
                         migrated.project.counters,
                     )),
                     Err(MigrateError::Legacy(LegacyError::NewerSchema { found, supported })) => {

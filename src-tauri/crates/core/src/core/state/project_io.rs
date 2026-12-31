@@ -11,8 +11,8 @@ use super::open_file::{
 };
 use crate::models::survey::Project;
 use crate::persistence::stalx_v2::{
-    write_atomic, CachedV2, EncodeError, Guard, History, Mode, ValidatedProject, WriteError,
-    MAX_V2_FILE_BYTES,
+    write_atomic, CachedV2, EncodeError, Extras, Fingerprint, Guard, History, Mode,
+    ValidatedProject, WriteError, MAX_V2_FILE_BYTES,
 };
 
 /// What a failed save actually was, once the error chain and the destination
@@ -297,20 +297,23 @@ impl AppState {
     }
 
     pub(super) fn save_project(&self, path: Option<PathBuf>) -> CommandResult {
-        self.save_project_at_generation(path, None)
+        self.save_project_at_generation(path, None, |_, _, _| {})
     }
 
     /// Save, refusing if the SpeleoDB session changed since `expected_generation`.
+    /// Capture the saved project before an edit can take the project lock.
     pub(super) fn save_project_at_generation(
         &self,
         path: Option<PathBuf>,
         expected_generation: Option<u64>,
+        capture: impl FnOnce(&Project, Extras, u64),
     ) -> CommandResult {
         self.save_with(
             path,
             expected_generation,
             OnDisk::Checked,
             MAX_V2_FILE_BYTES as usize,
+            capture,
         )
     }
 
@@ -320,7 +323,13 @@ impl AppState {
         let Ok(_cmd_guard) = self.command_lock.lock() else {
             return CommandResult::failure("Failed to acquire command lock".to_string());
         };
-        self.save_with(path, None, OnDisk::Overwrite, MAX_V2_FILE_BYTES as usize)
+        self.save_with(
+            path,
+            None,
+            OnDisk::Overwrite,
+            MAX_V2_FILE_BYTES as usize,
+            |_, _, _| {},
+        )
     }
 
     /// Both stacks share the file's history limit. Full mode skips the
@@ -353,6 +362,7 @@ impl AppState {
         expected_generation: Option<u64>,
         on_disk: OnDisk,
         byte_cap: usize,
+        capture: impl FnOnce(&Project, Extras, u64),
     ) -> CommandResult {
         let mut proj_guard = self
             .project
@@ -512,10 +522,14 @@ impl AppState {
         } else {
             (false, layout)
         };
+        let empty;
         let guard = match (on_disk, to_open_file, expected_fp.as_ref()) {
             (OnDisk::Overwrite, _, _) => Guard::Overwrite,
             (OnDisk::Checked, true, Some(fp)) => Guard::Expect(fp),
-            (OnDisk::Checked, true, None) if empty_placeholder => Guard::Overwrite,
+            (OnDisk::Checked, true, None) if empty_placeholder => {
+                empty = Fingerprint::of(&[], None);
+                Guard::Expect(&empty)
+            }
             // The first write of a project created in this session: its path
             // was chosen free; something appearing there meanwhile is not ours.
             (OnDisk::Checked, true, None) => Guard::Absent,
@@ -540,9 +554,31 @@ impl AppState {
             _ => None,
         };
         let over_legacy = !to_open_file && !replaces_link && holds_legacy_file(&target);
+        let copy_from = open_path.as_deref().filter(|_| !to_open_file);
         let upgrade_plans = || {
-            if detached {
-                return Ok(None);
+            if let (Some(source), Some(id)) = (copy_from, saved_id.as_deref()) {
+                // Only a new sibling can be assigned the copy's fresh id.
+                if target
+                    .with_extension("plnx")
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
+                {
+                    return Ok(None);
+                }
+                return match super::dive_plan::copy_dive_plans(
+                    source,
+                    &target,
+                    project,
+                    id,
+                    parity.as_ref(),
+                ) {
+                    Err(error) if detached => {
+                        // Cache cleanup verifies the copy before removing the source.
+                        tracing::warn!(%error, "The detached survey copy could not include dive plans");
+                        Ok(None)
+                    }
+                    plans => plans,
+                };
             }
             super::dive_plan::upgrade_dive_plan_anchors_beside(&target, project, parity.as_ref())
                 .map_err(|cause| {
@@ -555,7 +591,7 @@ impl AppState {
         let written = if upgrade || over_legacy {
             legacy_upgrade::upgrade(&target, &bytes, guard, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
-        } else if !detached && parity.is_some() {
+        } else if copy_from.is_some() || (!detached && parity.is_some()) {
             // Save As and a migrated download can also write their first v2 file.
             legacy_upgrade::write_with_plans(&target, &bytes, guard, upgrade_plans)
                 .map_err(|error| (error, None))
@@ -658,10 +694,13 @@ impl AppState {
         file.dirty = mutated_mid_save;
         file.local_pending = false;
         file.local_pending_asks = false;
-        file.saved_history = extras.history;
+        file.saved_history = std::mem::take(&mut extras.history);
         file.history_unread = false;
         drop(file);
         drop(_io_guard);
+        // An ignore can change through the file lock alone. Use the metadata
+        // and dirty sequence actually encoded, even if a newer edit is pending.
+        capture(project, extras, encoded_dirty_seq);
         drop(proj_guard);
         if self.display_persist.has_unpersisted_display() {
             if let Err(error) = self.display_persist.flush_now() {
@@ -806,7 +845,7 @@ impl AppState {
 
     #[cfg(test)]
     pub(super) fn save_with_byte_cap(&self, byte_cap: usize) -> CommandResult {
-        self.save_with(None, None, OnDisk::Checked, byte_cap)
+        self.save_with(None, None, OnDisk::Checked, byte_cap, |_, _, _| {})
     }
 }
 

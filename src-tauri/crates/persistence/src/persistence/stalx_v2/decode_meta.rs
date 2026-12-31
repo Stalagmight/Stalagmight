@@ -353,6 +353,7 @@ pub(super) fn read_local(raw: &RawValue, limits: &CountLimits) -> (LocalState, V
     let mut local = LocalState::default();
     let Ok(pairs) = members(raw.get(), MAX_SMALL_MEMBERS) else {
         drop("the local member (not an object)".to_string());
+        local.speleodb.unpushed_edits = true;
         return (local, notes);
     };
     for (key, value) in pairs {
@@ -428,8 +429,10 @@ fn read_local_sync(raw: &RawValue, keep: &mut Keep, drop: &mut impl FnMut(String
     let mut sync = LocalSync::default();
     let Ok(pairs) = members(raw.get(), MAX_SMALL_MEMBERS) else {
         drop("local.speleodb (not an object)".to_string());
+        sync.unpushed_edits = true;
         return sync;
     };
+    let mut invalid_mark = false;
     for (key, value) in pairs {
         let text = value.get();
         let ok = match key.as_ref() {
@@ -463,8 +466,15 @@ fn read_local_sync(raw: &RawValue, keep: &mut Keep, drop: &mut impl FnMut(String
                 .is_some(),
         };
         if !ok {
+            invalid_mark |= key == "unpushed";
             drop(format!("local.speleodb key {key:?}"));
         }
+    }
+    if invalid_mark {
+        // Both the header probe and a full open must protect the copy, even
+        // if a cached BASE digest would otherwise clear its dirty mark.
+        sync.unpushed_edits = true;
+        sync.base_survey = None;
     }
     sync
 }

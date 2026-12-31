@@ -1,9 +1,6 @@
-//! Rewrites that copy every survey member verbatim (plan 6.5 mode 4 and the
-//! Recents rename): the bytes of the last saved file are split into members
-//! and written back in canonical order, with only the members being changed
-//! replaced. The body is never decoded, so these work on read-only files and
-//! on files with an unknown `requires` (the rename excepted, which changes
-//! survey content).
+//! Local updates and Recents renames copy survey members verbatim. Replacing
+//! history can also remove ignored warnings for shots the file can no longer
+//! restore. Files with unknown features keep their original history and body.
 
 use serde_json::value::RawValue;
 
@@ -20,8 +17,7 @@ use super::{KNOWN_FEATURES, VERSION};
 
 /// Rewrite the `speleodb`, `local` and `history` members of `original` (the
 /// bytes of the last saved version 2 file) from `extras`, copying every
-/// other member verbatim. `summary.speleodb` follows the new link. The
-/// generator and `requires` stay as they were: the body is unchanged.
+/// other member verbatim except for the summary link and unreachable ignores.
 pub fn rewrite_local(original: &[u8], extras: &Extras) -> Result<Vec<u8>, EncodeError> {
     rewrite_local_with(
         original,
@@ -121,8 +117,32 @@ pub(super) fn rewrite_local_with_cap(
             }
         },
     )?;
+    let ignores = if !keep_history
+        && extras.read_only.is_none()
+        && find(&top, "history").is_some()
+        && find(&top, "ignored_warnings").is_some()
+    {
+        // The live project may have unsaved edits. Only the saved survey and
+        // the replacement history decide which warnings can still recur.
+        let options = super::DecodeOptions::default();
+        let saved = super::decode(original, &options).map_err(EncodeError::Original)?;
+        let (kept, dropped) = super::encode::canonical_ignores(
+            &saved.project,
+            &saved.extras.ignored_warnings,
+            &[&extras.history.undo, &extras.history.redo],
+        );
+        if dropped > 0 && saved.read_only().is_none() {
+            let mut rows = Vec::new();
+            super::encode::write_ignores(&mut Output::new(&mut rows, byte_cap), &kept, &options)?;
+            Some(rows)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut body = Output::counting(usize::MAX);
-    write_body(&mut body, &top, keep_history)?;
+    write_body(&mut body, &top, keep_history, ignores.as_deref())?;
     let fixed_len = body.len() + END.len();
     // Downloads may carry a fallback from this machine, never the uploader's.
     let display = if keep_display {
@@ -141,7 +161,7 @@ pub(super) fn rewrite_local_with_cap(
         Ok(())
     })?;
     write_part(&mut out, END.len(), byte_cap, |writer| {
-        write_body(writer, &top, keep_history)?;
+        write_body(writer, &top, keep_history, ignores.as_deref())?;
         if !keep_history {
             write_history(writer, &extras.history.undo, &extras.history.redo)?;
         }
@@ -202,9 +222,9 @@ pub(super) fn rename_project_with_cap(
         copy(&mut writer, &top, key)?;
     }
     let mut body = Output::counting(usize::MAX);
-    write_body(&mut body, &top, true)?;
+    write_body(&mut body, &top, true, None)?;
     check_file_size(writer.len() + body.len() + END.len(), byte_cap)?;
-    write_body(&mut writer, &top, true)?;
+    write_body(&mut writer, &top, true, None)?;
     writer.extend_from_slice(END)?;
     Ok(out)
 }
@@ -314,11 +334,10 @@ fn write_header(
     super::write::small(out, VERSION)?;
     out.extend_from_slice(b",\"solver\":")?;
     out.extend_from_slice(solver.get().as_bytes())?;
-    out.extend_from_slice(b",\"requires\":")?;
-    match find(top, "requires") {
-        Some(raw) => out.extend_from_slice(raw.get().as_bytes()),
-        None => out.extend_from_slice(b"[]"),
-    }?;
+    if let Some(raw) = find(top, "requires") {
+        out.extend_from_slice(b",\"requires\":")?;
+        out.extend_from_slice(raw.get().as_bytes())?;
+    }
     out.extend_from_slice(b",\n")?;
     for key in [
         "conventions",
@@ -436,6 +455,7 @@ fn write_body(
     out: &mut Output<'_>,
     top: &[Member<'_>],
     keep_history: bool,
+    ignores: Option<&[u8]>,
 ) -> Result<(), EncodeError> {
     let history = find(top, "history")
         .filter(|_| keep_history)
@@ -445,6 +465,10 @@ fn write_body(
             out.extend_from_slice(EMPTY_STATIONS)?;
             continue;
         };
+        if let Some(rows) = ignores.filter(|_| key == "ignored_warnings") {
+            out.extend_from_slice(rows)?;
+            continue;
+        }
         quoted(out, key)?;
         out.push(b':')?;
         out.extend_from_slice(raw.get().as_bytes())?;

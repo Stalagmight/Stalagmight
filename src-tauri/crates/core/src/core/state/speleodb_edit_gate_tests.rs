@@ -232,7 +232,16 @@ fn a_reload_carries_an_edit_session_only_while_its_claim_is_bound() {
         let before = expected.generation;
         // `true`: the caller asks to keep editing, as Take remote's reload did.
         state
-            .open_project_download(source, dest, expected, true)
+            .open_project_download(
+                source,
+                dest.clone(),
+                expected,
+                true,
+                Some(
+                    &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
+                        .expect("cache fingerprint"),
+                ),
+            )
             .map_err(|e| format!("{label}: {e:?}"))
             .expect("the reload itself succeeds");
         assert_ne!(state.speleodb_session_generation(), before, "a boundary");
@@ -253,7 +262,16 @@ fn a_view_reload_never_keeps_the_gate_open() {
     let (state, _path) = open_editing(temp.path(), UNREACHABLE);
     let (source, dest, expected) = reload_of(&state, temp.path(), "Revision");
     state
-        .open_project_download(source, dest, expected, false)
+        .open_project_download(
+            source,
+            dest.clone(),
+            expected,
+            false,
+            Some(
+                &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
+                    .expect("cache fingerprint"),
+            ),
+        )
         .expect("install");
     assert!(!state.edit_enabled());
     assert!(

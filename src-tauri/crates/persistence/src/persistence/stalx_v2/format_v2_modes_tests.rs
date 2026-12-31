@@ -155,13 +155,15 @@ fn a_push_cuts_inherited_history_at_the_watermark() {
         extras.history.undo[5..].to_vec()
     );
 
-    // Out-of-order times: refuse rather than ship inherited entries.
     let mut shuffled = extras.clone();
     shuffled.history.undo.swap(2, 8);
-    assert!(matches!(
-        encode(&p, &shuffled, Mode::ForPush(options)),
-        Err(EncodeError::History { .. })
-    ));
+    let (bytes, report) = encode_with_report(&p, &shuffled, Mode::ForPush(options)).unwrap();
+    assert!(report.history.undo_dropped);
+    assert!(decode(&bytes, &DecodeOptions::default())
+        .unwrap()
+        .extras
+        .history
+        .is_empty());
     // An Unwind step recorded without a watermark: no history (fail closed).
     let mut unwound = extras;
     unwound.local.speleodb.unwound_from = Some("def".to_string());

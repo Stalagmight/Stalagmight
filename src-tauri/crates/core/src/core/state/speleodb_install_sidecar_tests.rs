@@ -139,7 +139,16 @@ fn a_discarding_install_never_leaves_a_stale_journal_on_any_path() {
                     )
                     .expect("prepare");
                 let bytes = prepared.cache_bytes().expect("bytes");
-                install_cache_bytes(&dest, &bytes).expect("prepared install");
+                install_cache_bytes(
+                    &dest,
+                    &bytes,
+                    Some(
+                        &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
+                            .expect("cache fingerprint"),
+                    ),
+                    || Ok(None),
+                )
+                .expect("prepared install");
             }
             assert_installed_exactly(&dest, path);
         }
@@ -424,7 +433,16 @@ fn a_pulled_notice_never_reaches_other_bytes_at_its_path() {
         install(&state, &source, &dest, LocalEditsPolicy::Discard).expect("legacy pull");
         // Another revision lands at the path before the copy is opened.
         let newer = server_copy(dir.path(), "newer.stalx");
-        install_cache_bytes(&dest, &std::fs::read(&newer).expect("read")).expect("install v2");
+        install_cache_bytes(
+            &dest,
+            &std::fs::read(&newer).expect("read"),
+            Some(
+                &crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
+                    .expect("cache fingerprint"),
+            ),
+            || Ok(None),
+        )
+        .expect("install v2");
         let opened = state.execute(crate::core::Command::OpenProject { path: dest.clone() });
         assert!(opened.success, "{:?}", opened.error);
         assert_eq!(

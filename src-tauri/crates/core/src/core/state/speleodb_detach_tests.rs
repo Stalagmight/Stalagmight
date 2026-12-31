@@ -433,6 +433,12 @@ fn dive_plans_follow_a_converted_project() {
         bench.open(&state, None).expect("open");
         assert!(state.open_project(bench.dest.clone()).success);
         assert_eq!(named(&state), ["Sump dive"]);
+        // Even a timestamp-only file with an identical creation time is
+        // insufficient evidence that the new copy received these plans.
+        rusqlite::Connection::open(bench.plans_beside(&bench.kept()))
+            .expect("existing plans")
+            .execute("UPDATE plnx_meta SET project_id = NULL", [])
+            .expect("timestamp-only ownership");
         let theirs = std::fs::read(bench.plans_beside(&bench.kept())).expect("plans");
         assert!(!bench.convert(&state), "kept");
         assert!(bench.dest.exists());

@@ -45,7 +45,7 @@ use super::speleodb_local_state::{read_cached_link, CachedLink};
 use super::AppState;
 use crate::models::survey::Project;
 use crate::models::SpeleoLink;
-use crate::persistence::stalx_v2::Format;
+use crate::persistence::stalx_v2::{Fingerprint, Format, MAX_PROJECT_FILE_BYTES};
 use crate::speleodb::SpeleoDbError;
 
 /// What a cache file says about itself, read without decoding the survey.
@@ -292,7 +292,7 @@ impl AppState {
         project_id: &str,
         dest: &Path,
     ) -> Result<(), SpeleoDbError> {
-        self.guard_replace(project_id, dest, LocalEditsPolicy::Protect)
+        self.check_local_edits(project_id, dest, LocalEditsPolicy::Protect)
     }
 
     /// [`Self::guard_local_edits`] as `policy` reads it.
@@ -301,10 +301,33 @@ impl AppState {
         project_id: &str,
         dest: &Path,
         policy: LocalEditsPolicy,
-    ) -> Result<(), SpeleoDbError> {
-        if !policy.protects() {
-            return Ok(());
+    ) -> Result<Option<Fingerprint>, SpeleoDbError> {
+        // Start the guard before probing the link so a later replacement
+        // cannot become the expected file without passing the same checks.
+        let expected = match Fingerprint::hash_file(dest, MAX_PROJECT_FILE_BYTES) {
+            Ok(fp) => Some(fp),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => {
+                return Err(SpeleoDbError::WouldDiscardLocalEdits {
+                    project_id: project_id.to_owned(),
+                    local_path: dest.to_string_lossy().into_owned(),
+                    last_edit_at: None,
+                    unlinked: false,
+                })
+            }
+        };
+        if policy.protects() {
+            self.check_local_edits(project_id, dest, policy)?;
         }
+        Ok(expected)
+    }
+
+    fn check_local_edits(
+        &self,
+        project_id: &str,
+        dest: &Path,
+        policy: LocalEditsPolicy,
+    ) -> Result<(), SpeleoDbError> {
         if matches!(read_cached_link(dest), CachedLink::Unlinked) {
             tracing::info!(
                 project_id = %project_id,
@@ -445,6 +468,88 @@ mod tests {
             policy,
             state.speleodb_session_generation(),
         )
+    }
+
+    #[test]
+    fn protected_install_refuses_changes_after_inspection() {
+        let temp = tempfile::tempdir().expect("temp");
+        let state = AppState::new().expect("state");
+        let dest = temp.path().join("project.stalx");
+        for present in [false, true] {
+            if present {
+                write_v2(&dest, "Clean", Some(&fixture_link("https://x", false)));
+            }
+            let expected = state
+                .guard_replace(ID, &dest, LocalEditsPolicy::Protect)
+                .expect("clean");
+            std::fs::write(&dest, b"external edit").expect("external edit");
+            assert!(super::super::speleodb_reload::install_cache_bytes(
+                &dest,
+                b"remote",
+                expected.as_ref(),
+                || Ok(None)
+            )
+            .is_err());
+            assert_eq!(std::fs::read(&dest).expect("read"), b"external edit");
+        }
+    }
+
+    #[test]
+    fn damaged_sync_metadata_protects_the_cached_project() {
+        let temp = tempfile::tempdir().expect("temp");
+        let state = AppState::new().expect("state");
+        let dest = temp.path().join("project.stalx");
+        let native = server_stalx();
+        write_v2(&dest, "Local", Some(&fixture_link("https://x", false)));
+        let file = std::fs::read_to_string(&dest).expect("read");
+        for sync in [r#"{"unpushed":"corrupt"}"#, "false"] {
+            let bytes = file.replacen(r#"{"base":"abc123"}"#, sync, 1).into_bytes();
+            std::fs::write(&dest, &bytes).expect("damage");
+            assert!(
+                matches!(read_cached_link(&dest), CachedLink::Linked(link) if link.has_unpushed_edits)
+            );
+            assert!(
+                super::super::stalx_fixtures::decoded(&dest)
+                    .extras
+                    .local
+                    .speleodb
+                    .unpushed_edits
+            );
+            assert!(matches!(
+                install(
+                    &state,
+                    native.path(),
+                    &dest,
+                    LocalEditsPolicy::Protect,
+                    InheritedUndo::Drop
+                ),
+                Err(SpeleoDbError::WouldDiscardLocalEdits { .. })
+            ));
+            assert_eq!(std::fs::read(&dest).expect("read"), bytes);
+        }
+    }
+
+    #[test]
+    fn preserved_link_fields_are_scoped_to_one_project_and_server() {
+        let mut file = FileState::default();
+        let link = fixture_link("https://x", false);
+        let mut other = link.clone();
+        other.project_id = "other".into();
+        let server = fixture_link("https://y", false);
+        for next in [Some(&other), Some(&server), None] {
+            file.set_speleo_link(Some(&link));
+            let field = (
+                "future".into(),
+                crate::persistence::stalx_v2::RawJson::parse("1").expect("raw"),
+            );
+            file.extras.preserved.speleodb.push(field.clone());
+            file.extras.local.speleodb.preserved.push(field);
+            file.set_speleo_link(Some(&link));
+            assert_eq!(file.extras.preserved.speleodb.len(), 1);
+            file.set_speleo_link(next);
+            assert!(file.extras.preserved.speleodb.is_empty());
+            assert!(file.extras.local.speleodb.preserved.is_empty());
+        }
     }
 
     #[test]

@@ -1156,7 +1156,13 @@ fn speleodb_in_place_download_reload_serializes_with_background_display_writer()
         dirty_seq: state.with_file(|file| file.dirty_seq),
     };
     state
-        .open_project_download(prepared, path.clone(), consent, false)
+        .open_project_download(
+            prepared,
+            path.clone(),
+            consent,
+            false,
+            Some(&stalx_v2::Fingerprint::hash_file(&path, u64::MAX).unwrap()),
+        )
         .unwrap();
     toggle_thread.join().unwrap();
 
@@ -1745,7 +1751,13 @@ fn a_download_with_another_projects_id_respects_its_existing_view() {
                     dirty_seq: state.with_file(|file| file.dirty_seq),
                 };
                 state
-                    .open_project_download(prepared, path.clone(), consent, false)
+                    .open_project_download(
+                        prepared,
+                        path.clone(),
+                        consent,
+                        false,
+                        Some(&stalx_v2::Fingerprint::hash_file(&path, u64::MAX).unwrap()),
+                    )
                     .unwrap();
                 assert_eq!(
                     state.load_display_settings().unwrap()["gridSpacing"],
@@ -1928,7 +1940,13 @@ fn check_in_place_download_with_blocked_store(reopen: bool) {
         dirty_seq: state.with_file(|file| file.dirty_seq),
     };
     state
-        .open_project_download(prepared, path.clone(), consent, false)
+        .open_project_download(
+            prepared,
+            path.clone(),
+            consent,
+            false,
+            Some(&stalx_v2::Fingerprint::hash_file(&path, u64::MAX).unwrap()),
+        )
         .unwrap();
     assert!(state.with_file(|f| f.display_needs_seed));
     if reopen {

@@ -22,13 +22,25 @@ use super::display_store::{DisplayKeys, DisplayWrite};
 use super::speleodb_cache_install::PreparedDownload;
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
-use crate::persistence::stalx_v2::{write_atomic, Fingerprint, Guard};
+use crate::models::survey::Project;
+use crate::persistence::plnx::PlanUpgrade;
+use crate::persistence::stalx_v2::{Fingerprint, Guard};
 use crate::speleodb::SpeleoDbError;
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static INSTALLED_CACHE: std::cell::Cell<Option<Fingerprint>> = const { std::cell::Cell::new(None) };
+}
 
 /// Write `bytes` over the cache file at `dest` (creating its directory),
 /// setting any SQLite sidecar of the outgoing copy aside first. Returns the
 /// new file's fingerprint (the save guard of a project opened from it).
-pub(super) fn install_cache_bytes(dest: &Path, bytes: &[u8]) -> Result<Fingerprint, SpeleoDbError> {
+pub(super) fn install_cache_bytes(
+    dest: &Path,
+    bytes: &[u8],
+    expected: Option<&Fingerprint>,
+    upgrade: impl FnOnce() -> Result<Option<PlanUpgrade>, String>,
+) -> Result<Fingerprint, SpeleoDbError> {
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| SpeleoDbError::Io(format!("could not create the cache directory: {e}")))?;
@@ -36,10 +48,15 @@ pub(super) fn install_cache_bytes(dest: &Path, bytes: &[u8]) -> Result<Fingerpri
     // No handle of ours is ever open on a cache file, so whatever sidecar sits
     // beside it is the outgoing legacy copy's, and must not outlive it.
     let sidecars = SetAsideSidecars::take(dest)?;
-    // The caller decided to replace this copy (the local-edits guard ran, or the
-    // user confirmed the discard), so the destination is overwritten as it is.
-    match write_atomic(dest, bytes, Guard::Overwrite) {
+    match super::legacy_upgrade::write_with_plans(
+        dest,
+        bytes,
+        expected.map_or(Guard::Absent, Guard::Expect),
+        upgrade,
+    ) {
         Ok(fingerprint) => {
+            #[cfg(test)]
+            INSTALLED_CACHE.set(Some(fingerprint.clone()));
             sidecars.discard();
             Ok(fingerprint)
         }
@@ -62,14 +79,38 @@ impl AppState {
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
         written: &DisplayWrite,
+        expected: Option<&Fingerprint>,
+        outgoing: Option<&Project>,
     ) -> Result<Fingerprint, SpeleoDbError> {
         if !written.persisted() {
             prepared.extras.local.display = super::display_settings::legacy_display(display);
             prepared.extras.local.keep_legacy_display = true;
         }
-        let installed = prepared
-            .cache_bytes()
-            .and_then(|bytes| install_cache_bytes(dest, &bytes));
+        let installed = prepared.cache_bytes().and_then(|bytes| {
+            install_cache_bytes(dest, &bytes, expected, || {
+                // Outgoing pins describe the local migration, even when the
+                // incoming revision already uses station ids.
+                if let Some(project) = outgoing.filter(|p| {
+                    p.file_path
+                        .as_deref()
+                        .is_some_and(|path| super::project_io::same_file(path, dest))
+                }) {
+                    let parity = self.with_file(|file| file.legacy_parity.clone());
+                    if let Some(plans) = super::dive_plan::upgrade_dive_plan_anchors_beside(
+                        dest,
+                        project,
+                        parity.as_ref(),
+                    )? {
+                        return Ok(Some(plans));
+                    }
+                }
+                super::dive_plan::upgrade_dive_plan_anchors_beside(
+                    dest,
+                    &prepared.project,
+                    prepared.legacy_parity.as_ref(),
+                )
+            })
+        });
         self.display_persist
             .finish_cache_display(keys, written, installed.is_ok());
         installed

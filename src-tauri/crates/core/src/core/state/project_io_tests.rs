@@ -786,10 +786,23 @@ fn test_save_project_no_path_specified() {
     );
 }
 
-/// A project created with its first save deferred (#92) whose reserved path
-/// was taken meanwhile never replaces that file: the implicit first save
-/// picks the next free name, as 0.6.0 did
-/// (`test_save_project_implicit_first_save_autorename_when_target_exists`).
+#[test]
+fn a_deferred_first_save_accepts_an_empty_picker_placeholder() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("empty.stalx");
+    std::fs::write(&path, []).unwrap();
+    let state = AppState::new().unwrap();
+    state.execute(Command::CreateProject {
+        name: "Test".into(),
+        location: None,
+    });
+    state.project.lock().unwrap().as_mut().unwrap().file_path = Some(path.clone());
+    let result = state.save_project(None);
+    assert!(result.success, "{:?}", result.error);
+    assert_eq!(result.saved_path.as_deref(), path.to_str());
+    assert!(std::fs::metadata(&path).unwrap().len() > 0);
+}
+
 #[test]
 fn a_deferred_first_save_never_replaces_a_file_that_appeared_at_its_path() {
     let dir = TempDir::new().unwrap();

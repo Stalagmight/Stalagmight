@@ -441,7 +441,15 @@ impl AppState {
                 }
             }
             let mut held_lock = None;
-            if deleting_open_project {
+            if let Some(project) = open.as_ref().filter(|_| deleting_open_project) {
+                let parity = self.with_file(|file| file.legacy_parity.clone());
+                if let Err(error) = super::dive_plan::upgrade_dive_plan_anchors_beside(
+                    &path,
+                    project,
+                    parity.as_ref(),
+                ) {
+                    return Some(CommandResult::failure(error));
+                }
                 // Snapshot what releasing a held SpeleoDB write lock needs, HERE,
                 // while the file state still holds the link. Three constraints pin
                 // this shape:
@@ -817,34 +825,35 @@ impl AppState {
         match read {
             SniffedRead::V2 { bytes, modified } => {
                 let fingerprint = Fingerprint::of(&bytes, modified);
-                let renamed = match rename_project(&bytes, name) {
+                let mut extras = match decode(&bytes, &DecodeOptions::default()) {
+                    Ok(decoded) if decoded.read_only().is_none() => decoded.extras,
+                    Ok(_) => {
+                        return CommandResult::failure(format!(
+                            "{READ_ONLY_FILE_CODE}: this project is read-only and cannot be renamed"
+                        ));
+                    }
+                    Err(e) => return CommandResult::failure(decode_error(path, &e).message),
+                };
+                let renamed = rename_project(&bytes, name).and_then(|renamed| {
+                    if stamp_linked_rename(&mut extras) {
+                        extras.local.keep_legacy_display = true;
+                        stalx_v2::rewrite_local_keeping_history(&renamed, &extras)
+                    } else {
+                        Ok(renamed)
+                    }
+                });
+                let renamed = match renamed {
                     Ok(renamed) => renamed,
                     Err(e) => {
                         return CommandResult::failure(format!("Failed to rename project: {e}"))
                     }
                 };
-                let proj_guard = self
-                    .project
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let busy = proj_guard
-                    .as_ref()
-                    .and_then(|p| p.file_path.as_deref())
-                    .is_some_and(|open| same_file(open, path))
-                    || self
-                        .active_loading
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .is_some();
-                if busy {
-                    return CommandResult::failure(
-                        "Cannot rename this project while it is opening or open".to_string(),
-                    );
-                }
-                match write_atomic(path, &renamed, Guard::Expect(&fingerprint)) {
-                    Ok(_) => CommandResult::success().with_no_change(),
-                    Err(e) => rename_write_failure(&e),
-                }
+                self.while_closed(path, || {
+                    match write_atomic(path, &renamed, Guard::Expect(&fingerprint)) {
+                        Ok(_) => CommandResult::success().with_no_change(),
+                        Err(e) => rename_write_failure(&e),
+                    }
+                })
             }
             SniffedRead::Legacy => self.upgrade_and_rename(path, name),
             SniffedRead::InvalidVersion { found } => CommandResult::failure(format!(
@@ -855,6 +864,28 @@ impl AppState {
                 "Failed to open project: this is not a Stalagmight project file".to_string(),
             ),
         }
+    }
+
+    fn while_closed(&self, path: &Path, write: impl FnOnce() -> CommandResult) -> CommandResult {
+        let project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let loading = self
+            .active_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loading.is_some()
+            || project
+                .as_ref()
+                .and_then(|p| p.file_path.as_deref())
+                .is_some_and(|open| same_file(open, path))
+        {
+            return CommandResult::failure(
+                "Cannot rename this project while it is opening or open".to_string(),
+            );
+        }
+        write()
     }
 
     /// Upgrade a closed legacy file to version 2 the way its first save would
@@ -875,35 +906,47 @@ impl AppState {
         let mut extras = opened.file.extras.clone();
         opened.file.preserve_display_for_save(&mut extras);
         extras.generator = generator();
+        stamp_linked_rename(&mut extras);
         // The legacy history is dropped by the conversion (plan 7.2.8).
         extras.history = History::default();
         let bytes = match encode(&project, &extras, Mode::Normal) {
             Ok(bytes) => bytes,
             Err(e) => return CommandResult::failure(format!("Failed to rename project: {e}")),
         };
-        match legacy_upgrade::upgrade(path, &bytes, Guard::Expect(&expected), || {
-            super::dive_plan::upgrade_dive_plan_anchors_beside(
-                path,
-                &project,
-                opened.file.legacy_parity.as_ref(),
-            )
-        }) {
-            Ok(_) => {
-                tracing::info!(
-                    path = ?path,
-                    purpose = "rename a closed legacy project",
-                    "Upgraded a legacy project to version 2 to rename it"
-                );
-                self.display_persist.seed_if_needed(&mut opened.file);
-                self.finish_closed_upgrade(path, opened.file.conversion);
-                CommandResult::success().with_no_change()
+        self.while_closed(path, || {
+            match legacy_upgrade::upgrade(path, &bytes, Guard::Expect(&expected), || {
+                super::dive_plan::upgrade_dive_plan_anchors_beside(
+                    path,
+                    &project,
+                    opened.file.legacy_parity.as_ref(),
+                )
+            }) {
+                Ok(_) => {
+                    tracing::info!(
+                        path = ?path,
+                        purpose = "rename a closed legacy project",
+                        "Upgraded a legacy project to version 2 to rename it"
+                    );
+                    self.display_persist.seed_if_needed(&mut opened.file);
+                    self.finish_closed_upgrade(path, opened.file.conversion);
+                    CommandResult::success().with_no_change()
+                }
+                Err(failure) => match &failure.error {
+                    UpgradeError::Write(e) => rename_write_failure(e),
+                    e => CommandResult::failure(format!("Failed to rename project: {e}")),
+                },
             }
-            Err(failure) => match &failure.error {
-                UpgradeError::Write(e) => rename_write_failure(e),
-                e => CommandResult::failure(format!("Failed to rename project: {e}")),
-            },
-        }
+        })
     }
+}
+
+fn stamp_linked_rename(extras: &mut stalx_v2::Extras) -> bool {
+    if extras.speleodb.is_none() {
+        return false;
+    }
+    extras.local.speleodb.unpushed_edits = true;
+    extras.local.speleodb.last_edit_at = Some(chrono::Utc::now());
+    true
 }
 
 /// A rename's pre-write check failed; preserve the guard's leading error code

@@ -269,3 +269,61 @@ fn reading_a_fingerprint_is_bounded() {
     assert_eq!(bytes.len(), 4096);
     assert_eq!(fingerprint.len, 4096);
 }
+
+#[cfg(unix)]
+#[test]
+fn first_save_obeys_umask_and_locks_the_directory_during_commit() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("survey.stalx");
+    let reference = dir.path().join("reference");
+    std::fs::write(&reference, b"").unwrap();
+    AFTER_GUARD.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|dest| {
+            let other = std::fs::File::open(dest.parent().unwrap()).unwrap();
+            assert!(matches!(
+                other.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }));
+    });
+    write_atomic(&dest, b"survey", Guard::Absent).unwrap();
+    let mode = |path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(dest), mode(reference));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_missing_local_pid_does_not_identify_a_fresh_remote_temp_as_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("survey.stalx");
+    let temp = dir.path().join("survey.stalx.4294967295.12.12345678.tmp");
+    std::fs::write(&temp, b"writing").unwrap();
+    write_atomic(&dest, b"survey", Guard::Absent).unwrap();
+    assert!(temp.exists());
+    std::fs::File::open(&temp)
+        .unwrap()
+        .set_modified(std::time::SystemTime::UNIX_EPOCH)
+        .unwrap();
+    write_atomic(&dest, b"survey", Guard::Overwrite).unwrap();
+    assert!(!temp.exists());
+}
+
+#[test]
+fn long_destinations_have_distinct_stable_sweep_prefixes() {
+    use super::atomic::unique_temp_path;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = |suffix| {
+        dir.path()
+            .join(format!("{}{suffix}.stalx", "a".repeat(235)))
+    };
+    let (stale, prefix) = unique_temp_path(&dest("one"), 0);
+    let (unrelated, other) = unique_temp_path(&dest("two"), 0);
+    assert_ne!(prefix, other);
+    assert_eq!(unique_temp_path(&dest("one"), u64::MAX).1, prefix);
+    std::fs::write(&stale, b"stale").unwrap();
+    std::fs::write(&unrelated, b"keep").unwrap();
+    write_atomic(&dest("one"), b"new", Guard::Absent).unwrap();
+    assert!(!stale.exists());
+    assert!(unrelated.exists());
+}

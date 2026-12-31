@@ -246,8 +246,10 @@ fn workspace_prepared_reload_commits_validated_bytes_and_preserves_each_editing_
                 &crate::persistence::stalx_v2::DecodeOptions::default(),
             )
             .expect("prepare");
+        let expected = crate::persistence::stalx_v2::Fingerprint::hash_file(&dest, u64::MAX)
+            .expect("cache fingerprint");
         state
-            .open_project_download(prepared, dest.clone(), consent, editing)
+            .open_project_download(prepared, dest.clone(), consent, editing, Some(&expected))
             .expect("install");
         assert_eq!(
             state.get_project_state().expect("open").name,
@@ -301,7 +303,10 @@ fn workspace_prepared_reload_rejects_newer_edits_and_invalid_files_without_repla
                 InheritedUndo::Drop,
                 &crate::persistence::stalx_v2::DecodeOptions::default(),
             )
-            .and_then(|prepared| state.open_project_download(prepared, dest.clone(), consent, true));
+            .and_then(|prepared| {
+                let expected = crate::persistence::stalx_v2::Fingerprint::of(&bytes, None);
+                state.open_project_download(prepared, dest.clone(), consent, true, Some(&expected))
+            });
         assert!(result.is_err(), "{invalid}: {result:?}");
         assert_eq!(state.get_project_state().expect("after"), before);
         assert_eq!(std::fs::read(&dest).expect("unchanged bytes"), bytes);

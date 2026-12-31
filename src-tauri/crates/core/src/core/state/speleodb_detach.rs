@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::dive_plan::copy_dive_plans;
+use super::dive_plan::check_copied_plans;
 use super::project_io::same_file;
 use super::speleodb_cached::cached_copy_project_id;
 use super::speleodb_local_state::{cache_root, read_cached_link, CachedLink};
@@ -38,8 +38,7 @@ impl AppState {
     /// Remove the managed cache copy at `path` that a conversion to an unmanaged
     /// file left behind: its `.stalx` goes to the trash (where the OS has one) and its
     /// recents row with it.
-    /// The dive plans saved beside it are copied beside the open project first, and
-    /// stay in the cache for the next open from SpeleoDB.
+    /// Check that Save As copied the plans before removing the cache project.
     ///
     /// `true` when it is gone. `false` when it was kept, which is no failure of the
     /// conversion: the log says why.
@@ -81,7 +80,7 @@ impl AppState {
         if survey_at(path)? != survey_at(&kept)? {
             return Err("it does not hold the converted project's survey".to_owned());
         }
-        self.copy_plans_to_open_project(path, &kept)?;
+        self.check_plans_of_open_project(path, &kept)?;
         let result = self
             .trash_cached_copy(root, &project_id)
             .ok_or_else(|| "it is open".to_owned())?;
@@ -92,7 +91,7 @@ impl AppState {
         Ok(())
     }
 
-    fn copy_plans_to_open_project(&self, from: &Path, kept: &PathBuf) -> Result<(), String> {
+    fn check_plans_of_open_project(&self, from: &Path, kept: &PathBuf) -> Result<(), String> {
         let project = self
             .project
             .lock()
@@ -101,6 +100,6 @@ impl AppState {
             .as_ref()
             .filter(|open| open.file_path.as_ref() == Some(kept))
             .ok_or_else(|| "the converted project is not open any more".to_owned())?;
-        copy_dive_plans(from, kept, open)
+        check_copied_plans(from, kept, open)
     }
 }

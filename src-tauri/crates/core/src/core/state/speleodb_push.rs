@@ -785,12 +785,32 @@ impl AppState {
         generation: u64,
         push_floor: chrono::DateTime<chrono::Utc>,
     ) -> Result<StagedUpload, SpeleoErrorDto> {
-        // A push first saves (plan 6.5): the local copy and the commit describe the
-        // same survey, and an unsaved survey is never uploaded without being on disk.
-        // The save's own refusal rides the error (review G-speleodb-8): a file open
-        // read-only says READ_ONLY_FILE, a file another program changed says
-        // EXTERNALLY_MODIFIED, so the user is not left with a bare "failed".
-        let saved = self.save_project_at_generation(None, Some(generation));
+        let mut captured = None;
+        let saved = self.save_project_at_generation(
+            None,
+            Some(generation),
+            |survey, mut extras, snapshot_dirty_seq| {
+                let snapshot_revision = self.current_revision();
+                let keep_undo = self
+                    .undo_policy_for(self.speleo_link().as_ref())
+                    .pushes_history();
+                let (history, newest) = {
+                    let stack = self
+                        .undo_stack
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (stack.persisted(), stack.newest_stamp())
+                };
+                extras.history = history;
+                let snapshot = push_snapshot(
+                    survey,
+                    &extras,
+                    keep_undo,
+                    client::SERVER_UPLOAD_LIMIT_BYTES,
+                );
+                captured = Some((snapshot, newest, snapshot_revision, snapshot_dirty_seq));
+            },
+        );
         if !saved.success {
             return Err(local_dto(SpeleoDbError::Io(format!(
                 "failed to flush project before push: {}",
@@ -801,39 +821,9 @@ impl AppState {
             ))));
         }
 
-        // Then the push serializes from the in-memory project, its file state and its
-        // undo stack, all under ONE `project` acquisition, so the bytes, the undo
-        // policy and the history cutoff describe one instant. The policy is the open
-        // link's (the project's own undo mode, #303); the encoder backs it up with the
-        // link it writes.
-        let (snapshot, snapshot_newest, snapshot_revision, snapshot_dirty_seq) = {
-            let project = self.speleodb_push_project_guard(generation)?;
-            let snapshot_revision = self.current_revision();
-            let (mut extras, snapshot_dirty_seq) =
-                self.with_file(|file| (file.extras.clone(), file.dirty_seq));
-            let keep_undo = self
-                .undo_policy_for(self.speleo_link().as_ref())
-                .pushes_history();
-            let (history, newest) = {
-                let stack = self
-                    .undo_stack
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (stack.persisted(), stack.newest_stamp())
-            };
-            extras.history = history;
-            let survey = project
-                .as_ref()
-                .ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
-            let snapshot = push_snapshot(
-                survey,
-                &extras,
-                keep_undo,
-                client::SERVER_UPLOAD_LIMIT_BYTES,
-            )
-            .map_err(|e| dto_for_error(Endpoint::UploadStalx, &e))?;
-            (snapshot, newest, snapshot_revision, snapshot_dirty_seq)
-        };
+        let (snapshot, snapshot_newest, snapshot_revision, snapshot_dirty_seq) =
+            captured.ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
+        let snapshot = snapshot.map_err(|e| dto_for_error(Endpoint::UploadStalx, &e))?;
         // [#303] The clear-on-push cutoff: every undo entry in the stack when the
         // snapshot was taken is on the server now (or older than what fit), so it is
         // the later of the stack's newest stamp at that instant and the push floor.
