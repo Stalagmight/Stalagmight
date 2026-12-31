@@ -688,25 +688,48 @@ fn a_server_name_fold_keeps_ignored_warnings() {
 }
 
 #[test]
-fn only_successful_saves_sweep_old_regular_staging_files() {
+fn only_successful_saves_sweep_old_staging_files_and_probes() {
     let _config = crate::test_helpers::isolated_config();
     let dir = TempDir::new().unwrap();
     let state = open(&linked_file(&dir));
-    let old = dir.path().join(".stalagmight-old.tmp");
-    let fresh = dir.path().join(".stalagmight-fresh.tmp");
-    let legacy = dir.path().join("cave.stalx.tmp");
-    let folder = dir.path().join(".stalagmight-dir.tmp");
+    let old = dir.path().join(".stalagmight-Ab0Xy9.tmp");
+    let fresh = dir.path().join(".stalagmight-fresh0.tmp");
+    let legacy = dir.path().join(".stalagmight-cave.stalx.tmp");
+    let folder = dir.path().join(".stalagmight-folder.tmp");
     std::fs::create_dir(&folder).unwrap();
     std::fs::write(&fresh, "in use").unwrap();
     let stale = std::time::SystemTime::now() - std::time::Duration::from_secs(7201);
-    for path in [&old, &legacy] {
+    let invalid = dir.path().join(".stalagmight-abc.de.tmp");
+    let probe = dir.path().join(".stalagmight-probe-Ab0Xy9");
+    let current = dir.path().join(".stalagmight-probe-fresh0");
+    let parked = dir.path().join(".stalagmight-sidecars-Ab0Xy9");
+    let recovery = dir.path().join(".stalagmight-probe-repair");
+    std::fs::create_dir(&current).unwrap();
+    std::fs::create_dir_all(recovery.join("sidecars")).unwrap();
+    for path in [&probe, &parked, &recovery] {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("data"), "copy").unwrap();
+        let mut options = std::fs::File::options();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            options.custom_flags(0x0200_0000).access_mode(0x100);
+        }
+        options
+            .read(true)
+            .open(path)
+            .unwrap()
+            .set_modified(stale)
+            .unwrap();
+    }
+    for path in [&old, &legacy, &invalid] {
         std::fs::File::create(path)
             .unwrap()
             .set_modified(stale)
             .unwrap();
     }
     #[cfg(unix)]
-    let alias = dir.path().join(".stalagmight-link.tmp");
+    let alias = dir.path().join(".stalagmight-link00.tmp");
     #[cfg(unix)]
     std::os::unix::fs::symlink(&legacy, &alias).unwrap();
 
@@ -715,8 +738,14 @@ fn only_successful_saves_sweep_old_regular_staging_files() {
     );
     assert!(!state.save_project(None).success);
     assert!(old.exists());
+    assert!(probe.exists());
     assert!(state.save_project(None).success);
     assert!(!old.exists());
+    assert!(!probe.exists());
+    assert!(current.is_dir());
+    assert!(parked.join("data").exists());
+    assert!(recovery.join("sidecars").is_dir());
+    assert!(invalid.exists());
     assert_eq!(std::fs::read_to_string(fresh).unwrap(), "in use");
     assert!(legacy.exists());
     assert!(folder.is_dir());
@@ -975,11 +1004,13 @@ fn save_preserves_sharing_and_save_as_uses_the_directory_defaults() {
     assert!(state.save_project(Some(copy.clone())).success);
     assert_eq!(mode(&copy), fresh_mode(&dir));
     let alias = dir.path().join("alias.stalx");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o777)).unwrap();
     std::os::unix::fs::symlink(&path, &alias).unwrap();
     let state = open(&alias);
     assert!(state.save_project(None).success);
-    assert_eq!(mode(&alias), 0o664);
+    assert!(!alias.is_symlink());
+    assert_eq!(mode(&alias), 0o600);
+    assert_eq!(mode(&path), 0o777);
 }
 
 #[cfg(unix)]
@@ -1396,7 +1427,19 @@ fn unlink_refuses_a_replaced_inode_even_when_the_old_handle_still_matches() {
     let _config = crate::test_helpers::isolated_config();
     let dir = TempDir::new().unwrap();
     let path = linked_file(&dir);
-    let state = open(&path);
+    let editor = "editor@example.com";
+    let (endpoint, seen) =
+        super::tests_support::lock_server(&link().project_id, Some(editor.into()));
+    alter(
+        &path,
+        &format!("UPDATE speleo_link SET endpoint='{endpoint}'"),
+    );
+    let state = AppState::new().unwrap();
+    super::speleodb_cached_tests::sign_in(&state, &endpoint, editor);
+    assert!(state.open_project(path.clone()).success);
+    state.set_edit_enabled(true);
+    assert!(state.speleodb_holds_claim(&link().project_id));
+    assert!(state.edit_enabled());
     let replacement = dir.path().join("replacement.stalx");
     std::fs::copy(&path, &replacement).unwrap();
     alter(
@@ -1406,6 +1449,9 @@ fn unlink_refuses_a_replaced_inode_even_when_the_old_handle_still_matches() {
     let before = std::fs::read(&replacement).unwrap();
     std::fs::rename(replacement, &path).unwrap();
     assert!(state.speleodb_unlink().is_err());
+    assert_eq!(super::tests_support::release_posts(&seen), 0);
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(state.edit_enabled());
     assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(
         state.speleodb_open_link().unwrap().base_commit_sha,

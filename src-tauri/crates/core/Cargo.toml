@@ -59,6 +59,9 @@ tempfile = { workspace = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 trash = "5.2.6"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 # `test-support` compiles the siblings' formerly-`#[cfg(test)]` helpers for
 # this crate's own test build (models' comment/anchor probes and

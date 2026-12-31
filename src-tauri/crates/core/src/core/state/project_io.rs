@@ -1709,9 +1709,7 @@ pub(super) fn install_save(
         }
         #[cfg(test)]
         before_replace::run(dest);
-        staged
-            .persist_noclobber(dest)
-            .map_err(|error| error.error)?;
+        Database::install_new_file(staged, dest)?;
     } else {
         let sidecars = super::speleodb_sidecars::SetAsideSidecars::take(dest)?;
         if let Err(error) = staged.persist(dest) {

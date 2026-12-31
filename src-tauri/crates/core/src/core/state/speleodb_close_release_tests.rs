@@ -369,10 +369,10 @@ fn a_switch_or_quit_settles_the_lock_first_and_reports_a_failure() {
     });
     let (state, _path) = editing(temp.path(), &server, true);
 
-    let first = state.speleodb_settle_open_lock(true);
+    let first = state.speleodb_settle_open_lock(true, None);
     assert_still_open_for_the_user(&state, &first, "settle 503");
 
-    let retry = state.speleodb_settle_open_lock(true);
+    let retry = state.speleodb_settle_open_lock(true, None);
     assert!(retry.success, "{:?}", retry.error);
     assert_eq!(retry.lock_release, Some(LockReleaseOutcome::Released));
     assert!(
@@ -396,9 +396,9 @@ fn keeping_the_lock_on_a_switch_or_quit_stops_every_later_release() {
         }
     });
     let (state, _path) = editing(temp.path(), &server, true);
-    assert!(!state.speleodb_settle_open_lock(true).success);
+    assert!(!state.speleodb_settle_open_lock(true, None).success);
 
-    let kept = state.speleodb_settle_open_lock(false);
+    let kept = state.speleodb_settle_open_lock(false, None);
     assert!(kept.success);
     assert_eq!(kept.lock_release, None, "nothing was released");
     assert!(claim_is_kept(&state));
@@ -539,4 +539,62 @@ fn unlink_after_a_disconnected_rescue_releases_the_bound_project() {
     assert!(!path.exists());
     assert!(state.open_project(copy).success);
     assert!(!state.speleodb_link_status().expect("status").is_remote);
+}
+
+#[test]
+fn rescue_releases_once_over_disconnected_edits_and_leaves_the_link_intact() {
+    let _config = crate::test_helpers::isolated_config();
+    let temp = tempfile::TempDir::new().expect("temp");
+    let (server, seen, _) = scripted(|line, _| {
+        if is_release(line) {
+            project(None)
+        } else {
+            project(Some(ME))
+        }
+    });
+    let (state, path) = editing(temp.path(), &server, true);
+    state.database.lock().expect("database").take();
+    assert!(
+        state
+            .execute(crate::core::Command::CreateSection {
+                name: Some("Survey".to_owned()),
+                surveyor: None,
+                date: None,
+                color: "#336699".to_owned(),
+                direction: None,
+                shots: Vec::new(),
+            })
+            .success
+    );
+    assert!(
+        state
+            .speleodb_open_link()
+            .expect("pending link")
+            .has_unpushed_edits
+    );
+    rusqlite::Connection::open(&path)
+        .expect("open source")
+        .execute("UPDATE speleo_link SET base_commit_sha='other'", [])
+        .expect("changed revision");
+    let before = std::fs::read(&path).expect("source");
+    let copy = temp.path().join("rescue.stalx");
+    let saved = state.save_project(Some(copy.clone()));
+    assert_eq!(saved.unlinked_copy_path.as_deref(), copy.to_str());
+    assert!(saved.warnings.iter().any(|w| w.code == "DETACHED_COPY"));
+    let moved = state.speleodb_settle_open_lock(true, Some(&copy));
+    assert!(!moved.success);
+    assert_eq!(moved.lock_release, None);
+    assert!(state.edit_enabled());
+    assert!(seen.lock().expect("requests").lines.is_empty());
+    let result = state.speleodb_settle_open_lock(true, Some(&path));
+    assert_eq!(result.lock_release, Some(LockReleaseOutcome::Released));
+    assert!(!state.speleodb_holds_claim(ID));
+    assert!(state.open_project(copy).success);
+    assert_eq!(seen.lock().expect("requests").releases(), 1);
+    assert_eq!(std::fs::read(&path).expect("unchanged source"), before);
+    assert!(Database::open_for_metadata(&path)
+        .expect("metadata")
+        .load_speleo_link()
+        .expect("link")
+        .is_some());
 }

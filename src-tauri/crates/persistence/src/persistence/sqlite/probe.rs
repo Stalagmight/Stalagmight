@@ -291,7 +291,7 @@ impl PrivateCopy {
             use std::os::unix::fs::PermissionsExt as _;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
-        builder.prefix(".stalagmight-probe-");
+        builder.prefix(super::staging::PROBE_PREFIX);
         let dir = match builder.tempdir_in(parent) {
             Err(error)
                 if probe_only
@@ -301,7 +301,11 @@ impl PrivateCopy {
                             | std::io::ErrorKind::ReadOnlyFilesystem
                     ) =>
             {
-                builder.tempdir()?
+                #[cfg(unix)]
+                let temp = std::env::temp_dir().canonicalize()?;
+                #[cfg(not(unix))]
+                let temp = std::env::temp_dir();
+                builder.tempdir_in(temp)?
             }
             result => result?,
         };

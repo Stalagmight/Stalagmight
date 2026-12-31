@@ -1303,59 +1303,52 @@ impl AppState {
         Ok(link)
     }
 
-    /// Convert the open managed project into a plain, unmanaged `.stalx` (T2/#204):
-    /// drop its `speleo_link` row so it is no longer tied to SpeleoDB, then open the
-    /// edit gate. Two callers reach this: (10) a project the server refused us access
-    /// to (`access_denied`), and (11) keeping locally-edited work after a divergence
-    /// by saving it elsewhere. Nothing is pushed - the SpeleoDB copy is abandoned (a
-    /// fresh Open-from-SpeleoDB re-pulls the server tip), so the managed side stays
-    /// clean. No-op-safe: a `None` delete over an absent row is fine.
-    ///
-    /// A held write lock IS released first (best-effort, mirroring logout - the lock
-    /// needs the token, so before we drop the link): abandoning the project while
-    /// still holding its server mutex would strand it locked for every other editor.
-    /// Unlike logout the token is kept - the user stays signed in, they just walk
-    /// away from this one project.
+    /// Abandon a managed project and remove its link. Check the source before
+    /// releasing its lock and again before deleting the row, since the server
+    /// request cannot hold the project guard.
     pub fn speleodb_unlink(&self) -> Result<(), SpeleoErrorDto> {
-        // Release the server lock if this is a held remote edit session, so we don't
-        // leave it stranded. Best-effort: an offline / no-access release just no-ops.
-        // The ABANDONING variant: un-pushed edits do not veto this release the way
-        // they veto the silent close/quit/switch one, because unlink deletes the link
-        // row - a lock kept back here could never be released from this project
-        // again, and the user has said outright that the managed copy is abandoned.
         let _lock_ops = self.speleodb_lock_ops_guard();
         let generation = self.speleodb_session_generation();
-        self.speleodb_release_held_lock_abandoning();
-        let project = self
-            .project
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.speleodb_session_generation() != generation {
-            return Err(local_dto(SpeleoDbError::SessionMoved));
-        }
-        {
+        let verify = |remove: bool| {
+            let project = self
+                .project
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.speleodb_session_generation() != generation {
+                return Err(SpeleoDbError::SessionMoved);
+            }
             let db_guard = self
                 .database
                 .lock()
-                .map_err(|_| local_dto(SpeleoDbError::Io("database lock poisoned".to_owned())))?;
+                .map_err(|_| SpeleoDbError::Io("database lock poisoned".to_owned()))?;
             if let Some(db) = db_guard.as_ref() {
                 let path = project
                     .as_ref()
                     .and_then(|p| p.file_path.as_deref())
-                    .ok_or_else(|| local_dto(SpeleoDbError::SessionMoved))?;
+                    .ok_or(SpeleoDbError::SessionMoved)?;
                 if !db
                     .is_open_file(path)
-                    .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?
-                    || !db
-                        .remove_speleo_link_if(|current| self.bound_link_matches(current))
-                        .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?
+                    .map_err(|e| SpeleoDbError::Io(e.to_string()))?
                 {
-                    return Err(local_dto(SpeleoDbError::SessionMoved));
+                    return Err(SpeleoDbError::SessionMoved);
+                }
+                let matches = if remove {
+                    db.remove_speleo_link_if(|current| self.bound_link_matches(current))
+                } else {
+                    db.load_speleo_link()
+                        .map(|current| self.bound_link_matches(current.as_ref()))
+                };
+                if !matches.map_err(|e| SpeleoDbError::Io(e.to_string()))? {
+                    return Err(SpeleoDbError::SessionMoved);
                 }
             } else if self.bound_link_matches(None) {
-                return Err(local_dto(SpeleoDbError::NoRemoteProject));
+                return Err(SpeleoDbError::NoRemoteProject);
             }
-        }
+            Ok(project)
+        };
+        drop(verify(false).map_err(local_dto)?);
+        self.speleodb_release_held_lock_abandoning();
+        let _project = verify(true).map_err(local_dto)?;
         self.clear_disconnected_edits();
         // No link, no lock to edit under: the project is unmanaged now, and an
         // unmanaged project is always editable (`speleodb_edit_gate`).

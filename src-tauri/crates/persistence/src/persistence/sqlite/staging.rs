@@ -35,7 +35,11 @@ fn unsupported_sync(error: &std::io::Error) -> bool {
     false
 }
 
-fn sync_staging(
+pub(super) fn sync_staging(file: &std::fs::File) -> std::io::Result<()> {
+    sync_with_fallback(file.sync_all(), || file.sync_data())
+}
+
+fn sync_with_fallback(
     full: std::io::Result<()>,
     data: impl FnOnce() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
@@ -52,7 +56,18 @@ fn sync_staging(
 }
 
 #[cfg(unix)]
-fn apply_sharing_mode(
+pub(super) fn apply_sharing_mode(file: &std::fs::File, mode: u32) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    set_sharing_mode_if_changed(
+        file.metadata()?.permissions().mode(),
+        mode | 0o200,
+        |desired| file.set_permissions(std::fs::Permissions::from_mode(desired)),
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_sharing_mode_if_changed(
     current: u32,
     desired: u32,
     set_mode: impl FnOnce(u32) -> std::io::Result<()>,
@@ -67,6 +82,71 @@ fn apply_sharing_mode(
 
 const STAGING_PREFIX: &str = ".stalagmight-";
 const STAGING_SUFFIX: &str = ".tmp";
+pub(super) const PROBE_PREFIX: &str = ".stalagmight-probe-";
+
+fn staging_name(name: &str) -> bool {
+    name.strip_prefix(STAGING_PREFIX)
+        .and_then(|s| s.strip_suffix(STAGING_SUFFIX))
+        .is_some_and(|id| id.len() == 6 && id.bytes().all(|b| b.is_ascii_alphanumeric()))
+}
+
+// Some filesystems support neither exclusive rename nor hard links.
+fn unsupported_persist(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if matches!(
+        error.raw_os_error(),
+        Some(libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP | libc::EXDEV)
+    ) {
+        return true;
+    }
+    error.kind() == std::io::ErrorKind::Unsupported
+}
+
+fn copy_new(destination: &Path, mut source: impl std::io::Read, mode: u32) -> Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = options.write(true).create_new(true).open(destination)?;
+    let result = (|| -> std::io::Result<()> {
+        std::io::copy(&mut source, &mut file)?;
+        #[cfg(unix)]
+        apply_sharing_mode(&file, mode)?;
+        sync_staging(&file)
+    })();
+    if result.is_err() {
+        // The destination may have been replaced while we were writing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let ours = file.metadata()?;
+            let current = destination.symlink_metadata()?;
+            anyhow::ensure!(
+                (ours.dev(), ours.ino()) == (current.dev(), current.ino()),
+                "destination changed during copy"
+            );
+        }
+        drop(file);
+        std::fs::remove_file(destination)?;
+    }
+    Ok(result?)
+}
+
+fn copy_after_failed_persist(error: tempfile::PathPersistError, destination: &Path) -> Result<()> {
+    if !unsupported_persist(&error.error) {
+        return Err(error.error.into());
+    }
+    let source = super::probe::open_regular(&error.path, true)?;
+    #[cfg(unix)]
+    let mode = std::os::unix::fs::PermissionsExt::mode(&source.metadata()?.permissions());
+    #[cfg(not(unix))]
+    let mode = 0;
+    copy_new(destination, source, mode)
+}
 
 fn staging_directory(destination: &Path) -> &Path {
     destination
@@ -76,7 +156,15 @@ fn staging_directory(destination: &Path) -> &Path {
 }
 
 impl Database {
-    /// A crash can strand a staging file. Leave recent files to concurrent saves.
+    /// Install a save or backup without replacing a concurrent writer's file.
+    pub fn install_new_file(staged: tempfile::TempPath, destination: &Path) -> Result<()> {
+        if let Err(error) = staged.persist_noclobber(destination) {
+            copy_after_failed_persist(error, destination)?;
+        }
+        Ok(())
+    }
+
+    /// Leave recent staging files and probe directories to concurrent operations.
     pub fn sweep_stale_staging(destination: &Path) {
         let directory = staging_directory(destination);
         let Ok(entries) = std::fs::read_dir(directory) else {
@@ -89,17 +177,33 @@ impl Database {
         };
         for entry in entries.flatten() {
             let name = entry.file_name();
-            if !name
-                .to_str()
-                .is_some_and(|s| s.starts_with(STAGING_PREFIX) && s.ends_with(STAGING_SUFFIX))
-                || Some(name.as_os_str()) == destination.file_name()
-            {
+            if Some(name.as_os_str()) == destination.file_name() {
+                continue;
+            }
+            let Some(name) = name.to_str() else { continue };
+            let probe = name
+                .strip_prefix(PROBE_PREFIX)
+                .is_some_and(|id| !id.is_empty());
+            if !probe && !staging_name(name) {
                 continue;
             }
             // DirEntry::metadata does not follow symlinks.
             let Ok(meta) = entry.metadata() else { continue };
-            if meta.is_file() && meta.modified().is_ok_and(|mtime| mtime < cutoff) {
+            if !meta.modified().is_ok_and(|mtime| mtime < cutoff) {
+                continue;
+            }
+            if !probe && meta.is_file() {
                 let _ = std::fs::remove_file(entry.path());
+            } else if probe && meta.is_dir() {
+                // A failed repair can leave the only surviving journals here.
+                if entry
+                    .path()
+                    .join("sidecars")
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                }
             }
         }
     }
@@ -148,7 +252,7 @@ impl Database {
             options.custom_flags(libc::O_NOFOLLOW);
         }
         let file = options.read(true).write(true).open(path)?;
-        sync_staging(file.sync_all(), || file.sync_data())?;
+        sync_staging(&file)?;
         Ok(())
     }
 
@@ -159,7 +263,7 @@ impl Database {
     pub fn apply_save_permissions(staged: &Path, destination: &Path) -> Result<()> {
         use std::fs::{self, Permissions};
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = match fs::metadata(destination) {
+        let mode = match fs::symlink_metadata(destination) {
             Ok(meta) if meta.is_file() => meta.permissions().mode(),
             Ok(_) => return Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -173,11 +277,7 @@ impl Database {
             Err(error) => return Err(error.into()),
         };
         let file = super::probe::open_regular(staged, true)?;
-        apply_sharing_mode(
-            file.metadata()?.permissions().mode(),
-            mode | 0o200,
-            |desired| file.set_permissions(Permissions::from_mode(desired)),
-        );
+        apply_sharing_mode(&file, mode)?;
         Ok(())
     }
 
@@ -223,8 +323,48 @@ pub(super) mod faults {
 
 #[cfg(test)]
 mod tests {
-    use super::sync_staging;
+    use super::sync_with_fallback;
     use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn exclusive_copy_is_only_for_unsupported_persist_and_cleans_up() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let dest = dir.path().join("new");
+        let fallback = |error| -> anyhow::Result<()> {
+            let staged = tempfile::NamedTempFile::new_in(dir.path())?;
+            std::fs::write(staged.path(), b"complete")?;
+            super::copy_after_failed_persist(
+                tempfile::PathPersistError {
+                    error,
+                    path: staged.into_temp_path(),
+                },
+                &dest,
+            )
+        };
+        assert!(fallback(Error::from(ErrorKind::PermissionDenied)).is_err());
+        assert!(!dest.exists());
+        #[cfg(unix)]
+        for code in [libc::ENOSYS, libc::EINVAL, libc::EOPNOTSUPP, libc::EXDEV] {
+            fallback(Error::from_raw_os_error(code))?;
+            assert_eq!(std::fs::read(&dest)?, b"complete");
+            std::fs::remove_file(&dest)?;
+        }
+        fallback(Error::from(ErrorKind::Unsupported))?;
+        std::fs::write(&dest, b"competing writer")?;
+        assert!(fallback(Error::from(ErrorKind::Unsupported)).is_err());
+        assert_eq!(std::fs::read(&dest)?, b"competing writer");
+        std::fs::remove_file(&dest)?;
+        struct Failed;
+        impl std::io::Read for Failed {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(Error::other("copy failed"))
+            }
+        }
+        use std::io::Read as _;
+        assert!(super::copy_new(&dest, b"partial".as_slice().chain(Failed), 0o600).is_err());
+        assert_eq!(dir.path().read_dir()?.count(), 0);
+        Ok(())
+    }
 
     #[cfg(unix)]
     #[test]
@@ -235,9 +375,9 @@ mod tests {
             calls.set(calls.get() + 1);
             Err(Error::from_raw_os_error(libc::EPERM))
         };
-        super::apply_sharing_mode(0o600, 0o100_600, denied);
+        super::set_sharing_mode_if_changed(0o600, 0o100_600, denied);
         assert_eq!(calls.get(), 0);
-        super::apply_sharing_mode(0o600, 0o104_664, denied);
+        super::set_sharing_mode_if_changed(0o600, 0o104_664, denied);
         assert_eq!(calls.get(), 1);
     }
 
@@ -245,20 +385,20 @@ mod tests {
     fn only_unsupported_sync_can_fall_back_or_be_skipped() {
         let unsupported = || Err(Error::from(ErrorKind::Unsupported));
         let full = || Err(Error::from(ErrorKind::StorageFull));
-        assert!(sync_staging(unsupported(), unsupported).is_ok());
-        assert!(sync_staging(unsupported(), full).is_err());
-        assert!(sync_staging(full(), || Ok(())).is_err());
-        assert!(sync_staging(Ok(()), full).is_ok());
+        assert!(sync_with_fallback(unsupported(), unsupported).is_ok());
+        assert!(sync_with_fallback(unsupported(), full).is_err());
+        assert!(sync_with_fallback(full(), || Ok(())).is_err());
+        assert!(sync_with_fallback(Ok(()), full).is_ok());
         #[cfg(unix)]
         for code in [libc::ENOTSUP, libc::EINVAL] {
             let called = std::cell::Cell::new(false);
-            assert!(sync_staging(Err(Error::from_raw_os_error(code)), || {
+            assert!(sync_with_fallback(Err(Error::from_raw_os_error(code)), || {
                 called.set(true);
                 Ok(())
             })
             .is_ok());
             assert!(called.get());
-            assert!(sync_staging(Err(Error::from_raw_os_error(code)), || {
+            assert!(sync_with_fallback(Err(Error::from_raw_os_error(code)), || {
                 Err(Error::from_raw_os_error(libc::EIO))
             })
             .is_err());

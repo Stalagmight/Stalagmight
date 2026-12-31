@@ -269,7 +269,6 @@ fn writable_opens_check_changes_committed_only_to_the_wal() {
         assert_rejected_without_recovery(&path, &wal, &before, &log, hostile);
         for open in [
             Database::open_readonly,
-            Database::open_for_metadata,
             Database::open_for_save_check,
             Database::open_for_recovery,
         ] {
@@ -278,6 +277,19 @@ fn writable_opens_check_changes_committed_only_to_the_wal() {
             assert!(!path.with_extension("stalx-shm").exists());
         }
         assert_eq!(Database::check_not_newer_at(&path).is_err(), !hostile);
+        let metadata = Database::open_for_metadata(&path);
+        if hostile {
+            assert!(metadata.err().unwrap().is::<RefusedSchemaObject>());
+        } else {
+            let metadata = metadata.unwrap();
+            assert_eq!(metadata.get_user_version().unwrap(), 19);
+            assert_eq!(
+                metadata.load_metadata(path.clone()).unwrap().name,
+                "Recover me"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&wal).unwrap(), log);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }
@@ -582,8 +594,16 @@ fn standalone_wal_refusal_leaves_no_project_sidecars() {
             before[18..20].copy_from_slice(&versions);
             std::fs::write(&path, &before).unwrap();
             assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            if sql.starts_with("CREATE") {
+                assert!(Database::open_for_metadata(&path)
+                    .err()
+                    .unwrap()
+                    .is::<RefusedSchemaObject>());
+            } else {
+                let db = Database::open_for_metadata(&path).unwrap();
+                assert!(db.has_project_data().unwrap());
+            }
             for open in [
-                Database::open_for_metadata,
                 Database::open_readonly,
                 Database::open_existing,
                 Database::open,
@@ -651,4 +671,58 @@ fn inherited_history_cleanup_neither_creates_nor_follows_a_symlink() {
     assert!(Database::clear_undo_history_at(&alias).is_err());
     assert!(alias.is_symlink());
     assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn empty_tables_observe_the_download_deadline_before_prepare() {
+    use std::time::{Duration, Instant};
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let mut names = Vec::new();
+    for index in 0..256 {
+        let name = format!("empty_{index}");
+        conn.execute(&format!("CREATE TABLE {name}(value)"), [])
+            .unwrap();
+        names.push(name);
+    }
+    // A prepare after expiry would reach this name and report a missing table.
+    names.push("missing".into());
+    let expires = Instant::now() + Duration::from_nanos(1);
+    let error = Database::scan_tables(&conn, names, expires).unwrap_err();
+    assert!(error.to_string().contains("deadline exceeded"), "{error:#}");
+}
+
+#[cfg(unix)]
+#[test]
+fn readonly_probe_accepts_a_symlinked_tmpdir() {
+    use std::fs;
+    use std::os::unix::fs::{symlink, PermissionsExt as _};
+    const SOURCE: &str = "STALAGMIGHT_TEST_READONLY_PROBE";
+    if let Some(path) = std::env::var_os(SOURCE) {
+        let copy = super::probe::vet_copy(
+            Path::new(&path),
+            super::probe::Limits::default(),
+            super::check_untrusted_schema,
+        )
+        .unwrap();
+        assert!(copy
+            .path
+            .starts_with(std::env::temp_dir().canonicalize().unwrap()));
+        return;
+    }
+
+    // Isolate TMPDIR from parallel tests, including tempfile's own directory lookup.
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir).canonicalize().unwrap();
+    let scratch = TempDir::new().unwrap();
+    let alias = dir.path().join("tmp");
+    symlink(scratch.path(), &alias).unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg("readonly_probe_accepts_a_symlinked_tmpdir")
+        .env(SOURCE, &path)
+        .env("TMPDIR", alias)
+        .output();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let output = output.unwrap();
+    assert!(output.status.success(), "{output:?}");
 }

@@ -57,6 +57,7 @@ impl Database {
             conn,
             #[cfg(unix)]
             file_identity,
+            _metadata_copy: None,
         })
     }
 
@@ -150,17 +151,10 @@ impl Database {
         Self::finish_open_existing(conn, &path, false)
     }
 
-    /// [`Self::open_existing`] for a file from an untrusted source, e.g. a server
-    /// upload. Callers must pass a private COPY: this runs the same forward
-    /// migrations, which write to the file.
-    ///
-    /// The file can carry its own schema, so before anything reads it the
-    /// connection is put in defensive mode with `trusted_schema` off (no
-    /// non-innocuous functions from schema code), every string or blob SQLite
-    /// produces is capped at `max_value_bytes`, and any statement still running
-    /// once `deadline` has passed since the open is interrupted. SQLite checks the
-    /// deadline every 1,000 VM steps within a statement, so it bounds long
-    /// statements; many short ones are bounded by the input size instead.
+    /// Open an untrusted private copy. Forward migrations can write to it.
+    /// Defensive mode and the value limit stay active throughout the scan.
+    /// The progress handler interrupts long statements. Explicit deadline
+    /// checks also bound sequences of short statements and empty tables.
     pub fn open_existing_untrusted(
         path: &Path,
         max_value_bytes: i32,
@@ -199,20 +193,32 @@ impl Database {
             .prepare("SELECT name FROM sqlite_schema WHERE type = 'table'")?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        Self::scan_tables(&db.conn, tables, expires)?;
+        Ok(db)
+    }
+
+    pub(super) fn scan_tables(
+        conn: &Connection,
+        tables: Vec<String>,
+        expires: std::time::Instant,
+    ) -> Result<()> {
+        let check_deadline = || {
+            anyhow::ensure!(
+                std::time::Instant::now() <= expires,
+                "Downloaded SQLite processing deadline exceeded"
+            );
+            Ok(())
+        };
         for table in tables {
+            check_deadline()?;
             let quoted = table.replace('"', "\"\"");
-            let mut statement = db.conn.prepare(&format!("SELECT * FROM \"{quoted}\""))?;
+            let mut statement = conn.prepare(&format!("SELECT * FROM \"{quoted}\""))?;
             let mut rows = statement.query([])?;
             while rows.next()?.is_some() {
-                if std::time::Instant::now() > expires {
-                    anyhow::bail!("Downloaded SQLite processing deadline exceeded");
-                }
+                check_deadline()?;
             }
         }
-        if std::time::Instant::now() > expires {
-            anyhow::bail!("Downloaded SQLite processing deadline exceeded");
-        }
-        Ok(db)
+        check_deadline()
     }
 
     /// The checks and migrations every existing-file open runs on `conn`.
@@ -315,19 +321,19 @@ impl Database {
     }
 
     pub(super) fn open_schema_probe(path: &Path) -> Result<Self> {
-        Self::open_probe(path, check_untrusted_project)
+        let path = probe::existing_path(path)?;
+        vet_readonly(&path)?;
+        Self::open_probe(&path, check_untrusted_project)
     }
 
     fn open_probe(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<Self> {
-        let path = probe::existing_path(path)?;
-        vet_readonly(&path)?;
         let mut conn = Connection::open_with_flags(
-            &path,
+            path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )
         .context("Failed to open database read-only for metadata")?;
         probe::Limits::default().run(&mut conn, check)?;
-        Self::from_connection(conn, Some(&path))
+        Self::from_connection(conn, Some(path))
     }
 
     /// Refuse the file at `path` with [`super::NewerSchema`] if a newer schema
@@ -400,7 +406,21 @@ impl Database {
             anyhow::bail!("File does not exist: {}", path.display());
         }
         super::newer_schema::check_not_json(path)?;
-        Self::open_probe(path, super::check_untrusted_schema)
+        let path = probe::existing_path(path)?;
+        if matches!(probe::inspect_files(&path)?, probe::DatabaseFiles::Wal) {
+            // Recents can list a newer version. Keep even the WAL index private.
+            let copy = probe::vet_copy(
+                &path,
+                probe::Limits::default(),
+                super::check_untrusted_schema,
+            )?;
+            let db = Self::open_probe(&copy.path, super::check_untrusted_schema)?;
+            return Ok(Self {
+                _metadata_copy: Some(copy.dir),
+                ..db
+            });
+        }
+        Self::open_probe(&path, super::check_untrusted_schema)
     }
 
     /// [`Self::open_for_metadata`] with WRITE access, for the one question a

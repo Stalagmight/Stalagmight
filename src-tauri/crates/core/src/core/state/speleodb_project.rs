@@ -361,11 +361,7 @@ impl AppState {
                 )));
             }
             verify_relocation(&save, &dest)?;
-            Ok(save
-                .warnings
-                .into_iter()
-                .find(|warning| warning.code == "UNKNOWN_TABLES_DROPPED")
-                .map(|warning| warning.message))
+            Ok(save.warnings)
         };
         let acquire = || {
             self.speleodb_handle_auth(
@@ -394,7 +390,7 @@ impl AppState {
             });
         };
 
-        let (unknown_tables_warning, acquired) = if retry {
+        let (warnings, acquired) = if retry {
             // A previous attempt created the record but never uploaded.
             // Check even after a lock refusal, while the source is still local.
             let acquired = acquire();
@@ -414,8 +410,15 @@ impl AppState {
         self.speleodb_record_cache_owner(&dest, &endpoint, &email, &link.project_name);
 
         // Relocation committed. Keep a failed upload dirty for Start Editing.
-        let mut undo_history_omitted = None;
-        match acquired {
+        let undo_history_dropped = warnings
+            .iter()
+            .any(|w| w.code == "UNDO_HISTORY_DROPPED")
+            .then_some(true);
+        let unknown_tables_warning = warnings
+            .into_iter()
+            .find(|w| w.code == "UNKNOWN_TABLES_DROPPED")
+            .map(|w| w.message);
+        let upload = match acquired {
             Ok(_) => {
                 let upload = self.speleodb_upload(
                     &endpoint,
@@ -427,24 +430,19 @@ impl AppState {
                     generation,
                 );
                 release();
-                undo_history_omitted = publish_undo_history_omitted(&upload);
-                if let Err(e) = upload {
-                    tracing::warn!(
-                        error = ?e,
-                        project_id = %project_id,
-                        purpose = "initial publish push",
-                        "speleodb_publish: project created + linked, but the initial push did not confirm; it stays dirty for a later Done"
-                    );
-                }
+                upload
             }
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    project_id = %project_id,
-                    purpose = "initial publish push",
-                    "speleodb_publish: project created + linked, but could not acquire the lock for the initial push; it stays dirty for a later Done"
-                );
-            }
+            Err(error) => Err(dto_for_error(Endpoint::Acquire, &error)),
+        };
+        let undo_history_omitted = publish_undo_history_omitted(&upload);
+        let upload_error = upload.err();
+        if let Some(error) = &upload_error {
+            tracing::warn!(
+                ?error,
+                project_id = %project_id,
+                purpose = "initial publish push",
+                "The linked project still needs its first upload"
+            );
         }
 
         // Only a fresh create can initialize an empty BASE from the server.
@@ -479,6 +477,8 @@ impl AppState {
             endpoint,
             local_path: dest.to_string_lossy().into_owned(),
             undo_history_omitted,
+            undo_history_dropped,
+            upload_error,
             project_name: (link.project_name != params.name).then_some(link.project_name),
             unknown_tables_warning,
         })
@@ -651,6 +651,46 @@ mod tests {
         } else {
             (400, r#"{"detail":"lock held"}"#.to_owned())
         }
+    }
+
+    #[test]
+    fn denied_initial_acquire_reports_relocation_history_loss_and_refusal() {
+        let _config = crate::test_helpers::isolated_config();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _root = TestCacheRoot::set(dir.path());
+        let source = dir.path().join("source.stalx");
+        let (endpoint, _) = speleodb_cached_tests::loopback(unchanged_project);
+        let state = local_project(&source, &endpoint);
+        assert!(
+            state
+                .execute(crate::core::Command::CreateSection {
+                    name: Some("Survey".to_owned()),
+                    surveyor: None,
+                    date: None,
+                    color: "#336699".to_owned(),
+                    direction: None,
+                    shots: Vec::new(),
+                })
+                .success
+        );
+        assert!(state.undo_stack.lock().expect("history").can_undo());
+        rusqlite::Connection::open(&source)
+            .expect("open source")
+            .execute("INSERT INTO speleo_undo_chain VALUES (1, x'ff')", [])
+            .expect("unreadable marker");
+        let published = state.speleodb_publish(publish_params()).expect("relocate");
+        assert_eq!(published.undo_history_dropped, Some(true));
+        assert_eq!(published.undo_history_omitted, None);
+        let error = published.upload_error.expect("initial lock refusal");
+        assert_eq!(error.status, Some(400));
+        assert!(error.message.contains("lock held"), "{error:?}");
+        assert!(!state.undo_stack.lock().expect("history").can_undo());
+        assert!(
+            state
+                .speleodb_open_link()
+                .expect("linked cache")
+                .has_unpushed_edits
+        );
     }
 
     #[test]

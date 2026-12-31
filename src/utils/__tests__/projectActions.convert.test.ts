@@ -45,6 +45,7 @@ describe('convertToUnmanagedStalx ordering', () => {
       return undefined;
     });
     useProjectStore.setState({
+      project: { file_path: '/home/diver/source.stalx', created_at: 'first' },
       saveProject: saveProjectMock,
       loadProject: loadProjectMock,
     } as never);
@@ -61,10 +62,10 @@ describe('convertToUnmanagedStalx ordering', () => {
 
     expect(converted).toBe(true);
     expect(order).toEqual(['save', 'speleodb_unlink', 'refresh', 'load']);
-    expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/kept.stalx');
+    expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/kept.stalx', { request: expect.any(Number) });
   });
 
-  it('opens a rescue copy without unlinking the changed source even if release fails', async () => {
+  it('hands the original request and rescue source to the guarded switch without unlinking', async () => {
     saveProjectMock.mockImplementation(async () => {
       order.push('save');
       return {
@@ -73,15 +74,12 @@ describe('convertToUnmanagedStalx ordering', () => {
         warnings: [{ code: 'DETACHED_COPY' }],
       };
     });
-    invokeIpcMock.mockImplementation(async (command: string) => {
-      order.push(command);
-      throw new Error('offline');
-    });
 
     expect(await convertToUnmanagedStalx()).toBe(true);
-    expect(order).toEqual(['save', 'speleodb_settle_open_lock', 'load']);
-    expect(invokeIpcMock).toHaveBeenCalledWith('speleodb_settle_open_lock', { releaseLock: true });
-    expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/rescue.stalx');
+    expect(order).toEqual(['save', 'load']);
+    expect(loadProjectMock).toHaveBeenCalledWith('/home/diver/rescue.stalx', {
+      request: expect.any(Number), rescueSource: '/home/diver/source.stalx',
+    });
   });
 
   it('a failed save detaches nothing and loads nothing', async () => {
@@ -109,6 +107,7 @@ describe('convertToUnmanagedStalx ordering', () => {
     // relocated the session. Nothing to detach, nothing to re-open.
     saveProjectMock.mockImplementation(async () => {
       order.push('save');
+      useProjectStore.setState({ project: { ...useProjectStore.getState().project!, file_path: '/home/diver/kept.stalx' } });
       return { success: true, saved_path: '/home/diver/kept.stalx' };
     });
 

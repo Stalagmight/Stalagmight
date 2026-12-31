@@ -546,6 +546,8 @@ pub struct Database {
     conn: Connection,
     #[cfg(unix)]
     file_identity: Option<(u64, u64)>,
+    // Drop after the connection so Windows can remove the private WAL files.
+    _metadata_copy: Option<tempfile::TempDir>,
 }
 
 mod datum_extras;

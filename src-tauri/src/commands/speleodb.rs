@@ -263,13 +263,14 @@ pub async fn speleodb_release_lock_acquired_here(app: AppHandle) -> Result<(), S
 pub async fn speleodb_settle_open_lock(
     app: AppHandle,
     release_lock: Option<bool>,
+    rescue_source: Option<std::path::PathBuf>,
 ) -> crate::core::CommandResult {
     let _transfer = super::exit_wait::user_transfer(&app);
     let release = release_lock != Some(false);
     tauri::async_runtime::spawn_blocking(move || {
         app.state::<AppState>()
             .inner()
-            .speleodb_settle_open_lock(release)
+            .speleodb_settle_open_lock(release, rescue_source.as_deref())
     })
     .await
     .unwrap_or_else(|e| {

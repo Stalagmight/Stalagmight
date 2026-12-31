@@ -29,6 +29,12 @@ import {
   PROJECT_EXTENSION,
 } from './fileDialogs';
 import { extractFilename } from './path';
+import {
+  beginProjectMutation,
+  isProjectMutationCurrent,
+  isProjectRequestCurrent,
+  reserveProjectRequest,
+} from './projectTransition';
 import type { CommandResult } from '../types/commands';
 
 /**
@@ -132,44 +138,54 @@ export async function saveProjectAs(opts?: {
  */
 export async function convertToUnmanagedStalx(): Promise<boolean> {
   const { openDialog } = useUIStore.getState();
-  let copyPath: string | null | undefined;
-  let rescue: boolean;
+  const initial = useProjectStore.getState();
+  const source = initial.project?.file_path;
+  const session = useSpeleoStore.getState().sessionGeneration;
+  const request = reserveProjectRequest();
+  if (!beginProjectMutation(request)) return false;
+  const ownsRequest = () => isProjectRequestCurrent(request) && isProjectMutationCurrent(request);
+  const current = (path = source) => {
+    const state = useProjectStore.getState();
+    return ownsRequest() && useSpeleoStore.getState().sessionGeneration === session &&
+      state.loading.clientOpId === initial.loading.clientOpId &&
+      state.project?.file_path === path && state.project?.created_at === initial.project?.created_at;
+  };
+  let result: CommandResult | null;
   try {
     const selected = await saveDialog({ filters: projectSaveFilters() });
-    if (!selected) return false;
+    if (!selected || !current()) return false;
     const finalPath = ensureExtension(selected, PROJECT_EXTENSION);
-    const result = await useProjectStore.getState().saveProject(finalPath);
-    if (!result || !result.success) {
+    result = await initial.saveProject(finalPath);
+    if (!current(result?.saved_path ?? source)) return false;
+    if (!result?.success) {
       surfaceSaveFailure(result?.error ?? null, openDialog);
       return false;
     }
-    copyPath = result.unlinked_copy_path;
-    rescue = result.warnings?.some((warning) => warning.code === 'DETACHED_COPY') ?? false;
   } catch (e) {
+    if (!current()) return false;
     surfaceSaveFailure(getErrorMessage(e, 'Failed to save a local copy'), openDialog, {
       skipIntegrityRouting: true,
     });
     return false;
   }
 
-  // An ordinary Save As already moved the local session to the selected file.
+  const copyPath = result.unlinked_copy_path;
   if (!copyPath) {
     await useSpeleoStore.getState().refreshLinkStatus();
-    return true;
+    return current(result.saved_path ?? source);
   }
 
-  if (rescue) {
-    // The source may belong to a different revision. A failed lock release
-    // must still let the user reach the copy they just saved.
-    await invokeIpc('speleodb_settle_open_lock', { releaseLock: true }).catch(() => undefined);
-    const loaded = await useProjectStore.getState().loadProject(copyPath);
-    return loaded.success;
+  if (result.warnings?.some((warning) => warning.code === 'DETACHED_COPY')) {
+    if (!source || !current()) return false;
+    // The switch settles the bound lock once, after its own preflight.
+    const loaded = await initial.loadProject(copyPath, { request, rescueSource: source });
+    return ownsRequest() && loaded.success;
   }
 
-  // Keep the managed session visible if the source changed after the copy was written.
   try {
     await invokeIpc('speleodb_unlink');
   } catch (e) {
+    if (!current()) return false;
     surfaceSaveFailure(
       getErrorMessage(e, 'The local copy was saved, but detaching from SpeleoDB failed'),
       openDialog,
@@ -177,10 +193,10 @@ export async function convertToUnmanagedStalx(): Promise<boolean> {
     );
     return false;
   }
+  if (!current()) return false;
   await useSpeleoStore.getState().refreshLinkStatus();
-  // Land the session on the file the user chose. A failed load surfaces its own
-  // error through loadProject; the conversion itself already happened, so still
-  // report success (the copy exists and the project is detached).
-  await useProjectStore.getState().loadProject(copyPath);
-  return true;
+  if (!current()) return false;
+  // Detachment already succeeded. The loader surfaces any error opening the copy.
+  await initial.loadProject(copyPath, { request });
+  return ownsRequest();
 }

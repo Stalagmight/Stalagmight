@@ -710,11 +710,8 @@ fn stage_backup(backup: &Path, mut input: impl std::io::Read) -> Result<()> {
         .suffix(".tmp")
         .tempfile_in(parent)?;
     std::io::copy(&mut input, staged.as_file_mut())?;
-    staged.as_file().sync_all()?;
-    staged
-        .persist_noclobber(backup)
-        .map_err(|error| error.error)?;
-    Ok(())
+    super::staging::sync_staging(staged.as_file())?;
+    Database::install_new_file(staged.into_temp_path(), backup)
 }
 
 /// Harden `conn` and refuse a schema that could run SQL the file chose
@@ -779,15 +776,23 @@ fn restore_parked_sidecars(moved: Vec<(PathBuf, PathBuf)>) -> std::io::Result<()
 // The backup is self-contained. Park the old sidecars until the replacement
 // succeeds so SQLite cannot replay the outgoing WAL into the repaired file.
 fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
+    use super::staging::sync_staging;
     use std::fs;
-    let file = fs::File::options().write(true).open(&copy.path)?;
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.write(true).open(&copy.path)?;
+    let meta = path.symlink_metadata()?;
+    anyhow::ensure!(meta.is_file(), "expected a regular file for repair");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        let mode = path.metadata()?.permissions().mode() & 0o777;
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        super::staging::apply_sharing_mode(&file, meta.permissions().mode())?;
     }
-    file.sync_all()?;
+    sync_staging(&file)?;
     drop(file);
     #[cfg(unix)]
     let parent = fs::File::open(
@@ -809,9 +814,9 @@ fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
         }
         #[cfg(unix)]
         if !moved.is_empty() {
-            fs::File::open(&parked)?.sync_all()?;
-            fs::File::open(copy.dir.path())?.sync_all()?;
-            parent.sync_all()?;
+            sync_staging(&fs::File::open(&parked)?)?;
+            sync_staging(&fs::File::open(copy.dir.path())?)?;
+            sync_staging(&parent)?;
         }
         fs::rename(&copy.path, path)?;
         Ok(())
@@ -825,12 +830,12 @@ fn install_repair(copy: PrivateCopy, path: &Path) -> Result<()> {
             );
         }
         #[cfg(unix)]
-        parent.sync_all()?;
+        sync_staging(&parent)?;
         return Err(install_error);
     }
     // A failed sync after the rename must never restore old journals over new data.
     #[cfg(unix)]
-    parent.sync_all()?;
+    sync_staging(&parent)?;
     Ok(())
 }
 
@@ -898,6 +903,36 @@ mod tests {
             std::fs::write(dir.join(name), b"SQLite format 3\0 and the rest")
                 .expect("write a test file");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repair_install_refuses_swapped_symlinks_and_restores_owner_write() -> anyhow::Result<()> {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("project");
+        let target = dir.path().join("target");
+        fs::write(&target, b"unrelated")?;
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o777))?;
+        fs::write(&path, b"original")?;
+        let copy = super::PrivateCopy::for_repair(&path)?;
+        fs::remove_file(&path)?;
+        symlink(&target, &path)?;
+        assert!(super::install_repair(copy, &path).is_err());
+        assert!(path.is_symlink());
+        fs::remove_file(&path)?;
+        fs::write(&path, b"original")?;
+        let copy = super::PrivateCopy::for_repair(&path)?;
+        fs::remove_file(&copy.path)?;
+        symlink(&target, &copy.path)?;
+        assert!(super::install_repair(copy, &path).is_err());
+        assert_eq!(target.metadata()?.permissions().mode() & 0o777, 0o777);
+        assert_eq!(fs::read(&path)?, b"original");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o440))?;
+        super::install_repair(super::PrivateCopy::for_repair(&path)?, &path)?;
+        assert_eq!(path.metadata()?.permissions().mode() & 0o777, 0o640);
+        Ok(())
     }
 
     #[test]

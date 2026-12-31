@@ -140,6 +140,13 @@ impl PlnxStore {
     /// (which project this file belongs to) is stamped separately via
     /// [`ensure_identity`](Self::ensure_identity).
     pub fn open(path: &Path) -> Result<Self> {
+        let resolved;
+        let path = if path.is_symlink() {
+            resolved = path.canonicalize()?;
+            resolved.as_path()
+        } else {
+            path
+        };
         let (path, flags) = probe::writable_path(path)?;
         let guard = PlanFileGuard::acquire(&path);
         check_writable_header(&path)?;
@@ -1170,6 +1177,37 @@ mod tests {
                 assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_plan_symlink_allows_save_and_delete_on_the_target() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, id) = plan_file(&dir, 1);
+        let alias = dir.path().join("alias.plnx");
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        PlnxStore::open(&alias)
+            .unwrap()
+            .update(id, "Updated", "2026-07-07T10:00:00Z", 1, "{}")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            PlnxStore::open_readonly(&path)
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .unwrap()
+                .meta
+                .name,
+            "Updated"
+        );
+        assert!(PlnxStore::open(&alias).unwrap().delete(id).unwrap());
+        assert!(PlnxStore::open_readonly(&path)
+            .unwrap()
+            .list()
+            .unwrap()
+            .is_empty());
+        assert!(alias.is_symlink());
     }
 
     #[cfg(unix)]

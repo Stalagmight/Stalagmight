@@ -203,7 +203,8 @@ impl AppState {
     /// attempted (see [`Self::speleodb_lock_release_decision`]) is `None` here, as
     /// it always was for these callers: they have no one to ask.
     fn speleodb_lock_release_params(&self, intent: ReleaseIntent) -> Option<LockReleaseParams> {
-        self.speleodb_lock_release_decision(intent).unwrap_or(None)
+        self.speleodb_lock_release_decision(intent, self.speleodb_open_link())
+            .unwrap_or(None)
     }
 
     /// What a release of the open project's lock needs, `Ok(None)` when there is
@@ -221,6 +222,7 @@ impl AppState {
     fn speleodb_lock_release_decision(
         &self,
         intent: ReleaseIntent,
+        link: Result<crate::models::SpeleoLink, SpeleoDbError>,
     ) -> Result<Option<LockReleaseParams>, SpeleoDbError> {
         // A `.ok()?` here used to collapse REAL failures into the ordinary "nothing
         // to release" no-op with no trace at all: `speleodb_open_link` returns
@@ -229,7 +231,7 @@ impl AppState {
         // and silently - the exact outcome this module exists to prevent, and
         // indistinguishable in the log from a local project holding no lock. The
         // un-pushed-edits veto below has always logged; so must this.
-        let link = match self.speleodb_open_link() {
+        let link = match link {
             Ok(link) => link,
             Err(SpeleoDbError::NoRemoteProject) => return Ok(None),
             Err(e) => {
@@ -384,8 +386,17 @@ impl AppState {
     pub fn speleodb_release_held_lock_on_close(
         &self,
     ) -> Result<Option<LockReleaseOutcome>, SpeleoDbError> {
-        let captured = match self.speleodb_capture_lifecycle_release_checked() {
+        self.speleodb_settle_claim(true, None)
+    }
+
+    fn speleodb_settle_claim(
+        &self,
+        release: bool,
+        rescue_source: Option<&Path>,
+    ) -> Result<Option<LockReleaseOutcome>, SpeleoDbError> {
+        let captured = match self.speleodb_capture_release_checked(release, rescue_source) {
             Ok(captured) => captured,
+            Err(SpeleoDbError::SessionMoved) => return Err(SpeleoDbError::SessionMoved),
             Err(error) => {
                 // Not even attempted, and the lock may be ours: pause editing over
                 // it exactly as a failed attempt does.
@@ -428,24 +439,19 @@ impl AppState {
         }
     }
 
-    /// Settle the open project's lock BEFORE a project switch or a quit leaves it,
-    /// without closing anything: the release with its outcome reported
-    /// (`release: true`, the same release a close runs), or "Close and keep the
-    /// lock" (`release: false`: the claim is marked kept, so neither the switch's
-    /// own release nor the exit's hands it back, and the lock waits for the next
-    /// sign-in's held-lock prompt).
-    ///
-    /// A failed or uncertain release fails the call with `lock_release: Failed`;
-    /// the switch or quit then waits for the user's answer. A successful one shuts
-    /// the edit gate (the claim is over), so a switch that is then cancelled or
-    /// fails leaves the project open read-only.
-    pub fn speleodb_settle_open_lock(&self, release: bool) -> CommandResult {
-        if !release {
-            self.speleodb_keep_open_lock_deliberately();
-            return CommandResult::success();
-        }
-        match self.speleodb_release_held_lock_on_close() {
+    /// Hand back or deliberately keep the lock before leaving the open project.
+    /// A rescued copy abandons the bound edit session, even with unpublished
+    /// edits. The source link stays untouched for later reconciliation.
+    pub fn speleodb_settle_open_lock(
+        &self,
+        release: bool,
+        rescue_source: Option<&Path>,
+    ) -> CommandResult {
+        match self.speleodb_settle_claim(release, rescue_source) {
             Ok(outcome) => CommandResult::success().with_lock_release(outcome),
+            Err(SpeleoDbError::SessionMoved) => {
+                CommandResult::failure(SpeleoDbError::SessionMoved.to_string())
+            }
             Err(error) => CommandResult::failure(release_failure_message(&error))
                 .with_lock_release(Some(LockReleaseOutcome::Failed)),
         }
@@ -458,15 +464,17 @@ impl AppState {
         Option<super::speleodb_session::LockClaim>,
         u64,
     )> {
-        self.speleodb_capture_lifecycle_release_checked()
+        self.speleodb_capture_release_checked(true, None)
             .unwrap_or(None)
     }
 
     /// The capture behind every lifecycle release: decided, and the claim taken
     /// out, under the `project` mutex - with a release that cannot be attempted
     /// reported as an `Err` for the callers that tell the user.
-    fn speleodb_capture_lifecycle_release_checked(
+    fn speleodb_capture_release_checked(
         &self,
+        release: bool,
+        rescue_source: Option<&Path>,
     ) -> Result<
         Option<(
             LockReleaseParams,
@@ -475,11 +483,29 @@ impl AppState {
         )>,
         SpeleoDbError,
     > {
-        let _project = self
+        let project = self
             .project
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some(params) = self.speleodb_lock_release_decision(ReleaseIntent::Lifecycle)? else {
+        let (intent, link) = if let Some(source) = rescue_source {
+            if project.as_ref().and_then(|p| p.file_path.as_deref()) != Some(source) {
+                return Err(SpeleoDbError::SessionMoved);
+            }
+            // The on-disk link may now belong to someone else's revision.
+            let bound = self.bound_link().ok_or(SpeleoDbError::SessionMoved)?;
+            if !release {
+                self.speleodb_keep_lock_deliberately(&bound.project_id);
+                return Ok(None);
+            }
+            (ReleaseIntent::Abandon, Ok(bound))
+        } else {
+            if !release {
+                self.speleodb_keep_open_lock_deliberately();
+                return Ok(None);
+            }
+            (ReleaseIntent::Lifecycle, self.speleodb_open_link())
+        };
+        let Some(params) = self.speleodb_lock_release_decision(intent, link)? else {
             return Ok(None);
         };
         let claim = self.speleodb_forget_lock_acquired_for(&params.project_id);

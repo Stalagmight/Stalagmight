@@ -17,10 +17,8 @@
  *   sign-in's held-lock prompt;
  * - **Cancel** - stay in the project, read-only.
  *
- * Un-uploaded work never reaches this question: the exit prompt
- * (`utils/speleoExit`) asks about it first, and the backend never releases over
- * it. The bounded silent release at process exit is left only for the exits the
- * app cannot intercept.
+ * A rescued local copy can explicitly abandon a lock over un-uploaded edits.
+ * Ordinary exits protect those edits through the exit prompt and backend veto.
  *
  * An independent overlay (its own store, mounted by App) like the exit prompt,
  * because the close it interrupts can be raised from inside another dialog, and
@@ -165,23 +163,29 @@ export async function settleOpenLockBeforeLeaving(
   reason: Exclude<ReleaseFailureReason, 'close'>,
   projectOpen: boolean,
   isCurrent: () => boolean = () => true,
+  rescueSource?: string,
 ): Promise<boolean> {
-  if (!projectOpen || useSpeleoStore.getState().link === null) return true;
-  const settle = (releaseLock: boolean) => invokeIpc<CommandResult>(
-    'speleodb_settle_open_lock',
-    { releaseLock },
-    { purpose: releaseLock ? 'hand back the open project lock before leaving it' : 'keep the open project lock on purpose' },
-  );
+  if (!isCurrent()) return false;
+  if (!projectOpen || (!rescueSource && useSpeleoStore.getState().link === null)) return true;
+  const settle = async (releaseLock: boolean) => {
+    if (!isCurrent()) return failure(RELEASE_CANCELLED);
+    const result = await invokeIpc<CommandResult>(
+      'speleodb_settle_open_lock',
+      rescueSource ? { releaseLock, rescueSource } : { releaseLock },
+      { purpose: releaseLock ? 'hand back the open project lock before leaving it' : 'keep the open project lock on purpose' },
+    );
+    return result ?? { ...failure(''), lock_release: 'failed' as const };
+  };
   let result: CommandResult;
   try {
-    // A missing reply reports nothing, which is not "nothing to release".
-    result = (await settle(true)) ?? { ...failure(''), lock_release: 'failed' };
+    result = await settle(true);
   } catch (error) {
     // The reply never arrived: whether the lock went back is unknown.
     result = { ...failure(getErrorMessage(error)), lock_release: 'failed' };
   }
+  if (!isCurrent()) return false;
   if (result.lock_release) pauseOpenEditing();
   if (!releaseFailed(result)) return result.success === true;
-  if (!isCurrent()) return false;
-  return (await resolveReleaseFailure(reason, result, settle)).success;
+  const resolved = await resolveReleaseFailure(reason, result, settle);
+  return isCurrent() && resolved.success;
 }

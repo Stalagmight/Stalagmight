@@ -142,10 +142,16 @@ fn refused_by_master(conn: &Connection) -> rusqlite::Result<Option<RefusedSchema
             _ => None,
         };
         let sql = match row.get_ref(3)? {
-            ValueRef::Text(t) => Some(String::from_utf8_lossy(t)),
-            _ => None,
+            ValueRef::Text(t) => String::from_utf8_lossy(t),
+            ValueRef::Null if kind == "index" => "".into(),
+            _ => {
+                return Ok(Some(RefusedSchemaObject {
+                    what: "a schema object with invalid SQL storage",
+                    name,
+                }))
+            }
         };
-        let sql = sql.as_deref().unwrap_or("");
+        let sql = sql.as_ref();
         let what = if name.to_ascii_lowercase().starts_with("pragma_") {
             Some("an object named like a SQLite pragma")
         } else if kind != "table" && kind != "index" {

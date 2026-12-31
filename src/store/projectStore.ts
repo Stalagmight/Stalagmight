@@ -301,7 +301,7 @@ export interface ProjectStore extends ProjectConfigActions, ProjectHistoryBanner
   cancelLoading: () => Promise<void>;
 
   /** Load a project using the consolidated load_project_full command */
-  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean }) => Promise<LoadProjectOutcome>;
+  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean; rescueSource?: string }) => Promise<LoadProjectOutcome>;
   /** Create a new project (legacy, still supported) */
   createProject: (name: string, projectLocation?: string, options?: CreateProjectOptions) => Promise<CommandResult>;
   /**
@@ -991,7 +991,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
   //
   // Current same-path requests share decoding and geometry work. Ownership is
   // reserved before preflight; operation IDs protect dispatched loads afterward.
-  loadProject: (path: string, opts?: { accessConfirmed?: boolean; request?: number; acquireLock?: boolean }) =>
+  loadProject: (path, opts) =>
     runDeduplicatedProjectLoad(path, opts?.request, (request) => {
     const actionSource = peekProjectActionSource();
     let openedRemote = false;
@@ -1004,7 +1004,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => {
     const promise: Promise<LoadProjectOutcome> = runConfirmedProjectSwitch(path, () => get().project?.file_path, opts?.accessConfirmed, async () => {
       if (get().project?.file_path !== path && !await confirmWorkspaceDrafts(current)) return { success: false, superseded: !current() };
       // Hand the open project's lock back before leaving it; a failed release asks (utils/speleoReleaseFailure).
-      if (get().project?.file_path !== path && !await settleOpenLockBeforeLeaving('switch', get().project !== null, current)) return { success: false, superseded: !current() };
+      if (!current() || (opts?.rescueSource && get().project?.file_path !== opts.rescueSource)) return superseded;
+      if (get().project?.file_path !== path && !await settleOpenLockBeforeLeaving('switch', get().project !== null, current, opts?.rescueSource)) return { success: false, superseded: !current() };
       // [perf-debug] Trace each post-IPC step distinctly so we know whether
       // the visible "stuck progress bar" freeze is JSON.parse on the IPC
       // resolution, the Zustand set, the view switch / MapCanvas mount, or

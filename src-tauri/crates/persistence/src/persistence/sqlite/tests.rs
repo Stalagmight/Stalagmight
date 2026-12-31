@@ -8729,6 +8729,29 @@ fn project_file_with(dir: &TempDir, sql: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn schema_sql_must_be_text_except_for_implicit_indexes() {
+    for kind in ["table", "index"] {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sample (id INTEGER UNIQUE);
+            CREATE INDEX explicit ON sample(id);",
+        )
+        .unwrap();
+        assert!(refused_schema_object(&conn).unwrap().is_none());
+        conn.execute_batch("PRAGMA writable_schema = ON").unwrap();
+        conn.execute(
+            "UPDATE sqlite_master SET sql = CAST(sql AS BLOB) WHERE type = ?1",
+            [kind],
+        )
+        .unwrap();
+        assert_eq!(
+            refused_schema_object(&conn).unwrap().unwrap().what,
+            "a schema object with invalid SQL storage"
+        );
+    }
+}
+
+#[test]
 fn every_open_of_an_existing_file_refuses_a_hostile_schema() {
     for (sql, what) in [
         ("CREATE VIEW v AS SELECT 1;", "a view"),

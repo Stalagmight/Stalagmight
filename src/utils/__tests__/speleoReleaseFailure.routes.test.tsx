@@ -8,6 +8,8 @@
  * (`lock_release: 'failed'`) raises "Couldn't hand back the lock" and nothing
  * leaves until the user answers: Retry, Close and keep the lock, or Cancel.
  */
+import { save } from '@tauri-apps/plugin-dialog';
+import { convertToUnmanagedStalx } from '../projectActions';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, render, renderHook, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -195,6 +197,65 @@ const loadResult = () => ({
   project: { name: 'Other', sections: [], station_merges: [], zero_datums: [], loop_closures: [], file_path: '/synthetic/other.stalx' },
   stations: [], surveyData: { shots: [], stations: [] }, stats: null, warnings: [], frozen_shots: [],
   displaySettings: { showStations: true },
+});
+
+describe('Keep a rescued copy', () => {
+  const rescue = {
+    ...ok,
+    unlinked_copy_path: '/synthetic/other.stalx',
+    warnings: [{ code: 'DETACHED_COPY', message: 'Saved a copy', severity: 'warning' }],
+  } as CommandResult;
+
+  beforeEach(() => {
+    vi.mocked(save).mockResolvedValueOnce('/synthetic/other.stalx');
+    useSpeleoStore.setState({ link: { ...editing, hasUnpushedEdits: true } });
+    loadBinaryMock.mockResolvedValue(loadResult());
+    replies.save_project = [rescue];
+  });
+
+  it('settles once with abandoning intent and never unlinks the source', async () => {
+    replies.speleodb_settle_open_lock = [released];
+    expect(await convertToUnmanagedStalx()).toBe(true);
+    expect(calls('speleodb_settle_open_lock').map(([, args]) => args)).toEqual([
+      { releaseLock: true, rescueSource: '/synthetic/cache/p1.stalx' },
+    ]);
+    expect(calls('speleodb_unlink')).toHaveLength(0);
+    expect(loadBinaryMock).toHaveBeenCalledOnce();
+  });
+
+  it('cancelling a failed release stays on the managed source', async () => {
+    replies.speleodb_settle_open_lock = [failed()];
+    const converting = convertToUnmanagedStalx();
+    (await waitForPrompt()).settle('cancel');
+    expect(await converting).toBe(false);
+    expect(calls('speleodb_settle_open_lock')).toHaveLength(1);
+    expect(calls('speleodb_unlink')).toHaveLength(0);
+    expect(loadBinaryMock).not.toHaveBeenCalled();
+    expect(useProjectStore.getState().project?.file_path).toBe('/synthetic/cache/p1.stalx');
+    expect(useSpeleoStore.getState().link?.editState).toBe('read-only');
+  });
+
+  it('a delayed rescue save cannot release, unlink or replace a newly opened project', async () => {
+    let finish!: (result: CommandResult) => void;
+    invokeIpcMock.mockImplementationOnce(() => new Promise<CommandResult>((resolve) => { finish = resolve; }));
+    const converting = convertToUnmanagedStalx();
+    await vi.waitFor(() => expect(calls('save_project')).toHaveLength(1));
+    replies.speleodb_settle_open_lock = [released];
+    const other = '/synthetic/B.stalx';
+    loadBinaryMock.mockResolvedValue({ ...loadResult(), project: { ...loadResult().project, file_path: other } });
+    expect((await useProjectStore.getState().loadProject(other, { accessConfirmed: true })).success).toBe(true);
+    const opened = useProjectStore.getState().project;
+    expect(opened?.file_path).toBe(other);
+    useProjectStore.setState({ isDirty: true });
+    vi.clearAllMocks();
+    finish(rescue);
+    expect(await converting).toBe(false);
+    expect(useProjectStore.getState().project).toBe(opened);
+    expect(useProjectStore.getState().isDirty).toBe(true);
+    expect(calls('speleodb_unlink')).toHaveLength(0);
+    expect(calls('speleodb_settle_open_lock')).toHaveLength(0);
+    expect(loadBinaryMock).not.toHaveBeenCalled();
+  });
 });
 
 describe('Project switch', () => {

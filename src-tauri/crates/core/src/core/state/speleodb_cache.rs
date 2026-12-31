@@ -52,11 +52,38 @@ pub(super) fn preserved_display_settings(
 
 impl AppState {
     pub(super) fn preserved_display_settings(&self, dest: &Path) -> HashMap<String, String> {
+        let project = self
+            .project
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let database = self
             .database
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        preserved_display_settings(database.as_ref(), dest)
+        let replaces_open = project
+            .as_ref()
+            .and_then(|p| p.file_path.as_deref())
+            .is_some_and(|path| super::project_io::same_file(path, dest));
+        self.download_display_settings(database.as_ref(), dest, replaces_open)
+    }
+
+    /// The caller holds the project and database guards. A disconnected
+    /// session can have newer preferences than the row in its working copy.
+    pub(super) fn download_display_settings(
+        &self,
+        live: Option<&crate::persistence::Database>,
+        dest: &Path,
+        replaces_open: bool,
+    ) -> HashMap<String, String> {
+        let mut settings = preserved_display_settings(live, dest);
+        if replaces_open {
+            let pending = self
+                .display_settings_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            settings.extend(pending.clone());
+        }
+        settings
     }
 }
 
@@ -297,6 +324,51 @@ mod tests {
             .load_project()
             .expect("load replaced project")
             .name
+    }
+
+    #[test]
+    fn revision_swap_preserves_only_the_open_projects_disconnected_settings() {
+        let _config = crate::test_helpers::isolated_config();
+        let temp = tempfile::tempdir().expect("temp");
+        let dest = temp.path().join("project.stalx");
+        seed_linked_stalx(&dest, false);
+        let state = AppState::new().expect("state");
+        assert!(state.open_project(dest.clone()).success);
+        state
+            .save_display_setting("showGrid", "true")
+            .expect("old setting");
+        state
+            .save_display_setting("gridSpacing", "20")
+            .expect("stored setting");
+        state.database.lock().expect("database").take();
+        state
+            .save_display_setting("showGrid", "false")
+            .expect("pending toggle");
+        let native = server_stalx();
+        assert!(!state
+            .preserved_display_settings(native.path())
+            .contains_key("showGrid"));
+        let binding = state.speleodb_swap_binding().expect("binding");
+        let mut link = binding.link.clone();
+        link.base_commit_sha = Some("def456".into());
+        state
+            .speleodb_swap_in_revision(
+                native.path(),
+                &dest,
+                link,
+                (LocalEditsPolicy::Protect, InheritedUndo::Drop),
+                binding,
+                false,
+            )
+            .expect("revision swap");
+        assert!(state
+            .display_settings_cache
+            .lock()
+            .expect("pending settings")
+            .is_empty());
+        let settings = state.load_display_settings().expect("installed settings");
+        assert_eq!(settings.get("showGrid").map(String::as_str), Some("false"));
+        assert_eq!(settings.get("gridSpacing").map(String::as_str), Some("20"));
     }
 
     #[test]

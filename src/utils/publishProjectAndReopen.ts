@@ -3,7 +3,7 @@ import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
 import { TOAST_KEYS } from './toastKeys';
-import type { SpeleoLinkStatus, SpeleoOpenResult, SpeleoPublishParams, SpeleoPublishResult } from '../types/ipc.generated';
+import type { SpeleoErrorDto, SpeleoLinkStatus, SpeleoOpenResult, SpeleoPublishParams, SpeleoPublishResult } from '../types/ipc.generated';
 import { autoAcquireSpeleoLock } from './autoAcquireSpeleoLock';
 import { invokeIpc } from './ipc';
 import { beginProjectMutation, isProjectMutationCurrent, reserveProjectRequest } from './projectTransition';
@@ -11,23 +11,26 @@ import { speleoErrorAction } from './speleoError';
 
 export type PublishReopenOutcome = 'opened' | 'upload_pending' | 'reload_failed' | 'recent_cleanup_failed' | 'stale';
 
-/** The outcome, plus whether the first upload left the undo history out to fit the
- *  server's size limit (sdk#3) - orthogonal to the outcome, so reported beside it. */
-export interface PublishReopen {
-  outcome: PublishReopenOutcome;
+interface PublishNotes {
   undoHistoryOmitted: boolean;
+  undoHistoryDropped?: boolean;
+  uploadError?: SpeleoErrorDto;
+}
+
+export interface PublishReopen extends PublishNotes {
+  outcome: PublishReopenOutcome;
 }
 
 /** Creation saves and uploads; only a clean confirmed upload may be downloaded again. */
 export async function publishProjectAndReopen(params: SpeleoPublishParams): Promise<PublishReopen> {
-  const notes = { undoHistoryOmitted: false };
+  const notes: PublishNotes = { undoHistoryOmitted: false };
   const outcome = await publishAndReopen(params, notes);
-  return { outcome, undoHistoryOmitted: notes.undoHistoryOmitted };
+  return { outcome, ...notes };
 }
 
 async function publishAndReopen(
   params: SpeleoPublishParams,
-  notes: { undoHistoryOmitted: boolean },
+  notes: PublishNotes,
 ): Promise<PublishReopenOutcome> {
   const initial = useProjectStore.getState();
   if (!initial.project || useSpeleoStore.getState().link) return 'stale';
@@ -57,6 +60,8 @@ async function publishAndReopen(
       );
     }
     notes.undoHistoryOmitted = published.undo_history_omitted === true;
+    if (published.undo_history_dropped) notes.undoHistoryDropped = true;
+    if (published.upload_error) notes.uploadError = published.upload_error;
     // Creation is irreversible. Converge on the linked cache immediately, even
     // when upload or the following network download needs a later retry.
     path = published.local_path;
@@ -71,7 +76,7 @@ async function publishAndReopen(
     if (latest.projectTreeGeneration !== tree && latest.isDirty) return 'upload_pending';
     // The publish command saved this version before attempting its first upload.
     useProjectStore.setState({ isDirty: false });
-    if (status.has_unpushed_edits) return 'upload_pending';
+    if (status.has_unpushed_edits || published.upload_error) return 'upload_pending';
     const downloaded = await invokeIpc<SpeleoOpenResult>('speleodb_open_project', {
       projectId: published.project_id, projectName: published.project_name ?? params.name, latestCommitSha: null,
     });

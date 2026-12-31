@@ -14,7 +14,7 @@ import { act, render, screen, waitFor, fireEvent } from '@testing-library/react'
 import userEvent from '@testing-library/user-event';
 
 const invokeIpcMock = vi.hoisted(() => vi.fn());
-vi.mock('../../utils/ipc', () => ({ invokeIpc: invokeIpcMock, getErrorMessage: (_e: unknown, f: string) => f }));
+vi.mock('../../utils/ipc', () => ({ invokeIpc: invokeIpcMock, getErrorMessage: (e: { message?: string }, f: string) => e.message ?? f }));
 
 // jsdom does not implement scrollIntoView; the Select component calls it on open.
 Element.prototype.scrollIntoView = vi.fn();
@@ -145,6 +145,26 @@ describe('PublishToSpeleoDbDialog', () => {
     expect(closeDialogMock).toHaveBeenCalled();
     expect(useSpeleoStore.getState().projectLinkKind).toBe('remote');
     expect(showToastMock).toHaveBeenCalledWith(expect.stringContaining('fresh server copy'), TOAST_KEYS.SPELEODB_PUBLISH, 'error');
+  });
+
+  it('reports the lock refusal and lost local history together without claiming an upload', async () => {
+    invokeIpcMock.mockResolvedValueOnce({
+      project_id: 'p1', endpoint: 'https://x', local_path: '/cache/p1/project.stalx',
+      undo_history_dropped: true, upload_error: { status: 400, message: 'Lock held by another editor' },
+    }).mockResolvedValueOnce({
+      is_remote: true, project_id: 'p1', has_unpushed_edits: true, edit_enabled: false, permission: 'ADMIN',
+    });
+    render(<PublishToSpeleoDbDialog />);
+    await pickOption('publish-to-speleodb-dialog-country', 'US');
+    await userEvent.click(screen.getByTestId('publish-to-speleodb-dialog-submit'));
+    await waitFor(() => expect(showToastMock).toHaveBeenCalledOnce());
+    const [message, key, kind] = showToastMock.mock.calls[0] ?? [];
+    expect(key).toBe(TOAST_KEYS.SPELEODB_PUBLISH);
+    expect(kind).toBe('warning');
+    expect(message).toContain('Lock held by another editor');
+    expect(message).toContain('incomplete Undo and Redo history');
+    expect(message).not.toContain('size limit');
+    expect(loadProjectMock).not.toHaveBeenCalled();
   });
 
   it('warns when the first upload left the undo history out to fit the size limit (sdk#3)', async () => {

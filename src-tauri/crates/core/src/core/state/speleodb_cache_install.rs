@@ -2,9 +2,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use super::speleodb_cache::{
-    drop_inherited_undo, preserved_display_settings, InheritedUndo, LocalEditsPolicy,
-};
+use super::speleodb_cache::{drop_inherited_undo, InheritedUndo, LocalEditsPolicy};
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
 use crate::persistence::Database;
@@ -22,7 +20,13 @@ pub(super) fn downloaded_file_error(error: anyhow::Error) -> SpeleoDbError {
 }
 
 pub(super) fn sync_staged_file(path: &Path) -> Result<(), SpeleoDbError> {
-    std::fs::OpenOptions::new()
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options
         .read(true)
         .write(true)
         .open(path)
@@ -53,13 +57,15 @@ pub(super) fn stage_download(
 ) -> Result<tempfile::TempPath, SpeleoDbError> {
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent).map_err(|e| SpeleoDbError::Io(e.to_string()))?;
-    let staged = tempfile::Builder::new()
+    let mut staged = tempfile::Builder::new()
         .prefix(".speleodb-")
         .suffix(".tmp")
         .tempfile_in(parent)
-        .map_err(|e| SpeleoDbError::Io(e.to_string()))?
-        .into_temp_path();
-    std::fs::copy(source, &staged).map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+        .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+    std::fs::File::open(source)
+        .and_then(|mut input| std::io::copy(&mut input, staged.as_file_mut()))
+        .map_err(|e| SpeleoDbError::Io(e.to_string()))?;
+    let staged = staged.into_temp_path();
     // Newer first: such a file may hold schema objects this build refuses, or be
     // no SQLite database at all, and the remedy the user needs is the update.
     Database::check_not_newer_at(&staged).map_err(|newer| {
@@ -169,7 +175,7 @@ impl AppState {
         };
         let replaces_open =
             live_inode || open_path.is_some_and(|path| super::project_io::same_file(path, dest));
-        let view = preserved_display_settings(database.as_ref(), dest);
+        let view = self.download_display_settings(database.as_ref(), dest, replaces_open);
         if policy == LocalEditsPolicy::Protect {
             guard_disk_copy(project_id, dest, database.as_mut())?;
         }
@@ -238,6 +244,26 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::models::Project;
+
+    #[cfg(unix)]
+    #[test]
+    fn download_stays_private_and_sync_refuses_symlinks() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt as _};
+        let dir = tempfile::tempdir().expect("temp");
+        let source = dir.path().join("source.stalx");
+        let dest = dir.path().join("working.stalx");
+        Database::open(&source).expect("database");
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o777)).expect("shared");
+        let staged =
+            stage_download(&source, &dest, InheritedUndo::Keep, sync_staged_file).expect("stage");
+        assert_eq!(
+            staged.metadata().expect("mode").permissions().mode() & 0o777,
+            0o600
+        );
+        symlink(&staged, &dest).expect("alias");
+        assert!(sync_staged_file(&dest).is_err());
+    }
 
     #[test]
     fn failed_stage_sync_preserves_the_cache_and_cleans_the_stage() {

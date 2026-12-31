@@ -322,6 +322,14 @@ pub struct SpeleoPublishResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub undo_history_omitted: Option<bool>,
+    /// The local cache save lost history, independently of the first upload.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub undo_history_dropped: Option<bool>,
+    /// Why the first upload could not proceed after relocation committed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub upload_error: Option<SpeleoErrorDto>,
     /// The created name when it differs from the submitted name on a retry.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -939,6 +947,8 @@ mod tests {
             endpoint: "https://speleodb.example".to_owned(),
             local_path: "/cache/project.stalx".to_owned(),
             undo_history_omitted,
+            undo_history_dropped: None,
+            upload_error: None,
             project_name: None,
             unknown_tables_warning: None,
         };
