@@ -53,10 +53,9 @@ impl AppState {
             Ok(permit) => permit,
             Err(refused) => return refused,
         };
-        let read_only = self.with_file(|file| file.extras.read_only.is_some());
-        if read_only {
+        if let Some(clause) = self.read_only_clause_now() {
             return CommandResult::failure(format!(
-                "{}: {verb} is disabled: this project was made with a newer Stalagmight",
+                "{}: {verb} is disabled: {clause}",
                 super::open_file::READ_ONLY_FILE_CODE
             ));
         }

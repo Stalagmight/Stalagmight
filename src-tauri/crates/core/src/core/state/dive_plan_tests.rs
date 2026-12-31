@@ -2424,6 +2424,7 @@ mod legacy {
         };
 
         let state = open(&w.path);
+        state.upgrade_if_awaiting();
         assert_eq!(
             project_of(&state).created_at.to_rfc3339(),
             w.created_at,
@@ -2492,6 +2493,7 @@ mod legacy {
                 .id
         };
         let state = open(&w.path);
+        state.upgrade_if_awaiting();
         let saved = state.execute(Command::SaveProject { path: None });
         assert!(saved.success, "{:?}", saved.error);
         assert!(

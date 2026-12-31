@@ -332,10 +332,9 @@ impl AppState {
 
     /// The read-only refusal of a file this build cannot rewrite (plan 6.4).
     pub(super) fn guard_file_writable(&self) -> Result<(), CommandResult> {
-        let read_only = self.with_file(|file| file.extras.read_only.is_some());
-        if read_only {
+        if let Some(clause) = self.read_only_clause_now() {
             return Err(CommandResult::failure(format!(
-                "{}: this project was made with a newer Stalagmight and is open read-only",
+                "{}: {clause} and is open read-only",
                 super::open_file::READ_ONLY_FILE_CODE
             )));
         }

@@ -527,6 +527,13 @@ fn keep(original: &Path, bytes: &[u8]) -> Result<Kept, String> {
     Ok(Kept::New(kept))
 }
 
+/// [`keep`] for an upgrade the user accepted before any save: where the
+/// original is kept now, a copy kept earlier with the same bytes included.
+/// The upgrading save then finds it ([`already_kept`]) and writes no second.
+pub(super) fn keep_original(original: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    keep(original, bytes).map(|kept| kept.path().to_path_buf())
+}
+
 /// Where step 4 left the original.
 #[derive(Debug)]
 enum Kept {

@@ -39,8 +39,8 @@ use crate::persistence::migrate::{
     LegacyParity, MigrateError, Migrated, MigratedExtras, MigrationReport,
 };
 use crate::persistence::stalx_v2::{
-    CachedV2, CachedWriteError, Extras, Fingerprint, Guard, History, IgnoredWarning, LocalSync,
-    SpeleoDbLink, WriteError,
+    AwaitingUpgrade, CachedV2, CachedWriteError, Extras, Fingerprint, Guard, History,
+    IgnoredWarning, LocalSync, SpeleoDbLink, WriteError,
 };
 
 use super::conversion_notice::{ConversionFile, ConversionNotice, ConversionNoticeView};
@@ -292,9 +292,21 @@ impl FileState {
     }
 
     /// Whether opening the file changed the survey and no save has written it
-    /// yet ([`Self::conversion_unsaved`]).
-    fn unsaved_conversion(&self) -> bool {
-        self.conversion_unsaved && self.origin == FileOrigin::Legacy
+    /// yet ([`Self::conversion_unsaved`]). Not while the file waits for the
+    /// user to accept its upgrade: nothing can be saved until then.
+    pub(super) fn unsaved_conversion(&self) -> bool {
+        self.conversion_unsaved
+            && self.origin == FileOrigin::Legacy
+            && self.awaiting_upgrade().is_none()
+    }
+
+    /// Why an older-format file waits for its upgrade, while it does
+    /// (`format_upgrade`).
+    pub(crate) fn awaiting_upgrade(&self) -> Option<&AwaitingUpgrade> {
+        self.extras
+            .read_only
+            .as_ref()
+            .and_then(|reason| reason.awaiting_upgrade.as_ref())
     }
 
     /// The cached file view if this state still holds the bytes the guard
@@ -810,7 +822,9 @@ impl AppState {
         self.with_file(|file| {
             file.dirty
                 || file.unsaved_conversion()
-                || file.origin == FileOrigin::Legacy && file.local_pending_asks
+                || file.origin == FileOrigin::Legacy
+                    && file.local_pending_asks
+                    && file.awaiting_upgrade().is_none()
         })
     }
 
@@ -957,6 +971,11 @@ impl AppState {
                     ));
                     file.fingerprint = Some(fingerprint);
                     file.origin = FileOrigin::V2;
+                    // The file on disk is the new format now: nothing is
+                    // left to accept.
+                    if file.awaiting_upgrade().is_some() {
+                        file.extras.read_only = None;
+                    }
                     file.saved_history = History::default();
                     file.history_unread = false;
                     file.persisted_display = extras.local.display;

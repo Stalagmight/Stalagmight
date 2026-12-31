@@ -135,9 +135,27 @@ pub fn has_unsaved_changes(state: State<'_, AppState>) -> bool {
 /// 6.4); `None` when it is editable as far as the file is concerned. A peek,
 /// like [`history_discarded`]: the condition lasts as long as the project is
 /// open, and edits, undo and saves are refused with `READ_ONLY_FILE: ...`.
+/// An older-format project waiting for its upgrade is read-only too: the
+/// view then carries what its upgrade prompt shows.
 #[tauri::command]
-pub fn project_read_only_reason(state: State<'_, AppState>) -> Option<String> {
-    state.read_only_reason()
+pub fn project_read_only_reason(
+    state: State<'_, AppState>,
+) -> Option<crate::core::ReadOnlyReasonView> {
+    state.read_only_reason_view()
+}
+
+/// Accept the upgrade of the open older-format project: its original is kept
+/// in the backups folder at once and the project becomes editable; the first
+/// save writes the new format. Refused with `UPGRADE_REFUSED: ...` when the
+/// conversion left a difference it cannot explain and `acknowledge_mismatch`
+/// is false, or when it is linked to SpeleoDB and the server has not said it
+/// accepts the new format.
+#[tauri::command]
+pub fn accept_format_upgrade(
+    state: State<'_, AppState>,
+    acknowledge_mismatch: bool,
+) -> Result<crate::core::AcceptedFormatUpgrade, String> {
+    state.accept_format_upgrade(acknowledge_mismatch)
 }
 
 /// Whether the open project's file on disk is still a 0.6.0 file: opened

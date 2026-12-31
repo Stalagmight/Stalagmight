@@ -460,6 +460,7 @@ fn renaming_an_open_legacy_project_waits_for_its_first_save() {
     legacy_file(&path, "Legacy");
     let before = std::fs::read(&path).unwrap();
     let state = open(&path);
+    state.upgrade_if_awaiting();
     assert!(!state.has_unsaved_changes());
 
     let r = state.set_project_name_for_path(path.clone(), "Renamed".to_string());

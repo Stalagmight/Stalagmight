@@ -734,8 +734,8 @@ impl AppState {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if file.extras.read_only.is_some() {
                     return CommandResult::failure(format!(
-                        "{READ_ONLY_FILE_CODE}: this project was made with a newer Stalagmight; \
-                         it is open read-only and cannot be renamed"
+                        "{READ_ONLY_FILE_CODE}: {}; it is open read-only and cannot be renamed",
+                        super::format_upgrade::read_only_clause(&file)
                     ));
                 }
                 match (file.origin, file.fingerprint.clone()) {

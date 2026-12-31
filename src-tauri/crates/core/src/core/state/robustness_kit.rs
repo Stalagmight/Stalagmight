@@ -387,6 +387,14 @@ pub(super) fn open_fresh(path: &Path) -> Option<AppState> {
         .then_some(state)
 }
 
+/// [`open_fresh`], with an older-format file's upgrade accepted as the user's
+/// Upgrade does: for a test that edits or saves what it opened.
+pub(super) fn open_upgraded(path: &Path) -> Option<AppState> {
+    let state = open_fresh(path)?;
+    state.upgrade_if_awaiting();
+    Some(state)
+}
+
 /// A legacy (SQLite) project at `path`, written by the 0.6.0 save path: three
 /// lines of random shots, the second line's start merged onto the first
 /// line's end, and a datum at the first line's start.

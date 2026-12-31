@@ -245,12 +245,10 @@ impl AppState {
                         .to_owned(),
                 )));
             }
-            if self.with_file(|file| file.extras.read_only.is_some()) {
-                return Err(local_dto(SpeleoDbError::Io(
-                    "can't publish: this project was made with a newer Stalagmight and is \
-                     open read-only"
-                        .to_owned(),
-                )));
+            if let Some(clause) = self.read_only_clause_now() {
+                return Err(local_dto(SpeleoDbError::Io(format!(
+                    "can't publish: {clause} and is open read-only"
+                ))));
             }
             self.speleodb_session_generation()
         };

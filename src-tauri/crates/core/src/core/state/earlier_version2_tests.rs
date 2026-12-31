@@ -106,6 +106,12 @@ fn an_earlier_file_opens_upgraded_and_says_so() {
     );
     assert!(!state.has_unsaved_changes());
     assert!(state.history_discarded_from_earlier_version());
+    // An earlier 0.6 build's file stays editable: it asks for no upgrade.
+    assert_eq!(state.read_only_reason_view(), None);
+    assert!(
+        state.accept_format_upgrade(true).is_err(),
+        "nothing to accept"
+    );
 
     let notice = state.take_conversion_notice().expect("a notice");
     assert_eq!(notice.source, ConversionSource::EarlierVersion2);
@@ -152,6 +158,11 @@ fn the_first_save_writes_the_upgrade_and_keeps_the_original() {
     let saved = state.execute(Command::SaveProject { path: None });
     assert!(saved.success, "{:?}", saved.error);
     assert_eq!(saved.legacy_converted, Some(ConversionFile::Saved));
+    assert_eq!(
+        saved.legacy_converted_from,
+        Some(ConversionSource::EarlierVersion2),
+        "the frontend says earlier 0.6 builds can no longer open it"
+    );
     assert!(!state.file_is_legacy());
     assert!(requires_feature(&path));
     let reopened = open(&path);

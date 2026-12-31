@@ -605,6 +605,10 @@ fn an_upgrade_interrupted_after_its_sidecar_move_leaves_the_original_whole() {
                 .place(temp.path(), &format!("{stem}.stalx"))
                 .unwrap();
             let state = open_fresh(&destination).unwrap();
+            // The save's own keep is what this kills (see `kill_real_upgrade`).
+            if let Some(kept) = state.accept_upgrade() {
+                std::fs::remove_file(kept).unwrap();
+            }
             KILL_AT.with(|kill| kill.set(Some(step)));
             let saved =
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| state.save_project(None)));

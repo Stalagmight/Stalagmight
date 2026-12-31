@@ -650,6 +650,11 @@ pub struct CommandResult {
     /// optional fields above.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub legacy_converted: Option<crate::core::state::ConversionFile>,
+    /// Which older file [`Self::legacy_converted`] converted: a version 2
+    /// file an earlier build wrote gets its own notice, since earlier 0.6
+    /// builds cannot open what this save wrote. Set with it, else `None`.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub legacy_converted_from: Option<crate::core::state::ConversionSource>,
     /// Set when this save found that the SpeleoDB copy holds exactly the survey
     /// of its BASE revision again (an edit taken back, by hand or by Undo) and
     /// cleared its un-uploaded mark in the file it wrote (S2). The frontend's
@@ -771,6 +776,7 @@ impl CommandResult {
             lock_release_transport: None,
             cave_section_id: None,
             legacy_converted: None,
+            legacy_converted_from: None,
             speleodb_unpushed_cleared: None,
             identities: None,
             no_change: None,
@@ -794,6 +800,7 @@ impl CommandResult {
             lock_release_transport: None,
             cave_section_id: None,
             legacy_converted: None,
+            legacy_converted_from: None,
             speleodb_unpushed_cleared: None,
             identities: None,
             no_change: None,

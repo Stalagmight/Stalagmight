@@ -163,7 +163,7 @@ fn a_legacy_file_back_at_the_path_drops_the_closed_upgrade_notice() {
 fn save_as_over_another_legacy_file_leaves_no_sidecar_and_keeps_it() {
     use super::legacy_upgrade::settled_bytes;
     use super::legacy_upgrade_tests::mid_transaction;
-    use super::robustness_kit::{open_fresh, write_legacy, Rng};
+    use super::robustness_kit::{open_upgraded, write_legacy, Rng};
     use super::speleodb_sidecars::sidecar_path;
     use crate::core::Command;
 
@@ -181,7 +181,7 @@ fn save_as_over_another_legacy_file_leaves_no_sidecar_and_keeps_it() {
         std::fs::write(sidecar_path(&dest, "-journal"), &journal).unwrap();
         let whole = settled_bytes(&main, &dest).unwrap();
 
-        let state = open_fresh(&source).unwrap();
+        let state = open_upgraded(&source).unwrap();
         let saved = state.execute(Command::SaveProject {
             path: Some(dest.clone()),
         });
@@ -207,7 +207,7 @@ fn save_as_over_another_legacy_file_leaves_no_sidecar_and_keeps_it() {
 /// Save As onto a plain (unlinked, settled) 0.6.0 file also keeps it.
 #[test]
 fn save_as_over_a_plain_legacy_file_keeps_it_in_recovery() {
-    use super::robustness_kit::{open_fresh, write_legacy, Rng};
+    use super::robustness_kit::{open_upgraded, write_legacy, Rng};
     use crate::core::Command;
 
     crate::app_dirs::init_for_test();
@@ -220,7 +220,7 @@ fn save_as_over_a_plain_legacy_file_keeps_it_in_recovery() {
         write_legacy(&dest, &mut Rng::new(42), "Destination");
         let replaced = std::fs::read(&dest).unwrap();
 
-        let state = open_fresh(&source).unwrap();
+        let state = open_upgraded(&source).unwrap();
         assert!(
             state
                 .execute(Command::SaveProject {
@@ -256,7 +256,7 @@ fn save_as_over_a_plain_legacy_file_keeps_it_in_recovery() {
 /// `local_pending`) and the toggle makes the project unsaved.
 #[test]
 fn a_display_toggle_on_a_legacy_project_waits_for_a_save_without_making_it_unsaved() {
-    use super::robustness_kit::{open_fresh, write_legacy, Rng};
+    use super::robustness_kit::{open_fresh, open_upgraded, write_legacy, Rng};
 
     crate::app_dirs::init_for_test();
     crate::test_helpers::with_isolated_config(|| {
@@ -286,8 +286,9 @@ fn a_display_toggle_on_a_legacy_project_waits_for_a_save_without_making_it_unsav
             "never converted silently"
         );
 
-        // The next save the user asks for writes it with the conversion.
-        let state = open_fresh(&path).unwrap();
+        // The next save the user asks for, once upgraded, writes it with the
+        // conversion.
+        let state = open_upgraded(&path).unwrap();
         state.save_display_setting("showGrid", "true").unwrap();
         assert!(state.save_project(None).success);
         assert!(is_v2(&path));
@@ -308,7 +309,7 @@ fn a_display_toggle_on_a_legacy_project_waits_for_a_save_without_making_it_unsav
 /// answer `has_unsaved_changes` from `dirty` alone and this fails.
 #[test]
 fn other_local_state_on_a_legacy_project_is_still_unsaved() {
-    use super::robustness_kit::{open_fresh, write_legacy, Rng};
+    use super::robustness_kit::{open_upgraded, write_legacy, Rng};
 
     crate::app_dirs::init_for_test();
     crate::test_helpers::with_isolated_config(|| {
@@ -316,7 +317,7 @@ fn other_local_state_on_a_legacy_project_is_still_unsaved() {
         let stem = unique_stem("legacy-local");
         let path = dir.path().join(format!("{stem}.stalx"));
         write_legacy(&path, &mut Rng::new(22), "Local");
-        let state = open_fresh(&path).unwrap();
+        let state = open_upgraded(&path).unwrap();
         state.save_display_setting("showGrid", "true").unwrap();
         assert!(!state.has_unsaved_changes());
 
@@ -345,7 +346,7 @@ fn other_local_state_on_a_legacy_project_is_still_unsaved() {
 /// deferring the fold or the prune without `asks` fails the later ones.
 #[test]
 fn a_legacy_speleodb_copy_asks_only_for_bookkeeping_a_close_would_lose() {
-    use super::robustness_kit::open_fresh;
+    use super::robustness_kit::{open_fresh, open_upgraded};
     use super::stalx_fixtures::legacy_linked_project;
 
     crate::app_dirs::init_for_test();
@@ -381,8 +382,8 @@ fn a_legacy_speleodb_copy_asks_only_for_bookkeeping_a_close_would_lose() {
         assert!(state.close_project().success);
         assert_eq!(std::fs::read(&path).unwrap(), original, "never converted");
 
-        // A SpeleoDB name fold the close would lose asks.
-        let state = open_fresh(&path).expect("reopen");
+        // Once upgraded, a SpeleoDB name fold the close would lose asks.
+        let state = open_upgraded(&path).expect("reopen");
         let generation = state.speleodb_session_generation();
         state.speleodb_fold_local_name("Renamed on SpeleoDB", ID, generation);
         assert_eq!(
@@ -397,7 +398,7 @@ fn a_legacy_speleodb_copy_asks_only_for_bookkeeping_a_close_would_lose() {
         assert_eq!(std::fs::read(&path).unwrap(), original);
 
         // So does a pruned history (the next push would send it again).
-        let state = open_fresh(&path).expect("reopen");
+        let state = open_upgraded(&path).expect("reopen");
         {
             let guard = state.project.lock().unwrap();
             state.speleodb_clear_undo_after_push(guard.as_ref(), chrono::Utc::now());
@@ -409,7 +410,7 @@ fn a_legacy_speleodb_copy_asks_only_for_bookkeeping_a_close_would_lose() {
         assert!(state.close_project().success);
 
         // The converting save writes the materialized mode.
-        let state = open_fresh(&path).expect("reopen");
+        let state = open_upgraded(&path).expect("reopen");
         let mode = state.speleo_link().and_then(|l| l.undo_mode);
         assert!(state.save_project(None).success);
         assert!(is_v2(&path));
@@ -499,6 +500,7 @@ fn an_unlink_of_an_open_legacy_copy_migrates_outside_the_project_lock() {
         let path = legacy_linked_project(&dir.path().join(format!("{stem}.stalx")), Some(&link()));
         let state = AppState::new().unwrap();
         assert!(state.open_project(path.clone()).success);
+        state.accept_upgrade();
         {
             let mut project = state.project.lock().unwrap();
             "Edited".clone_into(&mut project.as_mut().unwrap().name);
@@ -533,7 +535,7 @@ fn an_unlink_of_an_open_legacy_copy_migrates_outside_the_project_lock() {
         );
         assert_eq!(link_on_disk(&path), None, "the unlink is written");
         assert!(!state.has_unsaved_changes());
-        assert_eq!(originals_kept(&path), 1, "the save kept the original once");
+        assert_eq!(originals_kept(&path), 1, "kept once, by the accept");
         forget_backups(&stem);
     });
 }
@@ -593,11 +595,20 @@ fn the_converting_save_says_it_converted_the_file() {
         let state = AppState::new().unwrap();
         assert!(state.open_project(path.clone()).success);
         let notice = state.take_conversion_notice().expect("a notice");
-        assert_eq!(notice.file, ConversionFile::NotYetSaved);
+        assert_eq!(
+            notice.file,
+            ConversionFile::ReadOnly,
+            "nothing is saved before the upgrade is accepted"
+        );
+        state.accept_upgrade();
 
         let first = state.save_project(None);
         assert!(first.success, "{:?}", first.error);
         assert_eq!(first.legacy_converted, Some(ConversionFile::Saved));
+        assert_eq!(
+            first.legacy_converted_from,
+            Some(super::ConversionSource::OldFormat)
+        );
         assert!(is_v2(&path));
         let again = state.save_project(None);
         assert!(again.success, "{:?}", again.error);
@@ -608,6 +619,7 @@ fn the_converting_save_says_it_converted_the_file() {
         write_legacy_drift(&other, true);
         let original = std::fs::read(&other).unwrap();
         assert!(state.open_project(other.clone()).success);
+        state.accept_upgrade();
         let elsewhere = dir.path().join(format!("{stem}-new.stalx"));
         let save_as = state.save_project(Some(elsewhere.clone()));
         assert!(save_as.success, "{:?}", save_as.error);

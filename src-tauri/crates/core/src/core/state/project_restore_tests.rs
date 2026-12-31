@@ -1565,6 +1565,7 @@ fn the_pre_upgrade_original_is_offered_and_restores() {
     let original = std::fs::read(&path).unwrap();
     let state = state();
     state.do_load_project_full(path.clone()).unwrap();
+    state.upgrade_if_awaiting();
     assert!(state.save_project(None).success);
     assert_eq!(stalx_v2::sniff(&std::fs::read(&path).unwrap()), Format::V2);
     assert!(state.close_project().success);

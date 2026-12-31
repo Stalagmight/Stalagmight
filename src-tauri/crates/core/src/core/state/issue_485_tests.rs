@@ -101,8 +101,8 @@ fn build_unstamped_pre_v8_file(path: &std::path::Path) -> String {
     uuid
 }
 
-/// Open `path`, check the ignore is in memory, save (the upgrade to version
-/// 2), and return what the saved file holds.
+/// Open `path`, check the ignore is in memory, accept the upgrade and save
+/// it, and return what the saved file holds.
 fn ignores_after_the_upgrading_save(path: &std::path::Path) -> (Vec<IgnoredWarning>, String) {
     crate::app_dirs::init_for_test();
     let state = AppState::new().unwrap();
@@ -112,6 +112,7 @@ fn ignores_after_the_upgrading_save(path: &std::path::Path) -> (Vec<IgnoredWarni
     assert!(opened.success, "open failed: {:?}", opened.error);
     let live = state.with_file(|file| file.ignored_warnings().to_vec());
     assert_eq!(live.len(), 1, "the open must not lose the legacy ignore");
+    state.accept_upgrade();
 
     let saved = state.execute(Command::SaveProject { path: None });
     assert!(saved.success, "save failed: {:?}", saved.error);

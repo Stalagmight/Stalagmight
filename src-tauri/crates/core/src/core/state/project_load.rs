@@ -537,6 +537,7 @@ impl AppState {
                 file.local_pending = true;
             }
         }
+        super::format_upgrade::hold_for_upgrade(&mut file);
         let watermark = file.extras.local.speleodb.inherited_through;
         let read_only = file.extras.read_only.is_some();
         let history_unreadable = history_dropped.is_some();

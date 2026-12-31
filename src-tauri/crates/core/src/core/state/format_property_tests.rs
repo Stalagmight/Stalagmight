@@ -920,8 +920,11 @@ fn check_degradation(seed: u32, degradation: &Degradation) -> Option<Vec<String>
                 problems.push(label("the open changed the legacy file"));
             }
             let migrated = canonical_snapshot(&state);
-            // The first save upgrades the file; the v2 file reopens as the
-            // same survey.
+            // The first save after the accepted upgrade writes the file; the
+            // v2 file reopens as the same survey.
+            if let Err(e) = state.accept_format_upgrade(true) {
+                problems.push(label(&format!("the upgrade was not accepted: {e}")));
+            }
             let saved = state.save_project(None);
             if !saved.success {
                 problems.push(label(&format!(

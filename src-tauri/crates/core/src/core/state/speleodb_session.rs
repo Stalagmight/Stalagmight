@@ -270,9 +270,9 @@ impl AppState {
         // FC-1 / H5: check read-only atomically under the `project` mutex so
         // Start Editing never acquires an exclusive server lock on a file open
         // read-only (e.g. a newer Stalagmight file with unknown `requires`).
-        if self.with_file(|file| file.extras.read_only.is_some()) {
+        if let Some(clause) = self.read_only_clause_now() {
             return Err(local_dto(SpeleoDbError::Io(format!(
-                "{}: This project was made with a newer Stalagmight; it is open read-only and cannot be edited",
+                "{}: {clause}; it is open read-only and cannot be edited",
                 super::open_file::READ_ONLY_FILE_CODE
             ))));
         }
@@ -317,9 +317,9 @@ impl AppState {
             return Err(SpeleoDbError::SessionMoved);
         }
         // FC-1 / H5: refuse to bind an edit claim onto a file open read-only.
-        if self.with_file(|file| file.extras.read_only.is_some()) {
+        if let Some(clause) = self.read_only_clause_now() {
             return Err(SpeleoDbError::Io(format!(
-                "{}: This project was made with a newer Stalagmight; it is open read-only and cannot be edited",
+                "{}: {clause}; it is open read-only and cannot be edited",
                 super::open_file::READ_ONLY_FILE_CODE
             )));
         }
@@ -2175,8 +2175,7 @@ mod tests {
             file.extras.speleodb = Some(link.clone());
             file.extras.read_only = Some(ReadOnly {
                 unknown_features: vec!["future-0.7".to_string()],
-                unknown_content: Vec::new(),
-                unknown_content_total: 0,
+                ..ReadOnly::default()
             });
         });
         let speleo_link = state.with_file(|file| file.speleo_link());

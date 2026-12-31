@@ -315,6 +315,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "action.dialog.speleodb-restore",
     // Retained for telemetry-ID stability; the dialog was removed (#671). See REMOVED_DIALOGS.
     "action.dialog.speleodb-unwind",
+    "action.dialog.format-upgrade",
     "action.dialog.speleodb-unwound-push",
     "action.dialog.speleodb-discard-changes",
     "action.dialog.speleodb-revert",
@@ -391,6 +392,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "dialog-cancel.speleodb-managed-file",
     "dialog-cancel.speleodb-restore",
     "dialog-cancel.speleodb-unwind",
+    "dialog-cancel.format-upgrade",
     "dialog-cancel.speleodb-unwound-push",
     "dialog-cancel.speleodb-discard-changes",
     "dialog-cancel.speleodb-revert",
@@ -504,6 +506,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "dwell.dialog.speleodb-managed-file",
     "dwell.dialog.speleodb-restore",
     "dwell.dialog.speleodb-unwind",
+    "dwell.dialog.format-upgrade",
     "dwell.dialog.speleodb-unwound-push",
     "dwell.dialog.speleodb-discard-changes",
     "dwell.dialog.speleodb-revert",
@@ -681,6 +684,7 @@ pub const EVENT_NAMES: &[&str] = &[
     "active-dwell.dialog.speleodb-managed-file",
     "active-dwell.dialog.speleodb-restore",
     "active-dwell.dialog.speleodb-unwind",
+    "active-dwell.dialog.format-upgrade",
     "active-dwell.dialog.speleodb-unwound-push",
     "active-dwell.dialog.speleodb-discard-changes",
     "active-dwell.dialog.speleodb-revert",
@@ -894,6 +898,8 @@ pub const EVENT_NAMES: &[&str] = &[
     "command.take_conversion_notice",
     "command.has_unsaved_changes",
     "command.project_read_only_reason",
+    // The user accepted an older-format project's upgrade (docs/plans/2026-12-30_upgrade-gate.md).
+    "command.accept_format_upgrade",
     // Whether the open file is still a 0.6.0 file, which the status bar says
     // instead of "Saved" until the first save converts it (demo issue N-6).
     "command.project_file_is_legacy",
@@ -1305,7 +1311,11 @@ mod tests {
         //   - 4 commands no build of the app calls: command.split_line_preview,
         //       command.load_display_settings, command.track_imported_file,
         //       command.speleodb_discard_cached_copy = 771.
-        assert_eq!(EVENT_NAMES.len(), 771);
+        //   + 5 the ask-before-upgrade gate for an older-format project: the
+        //       accept, and the prompt's dialog set
+        //       {action.dialog,dialog-cancel,dwell.dialog,active-dwell.dialog}
+        //       .format-upgrade, command.accept_format_upgrade = 776.
+        assert_eq!(EVENT_NAMES.len(), 776);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

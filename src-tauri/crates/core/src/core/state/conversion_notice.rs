@@ -457,6 +457,17 @@ impl ConversionNotice {
             })
     }
 
+    /// What the conversion's own check could not explain, in words, or `None`
+    /// when every difference has a rule behind it.
+    pub(crate) fn unexplained_summary(&self) -> Option<String> {
+        (self.unexplained > 0).then(|| {
+            format!(
+                "the conversion found {} from the old version that no conversion rule explains",
+                count(self.unexplained, "difference", "differences")
+            )
+        })
+    }
+
     /// Whether the survey itself is not the one the file held: a connection
     /// changed, or a line or a station is somewhere else or nowhere. A name,
     /// a letter or a hidden comment is only shown differently.
