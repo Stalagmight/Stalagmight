@@ -8,7 +8,7 @@
  * tab brings the user's own settings back.
  */
 import type { ColorMode } from './colorMode';
-import { isWarningsVisitActive, selectEffectiveColorMode, selectEffectiveShowShotErrors } from './displaySelectors';
+import { isWarningsVisitActive, selectEffectiveShowShotErrors } from './displaySelectors';
 import type { UIStore } from './uiStore';
 
 type Patch = Partial<UIStore>;
@@ -27,11 +27,6 @@ export function visitColorPatch(s: UIStore, mode: ColorMode): Patch {
     warningsVisitOverride: { ...s.warningsVisitOverride, colorMode: mode },
     ...dropVisitDistance(s, mode),
   };
-}
-
-/** Toggle one colour mode during a visit (on, or back to Line). */
-export function visitToggleColorPatch(s: UIStore, mode: ColorMode): Patch {
-  return visitColorPatch(s, selectEffectiveColorMode(s) === mode ? 'line' : mode);
 }
 
 /** Flip the Errors labels during a visit. */

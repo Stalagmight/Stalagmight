@@ -74,7 +74,7 @@ describe('surfaceSaveFailure', () => {
   // never the "Save Failed ... report it as a bug" dialog. Injection: dropping
   // the 'read-only-file' branch of surfaceSaveFailure opens the error dialog.
   it('says a read-only file was made with a newer Stalagmight, as a toast and never the error dialog', () => {
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
     const openDialog = vi.fn();
     const error = `${READ_ONLY_FILE}: this project was made with a newer Stalagmight`;
 
@@ -88,7 +88,7 @@ describe('surfaceSaveFailure', () => {
     expect(toasts[0]?.message).toBe(i18n.t('editGate.readOnlyFileNotice'));
     expect(toasts[0]?.message).toContain('made with a newer version of Stalagmight');
     expect(toasts[0]?.message).not.toContain(READ_ONLY_FILE);
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
   });
 
   it('shows the error dialog for a real failure', () => {

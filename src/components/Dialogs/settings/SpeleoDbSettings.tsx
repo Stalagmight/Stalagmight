@@ -34,7 +34,6 @@ export function SpeleoDbSettings({
   const pendingAuth = useSpeleoStore((s) => s.pendingAuth);
   const setPendingAuth = useSpeleoStore((s) => s.setPendingAuth);
   const applyPendingAuth = useSpeleoStore((s) => s.applyPendingAuth);
-  const authError = useSpeleoStore((s) => s.authError);
   // Any lock, upload, download or account call in flight, not just the hand-off
   // verbs: the account and endpoint must not change under one.
   const busy = useSpeleoOperationBusy();
@@ -136,15 +135,6 @@ export function SpeleoDbSettings({
         title={t('settings.speleodb.sections.account')}
         data-testid="section-speleodb-account"
       >
-
-        {authError && (
-          <div
-            className="mb-3 p-3 bg-error-10 border border-error-20 rounded text-error text-sm"
-            data-testid="speleodb-account-settings-error"
-          >
-            {authError}
-          </div>
-        )}
 
         {session?.loggedIn && !showLoginForm ? (
           <div className="space-y-2" data-testid="speleodb-account-signed-in">

@@ -35,7 +35,6 @@ beforeEach(() => {
     remoteProjectId: 'synthetic-project',
     session: { loggedIn: true, userEmail: 'synthetic@example.com', endpoint: 'https://speleodb.example' },
     pendingAuth: null,
-    authError: null,
     refreshSession: vi.fn(async () => {}),
   });
   useUIStore.setState({ activeDialog: null, dialogData: {}, appMode: 'survey' });

@@ -129,7 +129,7 @@ describe('runFileShortcutAction - Ctrl+O vs Ctrl+I (#508)', () => {
   // the same reason) instead of a picker whose every answer is refused.
   // Injection: dropping the read-only check in runFileShortcutAction opens it.
   it('import_dmp into a file made with a newer Stalagmight says why instead of opening the picker', () => {
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
     useProjectStore.setState({ fileReadOnlyReason: 'requires zz-future' } as never);
     try {
       runFileShortcutAction('import_dmp');
@@ -142,7 +142,7 @@ describe('runFileShortcutAction - Ctrl+O vs Ctrl+I (#508)', () => {
       expect(pickAndRouteMock).toHaveBeenCalledWith(openOrImportFilters(), 'Open Failed');
     } finally {
       useProjectStore.setState({ fileReadOnlyReason: null } as never);
-      useUIStore.getState().clearToast();
+      useUIStore.setState({ toasts: [] });
     }
   });
 });

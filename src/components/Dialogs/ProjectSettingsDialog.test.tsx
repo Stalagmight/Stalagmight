@@ -40,7 +40,7 @@ beforeEach(() => {
     updateProjectSettings,
     setSurfaceElevation,
   });
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
   useUIStore.setState({ closeDialog, showToast: vi.fn(), geometryMode: 'measured', appMode: 'survey' });
   useSpeleoStore.setState({ link: null, projectLinkKind: 'local' });
 });

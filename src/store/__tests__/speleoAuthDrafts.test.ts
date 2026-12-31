@@ -46,7 +46,7 @@ beforeEach(() => {
     loadConfig: vi.fn(async () => {}),
   });
   useSpeleoStore.setState({
-    busy: false, pendingAuth: null, authError: null,
+    busy: false, pendingAuth: null,
     link: { permission: 'READ_AND_WRITE', editState: 'read-only', lockHolder: null, lockedByOther: false,
       hasUnpushedEdits: true, unwound: false, remoteState: 'up_to_date', noAccess: false, serverError: null },
     scanLocksOnOpen: vi.fn(async () => {}), refreshLinkStatus: vi.fn(async () => {}),

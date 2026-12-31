@@ -16,7 +16,6 @@ beforeEach(() => {
   useUIStore.setState({ activeDialog: 'settings', dialogData: {}, closeDialog });
   useSpeleoStore.setState({
     session: null,
-    authError: null,
     refreshSession: vi.fn(async () => {}),
     pendingAuth: { kind: 'login', email: 'synthetic@example.com', password: 'synthetic', token: '', useToken: false },
     applyPendingAuth: vi.fn(() => new Promise<{ ok: true }>((resolve) => {

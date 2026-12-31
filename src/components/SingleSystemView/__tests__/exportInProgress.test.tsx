@@ -131,9 +131,8 @@ describe('no other way out of Export while an export is being written', () => {
     expect(before.appMode).toBe('export');
     act(() => ui().toggleDisplay('showDepthGradient'));
     act(() => ui().setColorMode('depth'));
-    act(() => ui().toggleDistanceGradient());
-    act(() => ui().toggleIssueSeverity());
-    act(() => ui().setIssueSeverity(true));
+    act(() => ui().setColorMode('distance'));
+    act(() => ui().setColorMode('issues'));
     expect(flags()).toEqual(before);
   });
 

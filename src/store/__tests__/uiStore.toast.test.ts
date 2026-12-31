@@ -343,14 +343,4 @@ describe('toast stack - removal', () => {
 
     expect(messages()).toEqual(['a', 'c']);
   });
-
-  it('clearToast empties the stack', () => {
-    const { showToast, clearToast } = useUIStore.getState();
-    showToast('a', 'a', 'info');
-    showToast('b', 'b', 'info');
-
-    clearToast();
-
-    expect(useUIStore.getState().toasts).toEqual([]);
-  });
 });

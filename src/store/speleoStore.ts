@@ -541,11 +541,8 @@ interface SpeleoStore {
   // --- staged account actions (Settings #205, A2/A3) ---
   /** Transient credential draft or immediate account operation. Never applied on Save. */
   pendingAuth: PendingAuth;
-  /** Error from the last apply-on-save (already humanized), shown in the panel. */
-  authError: string | null;
   setPendingAuth: (p: PendingAuth) => void;
   clearPendingAuth: () => void;
-  setAuthError: (msg: string | null) => void;
   /** Apply the staged login/logout (A2). ok=false carries the raw error.
       `endpoint` and `insecureHttp` are the connection to log in over - the values
       on screen in Settings, which the backend saves with the session on success
@@ -922,7 +919,6 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   statusRefreshCount: 0,
   busy: false,
   pendingAuth: null,
-  authError: null,
 
   beginBusy: () => {
     busyOwner = ++busySeq;
@@ -939,8 +935,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
   },
 
   setPendingAuth: (pendingAuth) => set({ pendingAuth }),
-  clearPendingAuth: () => set({ pendingAuth: null, authError: null }),
-  setAuthError: (authError) => set({ authError }),
+  clearPendingAuth: () => set({ pendingAuth: null }),
 
   applyPendingAuth: async (endpoint, insecureHttp, opts = {}) => {
     const p = get().pendingAuth;
@@ -995,7 +990,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
           await invokeIpc<null>('speleodb_logout');
         } finally {
           if (current()) {
-            set((state) => ({ pendingAuth: state.pendingAuth === p ? null : state.pendingAuth, authError: null }));
+            set((state) => ({ pendingAuth: state.pendingAuth === p ? null : state.pendingAuth }));
             const projects = useProjectStore.getState();
             await Promise.all([projects.loadRecentProjects(), projects.loadConfig()]);
           }
@@ -1015,7 +1010,7 @@ export const useSpeleoStore = create<SpeleoStore>((set, get) => ({
             return { ok: false, cancelled: true };
           }
         }
-        set((state) => ({ pendingAuth: state.pendingAuth === p ? null : state.pendingAuth, authError: null }));
+        set((state) => ({ pendingAuth: state.pendingAuth === p ? null : state.pendingAuth }));
         // Asked for at once: until these answer, nothing is known for this account.
         // #201: a fresh login is an "on login" scan point - surface any locks this
         // user left held (and prime the recents badges). `prompt: true` so it raises

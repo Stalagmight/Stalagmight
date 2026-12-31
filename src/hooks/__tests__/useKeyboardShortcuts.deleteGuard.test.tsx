@@ -104,7 +104,7 @@ describe('Delete on a selected shot asks what its place in the line asks for', (
   };
   afterEach(() => {
     useProjectStore.setState({ project: null, frozenShots: [] } as never);
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
   });
 
   it('opens Delete Shot, not a plain confirm that would close the gap', () => {
@@ -112,7 +112,7 @@ describe('Delete on a selected shot asks what its place in the line asks for', (
   });
 
   it('says why a locked shot stays, and opens nothing', () => {
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
     useProjectStore.setState({ frozenShots: [{ line_id: 4, shot_index: 1 }] } as never);
     expect(press([40, 41, 42], 41)[0]).toBeNull();
     expect(useUIStore.getState().toasts.map((t) => t.message)).toEqual([
@@ -139,11 +139,11 @@ describe('Delete in a read-only file (demo finding I-10)', () => {
   const notices = () => useUIStore.getState().toasts.filter((t) => t.key === TOAST_KEYS.EDIT_DISABLED);
 
   beforeEach(() => {
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
   });
   afterEach(() => {
     useProjectStore.setState({ fileReadOnlyReason: null } as never);
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
   });
 
   it('says why, once, instead of swallowing the key', () => {
@@ -174,12 +174,12 @@ describe('Delete in a read-only file (demo finding I-10)', () => {
     expect(notifyIfFileReadOnly()).toBe(true);
     expect(notices()).toHaveLength(1);
     // Gone (dismissed), it shows again on the next attempt.
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
     notifyIfFileReadOnly();
     expect(notices()).toHaveLength(1);
     // An editable file: nothing.
     useProjectStore.setState({ fileReadOnlyReason: null } as never);
-    useUIStore.getState().clearToast();
+    useUIStore.setState({ toasts: [] });
     expect(notifyIfFileReadOnly()).toBe(false);
     expect(notices()).toHaveLength(0);
   });
