@@ -23,6 +23,8 @@ describe('isLeftoverTempName', () => {
     '.stalagmight-wY50en.tmp',
     '.speleodb-Xa7fL9.tmp',
     '.stalagmight-probe-FW6vC2',
+    '.stalagmight-sidecars-4msBC7',
+    '.stalagmight-backup-7nJK10.tmp',
     'cave.stalx-journal.set-aside',
     'cave.stalx-wal.set-aside',
     'cave.stalx-shm.set-aside',

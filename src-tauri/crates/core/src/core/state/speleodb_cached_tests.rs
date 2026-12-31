@@ -683,6 +683,56 @@ fn history_server() -> (String, Arc<Mutex<Vec<String>>>) {
     (format!("http://127.0.0.1:{port}"), seen)
 }
 
+#[test]
+fn protected_fast_forward_refuses_an_unreadable_replacement_even_at_install() {
+    crate::test_helpers::with_isolated_config(|| {
+        let (endpoint, seen) = history_server();
+        for during_download in [false, true] {
+            let dir = tempfile::tempdir().expect("temp");
+            let _cache = TestCacheRoot::set(dir.path());
+            let dest = seed(dir.path(), MINE, &endpoint, false);
+            let state = AppState::new().expect("state");
+            assert!(state.open_project(dest.clone()).success);
+            state.database.lock().expect("database").take();
+            let bound = state.speleodb_open_link().expect("bound link");
+            assert!(!bound.has_unpushed_edits);
+            let generation = state.speleodb_session_generation();
+            let replace = |path: &Path| {
+                let replacement = path.with_file_name("external.stalx");
+                std::fs::write(&replacement, b"unreadable cache").expect("external file");
+                std::fs::rename(replacement, path).expect("replace");
+            };
+            if during_download {
+                super::project_io::before_replace::inject(replace);
+            } else {
+                replace(&dest);
+            }
+            let result = state.speleodb_fast_forward(
+                &endpoint,
+                "token",
+                true,
+                &bound,
+                Some("def4567"),
+                (LocalEditsPolicy::Protect, generation, None),
+            );
+            assert!(
+                matches!(
+                    result,
+                    Err(crate::speleodb::SpeleoDbError::WouldDiscardLocalEdits { .. })
+                ),
+                "{result:?}"
+            );
+            assert_eq!(
+                std::fs::read(&dest).expect("preserved"),
+                b"unreadable cache"
+            );
+            assert_eq!(state.speleodb_session_generation(), generation);
+            assert!(state.database.lock().expect("database").is_none());
+        }
+        assert_eq!(downloads(&seen), 2);
+    });
+}
+
 fn owner_bytes(copy: &Path) -> Option<Vec<u8>> {
     std::fs::read(copy.with_file_name("owner.json")).ok()
 }

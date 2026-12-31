@@ -50,9 +50,10 @@ const JOURNAL_MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
 /// Every sidecar SQLite looks for beside a database, by suffix.
 const SIDECARS: [&str; 3] = ["-journal", "-wal", "-shm"];
 
-/// Appended to a sidecar for the length of one install: a name SQLite never
-/// opens, so the new file cannot pick the old file's sidecar up.
-const SET_ASIDE: &str = ".set-aside";
+#[cfg(test)]
+thread_local! {
+    pub(super) static FAIL_NEXT_MOVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// `db`'s own file name with `suffix` appended, beside it.
 pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
@@ -69,8 +70,14 @@ pub(super) fn sidecar_path(db: &Path, suffix: &str) -> PathBuf {
 /// on which connection flags a reader happens to use. Fails closed: a journal
 /// that is there but cannot be read counts as armed.
 pub(super) fn has_hot_journal(db: &Path) -> bool {
+    let path = sidecar_path(db, "-journal");
+    match path.symlink_metadata() {
+        Ok(meta) if !meta.is_file() => return true,
+        Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
+        Ok(_) => {}
+    }
     let mut header = [0u8; JOURNAL_MAGIC.len()];
-    match std::fs::File::open(sidecar_path(db, "-journal")) {
+    match std::fs::File::open(path) {
         Ok(mut journal) => match journal.read_exact(&mut header) {
             Ok(()) => header == JOURNAL_MAGIC,
             // Shorter than a header: nothing was ever armed in it.
@@ -85,45 +92,81 @@ pub(super) fn has_hot_journal(db: &Path) -> bool {
 /// one install. Exactly one of [`Self::discard`] (the new file is in place) or
 /// [`Self::restore`] (the original file is still in place) must follow.
 ///
-/// No `Drop` either way, deliberately: restoring by default would put an old
-/// journal back beside a NEW file the moment a caller forgot to discard, which
-/// is the very corruption this exists to prevent, and discarding by default
-/// would throw away the only recovery data a failed install leaves.
+/// If the caller exits without choosing, retain the parked files for recovery.
 #[must_use = "discard after a successful install, restore after a failed one"]
 pub(super) struct SetAsideSidecars {
+    dir: Option<tempfile::TempDir>,
     /// (name SQLite reads, name it is parked under), in the order they moved.
     moved: Vec<(PathBuf, PathBuf)>,
 }
 
+impl Drop for SetAsideSidecars {
+    fn drop(&mut self) {
+        if let Some(dir) = self.dir.take() {
+            let path = dir.keep();
+            tracing::warn!(path = %path.display(), "retaining unrestored SQLite sidecars");
+        }
+    }
+}
+
 impl SetAsideSidecars {
-    /// Move every sidecar of `db` aside and make the move durable.
-    ///
-    /// The caller must hold NO connection to `db`: a live connection's journal is
-    /// mid-transaction state, not debris. Every caller either closed the open
-    /// project's handle (under the `project` guard) or established that `db` is
-    /// not the open project.
-    ///
-    /// A sidecar that cannot be moved fails the install before anything is
-    /// replaced (and puts back what had already moved): installing next to it is
-    /// exactly the replay this prevents.
+    fn park(&mut self, original: &Path, suffix: &str) -> std::io::Result<()> {
+        match original.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Ok(meta) if !meta.is_file() => {
+                return Err(std::io::Error::other("expected a regular SQLite sidecar"));
+            }
+            result => result?,
+        };
+        let dir = match &mut self.dir {
+            Some(dir) => dir,
+            slot => {
+                let parent = original
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
+                let mut builder = tempfile::Builder::new();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    builder.permissions(std::fs::Permissions::from_mode(0o700));
+                }
+                slot.insert(
+                    builder
+                        .prefix(".stalagmight-sidecars-")
+                        .tempdir_in(parent)?,
+                )
+            }
+        };
+        let parked = dir.path().join(suffix);
+        #[cfg(test)]
+        if FAIL_NEXT_MOVE.take() {
+            return Err(std::io::Error::other("injected sidecar move failure"));
+        }
+        std::fs::rename(original, &parked)?;
+        self.moved.push((original.to_owned(), parked));
+        Ok(())
+    }
+
+    /// Move the outgoing sidecars after closing all connections to the file.
+    /// A failed move aborts the install and puts back everything already parked.
     pub(super) fn take(db: &Path) -> Result<Self, SpeleoDbError> {
-        let mut set_aside = Self { moved: Vec::new() };
+        let mut set_aside = Self {
+            dir: None,
+            moved: Vec::new(),
+        };
         for suffix in SIDECARS {
             let original = sidecar_path(db, suffix);
-            let parked = sidecar_path(db, &format!("{suffix}{SET_ASIDE}"));
-            match std::fs::rename(&original, &parked) {
-                Ok(()) => set_aside.moved.push((original, parked)),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    set_aside.restore();
-                    return Err(SpeleoDbError::Io(format!(
-                        "could not move {} aside before replacing the project: {e}",
-                        original.display()
-                    )));
-                }
+            if let Err(e) = set_aside.park(&original, suffix) {
+                set_aside.restore();
+                return Err(SpeleoDbError::Io(format!(
+                    "could not move {} aside before replacing the project: {e}",
+                    original.display()
+                )));
             }
         }
-        if !set_aside.moved.is_empty() {
+        if let Some((_, parked)) = set_aside.moved.first() {
+            super::speleodb_cache_install::sync_cache_directory(parked);
             tracing::info!(
                 path = %db.display(),
                 count = set_aside.moved.len(),
@@ -140,9 +183,11 @@ impl SetAsideSidecars {
     /// The original file is still at its name (the install failed before or
     /// while replacing it, or put it back): return its sidecars to it, so a
     /// later open recovers exactly what it would have before.
-    pub(super) fn restore(self) {
+    pub(super) fn restore(mut self) {
+        let mut restored = true;
         for (original, parked) in self.moved.iter().rev() {
             if let Err(error) = std::fs::rename(parked, original) {
+                restored = false;
                 tracing::error!(
                     %error,
                     path = %original.display(),
@@ -151,22 +196,20 @@ impl SetAsideSidecars {
                 );
             }
         }
+        if restored {
+            self.dir.take();
+        }
         if let Some((original, _)) = self.moved.first() {
             // Any sidecar names a file in the cache directory, which is what syncs.
             super::speleodb_cache_install::sync_cache_directory(original);
         }
     }
 
-    /// The new file holds the name: the old file's sidecars describe nothing that
-    /// exists any more. Best-effort - a leftover under the set-aside name is inert.
-    pub(super) fn discard(self) {
-        for (_, parked) in &self.moved {
-            if let Err(error) = std::fs::remove_file(parked) {
-                tracing::warn!(
-                    %error,
-                    path = %parked.display(),
-                    "speleodb: could not delete a set-aside SQLite sidecar; it is inert"
-                );
+    /// The replacement is installed, so the outgoing sidecars are obsolete.
+    pub(super) fn discard(mut self) {
+        if let Some(dir) = self.dir.take() {
+            if let Err(error) = dir.close() {
+                tracing::warn!(%error, "could not remove parked SQLite sidecars");
             }
         }
     }

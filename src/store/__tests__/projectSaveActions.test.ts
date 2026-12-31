@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import en from '../../i18n/locales/en.json';
 import { createSaveProjectAction } from '../projectSaveActions';
 import { useProjectStore } from '../projectStore';
 import { useUIStore } from '../uiStore';
@@ -88,7 +89,7 @@ it('reports a truncated undo history even when the save succeeds', async () => {
     warnings: [{ code: 'UNDO_HISTORY_DROPPED', message: 'History was shortened', severity: 'warning' }],
   });
   await save();
-  expect(showToast).toHaveBeenCalledWith('History was shortened', 'undo-history-dropped', 'warning');
+  expect(showToast).toHaveBeenCalledWith(en.saveNotices.undoHistoryDropped, 'undo-history-dropped', 'warning');
   expect(useProjectStore.getState().isDirty).toBe(false);
 });
 
@@ -118,8 +119,27 @@ it('adopts the saved path after reopen fails and warns about excluded tables', a
     ],
   });
   await save('/new.stalx');
-  expect(showToast).toHaveBeenCalledWith('Keep the original file', 'unknown-tables-dropped', 'warning');
+  expect(showToast).toHaveBeenCalledWith(en.saveNotices.unknownTablesDropped, 'unknown-tables-dropped', 'warning');
   expect(useProjectStore.getState().project?.file_path).toBe('/new.stalx');
   expect(useProjectStore.getState().databaseOpen).toBe(false);
   expect(useProjectStore.getState().isDirty).toBe(false);
+});
+
+it('warns once per project on autosave and again on a manual save', async () => {
+  const showToast = vi.fn();
+  useUIStore.setState({ showToast });
+  const saveProject = createSaveProjectAction(useProjectStore.setState, useProjectStore.getState);
+  ipc.mockResolvedValue({
+    success: true,
+    warnings: [{ code: 'UNDO_HISTORY_DROPPED', message: 'Backend detail', severity: 'warning' }],
+  });
+  await saveProject(undefined, true);
+  await saveProject(undefined, true);
+  expect(showToast).toHaveBeenCalledExactlyOnceWith(en.saveNotices.undoHistoryDropped, 'undo-history-dropped', 'warning');
+  await saveProject();
+  await saveProject(undefined, true);
+  expect(showToast).toHaveBeenCalledTimes(2);
+  useProjectStore.setState({ project: { file_path: '/b.stalx', created_at: 'B' } as never });
+  await saveProject(undefined, true);
+  expect(showToast).toHaveBeenCalledTimes(3);
 });

@@ -1,4 +1,5 @@
 import { beforeEach, expect, it, vi } from 'vitest';
+import en from '../i18n/locales/en.json';
 import { publishProjectAndReopen } from './publishProjectAndReopen';
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
@@ -155,6 +156,6 @@ it('warns about excluded tables when the published cache becomes the working cop
   mock.ipc.mockResolvedValueOnce({ ...published, project_name: 'Created name', unknown_tables_warning: 'Keep the original file' });
   expect((await publishProjectAndReopen(params)).outcome).toBe('opened');
   expect(mock.ipc).toHaveBeenLastCalledWith('speleodb_open_project', expect.objectContaining({ projectName: 'Created name' }));
-  expect(toast).toHaveBeenCalledWith('Keep the original file', 'unknown-tables-dropped', 'warning');
+  expect(toast).toHaveBeenCalledWith(en.saveNotices.publishedWithoutUnknownTables, 'unknown-tables-dropped', 'warning');
   toast.mockRestore();
 });

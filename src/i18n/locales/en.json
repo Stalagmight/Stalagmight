@@ -2773,6 +2773,9 @@
     }
   },
   "saveNotices": {
+    "undoHistoryDropped": "Project saved with incomplete Undo and Redo history",
+    "unknownTablesDropped": "Copy excludes unknown tables. Keep the original file.",
+    "publishedWithoutUnknownTables": "Published copy excludes unknown tables. Keep the original file.",
     "olderVersionsDropGpsFixes": "Older app versions drop this file's GPS fixes and accuracies on save"
   },
   "updateBanner": {

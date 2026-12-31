@@ -1149,6 +1149,13 @@ fn full_upload_refuses_incomplete_history_and_keeps_live_undo() {
         )
         .unwrap_err();
     assert!(error.message.contains("undo history"), "{}", error.message);
+    assert!(
+        error
+            .message
+            .contains("Reopen the project or retry saving before uploading"),
+        "{}",
+        error.message
+    );
     assert!(seen.lock().unwrap().is_empty());
     assert_eq!(state.undo_stack.lock().unwrap().len(), count);
     assert!(state.speleodb_open_link().unwrap().has_unpushed_edits);
@@ -1795,4 +1802,101 @@ fn failed_reopen_keeps_unwind_visible_and_guards_push_and_done() {
     assert!(!state.speleodb_link_status().unwrap().unwound);
     assert!(state.close_project().success);
     assert!(state.speleodb_unwound_from().is_none());
+}
+
+#[test]
+fn disconnected_local_save_refuses_a_new_managed_link() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    alter(&path, "DELETE FROM speleo_link");
+    let state = open(&path);
+    super::project_io::FAIL_NEXT_REOPEN.set(true);
+    assert!(state.save_project(None).success);
+    assert!(state.database.lock().unwrap().is_none());
+    Database::open_existing(&path)
+        .unwrap()
+        .save_speleo_link(Some(&link()))
+        .unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert_refused(&state.save_project(None), "link changed");
+    assert!(state.database.lock().unwrap().is_none());
+    assert!(state.speleodb_open_link().is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[test]
+fn reconnect_checks_the_saved_timestamp_before_migrating_legacy_history() {
+    let _config = crate::test_helpers::isolated_config();
+    let dir = TempDir::new().unwrap();
+    let path = linked_file(&dir);
+    let state = open(&path);
+    state.database.lock().unwrap().take();
+    let replacement = dir.path().join("other.stalx");
+    std::fs::copy(&path, &replacement).unwrap();
+    Database::open_existing(&replacement)
+        .unwrap()
+        .save_undo_stack_with_timestamps(vec![("{}".into(), "{}".into(), None)])
+        .unwrap();
+    alter(&replacement, "PRAGMA user_version=16; UPDATE project SET schema_version=16, modified_at='2001-01-01T00:00:00Z'");
+    std::fs::rename(replacement, &path).unwrap();
+    let before = std::fs::read(&path).unwrap();
+    assert_refused(&state.save_project(None), "another save changed");
+    assert!(state.database.lock().unwrap().is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(
+        Database::open_for_metadata(&path)
+            .unwrap()
+            .load_undo_stack_with_timestamps()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn save_as_and_publish_keep_the_source_open_if_an_ignore_changes() {
+    let _config = crate::test_helpers::isolated_config();
+    for publish in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let _cache = super::speleodb_local_state::TestCacheRoot::set(dir.path());
+        let source = linked_file(&dir);
+        alter(&source, "DELETE FROM speleo_link");
+        let state = open(&source);
+        let dest = if publish {
+            super::speleodb_local_state::cache_path_in(dir.path(), &link().project_id)
+        } else {
+            dir.path().join("saved-as.stalx")
+        };
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+        let changed = source.clone();
+        super::project_io::before_replace::inject_once(move |_| {
+            alter(
+                &changed,
+                "UPDATE resolved_warnings SET resolved_comment='late'",
+            );
+        });
+        let saved = if publish {
+            state.save_project_at_generation(
+                Some(dest.clone()),
+                Some(state.speleodb_session_generation()),
+                Some(&link()),
+            )
+        } else {
+            state.save_project(Some(dest.clone()))
+        };
+        assert_refused(&saved, "ignored warnings changed");
+        assert!(!dest.exists());
+        crate::test_helpers::assert_no_save_staging(&dest);
+        assert_eq!(state.open_project_path(), Some(source));
+        let database = state.database.lock().unwrap();
+        let db = database.as_ref().unwrap();
+        assert_eq!(
+            db.load_resolved_warnings_verbatim().unwrap()[0]
+                .resolved_comment
+                .as_deref(),
+            Some("late")
+        );
+        assert!(db.load_speleo_link().unwrap().is_none());
+    }
 }

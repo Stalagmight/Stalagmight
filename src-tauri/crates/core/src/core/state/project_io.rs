@@ -1078,9 +1078,7 @@ impl AppState {
         }
 
         #[cfg(test)]
-        if replaces_own_file {
-            before_replace::run(&save_path);
-        }
+        before_replace::run(&save_path);
         // Keep database-backed edits out of the interval between checking
         // the staged snapshot and retiring the live handle for the rename.
         let reopened = {
@@ -1109,6 +1107,10 @@ impl AppState {
                     })
                 {
                     return overwrite_failure(&save_path, &error);
+                }
+            } else if let Some(db) = database.as_ref() {
+                if let Err(error) = verify_ignored_warnings(db, &source_warnings, fallback) {
+                    return would_lose_data(&save_path, &error.to_string(), "");
                 }
             }
 
@@ -1269,6 +1271,7 @@ impl AppState {
             return Ok(());
         };
         let found = probe_own_file(project, own, None, |probe| {
+            verify_modification_time(probe, self.disk_modified_at())?;
             self.verify_bound_link(
                 probe
                     .load_speleo_link()
@@ -1278,7 +1281,7 @@ impl AppState {
         })?;
         if !found {
             anyhow::ensure!(
-                self.unmatched_bound_link(None).is_none() && !is_cache_slot(own),
+                self.bound_link_matches(None) && !is_cache_slot(own),
                 "the managed SpeleoDB file is missing"
             );
             return Ok(());
@@ -1298,7 +1301,7 @@ impl AppState {
     // Recheck the binding on retries before committing the pending edit.
     fn verify_bound_link(&self, current: Option<&crate::models::SpeleoLink>) -> anyhow::Result<()> {
         anyhow::ensure!(
-            self.unmatched_bound_link(current).is_none(),
+            self.bound_link_matches(current),
             "the managed SpeleoDB link changed since this project was opened"
         );
         Ok(())
@@ -1857,11 +1860,8 @@ impl std::fmt::Display for LinkRefreshed {
 
 impl std::error::Error for LinkRefreshed {}
 
-fn verify_before_replace(
+fn verify_modification_time(
     db: &Database,
-    warnings: &[crate::persistence::ResolvedWarning],
-    link: Option<&crate::models::SpeleoLink>,
-    fallback: chrono::DateTime<chrono::Utc>,
     disk_modified_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> anyhow::Result<()> {
     if let Some(stamp) = disk_modified_at {
@@ -1870,6 +1870,14 @@ fn verify_before_replace(
             "another save changed the project on disk since it was opened"
         );
     }
+    Ok(())
+}
+
+fn verify_ignored_warnings(
+    db: &Database,
+    warnings: &[crate::persistence::ResolvedWarning],
+    fallback: chrono::DateTime<chrono::Utc>,
+) -> anyhow::Result<()> {
     let current = db
         .load_resolved_warnings_for_save(fallback)
         .map_err(unreadable_project)?;
@@ -1877,6 +1885,18 @@ fn verify_before_replace(
         current == warnings,
         "the ignored warnings changed while saving. Try saving again"
     );
+    Ok(())
+}
+
+fn verify_before_replace(
+    db: &Database,
+    warnings: &[crate::persistence::ResolvedWarning],
+    link: Option<&crate::models::SpeleoLink>,
+    fallback: chrono::DateTime<chrono::Utc>,
+    disk_modified_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> anyhow::Result<()> {
+    verify_modification_time(db, disk_modified_at)?;
+    verify_ignored_warnings(db, warnings, fallback)?;
     let current = db.load_speleo_link().map_err(unreadable_project)?;
     if current.as_ref() != link {
         if current.as_ref().zip(link).is_some_and(|(new, old)| {

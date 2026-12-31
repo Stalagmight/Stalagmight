@@ -290,9 +290,15 @@ impl AppState {
         let retry = pending.is_some();
         let record = if let Some(record) = pending {
             if !record.matches_creation(&params) {
-                return Err(local_dto(SpeleoDbError::Io(
-                    "SpeleoDB already created this project. Retry with the original project details, then edit them on SpeleoDB.".to_owned(),
-                )));
+                let original = &record.creation;
+                let coordinate = |value: Option<f64>| {
+                    value.map_or_else(|| "blank".to_owned(), |v| v.to_string())
+                };
+                return Err(local_dto(SpeleoDbError::Io(format!(
+                    "SpeleoDB already created this project. Retry with the original project details, then edit them on SpeleoDB. Name \"{}\", country {}, description \"{}\", visibility {}, latitude {}, longitude {}.",
+                    original.name, original.country, original.description, visibility_label(original.visibility),
+                    coordinate(original.latitude), coordinate(original.longitude),
+                ))));
             }
             record
         } else {
@@ -653,6 +659,8 @@ mod tests {
             "CREATE TRIGGER fault BEFORE INSERT ON project BEGIN SELECT RAISE(FAIL, 'relocation refused'); END;"
         );
         let mut params = publish_params();
+        params.latitude = Some(12.125);
+        params.longitude = Some(-87.25);
         let error = state
             .speleodb_publish(params.clone())
             .expect_err("relocation must fail");
@@ -691,7 +699,17 @@ mod tests {
                 .speleodb_publish(changed)
                 .expect_err("changed creation details");
             assert!(
-                error.message.contains("original project details"),
+                [
+                    "original project details",
+                    "Original",
+                    "US",
+                    "Synthetic",
+                    "PRIVATE",
+                    "12.125",
+                    "-87.25"
+                ]
+                .iter()
+                .all(|detail| error.message.contains(detail)),
                 "{field}: {error:?}"
             );
         }

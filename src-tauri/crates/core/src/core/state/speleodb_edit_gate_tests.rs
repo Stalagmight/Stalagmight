@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::speleodb_cache::LocalEditsPolicy;
 use super::speleodb_edit_gate::OpenProjectGate;
 use super::AppState;
 use crate::models::{Project, SpeleoLink};
@@ -218,7 +219,7 @@ fn a_reload_carries_an_edit_session_only_while_its_claim_is_bound() {
         // `true`: the caller asks to keep editing, as Take remote's reload did.
         assert!(
             state
-                .open_project_download(source, dest, expected, true)
+                .open_project_download(source, dest, expected, true, LocalEditsPolicy::Discard)
                 .expect("install")
                 .success,
             "{label}: the reload itself succeeds"
@@ -242,7 +243,7 @@ fn a_view_reload_never_keeps_the_gate_open() {
     let (source, dest, expected) = reload_of(&state, temp.path(), "Revision");
     assert!(
         state
-            .open_project_download(source, dest, expected, false)
+            .open_project_download(source, dest, expected, false, LocalEditsPolicy::Protect)
             .expect("install")
             .success
     );

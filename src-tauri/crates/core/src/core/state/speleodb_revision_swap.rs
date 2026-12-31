@@ -105,6 +105,7 @@ impl AppState {
             dest.to_path_buf(),
             (binding.generation, binding.snapshot),
             editing,
+            policy,
         )?;
         if result.success {
             Ok(())

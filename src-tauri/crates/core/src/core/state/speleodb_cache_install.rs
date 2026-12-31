@@ -78,6 +78,26 @@ pub(super) fn stage_download(
     Ok(staged)
 }
 
+/// Re-read the destination under the project guard. A live or disconnected
+/// session can still describe a clean file that has since been replaced.
+pub(super) fn guard_disk_copy(project_id: &str, dest: &Path) -> Result<(), SpeleoDbError> {
+    use super::speleodb_local_state::{read_cached_link, CachedLink};
+    Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?;
+    let refuse = |last_edit_at| SpeleoDbError::WouldDiscardLocalEdits {
+        project_id: project_id.into(),
+        local_path: dest.to_string_lossy().into_owned(),
+        last_edit_at,
+    };
+    match read_cached_link(dest) {
+        CachedLink::Unreadable => return Err(refuse(None)),
+        CachedLink::Linked(link) if link.has_unpushed_edits => {
+            return Err(refuse(link.last_edit_at));
+        }
+        CachedLink::Linked(_) | CachedLink::NotManaged => {}
+    }
+    Ok(())
+}
+
 impl AppState {
     pub(super) fn reserve_download_generation(&self) -> u64 {
         let _project = self
@@ -123,22 +143,7 @@ impl AppState {
             .is_some_and(|path| super::project_io::same_file(path, dest));
         let view = preserved_display_settings(dest);
         if policy == LocalEditsPolicy::Protect {
-            // The live handle can still describe a clean inode after an external
-            // replacement. Read the actual destination without relocking project.
-            use super::speleodb_local_state::{read_cached_link, CachedLink};
-            Database::check_not_newer_at(dest).map_err(SpeleoDbError::NewerSchema)?;
-            let refuse = |last_edit_at| SpeleoDbError::WouldDiscardLocalEdits {
-                project_id: project_id.into(),
-                local_path: dest.to_string_lossy().into_owned(),
-                last_edit_at,
-            };
-            match read_cached_link(dest) {
-                CachedLink::Unreadable => return Err(refuse(None)),
-                CachedLink::Linked(link) if link.has_unpushed_edits => {
-                    return Err(refuse(link.last_edit_at));
-                }
-                CachedLink::Linked(_) | CachedLink::NotManaged => {}
-            }
+            guard_disk_copy(project_id, dest)?;
         }
         // Windows needs the file handle closed before rename. Retain the in-memory
         // project and undo stack until rename succeeds, so failure needs no reload.

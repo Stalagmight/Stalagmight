@@ -240,7 +240,7 @@ fn workspace_prepared_reload_commits_validated_bytes_and_preserves_each_editing_
         );
         assert!(
             state
-                .open_project_download(source, dest.clone(), expected, editing)
+                .open_project_download(source, dest.clone(), expected, editing, LocalEditsPolicy::Discard)
                 .expect("install")
                 .success
         );
@@ -293,7 +293,7 @@ fn workspace_prepared_reload_rejects_newer_edits_and_invalid_files_without_repla
                 .name = "Newer edit".into();
         }
         let before = state.capture_project_snapshot().expect("before");
-        let result = state.open_project_download(source, dest.clone(), expected, true);
+        let result = state.open_project_download(source, dest.clone(), expected, true, LocalEditsPolicy::Discard);
         assert!(result.is_err() || result.is_ok_and(|result| !result.success));
         assert_eq!(state.capture_project_snapshot().expect("after"), before);
         assert_eq!(std::fs::read(&dest).expect("unchanged bytes"), bytes);

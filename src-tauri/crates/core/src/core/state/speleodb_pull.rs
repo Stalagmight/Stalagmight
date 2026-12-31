@@ -453,8 +453,21 @@ impl AppState {
                 dest.clone(),
                 (generation, bytes),
                 was_editing,
+                policy,
             )
-            .map_err(|e| SpeleoDbError::Io(e.message))?;
+            .map_err(|e| {
+                if let Some(local) = e.unpushed_local {
+                    SpeleoDbError::WouldDiscardLocalEdits {
+                        project_id: local.project_id,
+                        local_path: local.local_path,
+                        last_edit_at: local.last_edit_at,
+                    }
+                } else if let Some(newer) = e.newer_schema {
+                    SpeleoDbError::NewerSchema(newer)
+                } else {
+                    SpeleoDbError::Io(e.message)
+                }
+            })?;
         if !result.success {
             return Err(SpeleoDbError::Io(
                 result

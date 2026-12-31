@@ -510,18 +510,9 @@ fn stale_sidecars_never_reach_the_restored_files() {
     assert_eq!(label(&safety), "Current");
 }
 
-/// Make the rename onto `db` fail: its `-shm` is a folder, and the name it
-/// would be set aside under is a folder that is not empty.
+/// A directory where SQLite expects a sidecar blocks the install.
 fn block_the_rename_onto(db: &Path) {
-    let mut shm = db.file_name().unwrap().to_os_string();
-    shm.push("-shm");
-    let shm = db.with_file_name(shm);
-    std::fs::create_dir(&shm).unwrap();
-    let mut aside = shm.file_name().unwrap().to_os_string();
-    aside.push(".set-aside");
-    let aside = shm.with_file_name(aside);
-    std::fs::create_dir(&aside).unwrap();
-    std::fs::write(aside.join("keep"), b"in the way").unwrap();
+    std::fs::create_dir(super::speleodb_sidecars::sidecar_path(db, "-shm")).unwrap();
 }
 
 /// The safety copy comes first: when it cannot be written, the project is not

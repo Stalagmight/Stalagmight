@@ -11,6 +11,7 @@ import { noticeOlderVersionsDropFixes } from '../utils/gpsFixSaveNotice';
 
 /** Local-save completion belongs to the project and edits that issued it. */
 export function createSaveProjectAction(set: StoreApi<ProjectStore>['setState'], get: () => ProjectStore): ProjectStore['saveProject'] {
+  const historyNotices = new Set<string>();
   return async (path?: string, isAutosave?: boolean) => {
     // The Rust save path heals duplicate shot UUIDs / orphan section offsets /
     // non-finite geometry in memory before persisting, which mutates the backend
@@ -31,13 +32,14 @@ export function createSaveProjectAction(set: StoreApi<ProjectStore>['setState'],
     );
     if (!current()) return result;
     if (result.success) {
-      const dropped = result.warnings?.find((warning) => warning.code === 'UNDO_HISTORY_DROPPED');
-      if (dropped) {
-        useUIStore.getState().showToast(dropped.message, TOAST_KEYS.UNDO_HISTORY_DROPPED, 'warning');
+      const projectKey = issued.project?.created_at;
+      const dropped = result.warnings?.some((warning) => warning.code === 'UNDO_HISTORY_DROPPED');
+      if (dropped && (!isAutosave || (projectKey && !historyNotices.has(projectKey)))) {
+        if (projectKey) historyNotices.add(projectKey);
+        useUIStore.getState().showToast(i18n.t('saveNotices.undoHistoryDropped'), TOAST_KEYS.UNDO_HISTORY_DROPPED, 'warning');
       }
-      const tables = result.warnings?.find((warning) => warning.code === 'UNKNOWN_TABLES_DROPPED');
-      if (tables) {
-        useUIStore.getState().showToast(tables.message, TOAST_KEYS.UNKNOWN_TABLES_DROPPED, 'warning');
+      if (result.warnings?.some((warning) => warning.code === 'UNKNOWN_TABLES_DROPPED')) {
+        useUIStore.getState().showToast(i18n.t('saveNotices.unknownTablesDropped'), TOAST_KEYS.UNKNOWN_TABLES_DROPPED, 'warning');
       }
       // A detached copy was written; the OPEN project was not saved. Do not
       // re-point file_path and do not clear isDirty (see CommandResult).

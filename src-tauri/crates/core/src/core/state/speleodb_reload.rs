@@ -1,6 +1,7 @@
 //! Install an already parsed project while retaining the current tree on failure.
 use std::path::Path;
 
+use super::speleodb_cache::LocalEditsPolicy;
 use super::speleodb_sidecars::SetAsideSidecars;
 use super::AppState;
 use crate::models::Project;
@@ -15,6 +16,7 @@ impl AppState {
         dest: &Path,
         prepared: Database,
         current: Option<&Project>,
+        policy: LocalEditsPolicy,
     ) -> Result<Database, SpeleoDbError> {
         let io_error = |error: std::io::Error| SpeleoDbError::Io(error.to_string());
         let parent = dest.parent().unwrap_or_else(|| Path::new("."));
@@ -22,6 +24,15 @@ impl AppState {
         let had_file = dest.try_exists().map_err(io_error)?;
         if had_file {
             std::fs::copy(dest, backup.path()).map_err(io_error)?;
+        }
+        if policy == LocalEditsPolicy::Protect {
+            #[cfg(test)]
+            super::project_io::before_replace::run(dest);
+            let link = prepared
+                .load_speleo_link()
+                .map_err(|e| SpeleoDbError::Io(e.to_string()))?
+                .ok_or(SpeleoDbError::NoRemoteProject)?;
+            super::speleodb_cache_install::guard_disk_copy(&link.project_id, dest)?;
         }
         // Windows requires both SQLite handles closed before replacing their files.
         drop(prepared);

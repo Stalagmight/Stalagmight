@@ -1,3 +1,4 @@
+use super::speleodb_cache::LocalEditsPolicy;
 use super::AppState;
 use crate::core::undo::HistoryRestore;
 use crate::core::CommandResult;
@@ -40,8 +41,14 @@ impl AppState {
         dest: PathBuf,
         expected: (u64, Vec<u8>),
         editing: bool,
+        policy: LocalEditsPolicy,
     ) -> std::result::Result<CommandResult, crate::speleodb::SpeleoErrorDto> {
-        self.open_project_prepared_inner(dest, Some(expected), || Ok(()), Some((source, editing)))
+        self.open_project_prepared_inner(
+            dest,
+            Some(expected),
+            || Ok(()),
+            Some((source, editing, policy)),
+        )
     }
 
     #[expect(
@@ -53,14 +60,14 @@ impl AppState {
         path: PathBuf,
         expected: Option<(u64, Vec<u8>)>,
         before_commit: F,
-        download: Option<(PathBuf, bool)>,
+        download: Option<(PathBuf, bool, LocalEditsPolicy)>,
     ) -> std::result::Result<CommandResult, crate::speleodb::SpeleoErrorDto>
     where
         F: FnOnce() -> std::result::Result<(), crate::speleodb::SpeleoErrorDto>,
     {
         let source = download
             .as_ref()
-            .map_or(path.as_path(), |(source, _)| source.as_path());
+            .map_or(path.as_path(), |(source, _, _)| source.as_path());
         tracing::info!(
             path = ?path,
             purpose = "resume editing",
@@ -341,7 +348,7 @@ impl AppState {
                 ));
             }
         }
-        let db = if let Some((source, _)) = &download {
+        let db = if let Some((source, _, policy)) = &download {
             if self
                 .active_loading
                 .lock()
@@ -352,7 +359,7 @@ impl AppState {
                     crate::speleodb::SpeleoDbError::SessionMoved,
                 ));
             }
-            self.install_prepared_database(source, &path, db, proj_guard.as_ref())
+            self.install_prepared_database(source, &path, db, proj_guard.as_ref(), *policy)
                 .map_err(super::speleodb::local_dto)?
         } else {
             db
@@ -366,7 +373,7 @@ impl AppState {
         // lock released before it (Take remote) leaves the project read-only.
         let carry_from = download
             .as_ref()
-            .filter(|(_, editing)| *editing)
+            .filter(|(_, editing, _)| *editing)
             .and(expected.as_ref())
             .map(|(generation, _)| *generation);
         {

@@ -945,7 +945,7 @@ impl AppState {
         // would then prune live entries no uploaded revision could restore.
         if history_dropped && keep_undo {
             return Err(local_dto(SpeleoDbError::Io(
-                "The project was saved without complete undo history. Retry the save before uploading with Full undo history.".to_owned()
+                "The project was saved without complete undo history. Reopen the project or retry saving before uploading with Full undo history.".to_owned()
             )));
         }
         let snapshot_newest = snapshot_db

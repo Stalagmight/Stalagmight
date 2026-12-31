@@ -200,7 +200,13 @@ fn a_discarding_install_never_replays_a_stale_journal_on_any_path() {
                 let prepared = Database::open_existing(&staged).expect("prepared");
                 drop(
                     state
-                        .install_prepared_database(&staged, &dest, prepared, None)
+                        .install_prepared_database(
+                            &staged,
+                            &dest,
+                            prepared,
+                            None,
+                            LocalEditsPolicy::Discard,
+                        )
                         .expect("prepared install"),
                 );
             }
@@ -376,7 +382,7 @@ fn a_failed_install_puts_the_journal_back_beside_the_original() {
         std::fs::write(&staged, b"not a database").expect("break the staged file");
         let state = AppState::new().expect("state");
         assert!(state
-            .install_prepared_database(&staged, &dest, prepared, None)
+            .install_prepared_database(&staged, &dest, prepared, None, LocalEditsPolicy::Discard)
             .is_err());
         assert_eq!(
             (
@@ -414,6 +420,14 @@ fn hot_journal_detection_follows_the_journal_header() {
     armed.extend_from_slice(&[0u8; 504]);
     std::fs::write(&journal, &armed).expect("armed");
     assert!(has_hot_journal(&db), "armed journal");
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(&journal).expect("remove journal");
+        let target = dir.path().join("unrelated");
+        std::fs::write(&target, [0; 512]).expect("unarmed target");
+        std::os::unix::fs::symlink(&target, &journal).expect("journal link");
+        assert!(has_hot_journal(&db), "never trust a linked journal");
+    }
 }
 
 #[test]
@@ -431,14 +445,31 @@ fn set_aside_sidecars_round_trip_and_discard() {
     ];
 
     let set_aside = SetAsideSidecars::take(&db).expect("set aside");
-    assert!(
-        leftovers(&db)
-            .iter()
-            .all(|name| name.ends_with(".set-aside")),
-        "nothing is left under a name SQLite opens: {:?}",
-        leftovers(&db)
+    assert!(leftovers(&db).is_empty());
+    let parked = std::fs::read_dir(dir.path())
+        .expect("read directory")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| path.is_dir())
+        .expect("private directory");
+    assert!(parked
+        .file_name()
+        .expect("name")
+        .to_string_lossy()
+        .starts_with(".stalagmight-sidecars-"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(
+            parked.metadata().expect("metadata").permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    assert_eq!(
+        std::fs::read_dir(&parked).expect("parked sidecars").count(),
+        3
     );
     set_aside.restore();
+    assert!(!parked.exists());
     assert_eq!(leftovers(&db), all, "restore puts every sidecar back");
     for suffix in ["-journal", "-wal", "-shm"] {
         assert_eq!(
@@ -454,4 +485,31 @@ fn set_aside_sidecars_round_trip_and_discard() {
         b"main",
         "the database itself is untouched"
     );
+}
+
+#[test]
+fn parking_preserves_existing_neighbours_and_refuses_non_files() {
+    let dir = tempfile::tempdir().expect("temp");
+    let db = dir.path().join("project.stalx");
+    let old_name = sidecar_path(&db, "-wal.set-aside");
+    let wal = sidecar_path(&db, "-wal");
+    let shm = sidecar_path(&db, "-shm");
+    std::fs::write(&old_name, b"unrelated").expect("neighbour");
+    std::fs::write(&wal, b"old wal").expect("wal");
+    std::fs::create_dir(&shm).expect("obstruction");
+    assert!(SetAsideSidecars::take(&db).is_err());
+    assert!(shm.is_dir());
+    assert_eq!(std::fs::read(&wal).expect("restored"), b"old wal");
+    std::fs::remove_dir(&shm).expect("remove obstruction");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&old_name, &shm).expect("symlink");
+        assert!(SetAsideSidecars::take(&db).is_err());
+        assert_eq!(std::fs::read_link(&shm).expect("symlink intact"), old_name);
+        assert_eq!(std::fs::read(&wal).expect("restored"), b"old wal");
+        std::fs::remove_file(&shm).expect("remove link");
+    }
+    SetAsideSidecars::take(&db).expect("park").discard();
+    assert_eq!(std::fs::read(&old_name).expect("preserved"), b"unrelated");
+    assert_eq!(std::fs::read_dir(dir.path()).expect("directory").count(), 1);
 }

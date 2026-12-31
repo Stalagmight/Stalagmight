@@ -261,41 +261,11 @@ impl AppState {
         self.speleodb_local_project_states_in(cache_root().as_deref(), project_ids)
     }
 
-    /// What this machine holds for ONE project at ONE path - the single-file form
-    /// of [`Self::speleodb_local_project_states`], for the guard that stands in
-    /// front of a download-replace (`AppState::guard_local_edits`). Takes the
-    /// destination path explicitly because a replace already knows which file it
-    /// is about to overwrite, and that file need not be reachable through the cache
-    /// walk (nor the app dirs resolvable at all).
-    ///
-    /// Reads through the SAME `local_state_at` the listing uses - one reader, one
-    /// set of degradation rules - and applies the same live-link rule: the OPEN
-    /// project's in-memory link is consulted because the file on disk can be staler
-    /// than the session.
-    ///
-    /// That consultation is gated on the live link being FIRST-HAND knowledge of
-    /// `dest`: the right project id AND the very same file. The id alone is not
-    /// enough, because the same project can be open from outside the cache - Save-As
-    /// carries the `speleo_link` row forward - so id-only matching let one copy of
-    /// project P speak for a different copy of P, and it was wrong in both
-    /// directions at once:
-    ///
-    /// - a CLEAN live link waived the guard over an unreadable cache copy that a
-    ///   read-write open might have recovered, and the replace went ahead;
-    /// - a DIRTY live link blocked a perfectly clean cache copy, and did it while
-    ///   naming `dest` and the other file's edit time - so the refusal described
-    ///   work living in a file it did not name, and its "take the server copy and
-    ///   discard my local changes" route would have destroyed the clean copy while
-    ///   leaving the dirty edits untouched.
-    ///
-    /// When the live link does speak for this file the two are ORed rather than one
-    /// winning (both are un-pushed work on the same file, and the guard must never
-    /// under-report); `is_open`/`last_edit_at` then follow it, falling back to the
-    /// file's. When it does not, `dest`'s own state is the whole answer.
-    ///
-    /// Returns `None` when the file at `dest` exists but could not be read AND the
-    /// open project cannot vouch for it - the guard must refuse there rather than
-    /// read the silence as "clean" (see [`LocalRead`]).
+    /// Combine disk and session edits for the exact copy a download would replace.
+    /// Two files may share a project ID, so only the session at this path
+    /// can contribute pending edits. Either dirty bit vetoes replacement.
+    /// An unreadable destination returns `None` unless that session already
+    /// knows of pending work that blocks replacement.
     pub(super) fn local_copy_state(
         &self,
         project_id: &str,
@@ -315,9 +285,9 @@ impl AppState {
         let on_disk = match read {
             LocalRead::Known(state) => state,
             LocalRead::Unreadable => {
-                // Nothing readable and nothing entitled to stand in for it: genuinely
-                // unknown, so the guard fails closed.
-                let live = live?;
+                // Pending edits can veto a replacement. A clean session cannot
+                // establish what an unreadable file now at this path holds.
+                let live = live.filter(|link| link.has_unpushed_edits)?;
                 return Some(SpeleoLocalProjectState {
                     has_local_copy: true,
                     has_unpushed_edits: live.has_unpushed_edits,

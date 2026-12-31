@@ -117,21 +117,29 @@ impl AppState {
         session.edit_gate_open(&open, self.speleodb_session_generation())
     }
 
-    /// Pending edits still belong to this session's project if its file
-    /// disappears or another writer removes or replaces its link.
-    pub(super) fn unmatched_bound_link(&self, current: Option<&SpeleoLink>) -> Option<SpeleoLink> {
+    pub(super) fn bound_link(&self) -> Option<SpeleoLink> {
         self.bound_speleo_link
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .filter(|bound| {
-                current.is_none_or(|link| {
-                    link.project_id != bound.project_id
-                        || link.base_commit_sha != bound.base_commit_sha
-                        || normalize_endpoint(&link.endpoint) != normalize_endpoint(&bound.endpoint)
-                })
-            })
-            .cloned()
+            .clone()
+    }
+
+    /// Reconnecting cannot establish or remove a link. Only an explicit
+    /// transition can change the project or revision the session owns.
+    pub(super) fn bound_link_matches(&self, current: Option<&SpeleoLink>) -> bool {
+        let bound = self
+            .bound_speleo_link
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match (bound.as_ref(), current) {
+            (None, None) => true,
+            (Some(bound), Some(link)) => {
+                (&link.project_id, &link.base_commit_sha)
+                    == (&bound.project_id, &bound.base_commit_sha)
+                    && normalize_endpoint(&link.endpoint) == normalize_endpoint(&bound.endpoint)
+            }
+            _ => false,
+        }
     }
 
     /// What is open now, as the gate sees it.

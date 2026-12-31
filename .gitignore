@@ -37,6 +37,7 @@ src-tauri/target/
 .stalagmight-*.tmp
 .speleodb-*.tmp
 .stalagmight-probe-*
+.stalagmight-sidecars-*
 *.stalx-*.set-aside
 *.tml
 *.tmlu

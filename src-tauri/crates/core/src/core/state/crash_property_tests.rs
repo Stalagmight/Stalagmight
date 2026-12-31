@@ -218,9 +218,14 @@ struct Reference {
     new_view: Loaded,
 }
 
-/// Older builds can leave a recovery candidate beside the project.
-fn temp_path_of(save_path: &Path) -> PathBuf {
-    save_path.with_extension("stalx.tmp")
+/// Use a deterministic sibling with the same shape as the private staging file.
+fn temp_path_of(save_path: &Path, shape: &Shape) -> PathBuf {
+    match shape {
+        Shape::LegacyStagedTemp | Shape::RenamedWithOrphanedJournal => {
+            save_path.with_extension("stalx.tmp")
+        }
+        _ => save_path.with_file_name(".stalagmight-crash0.tmp"),
+    }
 }
 
 /// SQLite's rollback journal for `db`: the database's own file name with
@@ -355,6 +360,8 @@ enum Shape {
     /// The destination, plus the complete temp, waiting for a rename that never
     /// came.
     StagedTemp,
+    /// A complete recovery candidate at the legacy project-specific path.
+    LegacyStagedTemp,
     /// The new destination, alone.
     Renamed,
     /// The new destination and a rollback journal at the legacy temp name.
@@ -406,6 +413,12 @@ fn crashes(reference: &Reference) -> Vec<Crash> {
         id: "temp-complete-but-not-renamed".to_string(),
         after: "the staged database was closed and synced, and before the rename",
         shape: Shape::StagedTemp,
+        expect: Expect::Old,
+    });
+    out.push(Crash {
+        id: "legacy-temp-complete-but-not-renamed".to_string(),
+        after: "a complete save staged beside the project under its legacy name",
+        shape: Shape::LegacyStagedTemp,
         expect: Expect::Old,
     });
     out.push(Crash {
@@ -467,7 +480,7 @@ fn mid_transaction(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 /// Materialize one crash state in `dir` and return the destination path.
 fn stage(dir: &Path, reference: &Reference, shape: &Shape) -> Option<PathBuf> {
     let destination = dir.join("cave.stalx");
-    let temp = temp_path_of(&destination);
+    let temp = temp_path_of(&destination, shape);
     match shape {
         Shape::Untouched => std::fs::write(&destination, &reference.old).ok()?,
         Shape::TornTemp { bytes } => {
@@ -480,7 +493,7 @@ fn stage(dir: &Path, reference: &Reference, shape: &Shape) -> Option<PathBuf> {
             std::fs::write(&temp, interrupted).ok()?;
             std::fs::write(journal_path_of(&temp), journal).ok()?;
         }
-        Shape::StagedTemp => {
+        Shape::StagedTemp | Shape::LegacyStagedTemp => {
             std::fs::write(&destination, &reference.old).ok()?;
             std::fs::write(&temp, &reference.new).ok()?;
         }
@@ -558,13 +571,14 @@ fn probe_copy_of(dir: &Path, temp: &Path) -> Option<PathBuf> {
     Some(copy)
 }
 
-/// Every private staging file left in the project directory.
-fn stray_temps(dir: &Path) -> Vec<String> {
+/// Find new staging files without counting the injected crash artifacts.
+fn stray_temps(dir: &Path, injected: &[&Path]) -> Vec<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut out: Vec<String> = entries
         .filter_map(Result::ok)
+        .filter(|entry| !injected.contains(&entry.path().as_path()))
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
         .filter(|name| name.starts_with(".stalagmight-"))
         .collect();
@@ -577,7 +591,7 @@ fn inspect(seed: u32, dir: &Path, reference: &Reference, crash: &Crash) -> Outco
     let Some(destination) = stage(dir, reference, &crash.shape) else {
         return Outcome::skipped();
     };
-    let temp = temp_path_of(&destination);
+    let temp = temp_path_of(&destination, &crash.shape);
     let temp_was_staged = temp.exists();
     let mut problems = Vec::new();
     let mut notes = BTreeMap::new();
@@ -747,7 +761,7 @@ fn inspect(seed: u32, dir: &Path, reference: &Reference, crash: &Crash) -> Outco
                 "the recovery save changed an unrelated temp file or journal",
             ));
         }
-        let strays = stray_temps(dir);
+        let strays = stray_temps(dir, &[&temp, &staged_journal]);
         if !strays.is_empty() {
             problems.push(label(&format!(
                 "the recovery save left a staging file behind: {strays:?}"
@@ -838,14 +852,9 @@ const GATE_SEEDS: &[u32] = &[1, 2, 3];
 /// Commands before the first save, and again before the second.
 const GATE_MOVES: usize = 12;
 const GATE_EXTRA: usize = 6;
-/// The floor on states per seed. Six are fixed (untouched, the mid-transaction
-/// temp, the complete temp, the two post-rename states and the mid-transaction
-/// destination) and the truncation sweep adds up to six more, so a healthy seed
-/// builds twelve. The floor is eleven rather than twelve so that a reference
-/// file small enough to collapse two truncation points is a smaller sweep rather
-/// than a red gate - anything below it means the reference pair is not being
-/// built, which is the vacuous pass this guards against.
-const STATES_PER_SEED: usize = 11;
+/// Seven fixed states and six truncation points, allowing one duplicate
+/// truncation point on a small reference file.
+const STATES_PER_SEED: usize = 12;
 
 /// THE CRASH-TIMING GATE. Not `#[ignore]`d.
 #[test]
@@ -882,6 +891,22 @@ fn crash_properties_gate() {
     );
 }
 
+#[test]
+fn the_stray_check_ignores_only_injected_artifacts() {
+    let _config = isolated_config();
+    let dir = TempDir::new().expect("temp dir");
+    let injected = temp_path_of(&dir.path().join("cave.stalx"), &Shape::TempMidTransaction);
+    let journal = journal_path_of(&injected);
+    let stray = dir.path().join(".stalagmight-crash1.tmp");
+    for path in [&injected, &journal, &stray] {
+        std::fs::write(path, []).expect("artifact");
+    }
+    assert_eq!(
+        stray_temps(dir.path(), &[&injected, &journal]),
+        [".stalagmight-crash1.tmp"]
+    );
+}
+
 /// A directory at the legacy temp name cannot obstruct a private save.
 #[test]
 fn the_pipeline_leaves_the_legacy_temp_name_alone() {
@@ -891,15 +916,16 @@ fn the_pipeline_leaves_the_legacy_temp_name_alone() {
     };
     let temp = TempDir::new().expect("no temp dir");
     let destination = temp.path().join("cave.stalx");
-    std::fs::create_dir_all(temp_path_of(&destination)).expect("could not squat the temp path");
+    std::fs::create_dir_all(destination.with_extension("stalx.tmp"))
+        .expect("could not squat the temp path");
 
     let saved = state.save_project(Some(destination.clone()));
     assert!(saved.success, "{:?}", saved.error);
-    assert!(temp_path_of(&destination).is_dir());
+    assert!(destination.with_extension("stalx.tmp").is_dir());
     assert!(
-        stray_temps(temp.path()).is_empty(),
+        stray_temps(temp.path(), &[]).is_empty(),
         "a successful save left a staging file behind: {:?}",
-        stray_temps(temp.path())
+        stray_temps(temp.path(), &[])
     );
 }
 

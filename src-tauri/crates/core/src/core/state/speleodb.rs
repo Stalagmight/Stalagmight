@@ -1288,16 +1288,17 @@ impl AppState {
             Some(db) => db
                 .load_speleo_link()
                 .map_err(|e| SpeleoDbError::Io(e.to_string())),
-            None => Ok(self.unmatched_bound_link(None)),
+            None => Ok(self.bound_link()),
         };
         let Some(edited_at) = self.disconnected_edit_at() else {
             return current?.ok_or(SpeleoDbError::NoRemoteProject);
         };
-        let mut link =
-            match self.unmatched_bound_link(current.as_ref().ok().and_then(Option::as_ref)) {
-                Some(bound) => bound,
-                None => current?.ok_or(SpeleoDbError::NoRemoteProject)?,
-            };
+        let mut link = if self.bound_link_matches(current.as_ref().ok().and_then(Option::as_ref)) {
+            current?
+        } else {
+            self.bound_link()
+        }
+        .ok_or(SpeleoDbError::NoRemoteProject)?;
         super::speleodb_session::apply_pending_edit(&mut link, &edited_at);
         Ok(link)
     }
@@ -1340,7 +1341,7 @@ impl AppState {
             if let Some(db) = db_guard.as_ref() {
                 db.save_speleo_link(None)
                     .map_err(|e| local_dto(SpeleoDbError::Io(e.to_string())))?;
-            } else if self.unmatched_bound_link(None).is_none() {
+            } else if self.bound_link_matches(None) {
                 return Err(local_dto(SpeleoDbError::NoRemoteProject));
             }
         }
@@ -1639,7 +1640,7 @@ impl AppState {
             .load_speleo_link()
             .map_err(|e| SpeleoDbError::Io(e.to_string()))?
             .ok_or(SpeleoDbError::NoRemoteProject)?;
-        if self.unmatched_bound_link(Some(&link)).is_some() {
+        if !self.bound_link_matches(Some(&link)) {
             return Err(SpeleoDbError::SessionMoved);
         }
         f(&mut link);
@@ -2591,16 +2592,11 @@ mod tests {
         );
     }
 
-    /// Make the install's sidecar step fail: an inert `-shm` beside `dest`, and a
-    /// non-empty directory where it would be parked, so moving it aside cannot succeed.
-    /// That step runs after the open project's database handle has been dropped and
-    /// before the rename, which is exactly the window the tests below need to observe.
+    /// Fail between closing the live handle and renaming the new project.
     fn block_the_sidecar_move(dest: &Path) {
         let shm = std::path::PathBuf::from(format!("{}-shm", dest.display()));
         std::fs::write(&shm, b"").expect("inert shm sidecar");
-        let parked = std::path::PathBuf::from(format!("{}-shm.set-aside", dest.display()));
-        std::fs::create_dir(&parked).expect("obstacle where the sidecar would be parked");
-        std::fs::write(parked.join("keep"), b"x").expect("non-empty obstacle");
+        crate::core::state::speleodb_sidecars::FAIL_NEXT_MOVE.set(true);
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { useProjectStore } from '../store/projectStore';
 import { useSpeleoStore } from '../store/speleoStore';
 import { useUIStore } from '../store/uiStore';
@@ -49,7 +50,11 @@ async function publishAndReopen(
     if (!current()) return 'stale';
     created = true;
     if (published.unknown_tables_warning) {
-      useUIStore.getState().showToast(published.unknown_tables_warning, TOAST_KEYS.UNKNOWN_TABLES_DROPPED, 'warning');
+      useUIStore.getState().showToast(
+        i18n.t('saveNotices.publishedWithoutUnknownTables'),
+        TOAST_KEYS.UNKNOWN_TABLES_DROPPED,
+        'warning',
+      );
     }
     notes.undoHistoryOmitted = published.undo_history_omitted === true;
     // Creation is irreversible. Converge on the linked cache immediately, even
