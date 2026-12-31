@@ -149,6 +149,7 @@ export * from './ipc/SkippedClosure';
 export * from './ipc/FarGpsFix';
 export * from './ipc/AdjustmentFailureReport';
 export * from './ipc/AdjustmentReport';
+export * from './ipc/SurfaceEstimate';
 export * from './ipc/FrozenShotRef';
 export * from './ipc/ProjectState';
 export * from './ipc/MatchDirection';

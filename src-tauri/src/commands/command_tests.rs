@@ -6741,6 +6741,27 @@ fn test_get_adjustment_report_command() {
 }
 
 #[test]
+fn test_get_surface_estimate_command() {
+    let ask = |app: &tauri::App<MockRuntime>, station| {
+        tauri::async_runtime::block_on(project::get_surface_estimate(app.handle().clone(), station))
+            .unwrap()
+    };
+    let (mut project, _, _) = project_with_closure_across_one_shot();
+    let (x, _y) = add_two_datum_closure(&mut project);
+    let app = app_with_state();
+    state(&app).inner().set_project_for_tests(project);
+
+    // The two datums a closure ties together fail their solve.
+    let failed = ask(&app, StationRef::new(x, 0)).unwrap();
+    assert_eq!(
+        serde_json::to_value(failed).unwrap(),
+        serde_json::json!({ "kind": "not_solved" })
+    );
+    assert!(ask(&app, StationRef::new(9999, 0)).is_none());
+    assert!(ask(&app_with_state(), StationRef::new(0, 0)).is_none());
+}
+
+#[test]
 fn test_get_project_warnings_detects_invalid_azimuth() {
     let app = app_with_state();
     create_project(&app);

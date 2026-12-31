@@ -1,6 +1,10 @@
 //! The surface estimate's radius against hand-computed surveys, and its random
 //! part against the spread the solve really shows under random shot errors.
-#![expect(clippy::unwrap_used, reason = "a failed setup must panic")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::panic,
+    reason = "a failed setup must panic"
+)]
 
 use super::*;
 use crate::survey::test_helpers::{add, at, flat, gps, project};

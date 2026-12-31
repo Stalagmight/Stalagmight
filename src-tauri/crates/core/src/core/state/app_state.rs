@@ -9,7 +9,7 @@ use crate::config::{ClosureAdjustmentConfig, Config, GasConfig};
 use crate::models::survey::{AdjustedPositions, DerivedImpact, Project, RawPositions};
 use crate::models::{
     AdjustmentReport, AlongLineResult, Cylinder, DistanceField, Diver, FrozenShotRef,
-    GasReachField, PlanSegment, RulerEndpoint, Station, StationRef,
+    GasReachField, PlanSegment, RulerEndpoint, Station, StationRef, SurfaceEstimate,
 };
 use crate::tile_stats::TileFetchStats;
 use crate::tilemap_cache::TilemapCache;
@@ -1025,6 +1025,17 @@ impl AppState {
         self.with_adjusted_positions(|project, raw, adjusted| {
             project.adjustment_report_from(raw, Some(adjusted))
         })
+    }
+
+    /// The estimated surface position of the station at `slot`, from the
+    /// Computed View. `None` when no project is open or the slot is gone.
+    pub fn get_surface_estimate(&self, slot: StationRef) -> Option<SurfaceEstimate> {
+        let config = self.get_config().closure_adjustment;
+        // As much work as the solve itself, so not under the project lock.
+        let (project, raw, adjusted) = self.with_adjusted_positions(|project, raw, adjusted| {
+            (project.clone(), raw.clone(), adjusted.clone())
+        })?;
+        project.surface_estimate(&raw, &adjusted, &config, project.station_at(slot)?)
     }
 
     /// Per-slot along-cave distance from `from` (or from the entrances when

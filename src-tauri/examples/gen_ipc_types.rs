@@ -71,9 +71,9 @@ use stalagmight_lib::models::{
     ProjectMetadata, ProjectStats, ProjectWarning, RangeDeleteKind, RouteLeg, RouteProfilePoint,
     RulerEndpoint, Section, Shot, ShotData, ShotKind, ShotUpdates, SkippedClosure, SpeleoLink,
     SplitAt, SplitLineOptions, SplitPreview, SplitSide, Station, StationDepthChange,
-    StationMergeWire, StationMove, StationPair, StationRef, StationRun, SurveyCredit,
-    SurveyDirection, TankMaterial, Team, TornTie, TornTieKind, TornTieReason, UnrecognisedShotKind,
-    ZeroDatumPreview, ZeroDatumWire,
+    StationMergeWire, StationMove, StationPair, StationRef, StationRun, SurfaceEstimate,
+    SurveyCredit, SurveyDirection, TankMaterial, Team, TornTie, TornTieKind, TornTieReason,
+    UnrecognisedShotKind, ZeroDatumPreview, ZeroDatumWire,
 };
 use stalagmight_lib::models::{
     ArchivedStationWire, ClosureArchive, ClosureEndWire, ClosureKeepPreview, IdentityNotice,
@@ -382,6 +382,7 @@ fn main() {
     export::<FarGpsFix>(&out_dir);
     export::<AdjustmentFailureReport>(&out_dir);
     export::<AdjustmentReport>(&out_dir);
+    export::<SurfaceEstimate>(&out_dir);
     export::<FrozenShotRef>(&out_dir);
     export_wire::<ProjectStateWire>(&out_dir, "ProjectState");
 
@@ -754,6 +755,7 @@ fn main() {
         "FarGpsFix",
         "AdjustmentFailureReport",
         "AdjustmentReport",
+        "SurfaceEstimate",
         "FrozenShotRef",
         "ProjectState",
         "MatchDirection",

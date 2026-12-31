@@ -74,7 +74,7 @@ impl PositionError {
             }
         };
         let (a, b, c) = (entry(0, 0), entry(0, 1), entry(1, 1));
-        let largest = (a + c) / 2.0 + ((a - c) / 2.0).hypot(b);
+        let largest = f64::midpoint(a, c) + ((a - c) / 2.0).hypot(b);
         R95_SIGMAS * largest.sqrt()
     }
 

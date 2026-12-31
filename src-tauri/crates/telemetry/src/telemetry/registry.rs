@@ -551,6 +551,8 @@ pub const EVENT_NAMES: &[&str] = &[
     // What the closure-adjusted view left out: closures skipped because they
     // span one shot, and components shown measured because the solve failed (#737).
     "command.get_adjustment_report",
+    // A station's estimated surface position, for the Details panel.
+    "command.get_surface_estimate",
     // Per-station along-cave distance query backing the distance-gradient overlay.
     "command.get_station_distances_from",
     // Data-table spreadsheet editing: persisted view config + raw-table browsing
@@ -1298,7 +1300,9 @@ mod tests {
         //       delete dialog draws: the per-dialog set for split-line = 773.
         //   + 1 where the running copy is, for the banner that says it is not
         //       installed: command.get_run_location = 774.
-        assert_eq!(EVENT_NAMES.len(), 774);
+        //   + 1 a station's estimated surface position:
+        //       command.get_surface_estimate = 775.
+        assert_eq!(EVENT_NAMES.len(), 775);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there
