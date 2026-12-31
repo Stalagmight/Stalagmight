@@ -92,7 +92,7 @@ fn guard_quit<R: Runtime>(app: &AppHandle<R>, menu: &Menu<R>) -> tauri::Result<(
 /// window, which ends the app. The window is raised first so a guard's prompt
 /// is not asked in a minimized window. With no window there is nothing left to
 /// guard, and `exit` still runs the exit hook.
-fn quit<R: Runtime>(app: &AppHandle<R>) {
+pub(crate) fn quit<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window("main") else {
         app.exit(0);
         return;

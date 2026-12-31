@@ -928,9 +928,12 @@ running, so a slow connection does not lose work (lock#6, frontend#4). Menu Quit
 Ctrl+Q, the window X, an OS window close and restart-to-update all request a
 window close, and the close listener's first gate (`utils/quitAfterWork`) runs
 before any question. On macOS the app menu's Quit and Cmd+Q request a window
-close too (`app_menu.rs`). The Dock's Quit and logging out do not: macOS ends the
-app without a close request or an `ExitRequested`, so neither the close listener
-nor the backend exit hook below runs (#640). For the routes that request a close:
+close too (`app_menu.rs`). So do the Dock's Quit, logging out, shutting down and an
+AppleScript `quit` (`quit_guard.rs`): the app cancels macOS's terminate request
+and requests a window close instead, so a logout or shutdown is always cancelled (even
+with nothing to ask) and the user starts it again once the app has quit. A terminate request that
+arrives after the exit hook has let the exit through is not cancelled (#640). For
+the routes that request a close:
 
 - With nothing in flight the quit goes on as before.
 - With an exclusive SpeleoDB call (a project close and the sign-out's discard of a

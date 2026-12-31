@@ -224,6 +224,9 @@ serialport = { version = "4.10.1", default-features = false }
 # For the macOS system calls std has no API for (the `sys` modules).
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+# The Objective-C runtime, for the app delegate's quit guard (`quit_guard`).
+# Already in the tree through tao and wry; same version.
+objc2 = "0.6"
 
 # Minimally-patched wry carrying two small fixes upstream 0.53.5 lacks:
 # 1. Linux WebKit memory pressure: installs `WebKitMemoryPressureSettings` (from

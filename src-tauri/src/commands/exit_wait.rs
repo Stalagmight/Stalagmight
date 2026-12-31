@@ -18,9 +18,10 @@
 //!    exit arrives anyway (the window destroyed without the listener, or
 //!    `app.exit` with no window left): with one in flight and no forced quit
 //!    armed, it PREVENTS the exit, waits for it off the main thread, runs the
-//!    bounded release, and then exits. A macOS `terminate:` from outside the
-//!    app menu (the Dock's Quit, logging out) reaches neither gate: Tauri
-//!    raises only `RunEvent::Exit` for it, which cannot be prevented.
+//!    bounded release, and then exits. On macOS a quit from outside the app
+//!    (the Dock's Quit, logging out) is turned into a window close first
+//!    (`quit_guard`), and an exit this hook lets through tells it so, so a
+//!    logout arriving after that is not cancelled.
 //!
 //! Only the transfers the frontend gate itself waits on hold the exit: exactly
 //! the IPC commands it counts as `exclusive` (`src/utils/speleoNetworkCommands.ts`),
@@ -214,7 +215,12 @@ pub fn on_exit_requested(app: &AppHandle, code: Option<i32>, api: &tauri::ExitRe
         return;
     };
     let wait = app.state::<ExitWait>();
-    match wait.step(code) {
+    let step = wait.step(code);
+    #[cfg(target_os = "macos")]
+    if matches!(step, ExitStep::Proceed | ExitStep::ReleaseAndExit) {
+        crate::quit_guard::approve_exit();
+    }
+    match step {
         ExitStep::Proceed => {}
         ExitStep::ReleaseAndExit => {
             state.flush_display_settings_best_effort_bounded(crate::EXIT_LOCK_RELEASE_TIMEOUT);
