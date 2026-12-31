@@ -25,6 +25,7 @@ import { TOAST_KEYS } from '../../utils/toastKeys';
 import { useDataWorkspaceStore } from '../DataWorkspace/store';
 import { shotRowKey } from '../DataWorkspace/model/rows';
 import { useLineCreditDraft } from './useLineCreditDraft';
+import { MAX_PEOPLE_PER_CREDIT } from '../../utils/creditEdit';
 import { isLineNameRefusal, lineNameProblem, lineNameProblemMessage } from '../../utils/nameValidation';
 
 export default function EditLineDialog() {
@@ -376,11 +377,12 @@ export default function EditLineDialog() {
   const handleSave = async () => {
     if (lineId === undefined || nameError !== null) return;
 
+    // Blurring a name still being typed can put a shot over the limit.
+    const { edit: creditEdit, overLimit } = credit.takeEdit();
+    if (overLimit) return;
+
     setIsLoading(true);
     setError(null);
-
-    // Taken before anything awaits: it commits a name still being typed.
-    const creditEdit = credit.takeEdit();
     try {
       // Line metadata and the credit of every saved shot are ONE undo step:
       // a metadata update is only sent when something in it changed (an
@@ -498,7 +500,7 @@ export default function EditLineDialog() {
   // Track if form has been modified
   const isDirty = line
     ? isEditLineDirty(
-        { name, creditChanged: credit.changed || credit.hasPendingText, color, direction, quality, shots },
+        { name, creditChanged: credit.changed || credit.overLimit || credit.hasPendingText, color, direction, quality, shots },
         line,
       )
     : false;
@@ -531,6 +533,14 @@ export default function EditLineDialog() {
       data-testid="edit-line-dialog"
     >
       <div className={`space-y-4 ${expanded ? 'flex h-full flex-col' : ''}`}>
+        {credit.overLimit && (
+          <div role="alert" className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm">
+            {t('editSection.creditLimit', { max: MAX_PEOPLE_PER_CREDIT })}
+            <button type="button" className="ml-2 underline" onClick={credit.reset} data-testid="edit-line-reset-credit">
+              {t('editSection.resetCredit')}
+            </button>
+          </div>
+        )}
         {error && (
           <div className="p-3 bg-error-10 border border-error-20 rounded text-error text-sm">
             {error}
@@ -654,7 +664,7 @@ export default function EditLineDialog() {
             variant="primary"
             onClick={handleSave}
             disabled={
-              isLoading || editingBlocked || pendingMidDelete !== null || incompleteRows.length > 0 || nameError !== null
+              isLoading || editingBlocked || pendingMidDelete !== null || incompleteRows.length > 0 || nameError !== null || credit.overLimit
             }
             title={nameError ?? undefined}
             data-testid="edit-line-save"

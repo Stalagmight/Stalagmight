@@ -19,10 +19,14 @@ export const GRID_SPACING_OPTIONS = [1, 5, 10, 25, 50, 100] as const;
 const MAX_LINES_PER_AXIS = 10_000;
 
 function* gridPositions(min: number, max: number, spacing: number): Generator<number> {
-  let position = min;
+  // Keep the grid anchored at zero as the survey grows beyond the line cap.
+  const stride = Math.max(1, Math.ceil((max - min) / (spacing * MAX_LINES_PER_AXIS)));
+  const effectiveSpacing = spacing * stride;
+  const first = stride === 1 ? min : Math.ceil(min / effectiveSpacing) * effectiveSpacing;
+  let position = first;
   for (let i = 0; i < MAX_LINES_PER_AXIS && position <= max; i++) {
     yield position;
-    const next = position + spacing;
+    const next = first + (i + 1) * effectiveSpacing;
     if (!(next > position)) break;
     position = next;
   }

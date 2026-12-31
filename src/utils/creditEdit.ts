@@ -20,7 +20,7 @@ const encoder = new TextEncoder();
 const personBuffer = new Uint8Array(MAX_PERSON_TEXT_BYTES);
 const MAX_PEOPLE_PER_ROLE = 200;
 const MAX_PIECES_PER_ROLE = MAX_PEOPLE_PER_ROLE * 16;
-const MAX_PEOPLE_PER_CREDIT = 512;
+export const MAX_PEOPLE_PER_CREDIT = 512;
 
 /** People added to / removed from every shot, per role, and the date to set (`undefined` = untouched). */
 export interface PendingCredit {
@@ -210,16 +210,16 @@ export function aggregateCredits(credits: readonly SurveyCredit[]): CreditAggreg
 export function previewCreditEdit(
   credits: readonly (SurveyCredit | undefined)[],
   edit: CreditEdit,
-): { aggregate: CreditAggregate; changed: boolean } {
+): { aggregate: CreditAggregate; changed: boolean; overLimit: boolean } {
   const base = credits.map((c) => c ?? EMPTY_CREDIT);
-  if (isEditEmpty(edit)) return { aggregate: aggregateCredits(base), changed: false };
+  if (isEditEmpty(edit)) return { aggregate: aggregateCredits(base), changed: false, overLimit: false };
   let changed = false;
   const after: SurveyCredit[] = [];
   for (const credit of base) {
     const next = tryCreditEdit(credit, edit);
-    if (!next) return { aggregate: aggregateCredits(base), changed: false };
+    if (!next) return { aggregate: aggregateCredits(base), changed: false, overLimit: true };
     if (!changed && creditsDiffer(next, credit)) changed = true;
     after.push(next);
   }
-  return { aggregate: aggregateCredits(after), changed };
+  return { aggregate: aggregateCredits(after), changed, overLimit: false };
 }

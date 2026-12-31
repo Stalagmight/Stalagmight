@@ -73,7 +73,11 @@ describe('applyCreditEdit (CreditEdit::apply)', () => {
     expect(previewCreditEdit([smaller, full], edit)).toEqual({
       aggregate: aggregateCredits([smaller, full]),
       changed: false,
+      overLimit: true,
     });
+    const withDate = { ...edit, set_date: '2026-03-02' };
+    expect(previewCreditEdit([full], withDate).overLimit).toBe(true);
+    expect(previewCreditEdit([smaller], withDate)).toMatchObject({ changed: true, overLimit: false });
   });
 
   it('sets, clears or keeps the date', () => {

@@ -28,6 +28,7 @@ import { BOTTOM_SURVEY_LAYERS, SATELLITE_BOTTOM_CANDIDATES } from '../mapUtils';
 import { useUIStore } from '../../../store/uiStore';
 import { useProjectStore } from '../../../store/projectStore';
 import type { Station } from '../../../types/project';
+import { mapCoordsToMeters } from '../../../utils/coordinates';
 
 function makeStation(station_index: number, x: number, y: number): Station {
   return {
@@ -104,6 +105,25 @@ describe('GridOverlay spacing and bounds', () => {
 
   it('stops when the spacing cannot advance either coordinate', () => {
     expect(gridLines(1, [makeStation(0, 1e20, 1e20)])).toHaveLength(2);
+  });
+
+  it('uniformly thins a 1 m grid across both axes of a 10 km survey', () => {
+    const lines = gridLines(1, [makeStation(0, 0, 0), makeStation(1, 10_000, 10_000)]);
+    const positions: number[][] = [[], []];
+    for (const { geometry } of lines) {
+      if (geometry.type !== 'LineString') throw new Error('Expected a grid line');
+      const [a, b] = geometry.coordinates;
+      const { x, y } = mapCoordsToMeters(a![0]!, a![1]!);
+      if (a![0] === b![0]) positions[0]!.push(x);
+      else positions[1]!.push(y);
+    }
+    for (const axis of positions) {
+      expect(axis.length).toBeLessThanOrEqual(10_000);
+      expect(axis[0]).toBeLessThanOrEqual(0);
+      expect(axis[axis.length - 1]).toBeGreaterThanOrEqual(10_000);
+      expect(axis.every((p, i) => Math.abs(p - (axis[0]! + 3 * i)) < 1e-8)).toBe(true);
+      expect(axis).toContain(0);
+    }
   });
 
   it('bounds the number of grid lines even for a very wide survey', () => {

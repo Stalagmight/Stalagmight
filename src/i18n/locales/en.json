@@ -4073,6 +4073,8 @@
     "reverseSection": "Reverse Line",
     "saving": "Saving...",
     "save": "Save",
+    "creditLimit": "Each shot can credit at most {{max}} surveyors and explorers combined. Remove a person or reset the pending credit and date edits.",
+    "resetCredit": "Reset credit and date edits",
     "incompleteRow_one": "Row {{rows}} has a value missing or to fix.",
     "incompleteRow_other": "Rows {{rows}} have values missing or to fix.",
     "editingDisabled": "Editing is disabled in the current view",

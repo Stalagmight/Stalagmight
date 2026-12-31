@@ -194,6 +194,45 @@ describe('Edit Line survey credit', () => {
     expect(editShotCredit).not.toHaveBeenCalled();
   });
 
+  it('blocks metadata and date changes when a typed explorer exceeds the shot limit', async () => {
+    seed([]);
+    const project = useProjectStore.getState().project!;
+    const surveyors = Array.from({ length: 512 }, (_, i) => ({ name: `Diver ${i}` }));
+    const full = shot(101, { surveyors, explorers: [], date: '2026-03-01' });
+    const executeBatch = vi.fn(async () => ok);
+    useProjectStore.setState({
+      project: { ...project, lines: [{ ...project.lines[0]!, shots: [full] }] },
+      executeBatch,
+    });
+    render(<EditLineDialog />);
+    fireEvent.change(tid('line-name-input'), { target: { value: 'Renamed' } });
+    fireEvent.change(tid('line-date-input'), { target: { value: '2026-03-02' } });
+    fireEvent.keyDown(tid('line-date-input'), { key: 'Enter' });
+    tid('line-explorers-input').focus();
+    typePerson('explorers', 'Explorer', false);
+    await act(async () => {
+      fireEvent.click(tid('edit-line-save'));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('512 surveyors and explorers combined');
+    expect(tid('edit-line-save')).toBeDisabled();
+    expect(executeBatch).not.toHaveBeenCalled();
+    expect(updateLine).not.toHaveBeenCalled();
+    expect(editShotCredit).not.toHaveBeenCalled();
+    expect(useUIStore.getState().closeDialog).not.toHaveBeenCalled();
+
+    fireEvent.click(tid('line-surveyors-pill-0-remove'));
+    expect(tid('edit-line-save')).toBeEnabled();
+    expect(tid('line-date-input')).toHaveValue('2026-03-02');
+    expect(tid('line-explorers-pill-0-label')).toHaveTextContent('Explorer');
+
+    typePerson('explorers', 'Another explorer');
+    fireEvent.click(tid('edit-line-reset-credit'));
+    expect(tid('edit-line-save')).toBeEnabled();
+    expect(tid('line-date-input')).toHaveValue('2026-03-01');
+    expect(tid('line-name-input')).toHaveValue('Renamed');
+    expect(qid('line-explorers-pill-0-label')).toBeNull();
+  });
+
   it('commits a name still being typed when Save is pressed', async () => {
     seed([null, null, null]);
     render(<EditLineDialog />);

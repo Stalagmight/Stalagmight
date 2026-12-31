@@ -15,6 +15,7 @@ import type { CreditEdit } from '../../types/ipc.generated';
 import type { LinePeopleProps } from '../common/LineMetadataForm';
 import {
   NO_PENDING,
+  isEditEmpty,
   aggregateCredits,
   pendAdd,
   pendDate,
@@ -34,6 +35,7 @@ export interface LineCreditDraft {
   onDateReset?: () => void;
   /** The pending edit changes at least one shot. */
   changed: boolean;
+  overLimit: boolean;
   /**
    * The line has shots to carry a credit. Without any, an edit would
    * change nothing and be dropped on Save, so the fields are disabled.
@@ -47,7 +49,7 @@ export interface LineCreditDraft {
    * date the way leaving the field always does), so a value typed and then
    * saved with the keyboard is kept.
    */
-  takeEdit: () => CreditEdit | null;
+  takeEdit: () => { edit: CreditEdit | null; overLimit: boolean };
   /** Forget the pending edit (the line was saved or reloaded). */
   reset: () => void;
 }
@@ -67,7 +69,7 @@ export function useLineCreditDraft(line: Pick<Line, 'shots'> | undefined): LineC
   const credits = useMemo(() => (line?.shots ?? []).map(shotCredit), [line]);
   const original = useMemo(() => aggregateCredits(credits), [credits]);
   const edit = useMemo(() => toCreditEdit(pending), [pending]);
-  const { aggregate, changed } = useMemo(() => previewCreditEdit(credits, edit), [credits, edit]);
+  const { aggregate, changed, overLimit } = useMemo(() => previewCreditEdit(credits, edit), [credits, edit]);
 
   // A pill just added sits at the end, beside the input it was typed in, for
   // as long as the dialog is open (the hook's memory lives with it).
@@ -85,13 +87,14 @@ export function useLineCreditDraft(line: Pick<Line, 'shots'> | undefined): LineC
     },
   };
 
-  const takeEdit = useCallback((): CreditEdit | null => {
+  const takeEdit = useCallback(() => {
     // Leaving the focused field commits what it holds, exactly as clicking
     // Save would: a name being typed becomes a pill, a date being typed is set.
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     const next = toCreditEdit(pendingRef.current);
-    if (Object.keys(next).length === 0) return null;
-    return previewCreditEdit(credits, next).changed ? next : null;
+    if (isEditEmpty(next)) return { edit: null, overLimit: false };
+    const preview = previewCreditEdit(credits, next);
+    return { edit: preview.changed ? next : null, overLimit: preview.overLimit };
   }, [credits]);
 
   const reset = useCallback(() => setPending(() => NO_PENDING), [setPending]);
@@ -104,6 +107,7 @@ export function useLineCreditDraft(line: Pick<Line, 'shots'> | undefined): LineC
       ? { onDateReset: () => setPending((p) => pendDate(p, undefined)) }
       : {}),
     changed,
+    overLimit,
     available: credits.length > 0,
     hasPendingText,
     takeEdit,

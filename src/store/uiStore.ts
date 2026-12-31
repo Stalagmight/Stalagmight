@@ -2037,11 +2037,8 @@ export const useUIStore = create<UIStore>((set) => ({
     });
   },
   saveDisplaySetting: async (key, value) => {
-    // A display toggle never makes the project unsaved: a version 2 file
-    // writes it at once, and a 0.6.0 file keeps it for the next save, which
-    // writes it with the conversion. Marking the project unsaved here would
-    // arm autosave, and autosave would convert a file the user only looked
-    // at (demo issue I-6; the backend's `has_unsaved_changes` agrees).
+    // Display toggles write to app data and never touch .stalx files.
+    // Marking the project unsaved here would trigger an unnecessary autosave.
     try {
       const storageKey = displaySettingStorageKey(key);
       await invokeIpc('save_display_setting', { key: storageKey, value: String(value) }, {
