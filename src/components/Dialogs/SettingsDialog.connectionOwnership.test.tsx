@@ -21,7 +21,7 @@ beforeEach(() => {
   useProjectStore.setState({ config: endpoint('https://original.example'), updateConfig: vi.fn(async () => emptyCommandResult(true)) });
   useSpeleoStore.setState({
     session: null, pendingAuth: { kind: 'login', email: 'synthetic@example.com', password: 'synthetic', token: '', useToken: false },
-    refreshSession: vi.fn(async () => {}), busy: false, authError: null,
+    refreshSession: vi.fn(async () => {}), busy: false,
   });
   useUIStore.setState({ activeDialog: 'settings', dialogData: { initialCategory: 'speleodb' }, closeDialog });
 });

@@ -56,7 +56,7 @@ beforeEach(() => {
     activeDialog: 'settings', dialogData: { initialCategory: 'speleodb' }, closeDialog, showToast: vi.fn(),
   });
   useSpeleoStore.setState({
-    session: null, pendingAuth: null, authError: null, link: null, projectLinkKind: 'local',
+    session: null, pendingAuth: null, link: null, projectLinkKind: 'local',
     refreshSession: vi.fn(async () => {}), scanLocksOnOpen: vi.fn(async () => {}), refreshLinkStatus: vi.fn(async () => {}),
   });
 });

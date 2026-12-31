@@ -40,7 +40,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   undoSpy = vi.fn(async () => ({ success: true, error: null }));
   redoSpy = vi.fn(async () => ({ success: true, error: null }));
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
   useUIStore.setState({
     appMode: 'survey',
     geometryMode: 'measured',

@@ -37,10 +37,8 @@ describe('Plan mode ↔ color-overlay mutual exclusion (#38)', () => {
 
   it.each([
     ['depth via toggleDisplay (the Shift+D path)', () => useUIStore.getState().toggleDisplay('showDepthGradient')],
-    ['distance via toggleDistanceGradient', () => useUIStore.getState().toggleDistanceGradient()],
-    ['issue-severity via toggleIssueSeverity', () => useUIStore.getState().toggleIssueSeverity()],
-    ['issue-severity via setIssueSeverity(true)', () => useUIStore.getState().setIssueSeverity(true)],
     ['distance via setColorMode (the DisplayMenu path)', () => useUIStore.getState().setColorMode('distance')],
+    ['issue-severity via setColorMode', () => useUIStore.getState().setColorMode('issues')],
     ['depth via setColorMode', () => useUIStore.getState().setColorMode('depth')],
   ])('enabling a color overlay (%s) returns to Survey', (_name, enable) => {
     useUIStore.getState().setAppMode('plan');
@@ -86,10 +84,9 @@ describe('Plan mode ↔ color-overlay mutual exclusion (#38)', () => {
 
   it.each([
     ['depth via toggleDisplay (the Shift+D path)', () => useUIStore.getState().toggleDisplay('showDepthGradient')],
-    ['distance via toggleDistanceGradient', () => useUIStore.getState().toggleDistanceGradient()],
-    ['issue-severity via toggleIssueSeverity', () => useUIStore.getState().toggleIssueSeverity()],
-    ['issue-severity via setIssueSeverity(true)', () => useUIStore.getState().setIssueSeverity(true)],
     ['section via setColorMode', () => useUIStore.getState().setColorMode('line')],
+    ['distance via setColorMode', () => useUIStore.getState().setColorMode('distance')],
+    ['issue-severity via setColorMode', () => useUIStore.getState().setColorMode('issues')],
     ['depth via setColorMode', () => useUIStore.getState().setColorMode('depth')],
   ])('enabling a color overlay (%s) in Data stays in Data (exitGasPlan is a no-op there)', (_name, enable) => {
     useUIStore.getState().setAppMode('data');

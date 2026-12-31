@@ -232,8 +232,7 @@ afterEach(() => {
   // Empty the shared store by writing the field, exactly as `beforeEach` does.
   // Not through a store action: the component is already unmounted by now (RTL's
   // cleanup runs first), so this is plain state hygiene between cases and there
-  // is nothing left to animate. It used to go through `clearToast()`, a store
-  // action with no production caller that survived only to serve this one line.
+  // is nothing left to animate.
   useUIStore.setState({ toasts: [] });
 });
 

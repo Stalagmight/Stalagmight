@@ -41,10 +41,10 @@ const notices = () =>
 
 beforeEach(() => {
   vi.useFakeTimers();
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
 });
 afterEach(() => {
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
   vi.useRealTimers();
 });
 

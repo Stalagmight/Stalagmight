@@ -34,7 +34,7 @@ const notices = () => useUIStore.getState().toasts.filter((toast) => toast.key =
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useUIStore.getState().clearToast();
+  useUIStore.setState({ toasts: [] });
   useUIStore.setState({ openDialog } as never);
   useSpeleoStore.setState({ link: null, session: null } as never);
   useProjectStore.setState({
