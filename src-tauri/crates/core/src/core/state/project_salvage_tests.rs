@@ -803,11 +803,16 @@ fn restoring_the_pre_damage_survey_recovers_its_matching_plans_without_overwriti
         let before = std::fs::read(&saved).unwrap();
         // A later numbered backup for a different survey must not be selected.
         save_pin(&path, "other survey", PIN);
-        PlnxStore::move_owned_to_backup(&plans, "other survey")
+        let foreign = PlnxStore::move_owned_to_backup(&plans, "other survey")
             .unwrap()
             .unwrap();
+        let keep = if blocker == Some("cave.plnx") {
+            std::fs::read(foreign).unwrap()
+        } else {
+            b"keep".to_vec()
+        };
         if let Some(name) = blocker {
-            std::fs::write(dir.path().join(name), b"keep").unwrap();
+            std::fs::write(dir.path().join(name), &keep).unwrap();
         }
         let message = state.restore_project_from_backup(&path, &backup).unwrap();
         assert!(message.contains("cave.plnx.backup"), "{message}");
@@ -815,7 +820,7 @@ fn restoring_the_pre_damage_survey_recovers_its_matching_plans_without_overwriti
         assert_eq!(std::fs::read(&saved).unwrap(), before);
         if let Some(name) = blocker {
             assert!(message.contains("Could not restore"), "{message}");
-            assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), b"keep");
+            assert_eq!(std::fs::read(dir.path().join(name)).unwrap(), keep);
         } else {
             assert_eq!(std::fs::read(&plans).unwrap(), before);
             state.do_load_project_full(path).unwrap();

@@ -191,7 +191,7 @@ fn settle_for_repair(path: &Path) -> Result<(), SchemaVerdict> {
 /// open refuses to load. So they run only on [`SchemaVerdict::Clean`], and on
 /// the connection that gave that verdict.
 pub fn repair_copy(copy: &PrivateCopy) -> CopyRepair {
-    match run_repair(copy) {
+    match run_repair(copy, MAX_PROJECT_FILE_BYTES) {
         Ok(outcome) => outcome,
         Err(e) => {
             tracing::warn!(error = %format!("{e:#}"), "SQLite could not repair the copy");
@@ -200,7 +200,7 @@ pub fn repair_copy(copy: &PrivateCopy) -> CopyRepair {
     }
 }
 
-fn run_repair(copy: &PrivateCopy) -> Result<CopyRepair> {
+fn run_repair(copy: &PrivateCopy, max_bytes: u64) -> Result<CopyRepair> {
     let path = copy.path();
     if let Err(verdict) = settle_for_repair(&path) {
         return Ok(CopyRepair::Refused(verdict));
@@ -217,11 +217,12 @@ fn run_repair(copy: &PrivateCopy) -> Result<CopyRepair> {
         SchemaVerdict::Clean => {}
         refused => return Ok(CopyRepair::Refused(explain(refused, &path))),
     }
-    if let Err(newer) = check_not_newer(&conn, copy.source()) {
+    if let Err(newer) = check_not_newer(&conn, copy.source(), true) {
         return Ok(CopyRepair::Newer(newer));
     }
     // The repaired file must be whole without a sidecar.
     conn.query_row("PRAGMA journal_mode = DELETE", [], |_| Ok(()))?;
+    legacy_settle::limit_pages(&conn, max_bytes)?;
     conn.execute_batch("REINDEX;")
         .context("its indexes could not be rebuilt")?;
     conn.execute_batch("VACUUM;")
@@ -231,6 +232,10 @@ fn run_repair(copy: &PrivateCopy) -> Result<CopyRepair> {
         anyhow::bail!("SQLite still finds damage in it: {check}");
     }
     conn.close().map_err(|(_, e)| e)?;
+    anyhow::ensure!(
+        std::fs::metadata(&path)?.len() <= max_bytes,
+        "The repaired database is too large"
+    );
     Ok(CopyRepair::Repaired { original })
 }
 
@@ -323,7 +328,7 @@ fn export_with_budget(
             SchemaVerdict::Hostile(refused) => anyhow::bail!(unsafe_to_read(&refused)),
             SchemaVerdict::TryAgain(why) => anyhow::bail!(not_read(&why)),
         };
-        check_not_newer(&conn, copy.source())?;
+        check_not_newer(&conn, copy.source(), whole)?;
         whole
     };
 
@@ -488,8 +493,12 @@ pub fn same_file_on_disk(a: &Path, b: &Path) -> bool {
 
 /// Refuse a legacy file a newer schema than [`SCHEMA_VERSION`] wrote. Named
 /// after `source`, the file `conn` holds a copy of.
-fn check_not_newer(conn: &Connection, source: &Path) -> std::result::Result<(), NewerSchema> {
-    let found = file_schema_version(conn);
+fn check_not_newer(
+    conn: &Connection,
+    source: &Path,
+    whole: bool,
+) -> std::result::Result<(), NewerSchema> {
+    let found = file_schema_version(conn, whole);
     if found > SCHEMA_VERSION {
         return Err(NewerSchema {
             file: source
@@ -506,13 +515,12 @@ fn check_not_newer(conn: &Connection, source: &Path) -> std::result::Result<(), 
 /// The schema version a legacy file was written at: `PRAGMA user_version`,
 /// or, when that is 0 (files from before the pragma), the
 /// `project.schema_version` column. A value that cannot be read counts as 0.
-/// Run only after the schema guard: it reads `pragma_table_info`, which a
-/// hostile file could otherwise shadow.
-fn file_schema_version(conn: &Connection) -> i32 {
+/// Only a complete schema check rules out a shadowed `pragma_table_info`.
+fn file_schema_version(conn: &Connection, whole: bool) -> i32 {
     let stamped: i32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap_or(0);
-    if stamped != 0 {
+    if stamped != 0 || !whole {
         return stamped;
     }
     let has_column = conn
@@ -753,6 +761,64 @@ mod tests {
 
     fn summary(file: &Path) -> Result<SalvagedData> {
         summary_with_deadline(file, Duration::from_mins(1))
+    }
+
+    #[test]
+    fn repair_enforces_the_page_cap_on_its_own_connection() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("survey.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE project (name); CREATE INDEX names ON project(name);")
+            .unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        let copy = PrivateCopy::of(&path).unwrap();
+        let error = run_repair(&copy, size - 1).unwrap_err();
+        assert_eq!(error.to_string(), "The database is too large");
+        assert!(matches!(
+            run_repair(&copy, size).unwrap(),
+            CopyRepair::Repaired { .. }
+        ));
+    }
+
+    #[test]
+    fn an_unreadable_schema_only_gets_the_header_version_check() {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("survey.db");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "PRAGMA user_version = 0;
+                 CREATE TABLE project (schema_version);
+                 INSERT INTO project VALUES (999);
+                 CREATE TABLE broken (id);
+                 PRAGMA writable_schema = ON;
+                 UPDATE sqlite_schema SET sql = 'CREATE TXBLE broken (id)' WHERE name = 'broken';",
+            )
+            .unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        assert!(matches!(
+            SchemaVerdict::of(&conn),
+            SchemaVerdict::Unreadable(_)
+        ));
+        // A failed SELECT would also return zero, so observe statement preparation.
+        let (send, actions) = std::sync::mpsc::channel();
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            send.send(matches!(
+                ctx.action,
+                AuthAction::Pragma {
+                    pragma_name: "user_version",
+                    ..
+                }
+            ))
+            .unwrap();
+            Authorization::Allow
+        }))
+        .unwrap();
+        check_not_newer(&conn, &path, false).unwrap();
+        assert_eq!(actions.try_iter().collect::<Vec<_>>(), [true]);
     }
 
     #[test]

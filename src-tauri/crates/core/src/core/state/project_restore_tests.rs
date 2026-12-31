@@ -881,9 +881,7 @@ fn a_failed_first_restore_leaves_no_safety_copy_behind() {
     assert!(!pre_restore_path(&project).exists());
 }
 
-#[test]
-fn a_failed_restore_puts_back_live_plans_with_future_ids() {
-    let dir = TempDir::new().unwrap();
+fn project_with_future_pin(dir: &TempDir, stamped: bool) -> (PathBuf, PathBuf) {
     let project = project_file(dir.path(), "cave.stalx", "Current");
     let backup = dir.path().join("cave.stalx.backup");
     let older = survey("Older");
@@ -894,9 +892,11 @@ fn a_failed_restore_puts_back_live_plans_with_future_ids() {
     .unwrap();
     let plans = project.with_extension("plnx");
     let store = crate::persistence::plnx::PlnxStore::open(&plans).unwrap();
-    store
-        .ensure_identity(&older.created_at.to_rfc3339(), "Current")
-        .unwrap();
+    if stamped {
+        store
+            .ensure_identity(&older.created_at.to_rfc3339(), "Current")
+            .unwrap();
+    }
     store
         .insert(
             "Future pin",
@@ -905,7 +905,58 @@ fn a_failed_restore_puts_back_live_plans_with_future_ids() {
             r#"{"origin":{"line_id":99,"station":99}}"#,
         )
         .unwrap();
-    drop(store);
+    (project, backup)
+}
+
+#[test]
+fn restore_refuses_unstamped_live_plans_with_future_ids() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = project_with_future_pin(&dir, false);
+    let before = snapshot(dir.path());
+    let error = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(error.contains("no project identity"), "{error}");
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn restore_refuses_an_unreadable_live_plan_file() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = cave(&dir);
+    std::fs::write(project.with_extension("plnx"), "damaged").unwrap();
+    let before = snapshot(dir.path());
+    let error = state()
+        .restore_project_from_backup(&project, &backup)
+        .unwrap_err();
+    assert!(error.contains("Could not check cave.plnx"), "{error}");
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn restore_through_a_link_sets_aside_future_pins_beside_the_target() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = project_with_future_pin(&dir, true);
+    let link = dir.path().join("alias.stalx");
+    std::os::unix::fs::symlink(&project, &link).unwrap();
+    let plans = project.with_extension("plnx");
+    let before = std::fs::read(&plans).unwrap();
+    let message = state().restore_project_from_backup(&link, &backup).unwrap();
+    assert!(message.contains("newer"), "{message}");
+    assert!(link.is_symlink());
+    assert_eq!(label(&project), "Older");
+    assert!(!plans.exists());
+    assert_eq!(
+        std::fs::read(dir.path().join("cave.plnx.backup")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn a_failed_restore_puts_back_live_plans_with_future_ids() {
+    let dir = TempDir::new().unwrap();
+    let (project, backup) = project_with_future_pin(&dir, true);
     block_the_rename_onto(&project);
     let before = snapshot(dir.path());
     let error = state()

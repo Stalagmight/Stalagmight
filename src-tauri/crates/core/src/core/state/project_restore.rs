@@ -167,7 +167,7 @@ impl AppState {
         files.refuse_busy(open_path(project_slot.as_ref()), loading.is_some())?;
         files.check()?;
         let message =
-            super::dive_plan::restore_with_dive_plans(project, &created, counters, || {
+            super::dive_plan::restore_with_dive_plans(&files.project, &created, counters, || {
                 files.replace(staged)
             })?;
         drop(loading);

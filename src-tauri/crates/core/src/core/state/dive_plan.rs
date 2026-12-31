@@ -62,7 +62,7 @@ use crate::models::{
     PlanSegment, StationAnchor, StationId, StationKey, StationRef, DIVE_PLAN_SCHEMA_VERSION,
 };
 use crate::persistence::migrate::LegacyParity;
-use crate::persistence::plnx::{PlanUpgrade, PlnxMeta, PlnxStore};
+use crate::persistence::plnx::{LivePlans, PlanUpgrade, PlnxMeta, PlnxStore};
 use crate::persistence::schema_verdict::describe_refused;
 use crate::persistence::RefusedSchemaObject;
 
@@ -881,10 +881,17 @@ pub(super) fn restore_with_dive_plans(
         );
         Ok(())
     };
-    if let Some(result) = PlnxStore::check_live_plans(&path, created, check) {
-        let Err(reason) = result else {
-            return restore();
-        };
+    let live = PlnxStore::check_live_plans(&path, created, check).map_err(|error| {
+        format!(
+            "Not restored. Could not check {} ({}). Move it aside and retry Restore.",
+            file_name(&path),
+            crate::core::loading::clamp_quoted_error(&error.to_string())
+        )
+    })?;
+    if matches!(live, LivePlans::Compatible) {
+        return restore();
+    }
+    if let LivePlans::Incompatible(reason) = live {
         let saved = PlnxStore::move_owned_to_backup(&path, created)
             .map_err(|error| {
                 format!(
@@ -965,11 +972,7 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
         } else {
             crate::core::loading::clamp_quoted_error(&error.to_string())
         };
-        format!(
-            "Your survey edits were not saved. Could not upgrade the dive plans ({detail}). \
-             Move \"{}\" aside and retry Save.",
-            file_name(&ctx.path)
-        )
+        format!("Could not upgrade the dive plans ({detail}).")
     })
 }
 
@@ -1231,6 +1234,7 @@ impl AppState {
     }
 
     /// Upgrade pins for the current session, retaining parity for retry on failure.
+    #[cfg(test)]
     pub fn upgrade_dive_plan_anchors(&self) -> Result<usize, String> {
         self.with_project(|project| {
             let Some(path) = project

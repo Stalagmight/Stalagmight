@@ -37,6 +37,7 @@ src-tauri/target/
 *.stalx.*.tmp
 *.stalx.backup
 *.stalx.backup.*
+.backup-*
 *.plnx
 *.plnx.*.tmp
 *.plnx-journal

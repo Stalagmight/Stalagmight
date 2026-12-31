@@ -76,6 +76,13 @@ pub struct PlnxStore {
     conn: Connection,
 }
 
+/// Only an identified project can have its incompatible plans set aside.
+pub enum LivePlans {
+    Unowned,
+    Compatible,
+    Incompatible(anyhow::Error),
+}
+
 /// A committed plan migration whose matching survey is still being saved.
 /// The synced original is on the same volume so rollback needs no new space.
 #[must_use = "roll back the plans if the survey save fails"]
@@ -246,15 +253,23 @@ impl PlnxStore {
             })
     }
 
-    /// Only plans verified to belong to the restored project may be moved.
-    /// A foreign or unidentifiable file stays in place.
+    /// An unreadable file or populated file without an owner blocks restore.
     pub fn check_live_plans(
         path: &Path,
         owner: &str,
         check_plan: impl Fn(&str) -> Result<()>,
-    ) -> Option<Result<()>> {
-        let vetted = Vetted::open(path).ok()?;
-        (vetted.owner().ok()?.as_deref() == Some(owner)).then(|| vetted.check_plans(check_plan))
+    ) -> Result<LivePlans> {
+        if is_absent(path) {
+            return Ok(LivePlans::Unowned);
+        }
+        let vetted = Vetted::open(path)?;
+        if !vetted.can_move(owner)? {
+            return Ok(LivePlans::Unowned);
+        }
+        Ok(match vetted.check_plans(check_plan) {
+            Ok(()) => LivePlans::Compatible,
+            Err(reason) => LivePlans::Incompatible(reason),
+        })
     }
 
     /// Restore a standalone plan backup without consuming it. Check ownership
@@ -397,6 +412,10 @@ impl PlnxStore {
         // Let SQLite recover any committed work under its own locks before
         // replacing the database. Never replace a file with active sidecars.
         if !stands_alone(path)? {
+            anyhow::ensure!(
+                Vetted::open(path)?.owner()?.as_deref() == Some(owner),
+                "The dive-plan file changed before the upgrade"
+            );
             drop(Self::open(path)?);
         }
         let copy = PrivateCopy::of_plans(path, MAX_PLNX_FILE_BYTES).map_err(anyhow::Error::msg)?;
@@ -1368,6 +1387,28 @@ mod tests {
         );
         assert_eq!(std::fs::read(&path).unwrap(), main);
         assert_eq!(std::fs::read(&journal).unwrap(), hot);
+    }
+
+    #[test]
+    fn upgrade_refuses_a_foreign_wal_owner_without_checkpointing() {
+        let (_dir, path) = tampered("");
+        let wal = legacy_settle::sidecar_of(&path, "-wal");
+        let conn = Connection::open(&path).unwrap();
+        conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+            .unwrap();
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             UPDATE plnx_meta SET project_created_at = 'wal-owner';",
+        )
+        .unwrap();
+        drop(conn);
+        let main = std::fs::read(&path).unwrap();
+        let frames = std::fs::read(&wal).unwrap();
+        assert!(!frames.is_empty());
+        let result = PlnxStore::upgrade_for_save(&path, "2026-01-01T00:00:00Z", 2, |_, _| Ok(None));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), main);
+        assert_eq!(std::fs::read(&wal).unwrap(), frames);
     }
 
     #[test]

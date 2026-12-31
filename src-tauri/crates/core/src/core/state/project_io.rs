@@ -545,6 +545,12 @@ impl AppState {
                 return Ok(None);
             }
             super::dive_plan::upgrade_dive_plan_anchors_beside(&target, project, parity.as_ref())
+                .map_err(|cause| {
+                    format!(
+                        "Your survey edits were not saved. {cause} Move \"{}\" aside and retry Save.",
+                        super::project_load::file_name(&target.with_extension("plnx"))
+                    )
+                })
         };
         let written = if upgrade || over_legacy {
             legacy_upgrade::upgrade(&target, &bytes, guard, upgrade_plans)
