@@ -3144,6 +3144,10 @@ export async function setupTauriMocks(page: Page): Promise<void> {
             return planted ? { ...empty, ...(planted as object) } : empty;
           }
 
+          case 'get_surface_estimate':
+            // The mock solves nothing: a spec plants the estimate it needs.
+            return (window as unknown as Record<string, unknown>).__MOCK_SURFACE_ESTIMATE__ ?? { kind: 'no_gps' };
+
           case 'get_station_distances_from': {
             // Distance-gradient field (#34). No real graph in the mock - synthesize
             // distances from each station's mock x-coordinate (origin at x=0) so the

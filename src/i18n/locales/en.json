@@ -3348,6 +3348,18 @@
     "placeholder": {
       "none": "None"
     },
+    "surface": {
+      "title": "Estimated surface position",
+      "radius": "Likely within about {{radius}} m",
+      "nearestGps": "{{distance}} m from the nearest GPS point",
+      "bestGuess": "Best guess from the survey, not a GPS reading.",
+      "disagrees": "The survey disagrees with itself more than expected here, so the radius is wider.",
+      "noGps": "No surface estimate: this station is not connected to a zero datum.",
+      "notSolved": "No surface estimate: this part of the survey could not be adjusted. See Warnings.",
+      "copy": "Copy coordinates",
+      "copied": "Copied",
+      "failed": "Could not copy"
+    },
     "station": {
       "title": "Station",
       "center": "Center map on station {{station}}",

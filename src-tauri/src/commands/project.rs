@@ -5,7 +5,7 @@ use crate::core::loading::{CreateProjectFullResult, LoadError, LoadProjectFullRe
 use crate::core::{AppState, Command, CommandResult};
 use crate::models::{
     AdjustmentReport, AlongLineResult, DistanceField, ProjectMetadata, RulerEndpoint, Station,
-    StationRef,
+    StationRef, SurfaceEstimate,
 };
 
 /// Update per-project settings (#57): project name + validation thresholds.
@@ -404,6 +404,23 @@ pub async fn get_adjustment_report<R: tauri::Runtime>(
     })
     .await
     .unwrap_or_default()
+}
+
+/// Where a station is on the surface, with a 95% radius, for searching
+/// topside. `None` when no project is open or the station is gone. Solves the
+/// Closures Computed View when it is not memoized, so it runs off the UI
+/// thread.
+#[tauri::command]
+pub async fn get_surface_estimate<R: tauri::Runtime>(
+    app_handle: tauri::AppHandle<R>,
+    station: StationRef,
+) -> Result<Option<SurfaceEstimate>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app_handle.state::<AppState>();
+        state.inner().get_surface_estimate(station)
+    })
+    .await
+    .map_err(|e| format!("get_surface_estimate task failed: {e}"))
 }
 
 /// Get list of recent projects

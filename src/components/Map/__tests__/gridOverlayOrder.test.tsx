@@ -140,16 +140,16 @@ describe('GridOverlay layer anchoring', () => {
 });
 
 describe('satellite anchor candidates', () => {
-  it('names the grid first, so the raster cannot cover it', () => {
-    // Anchoring satellite on the same survey layer the grid uses would insert it
-    // between grid and survey, hiding the grid under 0.7-opacity imagery.
-    expect(SATELLITE_BOTTOM_CANDIDATES[0]).toBe('grid-lines');
+  it('names the search circle, then the grid, so the raster cannot cover either', () => {
+    // Anchoring satellite on the same survey layer they use would insert it
+    // between them and the survey, hiding them under 0.7-opacity imagery.
+    expect(SATELLITE_BOTTOM_CANDIDATES.slice(0, 2)).toEqual(['surface-estimate-fill', 'grid-lines']);
   });
 
   it('falls through the same survey layers as the grid', () => {
     // One ordering, two overlays: the grid-off case must land satellite exactly
     // where the grid would have gone.
-    expect(SATELLITE_BOTTOM_CANDIDATES.slice(1)).toEqual([...BOTTOM_SURVEY_LAYERS]);
+    expect(SATELLITE_BOTTOM_CANDIDATES.slice(2)).toEqual([...BOTTOM_SURVEY_LAYERS]);
   });
 
   it('names no layer production code stopped creating', () => {

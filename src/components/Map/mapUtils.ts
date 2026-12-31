@@ -30,10 +30,22 @@ export const BOTTOM_SURVEY_LAYERS = [
   'survey-custom-render',
 ] as const;
 
+/** The search circle's fill, the lower of its two layers. */
+export const SURFACE_ESTIMATE_FILL_LAYER = 'surface-estimate-fill';
+
 /**
- * Anchor candidates for the satellite raster: it goes below the grid, and the
- * grid below the survey. `grid-lines` has to lead - the grid anchors on the
- * same bottom-most survey layer, and a later insertion before that same anchor
- * lands nearer to it, i.e. above the grid, which 0.7-opacity raster then hides.
+ * Anchor candidates for the search circle, which goes below the grid. The grid
+ * has to lead: it anchors on the same bottom-most survey layer, so whichever
+ * came later would otherwise be on top.
  */
-export const SATELLITE_BOTTOM_CANDIDATES = ['grid-lines', ...BOTTOM_SURVEY_LAYERS] as const;
+export const SURFACE_ESTIMATE_BOTTOM_CANDIDATES = ['grid-lines', ...BOTTOM_SURVEY_LAYERS] as const;
+
+/**
+ * Anchor candidates for the satellite raster, which goes below the search
+ * circle, the grid and the survey, in that order from the bottom. Anchoring it
+ * on a layer above one of them would let the 0.7-opacity raster hide it.
+ */
+export const SATELLITE_BOTTOM_CANDIDATES = [
+  SURFACE_ESTIMATE_FILL_LAYER,
+  ...SURFACE_ESTIMATE_BOTTOM_CANDIDATES,
+] as const;

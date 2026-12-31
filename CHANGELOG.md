@@ -20,6 +20,7 @@ Update this file every time a new version is tagged.
 - **Add a line straight into a section** - right-click a section and choose **Add Line to Section...**
 - **Edited rows stay in a filtered or sorted Data workspace** - correct a 320 m typo to 12 m while the table shows lengths over 50 m, and the shot stays with its two stations and "was 320.0" beside its name, so you can check or undo it. **Reapply filter** hides the rows that no longer match; in a sorted table an edited row keeps its place until **Reapply sort**. Sorting now opens on the first row of the sort, narrowing the table starts at its top, and coming back from Survey returns to the same cell
 - **Install Stalagmight before updating on a Mac** - if you open it from the disk image or a temporary copy, a banner explains how to move it to Applications. Save your work and quit before ejecting the disk image. Stalagmight skips updates it cannot install there, and Settings > About explains why ([#941](https://github.com/Stalagmight/Stalagmight/issues/941))
+- **See where a station is on the surface** - select a station connected to a zero datum and the Details panel estimates its latitude and longitude, with the radius it is likely within, and the map draws that circle. The estimate always uses the closed loops, whichever view is open, and the radius grows with the distance from the nearest GPS point. It is a best guess for searching topside, not a GPS reading.
 
 ### Changed
 

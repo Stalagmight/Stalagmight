@@ -1733,6 +1733,7 @@ pub fn run() {
             commands::project::get_adjusted_stations,
             commands::project::get_adjusted_stations_binary,
             commands::project::get_adjustment_report,
+            commands::project::get_surface_estimate,
             commands::project::get_station_distances_from,
             commands::project::get_along_line_distance,
             commands::project::list_recent_projects,

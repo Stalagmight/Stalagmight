@@ -326,6 +326,28 @@ default is a hard fix: only a hard fix, or larger base sigmas, puts the station 
 - **No closure needed.** A component whose only reason to adjust is a GPS fix is solved the
   same way.
 
+### Estimated surface position
+
+`Project::surface_estimate` (`survey/adjust/surface.rs`, the `get_surface_estimate` IPC) says where
+a station is on the surface: its position in the Closures Computed View, converted to latitude and
+longitude, and the radius it is within about 95% of the time. The Station details show it, and
+`SurfaceEstimateCircle.tsx` draws the circle, whichever view is open.
+
+The solve's own weights are not enough for the radius: they treat every shot's error as independent
+and every datum as exact. So the estimate solves the same equations once per axis for a unit current
+at the station, which gives how much each shot and each held GPS moves it, and carries three errors
+through those influences:
+
+- **Random** shot error, from the solve's weights. Variances add; loops and extra fixes shrink them.
+- **Heading**: one constant offset of 1 degree times the line's `quality`, shared by every shot, so
+  its effects add as vectors. This is what dominates far from a datum: about 9 m at 500 m.
+- **GPS**: the datum's accuracy, or 5 m per axis when none is entered (or it is under 1 mm).
+
+1 degree and 5 m are assumptions, not measurements (`HEADING_SIGMA_DEG`, `UNSTATED_GPS_SIGMA_M`).
+Shot errors are widened by the worst ratio of a measured disagreement to its predicted 95% radius,
+over the component's GPS fixes and adjusted closures. There is no estimate for a station nothing
+ties to a zero datum, or in a part of the survey whose solve failed.
+
 ### Hand moves (legacy, #759)
 
 A hand move shows ONE station on ONE line away from where its shots put it
