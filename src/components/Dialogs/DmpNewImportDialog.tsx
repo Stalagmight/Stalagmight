@@ -49,6 +49,7 @@ import { Prose } from '../common/Prose';
 import { editableShotToShotData, editableShotsToDmpSection } from '../../utils/shotConversion';
 import {
   computeMergeOptions,
+  defaultMergeOffset,
   computeOverlapIds,
   computeActionableIds,
   computeTargetShotIndex,
@@ -1256,12 +1257,13 @@ export default function DmpNewImportDialog({
     return mergeOptions.find((o) => o.offset === selectedMergeOffset) ?? mergeOptions[mergeOptions.length - 1]!;
   }, [mergeOptions, selectedMergeOffset]);
 
-  // Reset merge offset to last option (deepest overlap) when suggestion changes
+  // Reset the merge offset to the end of the repeat when the suggestion changes.
+  // The same rule `computeDefaultMergeOffset` applies up front.
   useEffect(() => {
-    if (mergeOptions.length > 0) {
-      setSelectedMergeOffset(mergeOptions[mergeOptions.length - 1]!.offset);
+    if (currentSuggestion && mergeOptions.length > 0) {
+      setSelectedMergeOffset(defaultMergeOffset(currentSuggestion, importShotCount));
     }
-  }, [currentSuggestion, mergeOptions]);
+  }, [currentSuggestion, mergeOptions, importShotCount]);
 
   // Check if the current suggestion targets an existing line that is doubly-anchored
   // (modified overlap shots sit between two positional constraints). When true, only
@@ -1711,8 +1713,8 @@ export default function DmpNewImportDialog({
             }
             return shot;
           }
-          // Past merge station: leave unchanged to keep geometry continuous in preview.
-          // Deletion happens at import time in handleConfirm.
+          // Past merge station: left unchanged, here and at import
+          // (`applyAllOverlapTreatments` treats only actionable shots).
           return shot;
         });
       }
@@ -1936,20 +1938,18 @@ export default function DmpNewImportDialog({
     }
   }, [isTargetDoublyAnchored, overlapMode, handleOverlapModeChange]);
 
-  // Pick the next suggestion from the cached pool, filtering out connected/skipped lines.
+  // The end of the repeat, never the matcher's interior pick: set before the
+  // suggestion renders, so its first frame - and a confirm that lands in it -
+  // already uses the station the reset effect above would choose.
   const computeDefaultMergeOffset = useCallback((suggestion: CrossLineSuggestion): number => {
     const line = dmpFile.lines[suggestion.importLineIndex];
     const importShotCount = line
       ? line.shots.filter((s) => s.shot_type === 'Standard').length
       : 0;
-    const options = computeMergeOptions(suggestion, importShotCount);
-    if (suggestion.preferredMergeOffset != null) {
-      const preferred = options.find((option) => option.offset === suggestion.preferredMergeOffset);
-      if (preferred) return preferred.offset;
-    }
-    return options[options.length - 1]?.offset ?? 0;
+    return defaultMergeOffset(suggestion, importShotCount);
   }, [dmpFile.lines]);
 
+  // Pick the next suggestion from the cached pool, filtering out connected/skipped lines.
   const ensureTemporalDistances = useCallback(async (pool: CrossLineSuggestion[]) => {
     if (buildTemporalPairs(dmpFile.lines).length === 0) return;
     const anchors = collectExistingAnchorsForTemporalRerank(pool, connectionsRef.current, dmpFile.lines);
