@@ -17,10 +17,9 @@ timer, or by the first import into a new project whose initial save was
 deferred (`finalize_deferred_import` in `src-tauri/src/commands/import.rs`). A
 failed deferred-import save degrades to a successful import carrying a
 warning, never a hard failure, so the imported data stays in memory under the
-close-guard. Some state is persisted without saving the survey: SpeleoDB sync
-state is written immediately via local-only saves, while display toggles update
-memory immediately and are coalesced onto a background writer (see
-[Local-only durable saves](#local-only-durable-saves)).
+close-guard. SpeleoDB sync changes use
+[local-only saves](#local-only-durable-saves). Display toggles go to a
+separate [per-machine store](#display-settings) and never rewrite `.stalx`.
 
 Menu Save, Cmd/Ctrl+S and the SpeleoDB workspace's Save Changes action share
 `dispatchProjectSave`. Local projects use the existing local save flow. For a
@@ -106,7 +105,7 @@ modification time and SHA-256: the save guard below), and sniffs it
 (`stalx_v2::sniff`):
 
 - **Version 2.** `stalx_v2::decode` with the reader's size and count limits,
-  checking `format`, `version`, `conventions` and `requires`, then
+  checking framing, `version`, `solver`, `conventions` and `requires`, then
   `Project::validate`.
   - A higher `version` gets the existing "made with a newer version" prompt
     (`NEWER_SCHEMA`); the file is not touched.
@@ -118,6 +117,8 @@ modification time and SHA-256: the save guard below), and sniffs it
     requires a feature this build does not know, the feature may be what
     relaxes the invariant: it gets the "saved by a newer version" refusal
     (`NEWER_SCHEMA`, `DecodeError::NewerFeatures`) and no repair offer.
+    This exception never relaxes framing. Oversized feature names, late
+    header members and any member after `end` remain invalid.
   - Each history entry is decoded; if any one fails, the whole history is
     dropped and the history-discarded banner says so (an entry of an earlier
     history version: "written by an earlier version"; anything else: "could
@@ -182,10 +183,10 @@ modification time and SHA-256: the save guard below), and sniffs it
 
 ### What an open writes
 
-The project in memory is exactly what the file says: nothing is healed,
-re-solved or converted back to disk on open, and a legacy file is upgraded
-only by a save (or a Recents rename or link strip, below). Three writes can
-happen during an open, all of state the file already implies:
+Opening converts legacy data in memory and may seed
+[display settings](#display-settings) in app data. Writing the converted
+survey to disk waits for a save (or a Recents rename or link strip, below).
+Three writes can affect the project file itself during an open.
 
 - **A hot journal rolled back.** The app's open (`load_project_full`) first
   probes the file's SpeleoDB link (`speleodb_foreign`, the one-local-copy
@@ -200,12 +201,13 @@ happen during an open, all of state the file already implies:
 - **A materialized undo mode.** A linked version 2 file whose `speleodb`
   member has no `undo_mode` (a file from another writer; this build always
   writes it) gets this machine's default, written at once by a local-only
-  save ([below](#local-only-durable-saves)) that copies every other member,
-  the history included, byte for byte, so an open never cuts or rewrites the
-  history. A read-only file gets it too (local-only saves work there); a
-  legacy file keeps it in memory for the upgrading save, and it does not make
-  the project unsaved: every open of that file materializes the same mode, so
-  a close that drops it loses nothing ([Unsaved changes](#unsaved-changes)).
+  save ([below](#local-only-durable-saves)) that preserves the survey
+  and history byte for byte. This also works for read-only files.
+  A legacy file keeps the default in memory until the upgrading save.
+  Closing without saving loses nothing because every open materializes
+  the same default ([Unsaved changes](#unsaved-changes)). Only the exact
+  string `"full"` enables history uploads. Unknown strings behave as
+  `"disabled"` and survive rewrites verbatim. Non-strings fail decode.
 - **A stale un-uploaded mark cleared.** A SpeleoDB copy marked un-uploaded
   whose survey is exactly its BASE revision's (the edit that set the mark was
   lost) opens clean, and the same local-only save writes the cleared mark
@@ -216,18 +218,18 @@ happen during an open, all of state the file already implies:
 ### Backend (`save_with` in `project_io.rs`)
 
 ```
-1. Lock project; resolve the destination (the open file, or an explicit path,
-   which always gets the .stalx extension); refuse early if the destination
-   folder is not reachable (FS_PATH_NOT_FOUND, see Failure classification)
-2. validate(): a survey that breaks an invariant is refused ("Can't save: ..."),
-   the project in memory is kept
-3. Refuse a read-only file (READ_ONLY_FILE)
-4. Build the file in memory: stalx_v2::encode(project, extras, mode) with the
-   generator "Stalagmight <version>" and the persisted window of the history;
-   mode is DetachedCopy for an explicit destination of a SpeleoDB project
-   (Save a Copy), Normal otherwise. A SpeleoDB copy marked un-uploaded whose
-   survey is its BASE revision's again (an edit taken back) gets the mark
-   cleared in these bytes (see The un-uploaded mark below)
+1. Lock the project and resolve the destination (the open file or an
+   explicit path with the .stalx extension). Refuse a read-only project
+   (READ_ONLY_FILE) or an unreachable folder (FS_PATH_NOT_FOUND).
+2. For Save a Copy (a different explicit destination for a linked project),
+   clone the project and give the clone a fresh UUIDv4 project.id.
+3. Validate the project to encode. An invariant violation refuses the save
+   ("Can't save: ...") and leaves the project in memory.
+4. Build the bytes with stalx_v2::encode_validated_with_layout, the
+   generator "Stalagmight <version>" and the persisted history window.
+   DetachedCopy omits speleodb and local. Normal saves of a SpeleoDB copy
+   whose survey matches BASE again clear its un-uploaded mark in these bytes
+   (see The un-uploaded mark below).
 5. Pick the guard: the open file must still hold what was last read or
    written; a project never written expects nothing at its path; an explicit
    Save As destination is overwritten (the dialog confirmed)
@@ -238,14 +240,13 @@ happen during an open, all of state the file already implies:
 7. write_atomic: unique sibling temp file (<prefix>.<pid>.<seq>.<rand>.tmp),
    sync, guard check, place (rename, or hard-link + unlink for Guard::Absent on
    Unix), stale-temp sweep, folder sync. If mode is DetachedCopy (Save a Copy
-   of a SpeleoDB project), note the copy in recents and return
-   unlinked_copy_path here without touching the open project's path, guard, or
-   flags
-8. Update file_path, the fingerprint, origin (now version 2); clear dirty unless
-   newer edits arrived mid-save (dirty_seq moved), clear local_pending_asks, and
-   clear local_pending unless newer display toggles arrived mid-save (in which
-   case a follow-up coalesced display flush is scheduled); remember the history
-   just written
+   of a SpeleoDB project), seed the copy's display settings in app data
+   when available, note it in recents and return unlinked_copy_path without
+   touching the open project's path, guard or flags
+8. Update file_path, fingerprint, origin (now version 2) and display keys.
+   Clear dirty unless dirty_seq moved during the save. Clear local_pending
+   and local_pending_asks, remember the saved history and release the locks.
+   Flush pending display settings separately, best-effort.
 9. Update recent projects in config
 10. Rewrite a migrated project's 0.6.0 dive-plan pins (never fails the save)
 11. Return CommandResult with saved_path (or unlinked_copy_path), and
@@ -269,9 +270,9 @@ document picker creates one before it returns the path).
 The format is canonical: the same model gives the same bytes
 ([file-format.md section 8](file-format.md#8-canonical-form)), so saving,
 opening and saving again with no edit writes the file byte for byte the same,
-history included. SpeleoDB keeps every push in git, so a line that changes for
-no reason is a line every push uploads and stores. A one-shot edit changes a
-handful of lines (the shot, `summary`, `project.modified`, one history entry).
+history included. SpeleoDB keeps a linear Git history. Editing a single
+measurement changes a handful of lines (the shot row, `summary` if affected,
+`project.modified` and `history`). Display toggles leave those bytes alone.
 Times are RFC 3339 UTC with nanoseconds, kept in years 0001-9999 (a `.plnx`
 matches its project by the `created_at` instant).
 
@@ -434,12 +435,9 @@ can be unsaved. A disabled menu row, these and the station menu's edit rows,
 says why in the app's tooltip, and a click on it shows the notice (N-12);
 Save and Close's reason points to the row that does what the user wants:
 "Nothing to save: use Close Project." (V-4). The toolbar's Import, Undo and
-Redo say why the same way (V-5). The
-status bar reads "Read-only" (N-7). The
-local-only durable saves still work on it and copy the survey members byte for
-byte; the keys of `local` a newer build wrote and this one does not know are
-written back as read, so a display toggle never erases that build's
-per-machine or sync state.
+Redo say why the same way (V-5). The status bar reads "Read-only" (N-7). Local-only
+durable saves still copy the survey members byte for byte and preserve
+unknown keys in `local`. Display settings work independently in app data.
 
 ## Upgrading a legacy file
 
@@ -456,14 +454,16 @@ converted when you save" instead of "Saved": the frontend asks
 save's `legacy_converted` clears it (demo issue N-6). A conversion that raised
 no notice reads the same.
 
-A version 2 file an earlier build of version 2 wrote (its `requires` lacks
-`archived-stations`, [kept stations](plans/2026-11-23_kept-stations.md) 8.2)
-takes the same route once it is open: the open upgrades it in memory
-(`Decoded::upgrade`) and marks it pending (`FileState::upgrade_pending`), the
-status bar reads the same, the conversion notice leads with "Upgraded from an
-earlier version 2 file", its history is not loaded (the banner says so), and
-its first save goes through `legacy_upgrade::upgrade`, whose steps 2 and 3 have
-nothing to do for a JSON file: the original is kept in Recovery and replaced.
+Kept stations are part of base v2. An empty or missing `requires` list
+does not signal an upgrade. Only legacy station `aliases` identify an
+earlier v2 file. With the compatibility token `"archived-stations"` present,
+`aliases` counts as unknown survey content instead. For legacy aliases,
+`Decoded::upgrade` converts the survey in memory on open and sets up a
+pending upgrade (`FileState::upgrade_pending`). The status bar shows the
+same old-format message. The conversion notice leads with "Upgraded from
+an earlier version 2 file" and reports that history was dropped. On the
+first save, `legacy_upgrade::upgrade` keeps the original in Recovery and
+replaces it. A JSON file needs no SQLite sidecar handling.
 Until then the file is still a version 2 file, so local-only rewrites work on
 it; they copy `requires`, the body and the unread history, and the file stays
 the earlier one. A Recents rename of such a closed file is a local-only
@@ -541,14 +541,13 @@ file): the conversion banner, when it shows, turns its sentence on saving to
 "Saved in the new format; ...", and with no banner showing (dismissed, or a
 conversion that changed nothing visible) a success toast says "Saved in the
 new format; the original is kept in Recent Projects". Until that first save
-nothing is written to a legacy file
-(but the hot-journal rollback of [What an open writes](#what-an-open-writes)):
-display toggles and SpeleoDB state changes wait in memory (`local_pending`)
-and ride the upgrading save. SpeleoDB state changes count as unsaved changes
-until then; a display toggle alone does not, so it never arms autosave, which
-would convert a file the user only looked at, and a close without a save
-drops it (see [Unsaved changes](#unsaved-changes)). One exception is written at once: a
-SpeleoDB unlink (`persist_local_state_upgrading`) upgrades the file, with the
+the file stays in SQLite format (see [What an open writes](#what-an-open-writes)
+for hot-journal rollback). SpeleoDB changes wait in memory (`local_pending`)
+for the upgrading save. See [Unsaved changes](#unsaved-changes) for which
+changes prompt on close. Display toggles persist independently and never
+trigger a conversion.
+
+A SpeleoDB unlink (`persist_local_state_upgrading`) upgrades the file with the
 survey it holds on disk (migrated again; the session's unsaved edits stay
 unsaved) and the session's local state, the original kept like any other.
 Save as an unmanaged file opens the detached copy right after the unlink, so
@@ -572,6 +571,29 @@ other than the open one goes through the upgrade too: the JSON file never
 lands beside that file's sidecars, and the 0.6.0 file it replaces is kept in
 Recovery under the destination's name.
 
+## Display settings
+
+`DisplayStore` writes per-machine preferences atomically to
+`<data_local_dir>/display-settings/<key>.json`. The app looks up a key
+derived from `project.id` first, then one derived from the canonical file
+path. If neither has settings, the app reads legacy `local.display` values
+(strings or booleans) or the migrated SQLite settings as a one-time seed.
+Committing the open seeds the store or promotes path settings to the id key.
+New project files and rewrites of `local` omit `display`.
+
+The UI command `save_display_setting` updates `FileState.display_settings`
+immediately and schedules a background write (120 ms debounce, 400 ms
+maximum wait). The worker holds only `store_io_lock` during disk I/O. It
+skips a batch that returns to the persisted values. With neither an id nor
+a path, settings stay in memory until a save provides a key. This works
+for legacy and read-only files too. A toggle never locks, hashes or rewrites
+the project file and never marks it unsaved.
+
+A normal project save flushes outstanding settings separately after
+releasing the project locks. Close and switch also flush best-effort.
+Exit and update restart bound the wait to 5 seconds
+(`EXIT_LOCK_RELEASE_TIMEOUT`). A failed flush is logged.
+
 ## Local-only durable saves
 
 `AppState::persist_local_state` rewrites the open file's `speleodb`, `local`
@@ -584,33 +606,19 @@ a unique sibling temp file (`<prefix>.<pid>.<seq>.<rand>.tmp`) in a single pass
 with zero body copies and zero JSON re-parsing,
 while the guard stream-hashes the destination with a fixed 16 KiB buffer
 (`Fingerprint::hash_file`). Without kept bytes it reads the file first, checked
-against the guard. Used so these changes are durable without saving the survey:
+against the guard.
 
-- every SpeleoDB state change: a push result, the dirty bit of a linked
-  project's first edit, a pull install, the Unwind chain and watermark, the
-  verify stamp, the history cut after a push, logout bookkeeping. Only the flip
-  to dirty is written at once (`mark_remote_dirty`): later edits restamp
-  `last_edit_at` in memory, where the push fence and `local_copy_state` read
-  it, and the stamp reaches the file with the next save or local-only save;
-- display-setting toggles (`display_settings.rs` + `display_persist.rs`): UI
-  toggles update `FileState.extras.local.display` immediately in memory
-  (last-toggle-wins) and coalesce rapid consecutive toggles (120 ms debounce,
-  400 ms max wait) onto a single background writer thread that holds only
-  `file_io_lock` during disk I/O (never `project` or `file`), skipping disk I/O
-  entirely if rapid toggles return to the already-on-disk state. Pending
-  display toggles are subsumed by a full save (`save_project`), flushed
-  best-effort on project close, project switch, and new project (a flush error
-  is logged and teardown proceeds), and flushed best-effort with a bounded
-  5-second timeout (`EXIT_LOCK_RELEASE_TIMEOUT`) on app exit and update restart
-  so stalled storage cannot hang shutdown.
-  External modifications are never overwritten (the guard refuses as usual).
+This makes SpeleoDB state changes durable without saving the survey,
+including push results, the Unwind chain and watermark, verification stamps,
+history cuts and logout bookkeeping. The first edit writes the transition to
+dirty immediately (`mark_remote_dirty`). Later edits restamp `last_edit_at`
+in memory, where the push fence and `local_copy_state` read it. The stamp
+reaches disk with the next save or local-only save.
 
 A Recents rename of the open project is durable at once in the same way,
 rewriting only `summary.name` and `project.name` via `CachedV2::rename_atomic`
 behind the guard (`recent_projects.rs`); it is not an undo step, and unsaved
-survey edits stay unsaved. `save_display_setting` records the toggle
-synchronously in strict IPC arrival order (~microseconds, zero disk I/O) and
-coalesces disk persistence onto the background writer; all blocking
+survey edits stay unsaved. Blocking
 project-file IPC commands (`save_project`, `save_project_overwriting`,
 `set_project_name_for_path`, `merge_projects`, and recovery commands) run off
 the UI thread via `async fn` + `spawn_blocking`.
@@ -618,8 +626,9 @@ the UI thread via `async fn` + `spawn_blocking`.
 While the survey has unsaved changes, a local-only save writes the history the
 file last held, never the in-memory stacks (they describe a body the file does
 not have). It works on read-only files. On a legacy file or a project never
-saved it only marks `local_pending`; the next real save writes it (a legacy
-file's counts as unsaved; a SpeleoDB unlink upgrades it at once, above). A caller
+saved it marks `local_pending` for the next real save. See
+[Unsaved changes](#unsaved-changes) for when this prompts on close. A legacy
+SpeleoDB unlink upgrades the file at once, as described above. A caller
 that already holds the `project` guard uses `persist_local_state_at`
 (`Mutex` is not reentrant).
 
@@ -643,11 +652,12 @@ pushed") and the exit and sign-out prompts ask about work that did not exist
 So whether a copy has un-uploaded work is decided by the survey it holds
 (`speleodb_base_survey.rs`):
 
-- **Recorded.** `local.speleodb.base_survey` is the digest of the BASE
-  revision's survey (`stalx_v2::survey_digest`: every member an upload carries
-  that is survey content, without `project.modified`, the id `counters` (Undo
-  never hands an id back, so an add and its Undo leave them advanced) and the
-  link's endpoint and name, bound to the BASE id; [file-format.md section 12](file-format.md#12-how-stalagmight-saves)).
+- **Recorded.** `local.speleodb.base_survey` binds the survey digest to the
+  BASE revision id. `stalx_v2::survey_digest` excludes `project.id`,
+  `project.modified`, `counters`, the link's endpoint and name, and the
+  non-survey members listed in [file-format.md section 12](file-format.md#12-how-stalagmight-saves).
+  Undo leaves counters advanced, so an add followed by Undo can still
+  match BASE.
   It is written at every install of bytes known to be the BASE revision's
   (`PreparedDownload::cache_bytes`, which records it only when the caller named
   the revision it downloaded and that revision is the link's BASE: a pull and a
@@ -713,21 +723,15 @@ change asks when a close that drops it changes what the user or the server
 sees afterwards. So the SpeleoDB name fold (the next open would show the old
 name), the link's sync state (the dirty bit, BASE, the Unwind chain pointer,
 the inherited-history watermark) and the history a confirmed push pruned (the
-next push would send it again) ask; an undo mode materialized from this
-machine's default (every open materializes the same one), the lock
-re-verification time (it only paces the next re-check) and a display toggle
-do not. Those wait for that save too (`local_pending`, through
-`persist_display_state`, `persist_unasked_state_at` and the open's own write)
-but are not unsaved changes: counting them would ask on every exit from a
-0.6.0 file the user only looked at, and arm autosave, which would convert it
-(demo issue I-6). A close without a save drops them. On a version 2 file,
-SpeleoDB state changes are written synchronously and display toggles are
-coalesced onto the background writer (best-effort flushed on close, switch, and
-bounded exit); neither marks the survey unsaved. A save clears `dirty` unless
-newer edits arrived mid-save, clears `local_pending_asks`, and clears
-`local_pending` unless newer display toggles arrived mid-save (in which case a
-follow-up display flush is scheduled). A 0.6.0 file whose survey the open
-changed (a merge opened into a loop closure, a line moved: the conversion
+next push would send it again) ask. A materialized undo mode and the lock
+re-verification time wait for the upgrading save (`local_pending`) without
+prompting. Losing either on close is harmless. On a v2 file, the app writes
+sync changes synchronously. A normal save clears both pending flags and
+clears `dirty` unless newer edits arrived mid-save. Display toggles use
+`DisplayStore` independently of these flags on every file format.
+
+A 0.6.0 file whose survey changed on open (a merge opened into a loop
+closure, a line moved: the conversion
 notice says which) is modified from the start, although every open of that
 file repeats the change: otherwise it would be written with the next unrelated
 save. Until a save writes the project the status bar reads "Unsaved changes",
@@ -786,9 +790,13 @@ pull cache (`<cache>/speleodb/<project_id>/project.stalx` - see
 therefore does not relocate the session; it writes a detached copy
 (`Mode::DetachedCopy`):
 
-- The copy carries the survey, display settings, ignored warnings and the
-  undo/redo stacks, but no `speleodb` member, no SpeleoDB keys in `local` and
-  no undo entries inherited from the server - it is a plain unmanaged project.
+- The copy gets a fresh UUIDv4 `project.id`. It carries the survey and
+  reachable ignored warnings and omits both `speleodb` and the entire
+  `local` member. After writing the copy, the app seeds its separate
+  `DisplayStore` entry from the current settings, best-effort.
+- The copy drops inherited undo entries. With a watermark it keeps only
+  the contiguous redo steps after that watermark starting at the next
+  redo. If the inherited extent is ambiguous, both stacks are omitted.
 - The session stays on the managed file: `project.file_path`, the guard and
   the dirty state are untouched. The backend reports the copy via
   `CommandResult.unlinked_copy_path` and deliberately leaves `saved_path`
@@ -897,11 +905,10 @@ pre-rename names (its `sections` table holds the lines, `cave_sections` the
 Sections); only the frozen reader reads them now. Two places keep a pre-rename
 spelling on purpose:
 
-- **Display settings.** The Line names toggle is `showLineNames` in the store,
-  but its key in `local.display` stays `showSectionNames`
-  (`src/store/displaySettingKeys.ts`; the backend reads and writes it under
-  that name in `core/loading.rs` and `core/state/project_create.rs`), so a
-  migrated file keeps its toggle.
+- **Display settings.** The Line names toggle is `showLineNames` in the
+  frontend store. Its `DisplayStore` key stays `showSectionNames` so
+  migrated settings keep their meaning (`src/store/displaySettingKeys.ts`,
+  `core/loading.rs` and `core/state/project_create.rs`).
 - **The dive-plan sidecar.** The `.plnx` JSON goes through `models::disk_names`
   (`core/state/dive_plan.rs`), which renames `line_id` <-> `section_id` and the
   other listed keys and tags on the way in and out.
@@ -936,6 +943,8 @@ The `save_project` backend command returns the save path as a string in `Command
 | `src-tauri/crates/core/src/core/state/legacy_upgrade.rs` | The first write over a legacy file: settle, keep, write |
 | `src-tauri/crates/persistence/src/persistence/legacy_settle.rs` | A legacy copy's hot journal or WAL folded into the file |
 | `src-tauri/crates/core/src/core/state/project_load.rs` | Open: sniff, decode or migrate, commit |
+| `src-tauri/crates/core/src/core/state/display_store.rs` | Per-machine display preferences and lookup keys |
+| `src-tauri/crates/core/src/core/state/display_persist.rs` | Coalesced background display writes |
 | `src-tauri/crates/core/src/core/state/open_file.rs` | `FileState`, the local-only durable save, `take_conversion_notice` |
 | `src-tauri/crates/core/src/core/state/conversion_notice.rs` | The conversion notice and the banner's view of it |
 | `src-tauri/crates/persistence/src/persistence/stalx_v2/atomic.rs` | `write_atomic`, `Fingerprint`, `Guard` |

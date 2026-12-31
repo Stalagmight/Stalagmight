@@ -817,7 +817,7 @@ cargo test --manifest-path src-tauri/Cargo.toml --release -p stalagmight-core --
 ## Project Persistence & Display-Toggle I/O
 
 **Files:** `src-tauri/crates/persistence/src/persistence/stalx_v2/{atomic.rs,encode.rs,cached.rs,ignores.rs}`,
-`src-tauri/crates/core/src/core/state/{display_persist.rs,open_file.rs,project_io.rs}`,
+`src-tauri/crates/core/src/core/state/{display_persist.rs,display_store.rs,open_file.rs,project_io.rs}`,
 `src-tauri/src/commands/{config.rs,project.rs,recovery.rs}`
 
 Every `.stalx` v2 save and local-only rewrite shares an atomic writer with an
@@ -852,18 +852,15 @@ sources of redundant work were eliminated:
    - `save_project`, `save_project_overwriting`, `set_project_name_for_path`,
      `merge_projects`, and recovery commands run as `async fn` via
      `spawn_blocking` off the UI thread.
-   - `save_display_setting` applies the in-memory `FileState.extras.local.display`
-     update synchronously in strict IPC arrival order (guaranteeing
-     last-toggle-wins with ~1-5 us latency and zero disk I/O), and coalesces
-     rapid bursts (120 ms debounce, 400 ms max wait) onto a dedicated background
-     writer that holds only `file_io_lock` across disk I/O (never
-     `AppState::project` or `file`). All other open-file writers serialize on
-     `file_io_lock` and drop `file` across CPU encoding and disk I/O.
-     Toggles that return to the already-on-disk values before flush do zero
-     disk I/O; full saves subsume pending display changes; project close and
-     project switch flush best-effort (logging any failure without blocking
-     teardown), and app exit runs a bounded 5-second best-effort flush
-     (`EXIT_LOCK_RELEASE_TIMEOUT`) so stalled storage cannot hang shutdown.
+   - The `save_display_setting` IPC command updates `FileState.display_settings`
+     synchronously. A dedicated worker coalesces bursts (120 ms debounce,
+     400 ms maximum wait) and writes `DisplayStore` under
+     `<data_local_dir>/display-settings/`. Disk I/O holds only `store_io_lock`.
+     A toggle never takes `file_io_lock` or reads, hashes or rewrites `.stalx`.
+     Returning to the persisted values before a flush skips the write.
+   - A normal project save releases its locks before flushing pending
+     settings separately. Close and switch also flush best-effort. Exit
+     bounds the wait to 5 seconds (`EXIT_LOCK_RELEASE_TIMEOUT`).
 
 Regression tests in `crates/persistence/tests/p2_perf_bench.rs` (with a
 counting `GlobalAlloc`) pin bounded heap allocations for `check_unchanged`,

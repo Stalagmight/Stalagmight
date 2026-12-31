@@ -63,12 +63,17 @@ runs one post-edit anchor algorithm (`Project::settle_anchors`) and
 
 ## Data and ids
 
+- `Project.id` identifies a project copy. New projects and detached copies
+  get UUIDv4 ids. SQLite migration derives a deterministic UUIDv5. A v2
+  file can omit the id.
 - `Project.stations: BTreeMap<StationId, Station>`; `Station { id, name, comment, external, archived }`; `archived: Vec<ArchivedStation>`, each `ArchivedStation { id, name, comment, external, into, lines }`: a station a merge put away inside this one (kept and archived stations, [plan](plans/2026-11-23_kept-stations.md) section 3), with the lines whose own station it was (a 0.6.0 merge member's line, a merge's retired lines, a line an import joined onto it) and the identity it was archived under (`into`, RS-FX4: unset for this station's own identity, else another record of it, the station that held it when a later merge archived that station whole; the list order is the order, oldest first). The records form a forest under the station's identity: a record and the records under it are one former junction, which Detach gives back whole (`records.rs`). Its lines are checked like a `via` hint (A2), each named by at most one record of a station (A3), carried by Split, range moves and Combine, remapped by Add, cleared when stale; a record with no line is history (A5) and owns nothing: the records under it move up to its owner (A6, `settle_record_owners`). A line through a station that no record names is a **native line**; a station with a slot keeps one (A4: the epilogue's restore gives a station that lost its last native line the identity of the record directly under its identity whose subtree names its lines, rule K among several, `restore_archived_identities`). The station's own identity is shown on every line through it, records nowhere; Detach Line from Station on a line a record names gives back the record under the station's identity that holds it, on every line its subtree names, with the records under it inside it.
 - The **shown identity** of a node is its own, unless a loop closure archives it (`LoopClosure::archived`), then the shown identity of that closure's kept end (`shown`, `ShownIndex`; C1 and C2 keep the chain finite and acyclic). Names, Station IDs and comments shown to the user are the shown identity's (`shown_name`, `shown_station`); geometry, the solve and every grouping use node ids.
 - `Project.lines` is private: read it with `lines()`, `line(id)`, `line_position(id)`;
   change it with `lines_mut()` / `line_mut(id)`, which drop the cached
   topology and shot-uuid index. Every other field is public and feeds no cache.
 - `Line { id, name, color, direction, quality, azimuth_reference, section_id, legacy_surveyor, legacy_date, start, shots, hand_moves, next_shot_id }`.
+  `quality` is the positive `sigma_scale` in the v2 file. It multiplies
+  the base length and azimuth standard deviations for adjustment.
   `hand_moves: BTreeMap<StationId, [f64; 3]>` is per line (legacy only).
   `line.stations()` iterates the chain without the cache; `line.hand(s)`
   defaults to zero.
@@ -79,12 +84,15 @@ runs one post-edit anchor algorithm (`Project::settle_anchors`) and
   the legacy `Shot`).
 - `ZeroDatum { station, via, gps, accuracy_m, entrance, correction }`;
   `Placement { station, x, y }`; `LoopClosure { id, a, a_via, b, b_via, strategy, archived: Option<ClosureEnd> }`, `archived` naming the end shown as the other (kept) end.
-- `Counters { next_station_id, next_closure_id (starts at 1), next_section_id }`.
-  `next_line_id()` is derived (`max + 1`).
+- `Counters { next_station_id, next_line_id, next_closure_id, next_section_id }`.
+  All start at 0 except `next_closure_id`, which starts at 1. The line
+  counter persists as `counters.line`. `next_line_id()` takes the greater
+  of that counter and one past the highest current line id (0 if empty).
 - Session shot ids are `line_id * FEATURE_ID_STRIDE + index`
   (`Line::assign_session_shot_ids`, `Project::assign_session_shot_ids` after
   deserializing), so a line holds at most `MAX_SHOTS_PER_LINE` (99,999)
-  shots. `ShotId` is skipped by serde.
+  shots. The largest line id in a Stalagmight session is 42,948.
+  `ShotId` is skipped by serde.
 - Serde derives exist for tests and undo images; they are deterministic
   (BTreeMaps, list order). `Project` equality ignores the caches.
 
@@ -129,7 +137,8 @@ logic. Callers build, then `validate()` (and commands also `settle_anchors`).
 ## Invariants (`validate.rs`)
 
 `project.validate() -> Vec<Violation>` checks plan section 2 in a fixed order:
-ids (station keys, id ranges, archived ids unique across live and archived
+ids (optional project id of 1 to 128 characters, station keys, id ranges,
+archived ids unique across live and archived
 ids, below 2^31 and below the station counter (A1),
 duplicate line / closure / Section ids, at most `MAX_SHOTS_PER_LINE` shots per
 line, empty, overlong or repeated shot uuids), references (line starts,
@@ -138,18 +147,19 @@ keys, Sections), simple chains, orphan stations, the forest (the shot that
 closes a cycle), one anchor per component, closures (`a != b`; across pieces
 only between two datum-held pieces), records (A2 a record's lines pass its
 station, A3 a line named by at most one record, A4 a native line, A6 a
-record's `into` names another record of the station that is not history and
-owners never cycle, resolved in one linear walk), closure
+record's `into` names a later record of the same station with at least one
+line and owners never cycle, resolved in one linear walk), closure
 archives (C1 a node archived by at most one closure, C2 no cycle; checked
 before names), the names each line shows (N8, RS-FX5: on each line, the
 native slots, `NativeSlots`, showing different identities have different
 names; a foreign slot and a loop end show another station's identity and
-count for no uniqueness, against native slots or each other), Section
-names in the
-project, counters
-above every id in use (archived ids included), the station and Section
-counters at most 2^31 and closure ids and the closure counter within
-`MAX_CLOSURE_ID` (2^53 - 1, the file's integers), finite numbers (shots, quality,
+count for no uniqueness, against native slots or each other), unique Section
+names and hex colours (`#rgb` or `#rrggbb`), counters above every id in use
+(archived ids included), station and Section counters at most 2^31, the line
+counter at most `MAX_LINE_ID + 1`, closure ids below `MAX_CLOSURE_ID`
+(2^53 - 1) and the closure counter in `[1, MAX_CLOSURE_ID]`, positive
+line quality, datum latitude in `[-90, 90]`, longitude in `[-180, 180]` and
+absolute depth reference at most 11,000 m, finite numbers (shots, quality,
 azimuth corrections, hand moves, datums, placements, elevation, validation
 thresholds), and distances and stored coordinates within their bounds:
 `MAX_MEASUREMENT_M` (1,000,000 m) for a shot's length, depths and passage
@@ -180,8 +190,8 @@ read-only instead of showing another layout without a word
   reached at; per line `chain = shown - hand`. Depth: the mean of the readings
   at a station (incoming `depth_out`, outgoing `depth_in`) over its slots and
   the slots of every station tied to it transitively by `Tie` closures and
-  aligned snaps, summed in `(line id, index)` order (bit-identical to today's
-  merge-group depth).
+  aligned snaps, summed in `(line id, index)` order. Depth defaults to
+  `0.0` when the group has no readings. Datum depth is metadata.
 - `RawPositions`: `xy(s)`, `z(s)` (no hand z), `iter()`, `slot(project, slot)`
   (adds the line's hand z), `slots(project)` (the wire list, one entry per slot
   in slot order), `frame()`, `anchors()`, `issues()`.
@@ -749,11 +759,11 @@ Subsystems ported onto the model and the v2 file:
 - **Open, save, create** (`project_load.rs`, `project_io.rs`, `project_create.rs`):
   sniff, decode or migrate, the guard, the legacy upgrade (`legacy_upgrade.rs`:
   the original settled, kept, then replaced), the local-only save
-  (`open_file.rs`). A version 2 file an earlier build wrote (no
-  `archived-stations` feature) is upgraded in memory as it opens
-  (`Decoded::upgrade`, kept-stations plan 8.2) and stays pending
-  (`FileState::upgrade_pending`) until a save writes it, which keeps the
-  original through `legacy_upgrade` as for a 0.6.0 file.
+  (`open_file.rs`). Kept stations are base v2. Only legacy station `aliases`
+  can trigger an earlier-v2 upgrade in memory (`Decoded::upgrade`). The
+  upgrade stays pending (`FileState::upgrade_pending`) until a save keeps
+  the original via `legacy_upgrade` and writes the new file. Display toggles
+  persist in `DisplayStore` under app data independently of survey saves.
 - **SpeleoDB**: pull, install and revision swaps decode or migrate the
   download in memory before anything is locked or written
   (`prepare_download`); a push serializes `Mode::ForPush` under the push guard;
