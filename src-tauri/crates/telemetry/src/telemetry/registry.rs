@@ -34,6 +34,7 @@ pub const SOURCE_NAMES: &[&str] = &[
 /// canonical vocabulary the coverage tests check against; order is irrelevant.
 pub const EVENT_NAMES: &[&str] = &[
     // ── Commands ──
+    "command.ack_close_request",
     // `adjust_loop_closures` was removed when closure adjustment became a
     // non-destructive display mode. Its name is kept in the vocabulary for
     // historical continuity; it has no live handler, so the command/undo
@@ -1302,7 +1303,9 @@ mod tests {
         //       installed: command.get_run_location = 774.
         //   + 1 a station's estimated surface position:
         //       command.get_surface_estimate = 775.
-        assert_eq!(EVENT_NAMES.len(), 775);
+        //   + 1 the close listener's answer to a close request, so a quit
+        //       nobody answers still exits: command.ack_close_request = 776.
+        assert_eq!(EVENT_NAMES.len(), 776);
     }
 
     /// Active-dwell mirrors every dwell state 1:1 (#31): for each `dwell.<key>` there

@@ -15,11 +15,13 @@
 //!    choice behind a warning; it arms [`arm_forced_exit`], and
 //!    [`disarm_forced_exit`] takes the arm back when the window stays after all.
 //! 2. This hook is the backstop for a transfer that is still running when the
-//!    exit arrives anyway (the window destroyed without the listener, or a quit
-//!    route that never asks the window to close - on macOS the native app-menu
-//!    Quit / Cmd+Q may be one, #640): with one in flight and no forced quit
+//!    exit arrives anyway (the window destroyed without the listener, or
+//!    `app.exit` with no window left): with one in flight and no forced quit
 //!    armed, it PREVENTS the exit, waits for it off the main thread, runs the
-//!    bounded release, and then exits.
+//!    bounded release, and then exits. On macOS a quit from outside the app
+//!    (the Dock's Quit, logging out) is turned into a window close first
+//!    (`quit_guard`), and an exit this hook lets through tells it so, so a
+//!    logout arriving after that is not cancelled.
 //!
 //! Only the transfers the frontend gate itself waits on hold the exit: exactly
 //! the IPC commands it counts as `exclusive` (`src/utils/speleoNetworkCommands.ts`),
@@ -213,7 +215,16 @@ pub fn on_exit_requested(app: &AppHandle, code: Option<i32>, api: &tauri::ExitRe
         return;
     };
     let wait = app.state::<ExitWait>();
-    match wait.step(code) {
+    let step = wait.step(code);
+    // Invariant: both steps let this exit through. Neither calls
+    // `prevent_exit`, and nothing after this hook in `RunEvent::ExitRequested`
+    // does, so once approved the process always ends and the quit guard may let
+    // a later terminate through.
+    #[cfg(target_os = "macos")]
+    if matches!(step, ExitStep::Proceed | ExitStep::ReleaseAndExit) {
+        crate::quit_guard::approve_exit();
+    }
+    match step {
         ExitStep::Proceed => {}
         ExitStep::ReleaseAndExit => {
             state.flush_display_settings_best_effort_bounded(crate::EXIT_LOCK_RELEASE_TIMEOUT);

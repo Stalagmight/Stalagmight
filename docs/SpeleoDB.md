@@ -927,9 +927,17 @@ Quitting never cuts a SpeleoDB upload, acquire, download or release that is stil
 running, so a slow connection does not lose work (lock#6, frontend#4). Menu Quit,
 Ctrl+Q, the window X, an OS window close and restart-to-update all request a
 window close, and the close listener's first gate (`utils/quitAfterWork`) runs
-before any question. On macOS the native app-menu Quit / Cmd+Q may end the app
-without a close request (#640, unverified); then only the backend exit hook below
-holds the exit for a transfer, with no prompt. For the routes that request a close:
+before any question. On macOS the app menu's Quit and Cmd+Q request a window
+close too (`app_menu.rs`). So do the Dock's Quit, logging out, shutting down and an
+AppleScript `quit` (`quit_guard.rs`): the app cancels macOS's terminate request
+and requests a window close instead, so a logout or shutdown is always cancelled (even
+with nothing to ask) and the user starts it again once the app has quit. A terminate request that
+arrives after the exit hook has let the exit through is not cancelled (#640). The close
+listener acknowledges every close request (`ack_close_request`) before it asks
+anything; a macOS quit from the routes above whose request nobody acknowledges within 5 seconds (no listener
+yet, a blank or crashed webview) exits through the backend exit hook below
+(`commands/close_ack.rs`), so the app can always be quit. For
+the routes that request a close:
 
 - With nothing in flight the quit goes on as before.
 - With an exclusive SpeleoDB call (a project close and the sign-out's discard of a

@@ -11,6 +11,8 @@ pub mod commands;
 /// logic too, so it is tested without a Mac.
 #[cfg(any(target_os = "macos", all(test, unix)))]
 pub mod fault_signals;
+#[cfg(target_os = "macos")]
+mod quit_guard;
 // Extracted to the `stalagmight-core` workspace member; re-exported under the
 // old names, same deal as `models` below (`tile_providers` and, for the test
 // builds, `test_helpers` ride along further down).
@@ -1447,6 +1449,8 @@ pub fn run() {
         .manage(commands::app_update::AppUpdateState::default())
         // Exit never cuts an in-flight SpeleoDB operation (lock#6): see `exit_wait`.
         .manage(commands::exit_wait::ExitWait::default())
+        // Whether the frontend answered a close request: see `close_ack`.
+        .manage(commands::close_ack::CloseAck::default())
         // One Import-from-MNemo pull at a time, and its cancel flag (#725).
         .manage(commands::mnemo::MnemoPullState::default())
         .plugin(tauri_plugin_fs::init())
@@ -1638,6 +1642,11 @@ pub fn run() {
             // On Android, the `directories` crate returns None; Tauri's
             // PathResolver delegates to the platform-native APIs correctly.
             commands::event_sink::init_app_dirs(app.handle());
+
+            // The Dock's Quit, logging out and shutting down ask the window's
+            // exit guards first, as the app menu's Quit does.
+            #[cfg(target_os = "macos")]
+            quit_guard::install(app.handle());
 
             // The `generator` every .stalx save writes ("Stalagmight <version>").
             core::state::set_generator(env!("CARGO_PKG_VERSION"));
@@ -1924,6 +1933,7 @@ pub fn run() {
             commands::app_update::unarm_app_update_restart,
             commands::exit_wait::arm_forced_exit,
             commands::exit_wait::disarm_forced_exit,
+            commands::close_ack::ack_close_request,
             commands::app_update::install_app_update_and_restart,
             commands::run_location::get_run_location,
             // Recovery (SPEC 14.4)

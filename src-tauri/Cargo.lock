@@ -4648,6 +4648,7 @@ dependencies = [
  "image",
  "libc",
  "minisign-verify",
+ "objc2",
  "reqwest 0.13.5",
  "rustls",
  "semver",

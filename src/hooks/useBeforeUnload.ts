@@ -125,6 +125,13 @@ export function useBeforeUnload(
         const unlisten = await listen('tauri://close-requested', async () => {
           debugLog('[useBeforeUnload] Close requested, shouldBlock:', shouldBlockRef.current, 'isClosing:', isClosing.current);
 
+          // Tell the backend someone is answering, first and for every request:
+          // a quit nobody acknowledges exits on its own after a few seconds, so
+          // a missing listener cannot leave the app unquittable.
+          void invokeIpc('ack_close_request', undefined, { purpose: 'acknowledge a close request' }).catch((error) => {
+            console.error('[useBeforeUnload] ack_close_request failed:', error);
+          });
+
           // If we're already closing, don't do anything
           if (isClosing.current) {
             debugLog('[useBeforeUnload] Already closing, ignoring');
