@@ -20,12 +20,8 @@
 //!   and before anything writes to the file, migrates it or validates it. It
 //!   covers files that carry their version only in the project row.
 //!
-//! The metadata probes refuse only the JSON format, so a newer SQLite project
-//! still lists in Recents: `open_for_metadata` is read-only, and
-//! `open_for_metadata_recovering` opens read-write, so its first read rolls back
-//! a hot journal, which is a write, though one any open of that file would make.
-//! The `stalx-reader` crate refuses a newer file the same way (its
-//! `ReadError::NewerSchema`).
+//! Read-only metadata probes still list newer SQLite files in Recents. A probe
+//! that needs to roll back a journal checks the header before opening writable.
 //!
 //! The refusal is [`NewerSchema`], which rides inside the open error so callers
 //! can `downcast_ref` it to tell it apart from corruption or an I/O failure. It
@@ -106,7 +102,7 @@ fn read_header(path: &Path) -> Vec<u8> {
 
 /// The `PRAGMA user_version` an SQLite file's header stores, which SQLite keeps
 /// as a big-endian integer in bytes 60 to 63.
-fn sqlite_stamp(header: &[u8]) -> Option<i32> {
+pub(crate) fn sqlite_stamp(header: &[u8]) -> Option<i32> {
     if !header.starts_with(SQLITE_HEADER) {
         return None;
     }
@@ -116,7 +112,7 @@ fn sqlite_stamp(header: &[u8]) -> Option<i32> {
 
 /// Whether the file starts like a JSON `.stalx`: `{"format":"stalx","version":`,
 /// with JSON whitespace allowed around every token and a byte order mark allowed
-/// before the first. The version itself is not read: this build opens none.
+/// before the first. Only integer versions from 2 onward use this format.
 fn is_json_stalx(header: &[u8]) -> bool {
     let mut rest = header.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(header);
     let tokens: [&[u8]; 7] = [
@@ -137,7 +133,17 @@ fn is_json_stalx(header: &[u8]) -> bool {
             None => return false,
         }
     }
-    true
+    let whitespace = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\n' | b'\r');
+    let version = &rest[rest.iter().take_while(|b| whitespace(b)).count()..];
+    let digits = version.iter().take_while(|b| b.is_ascii_digit()).count();
+    // Compare the decimal spelling directly, including future versions too
+    // large for a machine integer. JSON integers cannot have leading zeroes.
+    digits > 0
+        && version[0] != b'0'
+        && (digits > 1 || version[0] >= b'2')
+        && version
+            .get(digits)
+            .is_none_or(|b| whitespace(b) || matches!(b, b',' | b'}'))
 }
 
 /// The name (no directory) of the file `conn` has open, or an empty string for

@@ -113,7 +113,7 @@ impl Database {
     /// carries the lot - which is the ordinary lock-edit-push case.
     pub fn load_speleo_undo_watermark(&self) -> Result<Option<String>> {
         let exists: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='speleo_undo_watermark'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='speleo_undo_watermark' COLLATE NOCASE",
             [],
             |row| row.get(0),
         )?;
@@ -168,7 +168,7 @@ impl Database {
     /// already equals, whose history is what a push just cleared locally.
     pub fn load_speleo_undo_chain(&self) -> Result<Option<String>> {
         let exists: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='speleo_undo_chain'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='speleo_undo_chain' COLLATE NOCASE",
             [],
             |row| row.get(0),
         )?;

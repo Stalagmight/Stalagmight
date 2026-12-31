@@ -434,7 +434,7 @@ impl Database {
             "speleo_undo_watermark",
         ] {
             let exists: i64 = tx.query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
                 params![table],
                 |row| row.get(0),
             )?;

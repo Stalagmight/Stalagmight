@@ -4,7 +4,7 @@ use rusqlite::{params, Connection, Transaction};
 use std::path::Path;
 
 use super::newer_schema::SQLITE_HEADER;
-use super::{BackupInfo, Database, RefusedSchemaObject, SalvagedData, SalvagedSection};
+use super::{BackupInfo, Database, SalvagedData, SalvagedSection};
 
 impl Database {
     /// Write a self-contained snapshot of an on-disk `.stalx` to `dest` using
@@ -393,7 +393,7 @@ impl Database {
     /// directly rather than a [`Database`].
     fn table_exists_on(conn: &Connection, name: &str) -> Result<bool> {
         let exists: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
             params![name],
             |row| row.get(0),
         )?;
@@ -439,7 +439,7 @@ impl Database {
         tracing::info!("Attempting repair of: {:?}", path);
 
         // 0. A newer schema's file is not this build's to rewrite.
-        Self::check_not_newer_at(path)?;
+        super::newer_schema::check_header_not_newer(path)?;
         refuse_hostile_schema_at(path)?;
 
         // 1. Create backup (never overwrite existing backups)
@@ -448,8 +448,8 @@ impl Database {
 
         // 2. Open read-write (skip our integrity check wrapper)
         let conn = Connection::open(path).context("Failed to open database for repair")?;
-        // Asked again of this connection: its first read rolls back a journal
-        // the read-only checks could not see past.
+        // Check the actual connection too, in case the source changed while
+        // its private copy was being inspected.
         if !schema_is_readable(&conn)? {
             anyhow::bail!("the file's schema cannot be read, so it is too damaged to repair");
         }
@@ -700,18 +700,35 @@ fn schema_is_readable(conn: &Connection) -> Result<bool> {
     Ok(false)
 }
 
-/// Refuse the file at `path` if its schema could run SQL the file chose,
-/// without writing to it. What a read-only connection cannot answer (a journal
-/// to roll back first, a damaged file) is left to the connection that repairs.
+/// Roll any interrupted write back on a private copy. Even a schema probe
+/// can otherwise change the original and consume its journal before refusal.
 fn refuse_hostile_schema_at(path: &Path) -> Result<()> {
-    let Ok(conn) = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-    else {
-        return Ok(());
-    };
-    match schema_is_readable(&conn) {
-        Err(error) if error.is::<RefusedSchemaObject>() => Err(error),
-        _ => Ok(()),
+    let dir = tempfile::tempdir()?;
+    let copy = dir
+        .path()
+        .join(path.file_name().context("missing project filename")?);
+    std::fs::copy(path, &copy)?;
+    for suffix in ["-journal", "-wal"] {
+        let sidecar = |file: &Path| {
+            let mut name = file.as_os_str().to_owned();
+            name.push(suffix);
+            std::path::PathBuf::from(name)
+        };
+        match std::fs::File::open(sidecar(path)) {
+            Ok(mut src) => {
+                std::io::copy(&mut src, &mut std::fs::File::create(sidecar(&copy))?)?;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
     }
+    let conn = Connection::open_with_flags(copy, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    anyhow::ensure!(
+        schema_is_readable(&conn)?,
+        "the file's schema cannot be read, so it is too damaged to repair"
+    );
+    super::newer_schema::check_not_newer(&conn)?;
+    Ok(())
 }
 
 /// Whether the file at `path` starts with SQLite's header. A cheap filter for

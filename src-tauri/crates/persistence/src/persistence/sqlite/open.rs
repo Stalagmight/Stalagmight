@@ -153,7 +153,7 @@ impl Database {
         if !untrusted {
             db.apply_load_performance_pragmas();
         }
-        db.run_existing_open_checks()
+        db.run_existing_open_checks(untrusted)
     }
 
     fn apply_load_performance_pragmas(&self) {
@@ -176,7 +176,7 @@ impl Database {
         let _ = self.conn.pragma_update(None, "temp_store", "MEMORY");
     }
 
-    fn run_existing_open_checks(self) -> Result<Self> {
+    fn run_existing_open_checks(self, untrusted: bool) -> Result<Self> {
         let db = &self;
         // Run quick integrity check before reading any data (SPEC 14.4)
         let t = std::time::Instant::now();
@@ -217,9 +217,10 @@ impl Database {
 
         // The file opens, but no save may rebuild it (`unknown_tables`).
         let unknown = db.unknown_tables()?;
-        if !unknown.is_empty() {
+        if !untrusted && !unknown.is_empty() {
             tracing::warn!(
-                tables = ?unknown,
+                count = unknown.len(),
+                tables = ?sample_table_names(&unknown),
                 purpose = "keep data another build added to the file",
                 "The file holds tables this version does not know; saving over it is refused"
             );
@@ -263,6 +264,16 @@ impl Database {
         super::newer_schema::check_not_newer(&conn)
     }
 
+    /// Check the current file at the save destination, independently of any
+    /// existing handle. A metadata read alone permits newer SQLite versions
+    /// for the recent projects list, including versions stored in the row.
+    pub fn open_for_save_check(path: &Path) -> Result<Self> {
+        super::newer_schema::check_header_not_newer(path)?;
+        let db = Self::open_for_metadata(path)?;
+        super::newer_schema::check_not_newer(&db.conn)?;
+        Ok(db)
+    }
+
     /// Open a database for read-only metadata extraction only.
     ///
     /// Skips the per-file integrity check, foreign-key validation, schema
@@ -281,7 +292,7 @@ impl Database {
         super::newer_schema::check_not_json(path)?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .context("Failed to open database read-only for metadata")?;
-        super::check_schema(&conn)?;
+        super::check_untrusted_schema(&conn)?;
         Ok(Self { conn })
     }
 
@@ -312,10 +323,10 @@ impl Database {
         if !path.exists() {
             anyhow::bail!("File does not exist: {}", path.display());
         }
-        super::newer_schema::check_not_json(path)?;
+        super::newer_schema::check_header_not_newer(path)?;
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
             .context("Failed to open database read-write for metadata")?;
-        super::check_schema(&conn)?;
+        super::check_untrusted_schema(&conn)?;
         Ok(Self { conn })
     }
 
@@ -363,7 +374,7 @@ impl Database {
     pub fn has_project_data(&self) -> Result<bool> {
         // First check if project table exists
         let table_exists: i32 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='project'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='project' COLLATE NOCASE",
             [],
             |row| row.get(0),
         )?;
@@ -390,4 +401,31 @@ impl Database {
         db.set_user_version(SCHEMA_VERSION)?;
         Ok(db)
     }
+}
+
+fn sample_table_names(tables: &[String]) -> Vec<String> {
+    tables
+        .iter()
+        .take(3)
+        .map(|name| super::schema_guard::display_name(name))
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn log_sample_limits_the_count_length_and_alphabet() {
+    let names = vec![
+        "x\n\"".to_owned(),
+        "x".repeat(1000),
+        "ok".to_owned(),
+        "hidden".to_owned(),
+    ];
+    assert_eq!(
+        sample_table_names(&names),
+        [
+            "x??".to_owned(),
+            format!("{}...", "x".repeat(60)),
+            "ok".to_owned()
+        ]
+    );
 }

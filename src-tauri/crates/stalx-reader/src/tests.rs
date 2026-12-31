@@ -1303,6 +1303,20 @@ fn newer_formats_are_refused_as_newer() {
             "{err}"
         );
     };
+    for text in [
+        r#"{"format":"stalx","version":"#,
+        r#"{"format":"stalx","version": 1}"#,
+    ] {
+        assert!(matches!(
+            read_bytes(text.as_bytes(), &ReadOptions::default()),
+            Err(ReadError::Invalid {
+                kind: InvalidKind::NotSqlite,
+                ..
+            })
+        ));
+    }
+    newer(br#"{"format":"stalx","version": 2}"#);
+    newer(br#"{"format":"stalx","version": 3}"#);
     newer(br#"{"format":"stalx","version":2,"solver":1}"#);
     newer(b"\xEF\xBB\xBF\n{ \"format\": \"stalx\", \"version\": 2 }");
 

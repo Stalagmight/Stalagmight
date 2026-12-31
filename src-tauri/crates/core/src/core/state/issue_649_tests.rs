@@ -177,3 +177,28 @@ fn renaming_a_newer_project_by_path_writes_nothing() {
     assert!(!result.success, "{result:?}");
     assert_eq!(bytes(&path), before);
 }
+
+#[test]
+fn loading_a_newer_file_does_not_replay_its_hot_journal() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir, "newer.stalx", 19);
+    let journal = path.with_extension("stalx-journal");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE project SET name='interrupted';
+        CREATE TABLE filler (data TEXT); INSERT INTO filler VALUES(hex(zeroblob(40000)));",
+    )
+    .unwrap();
+    let before = bytes(&path);
+    let log = bytes(&journal);
+    drop(conn);
+    std::fs::write(&path, &before).unwrap();
+    std::fs::write(&journal, &log).unwrap();
+    assert!(Database::open_for_metadata(&path).is_err());
+    let state = AppState::new().unwrap();
+    state.set_event_sink(Arc::new(NullSink));
+    let error = state.do_load_project_full(path.clone()).err().unwrap();
+    assert_eq!(error.code, "NEWER_SCHEMA");
+    assert_eq!(bytes(&path), before);
+    assert_eq!(bytes(&journal), log);
+}

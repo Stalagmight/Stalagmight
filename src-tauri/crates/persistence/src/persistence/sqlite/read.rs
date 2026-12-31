@@ -861,7 +861,7 @@ impl Database {
         let table_exists: bool = self
             .conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -970,7 +970,7 @@ impl Database {
         let table_exists: bool = self
             .conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='station_offsets'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='station_offsets' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             )
@@ -1021,7 +1021,7 @@ impl Database {
         let table_exists: bool = self
             .conn
             .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
                 [table.name()],
                 |row| row.get::<_, i64>(0),
             )
@@ -1071,7 +1071,7 @@ impl Database {
         // want "is this remote?" already treat `Err` as no (`matches!(.., Ok(Some(_)))`
         // / `.ok().flatten()`), so nothing else changes shape.
         let table_exists: bool = self.conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='speleo_link'",
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='speleo_link' COLLATE NOCASE",
             [],
             |row| row.get::<_, i64>(0),
         )? > 0;
@@ -1160,7 +1160,7 @@ impl Database {
 
         // Check if table exists (for backwards compatibility with older files)
         let table_exists: bool = self.conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='imported_file_hashes'",
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='imported_file_hashes' COLLATE NOCASE",
             [],
             |row| row.get::<_, i64>(0),
         ).map(|c| c > 0).unwrap_or(false);
@@ -1185,7 +1185,7 @@ impl Database {
 
         // Check if table exists (for backwards compatibility with older files)
         let table_exists: bool = self.conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='imported_section_hashes'",
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='imported_section_hashes' COLLATE NOCASE",
             [],
             |row| row.get::<_, i64>(0),
         ).map(|c| c > 0).unwrap_or(false);

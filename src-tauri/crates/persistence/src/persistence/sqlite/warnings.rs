@@ -98,7 +98,7 @@ impl Database {
     pub fn load_resolved_warnings(&self) -> Result<Vec<ResolvedWarning>> {
         // Check if table exists (for backwards compatibility with older files)
         let table_exists: bool = self.conn.query_row(
-            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='resolved_warnings'",
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='resolved_warnings' COLLATE NOCASE",
             [],
             |row| row.get::<_, i64>(0),
         ).map(|c| c > 0).unwrap_or(false);

@@ -93,6 +93,8 @@ fn a_schema_the_check_cannot_read_is_not_trusted() {
 
     assert!(Database::open_for_recovery(&path).is_err());
     assert!(Database::attempt_repair(&path).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 /// Damage in the data leaves the schema readable: the salvage still returns what
@@ -145,6 +147,7 @@ fn a_file_with_no_readable_schema_reports_instead_of_refusing() {
     let err = Database::attempt_repair(&path).unwrap_err();
     assert!(format!("{err:#}").contains("too damaged"), "{err:#}");
     assert_eq!(std::fs::read(&path).unwrap(), bytes, "left as it was");
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
 
 /// A healthy file with a stale index is what a repair is for.
@@ -166,4 +169,66 @@ fn a_repair_still_repairs() {
             .name,
         "Recover me"
     );
+}
+
+#[test]
+fn repair_checks_the_committed_schema_without_consuming_the_journal() {
+    for hostile in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let path = project_file(&dir);
+        let journal = dir.path().join("cave.stalx-journal");
+        run(
+            &path,
+            if hostile {
+                "CREATE VIEW hostile AS SELECT 1;"
+            } else {
+                "PRAGMA user_version=0; UPDATE project SET schema_version=19;"
+            },
+        );
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA cache_size=1; BEGIN IMMEDIATE; UPDATE shots SET length=42;")
+            .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let log = std::fs::read(&journal).unwrap();
+        drop(conn);
+        std::fs::write(&path, &before).unwrap();
+        std::fs::write(&journal, &log).unwrap();
+        assert!(Database::open_for_metadata(&path).is_err());
+
+        let err = Database::attempt_repair(&path).unwrap_err();
+        if hostile {
+            assert!(err.is::<RefusedSchemaObject>(), "{err:#}");
+        } else {
+            assert_eq!(
+                err.downcast_ref::<super::NewerSchema>().unwrap().file,
+                "cave.stalx"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::read(&journal).unwrap(), log);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+}
+
+#[test]
+fn repair_checks_schema_changes_committed_only_to_the_wal() {
+    let dir = TempDir::new().unwrap();
+    let path = project_file(&dir);
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         PRAGMA wal_autocheckpoint=0;
+         CREATE VIEW hostile AS SELECT 1;",
+    )
+    .unwrap();
+    let wal = path.with_extension("stalx-wal");
+    let before = std::fs::read(&path).unwrap();
+    let log = std::fs::read(&wal).unwrap();
+
+    let err = Database::attempt_repair(&path).unwrap_err();
+    assert!(err.is::<RefusedSchemaObject>(), "{err:#}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read(&wal).unwrap(), log);
+    assert!(!path.with_extension("stalx.backup").exists());
+    drop(conn);
 }

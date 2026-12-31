@@ -21,6 +21,7 @@ workspace = true
 test-support = []
 
 [dependencies]
+tempfile = { workspace = true }
 stalagmight-models = { path = "../models", version = "=0.1.0" }
 serde = { workspace = true, features = ["derive"] }
 # `float_roundtrip` mirrors the root crate's serde_json entry (see the rationale
@@ -41,4 +42,3 @@ uuid = { workspace = true, features = ["v4"] }
 # Test-only and acyclic: the sqlite round-trip tests import a real `.dmp`
 # through the parser to exercise a realistic project shape.
 stalagmight-parsers = { path = "../parsers" }
-tempfile = { workspace = true }

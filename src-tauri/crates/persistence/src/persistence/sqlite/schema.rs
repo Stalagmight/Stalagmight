@@ -240,7 +240,7 @@ impl Database {
         if !has_closure_id {
             // Table may not exist in very old projects, check first
             let loop_table_exists: bool = self.conn.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             ).map(|c| c > 0).unwrap_or(false);
@@ -267,7 +267,7 @@ impl Database {
 
         if !has_strategy {
             let loop_table_exists: bool = self.conn.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             ).map(|c| c > 0).unwrap_or(false);
@@ -294,7 +294,7 @@ impl Database {
 
         if !has_is_aligned {
             let loop_table_exists: bool = self.conn.query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures'",
+                "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='loop_closures' COLLATE NOCASE",
                 [],
                 |row| row.get::<_, i64>(0),
             ).map(|c| c > 0).unwrap_or(false);
@@ -818,7 +818,7 @@ impl Database {
         for table in &["undo_stack", "redo_stack"] {
             let has_table: bool = tx
                 .query_row(
-                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    "SELECT count(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
                     params![table],
                     |row| row.get::<_, i64>(0),
                 )
@@ -1127,7 +1127,7 @@ impl Database {
     /// Check if a table exists in the database.
     pub(super) fn table_exists(&self, name: &str) -> Result<bool> {
         let exists: i64 = self.conn.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1 COLLATE NOCASE",
             params![name],
             |row| row.get(0),
         )?;

@@ -327,7 +327,7 @@ struct Row {
 
 fn read_rows(conn: &Connection, sections: &[Section]) -> rusqlite::Result<Read> {
     let tables: i64 = conn.query_row(
-        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'zero_datum_extras'",
+        "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = 'zero_datum_extras' COLLATE NOCASE",
         [],
         |row| row.get(0),
     )?;

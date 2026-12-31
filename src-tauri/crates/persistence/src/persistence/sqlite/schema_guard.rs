@@ -28,23 +28,26 @@ impl RefusedSchemaObject {
     /// characters. The name is the file's own text and must not be able to
     /// close the message's quotes or add a line to it.
     pub fn display_name(&self) -> String {
-        let mut shown: String = self
-            .name
-            .chars()
-            .take(60)
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-') {
-                    c
-                } else {
-                    '?'
-                }
-            })
-            .collect();
-        if self.name.chars().count() > 60 {
-            shown.push_str("...");
-        }
-        shown
+        display_name(&self.name)
     }
+}
+
+pub(super) fn display_name(name: &str) -> String {
+    let mut shown: String = name
+        .chars()
+        .take(60)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '.' | '-') {
+                c
+            } else {
+                '?'
+            }
+        })
+        .collect();
+    if name.chars().nth(60).is_some() {
+        shown.push_str("...");
+    }
+    shown
 }
 
 impl std::fmt::Display for RefusedSchemaObject {
@@ -77,8 +80,16 @@ impl std::error::Error for RefusedSchemaObject {}
 /// - virtual tables: rootpage 0, or SQL opening with the `CREATE VIRTUAL`
 ///   keywords (see [`declares_virtual_table`]).
 pub fn check_schema(conn: &Connection) -> anyhow::Result<()> {
+    check_with_pragmas(conn, false)
+}
+
+fn check_with_pragmas(conn: &Connection, untrusted: bool) -> anyhow::Result<()> {
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
+    if untrusted {
+        conn.pragma_update(None, "mmap_size", 0i64)?;
+        conn.pragma_update(None, "cell_size_check", true)?;
+    }
     match refused_schema_object(conn)? {
         Some(refused) => Err(anyhow::Error::new(refused)),
         None => Ok(()),
@@ -90,9 +101,7 @@ pub fn check_schema(conn: &Connection) -> anyhow::Result<()> {
 /// applies SQLite's guidance for untrusted files: no memory-mapping, and cell
 /// sizes validated as pages are read.
 pub(crate) fn check_untrusted_schema(conn: &Connection) -> anyhow::Result<()> {
-    conn.pragma_update(None, "mmap_size", 0i64)?;
-    conn.pragma_update(None, "cell_size_check", true)?;
-    check_schema(conn)
+    check_with_pragmas(conn, true)
 }
 
 /// The first object [`check_schema`] would refuse, if any.
@@ -117,16 +126,12 @@ pub fn refused_schema_object(conn: &Connection) -> rusqlite::Result<Option<Refus
 
 fn refused_by_master(conn: &Connection) -> rusqlite::Result<Option<RefusedSchemaObject>> {
     use rusqlite::types::ValueRef;
-    let text = |v: ValueRef<'_>| match v {
-        ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
-        _ => None,
-    };
     let mut stmt = conn.prepare("SELECT type, name, rootpage, sql FROM sqlite_master")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         // Read loosely: a crafted row may store any column as any type, and that
         // must come back as this refusal, not as a conversion error.
-        let (Some(kind), Some(name)) = (text(row.get_ref(0)?), text(row.get_ref(1)?)) else {
+        let (Ok(kind), Ok(name)) = (row.get::<_, String>(0), row.get::<_, String>(1)) else {
             return Ok(Some(RefusedSchemaObject {
                 what: "a schema object of an unexpected type",
                 name: String::new(),
@@ -136,7 +141,10 @@ fn refused_by_master(conn: &Connection) -> rusqlite::Result<Option<RefusedSchema
             ValueRef::Integer(page) => Some(page),
             _ => None,
         };
-        let sql = text(row.get_ref(3)?);
+        let sql = match row.get_ref(3)? {
+            ValueRef::Text(t) => Some(String::from_utf8_lossy(t)),
+            _ => None,
+        };
         let sql = sql.as_deref().unwrap_or("");
         let what = if name.to_ascii_lowercase().starts_with("pragma_") {
             Some("an object named like a SQLite pragma")

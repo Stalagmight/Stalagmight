@@ -200,7 +200,7 @@ const JSON_FILES: [&[u8]; 5] = [
     b"{\n  \"format\" : \"stalx\",\r\n\t\"version\" : 2,\n  \"solver\": 1\n}\n",
     b" \t\r\n{\"format\":\"stalx\",\"version\":2}",
     b"\xEF\xBB\xBF{\"format\":\"stalx\",\"version\":2}",
-    br#"{"format":"stalx","version":"next"}"#,
+    br#"{"format":"stalx","version": 3}"#,
 ];
 
 /// Every way this crate opens a `.stalx`, by name.
@@ -230,7 +230,7 @@ fn every_open(path: &Path) -> Vec<(&'static str, anyhow::Result<()>)> {
     ]
 }
 
-/// The two probes that still read a newer SQLite file.
+/// Both metadata probes must recognize a JSON file.
 fn every_metadata_probe(path: &Path) -> Vec<(&'static str, anyhow::Result<()>)> {
     vec![
         (
@@ -315,7 +315,13 @@ fn a_journal_beside_a_json_project_is_never_played_into_it() {
 /// or foreign file it is, for the recovery dialog to handle.
 #[test]
 fn other_text_is_not_mistaken_for_a_json_project() {
-    let others: [&[u8]; 7] = [
+    let others: [&[u8]; 13] = [
+        br#"{"format":"stalx","version":"#,
+        br#"{"format":"stalx","version": 1}"#,
+        br#"{"format":"stalx","version":"next"}"#,
+        br#"{"format":"stalx","version":02}"#,
+        br#"{"format":"stalx","version":2.5}"#,
+        br#"{"format":"stalx","version":3e2}"#,
         b"",
         b"{",
         br#"{"format":"stalx"}"#,
@@ -429,4 +435,33 @@ fn salvage_and_repair_refuse_a_newer_project_row() {
     }
 
     assert_eq!(bytes(&path), before);
+}
+
+#[test]
+fn metadata_probes_apply_defensive_settings_before_reading_tables() {
+    use rusqlite::config::DbConfig;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("current.stalx");
+    drop(Database::open(&path).unwrap());
+    for db in [
+        Database::open_for_metadata(&path),
+        Database::open_for_metadata_recovering(&path),
+    ] {
+        let db = db.unwrap();
+        assert!(db
+            .conn
+            .db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE)
+            .unwrap());
+        assert!(!db
+            .conn
+            .db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA)
+            .unwrap());
+        let pragma = |name| {
+            db.conn
+                .pragma_query_value(None, name, |r| r.get::<_, i64>(0))
+                .unwrap()
+        };
+        assert_eq!(pragma("mmap_size"), 0);
+        assert_eq!(pragma("cell_size_check"), 1);
+    }
 }

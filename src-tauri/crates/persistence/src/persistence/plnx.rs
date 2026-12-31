@@ -17,7 +17,7 @@
 //! ([`check_untrusted_schema`]) before it reads a table.
 
 use anyhow::{Context, Result};
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension as _};
+use rusqlite::{Connection, OpenFlags, OptionalExtension as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -59,12 +59,12 @@ impl PlnxStore {
     /// (which project this file belongs to) is stamped separately via
     /// [`ensure_identity`](Self::ensure_identity).
     pub fn open(path: &Path) -> Result<Self> {
-        let conn = Connection::open(path).context("Failed to open dive-plan file")?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        // Before the stamp below would rewrite a newer file's version to this
-        // build's.
+        check_writable_header(path)?;
+        let conn = connect_vetted(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+        )?;
         check_file_not_newer(&conn)?;
-        check_untrusted_schema(&conn)?;
         // Crash-safe in-place writes; ignore pragma failures (defaults are already safe).
         let _ = conn.pragma_update(None, "journal_mode", "DELETE");
         let _ = conn.pragma_update(None, "synchronous", "FULL");
@@ -202,7 +202,7 @@ impl PlnxStore {
     /// create it in a file that never held a plan.
     fn has_plans_table(&self) -> Result<bool> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dive_plans')",
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dive_plans' COLLATE NOCASE)",
             [],
             |row| row.get(0),
         )?)
@@ -234,27 +234,32 @@ impl PlnxStore {
         if !self.has_plans_table()? {
             return Ok(None);
         }
-        self.check_plan_not_newer(id)?;
-        match self.conn.query_row(
-            "SELECT id, name, created_at, updated_at, snapshot_json
+        let mut stmt = self.conn.prepare(
+            "SELECT id, name, created_at, updated_at, schema_version, snapshot_json
                FROM dive_plans WHERE id = ?1",
-            [id],
-            |r| {
-                Ok(PlnxRow {
-                    meta: PlnxMeta {
-                        id: r.get(0)?,
-                        name: r.get(1)?,
-                        created_at: r.get(2)?,
-                        updated_at: r.get(3)?,
-                    },
-                    snapshot_json: r.get(4)?,
-                })
-            },
-        ) {
-            Ok(row) => Ok(Some(row)),
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(e.into()),
+        )?;
+        let mut rows = stmt.query([id])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let found: i32 = row.get(4)?;
+        if found > PLAN_SCHEMA_VERSION {
+            return Err(NewerSchema {
+                file: file_name_of(&self.conn),
+                found,
+                supported: PLAN_SCHEMA_VERSION,
+            }
+            .into());
         }
+        Ok(Some(PlnxRow {
+            meta: PlnxMeta {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                created_at: row.get(2)?,
+                updated_at: row.get(3)?,
+            },
+            snapshot_json: row.get(5)?,
+        }))
     }
 
     /// Insert a new plan; `now` seeds both created_at and updated_at.
@@ -320,6 +325,36 @@ impl PlnxStore {
     }
 }
 
+/// The first SQLite read on a writable handle can consume a hot journal.
+fn check_writable_header(path: &Path) -> Result<()> {
+    use std::io::Read as _;
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut bytes = [0; 64];
+    if let Err(e) = file.read_exact(&mut bytes) {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            return Ok(());
+        }
+        return Err(e.into());
+    }
+    if let Some(found) = super::sqlite::sqlite_stamp(&bytes).filter(|v| *v > PLNX_SCHEMA_VERSION) {
+        return Err(NewerSchema {
+            file: path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned(),
+            found,
+            supported: PLNX_SCHEMA_VERSION,
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Refuse a `.plnx` whose file format is newer than this build's.
 fn check_file_not_newer(conn: &Connection) -> Result<()> {
     let stored: i32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
@@ -343,6 +378,7 @@ fn open_for_reading(path: &Path) -> Result<Connection> {
     let read_only = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY);
     match read_only {
         Err(error) if needs_a_rollback(&error) => {
+            check_writable_header(path)?;
             connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
         }
         result => result,
@@ -369,8 +405,8 @@ fn connect_vetted(path: &Path, access: OpenFlags) -> Result<Connection> {
 fn needs_a_rollback(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<rusqlite::Error>()
-        .and_then(rusqlite::Error::sqlite_error_code)
-        == Some(ErrorCode::ReadOnly)
+        .and_then(rusqlite::Error::sqlite_error)
+        .is_some_and(|e| e.extended_code == rusqlite::ffi::SQLITE_READONLY_ROLLBACK)
 }
 
 #[cfg(test)]
@@ -782,24 +818,7 @@ mod tests {
     fn plans_are_readable_after_an_interrupted_save() {
         let dir = tempfile::TempDir::new().unwrap();
         let (path, id) = plan_file(&dir, 1);
-        let conn = Connection::open(&path).unwrap();
-        conn.execute_batch(
-            "PRAGMA cache_size = 1;
-             BEGIN IMMEDIATE;
-             UPDATE dive_plans SET name = 'half written';
-             INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
-                 VALUES ('new', '', '', 1, hex(zeroblob(40000)));",
-        )
-        .unwrap();
-        let journal_path = dir.path().join("cave.plnx-journal");
-        let (interrupted, journal) = (
-            std::fs::read(&path).unwrap(),
-            std::fs::read(&journal_path).unwrap(),
-        );
-        drop(conn);
-        std::fs::write(&path, interrupted).unwrap();
-        std::fs::write(&journal_path, journal).unwrap();
-
+        interrupt_save(&path);
         assert_eq!(
             PlnxStore::probe_stored_project_created_at(&path)
                 .unwrap()
@@ -809,5 +828,77 @@ mod tests {
         let store = PlnxStore::open_readonly(&path).unwrap();
         assert_eq!(store.get(id).unwrap().unwrap().meta.name, "P1");
         assert_eq!(store.list().unwrap().len(), 1);
+    }
+
+    fn interrupt_save(path: &Path) {
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "PRAGMA cache_size = 1;
+             BEGIN IMMEDIATE;
+             UPDATE dive_plans SET name = 'half written';
+             INSERT INTO dive_plans (name, created_at, updated_at, schema_version, snapshot_json)
+                 VALUES ('new', '', '', 1, hex(zeroblob(40000)));",
+        )
+        .unwrap();
+        let journal_path = path.with_extension("plnx-journal");
+        let (interrupted, journal) = (
+            std::fs::read(path).unwrap(),
+            std::fs::read(&journal_path).unwrap(),
+        );
+        drop(conn);
+        std::fs::write(path, interrupted).unwrap();
+        std::fs::write(&journal_path, journal).unwrap();
+
+        let error = connect_vetted(path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap_err();
+        assert!(needs_a_rollback(&error), "{error:#}");
+    }
+
+    #[test]
+    fn only_a_rollback_justifies_a_writable_retry() {
+        let error = rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+            None,
+        );
+        assert!(!needs_a_rollback(&error.into()));
+    }
+
+    #[test]
+    fn a_newer_plan_file_keeps_its_hot_journal() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, _) = plan_file(&dir, 1);
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 2)
+            .unwrap();
+        interrupt_save(&path);
+        let journal = path.with_extension("plnx-journal");
+        let before = std::fs::read(&path).unwrap();
+        let log = std::fs::read(&journal).unwrap();
+        for result in [
+            PlnxStore::open(&path).map(drop),
+            PlnxStore::open_readonly(&path).map(drop),
+            PlnxStore::probe_stored_project_created_at(&path).map(drop),
+        ] {
+            assert!(result.unwrap_err().is::<NewerSchema>());
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert_eq!(std::fs::read(&journal).unwrap(), log);
+        }
+    }
+
+    #[test]
+    fn mixed_case_plan_table_preserves_plans_and_version_checks() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (path, id) = plan_file(&dir, 1);
+        Connection::open(&path).unwrap().execute_batch(
+            "ALTER TABLE dive_plans RENAME TO temp_plans; ALTER TABLE temp_plans RENAME TO Dive_Plans;"
+        ).unwrap();
+        let store = PlnxStore::open_readonly(&path).unwrap();
+        assert_eq!(store.list().unwrap().len(), 1);
+        assert_eq!(store.get(id).unwrap().unwrap().snapshot_json, r#"{"x":1}"#);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("UPDATE Dive_Plans SET schema_version=999, snapshot_json=x'FF';")
+            .unwrap();
+        assert!(store.get(id).err().unwrap().is::<NewerSchema>());
     }
 }
