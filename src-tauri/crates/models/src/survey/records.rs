@@ -32,6 +32,8 @@ pub enum OwnerFault {
     History,
     /// Following it comes back to the record.
     Cycle,
+    /// It names a record earlier in the list (violates oldest-first order).
+    OutOfOrder,
 }
 
 /// The index of each record's id in `records` (the first, for a duplicate
@@ -124,6 +126,8 @@ pub(super) fn owner_faults(records: &[ArchivedStation]) -> Vec<(usize, OwnerFaul
                     out.push((i, OwnerFault::Cycle));
                 } else if records[o].is_history() {
                     out.push((i, OwnerFault::History));
+                } else if o < i {
+                    out.push((i, OwnerFault::OutOfOrder));
                 }
             }
             _ => out.push((i, OwnerFault::Dangling)),

@@ -13,6 +13,9 @@
 
 use chrono::{DateTime, Datelike as _, NaiveDate, Timelike as _, Utc};
 
+pub(crate) use crate::models::normalized_date;
+pub(super) use crate::models::normalized_time;
+
 use super::error::EncodeError;
 use super::MAX_INTEGER;
 
@@ -35,28 +38,6 @@ const ESCAPE_TABLE: [u8; 256] = {
     t
 };
 
-/// 0001-01-01T00:00:00Z, the first instant every reader parses.
-const FIRST_SECOND: i64 = -62_135_596_800;
-/// 9999-12-31T23:59:59Z, the last second every reader parses.
-const LAST_SECOND: i64 = 253_402_300_799;
-
-/// `at` moved into what every reader parses: years 0001-9999 in UTC and no
-/// leap second (the #810 rule of `sqlite/stored_times.rs`, which this format
-/// shares). Any other time is unchanged.
-pub(super) fn normalized_time(at: DateTime<Utc>) -> DateTime<Utc> {
-    let (Some(first), Some(last)) = (
-        DateTime::from_timestamp(FIRST_SECOND, 0),
-        DateTime::from_timestamp(LAST_SECOND, 999_999_999),
-    ) else {
-        return at;
-    };
-    let at = at.clamp(first, last);
-    if at.nanosecond() >= 1_000_000_000 {
-        return at.with_nanosecond(999_999_999).unwrap_or(at);
-    }
-    at
-}
-
 /// Parse a stored time (any RFC 3339 offset), [`normalized_time`].
 pub(super) fn parse_time(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text)
@@ -67,18 +48,6 @@ pub(super) fn parse_time(text: &str) -> Option<DateTime<Utc>> {
 /// Parse a stored date (`YYYY-MM-DD`; a sign before years outside 0-9999).
 pub(super) fn parse_date(text: &str) -> Option<NaiveDate> {
     text.parse::<NaiveDate>().ok().map(normalized_date)
-}
-
-/// `day` clamped into 0001-01-01 ..= 9999-12-31, the dates every reader
-/// parses as `YYYY-MM-DD` (the dates' version of the #810 rule).
-pub(crate) fn normalized_date(day: NaiveDate) -> NaiveDate {
-    match (
-        NaiveDate::from_ymd_opt(1, 1, 1),
-        NaiveDate::from_ymd_opt(9999, 12, 31),
-    ) {
-        (Some(first), Some(last)) => day.clamp(first, last),
-        _ => day,
-    }
 }
 
 /// A JSON string, escaped the canonical way (OPT-05: 256-byte LUT scan).

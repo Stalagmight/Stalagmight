@@ -248,7 +248,7 @@ fn owner_cycle(n: u32) -> String {
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
          \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
-         \"counters\":{{\"station\":{},\"closure\":0,\"section\":0}},\n\
+         \"counters\":{{\"station\":{},\"closure\":1,\"section\":0}},\n\
          \"stations\":[\n[0,\"0\",{{\"archived\":[{records}]}}],\n[1,\"1\"]\n],\n\
          \"lines\":[\n{{\"id\":0,\"color\":\"#000\",\"start\":0}},\n\
          [\"u0\",1,1.0,0.0,0.0,0.0,0.0]\n],\n\

@@ -441,6 +441,7 @@ impl Project {
             second.name = Some(name_b);
         }
         second.assign_session_shot_ids();
+        self.observe_line_id(new_id);
         self.lines_mut().push(second);
         self.repoint_vias(line, new_id, &tail_stations);
         self.repoint_record_lines(line, new_id, &tail_stations);

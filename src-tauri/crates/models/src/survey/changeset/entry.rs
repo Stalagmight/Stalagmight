@@ -470,7 +470,7 @@ pub fn encode_entry(entry: &HistoryEntry) -> Result<String, EntryError> {
         } else {
             HISTORY_FORMAT_VERSION
         },
-        t: entry.timestamp.to_rfc3339_opts(SecondsFormat::Nanos, true),
+        t: crate::normalized_time(entry.timestamp).to_rfc3339_opts(SecondsFormat::Nanos, true),
         k: &entry.kind,
         label: &entry.label,
         label_parts: &entry.label_parts,
@@ -500,7 +500,7 @@ pub fn decode_entry(text: &str, limits: &EntryLimits) -> Result<HistoryEntry, En
     let wire: WireIn = serde_json::from_str(text).map_err(|e| EntryError::Syntax(e.to_string()))?;
     let with_parts = wire.v >= 3;
     let timestamp = DateTime::parse_from_rfc3339(&wire.t)
-        .map(|t| t.with_timezone(&Utc))
+        .map(|t| crate::normalized_time(t.with_timezone(&Utc)))
         .map_err(|_| EntryError::Time(wire.t.clone()))?;
     let long = |s: &str| s.chars().count() > limits.max_text_chars;
     if long(&wire.k) || long(&wire.label) {

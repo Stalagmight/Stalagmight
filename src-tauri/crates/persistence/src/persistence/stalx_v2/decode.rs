@@ -962,8 +962,15 @@ fn counters_of(project: &Project, raw: &RawCounters) -> Counters {
             .max()
             .map_or(defaults.next_section_id, |m| m.saturating_add(1))
     });
+    let next_line_id = project
+        .lines()
+        .iter()
+        .map(|l| l.id)
+        .max()
+        .map_or(defaults.next_line_id, |m| m.saturating_add(1));
     Counters {
         next_station_id,
+        next_line_id,
         next_closure_id,
         next_section_id,
     }

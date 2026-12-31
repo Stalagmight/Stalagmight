@@ -159,7 +159,9 @@ pub struct Line {
     pub name: Option<String>,
     pub color: String,
     pub direction: SurveyDirection,
-    /// Weight of this line's shots in the least squares (1.0 = default).
+    /// Multiplier on base measurement standard deviations in least-squares
+    /// adjustment (`1.0` = default, must be finite and `> 0.0`).
+    /// Serialized as `sigma_scale` in `.stalx` v2.
     pub quality: f64,
     /// `None` inherits [`ProjectSettings::default_azimuth_reference`].
     pub azimuth_reference: Option<AzimuthReference>,
@@ -668,20 +670,22 @@ pub struct ProjectSettings {
 }
 
 /// The stored id allocators (invariant 9). Each is above every id of its kind
-/// ever issued in this timeline; ids are never reused. Line ids are not
-/// counted: `next_line_id` is derived as `max + 1`.
+/// ever issued in this timeline; ids are never reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counters {
     pub next_station_id: StationId,
+    #[serde(default)]
+    pub next_line_id: LineId,
     pub next_closure_id: ClosureId,
     pub next_section_id: SectionId,
 }
 
 impl Default for Counters {
-    /// Station and Section ids start at 0, closure ids at 1 (as today).
+    /// Station, line and Section ids start at 0, closure ids at 1.
     fn default() -> Self {
         Self {
             next_station_id: 0,
+            next_line_id: 0,
             next_closure_id: 1,
             next_section_id: 0,
         }

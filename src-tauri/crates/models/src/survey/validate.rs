@@ -10,7 +10,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{LineId, SectionId, StationId, MAX_LINE_ID, MAX_SECTION_ID, MAX_STATION_ID};
+use crate::{
+    is_section_color, LineId, SectionId, StationId, MAX_DEPTH_REFERENCE_M, MAX_LINE_ID,
+    MAX_SECTION_ID, MAX_STATION_ID,
+};
 
 use super::{
     ClosureId, OwnerFault, Project, Topology, MAX_CLOSURE_ID, MAX_SHOTS_PER_LINE,
@@ -117,7 +120,7 @@ impl fmt::Display for NumberField {
             Self::Shot { line, index, field } => {
                 write!(f, "{field} of shot {index} of line {line}")
             }
-            Self::LineQuality { line } => write!(f, "quality of line {line}"),
+            Self::LineQuality { line } => write!(f, "sigma_scale of line {line}"),
             Self::LineAzimuthCorrection { line } => {
                 write!(f, "azimuth correction of line {line}")
             }
@@ -149,6 +152,15 @@ impl fmt::Display for NumberField {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Violation {
     // 1. ids
+    /// A project identifier is empty or longer than [`MAX_SHOT_UUID_CHARS`].
+    InvalidProjectId {
+        id: String,
+    },
+    /// A Section color is not `#rgb` or `#rrggbb`.
+    InvalidSectionColor {
+        section: SectionId,
+        color: String,
+    },
     /// `stations` holds a station under another id than its own.
     StationKeyMismatch {
         key: StationId,
@@ -273,6 +285,13 @@ pub enum Violation {
         station: StationId,
         archived: StationId,
     },
+    /// A6: an archived record's owner (`into`) appears before it in the list,
+    /// breaking oldest-first order.
+    ArchivedOwnerOutOfOrder {
+        station: StationId,
+        archived: StationId,
+        into: StationId,
+    },
     /// A hand move keyed on a station that is not on its line.
     HandMoveOffLine {
         line: LineId,
@@ -388,6 +407,14 @@ pub enum Violation {
 impl fmt::Display for Violation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::InvalidProjectId { id } => write!(
+                f,
+                "project id {id:?} is empty or longer than {MAX_SHOT_UUID_CHARS} characters"
+            ),
+            Self::InvalidSectionColor { section, color } => write!(
+                f,
+                "Section {section} has color {color:?}, which is not #rgb or #rrggbb"
+            ),
             Self::StationKeyMismatch { key, id } => {
                 write!(f, "station {id} is stored under id {key}")
             }
@@ -527,6 +554,15 @@ impl fmt::Display for Violation {
                 "archived station {archived} of station {station} is archived under itself \
                  through other archived stations"
             ),
+            Self::ArchivedOwnerOutOfOrder {
+                station,
+                archived,
+                into,
+            } => write!(
+                f,
+                "archived station {archived} of station {station} is archived under {into}, \
+                 which appears before it"
+            ),
             Self::HandMoveOffLine { line, station } => write!(
                 f,
                 "line {line} has a hand move at station {station}, which is not on it"
@@ -617,19 +653,33 @@ impl fmt::Display for Violation {
                 "the next {counter} id {next} is not above {max_in_use}, an id in use"
             ),
             Self::CounterOutOfRange { counter, next } => {
-                let bound = match counter {
-                    CounterKind::Section => u64::from(MAX_SECTION_ID),
-                    CounterKind::Closure => MAX_CLOSURE_ID,
-                    _ => u64::from(MAX_STATION_ID),
-                };
-                write!(f, "the next {counter} id {next} is past {bound}")
+                if *next == 0 && matches!(counter, CounterKind::Closure) {
+                    write!(f, "the next {counter} id 0 must be at least 1")
+                } else {
+                    let bound = match counter {
+                        CounterKind::Line => u64::from(MAX_LINE_ID) + 1,
+                        CounterKind::Section => u64::from(MAX_SECTION_ID),
+                        CounterKind::Closure => MAX_CLOSURE_ID,
+                        CounterKind::Station => u64::from(MAX_STATION_ID),
+                    };
+                    write!(f, "the next {counter} id {next} is past {bound}")
+                }
             }
             Self::NonFinite { field, value } => write!(f, "{field} is {value}, not finite"),
             Self::OutOfBounds {
                 field,
                 value,
                 bound,
-            } => write!(f, "{field} is {value} m, past the {bound} m bound"),
+            } => match field {
+                NumberField::LineQuality { .. } => {
+                    write!(f, "{field} is {value}, must be greater than {bound}")
+                }
+                NumberField::DatumGps {
+                    field: "latitude" | "longitude",
+                    ..
+                } => write!(f, "{field} is {value} deg, past the {bound} deg bound"),
+                _ => write!(f, "{field} is {value} m, past the {bound} m bound"),
+            },
         }
     }
 }
@@ -660,6 +710,11 @@ impl Project {
     }
 
     fn check_ids(&self, out: &mut Vec<Violation>) {
+        if let Some(id) = &self.id {
+            if id.is_empty() || id.chars().count() > MAX_SHOT_UUID_CHARS {
+                out.push(Violation::InvalidProjectId { id: id.clone() });
+            }
+        }
         let mut archived: BTreeSet<StationId> = BTreeSet::new();
         for (&key, station) in &self.stations {
             if key != station.id {
@@ -732,6 +787,12 @@ impl Project {
                 out.push(Violation::IdOutOfRange {
                     kind: CounterKind::Section,
                     id: u64::from(section.id),
+                });
+            }
+            if !is_section_color(&section.color) {
+                out.push(Violation::InvalidSectionColor {
+                    section: section.id,
+                    color: section.color.clone(),
                 });
             }
         }
@@ -863,6 +924,11 @@ impl Project {
                     OwnerFault::Cycle => Violation::ArchivedOwnerCycle {
                         station,
                         archived: record.id,
+                    },
+                    OwnerFault::OutOfOrder => Violation::ArchivedOwnerOutOfOrder {
+                        station,
+                        archived: record.id,
+                        into,
                     },
                 });
             }
@@ -1112,6 +1178,11 @@ impl Project {
                 MAX_STATION_ID,
             ),
             (
+                CounterKind::Line,
+                self.counters.next_line_id,
+                MAX_LINE_ID + 1,
+            ),
+            (
                 CounterKind::Section,
                 self.counters.next_section_id,
                 MAX_SECTION_ID,
@@ -1124,7 +1195,7 @@ impl Project {
                 });
             }
         }
-        if self.counters.next_closure_id > MAX_CLOSURE_ID {
+        if self.counters.next_closure_id == 0 || self.counters.next_closure_id > MAX_CLOSURE_ID {
             out.push(Violation::CounterOutOfRange {
                 counter: CounterKind::Closure,
                 next: self.counters.next_closure_id,
@@ -1141,6 +1212,15 @@ impl Project {
                 out.push(Violation::CounterNotAbove {
                     counter: CounterKind::Station,
                     next: u64::from(self.counters.next_station_id),
+                    max_in_use: u64::from(max),
+                });
+            }
+        }
+        if let Some(max) = self.lines.iter().map(|l| l.id).max() {
+            if self.counters.next_line_id <= max {
+                out.push(Violation::CounterNotAbove {
+                    counter: CounterKind::Line,
+                    next: u64::from(self.counters.next_line_id),
                     max_in_use: u64::from(max),
                 });
             }
@@ -1166,9 +1246,38 @@ impl Project {
     }
 
     fn check_numbers(&self, out: &mut Vec<Violation>) {
-        // A distance or coordinate is finite and within its bound; any other
-        // number only finite.
-        let mut check_within = |field: NumberField, value: f64, bound: Option<f64>| {
+        let measurement = Some(MAX_MEASUREMENT_M);
+        let coordinate = Some(MAX_COORDINATE_M);
+        let mut check = |field: NumberField, value: f64| {
+            let bound = match &field {
+                NumberField::Shot { field: name, .. } if is_measurement(name) => measurement,
+                NumberField::HandMove { .. }
+                | NumberField::DatumCorrection { .. }
+                | NumberField::Placement { .. } => coordinate,
+                NumberField::LineQuality { .. } => {
+                    if !value.is_finite() {
+                        out.push(Violation::NonFinite { field, value });
+                    } else if value <= 0.0 {
+                        out.push(Violation::OutOfBounds {
+                            field,
+                            value,
+                            bound: 0.0,
+                        });
+                    }
+                    return;
+                }
+                NumberField::DatumGps {
+                    field: "latitude", ..
+                } => Some(90.0),
+                NumberField::DatumGps {
+                    field: "longitude", ..
+                } => Some(180.0),
+                NumberField::DatumGps {
+                    field: "depth reference",
+                    ..
+                } => Some(MAX_DEPTH_REFERENCE_M),
+                _ => None,
+            };
             if !value.is_finite() {
                 out.push(Violation::NonFinite { field, value });
             } else if let Some(bound) = bound.filter(|b| value.abs() > *b) {
@@ -1178,17 +1287,6 @@ impl Project {
                     bound,
                 });
             }
-        };
-        let measurement = Some(MAX_MEASUREMENT_M);
-        let coordinate = Some(MAX_COORDINATE_M);
-        let mut check = |field: NumberField, value: f64| match &field {
-            NumberField::Shot { field: name, .. } if is_measurement(name) => {
-                check_within(field, value, measurement);
-            }
-            NumberField::HandMove { .. }
-            | NumberField::DatumCorrection { .. }
-            | NumberField::Placement { .. } => check_within(field, value, coordinate),
-            _ => check_within(field, value, None),
         };
         for line in &self.lines {
             check(NumberField::LineQuality { line: line.id }, line.quality);

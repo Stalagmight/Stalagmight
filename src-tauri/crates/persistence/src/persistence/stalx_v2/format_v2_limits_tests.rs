@@ -646,7 +646,7 @@ fn hub_text(sides: u64, history: u64) -> String {
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
          \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
-         \"counters\":{{\"station\":{total_next},\"closure\":0,\"section\":0}},\n\
+         \"counters\":{{\"station\":{total_next},\"closure\":1,\"section\":0}},\n\
          \"stations\":[\n[0,\"0\",{{\"aliases\":["
     );
     let mut next = sides + 2;
@@ -812,7 +812,7 @@ fn records_naming_one_line(records: u64) -> String {
          \"temperature\":\"degC\"}},\n\
          \"project\":{{\"name\":\"x\",\"created\":\"2025-01-01T00:00:00Z\",\
          \"modified\":\"2025-01-01T00:00:00Z\"}},\n\
-         \"counters\":{{\"station\":{},\"closure\":0,\"section\":0}},\n\
+         \"counters\":{{\"station\":{},\"closure\":1,\"section\":0}},\n\
          \"stations\":[\n[0,\"0\",{{\"archived\":[",
         10 + records
     );

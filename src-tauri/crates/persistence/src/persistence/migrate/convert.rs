@@ -94,20 +94,25 @@ pub(super) fn legacy_closure_adjustment(
 }
 
 pub(super) fn section(s: &old::Section) -> live::Section {
+    let color = if live::is_section_color(&s.color) {
+        s.color.clone()
+    } else {
+        live::SECTION_PALETTE[s.id as usize % live::SECTION_PALETTE.len()].to_string()
+    };
     live::Section {
         id: s.id,
         name: s.name.clone(),
-        color: s.color.clone(),
+        color,
     }
 }
 
 pub(super) fn closure_strategy(strategy: old::ClosureStrategy) -> survey::ClosureStrategy {
     match strategy {
-        old::ClosureStrategy::ProportionalByLength => survey::ClosureStrategy::ProportionalByLength,
-        old::ClosureStrategy::EqualDistribution => survey::ClosureStrategy::EqualDistribution,
-        old::ClosureStrategy::Batch => survey::ClosureStrategy::Batch,
-        old::ClosureStrategy::LeastSquaresWeighted => survey::ClosureStrategy::LeastSquaresWeighted,
         old::ClosureStrategy::Move => survey::ClosureStrategy::Move,
+        old::ClosureStrategy::Batch
+        | old::ClosureStrategy::ProportionalByLength
+        | old::ClosureStrategy::EqualDistribution
+        | old::ClosureStrategy::LeastSquaresWeighted => survey::ClosureStrategy::Batch,
     }
 }
 

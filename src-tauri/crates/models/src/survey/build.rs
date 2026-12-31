@@ -100,9 +100,11 @@ impl fmt::Display for BuildError {
 impl std::error::Error for BuildError {}
 
 impl Project {
-    /// An empty project created now.
+    /// An empty project created now with a fresh UUID v4 identifier.
     pub fn new(name: impl Into<String>, location: Option<String>) -> Self {
-        Self::new_at(name, location, Utc::now())
+        let mut project = Self::new_at(name, location, Utc::now());
+        project.id = Some(uuid::Uuid::new_v4().to_string());
+        project
     }
 
     /// An empty project created (and last modified) at `created_at`.
@@ -112,6 +114,7 @@ impl Project {
         created_at: DateTime<Utc>,
     ) -> Self {
         Self {
+            id: None,
             name: name.into(),
             location,
             created_at,
@@ -132,6 +135,14 @@ impl Project {
         }
     }
 
+    /// Ensure the project holds a persistent identifier, minting a UUID v4 if
+    /// unset, and return it.
+    pub fn ensure_id(&mut self) -> &str {
+        self.id
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+            .as_str()
+    }
+
     /// Mark the project modified now.
     pub fn touch(&mut self) {
         self.modified_at = Utc::now();
@@ -139,14 +150,23 @@ impl Project {
 
     // ----- ids --------------------------------------------------------------
 
-    /// The id the next line gets: one above the highest line id, `0` for a
-    /// project without lines (derived, never stored).
+    /// The id the next line gets: at least `counters.next_line_id` and above
+    /// every live line id.
     pub fn next_line_id(&self) -> LineId {
         self.lines
             .iter()
             .map(|line| line.id.saturating_add(1))
             .max()
             .unwrap_or(0)
+            .max(self.counters.next_line_id)
+    }
+
+    /// Raise the line counter above `id` (never lowers it).
+    pub fn observe_line_id(&mut self, id: LineId) {
+        let next = id.saturating_add(1);
+        if self.counters.next_line_id < next {
+            self.counters.next_line_id = next;
+        }
     }
 
     /// Hand out a fresh Station ID (no station is created).
@@ -352,6 +372,7 @@ impl Project {
         }
         line.assign_session_shot_ids();
         let id = line.id;
+        self.observe_line_id(id);
         self.lines_mut().push(line);
         Ok(id)
     }
@@ -401,6 +422,7 @@ impl Project {
             next_shot_id: 0,
         };
         line.assign_session_shot_ids();
+        self.observe_line_id(id);
         self.lines_mut().push(line);
     }
 

@@ -64,7 +64,11 @@ pub(crate) fn check(cs: &Changeset) -> Result<(), String> {
     }
     if let Some(counters) = &cs.counters {
         for side in [counters.0, counters.1] {
-            if side[0] > ID_SPACE || side[2] > ID_SPACE || side[1] > MAX_INTEGER {
+            if side[0] > ID_SPACE
+                || side[2] > ID_SPACE
+                || side[1] > MAX_INTEGER
+                || side[3] > u64::from(MAX_LINE_ID) + 1
+            {
                 return Err("a counter is out of its id space".to_string());
             }
         }

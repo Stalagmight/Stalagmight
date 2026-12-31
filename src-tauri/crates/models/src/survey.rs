@@ -396,6 +396,9 @@ pub use sweep::{Promotion, SweepReport};
 /// feeds a cache.
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
+    /// Persistent project identifier (UUID v4 for projects created by the app).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     pub location: Option<String>,
     /// Creation instant. The nanoseconds must round-trip (`.plnx` ownership).
@@ -419,8 +422,7 @@ pub struct Project {
     pub settings: ProjectSettings,
     pub imported_file_hashes: Vec<String>,
     pub imported_line_hashes: Vec<String>,
-    /// Id allocators. `next_line_id` is not stored: it is derived
-    /// ([`Self::next_line_id`]).
+    /// Id allocators.
     pub counters: Counters,
     /// Session only: where the project was opened from or saved to.
     #[serde(skip)]
@@ -440,6 +442,7 @@ impl Clone for Project {
         #[cfg(any(test, feature = "test-support"))]
         perf_counters::bump_project_clone();
         Self {
+            id: self.id.clone(),
             name: self.name.clone(),
             location: self.location.clone(),
             created_at: self.created_at,
