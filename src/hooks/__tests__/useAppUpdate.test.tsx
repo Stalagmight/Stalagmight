@@ -313,6 +313,152 @@ describe('the background download', () => {
   });
 });
 
+/**
+ * The backend applies checks in the order they FINISH, and each success drops
+ * the downloaded bytes. A `ready` banner must never outlive them: at quit
+ * nothing would install.
+ */
+describe('checks that overlap', () => {
+  interface PendingCheck {
+    available: (version: string) => void;
+    fail: () => void;
+  }
+
+  /** A backend that holds the one offer and its bytes, as `Pending` in Rust does. */
+  function fakeBackend() {
+    const held = { offer: null as string | null, bytes: null as string | null };
+    const checks: PendingCheck[] = [];
+    invokeIpcMock.mockImplementation((cmd: string) => {
+      if (cmd === 'download_app_update') {
+        held.bytes = held.offer;
+        return Promise.resolve(null);
+      }
+      return new Promise((resolve, reject) => {
+        checks.push({
+          available: (version) => {
+            held.offer = version;
+            held.bytes = null;
+            resolve({ ...AVAILABLE, status: { ...AVAILABLE.status, version } });
+          },
+          fail: () => reject(new Error('offline')),
+        });
+      });
+    });
+    return { held, checks };
+  }
+
+  /** `ready` is shown exactly when the backend holds that version's bytes. */
+  function expectBannerToMatch(held: { bytes: string | null }): void {
+    const { status, info } = useUpdateStore.getState();
+    expect(status === 'ready' ? info?.version : null).toBe(held.bytes);
+  }
+
+  const settle = () => vi.advanceTimersByTimeAsync(0);
+
+  it('the slower, older check cannot drop the download the newer one made', async () => {
+    useProjectStore.setState({ config: config() });
+    const { held, checks } = fakeBackend();
+    const older = runAppUpdateCheck();
+    const newer = runAppUpdateCheck();
+    await settle();
+
+    // The newest request answers first whenever the backend was asked twice.
+    checks[checks.length - 1]?.available('1.2.3');
+    await settle();
+    checks[0]?.available('1.2.3');
+    await settle();
+    checks[checks.length - 1]?.available('1.2.3');
+    await settle();
+
+    await expect(older).resolves.toEqual({ kind: 'stale' });
+    await expect(newer).resolves.toMatchObject({ kind: 'available', version: '1.2.3' });
+    expect(useUpdateStore.getState().status).toBe('ready');
+    expectBannerToMatch(held);
+  });
+
+  it('asks once more after the check in flight, however many were requested meanwhile', async () => {
+    const { checks } = fakeBackend();
+    const requests = [runAppUpdateCheck(), runAppUpdateCheck(), runAppUpdateCheck()];
+    await settle();
+    expect(checkCalls()).toBe(1);
+
+    checks[0]?.fail();
+    await settle();
+    expect(checkCalls()).toBe(2);
+    checks[1]?.available('1.2.3');
+
+    const kinds = (await Promise.all(requests)).map((r) => r.kind);
+    expect(kinds).toEqual(['stale', 'stale', 'available']);
+    expect(checkCalls()).toBe(2);
+  });
+
+  it('an overtaken check that found something takes the old ready banner down', async () => {
+    useProjectStore.setState({ config: config() });
+    const { held, checks } = fakeBackend();
+    void runAppUpdateCheck();
+    checks[0]?.available('1.2.3');
+    await settle();
+    expect(useUpdateStore.getState().status).toBe('ready');
+
+    // The track is switched and switched back; the second look finds no network.
+    void runAppUpdateCheck();
+    void runAppUpdateCheck();
+    checks[1]?.available('2.0.0');
+    await settle();
+    checks[2]?.fail();
+    await settle();
+
+    expect(held.bytes).toBeNull();
+    expectBannerToMatch(held);
+    expect(useUpdateStore.getState()).toMatchObject({ status: 'idle', info: null });
+  });
+
+  it('a download refused because an overtaken check replaced it reports nothing', async () => {
+    let refuse: ((e: unknown) => void) | undefined;
+    const answers: ((v: unknown) => void)[] = [];
+    invokeIpcMock.mockImplementation(
+      (cmd: string) =>
+        new Promise((resolve, reject) => {
+          if (cmd === 'download_app_update') refuse = reject;
+          else answers.push(resolve);
+        }),
+    );
+    useUpdateStore.setState({
+      status: 'available',
+      info: { version: '1.2.3', notesUrl: 'https://n', installsOnQuit: true },
+    });
+    const download = downloadAppUpdate('1.2.3', false);
+    void runAppUpdateCheck();
+    void runAppUpdateCheck();
+
+    answers[0]?.(AVAILABLE);
+    await settle();
+    refuse?.(new Error('A newer update check replaced this one'));
+
+    await expect(download).resolves.toBe('stale');
+    // The newer check is still to come, so the store waits for it.
+    expect(useUpdateStore.getState()).toMatchObject({ status: 'checking', info: null });
+  });
+
+  it('an overtaken check that failed leaves the ready banner alone', async () => {
+    useProjectStore.setState({ config: config() });
+    const { held, checks } = fakeBackend();
+    void runAppUpdateCheck();
+    checks[0]?.available('1.2.3');
+    await settle();
+
+    void runAppUpdateCheck();
+    void runAppUpdateCheck();
+    checks[1]?.fail();
+    await settle();
+    checks[2]?.fail();
+    await settle();
+
+    expect(held.bytes).toBe('1.2.3');
+    expectBannerToMatch(held);
+  });
+});
+
 /** [#631] The periodic check while the app stays open. */
 describe('the periodic check', () => {
   it('re-checks once the interval has passed, and not before', async () => {
