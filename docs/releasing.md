@@ -415,7 +415,7 @@ gh run view RUN_ID
 | `verify-platforms` | `macos-latest`, `windows-latest` | Full offline Rust workspace and both vendored test suites, in parallel with Linux verification |
 | `verify` | `ubuntu-latest` | Classifies the tag with `scripts/release-channel.sh` (its candidate identity becomes the job's outputs), then TypeScript check + Rust tests + a release-profile `cargo check --release`, plus the third-party license bundle gate (leak-scan runs on branch/PR events only, so a tag push would otherwise skip it) - mostly a subset of the CI workflow, not the whole gate. It does not run `cargo fmt --check`, clippy, vitest, the file-size ratchets or the private-leak/em-dash scans; those gate the merge, and a tag is cut from already-merged code |
 | `build` | `ubuntu-latest`, `macos-latest`, `windows-latest` | `pnpm tauri build` (with `STALAGMIGHT_PRERELEASE` and `STALAGMIGHT_CHANNEL` exported for a candidate only), collects that platform's bundles, checksums them, uploads them as a job artifact |
-| `release` | `ubuntu-latest` | Classifies the tag again, preflights the `updater` release, downloads all three artifact sets, re-verifies the checksums, asserts every platform is represented, extracts the changelog section, creates the GitHub release via the `gh` CLI, then publishes the updater manifests (see [Updater manifests](#updater-manifests)) |
+| `release` | `ubuntu-latest` | Classifies the tag again, preflights the `updater` release, downloads all three artifact sets, re-verifies the checksums, asserts every platform is represented, extracts the changelog section, creates the GitHub release via the `gh` CLI, then signs and publishes the updater manifests (see [Updater manifests](#updater-manifests)). Declares `environment: release` for the updater key, so it waits for a second approval |
 
 - **Artifacts**: `.deb` / `.rpm` / `.AppImage` (Linux), `.dmg` (macOS, Apple Silicon
   only), `.msi` / `-setup.exe` (Windows), plus a `SHA256SUMS` covering all of them
@@ -615,7 +615,7 @@ download carrying the new public key.
 
 | Secret | Required for | Effect when unset |
 |--------|---------------|---------------------|
-| `TAURI_SIGNING_PRIVATE_KEY` | Every `build` leg (the pubkey is committed) | The `build` job fails fast with a named error. Tauri itself already refuses to sign without this key - this guard exists only to fail earlier with a clearer, named message instead of chasing Tauri's own error. Only the no-pubkey path (a fork without the key) skips it |
+| `TAURI_SIGNING_PRIVATE_KEY` | Every `build` leg (the pubkey is committed), and the `release` job and repoint workflow, which sign the manifests | The `build` job fails fast with a named error, and the `release` job's preflight fails before anything is public. Tauri itself already refuses to sign without this key - this guard exists only to fail earlier with a clearer, named message instead of chasing Tauri's own error. Only the no-pubkey path (a fork without the key) skips it |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Only if the key above has a password | Passed through empty otherwise |
 | `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Real Developer ID signing + notarization of the macOS leg | Absent (or `APPLE_SIGNING_IDENTITY` empty) leaves the macOS leg exactly as it was before #579: ad-hoc signed via the checked-in `signingIdentity: "-"`, not notarized |
 
@@ -625,7 +625,10 @@ builds under the maintainer's identity. The `build` job declares
 `environment: release`, and the environment has a required reviewer with
 admin bypass off, so every run that reaches `build` (a tag push or a
 dispatch rehearsal) waits for that reviewer's approval in the Actions UI
-before any signing secret is exposed. Set them with
+before any signing secret is exposed. The `release` job and the repoint
+workflow declare it too, because they sign the updater manifests with
+`TAURI_SIGNING_PRIVATE_KEY`, so a tag push asks for approval twice: once for
+`build`, once for `release`. Set them with
 `gh secret set <NAME> --env release`, never at repo level.
 `TELEMETRY_ENDPOINT` is not signing material and stays a repository secret.
 
@@ -709,6 +712,14 @@ now-public release with no manifest update, and a re-run cannot recover by
 re-running the whole job - `gh release create` refuses a tag that already
 exists.
 
+A "Preflight updater signing key" step then signs a probe file with `pnpm
+tauri signer sign` and checks it with `node scripts/gen-updater-manifest.mjs
+--verify-signature`, so a
+missing or wrong updater key, a wrong password, or a key that does not match
+the committed `plugins.updater.pubkey` fails the job while nothing is public.
+Without this a manifest signed by the wrong key would publish cleanly and
+every check by an install that verifies manifests would fail.
+
 For a candidate the preflight also keeps **Beta forward-only**: when
 `latest-beta.json` already exists on `updater`, its `version` must be lower
 than the candidate's (`scripts/release-channel.sh is-newer`), or the step fails
@@ -768,10 +779,71 @@ exist. It:
    `latest-stable.json` and `latest-beta.json` and writes each track only when
    its manifest is missing or older than the final. A skipped Stable gets a
    `::warning::` naming both versions and the repoint workflow; a skipped Beta
-   (with its weekly mirror) a `::notice::`.
-6. Uploads them all to the `updater` release in one `gh release upload
-   --clobber` - each publish fully replaces the previous content of every
-   file it writes.
+   (with its weekly mirror) a `::notice::`. The copies go to
+   `$RUNNER_TEMP/updater-manifests/` under their published names.
+6. "Sign updater manifests", the only step besides the key preflight whose
+   env holds the key, signs each copy under its own name with `pnpm tauri
+   signer sign` (the signer that signs every bundle, reading the same
+   `TAURI_SIGNING_PRIVATE_KEY` secret as `TAURI_PRIVATE_KEY`), so each
+   `<name>.sig` names its file, and verifies each against the committed
+   pubkey.
+7. "Upload updater manifests" uploads every manifest and its `.sig` to the
+   `updater` release in one `gh release upload --clobber` - each publish
+   fully replaces the previous content of every file it writes - and then
+   fails the job if a track's version could not be read. The two files of a
+   pair are replaced a moment apart, so a check in between sees a manifest and
+   a signature that do not match; it fails like a network error, and the next
+   check sees the new pair.
+
+### Signed manifests
+
+The manifest decides which version an install is offered, and the bundle
+signatures alone cannot stop it lying: an older, genuinely signed bundle
+listed under a higher `version` would verify and install. So the manifest is
+signed too, and `check_for_app_update` (`commands/update_manifest.rs`)
+fetches `<manifest>.sig`, verifies the exact manifest bytes against the
+embedded `plugins.updater.pubkey` (prehashed minisign, as Tauri's signer
+writes it), and only then lets the updater plugin read the manifest. The
+plugin fetches it again, and its offer is used only if it parsed the same
+document. A missing, malformed, oversized or non-verifying signature, and a
+plugin fetch that parsed another document, fail the check like a network
+error (`Update check failed: ...`, plus a `warn` line in the log) before any
+update state changes, so a download already in hand is kept; nothing is
+installed from such a manifest. Only a manifest that is not published at all
+is "up to date". The strictly-newer version check runs after that,
+unchanged.
+
+**Each signature names its file.** Tauri's signer writes `file:<name>` into
+the signature's trusted comment, which the signature covers, and the app
+requires it to be the file name of the endpoint it fetched, so a genuine
+`latest-beta.json` and its signature served as `latest-stable.json` is
+refused. That is why every published name is signed separately, though the
+bytes are identical.
+
+**What it does not stop: replay.** Signing proves who wrote a manifest, not
+that it is the newest one. Anyone who can write to the `updater` release can
+put back an older, genuinely signed manifest of the same track. A downgrade
+stays blocked, because the app only takes a strictly newer version than it
+runs; what a replay can do is withhold a newer release from installs still
+below it, or offer them an older update than the newest one.
+
+The signature is a detached `<name>.sig` rather than a field in the JSON, so
+the signed bytes are the file itself (no canonical form to agree on) and
+installs that predate it, which only read the JSON, are unaffected.
+
+**Rollout.** Builds without this check (0.5.x and earlier, and any build cut
+from a tree without it) never read the `.sig` and keep updating as before,
+trusting the manifest's `version`; they are protected once they update to a
+build with the check. Builds with it update only from a signed manifest. The
+first release cut with this change signs every manifest it publishes, so the
+tracks it writes are signed by the time any such build exists. A track it
+does not write (Stable, while only candidates are out) stays unsigned until
+the next release that writes it, and checks by builds with the check fail
+there (automatic checks stay quiet; About says it could not check); it can
+only hold an older version than theirs, so no update is lost. A release or
+repoint run from a tree without this change publishes an unsigned manifest
+and leaves the previous `.sig` beside it, which fails those checks too: cut
+releases and dispatch the repoint workflow only from a tree that has it.
 
 ### `scripts/gen-updater-manifest.mjs`
 
@@ -814,6 +886,13 @@ gen:updater-manifest:test`, gated in both the leak-scan workflow, alongside
 the pubkey tripwire, and the release workflow's `verify` job - a tag push
 must not reach the build matrix with a broken generator either).
 
+`node scripts/gen-updater-manifest.mjs --verify-signature <file>` checks
+`<file>.sig` over `<file>` against the committed `plugins.updater.pubkey`, the
+same checks the app makes (matching key id, the prehashed signature, and the
+global signature over the trusted comment). The release job and the repoint
+workflow run it after every signing. Its tests pin it against a signature made
+by Tauri's real signer with a throwaway key.
+
 ### Rollback / repoint runbook
 
 `.github/workflows/repoint-updater-manifest.yml` (`workflow_dispatch` only,
@@ -823,8 +902,11 @@ often "stable regressed, repoint `latest-stable.json` back at the previous
 release." Given a `track` (`stable` or `beta`), a past `tag`, and an explicit
 `include-darwin` input, it downloads that release's update artifacts + sigs,
 regenerates the manifest with that release's own notes (`gh release view <tag>
---json body`), and clobber-uploads it - the same file the automatic publish
-step would have written for that tag, republished now.
+--json body`), signs and verifies it as the release job does, and
+clobber-uploads it with its `.sig` - the same files the automatic publish
+step would have written for that tag, republished now. It declares
+`environment: release` for the signing key, so a dispatch waits for the
+environment's approval.
 
 The tag has to be one the track could have published, checked through the
 same `release-channel.sh`: `stable` takes a bare `vX.Y.Z` only, `beta` a bare
@@ -972,9 +1054,9 @@ ignores the variable.
 
 ### Local end-to-end updater test
 
-Exercises check -> download -> verify -> install against a throwaway key and a
-manifest served from `localhost`, without the real signing key or GitHub
-Releases. Everything here is local and disposable; none of it is committed.
+Exercises check -> manifest signature -> download -> verify -> install against
+a throwaway key and a manifest served from `localhost`, without the real
+signing key or GitHub Releases. Everything here is local and disposable; none of it is committed.
 
 ```bash
 # 1. A throwaway minisign keypair (never the real one). An empty password is
@@ -999,6 +1081,13 @@ pnpm tauri build --config '{"bundle":{"createUpdaterArtifacts":true}}' --debug
 #    { "version": "9.9.9", "notes": "local test", "pub_date": "<RFC 3339>",
 #      "platforms": { "linux-x86_64": { "signature": "<.sig file contents>",
 #        "url": "http://127.0.0.1:8000/<bundle file name>" } } }
+#    Then sign it with the same throwaway key, which writes latest.json.sig
+#    beside it, naming latest.json (the file name the URL in step 6 must
+#    end with). The app refuses a manifest without a valid .sig, so skipping
+#    this makes every check fail (the log says why). Re-sign after every
+#    edit to latest.json.
+pnpm tauri signer sign -f "$TAURI_SIGNING_PRIVATE_KEY" \
+  -p "$TAURI_SIGNING_PRIVATE_KEY_PASSWORD" latest.json
 
 # 5. Serve that directory (it keeps running; use a second terminal for step 6).
 python3 -m http.server 8000

@@ -157,6 +157,11 @@ tauri-plugin-updater = "~2.9.0"
 # effective version (#650, `commands::app_update`) is built as one. Already in
 # the tree through tauri and the plugin; named here so the type can be.
 semver = "1"
+# The update manifest's signature is checked with the same minisign verifier
+# and base64 decoder the updater plugin uses for bundles
+# (`commands::update_manifest`). Both are already in the tree through it.
+minisign-verify = "0.2"
+base64 = "0.22"
 serde = { workspace = true, features = ["derive"] }
 # `float_roundtrip` is REQUIRED, not a preference. serde_json's default float
 # parser is best-effort and lands up to 1 ULP away from the value the writer

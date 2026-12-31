@@ -56,12 +56,22 @@ jobs:
     # tags it reads are this repository's releases, not a fork's.
     if: github.repository == 'Stalagmight/Stalagmight'
     runs-on: ubuntu-latest
+    # The repointed manifest is signed like the release job's, with the updater
+    # key that lives in the `release` environment (approval required).
+    environment: release
     timeout-minutes: 10
     steps:
+      # No step uses git credentials (`gh` reads GITHUB_TOKEN from its env).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # For `tauri signer sign`, the CLI's prebuilt binary: no install scripts.
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271 # v6.0.9
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts
       # Same fact release.yml's `release` job derives, read the same way: a
       # non-empty plugins.updater.pubkey in the checked-out tauri.conf.json.
       # Repointing a manifest that was never being published makes no sense.
@@ -139,10 +149,9 @@ jobs:
           fi
           gh release download "$TAG" -D release-artifacts "${PATTERNS[@]}"
           ls -lh release-artifacts/
-      - name: Regenerate and upload the manifest
+      - name: Regenerate the manifest
         shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag }}
           TRACK: ${{ inputs.track }}
           INCLUDE_DARWIN: ${{ inputs.include-darwin }}
@@ -156,7 +165,7 @@ jobs:
             beta) MANIFESTS=(latest-beta.json latest-weekly.json) ;;
             *) echo "::error::unknown track '$TRACK'."; exit 1 ;;
           esac
-          OUT="release-artifacts/${MANIFESTS[0]}"
+          OUT="$RUNNER_TEMP/updater-manifest.json"
           node scripts/gen-updater-manifest.mjs \
             --version "$MANIFEST_VERSION" \
             --tag "$TAG" \
@@ -164,16 +173,39 @@ jobs:
             --notes-file "$RUNNER_TEMP/notes.md" \
             --out "$OUT" \
             --include-darwin "$INCLUDE_DARWIN"
-          FILES=("$OUT")
-          for name in "${MANIFESTS[@]:1}"; do
-            cp "$OUT" "release-artifacts/$name"
-            FILES+=("release-artifacts/$name")
+          # One copy per published name, each signed under that name next.
+          DIR="$RUNNER_TEMP/updater-manifests"
+          mkdir -p "$DIR"
+          for name in "${MANIFESTS[@]}"; do
+            cp "$OUT" "$DIR/$name"
           done
+      # As in the release job: each file signed under its own name and checked
+      # against the committed pubkey, since the app ignores a manifest without
+      # a valid `<name>.sig`. The only step that holds the key.
+      - name: Sign the manifest
+        shell: bash
+        env:
+          # The names `tauri signer sign` reads; see release.yml.
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          for f in "$RUNNER_TEMP"/updater-manifests/*.json; do
+            pnpm tauri signer sign "$f" >/dev/null
+            node scripts/gen-updater-manifest.mjs --verify-signature "$f"
+          done
+      - name: Upload the manifest
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          INCLUDE_DARWIN: ${{ inputs.include-darwin }}
+          MANIFEST_VERSION: ${{ steps.classify.outputs.manifest_version }}
+        run: |
           # Same rule as the release job: this workflow only ever uploads to
           # the rolling release, never creates it.
           if ! gh release view updater >/dev/null 2>&1; then
             echo "::error::the rolling 'updater' GitHub release does not exist. See docs/releasing.md (Updater manifests) to create it once, then re-run."
             exit 1
           fi
-          gh release upload updater "${FILES[@]}" --clobber
-          echo "Repointed ${MANIFESTS[*]} at $TAG, manifest version $MANIFEST_VERSION (include-darwin=$INCLUDE_DARWIN)."
+          gh release upload updater "$RUNNER_TEMP"/updater-manifests/* --clobber
+          echo "Repointed $(ls "$RUNNER_TEMP/updater-manifests" | tr '\n' ' ')at $TAG, manifest version $MANIFEST_VERSION (include-darwin=$INCLUDE_DARWIN)."

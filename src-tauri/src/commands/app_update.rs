@@ -54,6 +54,7 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use ts_rs::TS;
 
 use super::run_location::{run_location, RunLocation};
+use super::update_manifest::{self, ManifestFetch};
 use crate::config::UpdateTrack;
 use crate::core::AppState;
 
@@ -107,8 +108,8 @@ const PROGRESS_EMIT_BYTES: u64 = 256 * 1024;
 ///
 /// The plugin accumulates the entire response into a `Vec<u8>` and checks no
 /// length whatsoever, so without this a manifest pointing at an endless body
-/// grows the process until the OS kills it - and the manifest is exactly the
-/// part of the chain nothing has signed yet. 512 MiB is roughly an order of
+/// grows the process until the OS kills it - and the bundle's signature can
+/// only be checked once every byte has arrived. 512 MiB is roughly an order of
 /// magnitude above the largest bundle this app ships (a Windows NSIS setup is
 /// tens of MB), so it cannot be reached by a legitimate release; raise it here
 /// rather than discovering it as a failed update if that stops being true.
@@ -328,23 +329,28 @@ impl AppUpdateState {
 /// minisign keypair is still being provisioned), so registering unconditionally
 /// would brick every build, local and released, until the key lands.
 pub fn updater_configured() -> bool {
-    static CONFIGURED: OnceLock<bool> = OnceLock::new();
-    *CONFIGURED.get_or_init(|| pubkey_present(include_str!("../../tauri.conf.json")))
+    updater_pubkey().is_some()
 }
 
-/// [`updater_configured`]'s decision, over an explicit document so a test can
-/// drive both answers without a second `tauri.conf.json`.
-fn pubkey_present(conf_json: &str) -> bool {
-    serde_json::from_str::<serde_json::Value>(conf_json)
-        .ok()
-        .and_then(|conf| {
-            conf.get("plugins")?
-                .get("updater")?
-                .get("pubkey")?
-                .as_str()
-                .map(|key| !key.trim().is_empty())
-        })
-        .unwrap_or(false)
+/// The committed updater public key, which the plugin checks bundles against
+/// and [`check_installed`] checks the manifest against.
+fn updater_pubkey() -> Option<&'static str> {
+    static PUBKEY: OnceLock<Option<String>> = OnceLock::new();
+    PUBKEY
+        .get_or_init(|| configured_pubkey(include_str!("../../tauri.conf.json")))
+        .as_deref()
+}
+
+/// [`updater_pubkey`]'s answer, over an explicit document so a test can drive
+/// both answers without a second `tauri.conf.json`.
+fn configured_pubkey(conf_json: &str) -> Option<String> {
+    let conf = serde_json::from_str::<serde_json::Value>(conf_json).ok()?;
+    let key = conf
+        .get("plugins")?
+        .get("updater")?
+        .get("pubkey")?
+        .as_str()?;
+    (!key.trim().is_empty()).then(|| key.trim().to_owned())
 }
 
 /// The error every command answers with while the updater has no public key.
@@ -783,8 +789,8 @@ async fn check_installed(
     if let Some(refusal) = this_build_refusal() {
         return Err(refusal);
     }
-    // Before any state is touched, for the same reason as the transport-failure
-    // arm below. Gating the check is enough: download and install refuse
+    // Before any state is touched, for the same reason as the transport
+    // failures below. Gating the check is enough: download and install refuse
     // without the `Update` only a successful check parks.
     if let Some(refusal) = self_update_refusal(
         tauri::utils::platform::bundle_type(),
@@ -797,39 +803,71 @@ async fn check_installed(
     let url = Url::parse(&endpoint)
         .map_err(|e| format!("Update endpoint '{endpoint}' is not a valid URL: {e}"))?;
 
-    let updater = app
-        .updater_builder()
-        .timeout(CHECK_TIMEOUT)
-        // The plugin passes its own idea of the current version, the package
-        // version; it is ignored in favour of the effective one (#650).
-        .version_comparator(move |_package, release| is_newer(&release.version, &running))
-        .endpoints(vec![url])
-        .map_err(|e| format!("Update endpoint was rejected: {e}"))?
-        .build()
-        .map_err(|e| format!("Could not build the updater: {e}"))?;
+    // The manifest's version is what decides whether an older signed bundle
+    // could be installed, and only the manifest's own signature vouches for
+    // it. Nothing reaches the plugin until that signature verifies.
+    let pubkey = updater_pubkey().ok_or_else(updater_not_configured)?;
+    let signature_url = update_manifest::signature_url(&url);
+    let fetch =
+        update_manifest::fetch_verified_manifest(&url, &signature_url, pubkey, CHECK_TIMEOUT)
+            .await?;
+    let found = verified_offer(
+        fetch,
+        &endpoint,
+        || check_with_plugin(app, url, running),
+        |update: &Update| &update.raw_json,
+    )
+    .await?;
+    record_check(update_state, current_version, found)
+}
 
-    let found = match updater.check().await {
-        Ok(found) => found,
-        // `ReleaseNotFound` is what a 404 (or an unparseable body) on every
-        // endpoint reduces to; `TargetNotFound` is a manifest with no entry for
-        // this OS/arch.
-        Err(
-            tauri_plugin_updater::Error::ReleaseNotFound
-            | tauri_plugin_updater::Error::TargetNotFound(_),
-        ) => None,
-        // Returns BEFORE any of the state mutations below, and that ordering is
-        // load-bearing: a check that never reached the server knows nothing
-        // about the offer already on the table, so it must not bump the
-        // generation. Bumping here would invalidate a COMPLETED download - the
-        // user's finished "Restart to update" would start refusing on the
-        // strength of one failed background poll. The frontend store mirrors
-        // this by leaving an actionable banner alone on a failed re-check.
-        Err(e) => return Err(format!("Update check failed: {e}")),
+/// The update a check may offer, given what the manifest's signature check
+/// found.
+///
+/// Only a manifest that is not there is "no update". A rejected signature, or
+/// a plugin fetch that parsed another document than the verified one, is a
+/// failed check like a transport failure: it returns before the caller
+/// touches any state, so a download already in hand and its restart consent
+/// survive a manifest that could not be trusted this time. The plugin is
+/// asked only once the signature verified.
+async fn verified_offer<T, F>(
+    fetch: ManifestFetch,
+    endpoint: &str,
+    plugin_check: impl FnOnce() -> F,
+    raw_json: impl Fn(&T) -> &serde_json::Value,
+) -> Result<Option<T>, String>
+where
+    F: Future<Output = Result<Option<T>, String>>,
+{
+    let verified = match fetch {
+        ManifestFetch::Verified(document) => document,
+        ManifestFetch::Absent => return Ok(None),
+        ManifestFetch::Rejected(reason) => {
+            tracing::warn!(%reason, %endpoint, "Refusing an update manifest that is not validly signed");
+            return Err(format!("Update check failed: {reason}"));
+        }
     };
+    match plugin_check().await? {
+        Some(offer) if !update_manifest::offer_is_verified(raw_json(&offer), &verified) => {
+            tracing::warn!(%endpoint, "The update manifest changed after its signature was checked");
+            Err(
+                "Update check failed: the update manifest changed while it was being checked"
+                    .to_owned(),
+            )
+        }
+        found => Ok(found),
+    }
+}
 
-    // Every check invalidates the previous one, found or not: an update the
-    // server has since withdrawn must not stay installable, and consent given
-    // for the old offer must not carry over to a new one.
+/// Park what a check found. Every check invalidates the previous one, found
+/// or not: an update the server has since withdrawn must not stay
+/// installable, and consent given for the old offer must not carry over to a
+/// new one.
+fn record_check(
+    update_state: &AppUpdateState,
+    current_version: String,
+    found: Option<Update>,
+) -> Result<AppUpdateCheck, String> {
     let Some(mut update) = found else {
         update_state.with(|pending| {
             pending.generation = pending.generation.wrapping_add(1);
@@ -863,6 +901,45 @@ async fn check_installed(
         current_version,
         installs_on_quit: installs_on_quit(),
     })
+}
+
+/// The plugin's own check, run only once the manifest's signature verified.
+/// It fetches the manifest again; the caller compares what it parsed with the
+/// verified document.
+async fn check_with_plugin(
+    app: &AppHandle,
+    url: Url,
+    running: Version,
+) -> Result<Option<Update>, String> {
+    let updater = app
+        .updater_builder()
+        .timeout(CHECK_TIMEOUT)
+        // The plugin passes its own idea of the current version, the package
+        // version; it is ignored in favour of the effective one (#650).
+        .version_comparator(move |_package, release| is_newer(&release.version, &running))
+        .endpoints(vec![url])
+        .map_err(|e| format!("Update endpoint was rejected: {e}"))?
+        .build()
+        .map_err(|e| format!("Could not build the updater: {e}"))?;
+
+    match updater.check().await {
+        Ok(found) => Ok(found),
+        // `ReleaseNotFound` is what a 404 (or an unparseable body) on every
+        // endpoint reduces to; `TargetNotFound` is a manifest with no entry for
+        // this OS/arch.
+        Err(
+            tauri_plugin_updater::Error::ReleaseNotFound
+            | tauri_plugin_updater::Error::TargetNotFound(_),
+        ) => Ok(None),
+        // The caller returns this BEFORE any of its state mutations, and that
+        // ordering is load-bearing: a check that never reached the server knows
+        // nothing about the offer already on the table, so it must not bump the
+        // generation. Bumping would invalidate a COMPLETED download - the
+        // user's finished "Restart to update" would start refusing on the
+        // strength of one failed background poll. The frontend store mirrors
+        // this by leaving an actionable banner alone on a failed re-check.
+        Err(e) => Err(format!("Update check failed: {e}")),
+    }
 }
 
 /// Download the update the last check found, and verify its signature.
@@ -1729,17 +1806,13 @@ mod tests {
 
     #[test]
     fn a_pubkey_is_only_present_when_it_is_a_non_empty_string() {
-        assert!(pubkey_present(
-            r#"{"plugins":{"updater":{"pubkey":"abc"}}}"#
-        ));
-        assert!(!pubkey_present(r#"{"plugins":{"updater":{"pubkey":""}}}"#));
-        assert!(!pubkey_present(
-            r#"{"plugins":{"updater":{"pubkey":"  "}}}"#
-        ));
-        assert!(!pubkey_present(r#"{"plugins":{"updater":{}}}"#));
-        assert!(!pubkey_present(r#"{"plugins":{}}"#));
-        assert!(!pubkey_present("{}"));
-        assert!(!pubkey_present("not json"));
+        assert!(configured_pubkey(r#"{"plugins":{"updater":{"pubkey":"abc"}}}"#).is_some());
+        assert!(configured_pubkey(r#"{"plugins":{"updater":{"pubkey":""}}}"#).is_none());
+        assert!(configured_pubkey(r#"{"plugins":{"updater":{"pubkey":"  "}}}"#).is_none());
+        assert!(configured_pubkey(r#"{"plugins":{"updater":{}}}"#).is_none());
+        assert!(configured_pubkey(r#"{"plugins":{}}"#).is_none());
+        assert!(configured_pubkey("{}").is_none());
+        assert!(configured_pubkey("not json").is_none());
     }
 
     /// `updater_configured` and CI's `jq -r '.plugins.updater.pubkey // empty'`
@@ -1752,7 +1825,7 @@ mod tests {
         let conf = include_str!("../../tauri.conf.json");
         assert_eq!(
             updater_configured(),
-            pubkey_present(conf),
+            configured_pubkey(conf).is_some(),
             "the cached gate disagrees with tauri.conf.json"
         );
     }
@@ -1850,6 +1923,132 @@ mod tests {
         assert!(this_build_refusal().is_some());
         std::env::set_var(UPDATE_URL_ENV, "http://127.0.0.1:8000/latest.json");
         assert_eq!(this_build_refusal(), None);
+    }
+
+    // ── Manifest signature decision ──────────────────────────────────────────
+
+    /// A download parked and armed for restart, at generation 3.
+    fn parked_state() -> AppUpdateState {
+        let state = AppUpdateState::default();
+        state
+            .with(|pending| {
+                pending.generation = 3;
+                pending.bytes = Some((3, vec![7u8; 4]));
+                pending.restart_armed = true;
+            })
+            .expect("lockable");
+        state
+    }
+
+    fn snapshot(state: &AppUpdateState) -> (u64, Option<(u64, Vec<u8>)>, bool) {
+        state
+            .with(|pending| {
+                (
+                    pending.generation,
+                    pending.bytes.clone(),
+                    pending.restart_armed,
+                )
+            })
+            .expect("lockable")
+    }
+
+    /// Runs the decision and, when it allows, the state recording, as
+    /// `check_installed` does; reports whether the plugin was asked.
+    fn settle(
+        state: &AppUpdateState,
+        fetch: ManifestFetch,
+    ) -> (Result<AppUpdateCheck, String>, bool) {
+        let asked = AtomicBool::new(false);
+        let result = tauri::async_runtime::block_on(async {
+            let found = verified_offer(
+                fetch,
+                "test endpoint",
+                || async {
+                    asked.store(true, Ordering::SeqCst);
+                    Ok(None)
+                },
+                |update: &Update| &update.raw_json,
+            )
+            .await?;
+            record_check(state, "0.6.0".to_owned(), found)
+        });
+        (result, asked.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_check_whose_signature_is_missing_fails_and_keeps_the_parked_download() {
+        let state = parked_state();
+        let before = snapshot(&state);
+        let (result, asked) = settle(&state, update_manifest::tests::unsigned_manifest());
+        let err = result.expect_err("a 404 .sig is a failed check, not \"up to date\"");
+        assert!(err.starts_with("Update check failed:"), "{err}");
+        assert!(!asked, "the plugin must not read an unverified manifest");
+        assert_eq!(
+            snapshot(&state),
+            before,
+            "no generation bump, bytes and consent kept"
+        );
+    }
+
+    #[test]
+    fn an_absent_manifest_is_up_to_date_without_asking_the_plugin() {
+        let state = parked_state();
+        let (result, asked) = settle(&state, ManifestFetch::Absent);
+        assert!(matches!(
+            result.expect("an absent manifest is no update").status,
+            AppUpdateStatus::UpToDate
+        ));
+        assert!(!asked);
+        assert_eq!(
+            snapshot(&state),
+            (4, None, false),
+            "a withdrawn update is cleared"
+        );
+    }
+
+    fn decide(
+        fetch: ManifestFetch,
+        offer: Option<serde_json::Value>,
+    ) -> (Result<Option<serde_json::Value>, String>, bool) {
+        let asked = AtomicBool::new(false);
+        let result = tauri::async_runtime::block_on(verified_offer(
+            fetch,
+            "test endpoint",
+            || async {
+                asked.store(true, Ordering::SeqCst);
+                Ok(offer)
+            },
+            |document: &serde_json::Value| document,
+        ));
+        (result, asked.load(Ordering::SeqCst))
+    }
+
+    #[test]
+    fn a_rejected_manifest_never_reaches_the_plugin() {
+        let (result, asked) = decide(ManifestFetch::Rejected("bad".to_owned()), None);
+        assert_eq!(result, Err("Update check failed: bad".to_owned()));
+        assert!(!asked);
+    }
+
+    #[test]
+    fn a_plugin_offer_from_another_document_fails_the_check() {
+        let verified = serde_json::json!({"version": "0.6.1"});
+        let other = serde_json::json!({"version": "9.9.9"});
+        let (result, asked) = decide(ManifestFetch::Verified(verified.clone()), Some(other));
+        assert!(asked);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|e| e.starts_with("Update check failed:")),
+            "{result:?}"
+        );
+        let (same, _) = decide(
+            ManifestFetch::Verified(verified.clone()),
+            Some(verified.clone()),
+        );
+        assert_eq!(same, Ok(Some(verified.clone())));
+        let (none, _) = decide(ManifestFetch::Verified(verified), None);
+        assert_eq!(none, Ok(None));
     }
 
     // ── State machine ────────────────────────────────────────────────────────
