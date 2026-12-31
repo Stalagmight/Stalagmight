@@ -35,7 +35,6 @@ import {
   STATION_FLAG_IS_ZERO_DATUM,
 } from '../../../types/survey-data';
 import { metersToMapCoords } from '../../../utils/coordinates';
-import { encodeFeatureId } from '../../../utils/ids';
 import { sameGpsOrigin } from './customRender/incremental';
 import { severityStep } from './customRender/tessellate';
 import { EMPTY_HIDDEN_LINES } from './customRender/visibilityMask';
@@ -639,43 +638,36 @@ export class SurveyGeometryIndex {
   }
 
   /**
-   * Endpoints of every shot whose canonical feature id
-   * (`encodeFeatureId(lineId, shotId)`) is in `fids`. The measured along-line
-   * path's shot tint (#26) resolves its segments through here.
-   *
-   * Membership is tested by RE-DERIVING each shot's fid the same way every
-   * producer does (`colorResolvers` / distance + gas overlays / the interact
-   * overlay), NOT by decoding the fid back to `(line, shot)`. Decoding is lossy
-   * for shots: the scoped id folded into the fid is the GLOBAL shot id (already
-   * `lineId * FEATURE_ID_STRIDE + local`), so a `floor(fid / STRIDE)` split
-   * mis-attributes every shot in line >= 1 to the wrong line and shot id,
-   * dropping its tint. Re-deriving is exact regardless of the shot-id range.
-   *
-   * `visibleKinds` mirrors the per-kind toggles: legs of a hidden kind are
-   * skipped, matching the interact overlay / measure-path filter.
+   * The two ends of each shot of a ruler path, from-station first, parallel to
+   * `shots`: null where the shot is missing, hidden with its line, or of a kind
+   * that is not drawn. Each line on the path is scanned once.
    */
-  measuredShotSegments(
-    fids: ReadonlySet<number>,
+  pathShotEnds(
+    shots: readonly { line_id: number; shot_id: number }[],
     visibleKinds: VisibleKinds,
-  ): Array<{ from: [number, number]; to: [number, number] }> {
+  ): Array<{ from: [number, number]; to: [number, number] } | null> {
     this.ensureBuilt();
-    const out: Array<{ from: [number, number]; to: [number, number] }> = [];
-    if (fids.size === 0) return out;
-    for (const line of this.data.lines) {
-      if (this.hiddenLines.has(line.id)) continue;
-      const lookup = this.stationLookup.get(line.id);
-      if (!lookup) continue;
-      for (let i = 0; i < line.shotCount; i++) {
-        const gi = line.shotOffset + i;
-        if (!fids.has(encodeFeatureId(line.id, this.data.shotIds[gi]!))) continue;
-        if (!isKindVisible(this.data.shotFlags[gi]!, visibleKinds)) continue;
-        const fromGlobal = lookup.get(i);
-        const toGlobal = lookup.get(i + 1);
-        if (fromGlobal === undefined || toGlobal === undefined) continue;
-        out.push({ from: this.stationLngLat(fromGlobal), to: this.stationLngLat(toGlobal) });
+    const positions = new Map<number, Map<number, number>>();
+    return shots.map(({ line_id, shot_id }) => {
+      const line = this.lineById.get(line_id);
+      const lookup = this.stationLookup.get(line_id);
+      if (!line || !lookup || this.hiddenLines.has(line_id)) return null;
+      let byShot = positions.get(line_id);
+      if (!byShot) {
+        byShot = new Map();
+        for (let i = 0; i < line.shotCount; i++) {
+          byShot.set(this.data.shotIds[line.shotOffset + i]!, i);
+        }
+        positions.set(line_id, byShot);
       }
-    }
-    return out;
+      const i = byShot.get(shot_id);
+      if (i === undefined) return null;
+      if (!isKindVisible(this.data.shotFlags[line.shotOffset + i]!, visibleKinds)) return null;
+      const from = lookup.get(i);
+      const to = lookup.get(i + 1);
+      if (from === undefined || to === undefined) return null;
+      return { from: this.stationLngLat(from), to: this.stationLngLat(to) };
+    });
   }
 
   /**

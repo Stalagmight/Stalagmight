@@ -54,7 +54,7 @@ export function shouldSuppressMapError(
  * User-facing toast copy for a custom-renderer fatal (see
  * `SurveyLayer.handleRenderFatal`). The `reason` carries the failed subsystem so
  * the message stays specific: a font failure loses only the labels and a
- * measure-path fault only the ruler tint, so neither should alarm about the
+ * measure-path fault only the ruler path, so neither should alarm about the
  * whole survey being gone or the GPU. Anything else (geometry, or an
  * unrecognized reason) is the survey-wide WebGL2/GPU message. There is no stock
  * fallback behind any of these, so surfacing SOMETHING is the point.

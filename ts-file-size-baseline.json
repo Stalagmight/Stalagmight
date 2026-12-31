@@ -349,7 +349,6 @@
     "src/utils/ipc.ts": 67,
     "src/utils/loadProjectBinary.ts": 390,
     "src/utils/maplibre-expressions.ts": 40,
-    "src/utils/measurePath.ts": 17,
     "src/utils/memoryProbe.ts": 151,
     "src/utils/openOrImport.ts": 168,
     "src/utils/overlapHelpers.ts": 186,

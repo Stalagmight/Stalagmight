@@ -39,8 +39,7 @@ export const defaultConfig: Config = {
     "grid_color": "#333366",
     "grid_spacing": 10.0,
     "font_size": 12,
-    "font_color": "#f5f5f5",
-    "measure_path_color": "#22d3ee"
+    "font_color": "#f5f5f5"
   },
   "line_colors": {
     "palette": [

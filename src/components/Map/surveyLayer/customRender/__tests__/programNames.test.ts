@@ -229,8 +229,8 @@ describe('surveyMeasurePathLayer program name lists match the GLSL (#339)', () =
   });
 
   it('the scraper sees the counts the location cache is sized for', () => {
-    expect(MEASURE_LINE_UNIFORMS.length).toBe(5);
-    expect(MEASURE_LINE_ATTRIBS.length).toBe(4);
+    expect(MEASURE_LINE_UNIFORMS.length).toBe(6);
+    expect(MEASURE_LINE_ATTRIBS.length).toBe(5);
     expect(MEASURE_CIRCLE_UNIFORMS.length).toBe(5);
     expect(MEASURE_CIRCLE_ATTRIBS.length).toBe(2);
     expect(declaredAttribs(MEASURE_LINE_FRAGMENT_SRC)).toEqual([]);

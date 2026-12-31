@@ -516,7 +516,7 @@ paths. This section is only about where the time goes and how to measure it.
 `render()`) composes the anchor matrix in float64, sets blend state, and issues
 **two `drawElements` calls** - one for every shot, one for every station -
 regardless of survey size. No CPU-side geometry work, no per-feature iteration,
-no expression evaluation. Labels, the measure-path tint, and the drag ghost are
+no expression evaluation. Labels, the ruler path, and the drag ghost are
 separate layers with their own draws.
 
 Consequences worth exploiting:

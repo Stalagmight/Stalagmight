@@ -7,7 +7,7 @@ import type { MeasurePathRenderData } from '../surveyMeasurePathLayer';
 /**
  * Measure-path controller state transitions (#26, stage 2a). The GL layer is a
  * scriptable fake (no WebGL), so we drive: add-at-z-order, update-in-place,
- * clear, empty-path clear, add-time disable (stock tint remains), and a
+ * clear, empty-path clear, add-time disable, and a
  * mid-render self-disable whose deferred removal is generation-guarded.
  */
 
@@ -18,16 +18,14 @@ function renderData(segCount: number, ptCount: number): MeasurePathRenderData {
     b: [i + 1, 0] as [number, number],
   }));
   const points = Array.from({ length: ptCount }, (_, i) => ({ center: [i, 1] as [number, number] }));
-  const { anchorX, anchorY, line, circle } = buildMeasurePathBuffers(segments, points);
   return {
-    anchorX,
-    anchorY,
-    line,
-    circle,
-    lineHalfWidthPx: 1,
-    circleRadiusPx: 2,
-    aaPx: 1,
-    color: [0.13, 0.83, 0.93, 1],
+    ...buildMeasurePathBuffers(segments, points),
+    lineFromA: new Float32Array(segCount * 8),
+    halfWidth: 3,
+    ringRadius: 5,
+    dpr: 1,
+    solid: [1, 1, 1],
+    hollow: [0, 0, 0],
   };
 }
 
@@ -94,6 +92,56 @@ describe('MeasurePathController', () => {
     warn.mockRestore();
   });
 
+  it('reports the band drawn, once per change, and null when no bands are left', () => {
+    const { map } = makeFakeMap();
+    const seen: (number | null)[] = [];
+    let draw: (meters: number) => void = () => {};
+    const ctrl = new MeasurePathController(map, {
+      onBand: (meters) => seen.push(meters),
+      makeLayer: (id, data, onSelfDisable, onBand) => {
+        draw = onBand;
+        return new FakeLayer(id, data, onSelfDisable);
+      },
+    });
+
+    ctrl.setPath(renderData(2, 2));
+    draw(10);
+    draw(10);
+    draw(20);
+    expect(seen).toEqual([10, 20]);
+
+    // Only rings left: nothing on screen to count.
+    ctrl.setPath(renderData(0, 2));
+    expect(seen).toEqual([10, 20, null]);
+
+    ctrl.setPath(renderData(2, 2));
+    draw(20);
+    ctrl.clear();
+    expect(seen).toEqual([10, 20, null, 20, null]);
+  });
+
+  it('stops reporting a band when the layer cannot be restored', () => {
+    const { map, present } = makeFakeMap();
+    const seen: (number | null)[] = [];
+    const layer = { disabled: false, draw: (_: number) => {} };
+    const ctrl = new MeasurePathController(map, {
+      onBand: (meters) => seen.push(meters),
+      makeLayer: (id, data, onSelfDisable, onBand) => {
+        layer.draw = onBand;
+        return Object.assign(new FakeLayer(id, data, onSelfDisable), {
+          isDisabled: () => layer.disabled,
+        });
+      },
+    });
+    ctrl.setPath(renderData(2, 2));
+    layer.draw(5);
+    present.clear();
+    layer.disabled = true;
+    ctrl.reattach();
+    expect(ctrl.isActive()).toBe(false);
+    expect(seen).toEqual([5, null]);
+  });
+
   it('adds the layer at the first existing beforeId candidate', () => {
     const { map, calls } = makeFakeMap(['survey-stations']);
     const made: FakeLayer[] = [];
@@ -105,7 +153,7 @@ describe('MeasurePathController', () => {
       },
     });
 
-    ctrl.setPath(renderData(2, 1), ['survey-interact-shots-measured', 'survey-stations', 'survey-measure-path']);
+    ctrl.setPath(renderData(2, 1), ['nope', 'survey-stations', 'survey-measure-path']);
 
     expect(ctrl.isActive()).toBe(true);
     expect(calls.added).toHaveLength(1);
@@ -186,7 +234,7 @@ describe('MeasurePathController', () => {
     expect(ctrl.isActive()).toBe(false);
     expect(calls.removed).toContain('survey-measure-path-custom');
     expect(warn).toHaveBeenCalled();
-    // Stock tint is gone, so the init failure must reach the app (subsystem-tagged).
+    // Nothing else draws the path, so the init failure must reach the app (subsystem-tagged).
     expect(fatals).toEqual(['measure-path: program-link-failed']);
   });
 
@@ -256,10 +304,9 @@ describe('MeasurePathController', () => {
 });
 
 /**
- * drawnCounts() - the observable E2E asserts on. The measure tint is a custom GL
- * layer with no MapLibre feature-state, so "is the path tinted" is answered by
- * how many segments/discs were handed to the layer, not by reading feature-state
- * off a (deleted) vector-tile source.
+ * drawnCounts() - the observable E2E asserts on. MapLibre cannot
+ * see inside a custom layer, so "is the path drawn" is answered by how many
+ * stretches and rings the layer was given.
  */
 describe('MeasurePathController.drawnCounts', () => {
   it('reports zero before any path, the counts while drawn, and zero after clear', () => {

@@ -1,16 +1,8 @@
-// Measure-path controller (#26, #customRender stock deletion). Owns the dedicated
-// {@link SurveyMeasurePathLayer} that draws the ruler's measured along-cave-line
-// tint (measured shots as round-cap lines, measured stations as filled discs, one
-// tint via a uniform) directly from typed-array buffers - no stock
-// `survey-measure-path` layer, no `-shots`/`-stations` vector-tile source, no
-// `measured` feature-state. This is the SOLE measure-path renderer; the stock
-// path is gone.
-//
-// SurveyLayer builds the render data (resolving the measured id sets to coords via
-// its geometry index) and calls `setPath(...)` / `clear()`; this controller only
-// owns the layer lifecycle: add at the right z-order, re-upload on change, remove
-// on clear, and - since there is no stock tint behind it - surface a GL failure
-// via `onFatal` while dropping the dead layer, rather than vanishing silently.
+// Owns the {@link SurveyMeasurePathLayer} that draws the ruler's path as a scale
+// bar. SurveyLayer builds the render data and calls `setPath(...)` / `clear()`;
+// this controller owns the layer lifecycle: add at the right z-order, re-upload
+// on change, remove on clear. Nothing else draws the path, so a GL failure is
+// surfaced via `onFatal` rather than letting it vanish silently.
 
 import type * as maplibregl from 'maplibre-gl';
 import { SurveyMeasurePathLayer, type MeasurePathRenderData } from './surveyMeasurePathLayer';
@@ -37,7 +29,10 @@ export interface MeasurePathDeps {
     id: string,
     data: MeasurePathRenderData | null,
     onSelfDisable: (reason: string) => void,
+    onBand: (meters: number) => void,
   ) => MeasurePathLayerLike;
+  /** The band length on screen changed; null = no path is drawn. */
+  onBand?: (meters: number | null) => void;
   /** Defer a style mutation off MapLibre's render stack (self-disable removal). */
   scheduleRestore?: (fn: () => void) => void;
   /** Unrecoverable-GL-failure callback. There is no stock fallback anymore, so a
@@ -68,6 +63,9 @@ export class MeasurePathController {
   private lastData: MeasurePathRenderData | null = null;
   /** z-order anchors of the last {@link setPath}, replayed by {@link reattach}. */
   private beforeIdCandidates: readonly string[] = [];
+  /** Band length last reported, so only a change is passed on. */
+  private band: number | null = null;
+  private readonly onBand: MeasurePathDeps['onBand'];
 
   constructor(
     private readonly map: maplibregl.Map,
@@ -76,9 +74,17 @@ export class MeasurePathController {
   ) {
     this.makeLayer =
       deps.makeLayer ??
-      ((id, data, onSelfDisable) => new SurveyMeasurePathLayer(id, data, onSelfDisable));
+      ((id, data, onSelfDisable, onBand) =>
+        new SurveyMeasurePathLayer(id, data, onSelfDisable, onBand));
     this.scheduleRestore = deps.scheduleRestore ?? defaultScheduleRestore;
     this.onFatal = deps.onFatal;
+    this.onBand = deps.onBand;
+  }
+
+  private reportBand(meters: number | null): void {
+    if (meters === this.band) return;
+    this.band = meters;
+    this.onBand?.(meters);
   }
 
   /** Fire {@link onFatal} at most once. */
@@ -94,12 +100,9 @@ export class MeasurePathController {
   }
 
   /**
-   * How much measured path is currently drawn: tinted shot segments and tinted
-   * station discs. Zeroes when nothing is drawn (cleared or never set).
-   *
-   * The measure tint is a custom WebGL layer with no MapLibre feature-state, so
-   * this is the observable an E2E test asserts on instead of reading a `measured`
-   * feature-state off a (deleted) vector-tile source.
+   * How much of the path is currently drawn: stretches of shot and rings.
+   * Zeroes when nothing is drawn. MapLibre cannot see inside a custom layer, so
+   * this is what an E2E test asserts on.
    */
   drawnCounts(): { shots: number; stations: number } {
     const data = this.lastData;
@@ -123,6 +126,7 @@ export class MeasurePathController {
       return;
     }
     this.beforeIdCandidates = beforeIdCandidates;
+    if (data.line.segmentCount === 0) this.reportBand(null);
     if (this.layer) {
       this.lastData = data;
       this.layer.setData(data);
@@ -142,6 +146,7 @@ export class MeasurePathController {
       removeCustomLayer(this.map, layer);
       this.layer = null;
       this.lastData = null;
+      this.reportBand(null);
       this.emitFatal(layer.getDisabledReason() ?? 'unknown');
       return;
     }
@@ -155,6 +160,7 @@ export class MeasurePathController {
     removeCustomLayer(this.map, this.layer);
     this.layer = null;
     this.lastData = null;
+    this.reportBand(null);
   }
 
   /** Tear down on SurveyLayer destroy. */
@@ -164,10 +170,15 @@ export class MeasurePathController {
 
   /** Create + add the layer at the resolved z-order. Drops the dead layer and
    *  surfaces the failure via {@link onFatal} if WebGL2 is unavailable / shaders
-   *  fail / it throws - there is no stock tint to fall back to. */
+   *  fail / it throws - nothing else draws the path. */
   private add(data: MeasurePathRenderData, beforeIdCandidates: readonly string[]): void {
     try {
-      const layer = this.makeLayer(this.layerId, data, (reason) => this.handleSelfDisable(reason));
+      const layer = this.makeLayer(
+        this.layerId,
+        data,
+        (reason) => this.handleSelfDisable(reason),
+        (meters) => this.reportBand(meters),
+      );
       const beforeId = this.resolveBeforeId(beforeIdCandidates);
       addCustomLayer(this.map, layer as unknown as maplibregl.CustomLayerInterface, beforeId);
       if (layer.isDisabled()) {
@@ -199,9 +210,8 @@ export class MeasurePathController {
   /**
    * The layer hit a GL error mid-render and disabled itself (fired INSIDE
    * MapLibre's render pass, so a style mutation now is unsafe). Defer dropping
-   * the dead layer, then surface the failure via {@link onFatal} - there is no
-   * stock tint behind it, so a measured path silently loses its highlight
-   * otherwise. Idempotent + generation-guarded.
+   * the dead layer, then surface the failure via {@link onFatal} - nothing
+   * else draws the path, so it would vanish silently otherwise. Idempotent + generation-guarded.
    */
   private handleSelfDisable(reason: string): void {
     // A lost context fails every GL call; the restore's re-add rebuilds the layer.
@@ -214,6 +224,7 @@ export class MeasurePathController {
       this.selfDisableScheduled = false;
       removeCustomLayer(this.map, this.layer);
       this.layer = null;
+      this.reportBand(null);
       this.emitFatal(reason);
     });
   }

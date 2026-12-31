@@ -359,14 +359,12 @@ describe('theme-aware display defaults', () => {
       const result = getThemedDisplayDefaults('dark');
       expect(result.grid_color).toBe(defaultConfig.display.grid_color);
       expect(result.font_color).toBe(defaultConfig.display.font_color);
-      expect(result.measure_path_color).toBe(defaultConfig.display.measure_path_color);
     });
 
     it('returns light defaults for light theme', () => {
       const result = getThemedDisplayDefaults('light');
       expect(result.grid_color).toBe(lightDisplayDefaults.grid_color);
       expect(result.font_color).toBe(lightDisplayDefaults.font_color);
-      expect(result.measure_path_color).toBe(lightDisplayDefaults.measure_path_color);
     });
 
     it('returns DARK defaults for the chrome-only light themes (#357 item 9)', () => {
@@ -464,23 +462,20 @@ describe('themed defaults are legible on the canvas they are drawn on', () => {
     }
   });
 
-  // #357 item 17. The ruler's measured path is tinted with this, over the canvas.
-  it.each(ALL_THEMES)('%s: the default measure-path colour clears 3:1 on its canvas', (theme) => {
-    const canvas = mapCanvasFor(theme);
-    const color = getThemedDisplayDefaults(theme).measure_path_color;
-    const ratio = contrast(color, canvas);
-    expect(
-      ratio,
-      `${theme}: measure path ${color} on ${canvas} is ${ratio.toFixed(2)}:1, below ${FLOOR}:1`
-    ).toBeGreaterThanOrEqual(FLOOR);
+  // The ruler is told from the survey by its pattern, not its hue, so its two
+  // tones must stand apart from each other and the solid one from the canvas.
+  it.each(ALL_THEMES)('%s: the ruler bands stand apart from each other and the canvas', (theme) => {
+    const tokens = (themeTokens as Record<string, Record<string, string>>)[theme]!;
+    const solid = tokens['--cc-stroke-color'] ?? themeTokens.dark['--cc-stroke-color'];
+    const hollow = tokens['--cc-text-halo'] ?? themeTokens.dark['--cc-text-halo'];
+    expect(contrast(solid, hollow)).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(solid, mapCanvasFor(theme))).toBeGreaterThanOrEqual(4.5);
   });
 
-  it('would reject the values these two guards were added for', () => {
-    // Proves neither guard is vacuous. Both of these shipped: `#22d3ee` was the
-    // light theme's own measure-path default, and `#c7873a` was an entry of the
-    // "light" line palette. Measured on the light canvas they were written for.
+  it('would reject the value the line colour guard was added for', () => {
+    // Proves the guard is not vacuous. `#c7873a` shipped as an entry of the
+    // "light" line palette. Measured on the light canvas it was written for.
     const lightCanvas = themeTokens.light['--cc-map-background'];
-    expect(contrast('#22d3ee', lightCanvas)).toBeLessThan(2);
     expect(contrast('#c7873a', lightCanvas)).toBeLessThan(FLOOR);
     // ...and the dark palette on the light canvas, which is what item 9 describes
     // a light-mode user actually seeing today for an already-created project.

@@ -23,7 +23,7 @@ upload, draw).
 | `survey-custom-render` | `customRender/controller.ts` | `surveyCustomLayer.ts` | shots as screen-width lines, stations as fragment circles |
 | `survey-custom-labels` | `customRender/labelController.ts` | `surveyCustomLabelLayer.ts` | all seven label kinds (`labelShaders.LABEL_KIND`): the five stock ones plus the shot and loop-closure Errors labels |
 | `survey-focus-halo` | `customRender/focusHaloController.ts` | `customRender/focusHaloLayer.ts` | the outline around the selected and hovered station, shot or line ([below](#the-focus-halo)) |
-| `survey-measure-path-custom` | `customRender/measurePathController.ts` | `surveyMeasurePathLayer.ts` | the ruler's along-cave-line tint |
+| `survey-measure-path-custom` | `customRender/measurePathController.ts` | `surveyMeasurePathLayer.ts` | the ruler's path as a scale bar: solid and hollow bands of equal cave length, counted from its start |
 | `survey-drag-ghost` | `surveyLayer/dragGhostController.ts` | `customRender/surveyGhostLayer.ts` | the moving-geometry preview during a move drag |
 | (global map) | `GlobalView/customRender/globalController.ts` | `globalCustomLayer.ts` | the multi-system Global View |
 
@@ -438,7 +438,7 @@ serialized, so MapLibre leaves them out. Both paths fire `webglcontextrestored`,
 and the rebuilt style announces itself a frame later with `style.load`.
 `customRender/styleRestore.ts` waits for that pair, and each controller's
 `reattach()` re-adds its layer instance in the original z-order (geometry, focus
-halo below it, measure tint, labels, drag ghost; one layer on the Global View). The instance
+halo below it, ruler path, labels, drag ghost; one layer on the Global View). The instance
 still holds its last data, so `onRemove` + `onAdd` re-upload it to fresh GL
 objects. A layer that cannot start again goes down the same fatal path as a
 failed first `onAdd`.
@@ -448,7 +448,7 @@ then not yet loaded), so `addCustomLayer` holds a new layer back and the
 reattach adds it; a self-disable in that window is ignored, because the re-add
 rebuilds the layer. `SurveyLayer` also keeps the last survey update that
 arrived in the window and replays it, then redraws the interact overlay and
-the measure tint. Two limits: other stock overlay setters that ran in the window
+the ruler path. Two limits: other stock overlay setters that ran in the window
 (gas route, closures highlight, and the like) show their pre-loss state until
 they next change, and the custom layers come back at their own anchors, so a
 stock layer that had been appended above the labels ends up below them.

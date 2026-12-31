@@ -3764,13 +3764,15 @@ export async function setupTauriMocks(page: Page): Promise<void> {
 
           case 'get_along_line_distance': {
             // Ruler along-line distance (#26). No real survey graph in the mock -
-            // return a deterministic distance and tint the first couple of shots
-            // of endpoint `a`'s line so the readout + tint have something to show.
+            // return a deterministic distance and draw the first couple of shots
+            // of endpoint `a`'s line so the readout + path have something to show.
             const endpointA = (args?.a ?? null) as { line_id?: number } | null;
             const lines = (currentProject?.lines ?? []) as Array<{ id: number; shots: Array<{ id: number }> }>;
             const sec = lines.find((s) => s.id === endpointA?.line_id) ?? lines[0];
             const path_shots = sec
-              ? (sec.shots ?? []).slice(0, 2).map((sh) => ({ line_id: sec.id, shot_id: sh.id }))
+              ? (sec.shots ?? []).slice(0, 2).map((sh, i) => ({
+                  line_id: sec.id, shot_id: sh.id, t_start: 0, t_end: 1, from_a_start: i * 6.17, from_a_end: (i + 1) * 6.17,
+                }))
               : [];
             // Stations bounding those shots (one more than the shot count).
             const path_stations = sec

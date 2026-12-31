@@ -54,12 +54,13 @@ import { sameColorScaleInput, type ColorScaleInput } from '../../utils/palettes/
 import { FocusHaloController, type FocusHaloSnapshot } from './surveyLayer/customRender/focusHaloController';
 import { MeasurePathController } from './surveyLayer/customRender/measurePathController';
 import { isStyleRestoring, onStyleRestored } from './surveyLayer/customRender/styleRestore';
-import type { MeasurePathRenderData } from './surveyLayer/customRender/surveyMeasurePathLayer';
+import type { MeasurePathRenderData, RulerRgb } from './surveyLayer/customRender/surveyMeasurePathLayer';
 import {
   buildMeasurePathBuffers,
-  type MeasureSegment,
+  perVertex,
   type MeasurePoint,
 } from './surveyLayer/customRender/measurePathTessellate';
+import { rulerGeometry, type RulerPath, type RulerSegment } from './surveyLayer/rulerPath';
 import { packCssColor } from './surveyLayer/customRender/colorPack';
 import type { SurveyData } from '../../types/survey-data';
 import { getMapThemeColors, type MapThemeColors } from '../../utils/themeColors';
@@ -77,7 +78,6 @@ import {
 } from '../../utils/gasReach';
 import { trackNav } from '../../utils/telemetry';
 import { FEATURE_ID_STRIDE, lineIdFromKey } from '../../utils/ids';
-import { MEASURE_TINT } from '../../utils/measurePath';
 import { watchDevicePixelRatio } from '../../utils/dprWatcher';
 import { attachLongPressTouch } from '../../utils/longPressTouch';
 import { clearFeatureCountsForPrefix } from '../../utils/memoryProbe';
@@ -143,7 +143,6 @@ export default class SurveyLayer {
   // the bulk layers with the same resolved paint values, so pixels match.
   private interactSourceId = 'survey-interact';
   private interactShotsLayerId = 'survey-interact-shots';
-  private interactShotsMeasuredLayerId = 'survey-interact-shots-measured';
   private interactStationsLayerId = 'survey-interact-stations';
   // NOTE: the former dedicated survey-shots-hitbox / survey-stations-hitbox
   // layers were removed (#mem budget). Each was a full unfiltered duplicate
@@ -374,11 +373,10 @@ export default class SurveyLayer {
   // Gas route highlight (#233): the current picked-route legs. Re-applied after every source
   // rebuild (its own GeoJSON source survives setData, but a feature rebuild re-pushes the data).
   private gasRouteLegs: (RouteLeg & { color: string })[] = [];
-  // Measured along-line path (#26): the path's shots AND stations, tinted in a
-  // user-configurable color by the dedicated custom measure-path layer.
-  private measuredPathIds: Set<number> | null = null;
-  private measuredPathStationIds: Set<number> | null = null;
-  private measureTintColor: string = MEASURE_TINT;
+  /** The ruler's along-line path, drawn as a scale bar by {@link measurePath}. */
+  private rulerPath: RulerPath | null = null;
+  /** Told the length in meters of the ruler's bands, null while no path is drawn. */
+  onRulerBand: ((meters: number | null) => void) | null = null;
 
   // Theme colors for MapLibre paint properties (MapLibre cannot read CSS vars)
   // Seeded at construction so first paint uses current theme, not legacy fallbacks
@@ -433,12 +431,7 @@ export default class SurveyLayer {
   // layers while active.
   private customLabels: SurveyLabelController | null = null;
 
-  // Dedicated custom WebGL layer for the measured along-line ruler tint (#26,
-  // stage 2a of the stock deletion). Draws the measured shots + stations in
-  // MEASURE_TINT independently of the stock `survey-measure-path` layer / the
-  // `-shots`/`-stations` VT sources. Driven by setMeasuredPath; runs alongside
-  // the stock feature-state tint this stage (identical pixels), so stage 2b can
-  // delete the stock path.
+  // Dedicated custom WebGL layer for the ruler's path. Driven by setMeasuredPath.
   private measurePath: MeasurePathController | null = null;
   /** Outline around the selected / hovered features, below the survey geometry,
    *  and the state it was last built from. */
@@ -458,7 +451,6 @@ export default class SurveyLayer {
     this.callbacks = callbacks;
     this.interactHide = new InteractOverlayHideController(map, this.interactSourceId, [
       this.interactShotsLayerId,
-      this.interactShotsMeasuredLayerId,
       this.interactStationsLayerId,
       this.stationsHighlightLayerId,
     ]);
@@ -483,6 +475,7 @@ export default class SurveyLayer {
         typeof requestAnimationFrame === 'function' ? requestAnimationFrame(fn) : setTimeout(fn, 0),
     });
     this.measurePath = new MeasurePathController(map, {
+      onBand: (meters) => this.onRulerBand?.(meters),
       onFatal: (reason) => this.handleRenderFatal(reason),
     });
     this.focusHalo = new FocusHaloController(map);
@@ -493,7 +486,7 @@ export default class SurveyLayer {
   }
 
   /** MapLibre rebuilt the style without the custom layers; put them back in
-   *  their original z-order (geometry, focus halo below it, measure tint above
+   *  their original z-order (geometry, focus halo below it, ruler path above
    *  it, labels, then the drag ghost on top). */
   private reattachCustomLayers(): void {
     this.customRender?.reattach();
@@ -528,7 +521,7 @@ export default class SurveyLayer {
    */
   private handleDprChange(): void {
     this.resyncCustomRenderFromStore(); // geometry + labels
-    this.syncCustomMeasurePath(); // measure-path tint
+    this.syncCustomMeasurePath(); // ruler path
     this.syncFocusHalo();
   }
 
@@ -668,7 +661,7 @@ export default class SurveyLayer {
   }
 
   private initializeSources() {
-    // Custom-only renderer: survey geometry + labels + measured-path tint are
+    // Custom-only renderer: survey geometry + labels + ruler path are
     // drawn by the custom WebGL layers (SurveyCustomController /
     // SurveyLabelController / MeasurePathController) straight from the SoA
     // SurveyData - there are no stock bulk vector-tile sources for shots /
@@ -835,7 +828,7 @@ export default class SurveyLayer {
 
     // === OVERLAY LAYERS (above the custom-rendered survey geometry) ===
     // Custom-only renderer: survey shots / stations / shot-gradients / labels /
-    // comments / measured-path tint are drawn by the custom WebGL layers (added
+    // comments / ruler path are drawn by the custom WebGL layers (added
     // by their controllers), NOT stock MapLibre layers. What remains here are the
     // small auxiliary overlays that sit ABOVE the custom geometry:
     //   - snap-station highlight + interact hover/selection overlay (interact source),
@@ -844,7 +837,7 @@ export default class SurveyLayer {
     // (see SurveyCustomController.enable), so it lands above loop closures /
     // ghosts and below every overlay added below. The custom label layer draws on
     // top of everything; the custom measure-path layer inserts before
-    // `survey-interact-shots-measured` (see syncCustomMeasurePath).
+    // `survey-interact-stations` (see syncCustomMeasurePath).
 
     // Station highlight layer for snapped/active stations (interact source).
     // Snapped stations are pushed to the interact overlay as individual
@@ -865,25 +858,10 @@ export default class SurveyLayer {
       },
     });
 
-    // Gas route highlight (#233): the picked route drawn over the survey. Jump legs are
-    // faded rather than dashed (#243) - the same half-opacity treatment reference shots
-    // get - and unlike `line-dasharray`, `line-opacity` IS data-driven, so one layer
-    // covers both leg kinds.
-    this.map.addLayer({
-      id: this.gasRouteLayerId,
-      type: 'line',
-      source: this.sourceId + '-gas-route',
-      paint: {
-        'line-color': ['coalesce', ['get', 'segmentColor'], '#22d3ee'],
-        'line-width': 4,
-        'line-opacity': ['case', ['==', ['get', 'isJump'], true], 0.45, 0.9],
-      },
-    });
-
     // === INTERACT OVERLAY LAYERS (#mem) ===
     // Individual hover/selection highlights, drawn from the tiny interact source,
-    // stacked bottom-to-top: interact-shots (hover/select shot), then the measured
-    // hover tint, then interact-stations, then the snap highlight. They are added
+    // stacked bottom-to-top: interact-shots (hover/select shot), then the gas route,
+    // then the ruler's path, then interact-stations, then the snap highlight. They are added
     // with explicit beforeIds so this relative order holds and the custom geometry
     // layer (inserted before interact-shots) sits beneath all of them. Colors are
     // resolved per feature at overlay-build time or via the same ramp expressions
@@ -904,22 +882,6 @@ export default class SurveyLayer {
     }, this.stationsHighlightLayerId);
 
     this.map.addLayer({
-      id: this.interactShotsMeasuredLayerId,
-      type: 'line',
-      source: this.interactSourceId,
-      filter: ['==', ['get', 'kind'], 'shotMeasured'],
-      layout: {
-        'line-cap': 'round',
-        'line-join': 'round',
-      },
-      paint: {
-        'line-color': ['get', 'color'],
-        'line-width': ['get', 'width'],
-        'line-opacity': ['get', 'opacity'],
-      },
-    }, this.interactStationsLayerId);
-
-    this.map.addLayer({
       id: this.interactShotsLayerId,
       type: 'line',
       source: this.interactSourceId,
@@ -929,7 +891,23 @@ export default class SurveyLayer {
         'line-width': ['get', 'width'],
         'line-opacity': ['get', 'opacity'],
       },
-    }, this.interactShotsMeasuredLayerId);
+    }, this.interactStationsLayerId);
+
+    // Gas route highlight (#233): the picked route drawn over the survey. Jump legs are
+    // faded rather than dashed (#243) - the same half-opacity treatment reference shots
+    // get - and unlike `line-dasharray`, `line-opacity` IS data-driven, so one layer
+    // covers both leg kinds.
+    // Below the interact stations, so the ruler - inserted there too, later - covers it.
+    this.map.addLayer({
+      id: this.gasRouteLayerId,
+      type: 'line',
+      source: this.sourceId + '-gas-route',
+      paint: {
+        'line-color': ['coalesce', ['get', 'segmentColor'], '#22d3ee'],
+        'line-width': 4,
+        'line-opacity': ['case', ['==', ['get', 'isJump'], true], 0.45, 0.9],
+      },
+    }, this.interactStationsLayerId);
   }
 
   private initializeEventHandlers() {
@@ -1737,9 +1715,6 @@ export default class SurveyLayer {
       cachedSurveyData: this.cachedSurveyData,
       visibleKinds: this.visibleKinds(),
       parseFeatureId: (id) => this.parseFeatureId(id),
-      measuredPathIds: this.measuredPathIds,
-      measuredPathStationIds: this.measuredPathStationIds,
-      measureTintColor: this.measureTintColor,
       isLineAnchored: (lineId) => this.isLineAnchored(lineId),
       isPlanIdleActive: this.isPlanIdleActive(),
       displayColorContext: this.displayColorContext(),
@@ -1981,116 +1956,54 @@ export default class SurveyLayer {
     this.refreshInteractOverlay();
   }
 
-  /** Tint the measured along-cave-line path's shots AND stations (#26) in `color`,
-   *  or clear with empty/null sets. Rendered by the dedicated custom measure-path
-   *  WebGL layer (syncCustomMeasurePath); the interact overlay carries the tint
-   *  for a hovered/selected measured shot. */
-  setMeasuredPath(shotIds: Set<number> | null, stationIds: Set<number> | null, color: string): void {
-    this.measuredPathIds = shotIds && shotIds.size > 0 ? shotIds : null;
-    this.measuredPathStationIds = stationIds && stationIds.size > 0 ? stationIds : null;
-    this.measureTintColor = color;
+  /** Draw the ruler's along-line path, or clear it with null. */
+  setMeasuredPath(path: RulerPath | null): void {
+    this.rulerPath = path;
     if (!this.map || !hasLiveStyle(this.map)) return;
-    // Overlay features carry the tint decision - rebuild them.
-    this.lastInteractKey = null;
-    this.refreshInteractOverlay();
-    // Drive the dedicated custom measure-path layer (the sole measured-path tint).
     this.syncCustomMeasurePath();
   }
 
   /**
-   * (Re)build the dedicated custom measure-path layer (#26, stage 2a) from the
-   * current measured id sets and geometry index, or clear it when no path is
-   * set. Called from setMeasuredPath and after each geometry rebuild (endApply-
-   * Features re-applies the tint), mirroring applyMeasuredPathFeatureState so a
-   * mid-measurement edit keeps the custom tint in sync with moved coords.
-   *
-   * The measured id sets are the encoded feature ids setMeasuredPath received
-   * (`lineId * FEATURE_ID_STRIDE + scopedId`); they are decoded back and
-   * projected via the SoA geometry index (`shotGeometry` / `stationCoords`), the
-   * same source the interact overlay uses. Reference-hidden features are skipped
-   * to match the stock `measurePathFilter` / interact-overlay guards.
-   *
-   * z-order: inserted beneath `survey-interact-shots-measured` (the hover/
-   * selection tint), which sits above the stock `survey-measure-path`. Both the
-   * custom and stock tints therefore draw between the survey geometry and the
-   * hover overlay in identical MEASURE_TINT - the pixels match this stage.
+   * (Re)build the ruler's path from the current geometry, theme and visibility
+   * toggles, or clear it. Runs after every geometry rebuild, so an edit in the
+   * middle of a measurement moves the path along.
    */
   private syncCustomMeasurePath(): void {
     if (!this.measurePath) return;
-    if (!this.map || !hasLiveStyle(this.map) || !this.geoIndex) {
+    if (!this.map || !hasLiveStyle(this.map) || !this.geoIndex || !this.rulerPath) {
       this.measurePath.clear();
       return;
     }
-    if (this.measuredPathIds === null && this.measuredPathStationIds === null) {
-      this.measurePath.clear();
-      return;
-    }
-    // The tint must not float over hidden geometry: measured shots follow the
-    // shots toggle, measured stations follow the stations toggle (setShowShots /
-    // setShowStations re-run this so a live toggle updates the path).
-    const segments: MeasureSegment[] = [];
-    if (this.measuredPathIds && this.shotsVisible) {
-      // Resolve by RE-DERIVING each shot's canonical feature id rather than
-      // decoding the fid: the scoped id folded into a shot fid is the GLOBAL shot
-      // id (>= FEATURE_ID_STRIDE for line >= 1), so a floor(fid / STRIDE) split
-      // mis-attributes every such shot and drops its tint (#26). Hidden reference
-      // legs are excluded to match the interact overlay / stock filter.
-      for (const { from, to } of this.geoIndex.measuredShotSegments(
-        this.measuredPathIds,
-        this.visibleKinds(),
-      )) {
-        segments.push({ a: from, b: to });
-      }
-    }
-    const points: MeasurePoint[] = [];
-    if (this.measuredPathStationIds && this.stationsVisible) {
-      for (const fid of this.measuredPathStationIds) {
-        const lineId = Math.floor(fid / FEATURE_ID_STRIDE);
-        const stationIndex = fid - lineId * FEATURE_ID_STRIDE;
-        const ref = { line_id: lineId, station_index: stationIndex };
-        // Match the interact-overlay guard: a station hidden because every
-        // kind touching it is hidden must not surface.
-        if (!this.geoIndex.isStationDrawn(ref, this.visibleKinds()))
-          continue;
-        const coords = this.geoIndex.stationCoords(ref);
-        if (coords) points.push({ center: coords });
-      }
-    }
-    if (segments.length === 0 && points.length === 0) {
-      this.measurePath.clear();
-      return;
-    }
-    this.measurePath.setPath(this.buildMeasurePathRenderData(segments, points), [
-      // ABOVE the custom survey geometry (which anchors before survey-interact-shots)
-      // so the measured shot lines tint OVER the base geometry rather than being
-      // covered by it; still below the interact hover/selection overlay. Added
-      // after the geometry layer, so `before survey-interact-shots` lands it just
-      // above the geometry. Fallback keeps it placed if that layer is absent.
-      this.interactShotsLayerId,
-      this.interactShotsMeasuredLayerId,
+    const { segments, rings } = rulerGeometry(this.geoIndex, this.rulerPath, {
+      shots: this.shotsVisible,
+      stations: this.stationsVisible,
+      kinds: this.visibleKinds(),
+    });
+    // Above the survey and its hovered shot, so a hover never paints out the
+    // bands; below the hovered and snapped stations.
+    this.measurePath.setPath(this.buildMeasurePathRenderData(segments, rings), [
+      this.interactStationsLayerId,
     ]);
   }
 
-  /** Tessellate the measured path + resolve its device-px sizes and tint color
-   *  for the custom measure-path layer. */
   private buildMeasurePathRenderData(
-    segments: MeasureSegment[],
-    points: MeasurePoint[],
+    segments: RulerSegment[],
+    rings: MeasurePoint[],
   ): MeasurePathRenderData {
-    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const [r, g, b, a] = packCssColor(this.measureTintColor);
-    const { anchorX, anchorY, line, circle } = buildMeasurePathBuffers(segments, points);
+    const rgb = (css: string): RulerRgb => {
+      const [r, g, b] = packCssColor(css);
+      return [r / 255, g / 255, b / 255];
+    };
+    // Wide enough to cover the shots and stations it runs over.
+    const halfWidth = Math.max(3, this.getShotWidth() / 2 + 1, this.getStationRadius() - 0.5);
     return {
-      anchorX,
-      anchorY,
-      line,
-      circle,
-      // Match the stock tint's line width (baseWidth = getShotWidth) and the
-      // station disc radius (getStationRadius); half-width for the capsule.
-      lineHalfWidthPx: (this.getShotWidth() / 2) * dpr,
-      circleRadiusPx: this.getStationRadius() * dpr,
-      aaPx: dpr,
-      color: [r / 255, g / 255, b / 255, a / 255],
+      ...buildMeasurePathBuffers(segments, rings),
+      lineFromA: perVertex(segments, 2, (s) => s.fromA),
+      halfWidth,
+      ringRadius: halfWidth + 2,
+      dpr: (typeof window !== 'undefined' && window.devicePixelRatio) || 1,
+      solid: rgb(this.themeColors.strokeColor),
+      hollow: rgb(this.themeColors.textHalo),
     };
   }
 
@@ -2446,7 +2359,7 @@ export default class SurveyLayer {
     // Note: stationsHighlightLayerId intentionally NOT hidden - it shows only
     // snapped/origin stations even when the main stations layer is hidden.
     this.syncFocusHalo();
-    // Drop/restore the measured-path station discs with the stations toggle.
+    // A ruler path with no stretch on screen rings its stations instead.
     this.syncCustomMeasurePath();
   }
 
@@ -2463,7 +2376,6 @@ export default class SurveyLayer {
     this.customRender?.setShotsVisible(visible);
     // Interact overlay tracks the shots layers (#mem).
     this.map.setLayoutProperty(this.interactShotsLayerId, 'visibility', visibility);
-    this.map.setLayoutProperty(this.interactShotsMeasuredLayerId, 'visibility', visibility);
     // Keep the interact overlay's colors + features in step.
     this.applyOverlayPaint();
     // Drop/restore the measured-path shot lines with the shots toggle.
@@ -2496,7 +2408,7 @@ export default class SurveyLayer {
     this.showReferenceShotsCached = visible;
     this.customRender?.setReferenceShotsVisible(visible);
     this.customLabels?.setReferenceShotsVisible(visible);
-    // Measured-path tint drops hidden reference legs (syncCustomMeasurePath guard).
+    // The ruler path drops hidden reference legs (syncCustomMeasurePath guard).
     this.syncCustomMeasurePath();
     // Overlay features honor the reference filter (hidden reference shots /
     // all-reference stations produce no highlight) - rebuild them.
@@ -3580,7 +3492,7 @@ export default class SurveyLayer {
     this.geoIndex = SurveyGeometryIndex.sync(this.geoIndex, surveyData, this.gpsOrigin, this.hiddenLines);
 
     // Custom WebGL layers are the SOLE survey renderer: geometry + labels
-    // (syncCustomRender) and the measured-path tint (syncCustomMeasurePath) draw
+    // (syncCustomRender) and the ruler path (syncCustomMeasurePath) draw
     // straight from the SoA SurveyData, synchronously in this frame. Loop closures
     // ride their own small GeoJSON source (not part of the custom buffers).
     this.syncCustomRender(surveyData);
@@ -3741,10 +3653,8 @@ export default class SurveyLayer {
   }
 
   /**
-   * How much measured-path tint is currently drawn (shot segments + station
-   * discs). Exposed for E2E: the tint is a custom GL layer with no MapLibre
-   * feature-state, so this replaces reading a `measured` feature-state off the
-   * deleted vector-tile sources.
+   * How much of the ruler path is drawn: stretches of shot and rings. Exposed
+   * for E2E, since MapLibre cannot see inside a custom layer.
    */
   measuredPathDrawnCounts(): { shots: number; stations: number } {
     return this.measurePath?.drawnCounts() ?? { shots: 0, stations: 0 };
@@ -3858,7 +3768,7 @@ export default class SurveyLayer {
       // overlays are owned here.
       for (const id of [
         this.stationsHighlightLayerId, this.gasRouteLayerId,
-        this.interactShotsLayerId, this.interactShotsMeasuredLayerId, this.interactStationsLayerId,
+        this.interactShotsLayerId, this.interactStationsLayerId,
         this.loopClosuresLayerId,
         this.ghostShotsLayerId, this.ghostStationsLayerId, this.ghostMergeLayerId,
         this.ghostStationsHitboxLayerId, this.ghostShotsHitboxLayerId,

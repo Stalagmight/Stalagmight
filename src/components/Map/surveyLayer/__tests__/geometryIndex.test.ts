@@ -15,7 +15,6 @@ import { SurveyGeometryIndex } from '../geometryIndex';
 import { padProbeBox } from '../hitProbe';
 import { surveyDataFromLegacy } from '../../../../types/survey-data';
 import { metersToMapCoords } from '../../../../utils/coordinates';
-import { encodeFeatureId } from '../../../../utils/ids';
 import type { Line } from '../../../../types/ipc/Line';
 import type { Station } from '../../../../types/ipc/Station';
 
@@ -401,16 +400,11 @@ describe('SurveyGeometryIndex.enumerateGeometry', () => {
 });
 
 /**
- * Measured-path shot resolver (#26). The measured along-line tint feeds the
- * custom measure-path layer through `measuredShotSegments`, which must resolve
- * a shot from its canonical feature id WITHOUT decoding it. Shot ids are
- * globally encoded (`lineId * FEATURE_ID_STRIDE + local`), so a
- * `floor(fid / STRIDE)` split (the old code) mis-attributes every shot in
- * line >= 1 and drops its tint (stations, whose scoped id is a small local
- * index, decoded fine - the reported "stations tint, shots don't" bug). This
- * fixture reproduces the production id scheme so the regression is pinned.
+ * Ruler path shot resolver. Shot ids are globally encoded (`lineId *
+ * FEATURE_ID_STRIDE + local`), so a shot must be found by its id on its line,
+ * never by splitting the id. This fixture uses the production id scheme.
  */
-describe('SurveyGeometryIndex.measuredShotSegments (global shot ids)', () => {
+describe('SurveyGeometryIndex.pathShotEnds (global shot ids)', () => {
   const mkShot = (id: number, isVirtual = false): Line['shots'][number] => ({
     id, azimuth_in: 0, azimuth_out: 0, length: 10, depth_in: 0, depth_out: 0,
     pitch_in: null, pitch_out: null, left: null, right: null, up: null, down: null,
@@ -441,31 +435,27 @@ describe('SurveyGeometryIndex.measuredShotSegments (global shot ids)', () => {
   const index = new SurveyGeometryIndex(surveyDataFromLegacy(lines, stations), null);
   const mc = (m: number) => m / 111320;
 
-  it('resolves a line >= 1 shot by its globally-encoded feature id', () => {
-    // encodeFeatureId(1, 100000) = 200000; the old floor(200000/STRIDE)=2 split
-    // looked up a nonexistent line 2 and returned nothing.
-    const segs = index.measuredShotSegments(new Set([encodeFeatureId(1, 100000)]), ALL_KINDS);
-    expect(segs).toHaveLength(1);
-    expect(segs[0]!.from[0]).toBeCloseTo(mc(100), 9);
-    expect(segs[0]!.to[0]).toBeCloseTo(mc(110), 9);
+  const a0 = { line_id: 0, shot_id: 0 };
+  const b0 = { line_id: 1, shot_id: 100000 };
+  const bRef = { line_id: 1, shot_id: 100001 };
+
+  it('finds shots across lines, in path order, from-station first', () => {
+    const ends = index.pathShotEnds([b0, a0], ALL_KINDS);
+    expect(ends).toHaveLength(2);
+    expect(ends[0]!.from[0]).toBeCloseTo(mc(100), 9);
+    expect(ends[0]!.to[0]).toBeCloseTo(mc(110), 9);
+    expect(ends[1]!.from[0]).toBeCloseTo(mc(0), 9);
+    expect(ends[1]!.to[0]).toBeCloseTo(mc(10), 9);
   });
 
-  it('resolves shots across lines in one pass', () => {
-    const segs = index.measuredShotSegments(
-      new Set([encodeFeatureId(0, 0), encodeFeatureId(1, 100000)]),
-      ALL_KINDS,
-    );
-    expect(segs).toHaveLength(2);
+  it('leaves null in place of a shot of a hidden kind', () => {
+    expect(index.pathShotEnds([bRef, b0], NO_VIRTUAL).map((e) => e !== null)).toEqual([false, true]);
+    expect(index.pathShotEnds([bRef, b0], ALL_KINDS).map((e) => e !== null)).toEqual([true, true]);
   });
 
-  it('drops a hidden reference leg unless reference shots are shown', () => {
-    const fid = new Set([encodeFeatureId(1, 100001)]);
-    expect(index.measuredShotSegments(fid, NO_VIRTUAL)).toHaveLength(0);
-    expect(index.measuredShotSegments(fid, ALL_KINDS)).toHaveLength(1);
-  });
-
-  it('returns nothing for an empty id set', () => {
-    expect(index.measuredShotSegments(new Set(), ALL_KINDS)).toHaveLength(0);
+  it('leaves null in place of a shot or line that is not there', () => {
+    const gone = [{ line_id: 1, shot_id: 5 }, { line_id: 9, shot_id: 0 }];
+    expect(index.pathShotEnds(gone, ALL_KINDS)).toEqual([null, null]);
   });
 });
 
@@ -926,8 +916,10 @@ describe('SurveyGeometryIndex hidden-line visibility mask', () => {
     expect(idx.isAllReferenceStation({ line_id: 1, station_index: 0 })).toBe(false);
     expect(idx.lineGeometry(1)).toEqual({ stations: [], shots: [] });
     expect(
-      idx.measuredShotSegments(new Set([encodeFeatureId(1, 101), encodeFeatureId(2, 201)]), ALL_KINDS),
-    ).toHaveLength(1);
+      idx
+        .pathShotEnds([{ line_id: 1, shot_id: 101 }, { line_id: 2, shot_id: 201 }], ALL_KINDS)
+        .map((e) => e !== null),
+    ).toEqual([false, true]);
     const drawn = idx.enumerateGeometry(ALL_KINDS);
     expect(drawn.stations.every((s) => s.lineId === 2)).toBe(true);
     expect(drawn.shots.every((s) => s.lineId === 2)).toBe(true);

@@ -17,7 +17,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
 
-use crate::{LineId, PathShot, RulerEndpoint, StationId, StationRef};
+use crate::{LineId, PathShot, RulerEndpoint, ShotId, StationId, StationRef};
 
 use super::{Line, Project, RawPositions, ShotLocation, Topology};
 
@@ -189,7 +189,7 @@ impl RulerPoint {
 pub struct AlongLine {
     /// The along-line distance, `None` when there is no path.
     pub along_line: Option<f64>,
-    /// The shots traversed, whole, in order; closure ties are skipped.
+    /// The stretches of shot traversed, in order; closure ties are skipped.
     pub path_shots: Vec<PathShot>,
     /// The stations on the path, in order (consecutive repeats removed). A loop end and its kept
     /// end, consecutive across the closure's tie, show one station and are listed once (RS 6).
@@ -217,6 +217,29 @@ impl AlongLine {
             path_shots: self.path_shots.clone(),
             path_stations: self.path_slots.clone(),
         }
+    }
+}
+
+/// One graph step along a shot: the shot, and the fractions of it (from its
+/// from-station) the step starts and ends at.
+#[derive(Clone, Copy)]
+struct Step {
+    shot: (LineId, ShotId),
+    t_start: f64,
+    t_end: f64,
+}
+
+impl Step {
+    const fn new(shot: (LineId, ShotId), t_start: f64, t_end: f64) -> Self {
+        Self {
+            shot,
+            t_start,
+            t_end,
+        }
+    }
+
+    const fn reversed(self) -> Self {
+        Self::new(self.shot, self.t_end, self.t_start)
     }
 }
 
@@ -514,8 +537,7 @@ impl Project {
                 to: usize,
                 t: f64,
                 len: f64,
-                shot: PathShot,
-                edge: (LineId, usize),
+                shot: (LineId, ShotId),
                 swimmable: bool,
             },
         }
@@ -553,11 +575,7 @@ impl Project {
                         to,
                         t: tt,
                         len,
-                        shot: PathShot {
-                            line_id: line,
-                            shot_id: shot.id,
-                        },
-                        edge: (line, index),
+                        shot: (line, shot.id),
                         swimmable: include_reference || shot.kind.is_swum(),
                     })
                 }
@@ -570,13 +588,12 @@ impl Project {
         // Both points on the same shot: the direct sub-segment competes with
         // routes around it (a closure between the shot's stations can make a
         // route around shorter), exactly as today.
-        let same_shot_direct: Option<(f64, PathShot, (LineId, usize))> = match (&ra, &rb) {
+        let same_shot_direct: Option<(f64, Step)> = match (&ra, &rb) {
             (
                 Resolved::Shot {
                     t: ta,
                     len,
                     shot: sa,
-                    edge,
                     swimmable,
                     ..
                 },
@@ -589,24 +606,21 @@ impl Project {
                 } else {
                     f64::INFINITY
                 },
-                *sa,
-                *edge,
+                Step::new(*sa, *ta, *tb),
             )),
             _ => None,
         };
 
         let mut adj = self.survey_graph_by_coords(&coords, include_reference);
-        // Parallel (node, node) -> shot map for the tint, built from the same
-        // edges; closure ties are absent, so a step not in it is skipped.
-        let mut shot_edge: BTreeMap<(usize, usize), (PathShot, (LineId, usize))> = BTreeMap::new();
+        // Parallel (node, node) -> shot map for the drawn path, built from the
+        // same edges; closure ties are absent, so a step not in it is skipped.
+        let mut shot_edge: BTreeMap<(usize, usize), Step> = BTreeMap::new();
         self.for_each_shot_edge(|edge| {
-            let ps = PathShot {
-                line_id: edge.line.id,
-                shot_id: edge.line.shots[edge.index].id,
-            };
-            let at = (edge.line.id, edge.index);
-            shot_edge.entry((edge.from, edge.to)).or_insert((ps, at));
-            shot_edge.entry((edge.to, edge.from)).or_insert((ps, at));
+            let step = Step::new((edge.line.id, edge.line.shots[edge.index].id), 0.0, 1.0);
+            shot_edge.entry((edge.from, edge.to)).or_insert(step);
+            shot_edge
+                .entry((edge.to, edge.from))
+                .or_insert(step.reversed());
         });
 
         let mut materialize = |adj: &mut Vec<Vec<(usize, f64)>>, r: Resolved| -> usize {
@@ -618,7 +632,6 @@ impl Project {
                     t,
                     len,
                     shot,
-                    edge,
                     swimmable,
                 } => {
                     let v = adj.len();
@@ -630,8 +643,10 @@ impl Project {
                     adj.push(vec![(from, w_from), (to, w_to)]);
                     adj[from].push((v, w_from));
                     adj[to].push((v, w_to));
-                    for key in [(v, from), (from, v), (v, to), (to, v)] {
-                        shot_edge.insert(key, (shot, edge));
+                    for (end, t_end) in [(from, 0.0), (to, 1.0)] {
+                        let step = Step::new(shot, t, t_end);
+                        shot_edge.insert((v, end), step);
+                        shot_edge.insert((end, v), step.reversed());
                     }
                     v
                 }
@@ -639,11 +654,11 @@ impl Project {
         };
         let start = materialize(&mut adj, ra);
         let goal = materialize(&mut adj, rb);
-        if let Some((w, ps, at)) = same_shot_direct {
+        if let Some((w, step)) = same_shot_direct {
             adj[start].push((goal, w));
             adj[goal].push((start, w));
-            shot_edge.insert((start, goal), (ps, at));
-            shot_edge.insert((goal, start), (ps, at));
+            shot_edge.insert((start, goal), step);
+            shot_edge.insert((goal, start), step.reversed());
         }
 
         let (dist, pred) = dijkstra_to_goal(&adj, start, goal);
@@ -672,14 +687,20 @@ impl Project {
         };
         for w in chain.windows(2) {
             // A ~0-cost step took a closure tie (or a zero-length shot piece),
-            // never tinted (as today).
+            // never drawn.
             if dist[w[1]] - dist[w[0]] <= EPS {
                 continue;
             }
-            if let Some(&(ps, (line, _))) = shot_edge.get(&(w[0], w[1])) {
-                if path_shots.last() != Some(&ps) {
-                    path_shots.push(ps);
-                }
+            if let Some(step) = shot_edge.get(&(w[0], w[1])) {
+                let (line, shot_id) = step.shot;
+                path_shots.push(PathShot {
+                    line_id: line,
+                    shot_id,
+                    t_start: step.t_start,
+                    t_end: step.t_end,
+                    from_a_start: dist[w[0]],
+                    from_a_end: dist[w[1]],
+                });
                 // The real stations of this step, as slots on the shot's line.
                 for node in [w[0], w[1]] {
                     if node >= n {

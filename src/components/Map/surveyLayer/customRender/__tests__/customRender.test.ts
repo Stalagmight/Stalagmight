@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { packCssColor, writeCssColor } from '../colorPack';
 import { SurveyCustomLayer, type CustomRenderData } from '../surveyCustomLayer';
-import { mat4Multiply, composeAnchorMatrix, computeMercatorAnchor } from '../mercator';
+import { mat4Multiply, composeAnchorMatrix, computeMercatorAnchor, pixelsPerMeter } from '../mercator';
 import {
   buildStationLookup,
   computeStationAllReference,
@@ -113,6 +113,30 @@ describe('mat4 + anchor matrix', () => {
     const m = new Float64Array([2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53]);
     expect(Array.from(mat4Multiply(identity, m))).toEqual(Array.from(m));
     expect(Array.from(mat4Multiply(m, identity))).toEqual(Array.from(m));
+  });
+
+  it('pixelsPerMeter measures a meter of cave on screen, at any latitude and bearing', () => {
+    const viewport: [number, number] = [1600, 900];
+    const PX_PER_WORLD = 5e8;
+    for (const latitude of [0, 20, 60]) {
+      const origin = latitude === 0 ? null : { latitude, longitude: -87 };
+      for (const bearing of [0, 0.7]) {
+        const [c, s] = [Math.cos(bearing) * PX_PER_WORLD, Math.sin(bearing) * PX_PER_WORLD];
+        const mvp = [
+          (2 * c) / viewport[0], (2 * s) / viewport[1], 0, 0,
+          (2 * s) / viewport[0], (-2 * c) / viewport[1], 0, 0,
+          0, 0, 1, 0,
+          0, 0, 0, 1,
+        ];
+        const at = (x: number): [number, number] => lngLatToMercator(...metersToMapCoords(x, 0, origin));
+        const [ax, ay] = at(0);
+        const [bx, by] = at(100);
+        const onScreen = (Math.hypot(bx - ax, by - ay) * PX_PER_WORLD) / 100;
+        const got = pixelsPerMeter(composeAnchorMatrix(mvp, ax, ay), viewport, ay);
+        // Within 1%: the ellipsoid of the GPS transform against a sphere.
+        expect(Math.abs(got / onScreen - 1)).toBeLessThan(0.01);
+      }
+    }
   });
 
   it('composeAnchorMatrix == mvp * translate(anchor)', () => {

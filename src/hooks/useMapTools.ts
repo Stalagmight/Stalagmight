@@ -326,7 +326,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
   const measureRequestIdRef = useRef(0);
 
   // Query the backend for the along-cave-line distance + path shots, then store
-  // the result + tint ids (or null on disconnect / non-station endpoints).
+  // the result (or null on disconnect / non-station endpoints).
   const requestAlongLine = useCallback(
     async (start: MeasureEndpoint, end: MeasureEndpoint) => {
       const a = toRulerEndpoint(start);
@@ -358,7 +358,7 @@ export function useMapTools(options: MapToolsOptions = {}): SurveyLayerCallbacks
         // so a reset/restart - or a different completed measurement that never calls
         // requestAlongLine (e.g. a non-connectable station→raw-point one, which
         // leaves this hook-local request ref untouched) - fails the check. Without
-        // it, a late reply would resurrect a stale readout/path tint over an
+        // it, a late reply would resurrect a stale readout/path over an
         // unrelated measurement (#26, Codex). The project check additionally guards
         // a switch landing before the MapCanvas clearMeasure effect runs.
         const ui = useUIStore.getState();

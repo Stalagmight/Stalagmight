@@ -887,6 +887,9 @@ pub enum AngleUnit {
 /// `--cc-depth-shallow/deep` tokens over the survey's own range. The user-chosen
 /// palette that replaced it lives in `[map_palette]`. The same seven fixtures
 /// still carry a `[display.depth_gradient]` table and still parse.
+///
+/// `measure_path_color` is ignored the same way: the ruler's path is a scale
+/// bar in the theme's own stroke and halo tones.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DisplayConfig {
     pub grid_color: String,
@@ -895,18 +898,10 @@ pub struct DisplayConfig {
     pub grid_spacing: f64,
     pub font_size: u32,
     pub font_color: String,
-    /// Highlight color for the ruler's chosen along-cave-line path (#26), applied
-    /// to both the path's shots and its stations. `#rrggbb`.
-    #[serde(default = "default_measure_path_color")]
-    pub measure_path_color: String,
 }
 
 fn default_grid_spacing() -> f64 {
     10.0
-}
-
-fn default_measure_path_color() -> String {
-    "#22d3ee".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
