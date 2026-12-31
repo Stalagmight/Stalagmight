@@ -943,7 +943,57 @@ fn alternating_large_teams_share_each_date_edit_result() {
 }
 
 #[test]
-fn splitting_at_the_expanded_people_limit_refuses_save_and_leaves_original_intact() {
+fn splitting_a_shared_team_by_date_rolls_back_at_the_expanded_people_limit() {
+    use crate::models::survey::{LineMeta, StartAt};
+
+    let mut p = Project::new("Teams", None);
+    p.add_line(LineMeta::default(), StartAt::New, vec![shot(1.0); 2])
+        .unwrap();
+    p.set_placement(p.lines()[0].start, 0.0, 0.0).unwrap();
+    let team = Arc::new(SurveyCredit {
+        surveyors: (0..500).map(|i| person(&format!("Diver {i}"))).collect(),
+        ..Default::default()
+    });
+    let first = &mut p.lines_mut()[0];
+    for shot in &mut first.shots {
+        shot.credit = Some(Arc::clone(&team));
+    }
+    let target = (first.id, first.shots[0].id);
+    let mut line = first.clone();
+    line.shots.truncate(1);
+    let mut start = first.shots[1].to;
+    for id in 1..4_000 {
+        line.id = id;
+        line.start = start;
+        start = p.mint_station(format!("S{id}")).unwrap();
+        line.shots[0].to = start;
+        line.shots[0].uuid = format!("shot-{id}");
+        line.assign_session_shot_ids();
+        p.lines_mut().push(line.clone());
+        p.observe_line_id(id);
+    }
+    // A separate allocation with the same value still counts only once.
+    p.lines_mut()[0].shots[1].credit = Some(Arc::new((*team).clone()));
+    assert!(p.is_valid());
+    let state = AppState::new().unwrap();
+    state.set_project_for_tests(p.clone());
+    let result = edit_shots(
+        &state,
+        vec![target],
+        CreditEdit {
+            set_date: Some(day(7)),
+            ..Default::default()
+        },
+    );
+    assert!(!result.success);
+    assert!(result.error.unwrap().contains("2000000 credited people"));
+    assert_eq!(project(&state), p);
+    assert!(!state.has_unsaved_changes());
+    assert_eq!(undo_len(&state), 0);
+}
+
+#[test]
+fn splitting_at_the_expanded_people_limit_rolls_back_and_leaves_original_intact() {
     use crate::models::survey::{LineMeta, SplitOptions, StartAt};
     use crate::models::SplitAt;
     use crate::persistence::stalx_v2::{encode, Extras, Mode};
@@ -997,10 +1047,10 @@ fn splitting_at_the_expanded_people_limit_refuses_save_and_leaves_original_intac
         .map(|_| ())
         .map_err(|e| e.to_string())
     });
-    assert!(result.success, "{:?}", result.error);
-    let save = state.execute(Command::SaveProject { path: None });
-    assert!(!save.success);
-    assert!(save.error.unwrap().contains("2000000 credited people"));
+    assert!(!result.success);
+    assert!(result.error.unwrap().contains("2000000 credited people"));
     assert_eq!(std::fs::read(path).unwrap(), original);
-    assert!(state.has_unsaved_changes());
+    assert_eq!(project(&state).lines().len(), p.lines().len());
+    assert!(!state.has_unsaved_changes());
+    assert_eq!(undo_len(&state), 0);
 }

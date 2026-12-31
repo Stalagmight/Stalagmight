@@ -56,7 +56,7 @@ impl AppState {
     /// is recorded when the hash is already tracked).
     pub fn track_imported_file(&self, hash: String) -> CommandResult {
         self.record_tracking("Track imported file", |project| {
-            track_hashes(project, Some(&hash), &[]);
+            track_hashes(project, Some(&hash), &[])
         })
     }
 
@@ -64,12 +64,16 @@ impl AppState {
     /// entry; nothing is recorded when every hash is already tracked).
     pub fn track_line_hashes(&self, hashes: Vec<String>) -> CommandResult {
         self.record_tracking("Track imported lines", |project| {
-            track_hashes(project, None, &hashes);
+            track_hashes(project, None, &hashes)
         })
     }
 
     /// Run a tracking change as a recorded edit (gated like every edit).
-    fn record_tracking(&self, label: &str, change: impl FnOnce(&mut Project)) -> CommandResult {
+    fn record_tracking(
+        &self,
+        label: &str,
+        change: impl FnOnce(&mut Project) -> Result<(), String>,
+    ) -> CommandResult {
         let permit = match self.begin_edit(label) {
             Ok(permit) => permit,
             Err(refused) => return refused,
@@ -82,10 +86,7 @@ impl AppState {
                 refs: HistoryRefs::default(),
                 ..Record::default()
             },
-            |project, _| {
-                change(project);
-                Ok(())
-            },
+            |project, _| change(project),
         );
         match recorded {
             Ok(recorded) => {

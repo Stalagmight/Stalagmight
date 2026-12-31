@@ -404,16 +404,28 @@ fn an_oversized_v2_file_without_early_body_stops_at_the_first_chunk() {
 }
 
 #[test]
-fn non_string_undo_mode_keeps_the_link_but_disables_history() {
+fn malformed_undo_modes_invalidate_the_header_but_future_tokens_keep_the_link() {
     let (project, _) = generate(1, SMALL);
     let bytes = encode(&project, &super::Extras::default(), Mode::Normal).unwrap();
     let text = String::from_utf8(bytes).unwrap().replacen(
-        r#""project":{"#, r#""speleodb":{"endpoint":"https://example.org","project":"p","name":"N","undo_mode":123},"project":{"#, 1);
-    let link = probe_bytes(text.as_bytes()).speleodb.unwrap();
+        r#""project":{"#,
+        r#""speleodb":{"endpoint":"https://example.org","project":"p","name":"N","undo_mode":TOKEN},"project":{"#,
+        1,
+    );
+    for token in ["null", "123", "{}", "false", "[]"] {
+        let file = text.replace("TOKEN", token);
+        let header = probe_bytes(file.as_bytes());
+        assert!(!header.complete && header.speleodb.is_none() && header.summary.is_none());
+        assert!(matches!(
+            super::decode(file.as_bytes(), &super::DecodeOptions::default()),
+            Err(super::DecodeError::BadValue { .. })
+        ));
+    }
+    let future = text.replace("TOKEN", r#""future""#);
+    let header = probe_bytes(future.as_bytes());
+    assert!(header.complete);
+    let link = header.speleodb.unwrap();
     assert_eq!(link.project_id, "p");
     assert_eq!(link.undo_mode, Some(crate::models::UndoMode::Disabled));
-    assert!(matches!(
-        super::decode(text.as_bytes(), &super::DecodeOptions::default()),
-        Err(super::DecodeError::BadValue { .. })
-    ));
+    assert_eq!(link.undo_mode_raw.as_deref(), Some("future"));
 }

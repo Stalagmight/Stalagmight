@@ -309,11 +309,8 @@ fn undo_modes_are_exact_and_unknown_tokens_survive_rewrites_without_enabling_pus
     for value in ["true", "1", "null", "{}"] {
         let text = base.replace(r#""undo_mode":"full""#, &format!(r#""undo_mode":{value}"#));
         let header = probe_bytes(text.as_bytes());
-        assert!(header.complete && header.project.is_some());
-        let link = header.speleodb.unwrap();
-        assert_eq!(link.project_id, "1234");
-        assert_eq!(link.undo_mode, Some(UndoMode::Disabled));
-        assert_eq!(link.undo_mode_raw, None);
+        assert!(!header.complete);
+        assert!(header.project.is_none() && header.speleodb.is_none());
         assert!(decode(text.as_bytes(), &DecodeOptions::default()).is_err());
     }
 }

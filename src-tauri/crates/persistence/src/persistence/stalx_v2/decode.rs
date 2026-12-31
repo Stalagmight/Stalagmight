@@ -833,7 +833,7 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         })
     })?;
 
-    let mut budget = super::credit_budget::CreditBudget::new(options);
+    let mut budget = super::credit_budget::for_decode(options);
     let lines = std::mem::take(&mut state.lines)
         .into_iter()
         .map(|b| b.finish(&state.credits, &mut budget))

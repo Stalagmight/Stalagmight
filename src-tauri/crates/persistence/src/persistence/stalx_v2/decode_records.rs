@@ -706,7 +706,7 @@ impl LineBuild {
     pub(super) fn finish(
         mut self,
         credits: &[Arc<SurveyCredit>],
-        budget: &mut super::credit_budget::CreditBudget,
+        budget: &mut crate::models::CreditBudget,
     ) -> Result<Line, DecodeError> {
         let shared = self
             .credit
@@ -725,9 +725,10 @@ impl LineBuild {
         let mut seen = HashSet::new();
         for team in self.line.shots.iter().filter_map(|s| s.credit.as_ref()) {
             if seen.insert(Arc::as_ptr(team)) {
-                budget
-                    .charge(team)
-                    .map_err(|(limit, max)| DecodeError::TooComplex { limit, max })?;
+                budget.charge(team).map_err(|error| {
+                    let (limit, max) = super::credit_budget::file_limit(error);
+                    DecodeError::TooComplex { limit, max }
+                })?;
             }
         }
         Ok(self.line)

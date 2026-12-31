@@ -142,6 +142,23 @@ fn attempt_repair_repairs_in_place_behind_a_backup() {
     );
 }
 
+#[test]
+fn repair_keeps_legacy_display_until_the_first_open() {
+    let dir = TempDir::new().unwrap();
+    let path = damaged_file(dir.path());
+    super::stalx_fixtures::set_display(&path, "showGrid", "true");
+    let result = state().repair_project_file(&path).unwrap();
+    assert!(result.success, "{}", result.message);
+
+    let opened = state();
+    opened.set_display_dir_for_tests(dir.path().join("empty-store"));
+    assert!(opened.open_project(path).success);
+    assert_eq!(
+        opened.get_display_setting("showGrid").unwrap().as_deref(),
+        Some("true")
+    );
+}
+
 /// A second repair never overwrites the first backup.
 #[test]
 fn attempt_repair_numbers_its_backups() {

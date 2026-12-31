@@ -154,9 +154,9 @@ pub struct CountLimits {
     /// Per-shot survey credit rows (`shot_credits`, at most one per shot). Keyed
     /// by shot uuid, so a row may name no shot: capped on its own.
     pub shot_credits: usize,
-    /// Distinct credited people (`credit_people`). JSON caps dictionary
-    /// entries, people in credit objects and people expanded across sections
-    /// independently. A shared team counts once per section that uses it.
+    /// Caps SQLite `credit_people` rows, JSON dictionary entries and people in
+    /// credit objects, and expanded people independently. In either format,
+    /// a shared team counts once per section that uses it.
     pub credit_people: usize,
     /// Zero datum GPS fixes and accuracies (`zero_datum_extras`, one row per
     /// datum). A row may name no station, so the table is capped on its own.
@@ -199,7 +199,7 @@ impl Default for CountLimits {
             // One per station: at most every shot's end plus every section start.
             station_names: 2_100_000,
             shot_credits: 2_000_000,
-            credit_people: 2_000_000,
+            credit_people: json.credit_people,
             // At most one datum per station, like `station_names`.
             zero_datum_extras: 2_100_000,
             // One per station, like `station_names`.

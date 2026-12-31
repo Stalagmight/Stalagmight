@@ -817,33 +817,33 @@ fn expanded_byte_cap(max_file_bytes: u64) -> u64 {
         .clamp(1024 * 1024, 64 * 1024 * 1024)
 }
 
-/// Bound the text expanded by section summaries before building any of them.
-/// Include both roles, identity emails and room for name separators.
-pub(crate) fn check_credit_bytes(
+/// Bound the people and text expanded by section summaries before building them.
+pub(crate) fn check_credits(
     project: &Project,
-    max_file_bytes: u64,
+    options: &crate::ReadOptions,
 ) -> Result<(), crate::ReadError> {
-    let cap = expanded_byte_cap(max_file_bytes);
-    let mut total = 0_u64;
-    let mut seen = HashSet::new();
+    let mut budget = stalagmight_models::CreditBudget::new(
+        options.count_limits.credit_people,
+        expanded_byte_cap(options.max_file_bytes) as usize,
+    );
     for line in project.lines() {
-        seen.clear();
+        // The reader converts each separately allocated legacy team, even
+        // when two shots have identical names and dates.
+        let mut seen = HashSet::new();
         for team in line.shots.iter().filter_map(|s| s.credit.as_ref()) {
-            if !seen.insert(Arc::as_ptr(team)) {
-                continue;
-            }
-            for person in team.surveyors.iter().chain(&team.explorers) {
-                let bytes = person.name.len() + person.email.as_ref().map_or(0, String::len) + 2;
-                total = total.saturating_add(bytes as u64);
-                if total > cap {
-                    return Err(crate::ReadError::TooComplex {
-                        what: crate::Limit::CreditBytes,
-                        count: usize::try_from(total).unwrap_or(usize::MAX),
-                        max: cap as usize,
-                    });
-                }
+            if seen.insert(Arc::as_ptr(team)) {
+                budget.charge(team).map_err(credit_error)?;
             }
         }
     }
     Ok(())
+}
+
+pub(crate) fn credit_error(error: stalagmight_models::CreditLimit) -> crate::ReadError {
+    use stalagmight_models::CreditLimit;
+    let (what, count, max) = match error {
+        CreditLimit::People { count, max } => (crate::Limit::CreditPeople, count, max),
+        CreditLimit::Bytes { count, max } => (crate::Limit::CreditBytes, count, max),
+    };
+    crate::ReadError::TooComplex { what, count, max }
 }

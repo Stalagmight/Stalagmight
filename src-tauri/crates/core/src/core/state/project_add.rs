@@ -121,7 +121,7 @@ fn append_into(project: &mut Project, source: &SourceProject) -> Result<AddRepor
         project,
         Some(&identity),
         &source.project.imported_line_hashes,
-    );
+    )?;
     let shot_count = summary
         .new_lines()
         .iter()

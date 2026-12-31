@@ -635,7 +635,7 @@ mod tests {
             Some(&fixture_link("http://x/", false)),
         );
         set_display(&native, "showStationNames", "false");
-        set_display(&native, "pushers_view", "1");
+        set_display(&native, "showGrid", "true");
         let state = AppState::new().expect("state");
 
         install(
@@ -657,7 +657,7 @@ mod tests {
             Some("true")
         );
         assert!(
-            !display.contains_key("pushers_view"),
+            !display.contains_key("showGrid"),
             "the downloaded file's own view state is not adopted"
         );
         let fresh = temp.path().join("fresh.stalx");
@@ -667,7 +667,7 @@ mod tests {
             "Fresh Server Copy",
             Some(&fixture_link("http://x/", false)),
         );
-        set_display(&fresh_native, "pushers_view", "1");
+        set_display(&fresh_native, "showGrid", "true");
         install(
             &state,
             &fresh_native,
@@ -677,7 +677,13 @@ mod tests {
         )
         .expect("install");
         assert!(display_at(&fresh).is_empty());
-        assert!(state.open_project(fresh.clone()).success, "open fresh");
+        for path in [&dest, &fresh] {
+            let raw: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).expect("installed file"))
+                    .expect("JSON");
+            assert!(raw["local"].get("display").is_none());
+        }
+        assert!(state.open_project(fresh).success, "open fresh");
         assert!(
             state.load_display_settings().expect("display").is_empty(),
             "a first install has defaults"

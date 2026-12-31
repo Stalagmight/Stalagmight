@@ -174,6 +174,8 @@ fn repaired_bytes(project: &Project, report: &SalvageReport) -> Result<Vec<u8>, 
     extras.generator = generator();
     extras.history = History::default();
     extras.read_only = None;
+    // The first writable open will migrate these preferences into app data.
+    extras.local.keep_legacy_display = !extras.local.display.is_empty();
     if extras.speleodb.is_some() {
         extras.local.speleodb.unpushed_edits = true;
         extras.local.speleodb.last_edit_at = Some(chrono::Utc::now());

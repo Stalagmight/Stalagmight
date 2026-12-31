@@ -582,9 +582,11 @@ path. If neither has settings, the app reads legacy `local.display` values
 Committing a writable open seeds the store or promotes path settings to
 the id key. A read-only open keeps the fallback in memory. An ordinary
 save of an id-less file moves its preferences to the new id. The path
-entry is removed best-effort after the id entry is durable. Save As copies
-current preferences to the new id so changes there leave the original
-alone. Local-only rewrites preserve the raw `local.display` object on
+entry is removed best-effort after the id entry is durable. Files copied
+through the OS share display preferences while they share a `project.id`.
+Save As and Save a Copy mint a fresh `project.id` and copy the current
+preferences so later changes leave the original alone.
+Local-only rewrites preserve the raw `local.display` object on
 read-only files and while migration is pending. A writable save retries
 migration and keeps the fallback in the file until the store write succeeds.
 

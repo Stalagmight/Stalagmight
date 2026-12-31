@@ -1425,6 +1425,35 @@ fn credit_rows_are_counted_against_their_own_caps() {
     );
 }
 
+#[test]
+fn sqlite_counts_a_shared_team_once_per_section_even_without_credit_rows() {
+    let dir = TempDir::new().unwrap();
+    let path = save(&dir, &full_project());
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "DELETE FROM shot_credits;
+             DELETE FROM credit_people;
+             UPDATE sections SET surveyor = 'Ada; Bea';",
+        )
+        .unwrap();
+    let read = |max| {
+        read_file_with(
+            &path,
+            &ReadOptions::default().count_limits(CountLimits::default().credit_people(max)),
+        )
+    };
+    assert!(read(4).is_ok());
+    assert!(matches!(
+        read(3),
+        Err(ReadError::TooComplex {
+            what: Limit::CreditPeople,
+            count: 4,
+            max: 3
+        })
+    ));
+}
+
 /// A crafted `sections.surveyor` with a hundred thousand names: read within the
 /// deadline, at most `MAX_PEOPLE_PER_ROLE` people per role, and every shot of
 /// the section shares one converted list.

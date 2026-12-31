@@ -5,7 +5,7 @@
 //! one way (`write.rs`), none of which a derived `Serialize` gives.
 
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -18,11 +18,25 @@ use super::error::EncodeError;
 use super::summary::Summary;
 use super::tokens;
 use super::types::{Extras, History, IgnoredWarning, LocalState, Mode, PushOptions, RawJson};
-use super::write::{
-    boolean, date, float, integer, normalized_date, signed, small, string, time, Obj,
-};
+use super::write::{boolean, date, float, integer, signed, small, string, time, Obj};
 use super::{CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, PREFIX, SOLVER, VERSION};
 use crate::models::UndoMode;
+
+/// Both import lists draw from the same limit when the file is opened.
+pub fn check_import_hashes(project: &Project) -> Result<(), EncodeError> {
+    let max = super::CountLimits::default().import_hashes;
+    let count = project
+        .imported_file_hashes
+        .len()
+        .saturating_add(project.imported_line_hashes.len());
+    if count > max {
+        return Err(EncodeError::TooComplex {
+            limit: super::Limit::ImportHashes,
+            max,
+        });
+    }
+    Ok(())
+}
 
 /// What an encode did beside writing the survey.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -104,8 +118,14 @@ pub fn encode_with_report(
     {
         return Err(EncodeError::UnknownFeature { name: name.clone() });
     }
-    let validated = ValidatedProject::validate(project)
-        .map_err(|violations| EncodeError::Invalid { violations })?;
+    let validated =
+        ValidatedProject::validate(project).map_err(|violations| match violations.as_slice() {
+            [Violation::ExpandedCreditLimit(error)] => {
+                let (limit, max) = super::credit_budget::file_limit(*error);
+                EncodeError::TooComplex { limit, max }
+            }
+            _ => EncodeError::Invalid { violations },
+        })?;
     encode_validated_with_report(validated, extras, mode)
 }
 
@@ -148,6 +168,7 @@ pub fn encode_validated_with_cap(
         return Err(EncodeError::UnknownFeature { name: name.clone() });
     }
     let project = validated.project();
+    check_import_hashes(project)?;
     let link = match mode {
         Mode::DetachedCopy => None,
         Mode::Normal | Mode::ForPush(_) => extras.speleodb.as_ref(),
@@ -977,23 +998,15 @@ fn write_credits(out: &mut Vec<u8>, project: &Project) -> Result<CreditIndex, En
     let mut index = CreditIndex::default();
     let mut values = HashMap::new();
     let mut ordered = Vec::new();
-    let mut budget = super::credit_budget::CreditBudget::new(&super::DecodeOptions::default());
-    let mut seen = HashSet::new();
     for line in project.lines() {
-        seen.clear();
         for credit in line.shots.iter().filter_map(|s| s.credit.as_ref()) {
-            let id = *index.0.entry(Arc::as_ptr(credit)).or_insert_with(|| {
-                *values.entry(written_credit(credit)).or_insert_with(|| {
+            index.0.entry(Arc::as_ptr(credit)).or_insert_with(|| {
+                *values.entry(credit.storage_key()).or_insert_with(|| {
                     let id = ordered.len() as u64;
                     ordered.push(credit.as_ref());
                     id
                 })
             });
-            if seen.insert(id) {
-                budget
-                    .charge(credit)
-                    .map_err(|(limit, max)| EncodeError::TooComplex { limit, max })?;
-            }
         }
     }
     records_iter(out, "credits", ordered, |out, credit| {
@@ -1001,18 +1014,6 @@ fn write_credits(out: &mut Vec<u8>, project: &Project) -> Result<CreditIndex, En
         Ok(())
     })?;
     Ok(index)
-}
-
-/// A credit as the file holds it: its date clamped like every date. Borrowed
-/// unless the date needed clamping (only an out-of-range date does).
-fn written_credit(credit: &SurveyCredit) -> Cow<'_, SurveyCredit> {
-    match credit.date {
-        Some(day) if normalized_date(day) != day => Cow::Owned(SurveyCredit {
-            date: Some(normalized_date(day)),
-            ..credit.clone()
-        }),
-        _ => Cow::Borrowed(credit),
-    }
 }
 
 fn write_credit(out: &mut Vec<u8>, credit: &SurveyCredit) {

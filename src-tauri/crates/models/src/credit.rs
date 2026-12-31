@@ -126,6 +126,15 @@ impl SurveyCredit {
         self.surveyors.len() + self.explorers.len()
     }
 
+    /// The identity of a stored credit, including the date as it will be written.
+    pub fn storage_key(&self) -> (&[Person], &[Person], Option<NaiveDate>) {
+        (
+            &self.surveyors,
+            &self.explorers,
+            self.date.map(crate::normalized_date),
+        )
+    }
+
     /// True when the credit names nobody and no date.
     pub fn is_empty(&self) -> bool {
         self.surveyors.is_empty() && self.explorers.is_empty() && self.date.is_none()
@@ -547,6 +556,74 @@ pub const MAX_PERSON_EMAIL_BYTES: usize = 512;
 
 /// Combined limit for the two roles on a single shot.
 pub const MAX_PEOPLE_PER_CREDIT: usize = 512;
+
+/// Project limits on credits expanded into line summaries.
+pub const MAX_CREDIT_PEOPLE: usize = 2_000_000;
+pub const MAX_CREDIT_BYTES: usize = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CreditLimit {
+    People { count: usize, max: usize },
+    Bytes { count: usize, max: usize },
+}
+
+/// Running totals for distinct credits expanded once per line.
+pub struct CreditBudget {
+    people: usize,
+    bytes: usize,
+    max_people: usize,
+    max_bytes: usize,
+}
+
+impl CreditBudget {
+    pub fn new(max_people: usize, max_bytes: usize) -> Self {
+        Self {
+            people: 0,
+            bytes: 0,
+            max_people,
+            max_bytes,
+        }
+    }
+
+    pub fn charge(&mut self, team: &SurveyCredit) -> Result<(), CreditLimit> {
+        self.people = self.people.saturating_add(team.people_count());
+        if self.people > self.max_people {
+            return Err(CreditLimit::People {
+                count: self.people,
+                max: self.max_people,
+            });
+        }
+        // Emails participate in identity even if the summary shows only names.
+        for person in team.surveyors.iter().chain(&team.explorers) {
+            let bytes = person.name.len() + person.email.as_ref().map_or(0, String::len) + 2;
+            self.bytes = self.bytes.saturating_add(bytes);
+            if self.bytes > self.max_bytes {
+                return Err(CreditLimit::Bytes {
+                    count: self.bytes,
+                    max: self.max_bytes,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub fn check_project(mut self, project: &crate::survey::Project) -> Result<(), CreditLimit> {
+        for line in project.lines() {
+            // Hash a shared allocation only once. Equal teams can also arrive
+            // in separate allocations after an edit or a history replay.
+            let mut allocations = HashSet::new();
+            let mut values = HashSet::new();
+            for credit in line.shots.iter().filter_map(|s| s.credit.as_ref()) {
+                if allocations.insert(std::sync::Arc::as_ptr(credit))
+                    && values.insert(credit.storage_key())
+                {
+                    self.charge(credit)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Most people the editor can set or grow a role to.
 pub const MAX_PEOPLE_PER_ROLE: usize = 200;

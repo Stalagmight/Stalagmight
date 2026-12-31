@@ -733,6 +733,10 @@ fn shared_maximum_team_exceeds_the_expanded_byte_budget_before_the_people_limit(
     for line in project.lines_mut() {
         line.shots[0].credit = Some(Arc::clone(&team));
     }
+    assert!(matches!(
+        project.validate().as_slice(),
+        [Violation::ExpandedCreditLimit(crate::models::CreditLimit::Bytes { max: limit, .. })] if *limit == max
+    ));
     assert_eq!(
         encode(&project, &super::Extras::default(), Mode::Normal).unwrap_err(),
         super::EncodeError::TooComplex {

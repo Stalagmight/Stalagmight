@@ -382,7 +382,7 @@ impl Default for CountLimits {
             sections: 100_000,
             ignored_warnings: 2_000_000,
             import_hashes: 2_000_000,
-            credit_people: 2_000_000,
+            credit_people: crate::models::MAX_CREDIT_PEOPLE,
             history_entries: MAX_PERSISTED_HISTORY_ROWS,
             preserved: 10_000,
             display_settings: 10_000,
@@ -426,7 +426,8 @@ impl Limit {
             Self::CreditPeople => limits.credit_people,
             Self::CreditBytes => max_file_bytes
                 .saturating_mul(4)
-                .clamp(1024 * 1024, 64 * 1024 * 1024) as usize,
+                .clamp(1024 * 1024, crate::models::MAX_CREDIT_BYTES as u64)
+                as usize,
             Self::Preserved => limits.preserved,
         }
     }

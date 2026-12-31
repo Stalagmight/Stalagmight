@@ -309,9 +309,9 @@ Present when the project is a SpeleoDB-managed copy. It rides every upload.
 Matching is exact and case-sensitive. Only `"full"` enables history uploads.
 An unknown string acts as `"disabled"` and never uploads history. Saves
 and local-only rewrites preserve the string token verbatim, including case
-and spaces. For a non-string value, the header probe retains the link with
-history disabled and a full decode rejects the file. An absent key lets the
-app supply its default (section 12).
+and spaces. A non-string value makes the header unreadable and a full
+decode rejects the file. An absent key lets the app supply its default
+(section 12).
 
 ### 5.6 `local`
 
@@ -1104,7 +1104,7 @@ For the same expanded credits, count the UTF-8 bytes of each name and email
 plus two bytes per person for separators. The default limit is 64 MiB.
 Readers using a custom file size limit allow four times that limit, with a
 minimum of 1 MiB and a maximum of 64 MiB. Stalagmight checks both expanded
-limits before saving.
+limits before committing an edit and before saving.
 
 Tier 1 unknown keys count against their object limit only. Preserved
 unknown content deeper than 128 levels and feature names longer than 256

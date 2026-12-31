@@ -159,6 +159,7 @@ pub(crate) struct ConversionNotice {
     pub(crate) unplaced: usize,
     pub(crate) unexplained: usize,
     credit_fields_truncated: usize,
+    datums_dropped_invalid: usize,
     /// What the 0.6.0 load changed before the conversion (survey content:
     /// shown, never logged).
     pub(crate) load: LoadChanges,
@@ -448,11 +449,15 @@ impl ConversionNotice {
         let (load, changes) = (&migrated.load_changes, &migrated.changes);
         Self::of(&report.verification)
             .or_else(|| {
-                (!load.is_empty() || !changes.is_empty() || report.credit_fields_truncated > 0)
+                (!load.is_empty()
+                    || !changes.is_empty()
+                    || report.credit_fields_truncated > 0
+                    || report.datums_dropped_invalid > 0)
                     .then(|| Self::nothing(ConversionSource::OldFormat))
             })
             .map(|notice| Self {
                 credit_fields_truncated: report.credit_fields_truncated,
+                datums_dropped_invalid: report.datums_dropped_invalid,
                 load: load.clone(),
                 changes: changes.clone(),
                 ..notice
@@ -490,6 +495,7 @@ impl ConversionNotice {
             unplaced: 0,
             unexplained: 0,
             credit_fields_truncated: 0,
+            datums_dropped_invalid: 0,
             load: LoadChanges::default(),
             changes: IdentityChanges::default(),
             original: ConversionOriginal::LocalFile,
@@ -529,6 +535,7 @@ impl ConversionNotice {
     /// what the user then sees. The banner's order; never empty.
     pub(crate) fn counts(&self) -> Vec<String> {
         let mut out = self.load_counts();
+        out.extend(self.datum_clause());
         out.extend(self.credit_clause());
         out.extend(self.geometry_clauses());
         out.extend(self.identity_counts());
@@ -576,6 +583,16 @@ impl ConversionNotice {
             )),
         }
         out
+    }
+
+    fn datum_clause(&self) -> Option<String> {
+        (self.datums_dropped_invalid > 0).then(|| {
+            count(
+                self.datums_dropped_invalid,
+                "GPS datum was dropped because its coordinates or depth reference were invalid",
+                "GPS datums were dropped because their coordinates or depth references were invalid",
+            )
+        })
     }
 
     fn credit_clause(&self) -> Option<String> {
@@ -658,6 +675,7 @@ impl ConversionNotice {
         } else {
             load
         };
+        changes.extend(self.datum_clause());
         changes.extend(self.credit_clause());
         changes.extend(self.geometry_clauses());
         let entries = identity_entries(&self.changes);

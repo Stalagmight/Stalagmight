@@ -11,8 +11,9 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    is_section_color, LineId, SectionId, StationId, MAX_DEPTH_REFERENCE_M, MAX_LINE_ID,
-    MAX_PEOPLE_PER_CREDIT, MAX_SECTION_ID, MAX_STATION_ID,
+    is_section_color, CreditBudget, CreditLimit, LineId, SectionId, StationId, MAX_CREDIT_BYTES,
+    MAX_CREDIT_PEOPLE, MAX_DEPTH_REFERENCE_M, MAX_LINE_ID, MAX_PEOPLE_PER_CREDIT, MAX_SECTION_ID,
+    MAX_STATION_ID,
 };
 
 use super::{
@@ -204,6 +205,7 @@ pub enum Violation {
         index: usize,
         uuid: String,
     },
+    ExpandedCreditLimit(CreditLimit),
     TooManyCreditPeople {
         line: LineId,
         index: usize,
@@ -457,6 +459,12 @@ impl fmt::Display for Violation {
                 "shot {index} of line {line} has uuid {uuid:?}, which is empty or longer than \
                  {MAX_SHOT_UUID_CHARS} characters"
             ),
+            Self::ExpandedCreditLimit(CreditLimit::People { max, .. }) => {
+                write!(f, "the survey exceeds {max} credited people across lines")
+            }
+            Self::ExpandedCreditLimit(CreditLimit::Bytes { max, .. }) => {
+                write!(f, "the survey exceeds {max} bytes of expanded credit text")
+            }
             Self::TooManyCreditPeople { line, index } => write!(
                 f,
                 "shot {index} of line {line} credits more than {MAX_PEOPLE_PER_CREDIT} people"
@@ -708,6 +716,11 @@ impl Project {
         let topology = self.topology();
         let mut out = Vec::new();
         self.check_ids(&mut out);
+        if let Err(limit) =
+            CreditBudget::new(MAX_CREDIT_PEOPLE, MAX_CREDIT_BYTES).check_project(self)
+        {
+            out.push(Violation::ExpandedCreditLimit(limit));
+        }
         self.check_references(topology, &mut out);
         self.check_chains(&mut out);
         self.check_orphans(topology, &mut out);

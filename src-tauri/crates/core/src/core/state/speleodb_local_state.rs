@@ -1520,6 +1520,12 @@ mod tests {
         );
         assert!(matches!(read(&junk), FileLink::Unreadable(_)));
         assert!(matches!(read(&truncated), FileLink::Unreadable(_)));
+        for token in ["null", "123"] {
+            let malformed = temp.path().join("malformed.stalx");
+            let header = r#"{"format":"stalx","version":2,"speleodb":{"endpoint":"https://example.org","project":"p","name":"N","undo_mode":TOKEN},"end":true}"#;
+            std::fs::write(&malformed, header.replace("TOKEN", token)).expect("malformed link");
+            assert!(matches!(read(&malformed), FileLink::Unreadable(_)));
+        }
         assert!(matches!(
             read(&temp.path().join("missing.stalx")),
             FileLink::Missing

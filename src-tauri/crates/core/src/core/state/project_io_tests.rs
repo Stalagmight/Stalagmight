@@ -512,9 +512,9 @@ fn unsorted_import_history_survives_reload_and_tracking_does_not_duplicate_hashe
     let undone = reopened.get_project_state().unwrap();
     assert_eq!(undone.imported_file_hashes, ["z"]);
     assert_eq!(undone.imported_line_hashes, ["y"]);
-    super::import_funnel::track_hashes(&mut loaded, Some("z"), &[]);
+    super::import_funnel::track_hashes(&mut loaded, Some("z"), &[]).unwrap();
     assert_eq!(loaded.imported_file_hashes, ["a", "z"]);
-    super::import_funnel::track_hashes(&mut loaded, Some("m"), &["k".into()]);
+    super::import_funnel::track_hashes(&mut loaded, Some("m"), &["k".into()]).unwrap();
     assert_eq!(loaded.imported_file_hashes, ["a", "m", "z"]);
     assert_eq!(loaded.imported_line_hashes, ["b", "k", "y"]);
 }
@@ -690,6 +690,43 @@ fn a_persisted_history_entry_carries_no_local_filesystem_path() {
 }
 
 // === The save ===
+
+#[test]
+fn import_hash_limit_is_shared_by_both_lists_on_edit_and_save() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("imports.stalx");
+    let mut p = survey("Imports");
+    write_v2(&path, &p, &Extras::default());
+    let original = std::fs::read(&path).unwrap();
+    let state = open(&path);
+    // Keep the synthetic hashes small so only the count can refuse the save.
+    let max = 2_000_000;
+    p.imported_line_hashes = vec![String::new(); max - 1];
+    super::import_funnel::track_hashes(&mut p, Some("first"), &[]).unwrap();
+    super::import_funnel::track_hashes(&mut p, Some("first"), &[]).unwrap();
+    assert!(stalx_v2::encode(&p, &Extras::default(), Mode::Normal).is_ok());
+    state.set_project_for_tests(p);
+
+    let result = state.track_imported_file("extra".into());
+    assert!(!result.success);
+    assert!(result.error.unwrap().contains("import hashes"));
+    assert!(!state.has_unsaved_changes());
+    assert!(!state.can_undo());
+    let mut p = state.get_project_state().unwrap();
+    assert_eq!(p.imported_file_hashes, ["first"]);
+    p.imported_file_hashes.push("extra".into());
+    assert!(matches!(
+        stalx_v2::encode(&p, &Extras::default(), Mode::Normal),
+        Err(stalx_v2::EncodeError::TooComplex {
+            limit: stalx_v2::Limit::ImportHashes,
+            max: 2_000_000
+        })
+    ));
+    state.set_project_for_tests(p);
+    let result = state.save_project(None);
+    assert!(!result.success, "{result:?}");
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}
 
 /// The save refuses a model that breaks an invariant (the old save healed
 /// dangling references; the station graph never holds one, so reaching this

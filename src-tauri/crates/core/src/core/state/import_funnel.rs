@@ -1324,7 +1324,7 @@ pub(super) fn import_lines(
     } else {
         &[]
     };
-    track_hashes(project, request.file_hash, line_hashes);
+    track_hashes(project, request.file_hash, line_hashes)?;
     skipped.extend(unconnected);
     outcome.line_problems = skipped;
     let scope: BTreeSet<LineId> = outcome.line_ids.iter().copied().collect();
@@ -1721,7 +1721,12 @@ pub(super) fn extend_hashes(list: &mut Vec<String>, items: &[String]) {
     list.sort_unstable();
 }
 
-pub(super) fn track_hashes(project: &mut Project, file_hash: Option<&str>, line_hashes: &[String]) {
+/// Check the combined count after deduplication, inside the import transaction.
+pub(super) fn track_hashes(
+    project: &mut Project,
+    file_hash: Option<&str>,
+    line_hashes: &[String],
+) -> Result<(), String> {
     if let Some(hash) = file_hash {
         let files = &mut project.imported_file_hashes;
         if !files.iter().any(|held| held == hash) {
@@ -1730,6 +1735,7 @@ pub(super) fn track_hashes(project: &mut Project, file_hash: Option<&str>, line_
         files.sort_unstable();
     }
     extend_hashes(&mut project.imported_line_hashes, line_hashes);
+    crate::persistence::stalx_v2::check_import_hashes(project).map_err(|e| e.to_string())
 }
 
 /// An Ariane file's entrance elevation (#431), merged without clobbering: an

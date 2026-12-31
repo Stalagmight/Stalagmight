@@ -80,7 +80,7 @@ pub(crate) fn read(
     // raw positions only; the config is then unused.
     let migrated = migrate(&legacy, &ClosureAdjustmentConfig::default()).map_err(migrate_error)?;
     remaining(expires)?;
-    crate::survey::check_credit_bytes(&migrated.project, options.max_file_bytes)?;
+    crate::survey::check_credits(&migrated.project, options)?;
     crate::survey::check_station_name_bytes(&migrated.project, options.max_file_bytes)?;
     let derived = derived_uuids(&legacy, &migrated);
     Ok(Survey::from_model(
@@ -215,9 +215,16 @@ fn migrate_error(e: MigrateError) -> ReadError {
         | MigrateError::StationIdsExhausted) => {
             ReadError::invalid(InvalidKind::InvalidValue, e.to_string())
         }
-        // The conversion produced a survey that breaks the model's
-        // invariants: a bug in the conversion, not in the file.
-        e @ MigrateError::Invalid(_) => ReadError::Internal(e.to_string()),
+        // Migration validates the model before we can apply tighter reader limits.
+        MigrateError::Invalid(ref violations) => {
+            for violation in violations {
+                if let stalagmight_models::survey::Violation::ExpandedCreditLimit(limit) = violation
+                {
+                    return crate::survey::credit_error(*limit);
+                }
+            }
+            ReadError::Internal(e.to_string())
+        }
     }
 }
 

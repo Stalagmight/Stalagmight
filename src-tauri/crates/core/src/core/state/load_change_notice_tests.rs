@@ -98,6 +98,25 @@ fn in_isolation(test: impl FnOnce(&Path, &str)) {
     });
 }
 
+#[test]
+fn a_dropped_out_of_range_datum_is_reported_on_open() {
+    in_isolation(|dir, stem| {
+        let path = torn_file(dir, stem, &[]);
+        let rows = rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE zero_datums SET latitude = 91", [])
+            .unwrap();
+        assert_eq!(rows, 1);
+        let state = AppState::new().unwrap();
+        let notice = open(&state, &path).expect("dropped GPS datum");
+        assert!(notice
+            .changes
+            .iter()
+            .any(|c| c.contains("1 GPS datum was dropped")));
+        assert!(state.get_project_state().unwrap().datums.is_empty());
+    });
+}
+
 /// The torn merge is named with its gap, the project is modified, and the file
 /// stays as it was until the user saves; the save settles it for good.
 /// Injections: drop the demoted pairs in the legacy crate and there is no
