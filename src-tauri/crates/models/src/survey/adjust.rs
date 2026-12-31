@@ -786,13 +786,14 @@ impl Project {
         }
     }
 
-    /// Solve one component; the adjusted XY of `input.stations`, in order.
-    fn solve_component(
+    /// One component's equations: its constraint groups, what is held, and
+    /// the grounded systems, before anything is solved.
+    fn assemble_component(
         &self,
         raw_xy: &[[f64; 2]],
         input: &SolveInput<'_>,
         config: &ClosureAdjustmentConfig,
-    ) -> Result<Vec<[f64; 2]>, AdjustError> {
+    ) -> Result<ComponentSystem, AdjustError> {
         let m = input.stations.len();
         let local = |d: usize| input.stations.binary_search(&d).ok();
 
@@ -852,7 +853,7 @@ impl Project {
         };
         let end = |root: usize| match unknown[root] {
             Some(i) => End::Free(i),
-            None => End::Held(held(root)),
+            None => End::Held(root, held(root)),
         };
         let mut observations: Vec<Observation> = Vec::new();
         let mut shot_nbrs: Vec<Vec<usize>> = vec![Vec::new(); m];
@@ -899,6 +900,7 @@ impl Project {
                 to: end(root_j),
                 vector,
                 weights,
+                quality: line.quality,
             });
         }
         for &(a, b) in &input.ties {
@@ -932,44 +934,17 @@ impl Project {
                     accumulate(&mut adj[i], j, o.weights[0], o.weights[1]);
                     accumulate(&mut adj[j], i, o.weights[0], o.weights[1]);
                 }
-                (End::Free(i), End::Held(_)) | (End::Held(_), End::Free(i)) => {
+                (End::Free(i), End::Held(..)) | (End::Held(..), End::Free(i)) => {
                     ground[0][i] += o.weights[0];
                     ground[1][i] += o.weights[1];
                 }
-                (End::Held(_), End::Held(_)) => {}
+                (End::Held(..), End::Held(..)) => {}
             }
         }
         for fix in &soft {
             ground[0][fix.group] += fix.weight;
             ground[1][fix.group] += fix.weight;
         }
-        let mut free: Vec<[f64; 2]> = vec![[0.0; 2]; n];
-        for root in 0..m {
-            if let Some(i) = unknown[root] {
-                free[i] = raw_xy[input.stations[root]];
-            }
-        }
-        if n > 0 {
-            let system = Grounded::factor(&ground[0], &ground[1], &adj);
-            for _ in 0..SOLVE_PASSES {
-                let [rhs_x, rhs_y] = misclosure_currents(&observations, &soft, &free);
-                if rhs_x.iter().chain(&rhs_y).all(|&c| c == 0.0) {
-                    break;
-                }
-                let (d_x, d_y) = system.solve(&rhs_x, &rhs_y);
-                for (p, (dx, dy)) in free.iter_mut().zip(d_x.into_iter().zip(d_y)) {
-                    p[0] += dx;
-                    p[1] += dy;
-                }
-            }
-        }
-        let group_xy = |root: usize| -> [f64; 2] {
-            match unknown[root] {
-                Some(i) => free[i],
-                None => held(root),
-            }
-        };
-
         // Spurs: leaf pruning over shots and ties, pinned stations kept.
         let mut pinned = vec![false; m];
         for &d in &input.placement {
@@ -1001,6 +976,74 @@ impl Project {
                 }
             }
         }
+
+        Ok(ComponentSystem {
+            group,
+            fixed,
+            unknown,
+            n,
+            observations,
+            soft,
+            ground,
+            adj,
+            shot_nbrs,
+            pruned,
+        })
+    }
+
+    /// Solve one component; the adjusted XY of `input.stations`, in order.
+    fn solve_component(
+        &self,
+        raw_xy: &[[f64; 2]],
+        input: &SolveInput<'_>,
+        config: &ClosureAdjustmentConfig,
+    ) -> Result<Vec<[f64; 2]>, AdjustError> {
+        let m = input.stations.len();
+        let local = |d: usize| input.stations.binary_search(&d).ok();
+        let ComponentSystem {
+            group,
+            fixed,
+            unknown,
+            n,
+            observations,
+            soft,
+            ground,
+            adj,
+            shot_nbrs,
+            pruned,
+        } = self.assemble_component(raw_xy, input, config)?;
+        let held = |root: usize| -> [f64; 2] {
+            fixed
+                .get(&root)
+                .copied()
+                .unwrap_or(raw_xy[input.stations[root]])
+        };
+        let mut free: Vec<[f64; 2]> = vec![[0.0; 2]; n];
+        for root in 0..m {
+            if let Some(i) = unknown[root] {
+                free[i] = raw_xy[input.stations[root]];
+            }
+        }
+        if n > 0 {
+            let system = Grounded::factor(&ground[0], &ground[1], &adj);
+            for _ in 0..SOLVE_PASSES {
+                let [rhs_x, rhs_y] = misclosure_currents(&observations, &soft, &free);
+                if rhs_x.iter().chain(&rhs_y).all(|&c| c == 0.0) {
+                    break;
+                }
+                let (d_x, d_y) = system.solve(&rhs_x, &rhs_y);
+                for (p, (dx, dy)) in free.iter_mut().zip(d_x.into_iter().zip(d_y)) {
+                    p[0] += dx;
+                    p[1] += dy;
+                }
+            }
+        }
+        let group_xy = |root: usize| -> [f64; 2] {
+            match unknown[root] {
+                Some(i) => free[i],
+                None => held(root),
+            }
+        };
 
         // Positions: a non-spur station sits on its group's solution; a spur
         // keeps its measured shots, translated with its attachment station.
@@ -1042,6 +1085,26 @@ impl Project {
     }
 }
 
+/// One component's equations ([`Project::assemble_component`]). Stations are
+/// numbered by their place in [`SolveInput::stations`].
+struct ComponentSystem {
+    /// Per station: the root (lowest member) of its constraint group.
+    group: Vec<usize>,
+    /// Held groups, by root, at their positions.
+    fixed: BTreeMap<usize, [f64; 2]>,
+    /// Per root: its unknown, `None` when held.
+    unknown: Vec<Option<usize>>,
+    /// How many unknowns.
+    n: usize,
+    observations: Vec<Observation>,
+    soft: Vec<SoftFix>,
+    ground: [Vec<f64>; 2],
+    adj: Vec<Vec<(usize, f64, f64)>>,
+    shot_nbrs: Vec<Vec<usize>>,
+    /// Per station: whether it is on a spur.
+    pruned: Vec<bool>,
+}
+
 /// How many times the solve corrects its free groups: the first pass from
 /// the raw layout, then refinements from the corrected positions (`lsq`
 /// module docs: each pass's currents are what the previous positions leave
@@ -1049,11 +1112,12 @@ impl Project {
 /// weakly held part of the survey amplifies, is corrected by the next).
 const SOLVE_PASSES: usize = 3;
 
-/// One end of an observed shot: a free group (its index) or a held position.
+/// One end of an observed shot: a free group (its index), or a held group
+/// (its root) and its position.
 #[derive(Debug, Clone, Copy)]
 enum End {
     Free(usize),
-    Held([f64; 2]),
+    Held(usize, [f64; 2]),
 }
 
 /// One shot between two groups as the solve weighs it: its vector (plus the
@@ -1063,6 +1127,8 @@ struct Observation {
     to: End,
     vector: [f64; 2],
     weights: [f64; 2],
+    /// The line's quality, as stored.
+    quality: f64,
 }
 
 /// A soft GPS fix on a free group.
@@ -1086,7 +1152,7 @@ fn misclosure_currents(
     let mut rhs = [vec![0.0; n], vec![0.0; n]];
     let at = |end: End| match end {
         End::Free(i) => free[i],
-        End::Held(p) => p,
+        End::Held(_, p) => p,
     };
     for o in observations {
         let (from, to) = (at(o.from), at(o.to));
