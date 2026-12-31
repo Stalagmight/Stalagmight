@@ -108,7 +108,7 @@ fn classify_open_error(name: &str, e: serialport::Error) -> OpenError {
 }
 
 #[cfg(all(test, unix))]
-#[expect(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#[expect(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     //! The protocol over a real pseudo-terminal pair: the host end is the same
     //! `TTYPort` type a USB device opens as, so this exercises the crate's real
@@ -116,7 +116,7 @@ mod tests {
 
     use super::super::protocol::{pull, PullError, PullLimits, ReplyLimits};
     use serialport::{SerialPort, TTYPort};
-    use std::io::{Read, Write};
+    use std::io::{self, Read, Write};
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
@@ -127,42 +127,74 @@ mod tests {
         assert!(!super::is_callout_device("/dev/tty.usbmodem123"));
     }
 
+    /// How long either end waits for the other. Only a failing run waits this
+    /// long, so it is generous enough for a heavily loaded machine.
+    const PEER_WAIT: Duration = Duration::from_secs(10);
+
     const LIMITS: PullLimits = PullLimits {
         firmware: ReplyLimits {
-            first_byte: Duration::from_secs(2),
-            idle: Duration::from_millis(500),
-            total: Duration::from_secs(5),
+            first_byte: PEER_WAIT,
+            idle: PEER_WAIT,
+            total: Duration::from_secs(30),
         },
         data: ReplyLimits {
-            first_byte: Duration::from_secs(2),
-            idle: Duration::from_millis(500),
-            total: Duration::from_secs(5),
+            first_byte: PEER_WAIT,
+            idle: PEER_WAIT,
+            total: Duration::from_secs(30),
         },
         settle: Duration::from_millis(50),
         drain_quiet: Duration::from_millis(50),
         drain_max: Duration::from_millis(500),
     };
 
-    /// Read one `\n`-terminated command from the device end.
+    /// The host end of the pair, without the drain in `flush`.
+    ///
+    /// On macOS `tcdrain` on a pty master waits for the device's output to be
+    /// read, not the host's. A reply that lands before the flush would then
+    /// block the only thread that can read it, forever. A pty write reaches the
+    /// other end at once, so there is nothing to drain.
+    struct HostEnd(TTYPort);
+
+    impl Read for HostEnd {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for HostEnd {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.0.write(buf)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn pty_pair() -> (HostEnd, TTYPort) {
+        let (mut host, mut device) = TTYPort::pair().expect("pty pair");
+        host.set_timeout(Duration::from_millis(50)).unwrap();
+        device.set_timeout(PEER_WAIT).unwrap();
+        (HostEnd(host), device)
+    }
+
+    /// Read one `\n`-terminated command from the device end. Panics rather than
+    /// waiting forever for a command that never comes.
     fn read_command(device: &mut TTYPort) -> String {
         let mut line = Vec::new();
         let mut byte = [0u8; 1];
         while line.last() != Some(&b'\n') {
-            match device.read(&mut byte) {
-                Ok(1) => line.push(byte[0]),
-                Ok(_) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
-                Err(e) => panic!("device read failed: {e}"),
-            }
+            device
+                .read_exact(&mut byte)
+                .expect("the host sends a whole command");
+            line.push(byte[0]);
         }
         String::from_utf8(line).unwrap()
     }
 
     #[test]
     fn a_pull_over_a_real_tty_reads_both_replies() {
-        let (mut host, mut device) = TTYPort::pair().expect("pty pair");
-        host.set_timeout(Duration::from_millis(50)).unwrap();
-        device.set_timeout(Duration::from_millis(50)).unwrap();
+        let (mut host, mut device) = pty_pair();
 
         let survey: Vec<u8> = (0..=255).cycle().take(40_000).collect();
         let expected = survey.clone();
@@ -186,8 +218,7 @@ mod tests {
 
     #[test]
     fn a_silent_tty_times_out_as_no_answer() {
-        let (mut host, _device) = TTYPort::pair().expect("pty pair");
-        host.set_timeout(Duration::from_millis(50)).unwrap();
+        let (mut host, _device) = pty_pair();
         let limits = PullLimits {
             firmware: ReplyLimits {
                 first_byte: Duration::from_millis(300),
