@@ -78,6 +78,7 @@ pub struct EncodedLayout {
     pub(super) summary_value: Range<usize>,
     pub(super) project_value: Range<usize>,
     pub(super) speleodb_local: Range<usize>,
+    pub(super) legacy_display: Option<Range<usize>>,
     pub(super) body: Range<usize>,
     pub(super) history: Option<Range<usize>>,
 }
@@ -152,10 +153,16 @@ pub fn encode_validated_with_layout(
     if let Some(link) = link {
         write_speleodb(&mut out, link, &extras.preserved.speleodb);
     }
-    match mode {
-        Mode::Normal => write_local(&mut out, &extras.local, None),
-        Mode::ForPush(_) | Mode::DetachedCopy => {}
-    }
+    let legacy_display = match mode {
+        Mode::Normal => {
+            let display = extras
+                .local
+                .keep_legacy_display
+                .then(|| display_bytes(&extras.local));
+            write_local(&mut out, &extras.local, display.as_deref())
+        }
+        Mode::ForPush(_) | Mode::DetachedCopy => None,
+    };
     let body_start = out.len();
     write_preserved(&mut out, &extras.preserved.top_header);
     let records_start = out.len();
@@ -219,6 +226,7 @@ pub fn encode_validated_with_layout(
         summary_value,
         project_value,
         speleodb_local: header_end..body_start,
+        legacy_display,
         body: body_start..body_end,
         history: (history_end > history_start).then_some(history_start..history_end),
     };
@@ -418,16 +426,39 @@ pub(super) fn write_speleodb(
     out.extend_from_slice(b",\n");
 }
 
-pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState, legacy_display: Option<&[u8]>) {
+/// A full save can replace the only copy of legacy preferences if the
+/// app-data store is unavailable. Re-emit that fallback until it is durable.
+fn display_bytes(local: &LocalState) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut obj = Obj::open(&mut bytes);
+    for (key, value) in &local.display {
+        match value.as_str() {
+            "true" => boolean(obj.key(key), true),
+            "false" => boolean(obj.key(key), false),
+            text => string(obj.key(key), text),
+        }
+    }
+    obj.close();
+    bytes
+}
+
+pub(super) fn write_local(
+    out: &mut Vec<u8>,
+    local: &LocalState,
+    legacy_display: Option<&[u8]>,
+) -> Option<Range<usize>> {
     if local.is_empty() && legacy_display.is_none() {
-        return;
+        return None;
     }
     string(out, "local");
     out.push(b':');
     let mut o = Obj::open(out);
-    if let Some(raw) = legacy_display {
-        o.key("display").extend_from_slice(raw);
-    }
+    let span = legacy_display.map(|raw| {
+        let bytes = o.key("display");
+        let start = bytes.len();
+        bytes.extend_from_slice(raw);
+        start..bytes.len()
+    });
     let sync = &local.speleodb;
     if !sync.is_empty() {
         let mut s = Obj::open(o.key("speleodb"));
@@ -461,6 +492,7 @@ pub(super) fn write_local(out: &mut Vec<u8>, local: &LocalState, legacy_display:
     o.preserved(&local.preserved);
     o.close();
     out.extend_from_slice(b",\n");
+    span
 }
 
 // ---------------------------------------------------------------------------

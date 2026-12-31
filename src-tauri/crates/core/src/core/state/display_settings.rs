@@ -22,8 +22,7 @@ impl AppState {
 
     /// Set one display setting and persist it immediately to the per-project
     /// app-data store (without touching `.stalx` or marking the project
-    /// unsaved). An unsaved project with neither a project id nor a path keeps
-    /// it in memory until its first save.
+    /// unsaved). A new project keeps preferences in memory until its first save.
     pub fn save_display_setting(&self, key: &str, value: &str) -> Result<()> {
         let changed = self.with_file(|file| {
             if file.display_settings.get(key).map(String::as_str) == Some(value) {

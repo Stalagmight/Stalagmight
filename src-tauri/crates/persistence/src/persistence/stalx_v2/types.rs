@@ -130,9 +130,10 @@ impl LocalSync {
 /// unreadable value of a known key is dropped, an unknown key is kept.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LocalState {
-    /// Legacy preferences for one-time migration into app data. A read-only
-    /// local rewrite copies the original JSON directly from the file.
+    /// Legacy preferences for one-time migration into app data.
     pub display: BTreeMap<String, String>,
+    /// Retain the legacy preferences on disk while the store is unavailable.
+    pub keep_legacy_display: bool,
     pub speleodb: LocalSync,
     /// Keys of `local` this build does not know (a newer build's per-machine
     /// state), kept verbatim in file order and written after the known keys,
@@ -444,6 +445,9 @@ impl fmt::Display for Limit {
         })
     }
 }
+
+/// Maximum size of legacy display settings and of one app-data store file.
+pub const MAX_DISPLAY_FILE_BYTES: u64 = 1024 * 1024;
 
 /// The version 2 decoder's default size cap ([`DecodeOptions::max_file_bytes`]).
 pub const MAX_V2_FILE_BYTES: u64 = 256 * 1024 * 1024;

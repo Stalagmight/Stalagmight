@@ -851,8 +851,7 @@ fn the_save_writes_the_display_settings_in_key_order() {
     assert_eq!(loaded.get("zeta").map(String::as_str), Some("1"));
 }
 
-/// A project never saved persists its display settings in app data under its
-/// project id and keeps them across its first save and reopen.
+/// The first save gives in-memory preferences a durable project key.
 #[test]
 fn a_new_projects_display_settings_ride_its_first_save() {
     let dir = TempDir::new().unwrap();

@@ -14,11 +14,9 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::persistence::stalx_v2::{read_capped, write_atomic, Fingerprint, Guard};
-
-/// Cap on one display-settings JSON file (1 MiB) so a corrupted file cannot
-/// allocate unbounded memory on open.
-const MAX_DISPLAY_FILE_BYTES: u64 = 1024 * 1024;
+use crate::persistence::stalx_v2::{
+    read_capped, write_atomic, Fingerprint, Guard, MAX_DISPLAY_FILE_BYTES,
+};
 
 /// Current payload version written to per-project display-settings files.
 const STORE_VERSION: u32 = 1;
@@ -110,7 +108,7 @@ impl DisplayStore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
         {
-            return Some(dir);
+            return dir.is_absolute().then_some(dir);
         }
         static TEST_DIR: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
         let dir = TEST_DIR.get_or_init(|| tempfile::tempdir().expect("create test display store"));
@@ -133,8 +131,8 @@ impl DisplayStore {
     /// - if stored under `by_id`: `(stored, false)`;
     /// - if stored under `by_path`: `(stored, keys.by_id.is_some())` so the
     ///   commit path can migrate it to `by_id`;
-    /// - otherwise: `(legacy_fallback.clone(), !legacy_fallback.is_empty())`
-    ///   so the commit path can seed the store from a legacy file's settings.
+    /// - otherwise use a nonempty legacy fallback only if it fits the store.
+    ///   Oversized settings would prevent subsequent toggles from saving.
     pub(super) fn load_with_legacy_fallback(
         &self,
         keys: &DisplayKeys,
@@ -150,7 +148,7 @@ impl DisplayStore {
                 return (found, keys.by_id.is_some());
             }
         }
-        if !legacy_fallback.is_empty() {
+        if !legacy_fallback.is_empty() && Self::encode(legacy_fallback).is_ok() {
             return (legacy_fallback.clone(), true);
         }
         (BTreeMap::new(), false)
@@ -189,26 +187,26 @@ impl DisplayStore {
     }
 
     /// A path fallback can still be promoted when the project id is new.
-    pub(super) fn has_primary(&self, keys: &DisplayKeys) -> bool {
-        keys.primary()
-            .is_some_and(|key| self.read_key(key).is_some())
+    pub(super) fn load_primary(&self, keys: &DisplayKeys) -> Option<BTreeMap<String, String>> {
+        keys.primary().and_then(|key| self.read_key(key))
     }
 
-    /// Persist `display` under `keys.primary()`. No-op when `keys` is empty.
+    /// Return true only after a durable write. A missing key or app-data
+    /// directory leaves the settings in memory for a later attempt.
     pub(super) fn save(
         &self,
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let Some(primary) = keys.primary() else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(dir) = self.resolve_dir() else {
             tracing::debug!(
                 key = primary,
                 "Display-settings directory unavailable, keeping view toggles in memory only"
             );
-            return Ok(());
+            return Ok(false);
         };
         #[cfg(test)]
         if let Some(gate) = self
@@ -227,7 +225,7 @@ impl DisplayStore {
                 let _ = std::fs::remove_file(dir.join(format!("{key}.json")));
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     fn read_key(&self, key: &str) -> Option<BTreeMap<String, String>> {
@@ -271,13 +269,7 @@ impl DisplayStore {
         Some(out)
     }
 
-    fn write_key(dir: &Path, key: &str, display: &BTreeMap<String, String>) -> Result<(), String> {
-        std::fs::create_dir_all(dir).map_err(|e| {
-            format!(
-                "could not create display-settings directory {}: {e}",
-                dir.display()
-            )
-        })?;
+    fn encode(display: &BTreeMap<String, String>) -> Result<Vec<u8>, String> {
         let mapped: BTreeMap<&str, serde_json::Value> = display
             .iter()
             .map(|(k, v)| {
@@ -300,6 +292,17 @@ impl DisplayStore {
                 "display-settings payload exceeds {MAX_DISPLAY_FILE_BYTES} bytes"
             ));
         }
+        Ok(bytes)
+    }
+
+    fn write_key(dir: &Path, key: &str, display: &BTreeMap<String, String>) -> Result<(), String> {
+        std::fs::create_dir_all(dir).map_err(|e| {
+            format!(
+                "could not create display-settings directory {}: {e}",
+                dir.display()
+            )
+        })?;
+        let bytes = Self::encode(display)?;
         let path = dir.join(format!("{key}.json"));
         write_atomic(&path, &bytes, Guard::Overwrite)
             .map(|_| ())
@@ -401,10 +404,20 @@ mod tests {
         let huge = BTreeMap::from([("hidden".into(), "x".repeat(1024 * 1024))]);
         assert!(store.save(&keys, &huge).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
-        assert_eq!(store.load(&keys), Some(previous));
+        assert_eq!(store.load(&keys), Some(previous.clone()));
         let oversized = serde_json::json!({"v":1, "display":huge}).to_string();
         std::fs::write(file, oversized).unwrap();
         assert_eq!(store.load(&keys), None);
+        assert_eq!(
+            store.load_with_legacy_fallback(&keys, &huge),
+            (BTreeMap::new(), false)
+        );
+        let escaped = BTreeMap::from([("hidden".into(), "\n".repeat(512 * 1024))]);
+        assert_eq!(
+            store.load_with_legacy_fallback(&keys, &escaped),
+            (BTreeMap::new(), false)
+        );
+        assert!(!store.save(&DisplayKeys::default(), &previous).unwrap());
     }
 
     #[test]

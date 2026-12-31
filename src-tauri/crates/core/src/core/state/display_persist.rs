@@ -120,13 +120,37 @@ impl DisplayPersistHandle {
     }
 
     fn seed_locked(&self, file: &mut FileState) {
-        if !file.display_settings.is_empty() {
-            if let Err(error) = self.store.save(&file.display_keys, &file.display_settings) {
+        match self.store.save(&file.display_keys, &file.display_settings) {
+            Ok(true) => file.display_needs_seed = false,
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "Could not seed the display settings store"),
+        }
+    }
+
+    /// Retry an open file's migration before a rewrite can remove the fallback.
+    /// The caller holds the project and file I/O locks, never the file mutex.
+    pub(super) fn retry_seed(&self) {
+        let pending = {
+            let file = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            file.display_needs_seed && file.extras.read_only.is_none()
+        };
+        if pending {
+            let _io = self
+                .store_io_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Err(error) = flush_pending_display_locked(
+                &self.file,
+                &self.store,
+                &self.coord,
+                Flush::BeforeRewrite,
+            ) {
                 tracing::warn!(%error, "Could not seed the display settings store");
-                return;
             }
         }
-        file.display_needs_seed = false;
     }
 
     /// Keep the worker out of the seed/flush window. The caller installs
@@ -141,39 +165,65 @@ impl DisplayPersistHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.clear_scheduled_work();
-        let lock_file = || {
-            self.file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        };
-        let current = lock_file();
+        let current = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let same = !current.display_keys.is_empty()
             && current.display_keys.primary() == incoming.display_keys.primary();
-        let mut seq = current.display_seq;
+        let seq = current.display_seq;
         drop(current);
         if (!same || seq == 0) && incoming.display_needs_seed && incoming.extras.read_only.is_none()
         {
             self.seed_locked(incoming);
         }
+        let current = self.lock_after_flush(seq);
+        if same && current.display_seq > 0 {
+            incoming.display_settings = current.display_settings.clone();
+            incoming.persisted_display = current.persisted_display.clone();
+            incoming.display_needs_seed = current.display_needs_seed;
+            incoming.display_seq = current.display_seq;
+            incoming.display_persisted_seq = current.display_persisted_seq;
+            incoming.display_attempted_seq = current.display_attempted_seq;
+        }
+        current
+    }
+
+    /// Save As needs the last outgoing toggle in both copies. Keep the file
+    /// locked from the final sequence check through assignment of the new key.
+    pub(super) fn lock_for_rekey(&self) -> std::sync::MutexGuard<'_, FileState> {
+        let _io = self
+            .store_io_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.clear_scheduled_work();
+        let seq = self
+            .file
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .display_seq;
+        self.lock_after_flush(seq)
+    }
+
+    fn lock_after_flush(&self, mut seq: u64) -> std::sync::MutexGuard<'_, FileState> {
         loop {
-            let flushed = flush_pending_display_locked(&self.file, &self.store, &self.coord, true);
+            let flushed = flush_pending_display_locked(
+                &self.file,
+                &self.store,
+                &self.coord,
+                Flush::Foreground,
+            );
             if let Err(error) = flushed {
                 tracing::warn!(%error, "Could not flush display settings before switching projects");
             }
-            let current = lock_file();
-            if current.display_seq > seq && current.display_seq > current.display_persisted_seq {
-                seq = current.display_seq;
-                continue;
+            let current = self
+                .file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if current.display_seq <= seq || current.display_seq <= current.display_persisted_seq {
+                return current;
             }
-            if same && current.display_seq > 0 {
-                incoming.display_settings = current.display_settings.clone();
-                incoming.persisted_display = current.persisted_display.clone();
-                incoming.display_needs_seed = false;
-                incoming.display_seq = current.display_seq;
-                incoming.display_persisted_seq = current.display_persisted_seq;
-                incoming.display_attempted_seq = current.display_attempted_seq;
-            }
-            return current;
+            seq = current.display_seq;
         }
     }
 
@@ -188,24 +238,32 @@ impl DisplayPersistHandle {
             .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        self.store.save(keys, display)
+        self.store.save(keys, display).map(|_| ())
     }
 
-    /// A closed cache provides a fallback only. Check after installation,
-    /// under the worker's lock, so a newer view for this id always wins.
-    pub(super) fn seed_cache_if_missing(
+    /// Reuse an existing target view when a download names a different
+    /// project. Only a replacement of the same open id owns that view.
+    pub(super) fn save_cache_display(
         &self,
         keys: &DisplayKeys,
         display: &BTreeMap<String, String>,
-    ) -> Result<(), String> {
+        same_open_id: bool,
+    ) -> Option<BTreeMap<String, String>> {
         let _io = self
             .store_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.store.has_primary(keys) {
-            return Ok(());
+        if !same_open_id {
+            if let Some(existing) = self.store.load_primary(keys) {
+                return Some(existing);
+            }
         }
-        self.store.save(keys, display)
+        if !display.is_empty() {
+            if let Err(error) = self.store.save(keys, display) {
+                tracing::warn!(%error, "Could not preserve display settings across SpeleoDB download");
+            }
+        }
+        None
     }
 
     /// Schedule a coalesced background flush of pending display settings.
@@ -240,7 +298,7 @@ impl DisplayPersistHandle {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.clear_scheduled_work();
-        flush_pending_display_locked(&self.file, &self.store, &self.coord, true)
+        flush_pending_display_locked(&self.file, &self.store, &self.coord, Flush::Foreground)
     }
 
     /// Best-effort flush bounded by `timeout`, for app-exit and update-restart
@@ -270,7 +328,7 @@ impl DisplayPersistHandle {
                     state.deadline = None;
                     state.first_pending_at = None;
                 }
-                let result = flush_pending_display_locked(&file, &store, &coord, true);
+                let result = flush_pending_display_locked(&file, &store, &coord, Flush::Foreground);
                 drop(io_guard);
                 let _ = tx.send(result);
             });
@@ -536,7 +594,8 @@ fn worker_loop(
             let io_guard = store_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = flush_pending_display_locked(file, store, coord, false) {
+            if let Err(error) = flush_pending_display_locked(file, store, coord, Flush::Background)
+            {
                 tracing::warn!(
                     error = %error,
                     purpose = "persist coalesced display settings",
@@ -559,6 +618,15 @@ fn worker_loop(
     }
 }
 
+enum Flush {
+    /// Attempt each toggle sequence once.
+    Background,
+    /// Retry a failed toggle write.
+    Foreground,
+    /// Retry a seed even when the user made no changes.
+    BeforeRewrite,
+}
+
 /// Flush all pending display-setting updates to [`DisplayStore`] while the
 /// caller holds `store_io_lock`. Drops the `file` mutex across all disk I/O so
 /// edits and further toggles never wait on fsync, and loops if another toggle
@@ -567,25 +635,25 @@ fn flush_pending_display_locked(
     file_mutex: &Mutex<FileState>,
     store: &DisplayStore,
     coord: &DisplayPersistCoord,
-    retry_attempted: bool,
+    reason: Flush,
 ) -> Result<(), String> {
     loop {
         let snapshot = {
             let mut file = file_mutex
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let done_seq = if retry_attempted {
-                file.display_persisted_seq
-            } else {
-                file.display_attempted_seq
+            let done_seq = match reason {
+                Flush::Background => file.display_attempted_seq,
+                Flush::Foreground | Flush::BeforeRewrite => file.display_persisted_seq,
             };
-            if file.display_seq <= done_seq {
+            let seed = file.display_needs_seed && file.extras.read_only.is_none();
+            if file.display_seq <= done_seq && !(seed && matches!(reason, Flush::BeforeRewrite)) {
                 return Ok(());
             }
             if file.display_keys.is_empty() {
                 return Ok(());
             }
-            if file.display_settings == file.persisted_display {
+            if !seed && file.display_settings == file.persisted_display {
                 file.display_persisted_seq = file.display_seq;
                 file.display_attempted_seq = file.display_seq;
                 coord.skipped_unchanged.fetch_add(1, Ordering::Release);
@@ -608,7 +676,12 @@ fn flush_pending_display_locked(
             return Ok(());
         }
         match written {
-            Ok(()) => {
+            Ok(false) => {
+                file.display_attempted_seq = file.display_attempted_seq.max(target_seq);
+                return Ok(());
+            }
+            Ok(true) => {
+                file.display_needs_seed = false;
                 file.persisted_display = display;
                 file.display_persisted_seq = file.display_persisted_seq.max(target_seq);
                 file.display_attempted_seq = file.display_attempted_seq.max(target_seq);

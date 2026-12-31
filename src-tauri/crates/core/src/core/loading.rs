@@ -515,7 +515,8 @@ impl DisplaySettings {
             show_shot_comments: map.get("showShotComments").is_some_and(|s| s == "true"),
             grid_spacing: map
                 .get("gridSpacing")
-                .and_then(|s| s.parse().ok())
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|value| value.is_finite() && *value > 0.0)
                 .unwrap_or(10.0),
             geometry_mode: map
                 .get("geometryMode")
@@ -1154,6 +1155,18 @@ mod tests {
         assert!(settings.show_satellite); // true - absent key reads as on
         assert!(!settings.show_depth_gradient); // false
         assert!((settings.grid_spacing - 10.0).abs() < 0.001); // 10.0
+    }
+
+    #[test]
+    fn grid_spacing_requires_a_finite_positive_value() {
+        for value in ["NaN", "Infinity", "-1", "0", "1e999"] {
+            let map = HashMap::from([("gridSpacing".to_string(), value.to_string())]);
+            let settings = DisplaySettings::from_stored(&map);
+            assert_eq!(
+                settings.grid_spacing.to_bits(),
+                DisplaySettings::default().grid_spacing.to_bits()
+            );
+        }
     }
 
     #[test]

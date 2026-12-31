@@ -1338,3 +1338,308 @@ fn a_toggle_during_store_seeding_is_saved_to_the_correct_project() {
         assert_eq!(read_stored_display(&b, &store)["showGrid"], expected);
     }
 }
+
+#[test]
+fn oversized_legacy_display_is_dropped_before_the_first_toggle() {
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    let path = write_v2(
+        dir.path(),
+        "large.stalx",
+        &simple_survey("Large"),
+        &Extras::default(),
+    );
+    super::stalx_fixtures::set_display(&path, "hidden", &"洞".repeat(350_000));
+    let bytes = std::fs::read(&path).unwrap();
+    let decoded = stalx_v2::decode(&bytes, &DecodeOptions::default()).unwrap();
+    assert!(decoded.extras.local.display.is_empty());
+    assert!(decoded
+        .notes
+        .iter()
+        .any(|note| matches!(note, stalx_v2::DecodeNote::LocalDropped { .. })));
+    let state = open_with_store(&path, &store);
+    assert!(state.load_display_settings().unwrap().is_empty());
+    state.save_display_setting("showGrid", "true").unwrap();
+    assert_eq!(read_stored_display(&path, &store)["showGrid"], "true");
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+}
+
+#[test]
+fn blocked_store_preserves_legacy_display_on_local_rewrite_and_full_save() {
+    use super::stalx_fixtures::{extras_for, fixture_link, set_display};
+    for linked in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        std::fs::write(&store, "blocked").unwrap();
+        let mut link = fixture_link("https://example.invalid", false);
+        link.undo_mode = None;
+        let extras = extras_for(linked.then_some(&link));
+        let path = write_v2(dir.path(), "seed.stalx", &simple_survey("Seed"), &extras);
+        set_display(&path, "showGrid", "true");
+        let text = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace(r#"{"showGrid":true}"#, r#"{ "showGrid" : true }"#);
+        std::fs::write(&path, text).unwrap();
+        let state = open_with_store(&path, &store);
+        assert!(state.with_file(|f| f.display_needs_seed));
+        if linked {
+            assert!(stalx_v2::probe_path(&path)
+                .unwrap()
+                .speleodb
+                .unwrap()
+                .undo_mode
+                .is_some());
+            assert!(std::fs::read_to_string(&path)
+                .unwrap()
+                .contains(r#"{ "showGrid" : true }"#));
+        } else {
+            assert!(state.save_project(None).success);
+            // Exercise the new cache built by the full save as well.
+            state.persist_local_state().unwrap();
+        }
+        assert!(state.with_file(|f| f.display_needs_seed));
+        assert!(state.close_project().success);
+        std::fs::remove_file(&store).unwrap();
+        let reopened = open_with_store(&path, &store);
+        assert_eq!(
+            reopened.load_display_settings().unwrap()["showGrid"],
+            "true"
+        );
+        assert!(!reopened.with_file(|f| f.display_needs_seed));
+        assert!(reopened.save_project(None).success);
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"display\""));
+        assert_eq!(read_stored_display(&path, &store)["showGrid"], "true");
+    }
+}
+
+#[test]
+fn repaired_store_is_seeded_before_a_rewrite_without_any_toggle() {
+    for local_only in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        std::fs::write(&store, "blocked").unwrap();
+        let path = write_v2(
+            dir.path(),
+            "retry.stalx",
+            &simple_survey("Retry"),
+            &Extras::default(),
+        );
+        super::stalx_fixtures::set_display(&path, "gridSpacing", "35");
+        let state = open_with_store(&path, &store);
+        assert!(state.with_file(|f| f.display_needs_seed));
+        std::fs::remove_file(&store).unwrap();
+        if local_only {
+            state.persist_local_state().unwrap();
+        } else {
+            assert!(state.save_project(None).success);
+        }
+        assert!(!state.with_file(|f| f.display_needs_seed));
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("\"display\""));
+        assert_eq!(read_stored_display(&path, &store)["gridSpacing"], "35");
+    }
+}
+
+#[test]
+fn save_as_flushes_a_pending_toggle_to_both_ids() {
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    let original = write_v2(
+        dir.path(),
+        "first.stalx",
+        &simple_survey("First"),
+        &Extras::default(),
+    );
+    let copy = dir.path().join("copy.stalx");
+    let state = open_with_store(&original, &store);
+    state
+        .display_persist
+        .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+    state
+        .save_display_setting_coalesced("gridSpacing", "42")
+        .unwrap();
+    assert!(state.save_project(Some(copy.clone())).success);
+    for path in [original, copy] {
+        assert_eq!(read_stored_display(&path, &store)["gridSpacing"], "42");
+    }
+}
+
+#[test]
+fn toggles_during_close_and_new_project_commit_reach_the_outgoing_store() {
+    for create in [false, true] {
+        let dir = TempDir::new().unwrap();
+        let store = dir.path().join("store");
+        let path = write_v2(
+            dir.path(),
+            "old.stalx",
+            &simple_survey("Old"),
+            &Extras::default(),
+        );
+        let state = open_with_store(&path, &store);
+        state
+            .display_persist
+            .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+        state
+            .save_display_setting_coalesced("gridSpacing", "30")
+            .unwrap();
+        let gate = Arc::new(std::sync::Barrier::new(2));
+        *state.display_store.pause_next_save.lock().unwrap() = Some(Arc::clone(&gate));
+        std::thread::scope(|scope| {
+            let switching = scope.spawn(|| {
+                if create {
+                    state.create_project("New".into(), None)
+                } else {
+                    state.close_project()
+                }
+            });
+            gate.wait();
+            state
+                .save_display_setting_coalesced("gridSpacing", "40")
+                .unwrap();
+            gate.wait();
+            assert!(switching.join().unwrap().success);
+        });
+        assert_eq!(read_stored_display(&path, &store)["gridSpacing"], "40");
+        assert_ne!(
+            state.get_display_setting("gridSpacing").unwrap().as_deref(),
+            Some("40")
+        );
+    }
+}
+
+#[test]
+fn unsaved_project_has_no_display_entry_until_its_first_save() {
+    let dir = TempDir::new().unwrap();
+    let store = dir.path().join("store");
+    let path = dir.path().join("saved.stalx");
+    let state = AppState::new().unwrap();
+    state.set_display_dir_for_tests(store.clone());
+    for name in ["Discarded", "Saved"] {
+        assert!(state.create_project(name.into(), None).success);
+        assert!(state.with_file(|f| f.display_keys.is_empty()));
+        state.save_display_setting("showGrid", "true").unwrap();
+        state
+            .save_display_setting_coalesced("gridSpacing", "30")
+            .unwrap();
+        if name == "Discarded" {
+            assert!(state.close_project().success);
+            assert!(!store.exists());
+        } else {
+            assert!(state.save_project(Some(path.clone())).success);
+            assert!(state.with_file(|f| f.display_keys.by_id.is_some()));
+            assert_eq!(std::fs::read_dir(&store).unwrap().count(), 1);
+            let settings = read_stored_display(&path, &store);
+            assert_eq!(settings["showGrid"], "true");
+            assert_eq!(settings["gridSpacing"], "30");
+        }
+    }
+}
+
+#[test]
+fn a_download_with_another_projects_id_respects_its_existing_view() {
+    use super::speleodb_cache::{InheritedUndo, LocalEditsPolicy, OpenProjectToken};
+    use super::stalx_fixtures::{extras_for, fixture_link};
+
+    for reload in [false, true] {
+        for same_id in [false, true] {
+            let dir = TempDir::new().unwrap();
+            let store = dir.path().join("store");
+            let link = fixture_link("https://example.invalid", false);
+            let outgoing = simple_survey("Outgoing");
+            let incoming = if same_id {
+                outgoing.clone()
+            } else {
+                simple_survey("Unrelated")
+            };
+            let path = write_v2(
+                dir.path(),
+                "managed.stalx",
+                &outgoing,
+                &extras_for(Some(&link)),
+            );
+            let source = write_v2(dir.path(), "download.stalx", &incoming, &Extras::default());
+            let state = open_with_store(&path, &store);
+            let target = DisplayKeys::for_project(incoming.id.as_deref(), Some(&path));
+            let existing = BTreeMap::from([("gridSpacing".into(), "90".into())]);
+            state.display_store.save(&target, &existing).unwrap();
+            state
+                .display_persist
+                .set_timings_for_test(Duration::from_secs(30), Duration::from_secs(30));
+            state
+                .save_display_setting_coalesced("gridSpacing", "25")
+                .unwrap();
+            let prepared = state
+                .prepare_download(
+                    &source,
+                    link.clone(),
+                    InheritedUndo::Drop,
+                    &DecodeOptions::default(),
+                )
+                .unwrap();
+            let generation = state.speleodb_session_generation();
+            let expected = if same_id { "25" } else { "90" };
+            if reload {
+                let consent = OpenProjectToken {
+                    generation,
+                    revision: state.current_revision(),
+                    dirty_seq: state.with_file(|file| file.dirty_seq),
+                };
+                state
+                    .open_project_download(prepared, path.clone(), consent, false)
+                    .unwrap();
+                assert_eq!(
+                    state.load_display_settings().unwrap()["gridSpacing"],
+                    expected
+                );
+            } else {
+                state
+                    .replace_cache_for_session(
+                        prepared,
+                        &path,
+                        &link.project_id,
+                        LocalEditsPolicy::Discard,
+                        generation,
+                    )
+                    .unwrap();
+            }
+            assert_eq!(
+                state.display_store.load(&target).unwrap()["gridSpacing"],
+                expected
+            );
+            let old = DisplayKeys::for_project(outgoing.id.as_deref(), Some(&path));
+            assert_eq!(state.display_store.load(&old).unwrap()["gridSpacing"], "25");
+        }
+    }
+}
+
+#[test]
+fn unavailable_app_data_does_not_acknowledge_a_seed_or_a_toggle() {
+    let dir = TempDir::new().unwrap();
+    let path = write_v2(
+        dir.path(),
+        "unavailable.stalx",
+        &simple_survey("Unavailable"),
+        &Extras::default(),
+    );
+    super::stalx_fixtures::set_display(&path, "gridSpacing", "30");
+    let state = open_with_store(&path, Path::new("."));
+    state.save_display_setting("showGrid", "true").unwrap();
+    assert!(state.save_project(None).success);
+    state.with_file(|file| {
+        assert!(file.display_needs_seed);
+        assert!(file.display_persisted_seq < file.display_seq);
+    });
+    assert_eq!(
+        stalx_v2::probe_path(&path).unwrap().local.unwrap().display["gridSpacing"],
+        "30"
+    );
+    let store = dir.path().join("store");
+    state.set_display_dir_for_tests(store.clone());
+    assert!(state.save_project(None).success);
+    let stored = read_stored_display(&path, &store);
+    assert_eq!(stored["gridSpacing"], "30");
+    assert_eq!(stored["showGrid"], "true");
+}

@@ -363,6 +363,9 @@ pub(super) fn read_local(raw: &RawValue, limits: &CountLimits) -> (LocalState, V
     };
     for (key, value) in pairs {
         match key.as_ref() {
+            "display" if value.get().len() as u64 > super::MAX_DISPLAY_FILE_BYTES => {
+                drop("oversized display settings".to_string());
+            }
             "display" => match members(value.get(), limits.display_settings) {
                 Ok(settings) => {
                     for (k, v) in settings {

@@ -290,6 +290,7 @@ fn write_strip(
             mut file,
             keep_history,
         } => {
+            file.extras.local.keep_legacy_display = file.display_needs_seed;
             let bytes = if keep_history {
                 stalx_v2::rewrite_local_keeping_history(&original, &file.extras)
             } else {

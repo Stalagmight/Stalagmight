@@ -21,7 +21,12 @@ use super::{KNOWN_FEATURES, VERSION};
 /// other member verbatim. `summary.speleodb` follows the new link. The
 /// generator and `requires` stay as they were: the body is unchanged.
 pub fn rewrite_local(original: &[u8], extras: &Extras) -> Result<Vec<u8>, EncodeError> {
-    rewrite_local_with(original, extras, false, extras.read_only.is_some())
+    rewrite_local_with(
+        original,
+        extras,
+        false,
+        extras.read_only.is_some() || extras.local.keep_legacy_display,
+    )
 }
 
 /// [`rewrite_local`] that also copies the `history` member verbatim instead
@@ -33,7 +38,12 @@ pub fn rewrite_local_keeping_history(
     original: &[u8],
     extras: &Extras,
 ) -> Result<Vec<u8>, EncodeError> {
-    rewrite_local_with(original, extras, true, extras.read_only.is_some())
+    rewrite_local_with(
+        original,
+        extras,
+        true,
+        extras.read_only.is_some() || extras.local.keep_legacy_display,
+    )
 }
 
 /// A downloaded copy must never inherit the uploader's local preferences.
@@ -45,7 +55,7 @@ pub fn rewrite_download(
     rewrite_local_with(original, extras, keep_history, false)
 }
 
-/// A read-only open cannot migrate display settings into app data yet.
+/// Keep the original display object until it is safe to remove.
 pub(super) fn legacy_display<'a>(top: &[Member<'a>]) -> Option<&'a [u8]> {
     let local = members(find(top, "local")?.get(), MAX_SMALL_MEMBERS).ok()?;
     Some(find(&local, "display")?.get().as_bytes())

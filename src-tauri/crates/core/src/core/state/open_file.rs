@@ -647,6 +647,7 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.display_persist.retry_seed();
         let (path, expected, saved, mut extras, keep_file_history) = {
             let mut file = self
                 .file
@@ -661,6 +662,7 @@ impl AppState {
             };
             let saved = file.saved_for(&expected);
             let mut extras = file.extras.clone();
+            extras.local.keep_legacy_display = file.display_needs_seed;
             // FC-3: always preserve unread future-format history verbatim on
             // disk until a real save replaces it, even if `file.dirty` is set.
             // IO-04: when keeping file history verbatim, `write_local_atomic`

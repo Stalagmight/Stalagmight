@@ -375,6 +375,7 @@ impl AppState {
             .file_io_lock
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.display_persist.retry_seed();
         let file = self
             .file
             .lock()
@@ -439,6 +440,10 @@ impl AppState {
         };
         let encoded_dirty_seq = file.dirty_seq;
         let mut extras = file.extras.clone();
+        if file.display_needs_seed {
+            extras.local.keep_legacy_display = true;
+            extras.local.display = file.persisted_display.clone();
+        }
         extras.generator = generator();
         extras.history = self.history_to_persist(&file);
         let expected_fp = file.fingerprint.clone();
@@ -528,10 +533,13 @@ impl AppState {
         } else {
             write_atomic(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
         };
-        let mut file = self
-            .file
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut file = if written.is_ok() && !detached && !to_open_file {
+            self.display_persist.lock_for_rekey()
+        } else {
+            self.file
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        };
         let fingerprint = match written {
             Ok(fp) => fp,
             Err((error, settled)) => {
@@ -604,7 +612,9 @@ impl AppState {
         let display_primary_changed = file.display_keys.primary() != new_display_keys.primary();
         file.display_keys = new_display_keys;
         if display_primary_changed && !file.display_settings.is_empty() {
-            file.persisted_display.clear();
+            if !file.display_needs_seed {
+                file.persisted_display.clear();
+            }
             file.display_seq = file.display_seq.saturating_add(1);
         }
         file.saved_bytes = Some((fingerprint.clone(), saved_v2));
@@ -735,14 +745,14 @@ impl AppState {
         // Take the final snapshot and end the file session under one lock so
         // no toggle can land between the sequence check and close.
         let outgoing = self.with_file(std::mem::take);
-        if let Some((keys, snapshotted_seq)) = replacement {
-            if outgoing.display_seq > snapshotted_seq {
-                if let Err(error) = self
-                    .display_persist
-                    .save_under_lock(keys, &outgoing.display_settings)
-                {
-                    tracing::warn!(%error, "Could not preserve display toggles made during cache install");
-                }
+        let (keys, saved_seq) =
+            replacement.unwrap_or((&outgoing.display_keys, outgoing.display_persisted_seq));
+        if outgoing.display_seq > saved_seq && !keys.is_empty() {
+            if let Err(error) = self
+                .display_persist
+                .save_under_lock(keys, &outgoing.display_settings)
+            {
+                tracing::warn!(%error, "Could not preserve display toggles made during project close");
             }
         }
         *project = None;

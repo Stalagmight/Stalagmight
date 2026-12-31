@@ -185,6 +185,7 @@ pub(super) fn example() -> (Project, Extras) {
         }),
         local: super::LocalState {
             display: std::collections::BTreeMap::new(),
+            keep_legacy_display: false,
             speleodb: LocalSync {
                 base_commit: Some("3a7bd3e2360a3d29eea436fcfb7e44c735d117c4".to_string()),
                 unpushed_edits: true,

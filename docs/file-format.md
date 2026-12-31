@@ -325,8 +325,9 @@ each machine. Stalagmight looks up `project.id` first, then the canonical
 file path. Only if neither yields preferences does it use legacy
 `local.display` as a one-time seed, accepting strings and booleans and
 ignoring malformed settings. A read-only open keeps this fallback in memory.
-Local-only rewrites of a read-only file copy its raw `local.display` until a
-writable open can migrate it. Survey saves omit `local.display`.
+Stalagmight drops a `local.display` object larger than 1 MiB. Local-only
+rewrites copy the raw object on read-only files and while migration is
+pending. A survey save retains the fallback if the store write fails.
 When a project gains an id, Stalagmight
 moves its path-based preferences to that id. Save As gives the new file an
 independent copy of the current preferences.

@@ -448,8 +448,7 @@ impl AppState {
             .map_or_else(|_| path.clone(), |(candidate, _)| candidate)
     }
 
-    /// The display settings a new project starts with (written into the
-    /// file's `local` member).
+    /// The in-memory display defaults for a new project.
     fn default_display_settings() -> Vec<(&'static str, String)> {
         let d = DisplaySettings::default();
         vec![
@@ -469,14 +468,11 @@ impl AppState {
 
     /// Build the initial [`FileState`] for a new project (default display
     /// settings in memory, `FileOrigin::New`).
-    fn new_project_file_state(project: &Project) -> FileState {
+    fn new_project_file_state() -> FileState {
         let mut file_state = FileState::default();
-        file_state.display_keys =
-            DisplayKeys::for_project(project.id.as_deref(), project.file_path.as_deref());
         for (key, value) in Self::default_display_settings() {
             file_state.display_settings.insert(key.to_string(), value);
         }
-        file_state.persisted_display = file_state.display_settings.clone();
         file_state
     }
 
@@ -496,8 +492,10 @@ impl AppState {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         file_state.path = project.file_path.clone();
-        file_state.display_keys =
-            DisplayKeys::for_project(project.id.as_deref(), project.file_path.as_deref());
+        if file_state.origin != FileOrigin::New {
+            file_state.display_keys =
+                DisplayKeys::for_project(project.id.as_deref(), project.file_path.as_deref());
+        }
         file_state.session_id = super::open_file::next_file_session_id();
         file_state.persisted_display = file_state.display_settings.clone();
         {
@@ -505,18 +503,8 @@ impl AppState {
                 .file_io_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Err(error) = self.display_persist.flush_now() {
-                tracing::warn!(
-                    error = %error,
-                    purpose = "flush pending display settings before creating new project",
-                    "Could not flush pending display settings before switching to new project"
-                );
-            }
+            let mut file = self.display_persist.lock_for_switch(&mut file_state);
             *proj = Some(project);
-            let mut file = self
-                .file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
             *file = file_state;
         }
         self.bump_speleodb_session();
@@ -550,7 +538,7 @@ impl AppState {
             purpose = "start new project",
             "Project created in memory"
         );
-        let file_state = Self::new_project_file_state(&project);
+        let file_state = Self::new_project_file_state();
         self.commit_new_project(project, file_state, false);
         CommandResult::success()
     }
@@ -679,7 +667,7 @@ impl AppState {
         progress.start_phase(LoadingPhase::InitializingProject);
         let mut project = Project::new(name.clone(), project_location);
         project.settings.validation = self.get_config().validation;
-        let mut file_state = Self::new_project_file_state(&project);
+        let mut file_state = Self::new_project_file_state();
         let validated = match ValidatedProject::validate(&project) {
             Ok(validated) => validated,
             Err(violations) => {

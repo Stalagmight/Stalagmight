@@ -110,13 +110,16 @@ impl CachedV2 {
         } else {
             vec![SliceRef::new(Arc::clone(&bytes), layout.body)]
         };
+        let legacy_display = layout
+            .legacy_display
+            .map(|r| SliceRef::new(Arc::clone(&bytes), r));
         let history = layout.history.map(|r| SliceRef::new(bytes, r));
         Self {
             header,
             summary_value: Some(layout.summary_value),
             project_value: Some(layout.project_value),
             requires: RequiresStatus::Known,
-            legacy_display: None,
+            legacy_display,
             speleodb_local,
             body,
             history,
@@ -212,7 +215,7 @@ impl CachedV2 {
         let legacy_display = self
             .legacy_display
             .as_ref()
-            .filter(|_| extras.read_only.is_some());
+            .filter(|_| extras.read_only.is_some() || extras.local.keep_legacy_display);
         write_local(
             &mut sl,
             &extras.local,

@@ -745,21 +745,28 @@ impl AppState {
         let display = self.outgoing_display(proj_guard.as_ref(), &dest);
         let fingerprint = self.install_prepared(&mut prepared, &dest)?;
         let incoming_keys = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(&dest));
-        if !display.is_empty() {
-            if let Err(error) = self
-                .display_persist
-                .save_under_lock(&incoming_keys, &display)
-            {
-                tracing::warn!(
-                    error = %error,
-                    purpose = "preserve display settings across SpeleoDB reload",
-                    "Could not save display settings to app-data store"
-                );
+        let same_id = proj_guard
+            .as_ref()
+            .is_some_and(|p| p.id == prepared.project.id);
+        let existing = self
+            .display_persist
+            .save_cache_display(&incoming_keys, &display, same_id);
+        let io = if existing.is_some() {
+            // Late toggles belong to the outgoing project only.
+            CommitOpenIo {
+                held_io: Some(&io_guard),
+                ..CommitOpenIo::flush_outgoing()
             }
-        }
-        let opened = prepared.into_opened(dest.clone(), fingerprint, incoming_keys, display);
+        } else {
+            CommitOpenIo::in_place_replacement(&io_guard, snapshotted_display_seq)
+        };
+        let opened = prepared.into_opened(
+            dest.clone(),
+            fingerprint,
+            incoming_keys,
+            existing.unwrap_or(display),
+        );
         let carry_from = editing.then_some(consent.generation);
-        let io = CommitOpenIo::in_place_replacement(&io_guard, snapshotted_display_seq);
         self.commit_opened_locked(&mut proj_guard, opened, carry_from, io);
         drop(io_guard);
         drop(proj_guard);

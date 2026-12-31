@@ -573,22 +573,13 @@ impl AppState {
         };
         let bytes = prepared.cache_bytes()?;
         super::speleodb_reload::install_cache_bytes(dest, &bytes)?;
-        if !display.is_empty() {
-            let saved = if replaces_open {
-                self.display_persist
-                    .save_under_lock(&incoming_keys, &display)
-            } else {
-                self.display_persist
-                    .seed_cache_if_missing(&incoming_keys, &display)
-            };
-            if let Err(error) = saved {
-                tracing::warn!(
-                    error = %error,
-                    purpose = "preserve display settings across SpeleoDB cache replace",
-                    "Could not save display settings to app-data store"
-                );
-            }
-        }
+        let same_id = replaces_open
+            && project
+                .as_ref()
+                .is_some_and(|p| p.id == prepared.project.id);
+        let existing = self
+            .display_persist
+            .save_cache_display(&incoming_keys, &display, same_id);
         // The frontend opens the cache path next; the file is version 2 by
         // then, so the open has nothing to compare: hand it the notice, for
         // exactly these bytes (any other copy at the path never shows it).
@@ -608,7 +599,9 @@ impl AppState {
             self.close_open_project_under_io_lock(
                 &mut project,
                 &io_guard,
-                Some((&incoming_keys, snapshotted_seq)),
+                existing
+                    .is_none()
+                    .then_some((&incoming_keys, snapshotted_seq)),
             );
         } else {
             // Installing a cache is itself a completed mutation, even from home.

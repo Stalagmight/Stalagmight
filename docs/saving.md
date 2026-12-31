@@ -584,8 +584,9 @@ the id key. A read-only open keeps the fallback in memory. An ordinary
 save of an id-less file moves its preferences to the new id. The path
 entry is removed best-effort after the id entry is durable. Save As copies
 current preferences to the new id so changes there leave the original
-alone. A local-only rewrite of a read-only file preserves its raw
-`local.display` until a writable open can migrate it. Project saves omit it.
+alone. Local-only rewrites preserve the raw `local.display` object on
+read-only files and while migration is pending. A writable save retries
+migration and keeps the fallback in the file until the store write succeeds.
 
 The store requires an absolute app-data directory. If none is available,
 settings stay in memory. Reads and writes are capped at 1 MiB per file.
@@ -594,10 +595,12 @@ Foreground and background writes share `store_io_lock`.
 The UI command `save_display_setting` updates `FileState.display_settings`
 immediately and schedules a background write (120 ms debounce, 400 ms
 maximum wait). The worker holds only `store_io_lock` during disk I/O. It
-skips a batch that returns to the persisted values. With neither an id nor
-a path, settings stay in memory until a save provides a key. This works
-for legacy and read-only files too. A toggle never locks, hashes or rewrites
-the project file and never marks it unsaved.
+skips a batch that returns to the persisted values. A new project keeps
+settings in memory until its first successful save, even if it already has
+an id or a reserved path. That save assigns the store key and writes the
+current preferences. Discarding an unsaved project leaves no store entry.
+A toggle never locks, hashes or rewrites the project file and never marks
+it unsaved.
 
 A normal project save flushes outstanding settings separately after
 releasing the project locks. Close and switch also flush best-effort.
