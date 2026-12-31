@@ -59,16 +59,18 @@ inclinations intact.
 
 ## North reference and magnetic declination
 
-Each line records whether its azimuths are referenced to **magnetic north** or
-**true north**, together with its magnetic declination where supplied by an
-import (such as Compass or Ariane).
+Each line records whether its azimuths are referenced to **magnetic north**,
+**true north** or **grid north** (from Walls imports), together with its
+magnetic declination or grid convergence where supplied by an import (such as
+Compass, Walls or Ariane).
 
 - **Combining lines:** When you combine two lines that use different north
   references, Stalagmight converts the joining line's bearings into the kept
   line's north reference so the combined line stays internally consistent.
 - **Exporting to Ariane:** An Ariane file holds only one north reference for
-  the whole file. If your lines mix north references or declinations,
-  Stalagmight rotates all exported bearings to true north for the Ariane file
-  while leaving your project untouched (and notifies you after the export). If
-  some lines have no declination recorded, bearings export as measured and
-  Ariane applies its own declination.
+  the whole file. If your lines use grid north or mix north references or
+  declinations, Stalagmight rotates all exported bearings to true north for
+  the Ariane file while leaving your project untouched (and notifies you after
+  the export). If mixed lines include some without a recorded declination,
+  bearings export as measured and Stalagmight warns that Ariane will apply its
+  own declination to all lines.

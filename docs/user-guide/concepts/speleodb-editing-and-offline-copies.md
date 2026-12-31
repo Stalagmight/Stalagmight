@@ -2,6 +2,7 @@
 title: SpeleoDB editing and offline copies
 description: "How SpeleoDB project permissions, single-collaborator editing, downloaded local copies, offline reading and multi-account ownership protect shared cave surveys."
 order: 4
+feature: speleodb
 tags: [speleodb, collaboration, permissions, offline, local-copies]
 related:
   - workspace-modes-and-read-only.md
@@ -63,8 +64,11 @@ computer. How Stalagmight uses that copy depends on whether you are online:
   drops mid-session, you can keep editing and saving locally, then upload once
   you reconnect.
 - **Before heading to a remote site:** open each project you need while online
-  so its copy is downloaded on your laptop - and confirm **You are editing**
-  if you intend to enter new survey shots offline.
+  so its copy is downloaded on your laptop for offline viewing and dive
+  planning. If you intend to enter new survey shots offline, leave that one
+  project open with **You are editing** active before going offline: closing
+  or switching away from a project with no un-uploaded edits ends its editing
+  session, and reopening any cached copy while offline is always read-only.
 
 Signing in later does not automatically switch a read-only copy that is
 already open into editing mode: click **Resume editing** in the **SpeleoDB**
@@ -97,7 +101,9 @@ files** under **Downloaded projects**:
   downloads it again.
 - While signed in, purging removes only your account's downloaded copies, ends
   any active editing sessions on those copies so teammates can edit them, and
-  leaves the currently open project untouched.
+  leaves the currently open project untouched. While signed out, purging
+  covers every account's downloaded copies on the computer and cannot end
+  active editing sessions on SpeleoDB.
 - If any copy holds un-uploaded changes, Stalagmight lists those copies first
   and offers **Keep those, remove the rest** as the safe default (deleting
   them requires a second confirmation).

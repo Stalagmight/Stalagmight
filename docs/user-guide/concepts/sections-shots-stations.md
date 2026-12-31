@@ -133,11 +133,11 @@ free to have a station of its own with the same name.
 A merged station is one common station shared across every line that meets
 there: the station the merge kept, with its name and Station ID. If a side
 line is merged onto station `Junction` of `Main` and `Junction` is kept, the
-side line also displays `Junction` in `Main`'s color (with a small raised dot
-in `Main`'s color after the name, or `Junction (Main)` in plain text and in
-the Data table). Hovering the pill explains that it belongs to `Main`, and a
-shot leaving it blends smoothly from `Main`'s color at the junction into the
-side line's color.
+side line also displays `Junction` in `Main`'s color (as a colored pill with a
+small raised dot in `Main`'s color at full highlighting, or `Junction (Main)`
+in plain text and lower highlighting levels). Hovering the pill explains that
+it belongs to `Main`, and a shot leaving it blends smoothly from `Main`'s
+color at the junction into the side line's color.
 
 The side line's original station is not deleted; it is archived under
 **Archived here** in **Details**, freeing its name on the side line. Running
@@ -148,6 +148,7 @@ names** draw the kept station once rather than stacking overlapping labels.
 A loop closure can display its two ends the same way when you choose to keep
 one end's name in the closure dialog. The hidden end keeps its own measured
 position on the map but carries no map label; in lists and tables it displays
-the kept station's name (with "Loop end" on hover, or `3 (loop end)` in the
-Data table), and **Details** lists both the station it is shown as and its own
-position. Removing the closure restores its original label immediately.
+the kept station's name (as a pill with "Loop end" on hover, or
+`3 (loop end on Main)` in plain text and lower highlighting levels), and
+**Details** lists both the station it is shown as and its own position.
+Removing the closure restores its original label immediately.

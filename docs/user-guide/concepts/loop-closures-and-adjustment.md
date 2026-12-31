@@ -2,6 +2,7 @@
 title: Loop closures and adjustment
 description: "How Stalagmight keeps raw survey shots untouched while Closures Computed View distributes loop misclosure and bends the cave through GPS fixes."
 order: 5
+feature: editing
 tags: [closures, loops, adjustment, geometry, gps]
 related:
   - zero-datums-and-gps-fixes.md

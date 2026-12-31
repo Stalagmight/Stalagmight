@@ -45,6 +45,8 @@ readings or ignore a verified warning.
   large depth change on one shot.
 - Azimuth in and out, or inclination in and out, disagreeing beyond threshold,
   or inclination disagreeing with the measured depth change.
+- Depth readings meeting at a merged junction or aligned tie group differing
+  by more than 0.5 m (a fixed rule, not a project setting).
 - A [GPS fix](zero-datums-and-gps-fixes.md#the-far-gps-fix-warning) farther
   from its surveyed position than 15 m plus 2% of the survey distance to its
   placement datum (a fixed rule, not a project setting).
@@ -93,8 +95,8 @@ both the shot's color and its label.
 Clicking the cog beside the **Survey Issues** legend lets you change the
 palette, switch between coloring by a shot's **Worst error** or **Average**,
 adjust the Min / Warn / Max visual levels, or exclude specific error types
-from the map colors. Those legend controls affect only how the map is drawn;
-which shots appear in the **Warnings** tab is always controlled by the
-project's thresholds in **Local settings**.
+from the map colors. Those legend controls affect only the map's colors and
+**Errors** labels; which shots appear in the **Warnings** tab is always
+controlled by the project's thresholds in **Local settings**.
 
 ![Survey Issues colors popover showing the palette picker, Worst error vs Average mode, per-check toggles and a log-scale residual histogram](../images/ui-survey-issues-popover.png)

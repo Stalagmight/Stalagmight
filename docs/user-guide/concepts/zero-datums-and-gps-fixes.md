@@ -116,7 +116,7 @@ GPS. Ariane pins every START exactly and ignores **Accuracy (m)**; Stalagmight
 notes this after the export when any fix had an accuracy above zero.
 
 Older versions of Stalagmight cannot modify or resave a project written by
-this version (earlier builds open it read-only or refuse older formats), so
+this version (earlier builds open it read-only or refuse newer formats), so
 GPS fixes and accuracies cannot be dropped by accident. When opening a project
 from an older version where a merge had previously pulled apart two
 independently placed pieces, Stalagmight converts that stretched merge into a

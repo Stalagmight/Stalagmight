@@ -1,7 +1,7 @@
 ---
 title: Concepts
-description: "The ideas behind Stalagmight: how lines, shots and stations are modelled and named, how zero datums and GPS fixes place and bend a survey, and how errors differ from warnings."
-order: 2
+description: "Core concepts behind Stalagmight: survey structure, zero datums and GPS fixes, errors and warnings, SpeleoDB editing, loop closures, gas reach, inclination and workspace modes."
+order: 1
 ---
 
 # Concepts

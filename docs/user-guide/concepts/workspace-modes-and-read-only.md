@@ -41,8 +41,9 @@ temporary read-only states inside an editable mode:
 
 - **In Plan and Export modes**, mutating tools (**Import**, **Undo**,
   **Redo**, **Merge**, **Comment**, **Move**) are **hidden** outright so the
-  toolbar stays uncluttered. **Select** and **Measure** remain available so
-  you can inspect stations and measure distances freely.
+  toolbar stays uncluttered. **Select** and **Measure** remain available on
+  the map in **Plan** mode and during survey-data exports (while **Map Image**
+  export replaces the map area with the live export preview).
 - **In Survey and Data modes**, editing controls stay visible but become
   **disabled** (with a reason shown on hover or in the status bar) when the
   active view or project state is read-only.
@@ -57,8 +58,8 @@ check these four causes:
 2. **You are viewing the Closures Computed View:** Adjustment is a
    non-destructive display mode; raw measurements are always edited in the
    **Raw Data View**. Open **Display** and switch **Geometry** back to **Raw
-   Data View** (in **Data** view, open the **map pane** first to access
-   **Display**). See
+   Data View** (in **Data** view, click **Resume editing** in the read-only
+   banner at the top, or open the **map pane** to use **Display**). See
    [Loop closures and adjustment](loop-closures-and-adjustment.md).
 3. **The SpeleoDB project is not open for editing:** Only one collaborator can
    edit a SpeleoDB project at a time. A shared survey opens read-only when you

@@ -2,6 +2,7 @@
 title: Gas reach and reserves
 description: "How Stalagmight Plan mode models inbound gas cost, real-gas compressibility, reserve strategies, movable stage drops, jump multipliers, DPV range and where the model stops."
 order: 6
+feature: planning
 tags: [planning, gas, stages, dpv, reserves, safety]
 related:
   - zero-datums-and-gps-fixes.md
@@ -129,7 +130,7 @@ single-scooter swim-out model):
   reduced by **Range reserve (%)**. It is not halved because the primary
   scooters in and the backup scooters out.
 - **Battery drains by time on slow legs:** Riding a segment slower than the
-  weaker scooter's cruise speed burns range faster per metre of cave line, so
+  slower scooter's cruise speed burns range faster per metre of cave line, so
   **Scooter range used** can exceed **Distance to turnaround**.
 - **Turn on scooter range:** When battery range caps a leg before gas runs
   out, the turnaround moves back to the range limit and the readout notes that

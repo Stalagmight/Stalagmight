@@ -24,7 +24,7 @@ in determines how you write it, and picking wrong is the most common rework.
 
 | Doc | Contents |
 |-----|----------|
-| [user-guide/README.md](user-guide/README.md) | For people using the app: workflows and screens, with screenshots. Has its own index. |
+| [user-guide/README.md](user-guide/README.md) | For people using the app: Concepts user guide, figures and publishing rules. Has its own index. |
 
 ## Orientation
 
