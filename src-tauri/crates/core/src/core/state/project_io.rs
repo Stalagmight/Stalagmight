@@ -715,8 +715,8 @@ impl AppState {
                 )
             });
         let saved_id = std::mem::replace(&mut project.id, original_id);
-        let (mut bytes, layout) = match encoded {
-            Ok((bytes, _, layout)) => (bytes, Some(layout)),
+        let (bytes, layout) = match encoded {
+            Ok((bytes, _, layout)) => (bytes, layout),
             Err(EncodeError::Invalid { violations }) => {
                 let first = &violations[0];
                 tracing::error!(
@@ -731,18 +731,31 @@ impl AppState {
                 return CommandResult::failure(format!("Can't save: {e}"));
             }
         };
+        enum SavePayload {
+            Raw(Vec<u8>, crate::persistence::stalx_v2::EncodedLayout),
+            Indexed(CachedV2),
+        }
+        impl SavePayload {
+            fn as_cow(&self) -> std::borrow::Cow<'_, [u8]> {
+                match self {
+                    Self::Raw(b, _) => std::borrow::Cow::Borrowed(b),
+                    Self::Indexed(c) => std::borrow::Cow::Owned(c.to_bytes()),
+                }
+            }
+        }
         // A SpeleoDB copy whose survey is BASE's again (an edit taken back) holds
         // no un-uploaded work: its mark goes with this write (S2).
-        let (mark_cleared, layout) = if !detached {
-            match super::speleodb_base_survey::clear_stale_mark(&bytes, &mut extras) {
-                Some(cleared) => {
-                    bytes = cleared;
-                    (true, None)
-                }
-                None => (false, layout),
+        let (payload, mark_cleared) = if !detached {
+            match super::speleodb_base_survey::clear_stale_mark_with_layout(
+                bytes,
+                layout,
+                &mut extras,
+            ) {
+                Ok((cached, cleared)) => (SavePayload::Indexed(cached), cleared),
+                Err((bytes, layout)) => (SavePayload::Raw(bytes, layout), false),
             }
         } else {
-            (false, layout)
+            (SavePayload::Raw(bytes, layout), false)
         };
         let empty;
         let guard = match (on_disk, to_open_file, expected_fp.as_ref()) {
@@ -865,22 +878,37 @@ impl AppState {
         let is_legacy_upgrade = (upgrade && is_legacy_origin) || over_legacy;
         let is_v2_upgrade = upgrade && !is_legacy_origin && upgrade_pending;
         let written = if is_legacy_upgrade {
-            legacy_upgrade::upgrade(&target, &bytes, guard, &sidecars, private, upgrade_plans)
+            let flat = payload.as_cow();
+            legacy_upgrade::upgrade(&target, &flat, guard, &sidecars, private, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
         } else if is_v2_upgrade {
-            legacy_upgrade::upgrade_v2(&target, &bytes, guard, private, upgrade_plans)
+            let flat = payload.as_cow();
+            legacy_upgrade::upgrade_v2(&target, &flat, guard, private, upgrade_plans)
                 .map_err(|failure| (failure.error, failure.settled))
         } else if save_as || (!detached && (parity.is_some() || minted_first_id)) {
             // Save As, migrated downloads, and first-UUID promotion pair with `.plnx`.
-            legacy_upgrade::write_with_plans(&target, &bytes, guard, private, upgrade_plans)
+            let flat = payload.as_cow();
+            legacy_upgrade::write_with_plans(&target, &flat, guard, private, upgrade_plans)
                 .map_err(|error| (error, None))
         } else {
-            let write = if private {
-                crate::persistence::stalx_v2::write_atomic_private
-            } else {
-                write_atomic
-            };
-            write(&target, &bytes, guard).map_err(|e| (UpgradeError::Write(e), None))
+            match &payload {
+                SavePayload::Raw(bytes, _) => {
+                    let write = if private {
+                        crate::persistence::stalx_v2::write_atomic_private
+                    } else {
+                        write_atomic
+                    };
+                    write(&target, bytes, guard)
+                }
+                SavePayload::Indexed(cached) => {
+                    if private {
+                        cached.write_atomic_private(&target, guard)
+                    } else {
+                        cached.write_atomic(&target, guard)
+                    }
+                }
+            }
+            .map_err(|e| (UpgradeError::Write(e), None))
         };
         let mut warning = backup.as_deref().map_or_else(String::new, |saved| {
             format!(
@@ -989,12 +1017,15 @@ impl AppState {
         if mark_cleared && !mutated_mid_save {
             file.extras.local.speleodb.unpushed_edits = false;
         }
-        let written = bytes.len();
-        let saved_v2 = match layout {
-            Some(layout) => {
-                SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::from(bytes), layout))
+        let (written, saved_v2) = match payload {
+            SavePayload::Raw(bytes, layout) => {
+                let len = bytes.len();
+                (
+                    len,
+                    SavedV2::Indexed(CachedV2::from_encoded(std::sync::Arc::new(bytes), layout)),
+                )
             }
-            None => SavedV2::Raw(std::sync::Arc::from(bytes)),
+            SavePayload::Indexed(cached) => (cached.byte_len(), SavedV2::Indexed(cached)),
         };
         let cleared_parity = file.legacy_parity.take().is_some();
         if !to_open_file || cleared_parity {

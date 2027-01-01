@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::sync::Arc;
 
-use serde::de::{Deserializer as _, MapAccess, Visitor};
+use serde::de::{Deserializer as _, IgnoredAny, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use crate::models::survey::{
@@ -21,11 +21,13 @@ use crate::models::{Section, SurveyCredit};
 
 use super::canon::canonical_checked;
 use super::decode_meta::{
-    preserve, read_closure, read_conventions, read_counters, read_datum, read_history, read_ignore,
-    read_imports, read_local, read_placement, read_project, read_section, read_settings,
-    read_speleodb, read_strings, records, typed, ProjectMeta, RawCounters,
+    preserve, read_conventions, read_counters, read_history, read_imports, read_local,
+    read_project, read_settings, read_speleodb, read_strings, typed, ProjectMeta, RawCounters,
 };
-use super::decode_records::{CreditsSeed, Ctx, LineBuild, LinesSeed, Loc, StationsSeed};
+use super::decode_records::{
+    ClosuresSeed, CreditsSeed, Ctx, DatumsSeed, IgnoredWarningsSeed, LineBuild, LinesSeed, Loc,
+    PlacementsSeed, SectionsSeed, StationsSeed,
+};
 use super::error::DecodeError;
 use super::local::{HEADER_KEYS, KNOWN_TOP_KEYS as KNOWN_TOP};
 use super::salvage::{self, SalvageReport};
@@ -339,6 +341,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         member_count: usize,
         early_unknown_features: Vec<String>,
         invalid_format: bool,
+        stations_hint: usize,
+        lines_hint: usize,
     }
 
     impl TopState<'_, '_> {
@@ -520,10 +524,23 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         let text = raw.get();
                         match members(text, MAX_SMALL_MEMBERS) {
                             Ok(pairs) => {
-                                let rest = pairs
-                                    .into_iter()
-                                    .filter(|(k, _)| !SUMMARY_KEYS.contains(&k.as_ref()))
-                                    .collect();
+                                let mut rest = Vec::new();
+                                for (k, v) in pairs {
+                                    match k.as_ref() {
+                                        "stations" => {
+                                            if let Ok(n) = serde_json::from_str::<usize>(v.get()) {
+                                                st.stations_hint = n;
+                                            }
+                                        }
+                                        "lines" => {
+                                            if let Ok(n) = serde_json::from_str::<usize>(v.get()) {
+                                                st.lines_hint = n;
+                                            }
+                                        }
+                                        key if SUMMARY_KEYS.contains(&key) => {}
+                                        _ => rest.push((k, v)),
+                                    }
+                                }
                                 match preserve(rest, &at("summary"), &mut st.ctx) {
                                     Ok(p) => st.extras.preserved.summary = p,
                                     Err(e) => return Err(st.ctx.fail(e)),
@@ -583,29 +600,34 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         }
                     }
                     "local" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        let (local, dropped) = read_local(raw, &st.options.limits);
-                        st.extras.local = local;
-                        st.notes.extend(dropped);
-                    }
-                    "sections" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        let list =
-                            match records(raw, "sections", Limit::Sections, &mut st.ctx, whole) {
-                                Ok(l) => l,
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            };
-                        st.sections.reserve(list.len());
-                        for (i, record) in list.into_iter().enumerate() {
-                            match read_section(record, format!("sections[{i}]"), whole, &mut st.ctx)
-                            {
-                                Ok(v) => st.sections.push(v),
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            }
+                        if st.options.skip_non_survey {
+                            let _: IgnoredAny = map.next_value()?;
+                        } else {
+                            let raw: &'de RawValue = map.next_value()?;
+                            let (local, dropped) = read_local(raw, &st.options.limits);
+                            st.extras.local = local;
+                            st.notes.extend(dropped);
                         }
                     }
+                    "sections" => {
+                        st.ctx.loc = Loc::Member("sections");
+                        st.ctx.field = "";
+                        map.next_value_seed(SectionsSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.sections,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
+                    }
                     "stations" => {
-                        // Stream directly on the first pass (no RawValue pre-lex)!
+                        // Stream directly on the first pass with a bounded summary hint.
+                        const MAX_STATIONS_HINT: usize = 1_048_576;
+                        let reserve = st
+                            .stations_hint
+                            .min(st.options.limits.stations)
+                            .min(whole.len() / 6)
+                            .min(MAX_STATIONS_HINT);
+                        st.stations.reserve(reserve);
                         st.ctx.loc = Loc::Member("stations");
                         st.ctx.field = "";
                         map.next_value_seed(StationsSeed {
@@ -629,7 +651,14 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         }
                     }
                     "lines" => {
-                        // Stream directly on the first pass (no RawValue pre-lex)!
+                        // Stream directly on the first pass with a bounded summary hint.
+                        const MAX_LINES_HINT: usize = 100_000;
+                        let reserve = st
+                            .lines_hint
+                            .min(st.options.limits.lines)
+                            .min(whole.len() / 16)
+                            .min(MAX_LINES_HINT);
+                        st.lines.reserve(reserve);
                         st.ctx.loc = Loc::Member("lines");
                         st.ctx.field = "";
                         map.next_value_seed(LinesSeed {
@@ -643,80 +672,45 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         }
                     }
                     "datums" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        let list = match records(raw, "datums", Limit::Datums, &mut st.ctx, whole) {
-                            Ok(l) => l,
-                            Err(e) => return Err(st.ctx.fail(e)),
-                        };
-                        st.datums.reserve(list.len());
-                        for (i, record) in list.into_iter().enumerate() {
-                            match read_datum(record, format!("datums[{i}]"), whole, &mut st.ctx) {
-                                Ok(v) => st.datums.push(v),
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            }
-                        }
+                        st.ctx.loc = Loc::Member("datums");
+                        st.ctx.field = "";
+                        map.next_value_seed(DatumsSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.datums,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
                     }
                     "placements" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        let list =
-                            match records(raw, "placements", Limit::Placements, &mut st.ctx, whole)
-                            {
-                                Ok(l) => l,
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            };
-                        st.placements.reserve(list.len());
-                        for (i, record) in list.into_iter().enumerate() {
-                            match read_placement(
-                                record,
-                                format!("placements[{i}]"),
-                                whole,
-                                &mut st.ctx,
-                            ) {
-                                Ok(v) => st.placements.push(v),
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            }
-                        }
+                        st.ctx.loc = Loc::Member("placements");
+                        st.ctx.field = "";
+                        map.next_value_seed(PlacementsSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.placements,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
                     }
                     "closures" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        let list =
-                            match records(raw, "closures", Limit::Closures, &mut st.ctx, whole) {
-                                Ok(l) => l,
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            };
-                        st.closures.reserve(list.len());
-                        for (i, record) in list.into_iter().enumerate() {
-                            match read_closure(record, format!("closures[{i}]"), whole, &mut st.ctx)
-                            {
-                                Ok(v) => st.closures.push(v),
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            }
-                        }
+                        st.ctx.loc = Loc::Member("closures");
+                        st.ctx.field = "";
+                        map.next_value_seed(ClosuresSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.closures,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
                     }
                     "ignored_warnings" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        let list = match records(
-                            raw,
-                            "ignored_warnings",
-                            Limit::IgnoredWarnings,
-                            &mut st.ctx,
-                            whole,
-                        ) {
-                            Ok(l) => l,
-                            Err(e) => return Err(st.ctx.fail(e)),
-                        };
-                        st.extras.ignored_warnings.reserve(list.len());
-                        for (i, record) in list.into_iter().enumerate() {
-                            match read_ignore(
-                                record,
-                                format!("ignored_warnings[{i}]"),
-                                whole,
-                                &mut st.ctx,
-                            ) {
-                                Ok(v) => st.extras.ignored_warnings.push(v),
-                                Err(e) => return Err(st.ctx.fail(e)),
-                            }
-                        }
+                        st.ctx.loc = Loc::Member("ignored_warnings");
+                        st.ctx.field = "";
+                        map.next_value_seed(IgnoredWarningsSeed {
+                            ctx: &mut st.ctx,
+                            out: &mut st.extras.ignored_warnings,
+                            keep: !st.options.skip_non_survey,
+                        })?;
+                        st.ctx.loc = Loc::Member("file");
+                        st.ctx.field = "";
                     }
                     "imports" => {
                         let raw: &'de RawValue = map.next_value()?;
@@ -729,15 +723,19 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
                         }
                     }
                     "history" => {
-                        let raw: &'de RawValue = map.next_value()?;
-                        match read_history(raw, &st.options.limits) {
-                            Ok(history) => st.extras.history = history,
-                            Err(reason) => {
-                                tracing::warn!(
-                                    reason = %reason,
-                                    "Dropped an unreadable undo history from a .stalx file"
-                                );
-                                st.notes.push(DecodeNote::HistoryDropped { reason });
+                        if st.options.skip_non_survey {
+                            let _: IgnoredAny = map.next_value()?;
+                        } else {
+                            let raw: &'de RawValue = map.next_value()?;
+                            match read_history(raw, &st.options.limits) {
+                                Ok(history) => st.extras.history = history,
+                                Err(reason) => {
+                                    tracing::warn!(
+                                        reason = %reason,
+                                        "Dropped an unreadable undo history from a .stalx file"
+                                    );
+                                    st.notes.push(DecodeNote::HistoryDropped { reason });
+                                }
                             }
                         }
                     }
@@ -804,6 +802,8 @@ pub(super) fn parse(bytes: &[u8], options: &DecodeOptions) -> Result<RawDoc, Dec
         member_count: 0,
         early_unknown_features: Vec::new(),
         invalid_format: false,
+        stations_hint: 0,
+        lines_hint: 0,
     };
 
     let mut de = serde_json::Deserializer::from_str(whole);

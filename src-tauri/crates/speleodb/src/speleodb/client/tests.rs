@@ -1874,3 +1874,84 @@ fn list_projection_rejects_non_canonical_uuid_spellings() {
     assert_eq!(ok.len(), 1);
     assert_eq!(ok[0].id, "0f8fad5b-d9cb-469f-a165-70867728950e");
 }
+
+#[test]
+fn gzip_encoded_responses_are_transparently_decompressed() {
+    use flate2::{write::GzEncoder, Compression};
+
+    let gzip_bytes = |plain: &[u8]| {
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(plain).expect("compress");
+        enc.finish().expect("finish gzip")
+    };
+
+    let json_plain = project_json().to_string().into_bytes();
+    let json_gz = gzip_bytes(&json_plain);
+
+    let stalx_plain = format!(
+        "{{\"format\":\"stalx\",\"version\":2,\"padding\":\"{}\",\"end\":true}}\n",
+        "a".repeat(8192)
+    )
+    .into_bytes();
+    let stalx_gz = gzip_bytes(&stalx_plain);
+    assert!(
+        stalx_gz.len() * 10 < stalx_plain.len(),
+        "test payload should compress significantly"
+    );
+
+    let replies = vec![
+        ("application/json", json_gz),
+        ("application/octet-stream", stalx_gz),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let captured_bg = Arc::clone(&captured);
+    let worker = std::thread::spawn(move || {
+        for (content_type, gz_body) in replies {
+            let (mut stream, _) = listener.accept().expect("accept");
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .expect("timeout");
+            let mut req = Vec::new();
+            let mut buf = [0_u8; 4096];
+            loop {
+                let n = stream.read(&mut buf).expect("read");
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            captured_bg
+                .lock()
+                .expect("lock")
+                .push(String::from_utf8_lossy(&req).into_owned());
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                gz_body.len()
+            );
+            stream.write_all(head.as_bytes()).expect("head");
+            stream.write_all(&gz_body).expect("body");
+        }
+    });
+
+    let project = get_project(&base, "t", false, ID).expect("gzipped json response");
+    assert_eq!(project.id, ID);
+
+    let downloaded = download_stalx(&base, "t", false, ID).expect("gzipped file stream");
+    let got = std::fs::read(downloaded.path()).expect("read downloaded file");
+    assert_eq!(got, stalx_plain);
+
+    worker.join().expect("server thread");
+    let reqs = captured.lock().expect("lock");
+    assert_eq!(reqs.len(), 2);
+    for req in reqs.iter() {
+        assert!(
+            req.to_lowercase().contains("accept-encoding:") && req.to_lowercase().contains("gzip"),
+            "client should advertise gzip support: {req}"
+        );
+    }
+}

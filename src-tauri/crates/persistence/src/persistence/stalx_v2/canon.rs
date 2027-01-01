@@ -50,10 +50,52 @@ pub(super) fn canonical(text: &str) -> Result<String, String> {
     canonical_checked(text).map_err(|e| e.message())
 }
 
+/// Duplicate-key tracker for one open object: avoids heap `HashSet` overhead
+/// for typical small objects (<= 8 keys) and upgrades to a `HashSet` above that.
+enum ObjectKeys<'a> {
+    Small(Vec<Cow<'a, str>>),
+    Large(HashSet<Cow<'a, str>>),
+}
+
+impl<'a> ObjectKeys<'a> {
+    fn new() -> Self {
+        Self::Small(Vec::new())
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::Small(v) => v.len(),
+            Self::Large(s) => s.len(),
+        }
+    }
+
+    fn insert(&mut self, key: Cow<'a, str>) -> bool {
+        match self {
+            Self::Small(v) => {
+                if v.iter().any(|existing| existing.as_ref() == key.as_ref()) {
+                    return false;
+                }
+                if v.len() >= 8 {
+                    let mut set = HashSet::with_capacity(v.len() + 4);
+                    for existing in v.drain(..) {
+                        set.insert(existing);
+                    }
+                    set.insert(key);
+                    *self = Self::Large(set);
+                } else {
+                    v.push(key);
+                }
+                true
+            }
+            Self::Large(set) => set.insert(key),
+        }
+    }
+}
+
 pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
     enum Frame<'a> {
         Array,
-        Object(HashSet<Cow<'a, str>>),
+        Object(ObjectKeys<'a>),
     }
 
     let bytes = text.as_bytes();
@@ -69,7 +111,7 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                     return Err(CanonError::TooDeep);
                 }
                 stack.push(if b == b'{' {
-                    Frame::Object(HashSet::new())
+                    Frame::Object(ObjectKeys::new())
                 } else {
                     Frame::Array
                 });
@@ -88,7 +130,7 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                 i += 1;
             }
             b'"' => {
-                let end = string_end(bytes, i)
+                let (end, has_escape) = string_end(bytes, i)
                     .ok_or_else(|| CanonError::Invalid("an unterminated string".to_string()))?;
                 let token = text
                     .get(i..end)
@@ -96,25 +138,29 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
                 // RawValue has checked syntax. Within an object only a key
                 // can follow its opening brace or a member separator.
                 let is_key = matches!(out.last(), Some(b'{' | b','));
-                let decoded = if memchr::memchr(b'\\', token.as_bytes()).is_some() {
+                let in_object = is_key && matches!(stack.last(), Some(Frame::Object(_)));
+                let decoded = if !has_escape {
+                    out.extend_from_slice(token.as_bytes());
+                    in_object.then(|| Cow::Borrowed(&token[1..token.len() - 1]))
+                } else if !in_object
+                    && is_canonical_escaped_inner(&token.as_bytes()[1..token.len() - 1])
+                {
+                    out.extend_from_slice(token.as_bytes());
+                    None
+                } else {
                     let decoded: String = serde_json::from_str(token)
                         .map_err(|e| CanonError::Invalid(e.to_string()))?;
                     string(&mut out, &decoded);
-                    Cow::Owned(decoded)
-                } else {
-                    out.extend_from_slice(token.as_bytes());
-                    Cow::Borrowed(&token[1..token.len() - 1])
+                    in_object.then_some(Cow::Owned(decoded))
                 };
-                if is_key {
-                    if let Some(Frame::Object(keys)) = stack.last_mut() {
-                        if live_keys == MAX_CANONICAL_KEYS {
-                            return Err(CanonError::TooManyKeys);
-                        }
-                        if !keys.insert(decoded) {
-                            return Err(CanonError::Invalid("duplicate object key".to_string()));
-                        }
-                        live_keys += 1;
+                if let (Some(key), Some(Frame::Object(keys))) = (decoded, stack.last_mut()) {
+                    if live_keys == MAX_CANONICAL_KEYS {
+                        return Err(CanonError::TooManyKeys);
                     }
+                    if !keys.insert(key) {
+                        return Err(CanonError::Invalid("duplicate object key".to_string()));
+                    }
+                    live_keys += 1;
                 }
                 i = end;
             }
@@ -152,16 +198,44 @@ pub(super) fn canonical_checked(text: &str) -> Result<String, CanonError> {
     String::from_utf8(out).map_err(|e| CanonError::Invalid(e.to_string()))
 }
 
-/// The index just past the closing quote of the string that opens at `start`.
-fn string_end(bytes: &[u8], start: usize) -> Option<usize> {
+/// True when the raw bytes inside a JSON string only use canonical short
+/// escapes (`\"`, `\\`, `\b`, `\f`, `\n`, `\r`, `\t`) and contain no raw
+/// control characters (`< 0x20`), so the token is already in canonical form.
+fn is_canonical_escaped_inner(inner: &[u8]) -> bool {
+    let mut i = 0;
+    while i < inner.len() {
+        let b = inner[i];
+        if b < 0x20 {
+            return false;
+        }
+        if b == b'\\' {
+            let Some(&next) = inner.get(i + 1) else {
+                return false;
+            };
+            if !matches!(next, b'"' | b'\\' | b'b' | b'f' | b'n' | b'r' | b't') {
+                return false;
+            }
+            i += 2;
+        } else {
+            i += 1;
+        }
+    }
+    true
+}
+
+/// The index just past the closing quote of the string that opens at `start`,
+/// paired with whether any backslash escape was seen inside it.
+fn string_end(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
     let mut i = start + 1;
+    let mut has_escape = false;
     while i < bytes.len() {
         let off = memchr::memchr2(b'"', b'\\', &bytes[i..])?;
         i += off;
         if bytes[i] == b'\\' {
+            has_escape = true;
             i += 2;
         } else {
-            return Some(i + 1);
+            return Some((i + 1, has_escape));
         }
     }
     None

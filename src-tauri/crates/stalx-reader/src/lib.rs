@@ -448,26 +448,81 @@ pub fn read_file(path: &Path) -> Result<Survey, ReadError> {
     read_file_with(path, &ReadOptions::default())
 }
 
-/// Stream a `.stalx` file into a private copy. A SQLite file shares its
-/// `max_file_bytes` budget with any sibling WAL and rollback journal.
-/// A JSON file is read into memory from the copy to decode it.
+/// Read a `.stalx` file from disk. JSON v2 inputs are sniffed and read
+/// directly from the opened regular file handle without copying to a temp dir.
+/// Legacy SQLite files stage a private copy (sharing `max_file_bytes` with any
+/// sibling WAL and rollback journal) before opening with `rusqlite`.
 pub fn read_file_with(path: &Path, options: &ReadOptions) -> Result<Survey, ReadError> {
     contain_panics(|| {
-        let dir = private_dir(options)?;
-        let copy = dir.path().join("project.stalx");
+        let expires = deadline_instant(options.deadline);
         let resolved = path.canonicalize()?;
         let path = resolved.as_path();
-        let (file, _) = stalagmight_persistence::persistence::open_regular_nofollow(path)?;
-        let written = std::io::copy(
-            &mut file.take(options.max_file_bytes.saturating_add(1)),
-            &mut std::fs::File::create(&copy)?,
-        )?;
-        if written > options.max_file_bytes {
-            return Err(ReadError::TooLarge {
-                max: options.max_file_bytes,
-            });
+        let (mut file, meta) = stalagmight_persistence::persistence::open_regular_nofollow(path)?;
+        let cap = options.max_file_bytes;
+        if meta.len() > cap {
+            return Err(ReadError::TooLarge { max: cap });
         }
-        read_copy(path, &copy, written, options)
+        let limit_plus_one = cap.saturating_add(1);
+        let mut prefix = Vec::new();
+        let mut chunk = Vec::with_capacity(SNIFF_BYTES as usize);
+        let mut padded = false;
+        let first = loop {
+            remaining(expires)?;
+            let left = limit_plus_one.saturating_sub(prefix.len() as u64);
+            if left == 0 {
+                return Err(ReadError::TooLarge { max: cap });
+            }
+            chunk.clear();
+            let to_read = SNIFF_BYTES.min(left);
+            let n = (&mut file).take(to_read).read_to_end(&mut chunk)?;
+            prefix.extend_from_slice(&chunk);
+            if prefix.len() as u64 > cap {
+                return Err(ReadError::TooLarge { max: cap });
+            }
+            if let Some(tok) = first_token(&chunk) {
+                break Some(tok);
+            }
+            if n < to_read as usize {
+                break None;
+            }
+            padded = true;
+        };
+        if !padded && sniff(&prefix) == Format::Legacy {
+            let dir = private_dir(options)?;
+            let copy = dir.path().join("project.stalx");
+            let mut dst = std::fs::File::create(&copy)?;
+            dst.write_all(&prefix)?;
+            let rem = limit_plus_one.saturating_sub(prefix.len() as u64);
+            let rest = std::io::copy(&mut file.take(rem), &mut dst)?;
+            let main_bytes = (prefix.len() as u64).saturating_add(rest);
+            if main_bytes > cap {
+                return Err(ReadError::TooLarge { max: cap });
+            }
+            drop(dst);
+            stalagmight_persistence::persistence::legacy_settle::copy_sidecars(
+                path, &copy, main_bytes, cap,
+            )
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::FileTooLarge => ReadError::TooLarge { max: cap },
+                _ => e.into(),
+            })?;
+            return sqlite::read(&copy, options, expires);
+        }
+        if first == Some(b'{') || (!padded && looks_like_v2_or_bom_stalx(&prefix)) {
+            let extra = (meta.len().min(cap) as usize).saturating_sub(prefix.len());
+            prefix.reserve(extra);
+            let rem = limit_plus_one.saturating_sub(prefix.len() as u64);
+            (&mut file).take(rem).read_to_end(&mut prefix)?;
+            if prefix.len() as u64 > cap {
+                return Err(ReadError::TooLarge { max: cap });
+            }
+            drop(file);
+            return json::read_owned(prefix, options, expires);
+        }
+        Err(ReadError::invalid(
+            InvalidKind::NotSqlite,
+            "not a Stalagmight project",
+        ))
     })
 }
 
@@ -551,52 +606,8 @@ fn private_dir(options: &ReadOptions) -> std::io::Result<tempfile::TempDir> {
     }
 }
 
-/// Scan leading JSON whitespace one buffer at a time in the size-capped copy.
+/// Scan leading JSON whitespace one buffer at a time in the size-capped file.
 const SNIFF_BYTES: u64 = 4096;
-
-/// Read the private copy. The caller keeps the temp dir alive across this call;
-/// every connection to the copy is dropped before it returns.
-fn read_copy(
-    source: &Path,
-    copy: &Path,
-    main_bytes: u64,
-    options: &ReadOptions,
-) -> Result<Survey, ReadError> {
-    // ONE clock for the whole read: each SQLite connection gets only what is left,
-    // and every later phase checks it before starting.
-    let expires = deadline_instant(options.deadline);
-    let mut file = std::fs::File::open(copy)?;
-    let mut head = Vec::new();
-    let mut padded = false;
-    loop {
-        remaining(expires)?;
-        head.clear();
-        let read = (&mut file).take(SNIFF_BYTES).read_to_end(&mut head)?;
-        let first = first_token(&head);
-        if first.is_none() && read == SNIFF_BYTES as usize {
-            padded = true;
-            continue;
-        }
-        if !padded && sniff(&head) == Format::Legacy {
-            let max = options.max_file_bytes;
-            stalagmight_persistence::persistence::legacy_settle::copy_sidecars(
-                source, copy, main_bytes, max,
-            )
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::FileTooLarge => ReadError::TooLarge { max },
-                _ => e.into(),
-            })?;
-            return sqlite::read(copy, options, expires);
-        }
-        if first == Some(b'{') || (!padded && looks_like_v2_or_bom_stalx(&head)) {
-            return json::read(copy, options, expires);
-        }
-        return Err(ReadError::invalid(
-            InvalidKind::NotSqlite,
-            "not a Stalagmight project",
-        ));
-    }
-}
 
 /// Time left before `expires`, or [`InvalidKind::Deadline`] once it has passed.
 /// Checked between phases, so a phase that has started runs to completion: the

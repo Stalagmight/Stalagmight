@@ -473,10 +473,8 @@ pub(crate) struct ReadMeta<'a> {
 /// How many [`StationMerge`]s a project reads to (what the count cap checks).
 pub(crate) fn junction_pair_count(project: &Project) -> usize {
     let topology = project.topology();
-    topology
-        .stations()
-        .iter()
-        .map(|&s| topology.slots_of(s).len().saturating_sub(1))
+    (0..topology.stations().len())
+        .map(|d| topology.slots_of_dense(d).len().saturating_sub(1))
         .sum()
 }
 
@@ -489,18 +487,34 @@ struct Junctions {
 }
 
 impl Junctions {
-    fn of(project: &Project, expires: Instant) -> Result<Self, ReadError> {
-        let topology = project.topology();
+    fn of(
+        topology: &stalagmight_models::survey::Topology,
+        expires: Instant,
+    ) -> Result<Self, ReadError> {
         let mut junctions = Self::default();
-        for (index, &station) in topology.stations().iter().enumerate() {
-            if index.is_multiple_of(1024) {
+        let mut scratch: Vec<StationId> = Vec::new();
+        for (dense, &station) in topology.stations().iter().enumerate() {
+            if dense.is_multiple_of(1024) {
                 remaining(expires)?;
             }
-            let slots = topology.slots_of(station);
-            if slots.len() > 1 {
-                let mut positions: Vec<_> = slots.iter().copied().map(StationId::from).collect();
-                positions.sort_unstable();
-                if let Some((&first, rest)) = positions.split_first() {
+            let slots = topology.slots_of_dense(dense);
+            if slots.len() <= 1 {
+                continue;
+            }
+            if slots.len() == 2 {
+                let a = StationId::from(slots[0]);
+                let b = StationId::from(slots[1]);
+                let (first, second) = if a <= b { (a, b) } else { (b, a) };
+                junctions.first.insert(station, first);
+                junctions.pairs.push(StationMerge {
+                    a: first,
+                    b: second,
+                });
+            } else {
+                scratch.clear();
+                scratch.extend(slots.iter().copied().map(StationId::from));
+                scratch.sort_unstable();
+                if let Some((&first, rest)) = scratch.split_first() {
                     junctions.first.insert(station, first);
                     junctions
                         .pairs
@@ -514,11 +528,10 @@ impl Junctions {
 
     fn position(
         &self,
-        project: &Project,
+        topology: &stalagmight_models::survey::Topology,
         station: ModelStationId,
         via: Option<LineId>,
     ) -> Option<StationId> {
-        let topology = project.topology();
         via.and_then(|line| topology.slot_on(station, line))
             .map(StationId::from)
             .or_else(|| self.first.get(&station).copied())
@@ -534,10 +547,11 @@ impl Survey {
         expires: Instant,
     ) -> Result<Self, ReadError> {
         remaining(expires)?;
-        let junctions = Junctions::of(project, expires)?;
+        let topology = project.topology();
+        let junctions = Junctions::of(topology, expires)?;
         let datum_at = |index: usize| -> Option<StationId> {
             let d = project.datums.get(index)?;
-            junctions.position(project, d.station, d.via)
+            junctions.position(topology, d.station, d.via)
         };
         let mut zero_datums = Vec::with_capacity(project.datums.len());
         for (index, d) in project.datums.iter().enumerate() {
@@ -564,8 +578,8 @@ impl Survey {
             .filter_map(|c| {
                 Some(LoopClosure {
                     id: c.id,
-                    a: junctions.position(project, c.a, c.a_via)?,
-                    b: junctions.position(project, c.b, c.b_via)?,
+                    a: junctions.position(topology, c.a, c.a_via)?,
+                    b: junctions.position(topology, c.b, c.b_via)?,
                     strategy: c.strategy.into(),
                     tie: c.strategy == ModelStrategy::Tie,
                 })
@@ -581,7 +595,7 @@ impl Survey {
             .filter_map(|station| {
                 let text = station.comment.as_ref().filter(|t| !t.is_empty())?;
                 Some(StationComment {
-                    station: junctions.position(project, station.id, None)?,
+                    station: junctions.position(topology, station.id, None)?,
                     text: text.clone(),
                 })
             })
@@ -623,7 +637,6 @@ impl Survey {
             remaining(expires)?;
             let raw = project.raw_positions();
             remaining(expires)?;
-            let topology = project.topology();
             let placements: Vec<Option<StationId>> = project
                 .placement_datums()
                 .into_iter()
@@ -754,7 +767,8 @@ impl Section {
                     if index.is_multiple_of(1024) {
                         remaining(expires)?;
                     }
-                    let derived = meta.derived_uuids.contains(&(line.id, shot.uuid.clone()));
+                    let derived = !meta.derived_uuids.is_empty()
+                        && meta.derived_uuids.contains(&(line.id, shot.uuid.clone()));
                     Ok(Shot::from_model(shot, derived, people))
                 })
                 .collect::<Result<_, ReadError>>()?,
@@ -826,26 +840,45 @@ fn correction_source(
     }
 }
 
-/// The converted people of each model credit, by the credit's allocation: the
-/// shots that share one model credit (a section's legacy fallback) share one
-/// converted list instead of a copy each.
-type PeopleCache = HashMap<usize, (Arc<[Person]>, Arc<[Person]>)>;
+/// Cached converted people and formatted ISO date per distinct model credit,
+/// plus a shared empty `Arc<[Person]>` for uncredited shots.
+struct PeopleCache {
+    empty: Arc<[Person]>,
+    by_credit: HashMap<usize, (Arc<[Person]>, Arc<[Person]>, Option<String>)>,
+}
 
-fn people_of(
+impl PeopleCache {
+    fn new() -> Self {
+        Self {
+            empty: Arc::from([]),
+            by_credit: HashMap::new(),
+        }
+    }
+}
+
+fn credit_parts(
     shot: &stalagmight_models::survey::Shot,
     cache: &mut PeopleCache,
-) -> (Arc<[Person]>, Arc<[Person]>) {
+) -> (Arc<[Person]>, Arc<[Person]>, Option<String>) {
     let convert = |list: &[stalagmight_models::Person]| -> Arc<[Person]> {
-        list.iter().map(Person::from_model).collect()
+        if list.is_empty() {
+            Arc::clone(&cache.empty)
+        } else {
+            list.iter().map(Person::from_model).collect()
+        }
     };
     match &shot.credit {
-        None => (Arc::from([]), Arc::from([])),
+        None => (Arc::clone(&cache.empty), Arc::clone(&cache.empty), None),
         Some(credit) => {
             let key = Arc::as_ptr(credit) as usize;
-            let (surveyors, explorers) = cache
-                .entry(key)
-                .or_insert_with(|| (convert(&credit.surveyors), convert(&credit.explorers)));
-            (Arc::clone(surveyors), Arc::clone(explorers))
+            let (surveyors, explorers, date) = cache.by_credit.entry(key).or_insert_with(|| {
+                (
+                    convert(&credit.surveyors),
+                    convert(&credit.explorers),
+                    credit.date.map(|d| d.format("%Y-%m-%d").to_string()),
+                )
+            });
+            (Arc::clone(surveyors), Arc::clone(explorers), date.clone())
         }
     }
 }
@@ -856,7 +889,7 @@ impl Shot {
         uuid_derived: bool,
         people: &mut PeopleCache,
     ) -> Self {
-        let (surveyors, explorers) = people_of(shot, people);
+        let (surveyors, explorers, date) = credit_parts(shot, people);
         Self {
             uuid: shot.uuid.clone(),
             uuid_derived,
@@ -881,9 +914,7 @@ impl Shot {
             comment: shot.comment.clone(),
             surveyors,
             explorers,
-            date: credit_of(shot)
-                .date
-                .map(|d| d.format("%Y-%m-%d").to_string()),
+            date,
         }
     }
 }

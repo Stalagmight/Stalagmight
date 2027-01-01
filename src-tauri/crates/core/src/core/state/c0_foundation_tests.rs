@@ -478,7 +478,7 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
         let (fingerprint, _) = f.saved_bytes.take().unwrap();
         f.saved_bytes = Some((
             fingerprint,
-            super::open_file::SavedV2::Raw(std::sync::Arc::from(marked.as_slice())),
+            super::open_file::SavedV2::Raw(std::sync::Arc::new(marked.clone())),
         ));
         f.extras.local.speleodb.unpushed_edits = true;
     });
@@ -499,7 +499,7 @@ fn a_display_toggle_rewrites_from_the_kept_bytes_and_reads_the_file_once() {
         let other = stalx_v2::Fingerprint::of(b"other", None);
         f.saved_bytes = Some((
             other,
-            super::open_file::SavedV2::Raw(std::sync::Arc::from(&b"other"[..])),
+            super::open_file::SavedV2::Raw(std::sync::Arc::new(b"other".to_vec())),
         ));
         f.extras.local.speleodb.unpushed_edits = false;
     });

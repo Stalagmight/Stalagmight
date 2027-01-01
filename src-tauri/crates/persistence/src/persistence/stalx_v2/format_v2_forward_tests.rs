@@ -464,7 +464,7 @@ fn history_alone_separates_body_extensions_on_both_local_rewrite_paths() {
     );
     let extras = open(&text).extras;
     assert_eq!(extras.preserved.top_body.len(), 1);
-    let cache = super::CachedV2::parse(text.as_bytes().into()).unwrap();
+    let cache = super::CachedV2::parse(std::sync::Arc::new(text.as_bytes().to_vec())).unwrap();
     for bytes in [
         rewrite_local(text.as_bytes(), &extras).unwrap(),
         super::rewrite_local_keeping_history(text.as_bytes(), &extras).unwrap(),
@@ -487,7 +487,7 @@ fn read_only_rewrites_keep_raw_display_until_writable_migration() {
     let mut extras = open(&text).extras;
     assert!(extras.read_only.is_some());
     extras.local.display.clear();
-    let cache = super::CachedV2::parse(text.as_bytes().into()).unwrap();
+    let cache = super::CachedV2::parse(std::sync::Arc::new(text.as_bytes().to_vec())).unwrap();
     let updated = cache.with_local(&extras, true).unwrap();
     for bytes in [
         rewrite_local(text.as_bytes(), &extras).unwrap(),

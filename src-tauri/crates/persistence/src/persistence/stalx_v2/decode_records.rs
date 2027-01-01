@@ -25,8 +25,12 @@ use super::types::{CountLimits, Limit};
 use super::write::parse_date;
 
 mod credits;
+mod secondary;
 pub(super) use credits::CreditsSeed;
 use credits::{Credit, CreditSeed};
+pub(super) use secondary::{
+    ClosuresSeed, DatumsSeed, IgnoredWarningsSeed, PlacementsSeed, SectionsSeed,
+};
 
 // ---------------------------------------------------------------------------
 // Context

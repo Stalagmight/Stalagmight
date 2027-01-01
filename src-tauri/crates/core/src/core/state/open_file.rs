@@ -110,7 +110,7 @@ pub(crate) enum FileOrigin {
 pub(crate) enum SavedV2 {
     /// Raw canonical bytes as read on open (parsed lazily into [`Self::Indexed`]
     /// on the first local-only rewrite so open pays zero extra work).
-    Raw(Arc<[u8]>),
+    Raw(Arc<Vec<u8>>),
     /// Pre-indexed slices (constructed in O(1) by `encode`, or lazily from
     /// [`Self::Raw`]). Subsequent local rewrites copy zero survey-body bytes.
     Indexed(CachedV2),
@@ -271,7 +271,7 @@ impl FileState {
     pub(crate) fn from_v2(
         extras: Extras,
         fingerprint: Fingerprint,
-        bytes: Option<Arc<[u8]>>,
+        bytes: Option<Arc<Vec<u8>>>,
     ) -> Self {
         let mut extras = extras;
         let saved_history = std::mem::take(&mut extras.history);
@@ -696,7 +696,7 @@ impl AppState {
             Some(saved) => saved
                 .into_indexed()
                 .map_err(|e| LocalSaveError::Encode(e.to_string()))?,
-            None => CachedV2::parse(Arc::from(read_unchanged(&path, &expected)?))
+            None => CachedV2::parse(Arc::new(read_unchanged(&path, &expected)?))
                 .map_err(|e| LocalSaveError::Encode(e.to_string()))?,
         };
         let private = super::project_io::is_under_cache_root(&path);
@@ -963,7 +963,7 @@ impl AppState {
                     file.path = Some(path.to_path_buf());
                     file.saved_bytes = Some((
                         fingerprint.clone(),
-                        SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout)),
+                        SavedV2::Indexed(CachedV2::from_encoded(Arc::new(bytes), layout)),
                     ));
                     file.fingerprint = Some(fingerprint);
                     file.origin = FileOrigin::V2;

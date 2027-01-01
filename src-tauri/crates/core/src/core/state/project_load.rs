@@ -364,7 +364,7 @@ impl AppState {
                     path
                 };
                 project.file_path = Some(path.to_path_buf());
-                let bytes: Arc<[u8]> = Arc::from(bytes);
+                let bytes = Arc::new(bytes);
                 let legacy_display = std::mem::take(&mut decoded.extras.local.display);
                 let mut file =
                     FileState::from_v2(decoded.extras, fingerprint, Some(Arc::clone(&bytes)));

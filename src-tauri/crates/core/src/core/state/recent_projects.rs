@@ -793,7 +793,7 @@ impl AppState {
                             Ok(bytes) => bytes,
                             Err(e) => return rename_local_save_failure(&e),
                         };
-                        match stalx_v2::CachedV2::parse(std::sync::Arc::from(original)) {
+                        match stalx_v2::CachedV2::parse(std::sync::Arc::new(original)) {
                             Ok(cached) => cached,
                             Err(e) => {
                                 return CommandResult::failure(format!(

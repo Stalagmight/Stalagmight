@@ -1,7 +1,6 @@
 //! The JSON (version 2) path: the app's own decoder, with the reader's caps.
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::time::Instant;
 
 use stalagmight_persistence::persistence::stalx_v2::{
@@ -14,19 +13,18 @@ use crate::{
     LoadedCounts, ReadError, ReadOptions, Survey,
 };
 
-/// Read a JSON `.stalx` copy from disk.
-pub(crate) fn read(
-    copy: &Path,
+/// Read a JSON `.stalx` from an owned byte buffer, dropping the raw bytes
+/// immediately after decode so they are not held across upgrade and solver passes.
+pub(crate) fn read_owned(
+    bytes: Vec<u8>,
     options: &ReadOptions,
     expires: Instant,
 ) -> Result<Survey, ReadError> {
     remaining(expires)?;
-    // The copy is already capped at `max_file_bytes`. Drop the raw bytes
-    // immediately after decode so up to `max_file_bytes` (64 MiB) is not held
-    // resident across upgrade and solver passes (M7).
     let decoded = {
-        let bytes = std::fs::read(copy)?;
-        decode_v2(&bytes, options, expires)?
+        let decoded = decode_v2(&bytes, options, expires)?;
+        drop(bytes);
+        decoded
     };
     finish_decoded(decoded, options, expires)
 }
@@ -51,6 +49,7 @@ fn decode_v2(bytes: &[u8], options: &ReadOptions, expires: Instant) -> Result<De
             max_file_bytes: options.max_file_bytes,
             limits: decoder_limits(options.count_limits),
             deadline: Some(expires),
+            skip_non_survey: true,
         },
     )
     .map_err(decode_error)
@@ -131,6 +130,7 @@ pub(crate) fn check_project(
             max_file_bytes: options.max_file_bytes,
             limits: decoder_limits(options.count_limits),
             deadline: Some(expires),
+            skip_non_survey: true,
         },
     )
     .map_err(|error| match error {

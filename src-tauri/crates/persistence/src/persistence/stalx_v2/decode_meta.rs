@@ -11,10 +11,7 @@ use serde::de::{self, DeserializeOwned, DeserializeSeed, Deserializer, SeqAccess
 use serde_json::value::RawValue;
 
 use crate::models::config::ValidationConfig;
-use crate::models::survey::{
-    ClosureEnd, ClosureStrategy, LoopClosure, Placement, ProjectSettings, ZeroDatum,
-};
-use crate::models::{GpsCoordinates, Section};
+use crate::models::survey::ProjectSettings;
 
 use super::canon::canonical_checked;
 use super::decode_records::{AzimuthSeed, Ctx, Loc};
@@ -22,8 +19,7 @@ use super::error::DecodeError;
 use super::scan::{json_error, members, Member, MAX_SMALL_MEMBERS};
 use super::tokens;
 use super::types::{
-    CountLimits, DecodeNote, History, IgnoredWarning, Limit, LocalState, LocalSync, RawJson,
-    SpeleoDbLink,
+    CountLimits, DecodeNote, History, Limit, LocalState, LocalSync, RawJson, SpeleoDbLink,
 };
 use super::write::parse_time;
 use super::{CONVENTIONS, MAX_INTEGER};
@@ -547,167 +543,6 @@ fn collect_raw(text: &str, max: usize) -> Result<Vec<&RawValue>, String> {
 // ---------------------------------------------------------------------------
 // Record lists read one object at a time
 // ---------------------------------------------------------------------------
-
-/// The elements of a record list, counted against `limit` as they arrive.
-pub(super) fn records<'a>(
-    raw: &'a RawValue,
-    member: &'static str,
-    limit: Limit,
-    ctx: &mut Ctx<'_>,
-    whole: &str,
-) -> Result<Vec<&'a RawValue>, DecodeError> {
-    struct Collect<'c, 'l> {
-        ctx: &'c mut Ctx<'l>,
-        limit: Limit,
-    }
-    impl<'de> DeserializeSeed<'de> for Collect<'_, '_> {
-        type Value = Vec<&'de RawValue>;
-        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
-            d.deserialize_seq(self)
-        }
-    }
-    impl<'de> Visitor<'de> for Collect<'_, '_> {
-        type Value = Vec<&'de RawValue>;
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("an array of records")
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut out = Vec::new();
-            while let Some(v) = seq.next_element::<&'de RawValue>()? {
-                self.ctx.count(self.limit, 1)?;
-                out.push(v);
-            }
-            Ok(out)
-        }
-    }
-    ctx.loc = Loc::Member(member);
-    ctx.field = "";
-    run(
-        raw.get(),
-        Collect {
-            ctx: &mut *ctx,
-            limit,
-        },
-    )
-    .map_err(|e| typed(e, ctx, whole, raw.get()))
-}
-
-pub(super) fn read_section(
-    raw: &RawValue,
-    at: String,
-    whole: &str,
-    ctx: &mut Ctx<'_>,
-) -> Result<Section, DecodeError> {
-    let mut f = Fields::of(raw, at, whole)?;
-    let section = Section {
-        id: f.req("id")?,
-        name: f.req("name")?,
-        color: f.req("color")?,
-    };
-    f.unknown_to(ctx);
-    Ok(section)
-}
-
-pub(super) fn read_datum(
-    raw: &RawValue,
-    at: String,
-    whole: &str,
-    ctx: &mut Ctx<'_>,
-) -> Result<ZeroDatum, DecodeError> {
-    let mut f = Fields::of(raw, at, whole)?;
-    let datum = ZeroDatum {
-        station: f.req("station")?,
-        via: f.opt("via")?,
-        gps: GpsCoordinates {
-            latitude: f.req("lat")?,
-            longitude: f.req("lon")?,
-            depth_reference: f.opt("depth")?.unwrap_or(0.0),
-        },
-        accuracy_m: f.opt("accuracy")?,
-        entrance: f.opt("entrance")?,
-        correction: f.opt("correction")?,
-    };
-    f.unknown_to(ctx);
-    Ok(datum)
-}
-
-pub(super) fn read_placement(
-    raw: &RawValue,
-    at: String,
-    whole: &str,
-    ctx: &mut Ctx<'_>,
-) -> Result<Placement, DecodeError> {
-    let mut f = Fields::of(raw, at, whole)?;
-    let placement = Placement {
-        station: f.req("station")?,
-        x: f.req("x")?,
-        y: f.req("y")?,
-    };
-    f.unknown_to(ctx);
-    Ok(placement)
-}
-
-pub(super) fn read_closure(
-    raw: &RawValue,
-    at: String,
-    whole: &str,
-    ctx: &mut Ctx<'_>,
-) -> Result<LoopClosure, DecodeError> {
-    let mut f = Fields::of(raw, at, whole)?;
-    let id = f.big("id")?.ok_or_else(|| DecodeError::Missing {
-        at: f.at().to_string(),
-        field: "id".to_string(),
-    })?;
-    let a = f.req("a")?;
-    let a_via = f.opt("a_via")?;
-    let b = f.req("b")?;
-    let b_via = f.opt("b_via")?;
-    let strategy = match f.opt::<String>("strategy")? {
-        None => ClosureStrategy::Batch,
-        Some(token) => tokens::parse_strategy(&token).unwrap_or_else(|| {
-            let at = f.at().to_string();
-            ctx.unknown(|_| format!("{at} strategy {token:?}"));
-            ClosureStrategy::Batch
-        }),
-    };
-    let archived = match f.opt::<String>("archived")?.as_deref() {
-        None => None,
-        Some("a") => Some(ClosureEnd::A),
-        Some("b") => Some(ClosureEnd::B),
-        Some(token) => {
-            let at = f.at().to_string();
-            ctx.unknown(|_| format!("{at} archived {token:?}"));
-            None
-        }
-    };
-    f.unknown_to(ctx);
-    Ok(LoopClosure {
-        id,
-        a,
-        a_via,
-        b,
-        b_via,
-        strategy,
-        archived,
-    })
-}
-
-pub(super) fn read_ignore(
-    raw: &RawValue,
-    at: String,
-    whole: &str,
-    ctx: &mut Ctx<'_>,
-) -> Result<IgnoredWarning, DecodeError> {
-    let mut f = Fields::of(raw, at, whole)?;
-    let warning = IgnoredWarning {
-        shot: f.req("shot")?,
-        code: f.req("code")?,
-        at: f.req_time("at")?,
-        comment: f.opt("comment")?,
-    };
-    f.unknown_to(ctx);
-    Ok(warning)
-}
 
 pub(super) fn read_imports(
     raw: &RawValue,

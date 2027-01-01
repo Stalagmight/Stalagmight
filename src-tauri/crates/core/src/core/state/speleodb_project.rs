@@ -483,7 +483,7 @@ fn rename_on_disk(
         Some(saved) => saved.into_indexed().map_err(|e| e.to_string())?,
         None => {
             let original = read_unchanged(path, expected).map_err(String::from)?;
-            stalx_v2::CachedV2::parse(std::sync::Arc::from(original)).map_err(|e| e.to_string())?
+            stalx_v2::CachedV2::parse(std::sync::Arc::new(original)).map_err(|e| e.to_string())?
         }
     };
     let private = super::project_io::is_under_cache_root(path);

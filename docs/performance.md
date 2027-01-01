@@ -871,3 +871,21 @@ Run the ignored benchmarks in release with:
 cargo test --manifest-path src-tauri/Cargo.toml --release -p stalagmight-persistence --test p2_perf_bench -- --ignored --nocapture
 cargo test --manifest-path src-tauri/Cargo.toml --release -p stalagmight-core --lib display_persist_tests::p2_appstate_bench -- --ignored --nocapture
 ```
+
+## SpeleoDB HTTP Transport
+
+**Files:** `src-tauri/Cargo.toml`, `src-tauri/crates/speleodb/src/speleodb/client.rs`
+
+- **Compressed downloads:** `reqwest` enables the `"gzip"` feature so
+  SpeleoDB API replies and `.stalx` v2 JSON downloads automatically advertise
+  `Accept-Encoding: gzip` and transparently decompress responses. Canonical
+  line-oriented `.stalx` v2 JSON typically compresses 5x-10x with gzip, cutting
+  download transfer time proportionally while enforcing `native_limit` on the
+  decompressed byte stream.
+- **Upload limitation & proposed server gzip contract:** The pinned
+  `speleodb-api` 0.9.0 SDK sends uploads as an uncompressed multipart form
+  part (`project.stalx`, `application/json`), so pushes remain bounded to
+  5 MiB uncompressed (`PUSH_BYTE_CAP`). Lifting that bandwidth overhead
+  requires a server-side contract accepting `Content-Encoding: gzip` (or a
+  gzipped multipart file part with a strict decompressed byte cap enforced
+  before parsing/committing the canonical `.stalx` JSON into Git).

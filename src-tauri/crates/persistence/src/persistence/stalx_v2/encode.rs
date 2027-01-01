@@ -9,15 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
-
 use crate::models::survey::{Line, Project, Shot, Station, Violation};
 use crate::models::{AzimuthReference, Person, SurveyCredit};
 
 use super::error::EncodeError;
 use super::summary::Summary;
 use super::tokens;
-use super::types::{Extras, History, IgnoredWarning, LocalState, Mode, PushOptions, RawJson};
+use super::types::{Extras, IgnoredWarning, LocalState, Mode, PushOptions, RawJson};
 use super::write::{
     boolean, date, float, integer, quoted as string, signed, small, time, Obj, Output,
 };
@@ -25,7 +23,12 @@ use super::{
     DecodeOptions, Limit, CONVENTIONS, DEFAULT_GENERATOR, KNOWN_FEATURES, MAX_V2_FILE_BYTES,
     PREFIX, SOLVER, VERSION,
 };
-use crate::models::UndoMode;
+
+mod history;
+#[cfg(test)]
+pub(super) use history::inherited_prefix;
+use history::{fit_newest, fit_undo_with_ignores, history_for, PushFitBounds};
+pub(super) use history::{parse_top_level_time, write_history};
 
 fn encode_poll(options: &DecodeOptions) -> impl Fn() -> Result<(), EncodeError> + '_ {
     let poll = options.record_poll();
@@ -302,6 +305,7 @@ pub struct EncodedLayout {
     pub(super) body: Range<usize>,
     pub(super) has_ignores: bool,
     pub(super) history: Option<Range<usize>>,
+    pub(super) digest_members: Vec<(Cow<'static, str>, Range<usize>)>,
 }
 
 /// Encode `project` and `extras` as a version 2 file in `mode`.
@@ -309,12 +313,12 @@ pub fn encode(project: &Project, extras: &Extras, mode: Mode) -> Result<Vec<u8>,
     encode_with_report(project, extras, mode).map(|(bytes, _)| bytes)
 }
 
-/// [`encode`], also reporting what was left out.
-pub fn encode_with_report(
+/// [`encode`], also returning the report and byte-span [`EncodedLayout`].
+pub fn encode_with_layout(
     project: &Project,
     extras: &Extras,
     mode: Mode,
-) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
+) -> Result<(Vec<u8>, EncodeReport, EncodedLayout), EncodeError> {
     if let Some(reason) = &extras.read_only {
         return Err(EncodeError::ReadOnly(reason.clone()));
     }
@@ -333,7 +337,16 @@ pub fn encode_with_report(
             }
             _ => EncodeError::Invalid { violations },
         })?;
-    encode_validated_with_report(validated, extras, mode)
+    encode_validated_with_layout(validated, extras, mode)
+}
+
+/// [`encode`], also reporting what was left out.
+pub fn encode_with_report(
+    project: &Project,
+    extras: &Extras,
+    mode: Mode,
+) -> Result<(Vec<u8>, EncodeReport), EncodeError> {
+    encode_with_layout(project, extras, mode).map(|(bytes, report, _)| (bytes, report))
 }
 
 /// Encode an already-validated project without running [`Project::validate`] a
@@ -480,10 +493,19 @@ fn write_validated(
     } else {
         Output::counting(cap)
     };
-    let (summary_value, project_value) = write_head(&mut out, project, extras, link, options)?;
+    let mut digest_members: Vec<(Cow<'static, str>, Range<usize>)> = Vec::with_capacity(16);
+    let (summary_value, project_value) = write_head(
+        &mut out,
+        project,
+        extras,
+        link,
+        options,
+        &mut digest_members,
+    )?;
     let header_end = out.len();
     if let Some(link) = link {
-        write_speleodb(&mut out, link, &extras.preserved.speleodb)?;
+        let span = write_speleodb(&mut out, link, &extras.preserved.speleodb)?;
+        digest_members.push((Cow::Borrowed("speleodb"), span));
     }
     let legacy_display = match mode {
         Mode::Normal => {
@@ -495,48 +517,81 @@ fn write_validated(
         Mode::ForPush(_) | Mode::DetachedCopy => None,
     };
     let body_start = out.len();
-    write_preserved(&mut out, &extras.preserved.top_header)?;
+    write_preserved(&mut out, &extras.preserved.top_header, &mut digest_members)?;
     let records_start = out.len();
-    let tail_start = write_body_records(&mut out, project, options)?;
+    let tail_start = write_body_records(&mut out, project, options, &mut digest_members)?;
     options.in_time().map_err(EncodeError::Original)?;
-    let write_tail = |out: &mut Output<'_>, history: &[&[RawJson]]| {
-        write_body_tail(out, records_start, project, extras, options, history)
-    };
-    let tail = write_tail(&mut out, &[undo, redo]).and_then(|dropped| {
-        out.check_additional(END.len())?;
-        Ok(dropped)
-    });
+    let members_at_tail = digest_members.len();
     let undo = match mode {
+        Mode::ForPush(_) if !extras.ignored_warnings.is_empty() && !undo.is_empty() => {
+            let kept = fit_undo_with_ignores(
+                project,
+                extras,
+                undo,
+                PushFitBounds {
+                    records_start,
+                    tail_start,
+                    cap,
+                    end_len: END.len(),
+                },
+                options,
+            )?;
+            report.history.size_cut = undo.len() - kept.len();
+            report.ignores_dropped = write_body_tail(
+                &mut out,
+                records_start,
+                project,
+                extras,
+                options,
+                &[kept, &[]],
+                &mut digest_members,
+            )?;
+            out.check_additional(END.len())?;
+            kept
+        }
         Mode::ForPush(_) => {
-            let retry = !extras.ignored_warnings.is_empty() && !undo.is_empty();
-            if retry && matches!(tail, Err(EncodeError::TooLarge { .. })) {
-                // Dead ignores kept alive only by undo entries that would be
-                // trimmed must not cause a spurious `TooLarge` refusal.
+            report.ignores_dropped = write_body_tail(
+                &mut out,
+                records_start,
+                project,
+                extras,
+                options,
+                &[undo, redo],
+                &mut digest_members,
+            )?;
+            out.check_additional(END.len())?;
+            let base = out.len() + END.len();
+            let kept = fit_newest(undo, cap - base);
+            report.history.size_cut = undo.len() - kept.len();
+            if report.history.size_cut > 0
+                && (!project.imported_file_hashes.is_sorted()
+                    || !project.imported_line_hashes.is_sorted())
+            {
                 out.truncate(tail_start);
-                report.ignores_dropped = write_tail(&mut out, &[&[], &[]])?;
-                report.history.size_cut = undo.len();
-                &[]
-            } else {
-                report.ignores_dropped = tail?;
-                let base = out.len() + END.len();
-                let kept = fit_newest(undo, cap - base);
-                report.history.size_cut = undo.len() - kept.len();
-                // COR-1 / SIZE-09 / SDB-SYN-5: if byte-cap trimming dropped undo
-                // entries, re-filter `ignored_warnings` against the kept undo slice
-                // so dead ignores never leak into the pushed file or break fixpoint.
-                if report.history.size_cut > 0
-                    && (!extras.ignored_warnings.is_empty()
-                        || !project.imported_file_hashes.is_sorted()
-                        || !project.imported_line_hashes.is_sorted())
-                {
-                    out.truncate(tail_start);
-                    report.ignores_dropped = write_tail(&mut out, &[kept, &[]])?;
-                }
-                kept
+                digest_members.truncate(members_at_tail);
+                report.ignores_dropped = write_body_tail(
+                    &mut out,
+                    records_start,
+                    project,
+                    extras,
+                    options,
+                    &[kept, &[]],
+                    &mut digest_members,
+                )?;
             }
+            kept
         }
         Mode::Normal | Mode::DetachedCopy => {
-            report.ignores_dropped = tail?;
+            report.ignores_dropped = write_body_tail(
+                &mut out,
+                records_start,
+                project,
+                extras,
+                options,
+                &[undo, redo],
+                &mut digest_members,
+            )?;
+            out.check_additional(END.len())?;
             undo
         }
     };
@@ -559,6 +614,7 @@ fn write_validated(
         body: body_start..body_end,
         has_ignores: extras.ignored_warnings.len() > report.ignores_dropped,
         history: (history_end > history_start).then_some(history_start..history_end),
+        digest_members,
     };
     Ok((report, layout))
 }
@@ -572,7 +628,8 @@ pub fn encode_validated_with_report(
     encode_validated_with_layout(validated, extras, mode).map(|(bytes, report, _)| (bytes, report))
 }
 
-/// Estimate total encoded bytes to allocate once without reallocations (OPT-04).
+/// Estimate total encoded bytes safely with saturating arithmetic so the
+/// output buffer can be pre-sized once without OOM on extreme counts.
 fn estimate_total(
     project: &Project,
     extras: &Extras,
@@ -580,23 +637,33 @@ fn estimate_total(
     redo: &[RawJson],
     mode: Mode,
 ) -> usize {
-    let shots: usize = project.lines().iter().map(|l| l.shots.len()).sum();
+    let shots: usize = project
+        .lines()
+        .iter()
+        .fold(0usize, |acc, l| acc.saturating_add(l.shots.len()));
     let hist_bytes: usize = undo
         .iter()
         .chain(redo.iter())
-        .map(|e| e.as_str().len() + 2)
-        .sum();
+        .fold(0usize, |acc, e| acc.saturating_add(e.as_str().len() + 2));
     let hist_est = match mode {
         Mode::ForPush(PushOptions { byte_cap, .. }) => hist_bytes.min(byte_cap),
         Mode::Normal | Mode::DetachedCopy => hist_bytes,
     };
-    4096 + project.lines().len() * 128
-        + project.stations.len() * 24
-        + shots * 140
-        + project.datums.len() * 96
-        + project.closures.len() * 72
-        + extras.ignored_warnings.len() * 96
-        + hist_est
+    let import_hashes = project
+        .imported_file_hashes
+        .len()
+        .saturating_add(project.imported_line_hashes.len());
+    4096usize
+        .saturating_add(project.sections.len().saturating_mul(64))
+        .saturating_add(project.lines().len().saturating_mul(128))
+        .saturating_add(project.stations.len().saturating_mul(24))
+        .saturating_add(shots.saturating_mul(144))
+        .saturating_add(project.datums.len().saturating_mul(96))
+        .saturating_add(project.placements.len().saturating_mul(48))
+        .saturating_add(project.closures.len().saturating_mul(72))
+        .saturating_add(extras.ignored_warnings.len().saturating_mul(96))
+        .saturating_add(import_hashes.saturating_mul(70))
+        .saturating_add(hist_est)
 }
 
 // ---------------------------------------------------------------------------
@@ -609,22 +676,27 @@ fn write_head(
     extras: &Extras,
     link: Option<&super::SpeleoDbLink>,
     options: &DecodeOptions,
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
 ) -> Result<(Range<usize>, Range<usize>), EncodeError> {
     out.extend_from_slice(PREFIX.as_bytes())?;
     small(out, VERSION)?;
     out.extend_from_slice(b",\"solver\":")?;
     small(out, SOLVER)?;
     out.extend_from_slice(b",\"requires\":")?;
+    let requires_start = out.len();
     strings(out, checked_requires(extras, link, options)?)?;
+    spans.push((Cow::Borrowed("requires"), requires_start..out.len()));
     out.extend_from_slice(b",\n")?;
 
     string(out, "conventions")?;
     out.push(b':')?;
+    let conv_start = out.len();
     let mut o = Obj::open(out)?;
     for (key, value) in CONVENTIONS {
         string(o.key(key)?, value)?;
     }
     o.close()?;
+    spans.push((Cow::Borrowed("conventions"), conv_start..out.len()));
     out.extend_from_slice(b",\n")?;
 
     string(out, "generator")?;
@@ -658,9 +730,11 @@ fn write_head(
     o.preserved(&extras.preserved.project)?;
     o.close()?;
     let project_end = out.len();
+    spans.push((Cow::Borrowed("project"), project_start..project_end));
     out.extend_from_slice(b",\n")?;
 
-    write_settings(out, project, extras)?;
+    let settings_span = write_settings(out, project, extras)?;
+    spans.push((Cow::Borrowed("settings"), settings_span));
 
     string(out, "counters")?;
     out.push(b':')?;
@@ -686,10 +760,11 @@ fn write_settings(
     out: &mut Output<'_>,
     project: &Project,
     extras: &Extras,
-) -> Result<(), EncodeError> {
+) -> Result<Range<usize>, EncodeError> {
     let settings = &project.settings;
     string(out, "settings")?;
     out.push(b':')?;
+    let val_start = out.len();
     let mut o = Obj::open(out)?;
     {
         let v = &settings.validation;
@@ -730,17 +805,19 @@ fn write_settings(
     }
     o.preserved(&extras.preserved.settings)?;
     o.close()?;
+    let val_end = out.len();
     out.extend_from_slice(b",\n")?;
-    Ok(())
+    Ok(val_start..val_end)
 }
 
 pub(super) fn write_speleodb(
     out: &mut Output<'_>,
     link: &super::SpeleoDbLink,
     preserved: &[(String, RawJson)],
-) -> Result<(), EncodeError> {
+) -> Result<Range<usize>, EncodeError> {
     string(out, "speleodb")?;
     out.push(b':')?;
+    let val_start = out.len();
     let mut o = Obj::open(out)?;
     string(o.key("endpoint")?, &link.endpoint)?;
     string(o.key("project")?, &link.project_id)?;
@@ -752,8 +829,9 @@ pub(super) fn write_speleodb(
     }
     o.preserved(preserved)?;
     o.close()?;
+    let val_end = out.len();
     out.extend_from_slice(b",\n")?;
-    Ok(())
+    Ok(val_start..val_end)
 }
 
 pub(super) enum Display<'a> {
@@ -841,8 +919,9 @@ fn write_body_records(
     out: &mut Output<'_>,
     project: &Project,
     options: &DecodeOptions,
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
 ) -> Result<usize, EncodeError> {
-    records(
+    if let Some(r) = records(
         out,
         options,
         "sections",
@@ -855,16 +934,20 @@ fn write_body_records(
             o.close()?;
             Ok(())
         },
-    )?;
-    records(
+    )? {
+        spans.push((Cow::Borrowed("sections"), r));
+    }
+    if let Some(r) = records(
         out,
         options,
         "stations",
         project.stations.values(),
         |out, station| write_station(out, station, options),
-    )?;
-    write_lines(out, project, options)?;
-    records(out, options, "datums", &project.datums, |out, datum| {
+    )? {
+        spans.push((Cow::Borrowed("stations"), r));
+    }
+    write_lines(out, project, options, spans)?;
+    if let Some(r) = records(out, options, "datums", &project.datums, |out, datum| {
         let at = |what: &str| format!("datum at station {} {what}", datum.station);
         let mut o = Obj::open(out)?;
         small(o.key("station")?, u64::from(datum.station))?;
@@ -890,8 +973,10 @@ fn write_body_records(
         }
         o.close()?;
         Ok(())
-    })?;
-    records(
+    })? {
+        spans.push((Cow::Borrowed("datums"), r));
+    }
+    if let Some(r) = records(
         out,
         options,
         "placements",
@@ -905,8 +990,10 @@ fn write_body_records(
             o.close()?;
             Ok(())
         },
-    )?;
-    records(
+    )? {
+        spans.push((Cow::Borrowed("placements"), r));
+    }
+    if let Some(r) = records(
         out,
         options,
         "closures",
@@ -931,7 +1018,9 @@ fn write_body_records(
             o.close()?;
             Ok(())
         },
-    )?;
+    )? {
+        spans.push((Cow::Borrowed("closures"), r));
+    }
     Ok(out.len())
 }
 
@@ -955,6 +1044,49 @@ fn history_touches_imports(history: &[&[RawJson]]) -> bool {
     })
 }
 
+fn write_imports(
+    out: &mut Output<'_>,
+    project: &Project,
+    options: &DecodeOptions,
+    preserve_order: bool,
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
+) -> Result<(), EncodeError> {
+    if project.imported_file_hashes.is_empty() && project.imported_line_hashes.is_empty() {
+        return Ok(());
+    }
+    string(out, "imports")?;
+    out.push(b':')?;
+    let val_start = out.len();
+    let mut o = Obj::open(out)?;
+    for (key, hashes) in [
+        ("files", &project.imported_file_hashes),
+        ("lines", &project.imported_line_hashes),
+    ] {
+        if hashes.is_empty() {
+            continue;
+        }
+        let mut sorted: Vec<_> = hashes.iter().collect();
+        if !preserve_order {
+            sorted.sort_unstable();
+        }
+        let b = o.key(key)?;
+        b.extend_from_slice(b"[\n")?;
+        let poll = encode_poll(options);
+        for (i, hash) in sorted.into_iter().enumerate() {
+            poll()?;
+            if i > 0 {
+                b.extend_from_slice(b",\n")?;
+            }
+            string(b, hash)?;
+        }
+        b.extend_from_slice(b"\n]")?;
+    }
+    o.close()?;
+    spans.push((Cow::Borrowed("imports"), val_start..out.len()));
+    out.extend_from_slice(b",\n")?;
+    Ok(())
+}
+
 /// Write `ignored_warnings`, `imports`, and preserved unknown top-level
 /// members. Returns how many ignores were left out.
 fn write_body_tail(
@@ -964,76 +1096,61 @@ fn write_body_tail(
     extras: &Extras,
     options: &DecodeOptions,
     history: &[&[RawJson]],
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
 ) -> Result<usize, EncodeError> {
     let (ignores, dropped) = canonical_ignores(project, &extras.ignored_warnings, history);
-    write_ignores(out, &ignores, options)?;
-    if !project.imported_file_hashes.is_empty() || !project.imported_line_hashes.is_empty() {
-        let preserve_order = (!project.imported_file_hashes.is_sorted()
-            || !project.imported_line_hashes.is_sorted())
-            && history_touches_imports(history);
-        string(out, "imports")?;
-        out.push(b':')?;
-        let mut o = Obj::open(out)?;
-        for (key, hashes) in [
-            ("files", &project.imported_file_hashes),
-            ("lines", &project.imported_line_hashes),
-        ] {
-            if hashes.is_empty() {
-                continue;
-            }
-            let mut sorted: Vec<_> = hashes.iter().collect();
-            if !preserve_order {
-                sorted.sort_unstable();
-            }
-            let b = o.key(key)?;
-            b.extend_from_slice(b"[\n")?;
-            let poll = encode_poll(options);
-            for (i, hash) in sorted.into_iter().enumerate() {
-                poll()?;
-                if i > 0 {
-                    b.extend_from_slice(b",\n")?;
-                }
-                string(b, hash)?;
-            }
-            b.extend_from_slice(b"\n]")?;
-        }
-        o.close()?;
-        out.extend_from_slice(b",\n")?;
+    if let Some(r) = write_ignores(out, &ignores, options)? {
+        spans.push((Cow::Borrowed("ignored_warnings"), r));
     }
+    let preserve_order = (!project.imported_file_hashes.is_sorted()
+        || !project.imported_line_hashes.is_sorted())
+        && history_touches_imports(history);
+    write_imports(out, project, options, preserve_order, spans)?;
     // A known body member separates these extensions from header extensions.
     if out.len() == records_start && !extras.preserved.top_body.is_empty() {
+        let val_start = out.len() + "\"stations\":".len();
         out.extend_from_slice(super::local::EMPTY_STATIONS)?;
+        spans.push((Cow::Borrowed("stations"), val_start..(out.len() - 2)));
     }
-    write_preserved(out, &extras.preserved.top_body)?;
+    write_preserved(out, &extras.preserved.top_body, spans)?;
     Ok(dropped)
 }
 
-fn write_preserved(out: &mut Output<'_>, members: &[(String, RawJson)]) -> Result<(), EncodeError> {
+fn write_preserved(
+    out: &mut Output<'_>,
+    members: &[(String, RawJson)],
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
+) -> Result<(), EncodeError> {
     for (key, value) in members {
         string(out, key)?;
         out.push(b':')?;
+        let val_start = out.len();
         out.extend_from_slice(value.as_str().as_bytes())?;
+        spans.push((Cow::Owned(key.clone()), val_start..out.len()));
         out.extend_from_slice(b",\n")?;
     }
     Ok(())
+}
+
+fn write_ignore_row(out: &mut Output<'_>, warning: &IgnoredWarning) -> Result<(), EncodeError> {
+    let mut o = Obj::open(out)?;
+    string(o.key("shot")?, &warning.shot)?;
+    string(o.key("code")?, &warning.code)?;
+    time(o.key("at")?, warning.at)?;
+    if let Some(comment) = &warning.comment {
+        string(o.key("comment")?, comment)?;
+    }
+    o.close()
 }
 
 pub(super) fn write_ignores(
     out: &mut Output<'_>,
     ignores: &[&IgnoredWarning],
     options: &DecodeOptions,
-) -> Result<(), EncodeError> {
+) -> Result<Option<Range<usize>>, EncodeError> {
     check_count(Limit::IgnoredWarnings, ignores.len(), options)?;
     records(out, options, "ignored_warnings", ignores, |out, warning| {
-        let mut o = Obj::open(out)?;
-        string(o.key("shot")?, &warning.shot)?;
-        string(o.key("code")?, &warning.code)?;
-        time(o.key("at")?, warning.at)?;
-        if let Some(comment) = &warning.comment {
-            string(o.key("comment")?, comment)?;
-        }
-        o.close()?;
-        Ok(())
+        write_ignore_row(out, warning)
     })
 }
 
@@ -1052,20 +1169,22 @@ pub(super) fn canonical_ignores<'a>(
     (kept, dropped)
 }
 
-/// `"key":[\n rec,\n rec\n],\n`, omitted when empty.
+/// `"key":[\n rec,\n rec\n],\n`, omitted when empty; returns value range `[...]`.
 fn records<T>(
     out: &mut Output<'_>,
     options: &DecodeOptions,
     key: &str,
     items: impl IntoIterator<Item = T>,
     mut write: impl FnMut(&mut Output<'_>, T) -> Result<(), EncodeError>,
-) -> Result<(), EncodeError> {
+) -> Result<Option<Range<usize>>, EncodeError> {
     let mut iter = items.into_iter().peekable();
     if iter.peek().is_none() {
-        return Ok(());
+        return Ok(None);
     }
     string(out, key)?;
-    out.extend_from_slice(b":[\n")?;
+    out.push(b':')?;
+    let val_start = out.len();
+    out.extend_from_slice(b"[\n")?;
     let poll = encode_poll(options);
     for (i, item) in iter.enumerate() {
         poll()?;
@@ -1074,8 +1193,10 @@ fn records<T>(
         }
         write(out, item)?;
     }
-    out.extend_from_slice(b"\n],\n")?;
-    Ok(())
+    out.extend_from_slice(b"\n]")?;
+    let val_end = out.len();
+    out.extend_from_slice(b",\n")?;
+    Ok(Some(val_start..val_end))
 }
 
 /// Charge existing survey records before any repair can multiply a name.
@@ -1085,7 +1206,7 @@ pub(super) fn survey_budget(
     options: &DecodeOptions,
 ) -> Result<Output<'static>, EncodeError> {
     let mut out = Output::counting(options.max_file_bytes.min(MAX_V2_FILE_BYTES) as usize);
-    write_body_records(&mut out, project, options)?;
+    write_body_records(&mut out, project, options, &mut Vec::new())?;
     Ok(out)
 }
 
@@ -1162,13 +1283,16 @@ fn write_lines(
     out: &mut Output<'_>,
     project: &Project,
     options: &DecodeOptions,
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
 ) -> Result<(), EncodeError> {
     if project.lines().is_empty() {
         return Ok(());
     }
-    let credits = write_credits(out, project, options)?;
+    let credits = write_credits(out, project, options, spans)?;
     string(out, "lines")?;
-    out.extend_from_slice(b":[\n")?;
+    out.push(b':')?;
+    let val_start = out.len();
+    out.extend_from_slice(b"[\n")?;
     let poll = encode_poll(options);
     for (i, line) in project.lines().iter().enumerate() {
         poll()?;
@@ -1184,7 +1308,9 @@ fn write_lines(
             write_shot(out, line, index, shot, credit, shared)?;
         }
     }
-    out.extend_from_slice(b"\n],\n")?;
+    out.extend_from_slice(b"\n]")?;
+    spans.push((Cow::Borrowed("lines"), val_start..out.len()));
+    out.extend_from_slice(b",\n")?;
     Ok(())
 }
 
@@ -1358,6 +1484,7 @@ fn write_credits(
     out: &mut Output<'_>,
     project: &Project,
     options: &DecodeOptions,
+    spans: &mut Vec<(Cow<'static, str>, Range<usize>)>,
 ) -> Result<CreditIndex, EncodeError> {
     let mut index = CreditIndex::default();
     let mut values = HashMap::new();
@@ -1378,9 +1505,11 @@ fn write_credits(
         }
     }
     check_count(Limit::CreditPeople, ordered.len(), options)?;
-    records(out, options, "credits", ordered, |out, credit| {
+    if let Some(r) = records(out, options, "credits", ordered, |out, credit| {
         write_credit(out, credit, options)
-    })?;
+    })? {
+        spans.push((Cow::Borrowed("credits"), r));
+    }
     Ok(index)
 }
 
@@ -1457,220 +1586,5 @@ fn strings<'a>(
         string(out, item)?;
     }
     out.push(b']')?;
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// History
-// ---------------------------------------------------------------------------
-
-/// The undo and redo entries `mode` writes (before a push's byte cut).
-fn history_for<'a>(
-    mode: Mode,
-    extras: &'a Extras,
-    cut: &mut HistoryCut,
-) -> (&'a [RawJson], &'a [RawJson]) {
-    let History { undo, redo } = &extras.history;
-    let sync = &extras.local.speleodb;
-    let prefix = |watermark| match watermark {
-        Some(at) => inherited_prefix(undo, at).ok(),
-        None => sync.unwound_from.is_none().then_some(0),
-    };
-    match mode {
-        Mode::Normal => (undo, redo),
-        Mode::ForPush(options) => {
-            cut.redo_dropped = redo.len();
-            // The stored link state backs the options up: the watermark the
-            // file holds, and a link whose undo mode is Disabled.
-            let watermark = options.watermark.or(sync.inherited_through);
-            let allowed = extras
-                .speleodb
-                .as_ref()
-                .and_then(|l| l.undo_mode)
-                .is_none_or(UndoMode::pushes_history);
-            // An ambiguous boundary cannot safely identify any local entries.
-            let Some(inherited) = prefix(watermark).filter(|_| options.keep_undo && allowed) else {
-                cut.undo_dropped = !undo.is_empty();
-                cut.ambiguous_inheritance = cut.undo_dropped && options.keep_undo && allowed;
-                return (&[], &[]);
-            };
-            cut.inherited_cut = inherited;
-            (&undo[inherited..], &[])
-        }
-        Mode::DetachedCopy => {
-            if let Some(n) = prefix(sync.inherited_through) {
-                cut.inherited_cut = n;
-                // PRIV-01 / H1: `redo` is a LIFO stack where `redo.last()` is
-                // the next redo step applied to the current state. Keep only a
-                // contiguous suffix anchored at `redo.last()` so an inherited
-                // prerequisite step is never dropped while keeping steps built
-                // on top of it.
-                let kept_redo = match sync.inherited_through {
-                    Some(watermark) => {
-                        let keep = redo
-                            .iter()
-                            .rev()
-                            .take_while(|entry| entry_after_watermark(entry, watermark))
-                            .count();
-                        cut.redo_dropped = redo.len() - keep;
-                        &redo[redo.len() - keep..]
-                    }
-                    None => redo.as_slice(),
-                };
-                (&undo[n..], kept_redo)
-            } else {
-                // An ambiguous extent: the copy keeps no undo or redo (fail closed, PRIV-01).
-                cut.undo_dropped = !undo.is_empty();
-                cut.redo_dropped = redo.len();
-                (&[], &[])
-            }
-        }
-    }
-}
-
-impl History {
-    /// Include entries stamped on a collaborator's fast clock in the inherited range.
-    pub fn newest_undo_time(&self) -> Option<DateTime<Utc>> {
-        self.undo
-            .iter()
-            .filter_map(|entry| {
-                extract_top_level_time(entry.as_str())
-                    .and_then(|text| super::write::parse_time(&text))
-            })
-            .max()
-    }
-}
-
-/// True when `entry` carries a valid `"t"` timestamp strictly after `watermark`.
-fn entry_after_watermark(entry: &RawJson, watermark: DateTime<Utc>) -> bool {
-    extract_top_level_time(entry.as_str())
-        .and_then(|text| super::write::parse_time(&text))
-        .is_some_and(|at| at > watermark)
-}
-
-/// Streaming top-level `"t"` string extraction from a history entry without
-/// allocating its `ops` payload: handles both `{"v":2,"t":"..."}` and
-/// `{"t":"..."}` while failing closed (`None`) on duplicate `"t"` keys or
-/// non-string `"t"` values.
-fn extract_top_level_time(text: &str) -> Option<String> {
-    use serde::de::{self, Deserializer as _, IgnoredAny, MapAccess, Visitor};
-    use std::fmt;
-
-    struct TimeOnly;
-    impl<'de> Visitor<'de> for TimeOnly {
-        type Value = Option<String>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a history entry object")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-            let mut found: Option<String> = None;
-            let mut seen_t = false;
-            while let Some(key) = map.next_key::<Cow<'de, str>>()? {
-                if key == "t" {
-                    if seen_t {
-                        return Err(de::Error::duplicate_field("t"));
-                    }
-                    seen_t = true;
-                    found = map.next_value::<Option<String>>()?;
-                } else {
-                    let _: IgnoredAny = map.next_value()?;
-                }
-            }
-            Ok(found)
-        }
-    }
-
-    let mut de = serde_json::Deserializer::from_str(text);
-    let value = de.deserialize_map(TimeOnly).ok()?;
-    de.end().ok()?;
-    value
-}
-
-/// How many of the oldest undo entries are inherited: at or before
-/// `watermark`, or untimed before the first timed one. Refuses an untimed
-/// entry after a timed one and times out of order (today's SQLite rule).
-pub(super) fn inherited_prefix(
-    undo: &[RawJson],
-    watermark: DateTime<Utc>,
-) -> Result<usize, String> {
-    let mut previous: Option<DateTime<Utc>> = None;
-    let mut inherited = 0;
-    for (index, entry) in undo.iter().enumerate() {
-        let stamp = extract_top_level_time(entry.as_str());
-        let is_inherited = match stamp {
-            None if previous.is_some() => {
-                return Err(format!(
-                    "undo entry {index} has no time after a timed entry"
-                ))
-            }
-            None => true,
-            Some(text) => {
-                let Some(at) = super::write::parse_time(&text) else {
-                    return Err(format!("undo entry {index} has a malformed time {text:?}"));
-                };
-                if previous.is_some_and(|p| at < p) {
-                    return Err(format!(
-                        "undo entry {index} is older than the one before it"
-                    ));
-                }
-                previous = Some(at);
-                at <= watermark
-            }
-        };
-        if is_inherited {
-            if inherited != index {
-                return Err("inherited undo entries are not the oldest ones".to_string());
-            }
-            inherited += 1;
-        }
-    }
-    Ok(inherited)
-}
-
-/// The newest entries whose `history` member fits `room` bytes.
-fn fit_newest(undo: &[RawJson], room: usize) -> &[RawJson] {
-    const FIXED: usize = "\"history\":{\"undo\":[\n".len() + "\n]},\n".len();
-    let mut used = FIXED;
-    let mut start = undo.len();
-    for (i, entry) in undo.iter().enumerate().rev() {
-        let cost = entry.as_str().len() + if start == undo.len() { 0 } else { 2 };
-        if used + cost > room {
-            break;
-        }
-        used += cost;
-        start = i;
-    }
-    &undo[start..]
-}
-
-pub(super) fn write_history(
-    out: &mut Output<'_>,
-    undo: &[RawJson],
-    redo: &[RawJson],
-) -> Result<(), EncodeError> {
-    if undo.is_empty() && redo.is_empty() {
-        return Ok(());
-    }
-    string(out, "history")?;
-    out.push(b':')?;
-    let mut o = Obj::open(out)?;
-    for (key, entries) in [("undo", undo), ("redo", redo)] {
-        if entries.is_empty() {
-            continue;
-        }
-        let b = o.key(key)?;
-        b.extend_from_slice(b"[\n")?;
-        for (i, entry) in entries.iter().enumerate() {
-            if i > 0 {
-                b.extend_from_slice(b",\n")?;
-            }
-            b.extend_from_slice(entry.as_str().as_bytes())?;
-        }
-        b.extend_from_slice(b"\n]")?;
-    }
-    o.close()?;
-    out.extend_from_slice(b",\n")?;
     Ok(())
 }

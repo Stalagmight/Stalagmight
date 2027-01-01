@@ -44,12 +44,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use super::open_file::FileState;
 use super::AppState;
-use crate::persistence::stalx_v2::{self, Extras, Format, Header, LocalSync, MAX_V2_FILE_BYTES};
+use crate::persistence::stalx_v2::{
+    self, CachedV2, EncodedLayout, Extras, Format, Header, LocalSync, MAX_V2_FILE_BYTES,
+};
 use crate::speleodb::SpeleoDbError;
 
 /// Whether `sync`'s digest still speaks for the copy: every edit recorded since
@@ -77,6 +79,38 @@ pub(super) fn holds_base_survey(bytes: &[u8], sync: &LocalSync) -> bool {
         return false;
     };
     stalx_v2::survey_digest(bytes, base).is_ok_and(|digest| digest == recorded)
+}
+
+/// [`holds_base_survey`] reusing `layout` member spans (no full-file JSON lex).
+pub(super) fn holds_base_survey_with_layout(
+    bytes: &[u8],
+    layout: &EncodedLayout,
+    sync: &LocalSync,
+) -> bool {
+    if !sync.unpushed_edits || !digest_vouched(sync) {
+        return false;
+    }
+    let (Some(base), Some(recorded)) = (sync.base_commit.as_deref(), sync.base_survey.as_deref())
+    else {
+        return false;
+    };
+    stalx_v2::survey_digest_with_layout(bytes, layout, base).is_ok_and(|digest| digest == recorded)
+}
+
+/// [`base_digest`] reusing pre-indexed [`CachedV2`] member slices.
+pub(super) fn base_digest_cached(cached: &CachedV2, base: Option<&str>) -> Option<String> {
+    let base = base?;
+    match cached.survey_digest(base) {
+        Ok(digest) => Some(digest),
+        Err(e) => {
+            tracing::warn!(
+                error = %e,
+                purpose = "record the survey digest of a SpeleoDB copy's BASE",
+                "speleodb: no survey digest for BASE; its un-uploaded mark is taken at its word"
+            );
+            None
+        }
+    }
 }
 
 /// The digest to record for `bytes` as the survey of the BASE revision `base`;
@@ -281,22 +315,28 @@ pub(super) fn settle_on_open(file: &mut FileState, bytes: &[u8]) -> bool {
     true
 }
 
-/// The save's half: `bytes` (the file a save is about to write, encoded from
-/// `extras`) hold BASE's survey again under a mark, so the mark goes from the
-/// file it writes. Returns the bytes to write instead, with the mark cleared in
-/// `extras`; `None` leaves both as they are.
-pub(super) fn clear_stale_mark(bytes: &[u8], extras: &mut Extras) -> Option<Vec<u8>> {
-    if !holds_base_survey(bytes, &extras.local.speleodb) {
-        return None;
+/// The save's half: `bytes` (just encoded with `layout` from `extras`) hold
+/// BASE's survey again under a mark, so the mark goes from the file it writes
+/// without re-lexing or copying the survey body. Returns `Ok((cached, cleared))`
+/// when `bytes` were wrapped into `CachedV2`, or `Err((bytes, layout))` when
+/// the mark did not need clearing.
+pub(super) fn clear_stale_mark_with_layout(
+    bytes: Vec<u8>,
+    layout: EncodedLayout,
+    extras: &mut Extras,
+) -> Result<(CachedV2, bool), (Vec<u8>, EncodedLayout)> {
+    if !holds_base_survey_with_layout(&bytes, &layout, &extras.local.speleodb) {
+        return Err((bytes, layout));
     }
+    let cached = CachedV2::from_encoded(Arc::new(bytes), layout);
     extras.local.speleodb.unpushed_edits = false;
-    match stalx_v2::rewrite_local(bytes, extras) {
+    match cached.with_local(extras, true) {
         Ok(cleared) => {
             tracing::info!(
                 purpose = "tell a stale un-uploaded mark from un-uploaded work",
                 "speleodb: the saved copy holds exactly its BASE survey again; its un-uploaded mark is cleared"
             );
-            Some(cleared)
+            Ok((cleared, true))
         }
         Err(e) => {
             extras.local.speleodb.unpushed_edits = true;
@@ -305,7 +345,7 @@ pub(super) fn clear_stale_mark(bytes: &[u8], extras: &mut Extras) -> Option<Vec<
                 purpose = "tell a stale un-uploaded mark from un-uploaded work",
                 "speleodb: could not clear a stale un-uploaded mark; it stands"
             );
-            None
+            Ok((cached, false))
         }
     }
 }

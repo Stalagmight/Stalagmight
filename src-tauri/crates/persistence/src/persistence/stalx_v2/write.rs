@@ -118,18 +118,32 @@ impl<'a> Output<'a> {
     }
 }
 
+/// First byte offset requiring JSON string escaping, or `None` when the
+/// string can be copied verbatim between quotes.
+#[inline]
+fn first_escape_byte(bytes: &[u8]) -> Option<usize> {
+    bytes
+        .iter()
+        .position(|&b| b < 0x20 || b == b'"' || b == b'\\')
+}
+
 /// Emit canonical JSON spans without allocating an escaped copy.
-fn escaped<E>(value: &str, mut emit: impl FnMut(&[u8]) -> Result<(), E>) -> Result<(), E> {
+fn escaped_from<E>(
+    bytes: &[u8],
+    first: usize,
+    mut emit: impl FnMut(&[u8]) -> Result<(), E>,
+) -> Result<(), E> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     emit(b"\"")?;
-    let bytes = value.as_bytes();
     let mut start = 0;
-    for (i, &b) in bytes.iter().enumerate() {
+    for (i, &b) in bytes.iter().enumerate().skip(first) {
         let short = ESCAPE_TABLE[usize::from(b)];
         if short == 0 {
             continue;
         }
-        emit(&bytes[start..i])?;
+        if start < i {
+            emit(&bytes[start..i])?;
+        }
         if short == b'u' {
             emit(&[
                 b'\\',
@@ -144,19 +158,46 @@ fn escaped<E>(value: &str, mut emit: impl FnMut(&[u8]) -> Result<(), E>) -> Resu
         }
         start = i + 1;
     }
-    emit(&bytes[start..])?;
+    if start < bytes.len() {
+        emit(&bytes[start..])?;
+    }
     emit(b"\"")
 }
 
 pub(super) fn string(out: &mut Vec<u8>, value: &str) {
-    let Ok(()) = escaped(value, |part| {
-        out.extend_from_slice(part);
-        Ok::<(), std::convert::Infallible>(())
-    });
+    let bytes = value.as_bytes();
+    if let Some(first) = first_escape_byte(bytes) {
+        let Ok(()) = escaped_from(bytes, first, |part| {
+            out.extend_from_slice(part);
+            Ok::<(), std::convert::Infallible>(())
+        });
+    } else {
+        out.reserve(bytes.len() + 2);
+        out.push(b'"');
+        out.extend_from_slice(bytes);
+        out.push(b'"');
+    }
 }
 
 pub(super) fn quoted(out: &mut Output<'_>, value: &str) -> Result<(), EncodeError> {
-    escaped(value, |part| out.extend_from_slice(part))
+    let bytes = value.as_bytes();
+    if let Some(first) = first_escape_byte(bytes) {
+        escaped_from(bytes, first, |part| out.extend_from_slice(part))
+    } else {
+        let size = out.check_additional(bytes.len() + 2)?;
+        if let Some(buf) = &mut out.bytes {
+            if size > buf.capacity() && buf.capacity() > out.cap / 2 {
+                buf.reserve_exact(out.cap - buf.len());
+            } else {
+                buf.reserve(bytes.len() + 2);
+            }
+            buf.push(b'"');
+            buf.extend_from_slice(bytes);
+            buf.push(b'"');
+        }
+        out.size = size;
+        Ok(())
+    }
 }
 
 /// A finite float in its shortest round-trip spelling, or the error that

@@ -300,3 +300,49 @@ fn the_base_digest_round_trips_in_the_sync_state_and_the_header() {
         assert!(!text_of(&out).contains("base_survey"), "{mode:?}");
     }
 }
+
+#[test]
+fn survey_digest_with_layout_matches_full_parse_across_shapes() {
+    use super::{encode_with_layout, survey_digest_with_layout, CachedV2};
+
+    for seed in 1..=6 {
+        let (p, mut extras) = linked(seed);
+        if seed % 2 == 0 {
+            extras
+                .preserved
+                .top_header
+                .push(("x_hdr".to_string(), RawJson::parse("{\"a\":1}").unwrap()));
+            extras
+                .preserved
+                .top_body
+                .push(("x_body".to_string(), RawJson::parse("[1,2,3]").unwrap()));
+        }
+        let (bytes, _, layout) = encode_with_layout(&p, &extras, Mode::Normal).unwrap();
+        let full = survey_digest(&bytes, BASE).unwrap();
+        let from_layout = survey_digest_with_layout(&bytes, &layout, BASE).unwrap();
+        let cached = CachedV2::from_encoded(std::sync::Arc::new(bytes), layout);
+        assert_eq!(from_layout, full, "seed {seed}");
+        assert_eq!(cached.survey_digest(BASE).unwrap(), full, "seed {seed}");
+    }
+
+    // Empty survey with only a preserved body extension (triggers EMPTY_STATIONS).
+    let (mut p, mut extras) = linked(99);
+    p.lines_mut().clear();
+    p.stations.clear();
+    p.datums.clear();
+    p.placements.clear();
+    p.closures.clear();
+    p.sections.clear();
+    p.imported_file_hashes.clear();
+    p.imported_line_hashes.clear();
+    extras.ignored_warnings.clear();
+    extras
+        .preserved
+        .top_body
+        .push(("x_only_ext".to_string(), RawJson::parse("true").unwrap()));
+    let (bytes, _, layout) = encode_with_layout(&p, &extras, Mode::Normal).unwrap();
+    assert_eq!(
+        survey_digest_with_layout(&bytes, &layout, BASE).unwrap(),
+        survey_digest(&bytes, BASE).unwrap()
+    );
+}

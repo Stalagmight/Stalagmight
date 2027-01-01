@@ -80,7 +80,7 @@ tempfile = "3.24.0"
 
 # SpeleoDB's published async SDK, native-file transport, and map tile HTTP client.
 speleodb-api = "=0.9.0"
-reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "system-proxy", "http2"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "stream", "system-proxy", "http2", "gzip"] }
 # The TLS stack reqwest already uses (same version, no extra features). Named
 # directly only so a handshake / certificate failure can be told apart by its
 # typed `rustls::Error` (TransportCause::Tls) instead of by error text.

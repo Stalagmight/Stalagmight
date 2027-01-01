@@ -4,7 +4,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::Arc;
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use chrono::{DateTime, Utc};
@@ -18,15 +19,42 @@ use super::canon::canonical;
 use super::upgrade::UpgradeReport;
 use super::{DEFAULT_GENERATOR, PUSH_BYTE_CAP};
 
+struct RawJsonInner {
+    text: String,
+    /// Cached result of parsing a history entry's top-level `"t"` field:
+    /// `None` = absent/null/unparseable, `Some(Ok(t))` = valid RFC 3339,
+    /// `Some(Err(raw))` = malformed timestamp string.
+    time: OnceLock<Option<Result<DateTime<Utc>, String>>>,
+}
+
 /// A JSON value in canonical text: no insignificant whitespace, strings
 /// escaped the format's way, numbers and key order as written. Holds
 /// preserved unknown content and opaque history entries.
 ///
-/// Backed by `Arc<String>` so cloning an entry between the file state, the
-/// undo stack, and save snapshots is O(1) instead of copying megabytes of
-/// JSON text.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct RawJson(Arc<String>);
+/// Backed by `Arc` so cloning an entry between the file state, the undo stack,
+/// and save snapshots is O(1) instead of copying megabytes of JSON text.
+#[derive(Clone)]
+pub struct RawJson(Arc<RawJsonInner>);
+
+impl fmt::Debug for RawJson {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("RawJson").field(&self.0.text).finish()
+    }
+}
+
+impl PartialEq for RawJson {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.text == other.0.text
+    }
+}
+
+impl Eq for RawJson {}
+
+impl Hash for RawJson {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.text.hash(state);
+    }
+}
 
 impl RawJson {
     /// Canonicalise `text`, which must be one well-formed JSON value at most
@@ -43,8 +71,7 @@ impl RawJson {
     /// [`encode_entry`] serializes a fixed, non-recursive wire schema (depth
     /// well below [`super::MAX_DEPTH`]) with compact `serde_json::to_string`,
     /// whose escaping matches [`super::canon::canonical`] byte for byte after
-    /// rejecting non-finite floats and malformed changesets (pinned in
-    /// `format_v2_p9_tests`).
+    /// rejecting non-finite floats and malformed changesets.
     pub fn encode_history_entry(entry: &HistoryEntry) -> Result<Self, EntryError> {
         let text = encode_entry(entry)?;
         Ok(Self::from_canonical(text))
@@ -52,18 +79,33 @@ impl RawJson {
 
     /// The canonical text.
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.0.text.as_str()
+    }
+
+    /// Cached top-level `"t"` timestamp for history entries.
+    pub(super) fn history_time(&self) -> Option<Result<DateTime<Utc>, &str>> {
+        self.0
+            .time
+            .get_or_init(|| super::encode::parse_top_level_time(&self.0.text))
+            .as_ref()
+            .map(|res| match res {
+                Ok(at) => Ok(*at),
+                Err(raw) => Err(raw.as_str()),
+            })
     }
 
     /// Wrap text already in canonical form (the canonicaliser's output).
     pub(super) fn from_canonical(text: String) -> Self {
-        Self(Arc::new(text))
+        Self(Arc::new(RawJsonInner {
+            text,
+            time: OnceLock::new(),
+        }))
     }
 }
 
 impl fmt::Display for RawJson {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.0.text)
     }
 }
 
@@ -500,6 +542,10 @@ pub struct DecodeOptions {
     /// Checked between phases and during long validation, upgrade, repair
     /// and output measurement passes.
     pub deadline: Option<Instant>,
+    /// Skip allocating `local`, `history`, and `ignored_warnings` values while
+    /// still enforcing JSON syntax, schema, count limits, and unknown-key
+    /// checks. Intended for read-only consumers that only read survey data.
+    pub skip_non_survey: bool,
 }
 
 impl Default for DecodeOptions {
@@ -508,6 +554,7 @@ impl Default for DecodeOptions {
             max_file_bytes: MAX_V2_FILE_BYTES,
             limits: CountLimits::default(),
             deadline: None,
+            skip_non_survey: false,
         }
     }
 }

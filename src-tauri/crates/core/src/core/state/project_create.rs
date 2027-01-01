@@ -741,7 +741,7 @@ impl AppState {
                 Ok(written) => written,
                 Err(e) => return fail(e),
             };
-            let saved_v2 = SavedV2::Indexed(CachedV2::from_encoded(Arc::from(bytes), layout));
+            let saved_v2 = SavedV2::Indexed(CachedV2::from_encoded(Arc::new(bytes), layout));
             file_state.saved_bytes = Some((written.fingerprint.clone(), saved_v2));
             file_state.fingerprint = Some(written.fingerprint.clone());
             file_state.origin = FileOrigin::V2;

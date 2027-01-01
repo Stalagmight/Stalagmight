@@ -1200,6 +1200,14 @@ For context; nothing here changes the format. The app's side is
   until the file fits the 5 MiB upload limit. An Unwind position recorded
   without a watermark ships no undo at all (the inherited extent is
   unknown). It is sent as `application/json`, named `project.stalx`.
+  The pinned `speleodb-api` 0.9.0 SDK uploads the file as an uncompressed
+  multipart part, so the 5 MiB cap currently applies to uncompressed JSON
+  bytes (downloads negotiate `Accept-Encoding: gzip` and decompress
+  transparently via `reqwest`'s `"gzip"` feature). A future server contract
+  for compressed uploads can accept `Content-Encoding: gzip` on the upload
+  request (or a gzipped multipart part with `Content-Type: application/gzip`)
+  while enforcing a bounded decompressed size limit server-side before parsing
+  and storing the canonical `.stalx` JSON in Git.
 - **Save a Copy** encodes the managed project with a fresh UUIDv4
   `project.id` in `Mode::DetachedCopy`. The copy omits
   `speleodb` and all of `local`, drops inherited history and gets its own

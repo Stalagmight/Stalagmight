@@ -71,6 +71,69 @@ where
         .collect()
 }
 
+/// Partition `ignores` into indices of live survey ignores and, for each undo
+/// entry index `i`, the indices of non-live ignores whose newest naming undo
+/// entry is `undo[i]`. Used by push fitting to price dead ignores accurately
+/// as old undo entries are trimmed.
+pub(super) fn classify_for_push(
+    project: &Project,
+    ignores: &[&IgnoredWarning],
+    undo: &[RawJson],
+) -> (Vec<usize>, Vec<Vec<usize>>) {
+    if ignores.is_empty() {
+        return (Vec::new(), vec![Vec::new(); undo.len()]);
+    }
+    let mut wanted: HashSet<&str> = ignores.iter().map(|w| w.shot.as_str()).collect();
+    let mut live_shots: HashSet<&str> = HashSet::with_capacity(wanted.len());
+    'scan: for line in project.lines() {
+        for shot in &line.shots {
+            if let Some(found) = wanted.take(shot.uuid.as_str()) {
+                live_shots.insert(found);
+                if wanted.is_empty() {
+                    break 'scan;
+                }
+            }
+        }
+    }
+    let mut live = Vec::new();
+    let mut missing: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    let mut min_len = usize::MAX;
+    let mut max_len = 0usize;
+    for (idx, w) in ignores.iter().enumerate() {
+        if live_shots.contains(w.shot.as_str()) {
+            live.push(idx);
+        } else {
+            let mut quoted = Vec::with_capacity(w.shot.len() + 2);
+            string(&mut quoted, &w.shot);
+            let inner = quoted[1..quoted.len() - 1].to_vec();
+            min_len = min_len.min(inner.len());
+            max_len = max_len.max(inner.len());
+            missing.entry(inner).or_default().push(idx);
+        }
+    }
+    let mut by_newest = vec![Vec::new(); undo.len()];
+    if missing.is_empty() {
+        return (live, by_newest);
+    }
+    for i in (0..undo.len()).rev() {
+        if missing.is_empty() {
+            break;
+        }
+        for token in string_tokens(undo[i].as_str().as_bytes()) {
+            if token.len() < min_len || token.len() > max_len {
+                continue;
+            }
+            if let Some(indices) = missing.remove(token) {
+                by_newest[i].extend(indices);
+                if missing.is_empty() {
+                    break;
+                }
+            }
+        }
+    }
+    (live, by_newest)
+}
+
 /// Which of `wanted` some entry of `history` holds as a JSON string. One
 /// pass over each entry: its string tokens are compared, in the format's
 /// escaping (entries are canonical), with the escaped forms of `wanted`.
@@ -201,7 +264,7 @@ mod tests {
         use super::super::{rewrite_local, survey_digest, CachedV2};
         let (p, mut extras) = file();
         let original = encode(&p, &extras, Mode::Normal).unwrap();
-        let cached = CachedV2::parse(original.clone().into()).unwrap();
+        let cached = CachedV2::parse(std::sync::Arc::new(original.clone())).unwrap();
         extras.history.redo.clear();
         for _ in 0..2 {
             let full = encode(&p, &extras, Mode::Normal).unwrap();
@@ -210,7 +273,7 @@ mod tests {
             assert_eq!(cached.with_local(&extras, false).unwrap().to_bytes(), full);
             assert_eq!(
                 cached
-                    .local_with_cap(&extras, false, full.len())
+                    .local_with_cap(&extras, false, true, full.len())
                     .unwrap()
                     .to_bytes(),
                 full
@@ -276,5 +339,78 @@ mod tests {
             tokens,
             [&b"a\\\"b"[..], &b"c\\\\"[..], &b"d"[..], &b"e"[..]]
         );
+    }
+
+    #[test]
+    fn push_trimming_frees_dead_ignores_so_newer_undo_entries_fit() {
+        use super::super::encode_with_report;
+
+        let (p, mut extras) = generate(9, SMALL);
+        extras.speleodb = None;
+        extras.local.speleodb = LocalSync::default();
+
+        // Oldest undo entry keeps many bulky ignored warnings alive; newer undo
+        // entries reference no dead ignores.
+        let old_entry =
+            raw(r#"{"t":"2026-01-01T00:00:00Z","k":"delete_shot","c":{"u":"old-dead-shot"}}"#);
+        let new_entry_1 = raw(r#"{"t":"2026-01-01T00:01:00Z","k":"edit","label":"step-1"}"#);
+        let new_entry_2 = raw(r#"{"t":"2026-01-01T00:02:00Z","k":"edit","label":"step-2"}"#);
+        extras.history = History {
+            undo: vec![old_entry, new_entry_1.clone(), new_entry_2.clone()],
+            redo: Vec::new(),
+        };
+        extras.ignored_warnings = (0..12)
+            .map(|i| IgnoredWarning {
+                shot: "old-dead-shot".to_string(),
+                code: format!("CODE_{i}"),
+                at: chrono::Utc
+                    .timestamp_opt(1_750_000_000 + i, 0)
+                    .single()
+                    .unwrap(),
+                comment: Some("x".repeat(120)),
+            })
+            .collect();
+
+        // Compute exact size of keeping ONLY the two newer undo entries (with
+        // old-dead-shot's ignores pruned), and verify that size is strictly
+        // smaller than the survey + unpruned ignores alone (without ANY undo).
+        let mut only_newer = extras.clone();
+        only_newer.history.undo = vec![new_entry_1.clone(), new_entry_2.clone()];
+        let target_bytes = encode(
+            &p,
+            &only_newer,
+            Mode::ForPush(PushOptions {
+                keep_undo: true,
+                ..PushOptions::default()
+            }),
+        )
+        .unwrap();
+        let all_bytes = encode(
+            &p,
+            &extras,
+            Mode::ForPush(PushOptions {
+                keep_undo: true,
+                ..PushOptions::default()
+            }),
+        )
+        .unwrap();
+        assert!(all_bytes.len() > target_bytes.len() + 1000);
+
+        // Cap right at `target_bytes.len()`: dropping `old_entry` frees the 12
+        // dead ignores so BOTH `new_entry_1` and `new_entry_2` fit cleanly.
+        let (pushed, report) = encode_with_report(
+            &p,
+            &extras,
+            Mode::ForPush(PushOptions {
+                keep_undo: true,
+                watermark: None,
+                byte_cap: target_bytes.len(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(pushed, target_bytes);
+        assert_eq!(report.history.undo_kept, 2);
+        assert_eq!(report.history.size_cut, 1);
+        assert_eq!(report.ignores_dropped, 12);
     }
 }

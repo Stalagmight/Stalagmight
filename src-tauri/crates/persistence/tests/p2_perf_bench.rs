@@ -204,7 +204,7 @@ fn cached_local_rewrite_does_not_copy_survey_body() {
 
     let path = dir.path().join("cached-local.stalx");
     let fp = write_atomic(&path, &bytes, Guard::Absent).unwrap();
-    let cached = CachedV2::from_encoded(Arc::from(bytes), layout);
+    let cached = CachedV2::from_encoded(Arc::new(bytes), layout);
 
     extras.local.speleodb.unpushed_edits = true;
     let (next, prep_stats) = measure_alloc(|| cached.with_local(&extras, true).unwrap());
@@ -295,7 +295,7 @@ fn p2_persistence_bench() {
                 .collect(),
         );
 
-        let mut cached = CachedV2::from_encoded(Arc::from(bytes.clone()), layout);
+        let mut cached = CachedV2::from_encoded(Arc::new(bytes.clone()), layout);
         extras
             .local
             .display

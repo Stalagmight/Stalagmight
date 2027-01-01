@@ -1001,3 +1001,108 @@ fn converted_sqlite_and_json_enforce_identical_station_graph_limits() {
     let from_json = read_bytes(&v2_bytes, &ok_opts).unwrap();
     assert_eq!(from_sqlite.sections.len(), from_json.sections.len());
 }
+
+#[test]
+fn json_read_file_skips_temp_dir_copy() {
+    let dir = TempDir::new().unwrap();
+    let (project, _) = hub_project();
+    let v2_bytes = encoded(&project);
+    let path = dir.path().join("direct.stalx");
+    std::fs::write(&path, &v2_bytes).unwrap();
+
+    // Point temp_dir at a nonexistent path: JSON reads must never create a
+    // private temp dir or copy bytes to disk.
+    let missing_temp = dir.path().join("must-not-be-used");
+    let opts = ReadOptions::default()
+        .with_stations(true)
+        .temp_dir(&missing_temp);
+    let from_file = read_file_with(&path, &opts).unwrap();
+    let from_bytes = read_bytes(&v2_bytes, &ReadOptions::default().with_stations(true)).unwrap();
+    assert_eq!(from_file, from_bytes);
+    assert!(!missing_temp.exists());
+}
+
+#[test]
+fn skip_non_survey_matches_full_decode_validation_and_limits() {
+    use stalagmight_persistence::persistence::stalx_v2::{
+        decode, DecodeOptions, Extras, History, IgnoredWarning, Mode, RawJson,
+    };
+
+    let (project, _) = hub_project();
+    let shot_uuid = project.lines()[0].shots[0].uuid.clone();
+    let mut extras = Extras::default();
+    extras
+        .local
+        .display
+        .insert("showGrid".into(), "true".into());
+    extras.local.keep_legacy_display = true;
+    extras.history = History {
+        undo: vec![RawJson::parse(r#"{"t":"2026-01-01T00:00:00Z","k":"edit","ops":[]}"#).unwrap()],
+        redo: vec![RawJson::parse(r#"{"t":"2026-01-01T00:01:00Z","k":"edit","ops":[]}"#).unwrap()],
+    };
+    extras.ignored_warnings = vec![IgnoredWarning {
+        shot: shot_uuid.clone(),
+        code: "SHORT_SHOT".to_string(),
+        at: project.created_at,
+        comment: Some("verified".to_string()),
+    }];
+    let bytes = stalx_v2::encode(&project, &extras, Mode::Normal).unwrap();
+
+    // Full decode vs skip_non_survey decode produce identical survey models.
+    let full = decode(&bytes, &DecodeOptions::default()).unwrap();
+    let skipped = decode(
+        &bytes,
+        &DecodeOptions {
+            skip_non_survey: true,
+            ..DecodeOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(full.project, skipped.project);
+    assert_eq!(full.read_only(), skipped.read_only());
+    assert!(skipped.extras.history.is_empty());
+    assert!(skipped.extras.ignored_warnings.is_empty());
+
+    // Reader still enforces CountLimits::ignored_warnings.
+    let err = read_bytes(
+        &bytes,
+        &ReadOptions::default().count_limits(CountLimits::default().ignored_warnings(0)),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ReadError::TooComplex {
+                what: Limit::IgnoredWarnings,
+                count: 1,
+                max: 0
+            }
+        ),
+        "{err:?}"
+    );
+
+    // Reader still flags Tier-1 unknown keys inside ignored_warnings.
+    let text = String::from_utf8(bytes.clone()).unwrap();
+    let with_unknown = text.replacen(
+        "\"comment\":\"verified\"",
+        "\"comment\":\"verified\",\"future_flag\":true",
+        1,
+    );
+    let survey = read_bytes(with_unknown.as_bytes(), &ReadOptions::default()).unwrap();
+    assert!(
+        survey
+            .newer_content
+            .as_deref()
+            .is_some_and(|s| s.contains("future_flag")),
+        "unknown key inside ignored_warnings must still surface in newer_content"
+    );
+
+    // Reader still rejects malformed ignored_warnings rows and broken history JSON syntax.
+    let bad_ignore = text.replacen("\"code\":\"SHORT_SHOT\"", "\"code\":123", 1);
+    let err = read_bytes(bad_ignore.as_bytes(), &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err), Some(InvalidKind::Corrupt), "{err}");
+
+    let bad_history = text.replacen("\"history\":{\"undo\":", "\"history\":{broken:", 1);
+    let err = read_bytes(bad_history.as_bytes(), &ReadOptions::default()).unwrap_err();
+    assert_eq!(invalid_kind(&err), Some(InvalidKind::Corrupt), "{err}");
+}

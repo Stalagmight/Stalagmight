@@ -491,7 +491,7 @@ fn end_is_the_last_member_for_decodes_and_verbatim_rewrites() {
     for err in [
         rewrite_local(bytes, &super::Extras::default()).unwrap_err(),
         super::rename_project(bytes, "Name").unwrap_err(),
-        super::CachedV2::parse(bytes.into()).unwrap_err(),
+        super::CachedV2::parse(std::sync::Arc::new(bytes.to_vec())).unwrap_err(),
     ] {
         assert!(matches!(
             err,

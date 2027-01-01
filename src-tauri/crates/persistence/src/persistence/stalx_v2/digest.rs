@@ -40,13 +40,15 @@
 
 use std::borrow::Cow;
 
+use serde_json::value::RawValue;
 use sha2::{Digest as _, Sha256};
 
-use super::error::EncodeError;
+use super::encode::EncodedLayout;
+use super::error::{DecodeError, EncodeError};
 use super::local::{complete_v2, replace_keys, top_members};
 
 /// Members that are not survey content (see the module docs).
-const NOT_SURVEY: [&str; 9] = [
+pub(super) const NOT_SURVEY: [&str; 9] = [
     "format",
     "version",
     "solver",
@@ -80,22 +82,71 @@ const DOMAIN: &[u8] = b"stalagmight survey digest 2\n";
 pub fn survey_digest(bytes: &[u8], base: &str) -> Result<String, EncodeError> {
     let text = complete_v2(bytes)?;
     let top = top_members(text)?;
-    // The body is hashed where it lies; only the two filtered members are
-    // written out again.
-    let mut members: Vec<(&str, Cow<'_, [u8]>)> = Vec::with_capacity(top.len());
-    for (key, raw) in &top {
-        let key = key.as_ref();
+    hash_member_slices(
+        top.iter().filter_map(|(key, raw)| {
+            let key = key.as_ref();
+            (!NOT_SURVEY.contains(&key)).then_some((key, raw.get().as_bytes()))
+        }),
+        base,
+    )
+}
+
+/// Compute [`survey_digest`] directly from the byte spans recorded in
+/// [`EncodedLayout`], skipping UTF-8 re-validation and full-file JSON lexing.
+pub fn survey_digest_with_layout(
+    bytes: &[u8],
+    layout: &EncodedLayout,
+    base: &str,
+) -> Result<String, EncodeError> {
+    let len = bytes.len();
+    for (_, range) in &layout.digest_members {
+        if range.start > range.end || range.end > len {
+            return Err(EncodeError::Original(DecodeError::BadValue {
+                at: "the file".to_string(),
+                message: "layout span exceeds buffer length".to_string(),
+            }));
+        }
+    }
+    hash_member_slices(
+        layout
+            .digest_members
+            .iter()
+            .map(|(key, range)| (key.as_ref(), &bytes[range.clone()])),
+        base,
+    )
+}
+
+/// Compute [`survey_digest`] over already-sliced `(key, value_bytes)` pairs
+/// (every entry must already exclude [`NOT_SURVEY`]).
+pub(super) fn hash_member_slices<'a>(
+    input: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    base: &str,
+) -> Result<String, EncodeError> {
+    let mut members: Vec<(&'a str, Cow<'a, [u8]>)> = Vec::new();
+    for (key, raw_bytes) in input {
         if NOT_SURVEY.contains(&key) {
             continue;
         }
         let value = match LEFT_OUT.iter().find(|(k, _)| *k == key) {
             Some((_, drop)) => {
+                let text = std::str::from_utf8(raw_bytes).map_err(|_| {
+                    EncodeError::Original(DecodeError::BadValue {
+                        at: format!("the {key} member"),
+                        message: "not UTF-8 text".to_string(),
+                    })
+                })?;
+                let raw = RawValue::from_string(text.to_string()).map_err(|e| {
+                    EncodeError::Original(DecodeError::BadValue {
+                        at: format!("the {key} member"),
+                        message: e.to_string(),
+                    })
+                })?;
                 let removed: Vec<(&str, Option<&str>)> = drop.iter().map(|k| (*k, None)).collect();
-                let mut out = Vec::new();
-                replace_keys(&mut out, raw, None, &removed)?;
+                let mut out = Vec::with_capacity(raw_bytes.len());
+                replace_keys(&mut out, raw.as_ref(), None, &removed)?;
                 Cow::Owned(out)
             }
-            None => Cow::Borrowed(raw.get().as_bytes()),
+            None => Cow::Borrowed(raw_bytes),
         };
         members.push((key, value));
     }

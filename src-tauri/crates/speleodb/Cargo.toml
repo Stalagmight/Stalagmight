@@ -51,6 +51,7 @@ tempfile = { workspace = true }
 
 [dev-dependencies]
 dotenvy = { workspace = true }
+flate2 = { workspace = true }
 # Synthetic native SQLite files for API round-trip tests: the frozen 0.6.0
 # writer (the server accepts only SQLite `.stalx` uploads today).
 stalagmight-legacy = { path = "../legacy", features = ["writer"] }

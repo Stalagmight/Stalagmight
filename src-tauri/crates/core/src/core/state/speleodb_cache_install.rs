@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::conversion_notice::ConversionNotice;
 use super::display_store::DisplayKeys;
@@ -29,7 +30,7 @@ use crate::models::survey::Project;
 use crate::models::SpeleoLink;
 use crate::persistence::migrate::{LegacyError, LegacyParity, MigrateError};
 use crate::persistence::stalx_v2::{
-    decode, encode, read_v2_or_sniff, rewrite_download, DecodeError, DecodeNote, DecodeOptions,
+    decode, encode_with_layout, read_v2_or_sniff, CachedV2, DecodeError, DecodeNote, DecodeOptions,
     EncodeError, Extras, Fingerprint, History, LocalState, Mode, SniffedRead,
 };
 use crate::speleodb::SpeleoDbError;
@@ -135,7 +136,7 @@ pub(super) struct PreparedDownload {
     /// survey members verbatim (`rewrite_download`), which also works for a file
     /// that opens read-only (unknown content from a newer build). `None` for a
     /// migrated legacy revision, which is encoded at install.
-    original: Option<Vec<u8>>,
+    original: Option<Arc<Vec<u8>>>,
     /// The link the cache is stamped with.
     pub(super) link: SpeleoLink,
     /// Why the downloaded history was dropped when it was meant to be kept.
@@ -204,16 +205,12 @@ impl PreparedDownload {
         };
         self.extras.local.speleodb.base_survey = None;
         self.extras.local.speleodb.base_survey_edit = None;
-        let rewrite = |src: &[u8], extras: &Extras| {
-            rewrite_download(
-                src,
-                extras,
-                extras.read_only.is_some() || self.history_dropped.is_some(),
-            )
-        };
-        let bytes = match &self.original {
-            Some(original) => rewrite(original, &self.extras),
-            None => encode(&self.project, &self.extras, Mode::Normal),
+        let keep_history = self.extras.read_only.is_some() || self.history_dropped.is_some();
+        let cached = match &self.original {
+            Some(original) => CachedV2::parse(Arc::clone(original))
+                .and_then(|c| c.with_download(&self.extras, keep_history)),
+            None => encode_with_layout(&self.project, &self.extras, Mode::Normal)
+                .map(|(bytes, _, layout)| CachedV2::from_encoded(Arc::new(bytes), layout)),
         }
         .map_err(failed)?;
         let sync = &self.extras.local.speleodb;
@@ -222,15 +219,18 @@ impl PreparedDownload {
             _ => false,
         };
         if !holds_base {
-            return Ok(bytes);
+            return Ok(cached.to_bytes());
         }
         let Some(digest) =
-            super::speleodb_base_survey::base_digest(&bytes, sync.base_commit.as_deref())
+            super::speleodb_base_survey::base_digest_cached(&cached, sync.base_commit.as_deref())
         else {
-            return Ok(bytes);
+            return Ok(cached.to_bytes());
         };
         self.extras.local.speleodb.base_survey = Some(digest);
-        rewrite(&bytes, &self.extras).map_err(failed)
+        let updated = cached
+            .with_download(&self.extras, keep_history)
+            .map_err(failed)?;
+        Ok(updated.to_bytes())
     }
 
     /// The opened project the prepared reload commits, now that its bytes are
@@ -328,7 +328,7 @@ impl AppState {
                             "speleodb: the download was made with a newer Stalagmight; it opens read-only"
                         );
                     }
-                    let mut original = Some(bytes);
+                    let mut original = Some(Arc::new(bytes));
                     if let Some(report) = decoded.upgrade() {
                         tracing::info!(
                             records = report.records,
