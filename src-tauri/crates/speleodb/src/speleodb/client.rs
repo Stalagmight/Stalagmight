@@ -249,10 +249,11 @@ impl SdkClient {
     }
 
     fn download(&self, id: &str, revision: Option<&str>) -> Result<NativeFile, SpeleoDbError> {
+        // Share one total transfer deadline across retries so a trickling
+        // server cannot reset the budget on each attempt.
+        let total_deadline = Instant::now() + self.settings.download_timeout;
         self.call(Endpoint::DownloadStalx, true, || async {
-            // Fixed total deadline on top of the per-read timeout so neither a
-            // trickling server nor a gzip bomb can extend the transfer budget.
-            let deadline = tokio::time::Instant::now() + self.settings.download_timeout;
+            let deadline = tokio::time::Instant::from_std(total_deadline);
             let file = NativeFile::new()?;
             let mut output = tokio::fs::File::create(file.path())
                 .await

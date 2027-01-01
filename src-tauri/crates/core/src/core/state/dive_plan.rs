@@ -895,6 +895,9 @@ fn upgrade_plnx_rows(
         else {
             continue;
         };
+        if row.schema_version > DIVE_PLAN_SCHEMA_VERSION as i32 {
+            continue;
+        }
         let persisted: PersistedDivePlanSnapshot = match crate::models::disk_names::from_disk_str(
             &row.snapshot_json,
         ) {

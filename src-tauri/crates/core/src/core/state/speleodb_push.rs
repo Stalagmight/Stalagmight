@@ -1318,6 +1318,9 @@ impl AppState {
         undo_cutoff: Option<chrono::DateTime<chrono::Utc>>,
         record: impl FnOnce(&mut crate::models::SpeleoLink),
     ) -> Result<(), SpeleoErrorDto> {
+        if self.with_file(|file| file.speleo_link()).is_none() {
+            return Err(local_dto(SpeleoDbError::NoRemoteProject));
+        }
         let cleared = undo_cutoff.map(|cutoff| self.clear_undo_after_push_in_memory(cutoff));
         match self.speleodb_record_landed_link(open, pushed, record) {
             Ok(()) => {

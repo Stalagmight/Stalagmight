@@ -244,6 +244,14 @@ impl PlnxStore {
 
     /// One plan's full row (with snapshot), or `None` if `id` is unknown.
     pub fn get(&self, id: i64) -> Result<Option<PlnxRow>> {
+        let has_table: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'dive_plans')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !has_table {
+            return Ok(None);
+        }
         match self.conn.query_row(
             "SELECT id, name, created_at, updated_at, schema_version, snapshot_json
                FROM dive_plans WHERE id = ?1",

@@ -1131,7 +1131,7 @@ fn apply_unit_conversion(
     for shot in raw_shots {
         shot.length = feet_to_meters(shot.length);
         shot.depth = feet_to_meters(shot.depth);
-        if (shot.depth_in - -1.0).abs() > f64::EPSILON {
+        if shot.depth_in != -1.0 {
             let converted = feet_to_meters(shot.depth_in);
             shot.depth_in = if converted == -1.0 {
                 let raw = shot.depth_in * FEET_TO_METERS;
