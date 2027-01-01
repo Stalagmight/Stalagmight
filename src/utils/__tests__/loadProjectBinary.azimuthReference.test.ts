@@ -40,12 +40,11 @@ function envelope(overrides: {
     shot_offset: 0,
     shot_count: 0,
     next_shot_id: 0,
-    credits: [],
     ...(reference ? { azimuth_reference: reference } : {}),
   });
 
   return {
-    version: 9,
+    version: 10,
     loading_id: 1,
     is_remote: false,
     project_header: {
@@ -71,6 +70,7 @@ function envelope(overrides: {
       imported_line_hashes: [],
       validation: {} as never,
       surface_elevation: null,
+      credits: [],
       credit_people: [],
       ...(overrides.projectDefault
         ? { default_azimuth_reference: overrides.projectDefault }

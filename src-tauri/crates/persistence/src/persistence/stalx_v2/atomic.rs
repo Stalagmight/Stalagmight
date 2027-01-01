@@ -160,7 +160,7 @@ pub fn open_sniffed(path: &Path, max_bytes: u64) -> std::io::Result<OpenedFile> 
             metadata_len,
             modified,
         } => {
-            let bytes = finish_read_capped(file, prefix, metadata_len, max_bytes)?;
+            let bytes = finish_read_v2(file, prefix, metadata_len, max_bytes)?;
             let fingerprint = Fingerprint::of(&bytes, modified);
             Ok(OpenedFile::V2 { bytes, fingerprint })
         }
@@ -187,7 +187,7 @@ pub fn read_v2_or_sniff(path: &Path, max_bytes: u64) -> std::io::Result<SniffedR
             metadata_len,
             modified,
         } => {
-            let bytes = finish_read_capped(file, prefix, metadata_len, max_bytes)?;
+            let bytes = finish_read_v2(file, prefix, metadata_len, max_bytes)?;
             Ok(SniffedRead::V2 { bytes, modified })
         }
         SniffedOpen::Legacy { .. } => Ok(SniffedRead::Legacy),
@@ -341,21 +341,32 @@ pub(super) fn sniff_with_cap_for_test(
     Ok((format, len, stats))
 }
 
+fn finish_read_v2(
+    file: File,
+    prefix: Vec<u8>,
+    metadata_len: u64,
+    max_bytes: u64,
+) -> std::io::Result<Vec<u8>> {
+    let cap = max_bytes.min(super::MAX_V2_FILE_BYTES);
+    if metadata_len > cap {
+        return Err(too_large_error(cap));
+    }
+    finish_read_capped(file, prefix, metadata_len, cap)
+}
+
 fn finish_read_capped(
     mut file: File,
     mut bytes: Vec<u8>,
     metadata_len: u64,
     max_bytes: u64,
 ) -> std::io::Result<Vec<u8>> {
-    let extra = usize::try_from(metadata_len)
+    let extra = usize::try_from(metadata_len.min(max_bytes))
         .unwrap_or(0)
         .saturating_sub(bytes.len());
     bytes.reserve(extra);
-    let remaining = max_bytes
-        .saturating_add(1)
-        .saturating_sub(bytes.len() as u64);
+    let remaining = max_bytes.saturating_sub(bytes.len() as u64);
     (&mut file).take(remaining).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > max_bytes {
+    if bytes.len() as u64 == max_bytes && file.read(&mut [0])? != 0 {
         return Err(too_large_error(max_bytes));
     }
     Ok(bytes)

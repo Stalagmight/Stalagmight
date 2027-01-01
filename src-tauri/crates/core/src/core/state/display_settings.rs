@@ -14,6 +14,11 @@ impl AppState {
         Ok(self.with_file(|file| file.display_settings().get(key).cloned()))
     }
 
+    #[cfg(test)]
+    pub fn load_display_settings(&self) -> Result<std::collections::BTreeMap<String, String>> {
+        Ok(self.with_file(|file| file.display_settings().clone()))
+    }
+
     /// Set one display setting and persist it immediately to the per-project
     /// app-data store (without touching `.stalx` or marking the project
     /// unsaved). An unsaved project with neither a project id nor a path keeps

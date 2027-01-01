@@ -56,7 +56,6 @@ function makeEnvelope(nLines: number, shotsPer: number): BinaryEnvelope {
       shot_offset: shotCursor,
       shot_count: shotsPer,
       next_shot_id: shotsPer + 1,
-      credits: [],
     });
     shotCursor += shotsPer;
     // Stations 0..=shotsPer for this line.
@@ -101,7 +100,7 @@ function makeEnvelope(nLines: number, shotsPer: number): BinaryEnvelope {
     // Keep in sync with BINARY_FORMAT_VERSION / EXPECTED_VERSION. This fixture
     // feeds buildResult() directly, bypassing the envelope-version gate, so a
     // stale value here rots silently rather than failing.
-    version: 9,
+    version: 10,
     loading_id: 1,
     is_remote: false,
     project_header: {
@@ -122,6 +121,7 @@ function makeEnvelope(nLines: number, shotsPer: number): BinaryEnvelope {
       imported_line_hashes: [],
       validation: {} as BinaryEnvelope['project_header']['validation'],
       surface_elevation: null,
+      credits: [],
       credit_people: [],
     },
     shot_count: shotCount,
@@ -281,7 +281,7 @@ describe('load-path laziness', () => {
     const env = makeEnvelope(2, 3);
     env.shot_comments = [[1, 'tight squeeze']];
     env.project_header.credit_people = [{ name: 'Alice' }];
-    env.project_header.lines[0]!.credits = [{ surveyors: [0], explorers: [], date: '2026-04-01' }];
+    env.project_header.credits = [{ surveyors: [0], explorers: [], date: '2026-04-01' }];
     const creditIdx = new Uint32Array(env.shot_count).fill(0xffffffff);
     creditIdx[1] = 0;
     env.shots_credit = new Uint8Array(creditIdx.buffer);

@@ -17,15 +17,15 @@ function envelope(
   const uints = new Uint32Array([1, 0, 1, 1]);
   const ids = new Uint32Array([5, 6]);
   return {
-    version: 9,
+    version: 10,
     loading_id: 1,
     is_remote: false,
     project_header: {
       name: 'records', location: null, created_at: '2026-01-01T00:00:00Z', modified_at: '2026-01-01T00:00:00Z',
       file_path: null, next_line_id: 2, next_closure_id: 1,
-      lines: [{ id: 1, name: 'Main', color: '#ff0000', direction: 'in', quality: 1, shot_offset: 0, shot_count: 0, next_shot_id: 0, credits: [] }],
+      lines: [{ id: 1, name: 'Main', color: '#ff0000', direction: 'in', quality: 1, shot_offset: 0, shot_count: 0, next_shot_id: 0 }],
       station_merges: [], zero_datums: [], loop_closures: [], station_offsets: [], station_comments_map: [],
-      imported_file_hashes: [], imported_line_hashes: [], validation: {} as never, surface_elevation: null, credit_people: [],
+      imported_file_hashes: [], imported_line_hashes: [], validation: {} as never, surface_elevation: null, credits: [], credit_people: [],
     },
     shot_count: 0,
     shots_floats: new Uint8Array(0),

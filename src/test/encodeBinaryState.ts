@@ -68,7 +68,7 @@ export interface MockBinaryStateInput {
 }
 
 /**
- * Pack a lightweight test fixture into a real v9 msgpack `BinaryEnvelope`
+ * Pack a lightweight test fixture into a real v10 msgpack `BinaryEnvelope`
  * byte buffer for `get_project_state_binary` unit-test mocks.
  */
 export function encodeBinaryProjectState(input: MockBinaryStateInput): Uint8Array {
@@ -128,7 +128,6 @@ export function encodeBinaryProjectState(input: MockBinaryStateInput): Uint8Arra
       ...(line.azimuth_reference !== undefined
         ? { azimuth_reference: line.azimuth_reference as Exclude<BinaryEnvelope['project_header']['lines'][number]['azimuth_reference'], undefined> }
         : { azimuth_reference: null }),
-      credits: [],
       cave_section_id: line.cave_section_id ?? null,
     });
   }
@@ -168,7 +167,7 @@ export function encodeBinaryProjectState(input: MockBinaryStateInput): Uint8Arra
   });
 
   const envelope = {
-    version: 9,
+    version: 10,
     loading_id: 0,
     is_remote: false,
     project_header: {
@@ -198,6 +197,7 @@ export function encodeBinaryProjectState(input: MockBinaryStateInput): Uint8Arra
       },
       surface_elevation: input.project.surface_elevation ?? null,
       default_azimuth_reference: input.project.default_azimuth_reference ?? null,
+      credits: [],
       credit_people: [],
       cave_sections: input.project.cave_sections ?? [],
       next_cave_section_id: input.project.next_cave_section_id ?? 0,

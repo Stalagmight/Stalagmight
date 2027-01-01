@@ -1,12 +1,12 @@
 /**
- * Binary envelope v7: per-shot survey credit rides as one project-wide people
- * table, each line's distinct credits as indices into it, and one u32 index
+ * Binary envelope v10: per-shot survey credit rides as one project-wide people
+ * table, project credits as indices into it, and one u32 index
  * per shot (empty when no shot is credited). Drives the real `buildResult`.
  */
 import { describe, it, expect } from 'vitest';
 
 import { buildResult, type BinaryEnvelope } from '../loadProjectBinary';
-import { lazyShotCredits } from '../projectPeople';
+import { lazyShotCredits, linePeople } from '../projectPeople';
 import { shotMaterialization } from '../../types/survey-data';
 
 const SHOT_FLOAT_FIELDS = 12;
@@ -25,7 +25,7 @@ function envelope(creditIdx: number[] | null): BinaryEnvelope {
   }
   const u8 = (a: Float32Array | Uint32Array): Uint8Array => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
   return {
-    version: 9,
+    version: 10,
     loading_id: 1,
     is_remote: false,
     project_header: {
@@ -46,11 +46,6 @@ function envelope(creditIdx: number[] | null): BinaryEnvelope {
           shot_offset: 0,
           shot_count: n,
           next_shot_id: 100_000 + n,
-          credits: [
-            { surveyors: [0, 1], explorers: [2], date: '2024-02-03' },
-            // An index past the people table is dropped, not a crash.
-            { surveyors: [1, 9], explorers: [], date: null },
-          ],
         },
       ] as unknown as BinaryEnvelope['project_header']['lines'],
       station_merges: [],
@@ -62,6 +57,11 @@ function envelope(creditIdx: number[] | null): BinaryEnvelope {
       imported_line_hashes: [],
       validation: {} as BinaryEnvelope['project_header']['validation'],
       surface_elevation: null,
+      credits: [
+        { surveyors: [0, 1], explorers: [2], date: '2024-02-03' },
+        // An index past the people table is dropped, not a crash.
+        { surveyors: [1, 9], explorers: [], date: null },
+      ],
       credit_people: [{ name: 'Ann' }, { name: 'Bo', email: 'bo@example.org' }, { name: 'Ex' }],
     },
     shot_count: n,
@@ -87,7 +87,7 @@ function envelope(creditIdx: number[] | null): BinaryEnvelope {
   };
 }
 
-describe('loadProjectBinary decodes per-shot credit (v7)', () => {
+describe('loadProjectBinary decodes per-shot credit (v10)', () => {
   it('rebuilds each shot credit from the people table, absent for none', () => {
     const { project } = buildResult(envelope([0, NONE, 1]), 0);
     const shots = project.lines[0]!.shots;
@@ -113,7 +113,21 @@ describe('loadProjectBinary decodes per-shot credit (v7)', () => {
     expect(lazyShotCredits(line)).toBeUndefined();
   });
 
-  it('shares one credit object per distinct line credit', () => {
+  it('shares teams across lines while keeping lazy summaries local and in shot order', () => {
+    const env = envelope([1, 1, 0]);
+    const first = env.project_header.lines[0]!;
+    first.shot_count = 1;
+    env.project_header.lines.push({ ...first, id: 2, shot_offset: 1, shot_count: 2 });
+    const before = shotMaterialization.count;
+    const { project } = buildResult(env, 0);
+    const [a, b] = project.lines;
+    expect(linePeople(a!).map(p => p.name)).toEqual(['Bo']);
+    expect(linePeople(b!).map(p => p.name)).toEqual(['Bo', 'Ann', 'Ex']);
+    expect(lazyShotCredits(a!)!(0)).toBe(lazyShotCredits(b!)!(0));
+    expect(shotMaterialization.count).toBe(before);
+  });
+
+  it('shares one credit object per distinct credit', () => {
     const { project } = buildResult(envelope([0, 0, 0]), 0);
     const shots = project.lines[0]!.shots;
     expect(shots[0]!.credit).toBe(shots[2]!.credit);

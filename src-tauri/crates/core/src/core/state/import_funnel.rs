@@ -419,7 +419,11 @@ impl LineBuilder {
             name: Some(self.claim_line_name(config.name.as_deref())),
             color: config.color.clone(),
             direction: config.direction.unwrap_or_default(),
-            quality: config.quality,
+            quality: if config.quality.is_finite() && config.quality > 0.0 {
+                config.quality
+            } else {
+                1.0
+            },
             azimuth_reference: config.azimuth_reference.map(AzimuthReference::sanitised),
             section_id: None,
             legacy_surveyor,
