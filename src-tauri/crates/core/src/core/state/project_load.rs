@@ -294,8 +294,7 @@ impl AppState {
         let options = DecodeOptions::default();
         let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| {
             let details = path_text(path);
-            if e.kind() == std::io::ErrorKind::InvalidData
-                && e.to_string().contains("larger than")
+            if e.kind() == std::io::ErrorKind::InvalidData && e.to_string().contains("larger than")
             {
                 LoadError::too_large(&e.to_string(), &details)
             } else {

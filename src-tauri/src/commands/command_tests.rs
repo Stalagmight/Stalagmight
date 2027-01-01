@@ -5321,8 +5321,9 @@ fn test_export_roundtrip_includes_reference_and_comment() {
 
     let json_contents = fs::read_to_string(&json_path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&json_contents).unwrap();
+    assert_eq!(parsed["schema_version"], 2);
     let shot_json = &parsed["lines"][0]["shots"][0];
-    assert_eq!(shot_json["kind"], "Jump");
+    assert_eq!(shot_json["kind"], "jump");
     assert_eq!(shot_json["comment"], "note,with comma");
     assert!(shot_json["lrud"].is_array());
 }

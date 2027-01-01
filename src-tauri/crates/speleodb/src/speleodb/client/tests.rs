@@ -944,40 +944,18 @@ fn downloads_allow_healthy_progress_beyond_the_idle_budget_but_reject_stalls() {
 }
 
 #[test]
-fn download_deadline_scales_with_the_size_and_is_bounded_by_the_native_limit() {
-    let grace = TRANSFER_TIMEOUT;
-    let deadline = |bytes| download_deadline(grace, DOWNLOAD_MIN_RATE, DOWNLOAD_CEILING, bytes);
-    assert_eq!(deadline(0), grace);
-    assert_eq!(deadline(4 * 1024), grace + Duration::from_secs(1));
-    assert_eq!(
-        deadline(20 * 1024 * 1024),
-        grace + Duration::from_secs(5120)
-    );
-    // Generous: a quarter of the upload budget's rate, so never shorter than it.
-    assert!(deadline(20 * 1024 * 1024) >= upload_timeout(20 * 1024 * 1024));
-    // Every file a SpeleoDB server may hold (an older one took up to about
-    // 23.5 MiB) still fits at the minimum rate...
-    assert_eq!(
-        deadline(LARGEST_STORED_BYTES),
-        grace + Duration::from_secs(LARGEST_STORED_BYTES / DOWNLOAD_MIN_RATE)
-    );
-    assert!(deadline(LARGEST_STORED_BYTES) <= DOWNLOAD_CEILING);
+fn download_timeout_is_bounded_and_non_inflating() {
     const { assert!(SERVER_UPLOAD_LIMIT_BYTES < LARGEST_STORED_BYTES) };
-    // ...while the most a download may receive (the native limit, about 36 h at
-    // the minimum rate) is cut at the ceiling, Content-Length or not.
-    assert_eq!(deadline(NATIVE_LIMIT), DOWNLOAD_CEILING);
     assert!(
-        DOWNLOAD_CEILING < Duration::from_hours(2),
-        "{DOWNLOAD_CEILING:?}"
+        DOWNLOAD_TIMEOUT >= TRANSFER_TIMEOUT && DOWNLOAD_TIMEOUT <= Duration::from_secs(600),
+        "{DOWNLOAD_TIMEOUT:?}"
     );
 }
 
-/// A server paying out just ABOVE the minimum rate keeps moving the per-byte
-/// deadline ahead of the clock, so before the ceiling it held the download (and
-/// the app's exit waiting for it) for as long as the native size limit allowed:
-/// some 36 hours. The absolute ceiling stops it, as a timeout.
+/// A server paying out steadily stays inside the per-read timeout; the fixed
+/// total download timeout stops it without being extended by received bytes.
 #[test]
-fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling() {
+fn a_download_paying_out_steadily_is_stopped_by_the_fixed_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
@@ -987,8 +965,6 @@ fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling()
             .unwrap();
         let mut request = [0; 4096];
         assert!(stream.read(&mut request).unwrap() > 0, "an HTTP request");
-        // 16 KiB at 1,280 bytes a second: 25% above the 1,024 B/s minimum, so the
-        // whole body would take about 13 s and arrive intact.
         stream
             .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 16384\r\nConnection: close\r\n\r\n")
             .unwrap();
@@ -1006,9 +982,7 @@ fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling()
         Duration::ZERO,
         Settings {
             retries: 0,
-            download_grace: Duration::from_millis(300),
-            download_min_rate: 1024,
-            download_ceiling: Duration::from_millis(1500),
+            download_timeout: Duration::from_millis(500),
             ..Settings::default()
         },
     )
@@ -1029,7 +1003,7 @@ fn a_download_paying_out_just_above_the_minimum_rate_is_stopped_by_the_ceiling()
     );
     assert!(
         took < Duration::from_secs(5),
-        "stopped by the ceiling, not by the end of the body: {took:?}"
+        "stopped by the fixed timeout, not by the end of the body: {took:?}"
     );
     worker.join().unwrap();
 }
@@ -1067,8 +1041,7 @@ fn a_download_trickling_below_the_minimum_rate_is_stopped_by_its_total_deadline(
         Duration::ZERO,
         Settings {
             retries: 0,
-            download_grace: Duration::from_millis(300),
-            download_min_rate: 1024,
+            download_timeout: Duration::from_millis(300),
             ..Settings::default()
         },
     )
@@ -1926,4 +1899,48 @@ fn the_formats_probe_reads_a_success_and_ignores_an_error() {
     assert!(requests[0]
         .to_lowercase()
         .contains("authorization: bearer probe-token"));
+}
+
+#[test]
+fn gzip_encoded_download_is_transparently_decompressed() {
+    use flate2::{write::GzEncoder, Compression};
+
+    let plain = format!(
+        "{{\"format\":\"stalx\",\"version\":2,\"padding\":\"{}\",\"end\":true}}\n",
+        "a".repeat(8192)
+    )
+    .into_bytes();
+    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&plain).expect("compress");
+    let gz = enc.finish().expect("finish gzip");
+    assert!(gz.len() * 10 < plain.len());
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listen");
+    let base = format!("http://{}", listener.local_addr().expect("addr"));
+    let worker = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("accept");
+        let mut req = [0_u8; 4096];
+        let n = stream.read(&mut req).expect("read");
+        let req_text = String::from_utf8_lossy(&req[..n]).to_ascii_lowercase();
+        assert!(req_text.contains("accept-encoding:") && req_text.contains("gzip"));
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\
+             Content-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            gz.len()
+        );
+        stream.write_all(header.as_bytes()).expect("header");
+        stream.write_all(&gz).expect("body");
+    });
+
+    let c = SdkClient::new(
+        &base,
+        Some("synthetic"),
+        false,
+        Duration::ZERO,
+        Settings::default(),
+    )
+    .expect("client");
+    let file = c.download(ID, None).expect("download");
+    assert_eq!(std::fs::read(file.path()).expect("read"), plain);
+    worker.join().expect("server");
 }

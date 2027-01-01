@@ -735,7 +735,7 @@ impl AppState {
                 };
                 self.speleodb_note_upload_answered(generation, project_id, tip.as_deref());
                 let project = self.speleodb_push_project_guard(generation)?;
-                self.speleodb_record_landing(project.as_ref(), None, |l| {
+                self.speleodb_record_landing(project.as_ref(), None, None, |l| {
                     l.base_commit_sha = tip.clone();
                     l.has_unpushed_edits = false;
                     l.last_edit_at = None;
@@ -1051,56 +1051,34 @@ impl AppState {
                 let head = new_base.clone();
                 let project = self.speleodb_push_project_guard(generation)?;
                 let current_dirty_seq = self.with_file(|file| file.dirty_seq);
-                self.speleodb_record_landing(project.as_ref(), landed_bytes, |l| {
-                    // NEVER let a successful push move BASE BACKWARD. A None BASE
-                    // over a dirty copy fences straight to Diverged, then walks the
-                    // whole history to the service-account creation root and calls
-                    // that a stranger's commit; the user gets a divergence prompt
-                    // against their own just-landed push. Keeping the previous BASE
-                    // instead costs at most one redundant ancestry recovery on the
-                    // next push, which is exactly what that machinery is for. Mirrors
-                    // the same guard the revision-restore path already applies.
-                    //
-                    // Presence is a sufficient test only because
-                    // the SDK upload response now populates `latest_commit`
-                    // SOLELY from the 200 envelope's authoritative top-level
-                    // `hexsha`. It used to fall back to the response's own
-                    // eventually-consistent `latest_commit`, which is documented (and
-                    // was observed live) still pointing at the PRIOR tip right after
-                    // a push - a stale ancestor that sails through this check and
-                    // moves BASE backward past every intervening commit, which is the
-                    // exact failure the guard is here to prevent.
-                    if new_base.is_some() {
-                        l.base_commit_sha = new_base;
-                    } else {
-                        tracing::warn!(
-                            project_id,
-                            "upload 200 carried no commit sha; keeping the previous BASE \
-                             rather than resetting it to the empty-repo sentinel"
-                        );
-                    }
-                    // SDB-SYN-2: require monotonic revision + file.dirty_seq
-                    // equality (covers both survey edits and warning-ignore
-                    // mutations) AND push-start wall-clock fence so backwards
-                    // NTP/VM clock jumps during an in-flight upload never clear
-                    // unpushed edits.
-                    if self.current_revision() == snapshot_revision
-                        && current_dirty_seq == snapshot_dirty_seq
-                        && sync::edits_captured_by_push(
-                            l.last_edit_at.as_deref(),
-                            Some(&push_start),
-                        )
-                    {
-                        l.has_unpushed_edits = false;
-                        l.last_edit_at = None;
-                    } else {
-                        // An edit after push_start is not in the commit. Set, not
-                        // kept: a save may have cleared a stale mark while the
-                        // upload ran (S2), over the BASE this landing replaces.
-                        l.has_unpushed_edits = true;
-                    }
-                })?;
-                self.speleodb_clear_undo_after_push(project.as_ref(), undo_cutoff);
+                self.speleodb_record_landing(
+                    project.as_ref(),
+                    landed_bytes,
+                    Some(undo_cutoff),
+                    |l| {
+                        if new_base.is_some() {
+                            l.base_commit_sha = new_base;
+                        } else {
+                            tracing::warn!(
+                                project_id,
+                                "upload 200 carried no commit sha; keeping the previous BASE \
+                                 rather than resetting it to the empty-repo sentinel"
+                            );
+                        }
+                        if self.current_revision() == snapshot_revision
+                            && current_dirty_seq == snapshot_dirty_seq
+                            && sync::edits_captured_by_push(
+                                l.last_edit_at.as_deref(),
+                                Some(&push_start),
+                            )
+                        {
+                            l.has_unpushed_edits = false;
+                            l.last_edit_at = None;
+                        } else {
+                            l.has_unpushed_edits = true;
+                        }
+                    },
+                )?;
                 drop(project);
                 // R3, the lost race: SpeleoDB has no conditional upload, so another
                 // session of the account may have landed a revision between the
@@ -1147,6 +1125,7 @@ impl AppState {
                     self.speleodb_record_landing(
                         project.as_ref(),
                         Some(snapshot.bytes.as_slice()),
+                        Some(undo_cutoff),
                         |l| {
                             if self.current_revision() == snapshot_revision
                                 && current_dirty_seq == snapshot_dirty_seq
@@ -1158,12 +1137,10 @@ impl AppState {
                                 l.has_unpushed_edits = false;
                                 l.last_edit_at = None;
                             } else {
-                                // As in the 200 arm: a late edit stays un-uploaded.
                                 l.has_unpushed_edits = true;
                             }
                         },
                     )?;
-                    self.speleodb_clear_undo_after_push(project.as_ref(), undo_cutoff);
                     return Ok(landed);
                 }
                 // Plan 12.1: a server that does not take version 2 yet refuses this
@@ -1338,10 +1315,21 @@ impl AppState {
         &self,
         open: Option<&crate::models::survey::Project>,
         pushed: Option<&[u8]>,
+        undo_cutoff: Option<chrono::DateTime<chrono::Utc>>,
         record: impl FnOnce(&mut crate::models::SpeleoLink),
     ) -> Result<(), SpeleoErrorDto> {
+        let cleared = undo_cutoff.map(|cutoff| self.clear_undo_after_push_in_memory(cutoff));
         match self.speleodb_record_landed_link(open, pushed, record) {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let Some((dropped, remaining)) = cleared {
+                    tracing::info!(
+                        dropped,
+                        remaining,
+                        "speleodb push: cleared uploaded undo entries in the landing write"
+                    );
+                }
+                Ok(())
+            }
             Err(SpeleoDbError::NoRemoteProject) => Err(local_dto(SpeleoDbError::NoRemoteProject)),
             Err(e) => {
                 tracing::warn!(
@@ -1434,35 +1422,38 @@ impl AppState {
     ///
     /// Runs under the push's `project` guard (`open` is the project in it), so it
     /// serializes with every session boundary.
-    pub(super) fn speleodb_clear_undo_after_push(
+    fn clear_undo_after_push_in_memory(
         &self,
-        open: Option<&crate::models::survey::Project>,
         undo_cutoff: chrono::DateTime<chrono::Utc>,
-    ) {
+    ) -> (usize, usize) {
         let (dropped, remaining) = {
             let mut stack = self
                 .undo_stack
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let dropped = stack.drop_entries_up_to(undo_cutoff);
-            // Nothing left in the stack is inherited: what was is on the server.
             stack.set_inherited_through(None);
             (dropped, stack.len())
         };
         self.with_file(|file| {
-            // While the survey has unsaved changes the local-only save writes the
-            // history the file last held, not the stack (open_file.rs): cut that one
-            // the same way, so the disk never keeps pushed entries as fresh history.
             let saved = &mut file.saved_history;
             saved
                 .undo
                 .retain(|entry| history_entry_time(entry).is_none_or(|at| at > undo_cutoff));
             saved.redo.clear();
-            // The chain position and the watermark described the history that just
-            // went; the next Unwind restarts from the new BASE.
             file.extras.local.speleodb.unwound_from = None;
             file.extras.local.speleodb.inherited_through = None;
         });
+        (dropped, remaining)
+    }
+
+    #[cfg(test)]
+    pub(super) fn speleodb_clear_undo_after_push(
+        &self,
+        open: Option<&crate::models::survey::Project>,
+        undo_cutoff: chrono::DateTime<chrono::Utc>,
+    ) {
+        let (dropped, remaining) = self.clear_undo_after_push_in_memory(undo_cutoff);
         // ONE local-only save writes the cut history and the cleared chain metadata
         // together. If it fails the disk keeps both as they were (the old rows still
         // fall under the old watermark), and the next save writes them together.

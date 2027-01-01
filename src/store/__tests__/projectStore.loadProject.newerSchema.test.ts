@@ -129,8 +129,8 @@ describe('project load refusals', () => {
           hideReportHint: true,
         });
         expect(useUIStore.getState().activeDialog).toBe('error');
-        expect(useUIStore.getState().loading.isLoading).toBe(false);
-        expect(useUIStore.getState().loading.error).toBeUndefined();
+        expect(useProjectStore.getState().loading.isLoading).toBe(false);
+        expect(useProjectStore.getState().loading.error).toBeUndefined();
       } finally {
         open.mockRestore();
       }

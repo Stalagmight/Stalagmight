@@ -102,7 +102,10 @@ impl LoadError {
 
     /// Error when a file is not found.
     pub fn not_found(path: &str) -> Self {
-        Self::new("NOT_FOUND", format!("File not found: {}", clamp_quoted_error(path)))
+        Self::new(
+            "NOT_FOUND",
+            format!("File not found: {}", clamp_quoted_error(path)),
+        )
     }
 
     pub fn too_large(reason: &str, path: &str) -> Self {

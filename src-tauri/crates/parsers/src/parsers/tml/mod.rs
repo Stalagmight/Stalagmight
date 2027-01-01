@@ -1101,14 +1101,22 @@ fn extract_closures(lines: &[TmlSection], shot_by_id: &HashMap<i64, &RawShot>) -
 
 const FEET_TO_METERS: f64 = 0.3048;
 
-/// Apply imperial→metric conversion in place if the file uses imperial units.
+#[inline]
+fn feet_to_meters(ft: f64) -> f64 {
+    let meters = ft * FEET_TO_METERS;
+    let scaled = meters * 1e6;
+    if scaled.is_finite() {
+        scaled.round() / 1e6
+    } else {
+        meters
+    }
+}
+
+/// Apply imperial-to-metric conversion in place if the file uses imperial units.
 ///
-/// On the raw shots, BEFORE they are built into lines (#636): how a line
-/// splits rests on passage lengths, which `downstream_lengths` rounds to whole
-/// micrometres.
-/// Every length the importer carries forward passes through here, not just the
-/// shot measurements: a line's `start_depth` is its parent shot's (converted)
-/// depth, and the file-level absolute elevation is a length too.
+/// Rounds converted lengths to 1e-6 m so IEEE 754 multiplication noise does not
+/// produce 17-digit JSON float representations. Runs on raw shots before lines
+/// are built so downstream passage lengths and branch start depths match.
 fn apply_unit_conversion(
     raw_shots: &mut [RawShot],
     first_start_absolute_elevation: &mut f64,
@@ -1118,18 +1126,28 @@ fn apply_unit_conversion(
         return;
     }
 
-    *first_start_absolute_elevation *= FEET_TO_METERS;
+    *first_start_absolute_elevation = feet_to_meters(*first_start_absolute_elevation);
 
     for shot in raw_shots {
-        shot.length *= FEET_TO_METERS;
-        shot.depth *= FEET_TO_METERS;
-        if shot.depth_in != -1.0 {
-            shot.depth_in *= FEET_TO_METERS;
+        shot.length = feet_to_meters(shot.length);
+        shot.depth = feet_to_meters(shot.depth);
+        if (shot.depth_in - -1.0).abs() > f64::EPSILON {
+            let converted = feet_to_meters(shot.depth_in);
+            shot.depth_in = if converted == -1.0 {
+                let raw = shot.depth_in * FEET_TO_METERS;
+                if raw == -1.0 {
+                    -1.000_001
+                } else {
+                    raw
+                }
+            } else {
+                converted
+            };
         }
-        shot.left *= FEET_TO_METERS;
-        shot.right *= FEET_TO_METERS;
-        shot.up *= FEET_TO_METERS;
-        shot.down *= FEET_TO_METERS;
+        shot.left = feet_to_meters(shot.left);
+        shot.right = feet_to_meters(shot.right);
+        shot.up = feet_to_meters(shot.up);
+        shot.down = feet_to_meters(shot.down);
     }
 }
 
@@ -2710,6 +2728,88 @@ mod tests {
             .geo_coding
             .expect("geo coding from the GPS-bearing shot");
         assert!((geo.altitude - 500.0 * FEET_TO_METERS).abs() < 1e-6);
+    }
+
+    #[test]
+    fn imperial_conversion_rounds_to_six_decimals_without_float_noise() {
+        let shots = [
+            tml_shot_xml_depth(0, -1, "START", "Start", 0.0, -1.0),
+            tml_shot_xml_depth(1, 0, "REAL", "Main", 10.0, -1.0)
+                .replace("<Left>0.0", "<Left>3.0")
+                .replace("<Right>0.0", "<Right>10.0")
+                .replace("<Up>0.0", "<Up>1.0")
+                .replace("<Down>0.0", "<Down>7.0"),
+            tml_shot_xml_depth(2, 1, "REAL", "Main", 3.0, 10.0),
+        ]
+        .join("\n");
+        let tml = parse_synthetic_tmlu(&wrap_xml_with("ft", 10.0, &shots));
+        let [first, second] = &tml.lines[0].shots[..] else {
+            panic!("unexpected lines: {:?}", tml.lines);
+        };
+        assert_eq!(
+            tml.first_start_absolute_elevation.to_bits(),
+            3.048_f64.to_bits()
+        );
+        assert_eq!(first.length.to_bits(), 3.048_f64.to_bits());
+        assert_eq!(first.depth.to_bits(), 3.048_f64.to_bits());
+        assert_eq!(first.left.to_bits(), 0.9144_f64.to_bits());
+        assert_eq!(first.right.to_bits(), 3.048_f64.to_bits());
+        assert_eq!(first.up.to_bits(), 0.3048_f64.to_bits());
+        assert_eq!(first.down.to_bits(), 2.1336_f64.to_bits());
+        assert_eq!(second.depth.to_bits(), 0.9144_f64.to_bits());
+        assert_eq!(second.depth_in.to_bits(), 3.048_f64.to_bits());
+        assert_eq!(first.depth_in.to_bits(), (-1.0_f64).to_bits());
+        // Non-finite and extreme finite values stay safe.
+        assert!(feet_to_meters(f64::NAN).is_nan());
+        assert_eq!(
+            feet_to_meters(f64::INFINITY).to_bits(),
+            f64::INFINITY.to_bits()
+        );
+        assert_eq!(
+            feet_to_meters(f64::NEG_INFINITY).to_bits(),
+            f64::NEG_INFINITY.to_bits()
+        );
+        assert_eq!(
+            feet_to_meters(1e305).to_bits(),
+            (1e305 * FEET_TO_METERS).to_bits()
+        );
+    }
+
+    #[test]
+    fn imperial_depth_in_never_rounds_onto_minus_one_sentinel() {
+        let shots = [
+            tml_shot_xml_depth(0, -1, "START", "Start", 0.0, -1.0),
+            tml_shot_xml_depth(1, 0, "REAL", "Main", 10.0, -1.0),
+            tml_shot_xml_depth(2, 1, "REAL", "Main", 5.0, -3.28084),
+            tml_shot_xml_depth(3, 2, "REAL", "Main", 8.0, -1.0),
+        ]
+        .join("\n");
+        let tml = parse_synthetic_tmlu(&wrap_xml_with("ft", 0.0, &shots));
+        let line = &tml.lines[0];
+        let [first, second, third] = &line.shots[..] else {
+            panic!("unexpected shots: {:?}", line.shots);
+        };
+
+        // -3.28084 ft rounds to -1.0 at 6 decimals; keep the unrounded meter value
+        // so it stays distinct from the -1.0 inheritance sentinel.
+        let expected_measured = -3.28084 * FEET_TO_METERS;
+        assert_ne!(second.depth_in, -1.0);
+        assert_eq!(second.depth_in.to_bits(), expected_measured.to_bits());
+        assert_eq!(first.depth_in.to_bits(), (-1.0_f64).to_bits());
+        assert_eq!(third.depth_in.to_bits(), (-1.0_f64).to_bits());
+
+        let normalized = convert_shots_to_shot_data(&line.shots, line.start_depth, false);
+        assert_eq!(normalized[0].depth_in.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(
+            normalized[1].depth_in.to_bits(),
+            expected_measured.to_bits(),
+            "measured -3.28084 ft must not inherit previous shot depth"
+        );
+        assert_eq!(
+            normalized[2].depth_in.to_bits(),
+            1.524_f64.to_bits(),
+            "genuine -1.0 sentinel must inherit previous shot depth (5 ft = 1.524 m)"
+        );
     }
 
     /// The metric twin: nothing is scaled, so the elevation is passed through.
