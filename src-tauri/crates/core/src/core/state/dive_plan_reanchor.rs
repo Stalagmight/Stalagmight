@@ -9,8 +9,15 @@ use super::{
     anchor_line_in, locate_in, place_by_neighbours_in, place_key_in, plans_not_opened, to_anchor,
     written_by_legacy, BaselineView, CachePlanError, LegacyLineSnapshot, LegacyParity, LineId,
     LineView, PersistedDivePlanSnapshot, PlanAnchor, PlanOwner, PlanUpgrade, PlnxContext,
-    PlnxStore, Project, Resolver, StationAnchor, StationKey, StationRef, StoredAnchor,
+    PlnxStore, Project, Resolver, ShotLocation, StationAnchor, StationKey, StationRef,
+    StoredAnchor,
 };
+
+pub(super) struct CacheReconcile<'a> {
+    pub(super) outgoing: Option<(&'a Project, Option<&'a LegacyParity>)>,
+    pub(super) incoming_is_legacy: bool,
+    pub(super) reconcile_station_anchors: bool,
+}
 
 fn place_in_view(
     view: &impl LineView,
@@ -201,27 +208,116 @@ pub(super) fn reanchor_legacy(
     p
 }
 
+/// Whether `shot_uuid` on `incoming_line` appears in the opposite order
+/// relative to another shot shared with its line in `outgoing`.
+fn line_orientation_flipped(
+    outgoing: &Project,
+    outgoing_parity: Option<&LegacyParity>,
+    incoming: &Project,
+    incoming_line: LineId,
+    incoming_pos: usize,
+    recorded_line: LineId,
+    shot_uuid: &str,
+) -> bool {
+    let Some(in_line) = incoming.line(incoming_line) else {
+        return false;
+    };
+    let in_shot_uuid = in_line.shots.get(incoming_pos).map(|s| s.uuid.as_str());
+    let Some(out_loc) =
+        locate_in(outgoing, outgoing_parity, recorded_line, shot_uuid).or_else(|| {
+            in_shot_uuid.and_then(|u| locate_in(outgoing, outgoing_parity, recorded_line, u))
+        })
+    else {
+        return false;
+    };
+    let out_uuids = outgoing.shot_uuids();
+    for (in_idx, in_shot) in in_line.shots.iter().enumerate() {
+        if in_idx == incoming_pos {
+            continue;
+        }
+        let Some(other_out) = out_uuids.get(&in_shot.uuid) else {
+            continue;
+        };
+        if other_out.line == out_loc.line && other_out.index != out_loc.index {
+            let out_before = out_loc.index < other_out.index;
+            let in_before = incoming_pos < in_idx;
+            if out_before != in_before {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Reconcile a station-bearing anchor against its neighbouring shot UUIDs when
 /// an independent legacy remigration cannot guarantee station-ID continuity.
-fn reconcile_station_anchor(r: &Resolver<'_>, anchor: &mut StoredAnchor) -> bool {
+fn reconcile_station_anchor(
+    r: &Resolver<'_>,
+    reconcile: &CacheReconcile<'_>,
+    anchor: &mut StoredAnchor,
+) -> bool {
     let StoredAnchor::Pair(pair) = anchor else {
         return false;
     };
-    let placed = if pair.a.is_some() || pair.b.is_some() {
+    // When returning to a V2 survey whose station IDs are native, an anchor
+    // that already resolves verbatim against `incoming` needs no rewrite.
+    if !reconcile.incoming_is_legacy && pair.station.is_some() {
+        if let Some(slot) = r.place_pair(pair) {
+            if matches!(
+                to_anchor(r.project, Some(slot)),
+                Some(StoredAnchor::Pair(ref fresh)) if fresh == pair
+            ) {
+                return false;
+            }
+        }
+    }
+    let (placed, flipped_endpoint) = if pair.a.is_some() || pair.b.is_some() {
         let a = pair.a.as_deref().and_then(|u| r.locate(pair.line_id, u));
         let b = pair.b.as_deref().and_then(|u| r.locate(pair.line_id, u));
-        anchor_line_in(r.project, pair, a, b)
-            .and_then(|line| place_by_neighbours_in(r.project, r.legacy, pair, line, a, b))
-            .and_then(|(line, idx)| Some(StationRef::new(line, u32::try_from(idx).ok()?)))
+        if let Some(line) = anchor_line_in(r.project, pair, a, b) {
+            let on_line =
+                |loc: Option<ShotLocation>| loc.filter(|l| l.line == line).map(|l| l.index);
+            let single_shot = match (on_line(a), on_line(b)) {
+                (Some(pos), None) => pair.a.as_deref().map(|u| (pos, u)),
+                (None, Some(pos)) => pair.b.as_deref().map(|u| (pos, u)),
+                _ => None,
+            };
+            let flipped = single_shot.is_some_and(|(pos, uuid)| {
+                reconcile.outgoing.is_some_and(|(out_proj, out_parity)| {
+                    line_orientation_flipped(
+                        out_proj,
+                        out_parity,
+                        r.project,
+                        line,
+                        pos,
+                        pair.line_id,
+                        uuid,
+                    )
+                })
+            });
+            if flipped {
+                (None, true)
+            } else {
+                let slot = place_by_neighbours_in(r.project, r.legacy, pair, line, a, b)
+                    .and_then(|(line, idx)| Some(StationRef::new(line, u32::try_from(idx).ok()?)));
+                (slot, false)
+            }
+        } else {
+            (None, false)
+        }
     } else if r
         .project
         .line(pair.line_id)
         .is_some_and(|line| line.shots.is_empty())
     {
-        Some(StationRef::new(pair.line_id, 0))
+        (Some(StationRef::new(pair.line_id, 0)), false)
     } else {
-        None
+        (None, false)
     };
+    if flipped_endpoint {
+        *anchor = StoredAnchor::Legacy(StationKey::positional(pair.line_id, u32::MAX));
+        return true;
+    }
     if let Some(fresh) = placed.and_then(|slot| to_anchor(r.project, Some(slot))) {
         if *anchor != fresh {
             *anchor = fresh;
@@ -239,7 +335,7 @@ fn reconcile_station_anchor(r: &Resolver<'_>, anchor: &mut StoredAnchor) -> bool
 /// and station-bearing anchors when migration lacks station-ID continuity.
 pub(super) fn upgrade_snapshot_for_cache(
     resolver: &Resolver<'_>,
-    reconcile_station_anchors: bool,
+    reconcile: &CacheReconcile<'_>,
     id: i64,
     json: &str,
 ) -> anyhow::Result<Option<String>> {
@@ -251,7 +347,7 @@ pub(super) fn upgrade_snapshot_for_cache(
                 return Ok(None);
             }
         };
-    if !reconcile_station_anchors {
+    if !reconcile.reconcile_station_anchors {
         if !persisted.anchors().any(written_by_legacy) {
             return Ok(None);
         }
@@ -275,7 +371,7 @@ pub(super) fn upgrade_snapshot_for_cache(
             }
             return;
         }
-        if reconcile_station_anchor(resolver, anchor) {
+        if reconcile_station_anchor(resolver, reconcile, anchor) {
             changed = true;
         }
     };

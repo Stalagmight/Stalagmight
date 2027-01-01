@@ -183,7 +183,6 @@ impl Serialize for Lines<'_> {
 pub enum JsonShotKind {
     Normal,
     Jump,
-    Traverse,
     Reference,
 }
 

@@ -34,6 +34,7 @@ use crate::speleodb::SpeleoDbError;
 pub(super) struct OutgoingCache<'a> {
     pub(super) project: &'a Project,
     pub(super) link: Option<SpeleoLink>,
+    pub(super) is_legacy_origin: bool,
     pub(super) parity: Option<LegacyParity>,
 }
 
@@ -148,9 +149,13 @@ impl AppState {
                                 }
                             };
                         }
+                        if prepared.view_only {
+                            return Ok(None);
+                        }
                         match super::dive_plan::transfer_cache_plans_for_install(
                             dest,
                             outgoing.project,
+                            outgoing.is_legacy_origin,
                             outgoing.parity.as_ref(),
                             &prepared.project,
                             prepared.legacy_parity.as_ref(),

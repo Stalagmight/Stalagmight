@@ -138,14 +138,25 @@ pub struct GapRepair {
 /// Cut every line of the rebuilt survey where shots are missing, and move or
 /// drop what names a station there. `shots_lost` says some were seen to be
 /// unreadable. Returns what changed, in words for a person.
-pub fn cut_at_missing_shots(conn: &Connection, _shots_lost: bool) -> rusqlite::Result<Vec<String>> {
-    let mut lines = pieces_by_line(conn, None)?;
+pub fn cut_at_missing_shots(conn: &Connection, shots_lost: bool) -> rusqlite::Result<Vec<String>> {
+    cut_at_missing_shots_before(conn, shots_lost, None)
+}
+
+/// [`cut_at_missing_shots`] enforcing `expires` across piece discovery and
+/// line-splitting loops.
+pub fn cut_at_missing_shots_before(
+    conn: &Connection,
+    _shots_lost: bool,
+    expires: Option<Instant>,
+) -> rusqlite::Result<Vec<String>> {
+    check_deadline(expires)?;
+    let mut lines = pieces_by_line(conn, expires)?;
     // Only explicit salvage may drop pieces that have no representable id.
     for line in lines.values_mut() {
         line.pieces
             .retain(|piece| piece.line <= i64::from(MAX_LINE_ID));
     }
-    let (notes, _, _) = cut(conn, &lines, None)?;
+    let (notes, _, _) = cut(conn, &lines, expires)?;
     Ok(notes)
 }
 

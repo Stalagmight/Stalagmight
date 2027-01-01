@@ -108,12 +108,13 @@ pub(super) fn sync_cache_directory(dest: &Path) {
     let _ = dest;
 }
 
+/// Maximum number of per-path pending download notices retained in memory.
+pub(super) const MAX_PENDING_DOWNLOAD_NOTICES: usize = 16;
+
 /// Notifications from a legacy revision a pull installed, waiting for the
-/// subsequent open of that exact cache copy (`AppState::pending_download_notice`).
+/// subsequent open of that exact cache copy (`AppState::pending_download_notices`).
 #[derive(Debug)]
 pub(super) struct PendingDownloadNotice {
-    /// The cache copy the pull installed.
-    pub(super) path: PathBuf,
     /// The bytes it installed there: an open of other bytes at the path (a
     /// later install, any rewrite since) is not the open these notices are for.
     pub(super) installed: Fingerprint,
@@ -153,6 +154,8 @@ pub(super) struct PreparedDownload {
     /// A read-only earlier version 2 revision: the cache copy keeps its
     /// bytes, so the opened copy is still the earlier file (RS 8.2).
     upgrade_pending: bool,
+    /// A read-only View swap: never overwrite the tip's sibling `.plnx`.
+    pub(super) view_only: bool,
 }
 
 /// The un-uploaded edits a prompt named when the user agreed to discard a copy
@@ -182,6 +185,13 @@ impl PreparedDownload {
     /// View the revision it fetched (F2-digest-1).
     pub(super) fn holding_revision(mut self, revision: Option<&str>) -> Self {
         self.revision = revision.map(str::to_owned);
+        self
+    }
+
+    /// Mark this download as a read-only View swap so installing it does not
+    /// rewrite the tip's dive-plan anchors on disk.
+    pub(super) const fn view_only(mut self) -> Self {
+        self.view_only = true;
         self
     }
 
@@ -438,6 +448,7 @@ impl AppState {
             unrecognised_shot_kinds,
             revision: None,
             upgrade_pending,
+            view_only: false,
         })
     }
 
@@ -612,11 +623,19 @@ impl AppState {
             project
                 .as_ref()
                 .map_or(super::speleodb_reload::OutgoingCacheState::Unknown, |p| {
+                    let (link, is_legacy_origin, parity) = self.with_file(|file| {
+                        (
+                            file.speleo_link(),
+                            file.origin == super::open_file::FileOrigin::Legacy,
+                            file.legacy_parity.clone(),
+                        )
+                    });
                     super::speleodb_reload::OutgoingCacheState::Known(
                         super::speleodb_reload::OutgoingCache {
                             project: p,
-                            link: self.with_file(|file| file.speleo_link()),
-                            parity: self.with_file(|file| file.legacy_parity.clone()),
+                            link,
+                            is_legacy_origin,
+                            parity,
                         },
                     )
                 })
@@ -625,6 +644,7 @@ impl AppState {
                 super::speleodb_reload::OutgoingCache {
                     project: &opened.project,
                     link: opened.file.speleo_link(),
+                    is_legacy_origin: opened.file.origin == super::open_file::FileOrigin::Legacy,
                     parity: opened.file.legacy_parity.clone(),
                 },
             )
@@ -647,17 +667,32 @@ impl AppState {
         // exactly these bytes (any other copy at the path never shows them).
         let notice = prepared.conversion.take();
         let unrecognised_shot_kinds = std::mem::take(&mut prepared.unrecognised_shot_kinds);
-        *self
-            .pending_download_notice
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = (notice.is_some()
-            || !unrecognised_shot_kinds.is_empty())
-        .then(|| PendingDownloadNotice {
-            path: dest.to_path_buf(),
-            installed,
-            notice,
-            unrecognised_shot_kinds,
-        });
+        {
+            let mut pending = self
+                .pending_download_notices
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let existing_key = pending
+                .keys()
+                .find(|key| super::project_io::same_file(dest, key))
+                .cloned();
+            if let Some(key) = existing_key {
+                pending.remove(&key);
+            }
+            if notice.is_some() || !unrecognised_shot_kinds.is_empty() {
+                while pending.len() >= MAX_PENDING_DOWNLOAD_NOTICES {
+                    pending.pop_first();
+                }
+                pending.insert(
+                    dest.to_path_buf(),
+                    PendingDownloadNotice {
+                        installed,
+                        notice,
+                        unrecognised_shot_kinds,
+                    },
+                );
+            }
+        }
         if replaces_open {
             self.close_open_project_under_io_lock(
                 &mut project,
@@ -969,8 +1004,36 @@ mod tests {
         assert!(state.take_unrecognised_shot_kinds(0).is_empty());
 
         // Closing before editing is ever enabled must retain the deferred prompt
-        // across a subsequent reopen of the exact same cache copy.
+        // across an intervening download of another clean project B and a
+        // subsequent reopen of the exact same cache copy A.
         assert!(state.close_project().success);
+        let source_b = dir.path().join("clean-project-b.stalx");
+        let mut link_b = fixture_link("https://example.org/", false);
+        link_b.project_id = "22222222-2222-2222-2222-222222222222".to_owned();
+        let dest_b = cache.join(&link_b.project_id).join("project.stalx");
+        write_file(
+            &source_b,
+            &line_survey("CleanProjectB"),
+            &extras_for(Some(&link_b)),
+        );
+        let prepared_b = state
+            .prepare_download(
+                &source_b,
+                link_b.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .expect("prepare clean B");
+        state
+            .replace_cache_for_session(
+                prepared_b,
+                &dest_b,
+                &link_b.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .expect("install clean B");
+
         let reopened = state
             .do_load_project_full(dest.clone())
             .expect("reopen installed cache");

@@ -1113,9 +1113,17 @@ pub(super) fn copy_dive_plans(
     to: &Path,
     project: &Project,
     new_id: &str,
+    is_legacy_origin: bool,
     parity: Option<&LegacyParity>,
 ) -> Result<Option<PlanUpgrade>, String> {
-    copy_dive_plans_from_file(&PlnxContext::path_beside(from), to, project, new_id, parity)
+    copy_dive_plans_from_file(
+        &PlnxContext::path_beside(from),
+        to,
+        project,
+        new_id,
+        is_legacy_origin,
+        parity,
+    )
 }
 
 /// Copy only owned plans from an explicit `.plnx` file path (for Save As onto
@@ -1125,9 +1133,10 @@ pub(super) fn copy_dive_plans_from_file(
     to: &Path,
     project: &Project,
     new_id: &str,
+    is_legacy_origin: bool,
     parity: Option<&LegacyParity>,
 ) -> Result<Option<PlanUpgrade>, String> {
-    let source = if parity.is_some() {
+    let source = if is_legacy_origin {
         PlnxContext {
             path: source_plans.to_path_buf(),
             owner: PlanOwner::of_legacy(project),
@@ -1204,13 +1213,14 @@ pub(super) fn prepare_dive_plans_for_save(
     stalx: &Path,
     project: &Project,
     new_id: Option<&str>,
+    is_legacy_origin: bool,
     parity: Option<&LegacyParity>,
 ) -> Result<Option<PlanUpgrade>, String> {
     let minted_first_id = project.id.is_none() && new_id.is_some();
     if parity.is_none() && !minted_first_id {
         return Ok(None);
     }
-    let ctx = if parity.is_some() {
+    let ctx = if is_legacy_origin {
         PlnxContext::beside_legacy(stalx, project)
     } else {
         PlnxContext::beside(stalx, project)
@@ -1236,7 +1246,7 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
     let Some(parity) = parity else {
         return Ok(None);
     };
-    prepare_dive_plans_for_save(stalx, project, project.id.as_deref(), Some(parity))
+    prepare_dive_plans_for_save(stalx, project, project.id.as_deref(), true, Some(parity))
 }
 
 /// Commit legacy pins against the migration baseline so discarding unsaved
@@ -1245,15 +1255,26 @@ pub(super) fn upgrade_dive_plan_anchors_beside(
 pub(super) fn upgrade_dive_plan_anchors_from_baseline(
     stalx: &Path,
     project: &Project,
+    is_legacy_origin: bool,
     parity: Option<&LegacyParity>,
 ) -> Result<Option<PlanUpgrade>, String> {
     let Some(parity) = parity else {
         return Ok(None);
     };
     let Some(lines) = parity.initial_lines.as_deref() else {
-        return upgrade_dive_plan_anchors_beside(stalx, project, Some(parity));
+        return prepare_dive_plans_for_save(
+            stalx,
+            project,
+            project.id.as_deref(),
+            is_legacy_origin,
+            Some(parity),
+        );
     };
-    let ctx = PlnxContext::beside_legacy(stalx, project);
+    let ctx = if is_legacy_origin {
+        PlnxContext::beside_legacy(stalx, project)
+    } else {
+        PlnxContext::beside(stalx, project)
+    };
     let result = (|| -> anyhow::Result<Option<PlanUpgrade>> {
         if read_ownership(&ctx)? != Ownership::Owned {
             return Ok(None);
@@ -1287,6 +1308,7 @@ pub(super) enum CachePlanError {
 pub(super) fn transfer_cache_plans_for_install(
     path: &Path,
     outgoing: &Project,
+    outgoing_is_legacy_origin: bool,
     outgoing_parity: Option<&LegacyParity>,
     incoming: &Project,
     incoming_parity: Option<&LegacyParity>,
@@ -1305,15 +1327,21 @@ pub(super) fn transfer_cache_plans_for_install(
     {
         return Ok(None);
     }
-    let ctx = if outgoing_parity.is_some() {
+    let ctx = if outgoing_is_legacy_origin {
         PlnxContext::beside_legacy(path, outgoing)
     } else {
         PlnxContext::beside(path, outgoing)
+    };
+    let reconcile = CacheReconcile {
+        outgoing: Some((outgoing, outgoing_parity)),
+        incoming_is_legacy: incoming_parity.is_some(),
+        reconcile_station_anchors: resolve_parity.is_some(),
     };
     upgrade_owned_plans_classified(
         &ctx,
         incoming,
         resolve_parity,
+        &reconcile,
         &new_owner,
         "Could not update dive plans",
     )
@@ -1331,10 +1359,16 @@ pub(super) fn upgrade_cache_plans_for_install(
     // project's UUID-stamped `.plnx` by `created_at` alone.
     let ctx = PlnxContext::beside(stalx, project);
     let new_owner = PlanOwner::of(project);
+    let reconcile = CacheReconcile {
+        outgoing: None,
+        incoming_is_legacy: true,
+        reconcile_station_anchors: true,
+    };
     upgrade_owned_plans_classified(
         &ctx,
         project,
         Some(parity),
+        &reconcile,
         &new_owner,
         "Could not upgrade dive plans",
     )
@@ -1344,6 +1378,7 @@ fn upgrade_owned_plans_classified(
     ctx: &PlnxContext,
     project: &Project,
     parity: Option<&LegacyParity>,
+    reconcile: &CacheReconcile<'_>,
     new_owner: &PlanOwner,
     context: &str,
 ) -> Result<Option<PlanUpgrade>, CachePlanError> {
@@ -1353,16 +1388,13 @@ fn upgrade_owned_plans_classified(
         return Ok(None);
     }
     let resolver = parity.map(|parity| Resolver::new(project, Some(parity)));
-    let reconcile_station_anchors = parity.is_some();
     PlnxStore::upgrade_for_save_owner(
         &ctx.path,
         &ctx.owner,
         new_owner,
         DIVE_PLAN_SCHEMA_VERSION as i32,
         |id, json| match &resolver {
-            Some(resolver) => {
-                upgrade_snapshot_for_cache(resolver, reconcile_station_anchors, id, json)
-            }
+            Some(resolver) => upgrade_snapshot_for_cache(resolver, reconcile, id, json),
             None => Ok(None),
         },
     )
@@ -1653,10 +1685,20 @@ impl AppState {
             else {
                 return Ok(0);
             };
-            let Some(parity) = self.with_file(|file| file.legacy_parity.clone()) else {
+            let (is_legacy_origin, parity) = self.with_file(|file| {
+                (
+                    file.origin == super::open_file::FileOrigin::Legacy,
+                    file.legacy_parity.clone(),
+                )
+            });
+            let Some(parity) = parity else {
                 return Ok(0);
             };
-            let ctx = PlnxContext::beside_legacy(path, project);
+            let ctx = if is_legacy_origin {
+                PlnxContext::beside_legacy(path, project)
+            } else {
+                PlnxContext::beside(path, project)
+            };
             let plans = upgrade_owned_plans(&ctx, project, Some(&parity), project.id.as_deref())
                 .map_err(|e| plans_not_opened(&ctx.path, "Could not upgrade dive plans", &e))?;
             self.with_file(|file| {
@@ -1853,6 +1895,7 @@ mod reanchor;
 pub(super) use reanchor::back_up_timestamp_matching_cache_plans;
 use reanchor::{
     baseline_anchor_for, reanchor_legacy, upgrade_snapshot_for_cache, upgrade_snapshot_on_baseline,
+    CacheReconcile,
 };
 
 #[cfg(test)]

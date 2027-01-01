@@ -19,7 +19,7 @@ use stalagmight_legacy::models::MAX_LINE_ID;
 
 use super::recovery::RefusedSchemaObject;
 use super::schema_verdict::{bound, SchemaVerdict, MAX_SURVEY_VALUE_BYTES};
-use stalagmight_legacy::persistence::legacy_gaps::cut_at_missing_shots;
+use stalagmight_legacy::persistence::legacy_gaps::cut_at_missing_shots_before;
 
 /// What a row costs in the file beside its text and blobs, at the least: its
 /// cell pointer, size and record header.
@@ -482,9 +482,11 @@ pub(super) fn rebuild(
     damaged: &Path,
     rebuilt: &Path,
     whole_schema: bool,
+    max_bytes: u64,
     deadline: Duration,
 ) -> Result<Vec<String>, RebuildError> {
     let started = Instant::now();
+    let expires = started.checked_add(deadline);
     let remaining = || {
         deadline
             .checked_sub(started.elapsed())
@@ -504,6 +506,8 @@ pub(super) fn rebuild(
 
     let mut to = Connection::open(rebuilt)?;
     bound(&mut to, i32::MAX, remaining()?)?;
+    super::legacy_settle::limit_pages(&to, max_bytes)
+        .map_err(|e| RebuildError::Failed(e.to_string()))?;
     to.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA synchronous = OFF; BEGIN;")?;
     let mut notes = Vec::new();
     let mut shots_lost = false;
@@ -531,7 +535,7 @@ pub(super) fn rebuild(
         shots_lost |= table.name == "shots" && copied.lost;
     }
     drop_orphans(&to, &mut notes)?;
-    notes.extend(cut_at_missing_shots(&to, shots_lost)?);
+    notes.extend(cut_at_missing_shots_before(&to, shots_lost, expires)?);
     ensure_project_row(&to, &stand_ins, &mut notes)?;
     to.execute("UPDATE project SET schema_version = ?1", [version])?;
     let stamp = if stamped > 0 { version } else { 0 };

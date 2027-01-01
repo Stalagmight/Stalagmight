@@ -99,6 +99,9 @@ impl AppState {
             )
             .map_err(local_dto)?
             .holding_revision(Some(revision));
+        if !editing {
+            prepared = prepared.view_only();
+        }
         // Review G-speleodb-8: a Restore stamps the copy un-pushed on top of the tip,
         // but a revision a newer Stalagmight saved opens read-only here, so its save,
         // and with it every push, is refused: a dirty copy holding the lock that only

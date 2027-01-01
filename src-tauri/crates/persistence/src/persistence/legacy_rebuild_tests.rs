@@ -90,6 +90,7 @@ fn the_rebuilt_tables_are_the_ones_0_6_0_wrote() {
         &original,
         &rebuilt,
         true,
+        super::stalx_v2::MAX_PROJECT_FILE_BYTES,
         std::time::Duration::from_mins(1),
     )
     .expect("a sound file rebuilds");
@@ -1239,4 +1240,40 @@ fn malformed_in_zero_datums_row_is_tolerated_with_and_without_shot_gap() {
         with_gap.project.datums[0].accuracy_m,
         without_gap.project.datums[0].accuracy_m
     );
+}
+
+#[test]
+fn rebuild_enforces_page_cap_when_gap_splitting_duplicates_large_section_name() {
+    let dir = TempDir::new().unwrap();
+    let damaged = named_line(&dir, &[&[10.0; 25]]);
+    let big_name = "L".repeat(20_000);
+    Connection::open(&damaged)
+        .unwrap()
+        .execute("UPDATE sections SET name = ?1", [&big_name])
+        .unwrap();
+    // Delete every odd shot so gap-splitting clones the 20 KB section row 12+ times
+    // (~240+ KB), blowing past a tight 128 KiB rebuild page cap.
+    sql(&damaged, "DELETE FROM shots WHERE sequence_order % 2 = 1;");
+
+    let rebuilt = dir.path().join("rebuilt-capped.stalx");
+    let max_bytes = 128 * 1024;
+    let err = super::legacy_rebuild::rebuild(
+        &damaged,
+        &rebuilt,
+        true,
+        max_bytes,
+        std::time::Duration::from_secs(10),
+    )
+    .expect_err("tight max_bytes must bound gap-split section amplification");
+    assert!(
+        matches!(err, super::legacy_rebuild::RebuildError::Failed(_)),
+        "{err:?}"
+    );
+    if let Ok(meta) = std::fs::metadata(&rebuilt) {
+        assert!(
+            meta.len() <= max_bytes,
+            "rebuilt file grew to {} bytes past {max_bytes}",
+            meta.len()
+        );
+    }
 }

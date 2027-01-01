@@ -591,18 +591,16 @@ impl AppState {
         // install or rewrite at the path describes other content. An open of
         // another project leaves them for the copy's own open.
         {
-            let mut pending = self
-                .pending_download_notice
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let here = |p: &super::speleodb_cache_install::PendingDownloadNotice| {
-                project
-                    .file_path
-                    .as_deref()
-                    .is_some_and(|path| super::project_io::same_file(path, &p.path))
-            };
-            if pending.as_ref().is_some_and(here) {
-                if let Some(p) = pending.take() {
+            if let Some(open_path) = project.file_path.as_deref() {
+                let mut pending = self
+                    .pending_download_notices
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let matched_key = pending
+                    .keys()
+                    .find(|key| super::project_io::same_file(open_path, key))
+                    .cloned();
+                if let Some(p) = matched_key.and_then(|key| pending.remove(&key)) {
                     let same_bytes = file
                         .fingerprint
                         .as_ref()
@@ -881,11 +879,19 @@ impl AppState {
                     }
                 },
                 |p| {
+                    let (link, is_legacy_origin, parity) = self.with_file(|file| {
+                        (
+                            file.speleo_link(),
+                            file.origin == super::open_file::FileOrigin::Legacy,
+                            file.legacy_parity.clone(),
+                        )
+                    });
                     super::speleodb_reload::OutgoingCacheState::Known(
                         super::speleodb_reload::OutgoingCache {
                             project: p,
-                            link: self.with_file(|file| file.speleo_link()),
-                            parity: self.with_file(|file| file.legacy_parity.clone()),
+                            link,
+                            is_legacy_origin,
+                            parity,
                         },
                     )
                 },

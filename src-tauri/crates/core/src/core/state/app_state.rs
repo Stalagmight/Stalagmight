@@ -253,14 +253,15 @@ pub struct AppState {
     /// returning `HistoryDropped::EarlierVersion`), not because it was unreadable. The
     /// banner says which. Reset with the flag it qualifies.
     pub(super) history_from_earlier_version: AtomicBool,
-    /// A legacy SpeleoDB revision the pull migrated into the cache: its
-    /// conversion notice, for the open of that cache copy that follows (the
-    /// cache then holds version 2, so the open has nothing to compare). Taken
-    /// by the next commit of an open of the same path, which shows it only
-    /// when it opened exactly the bytes the pull installed; an open of another
-    /// path leaves it.
-    pub(super) pending_download_notice:
-        Mutex<Option<super::speleodb_cache_install::PendingDownloadNotice>>,
+    /// Legacy SpeleoDB revisions that pulls migrated into cache files: their
+    /// conversion and shot-kind notices, keyed by cache path, for the open of
+    /// each cache copy that follows (the cache then holds version 2, so the
+    /// open has nothing to compare). Taken by the next commit of an open of
+    /// the same path, which shows it only when it opened exactly the bytes the
+    /// pull installed; downloads or opens of other paths leave it intact.
+    pub(super) pending_download_notices: Mutex<
+        std::collections::BTreeMap<PathBuf, super::speleodb_cache_install::PendingDownloadNotice>,
+    >,
     /// Legacy files upgraded to version 2 while closed (a Recents rename, a
     /// SpeleoDB link strip) whose conversion moved something: the notice the
     /// next open of that path in this session shows (review finding
@@ -383,7 +384,7 @@ impl AppState {
             // Default-false: no project is open, so no history has been discarded.
             history_discarded: AtomicBool::new(false),
             history_from_earlier_version: AtomicBool::new(false),
-            pending_download_notice: Mutex::new(None),
+            pending_download_notices: Mutex::new(std::collections::BTreeMap::new()),
             pending_upgrade_notices: Mutex::new(Vec::new()),
             speleodb_session_generation: AtomicU64::new(0),
             speleodb_rejected_sessions: AtomicU64::new(0),
@@ -1232,7 +1233,7 @@ impl AppState {
     }
 
     /// Retain unresolved deferred shot-kind diagnostics in
-    /// `pending_download_notice` across a read-only close so reopening the
+    /// `pending_download_notices` across a read-only close so reopening the
     /// exact same bytes and enabling editing still delivers the prompt.
     pub(super) fn restore_deferred_unrecognised_shot_kinds(
         &self,
@@ -1247,28 +1248,34 @@ impl AppState {
             return;
         };
         let mut pending = self
-            .pending_download_notice
+            .pending_download_notices
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        match pending.as_mut() {
-            Some(existing)
-                if super::project_io::same_file(&path, &existing.path)
-                    && existing.installed.same_content(&installed) =>
-            {
-                if existing.unrecognised_shot_kinds.is_empty() {
+        let existing_key = pending
+            .keys()
+            .find(|key| super::project_io::same_file(&path, key))
+            .cloned();
+        if let Some(key) = existing_key {
+            if let Some(existing) = pending.get_mut(&key) {
+                if existing.installed.same_content(&installed)
+                    && existing.unrecognised_shot_kinds.is_empty()
+                {
                     existing.unrecognised_shot_kinds = shots;
                 }
             }
-            None => {
-                *pending = Some(super::speleodb_cache_install::PendingDownloadNotice {
-                    path,
-                    installed,
-                    notice: None,
-                    unrecognised_shot_kinds: shots,
-                });
-            }
-            Some(_) => {}
+            return;
         }
+        while pending.len() >= super::speleodb_cache_install::MAX_PENDING_DOWNLOAD_NOTICES {
+            pending.pop_first();
+        }
+        pending.insert(
+            path,
+            super::speleodb_cache_install::PendingDownloadNotice {
+                installed,
+                notice: None,
+                unrecognised_shot_kinds: shots,
+            },
+        );
     }
 
     /// Take the recorded set if it belongs to `loading_id` (or was deferred

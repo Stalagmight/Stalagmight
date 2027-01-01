@@ -5196,3 +5196,387 @@ fn idless_v2_cache_replacement_preserves_plans_through_save_and_reopen() {
         );
     });
 }
+
+#[test]
+fn converted_v2_cache_with_legacy_parity_does_not_adopt_foreign_uuid_plnx_sharing_created_at() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::stalx_fixtures::{fixture_link, write_v2_project};
+    use crate::persistence::stalx_v2::DecodeOptions;
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        let _cache_root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+        let link = fixture_link("https://example.org/", false);
+        let dest = cache.join(&link.project_id).join("project.stalx");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        let (initial, _) = one_line(2);
+        write_v2_project(&dest, &initial, Some(&link));
+        let state = open_file(&dest);
+
+        // Prepare a legacy download whose created_at matches a foreign UUID-stamped `.plnx`.
+        let legacy_src = dir.path().join("legacy-rev.stalx");
+        let mut legacy = stalagmight_legacy::LegacyProject::new("RemoteCave".to_string(), None);
+        let line_id = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Main".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    azimuth_in: 90.0,
+                    azimuth_out: 90.0,
+                    length: 10.0,
+                    depth_in: 5.0,
+                    depth_out: 5.0,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        legacy.ensure_shot_uuids();
+        let shared_created_at = legacy.created_at.to_rfc3339();
+        std::fs::write(
+            &legacy_src,
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Plant a foreign UUID-stamped `.plnx` sharing `created_at`.
+        let plnx = dest.with_extension("plnx");
+        let foreign_id = "ffffffff-ffff-4fff-8fff-ffffffffffff".to_string();
+        let foreign_owner = crate::persistence::plnx::PlanOwner {
+            project_id: Some(foreign_id.clone()),
+            created_at: shared_created_at,
+        };
+        {
+            let store = PlnxStore::open(&plnx).unwrap();
+            store.bind_owner(&foreign_owner, "ForeignProject").unwrap();
+            let snap = PersistedDivePlanSnapshot {
+                origin: Some(StoredAnchor::Legacy(StationKey::positional(line_id, 0))),
+                endpoint: None,
+                waypoints: Vec::new(),
+                diver: default_diver(),
+                cylinders: Vec::new(),
+                gas_config: GasConfig::default(),
+                stage_drop_overrides: Vec::new(),
+                marked_points: Vec::new(),
+                segments: Vec::new(),
+            };
+            store
+                .insert(
+                    "Foreign Plan",
+                    "2026-01-02T03:04:05+00:00",
+                    2,
+                    &crate::models::disk_names::to_disk_string(&snap).unwrap(),
+                )
+                .unwrap();
+        }
+        let foreign_bytes_before = std::fs::read(&plnx).unwrap();
+
+        // In-place legacy reload leaves a converted V2 cache file that retains `legacy_parity`.
+        let consent = {
+            let _proj = state.project.lock().unwrap();
+            state.open_project_token_locked()
+        };
+        let prepared = state
+            .prepare_download(
+                &legacy_src,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        let expected = state
+            .guard_replace(&link.project_id, &dest, LocalEditsPolicy::Discard)
+            .unwrap();
+        state
+            .open_project_download(prepared, dest.clone(), consent, false, expected)
+            .unwrap();
+        assert!(state.with_file(|f| {
+            f.origin == super::super::open_file::FileOrigin::V2 && f.legacy_parity.is_some()
+        }));
+
+        // Ordinary Save must NOT adopt or rewrite the foreign UUID-stamped `.plnx`.
+        state.set_edit_enabled(true);
+        let saved = state.save_project(None);
+        assert!(saved.success, "{:?}", saved.error);
+        assert_eq!(
+            PlnxStore::probe_owner(&plnx).unwrap().unwrap().project_id,
+            Some(foreign_id),
+            "converted V2 cache must not hijack a foreign UUID-stamped .plnx sharing created_at"
+        );
+        assert_eq!(std::fs::read(&plnx).unwrap(), foreign_bytes_before);
+    });
+}
+
+#[test]
+fn viewing_legacy_revision_with_fewer_shots_preserves_v2_tip_pin_after_reopen() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::stalx_fixtures::fixture_link;
+    use crate::persistence::stalx_v2::DecodeOptions;
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        let _cache_root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+        let link = fixture_link("https://example.org/", false);
+        let dest = cache.join(&link.project_id).join("project.stalx");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        // Build legacy R0 (1 shot) and derive a v2 tip (2 shots) from it so both share identity.
+        let r0_path = dir.path().join("legacy-r0.stalx");
+        let mut legacy = stalagmight_legacy::LegacyProject::new("TipCave".to_string(), None);
+        let u1 = "11111111-1111-4111-8111-111111111111".to_string();
+        let line_id = legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Main".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![stalagmight_legacy::models::ShotData {
+                    azimuth_in: 90.0,
+                    azimuth_out: 90.0,
+                    length: 10.0,
+                    depth_in: 5.0,
+                    depth_out: 5.0,
+                    uuid: Some(u1),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .id;
+        std::fs::write(
+            &r0_path,
+            stalagmight_legacy::write_v18(&legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Install R0 as cache, add a second shot, and save to produce the v2 tip.
+        let setup = AppState::new().unwrap();
+        let prep_r0 = setup
+            .prepare_download(
+                &r0_path,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        setup
+            .replace_cache_for_session(
+                prep_r0,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                setup.speleodb_session_generation(),
+            )
+            .unwrap();
+        let tip_state = open_file(&dest);
+        tip_state.set_edit_enabled(true);
+        let added = tip_state.execute(Command::CreateShot {
+            line_id,
+            shot: shot(90.0, 12.0),
+            after_shot_id: None,
+            before_shot_id: None,
+        });
+        assert!(added.success, "{:?}", added.error);
+        assert!(tip_state.save_project(None).success);
+        let tip_source = dir.path().join("v2-tip.stalx");
+        std::fs::copy(&dest, &tip_source).unwrap();
+        assert!(tip_state.close_project().success);
+
+        // Install the v2 tip cleanly into the cache (as after a push/pull).
+        let prep_tip = setup
+            .prepare_download(
+                &tip_source,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        setup
+            .replace_cache_for_session(
+                prep_tip,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                setup.speleodb_session_generation(),
+            )
+            .unwrap();
+        let tip_state = open_file(&dest);
+
+        // Save a dive plan pinned on the second shot's endpoint (station 2) on the v2 tip.
+        let mut snap = empty_snapshot();
+        snap.origin = Some(StationRef::new(line_id, 0));
+        snap.endpoint = Some(StationRef::new(line_id, 2));
+        let plan_id = tip_state
+            .save_dive_plan(None, "Tip Pin".to_string(), snap)
+            .unwrap()
+            .id;
+
+        // View legacy R0 (one fewer shot) via the View revision-swap path (`editing = false`).
+        let binding = tip_state.speleodb_swap_binding().unwrap();
+        let mut view_link = link.clone();
+        view_link.base_commit_sha = Some("0000000".to_string());
+        tip_state
+            .speleodb_swap_in_revision(
+                (&r0_path, "0000000"),
+                &dest,
+                view_link,
+                (LocalEditsPolicy::Protect, InheritedUndo::Drop),
+                binding,
+                false,
+                None,
+            )
+            .unwrap();
+        assert_eq!(project_of(&tip_state).line(line_id).unwrap().shots.len(), 1);
+        assert!(tip_state.close_project().success);
+
+        // Fresh AppState opens cache (currently R0) and returns to the v2 tip.
+        let fresh = open_file(&dest);
+        let return_binding = fresh.speleodb_swap_binding().unwrap();
+        fresh
+            .speleodb_swap_in_revision(
+                (&tip_source, "abc123"),
+                &dest,
+                link,
+                (LocalEditsPolicy::Protect, InheritedUndo::Drop),
+                return_binding,
+                false,
+                None,
+            )
+            .unwrap();
+
+        let loaded = fresh.load_dive_plan(plan_id).unwrap();
+        assert_eq!(loaded.stale_ref_count, 0);
+        assert_eq!(loaded.snapshot.origin, Some(StationRef::new(line_id, 0)));
+        assert_eq!(loaded.snapshot.endpoint, Some(StationRef::new(line_id, 2)));
+    });
+}
+
+#[test]
+fn upstream_reversed_two_shot_line_marks_endpoints_stale_instead_of_collapsing_to_middle() {
+    use crate::core::state::speleodb_cache::{InheritedUndo, LocalEditsPolicy};
+    use crate::core::state::stalx_fixtures::fixture_link;
+    use crate::persistence::stalx_v2::DecodeOptions;
+
+    crate::app_dirs::init_for_test();
+    crate::test_helpers::with_isolated_config(|| {
+        let dir = TempDir::new().unwrap();
+        let cache = dir.path().join("cache");
+        let _cache_root = super::super::speleodb_local_state::TestCacheRoot::set(&cache);
+        let link = fixture_link("https://example.org/", false);
+        let dest = cache.join(&link.project_id).join("project.stalx");
+        std::fs::create_dir_all(dest.parent().unwrap()).unwrap();
+
+        let u_a = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string();
+        let u_b = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string();
+        let make_shot = |uuid: &str, az: f64| stalagmight_legacy::models::ShotData {
+            azimuth_in: az,
+            azimuth_out: az,
+            length: 10.0,
+            depth_in: 5.0,
+            depth_out: 5.0,
+            uuid: Some(uuid.to_string()),
+            ..Default::default()
+        };
+
+        // Initial legacy revision with line [A, B].
+        let mut out_legacy = stalagmight_legacy::LegacyProject::new("RevCave".to_string(), None);
+        let line_id = out_legacy
+            .add_line(stalagmight_legacy::models::LineData {
+                name: Some("Main".to_string()),
+                color: "#336699".to_string(),
+                shots: vec![make_shot(&u_a, 90.0), make_shot(&u_b, 90.0)],
+                ..Default::default()
+            })
+            .id;
+        let out_src = dir.path().join("rev-ab.stalx");
+        std::fs::write(
+            &out_src,
+            stalagmight_legacy::write_v18(
+                &out_legacy,
+                &stalagmight_legacy::LegacyExtras::default(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Upstream reversed legacy revision with line [B, A] and same created_at.
+        let mut in_legacy = stalagmight_legacy::LegacyProject::new("RevCave".to_string(), None);
+        in_legacy.created_at = out_legacy.created_at;
+        in_legacy.add_line(stalagmight_legacy::models::LineData {
+            name: Some("Main".to_string()),
+            color: "#336699".to_string(),
+            shots: vec![make_shot(&u_b, 270.0), make_shot(&u_a, 270.0)],
+            ..Default::default()
+        });
+        in_legacy.lines[0].reverse_parity = true;
+        let in_src = dir.path().join("rev-ba.stalx");
+        std::fs::write(
+            &in_src,
+            stalagmight_legacy::write_v18(&in_legacy, &stalagmight_legacy::LegacyExtras::default())
+                .unwrap(),
+        )
+        .unwrap();
+
+        // Install [A, B] into cache, save a dive plan pinning start (0), middle (1), and end (2).
+        let state = AppState::new().unwrap();
+        let prep_out = state
+            .prepare_download(
+                &out_src,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        state
+            .replace_cache_for_session(
+                prep_out,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .unwrap();
+        let opened = open_file(&dest);
+        let mut snap = empty_snapshot();
+        snap.origin = Some(StationRef::new(line_id, 0));
+        snap.waypoints = vec![StationRef::new(line_id, 1)];
+        snap.endpoint = Some(StationRef::new(line_id, 2));
+        let plan_id = opened
+            .save_dive_plan(None, "Endpoints".to_string(), snap)
+            .unwrap()
+            .id;
+        assert!(opened.close_project().success);
+
+        // Replace cache with upstream reversed [B, A].
+        let prep_in = state
+            .prepare_download(
+                &in_src,
+                link.clone(),
+                InheritedUndo::Drop,
+                &DecodeOptions::default(),
+            )
+            .unwrap();
+        state
+            .replace_cache_for_session(
+                prep_in,
+                &dest,
+                &link.project_id,
+                LocalEditsPolicy::Discard,
+                state.speleodb_session_generation(),
+            )
+            .unwrap();
+
+        // Reopen in a fresh AppState: both endpoints must be stale rather than collapsing to 1,
+        // while the interior station between A and B remains on station 1.
+        let reopened = open_file(&dest);
+        let loaded = reopened.load_dive_plan(plan_id).unwrap();
+        assert_eq!(loaded.snapshot.origin, None);
+        assert_eq!(loaded.snapshot.endpoint, None);
+        assert_eq!(loaded.snapshot.waypoints, vec![StationRef::new(line_id, 1)]);
+        assert_eq!(loaded.stale_ref_count, 2);
+    });
+}

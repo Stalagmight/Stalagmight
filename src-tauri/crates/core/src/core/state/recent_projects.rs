@@ -443,10 +443,16 @@ impl AppState {
             }
             let mut held_lock = None;
             if let Some(project) = open.as_ref().filter(|_| deleting_open_project) {
-                let parity = self.with_file(|file| file.legacy_parity.clone());
+                let (is_legacy_origin, parity) = self.with_file(|file| {
+                    (
+                        file.origin == FileOrigin::Legacy,
+                        file.legacy_parity.clone(),
+                    )
+                });
                 plans = match super::dive_plan::upgrade_dive_plan_anchors_from_baseline(
                     &path,
                     project,
+                    is_legacy_origin,
                     parity.as_ref(),
                 ) {
                     Ok(plans) => plans,

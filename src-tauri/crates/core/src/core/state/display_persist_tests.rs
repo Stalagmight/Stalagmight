@@ -1060,7 +1060,7 @@ fn speleodb_cache_replace_keeps_toggles_made_after_the_install_snapshot() {
     let incoming = DisplayKeys::for_project(prepared.project.id.as_deref(), Some(&path));
     // Pause after the first store write, before the install closes the open
     // session. Even a toggle already flushed to the old id must follow it.
-    let notice = state.pending_download_notice.lock().unwrap();
+    let notice = state.pending_download_notices.lock().unwrap();
     let installer = Arc::clone(&state);
     let destination = path.clone();
     let cache_dir = dir.path().to_path_buf();

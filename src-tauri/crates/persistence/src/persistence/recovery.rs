@@ -353,11 +353,17 @@ fn export_with_budget(
     }
 
     let rebuilt = copy.file("rebuilt.stalx");
-    let mut notes =
-        rebuild(&copy.path(), &rebuilt, whole_schema, remaining()?).map_err(|e| match e {
-            RebuildError::Hostile(refused) => anyhow::anyhow!(unsafe_to_read(&refused)),
-            RebuildError::Failed(why) => anyhow::anyhow!(not_read(&why)),
-        })?;
+    let mut notes = rebuild(
+        &copy.path(),
+        &rebuilt,
+        whole_schema,
+        max_bytes,
+        remaining()?,
+    )
+    .map_err(|e| match e {
+        RebuildError::Hostile(refused) => anyhow::anyhow!(unsafe_to_read(&refused)),
+        RebuildError::Failed(why) => anyhow::anyhow!(not_read(&why)),
+    })?;
     if !whole_schema {
         notes.insert(
             0,

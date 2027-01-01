@@ -824,12 +824,20 @@ impl AppState {
                             &target,
                             project,
                             id,
+                            is_legacy_origin,
                             parity.as_ref(),
                         ),
                         None => Ok(None),
                     }
                 } else {
-                    super::dive_plan::copy_dive_plans(source, &target, project, id, parity.as_ref())
+                    super::dive_plan::copy_dive_plans(
+                        source,
+                        &target,
+                        project,
+                        id,
+                        is_legacy_origin,
+                        parity.as_ref(),
+                    )
                 };
                 return match copied {
                     Err(error) => {
@@ -844,6 +852,7 @@ impl AppState {
                 &target,
                 project,
                 saved_id.as_deref(),
+                is_legacy_origin,
                 parity.as_ref(),
             )
             .map_err(|cause| {
