@@ -96,3 +96,55 @@ describe('loadProject NEWER_SCHEMA (#649)', () => {
     expect(useUIStore.getState().activeDialog).toBeNull();
   });
 });
+
+describe('project load refusals', () => {
+  const cases = [
+    { code: 'TOO_LARGE', title: 'Project file is too large', message: 'The file exceeds 256 MiB.' },
+    {
+      code: 'TOO_COMPLEX',
+      title: "Project exceeds this version's limits",
+      message: 'The file holds more than 100000 lines.',
+    },
+    {
+      code: 'UNSUPPORTED_CONVENTIONS',
+      title: 'Unsupported survey conventions',
+      message: 'Length in feet is unsupported.',
+    },
+  ];
+
+  it.each(cases)(
+    'explains $code without offering repair or a bug report',
+    async ({ code, title, message }) => {
+      loadBinaryMock.mockRejectedValue(
+        JSON.stringify({ code, message, details: REFUSAL.details })
+      );
+      const open = vi.spyOn(useUIStore.getState(), 'openDialog');
+      try {
+        const result = await useProjectStore.getState().loadProject(REFUSAL.details);
+
+        expect(result.success).toBe(false);
+        expect(open).toHaveBeenCalledExactlyOnceWith('error', {
+          title,
+          message: expect.stringContaining(message),
+          hideReportHint: true,
+        });
+        expect(useUIStore.getState().activeDialog).toBe('error');
+        expect(useUIStore.getState().loading.isLoading).toBe(false);
+        expect(useUIStore.getState().loading.error).toBeUndefined();
+      } finally {
+        open.mockRestore();
+      }
+    }
+  );
+
+  it('still offers recovery for a corrupt file', async () => {
+    loadBinaryMock.mockRejectedValue({
+      code: 'CORRUPT',
+      message: 'Truncated JSON',
+      details: REFUSAL.details,
+    });
+    await useProjectStore.getState().loadProject(REFUSAL.details);
+    expect(useUIStore.getState().activeDialog).toBe('corruption-recovery');
+    expect(useUIStore.getState().dialogData.corruptPath).toBe(REFUSAL.details);
+  });
+});

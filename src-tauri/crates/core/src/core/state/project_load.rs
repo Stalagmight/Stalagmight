@@ -178,26 +178,49 @@ fn file_name(path: &Path) -> String {
 
 /// The load error of a version 2 decode refusal.
 fn decode_error(path: &Path, error: &DecodeError) -> LoadError {
+    let details = path_text(path);
     match error {
+        DecodeError::Legacy => LoadError::internal("unexpected legacy file in v2 decoder"),
+        DecodeError::TooLarge { .. } => LoadError::too_large(&error.to_string(), &details),
+        DecodeError::TooComplex { .. } | DecodeError::TooDeep { .. } => {
+            LoadError::too_complex(&error.to_string(), &details)
+        }
+        DecodeError::Conventions { key, found } => {
+            LoadError::unsupported_conventions(key, found, &details)
+        }
+        DecodeError::DeadlinePassed => LoadError::timeout(&details),
         DecodeError::NewerVersion { found, supported } => LoadError::newer_schema(
             &crate::models::NewerSchema {
                 file: file_name(path),
                 found: i32::try_from(*found).unwrap_or(i32::MAX),
                 supported: i32::try_from(*supported).unwrap_or(i32::MAX),
             },
-            &path_text(path),
+            &details,
         ),
         DecodeError::Invalid { .. } => LoadError::corrupt(
-            format!("The project breaks an invariant and cannot be opened normally: {error}"),
-            &path_text(path),
+            format!(
+                "The project breaks an invariant and cannot be opened normally: {}",
+                crate::core::loading::clamp_quoted_error(&error.to_string())
+            ),
+            &details,
         ),
-        // Not damaged: a feature this build does not know may relax the rule
-        // it breaks here. The newer-version prompt, never the repair offer
-        // (review finding C-file-format-2).
+        // A feature this build does not know may relax the rule it breaks here.
         DecodeError::NewerFeatures { features, .. } => {
-            LoadError::newer_features(&file_name(path), features, &path_text(path))
+            LoadError::newer_features(&file_name(path), features, &details)
         }
-        other => LoadError::corrupt(other.to_string(), &path_text(path)),
+        DecodeError::NotStalx
+        | DecodeError::ByteOrderMark
+        | DecodeError::UnsupportedVersion { .. }
+        | DecodeError::Truncated { .. }
+        | DecodeError::Syntax { .. }
+        | DecodeError::BadValue { .. }
+        | DecodeError::Missing { .. }
+        | DecodeError::DuplicateKey { .. }
+        | DecodeError::MissingEnd
+        | DecodeError::DuplicateStation { .. } => LoadError::corrupt(
+            crate::core::loading::clamp_quoted_error(&error.to_string()),
+            &details,
+        ),
     }
 }
 
@@ -269,12 +292,15 @@ impl AppState {
     /// Read the project file at `path` into memory (no state changes).
     pub(crate) fn read_project_file(&self, path: &Path) -> Result<Opened, LoadError> {
         let options = DecodeOptions::default();
-        let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| match e.kind() {
-            std::io::ErrorKind::NotFound => LoadError::not_found(&path_text(path)),
-            std::io::ErrorKind::PermissionDenied => {
-                LoadError::permission(e.to_string(), &path_text(path))
+        let opened = open_sniffed(path, MAX_PROJECT_FILE_BYTES).map_err(|e| {
+            let details = path_text(path);
+            if e.kind() == std::io::ErrorKind::InvalidData
+                && e.to_string().contains("larger than")
+            {
+                LoadError::too_large(&e.to_string(), &details)
+            } else {
+                LoadError::io(&e, &details)
             }
-            _ => LoadError::new("IO", e.to_string()),
         })?;
         match opened {
             OpenedFile::V2 { bytes, fingerprint } => {
